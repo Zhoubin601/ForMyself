@@ -145,7 +145,36 @@ stateDiagram-v2
 11-29 04:51:31.371  7252  7276 I KanataM603R3: R3_TEST04_LEGACY_COMPATIBILITY=PASS        (5.187s)
 ```
 
-### 7.3 尚未执行项诚实披露
+### 7.3 本地尚未执行项
 
-- **Android API 33 测试**：**未运行（NOT RUN）**。本地 Android SDK 未安装 `android-33` 系统镜像（已安装镜像为 `android-24/25/30/31/34/37.0`），且按授权规则本次未擅自 `git push` 触发远端 GitHub Actions `Quality` CI (`m6-synthetic-android (33)` / `(34)`)。推送 `m6/03-r3-writer-barrier` 分支后，CI 将通过已更新的 `docs/qa/kanata-sqlite-m6/run-m6-ci.sh` 在 API 33 与 API 34 上同时执行包含 `KanataM603R3AdmissionBarrierTest` 在内的全量套件。
-- **Android API 24 / 25 测试**：本次未在本地重跑，需按需在本地或后续回归执行。
+- **Android API 24 / 25 测试**：本次 R3-01 本地未重跑。保留此前 M6-02 的 API 24/25 兼容性证据；R3-01 新增 Admission 仪器套件未在 API 24/25 单独执行。不得把 API 33/34 结果外推为 API 24/25 的 R3-01 实测。
+
+### 7.4 远端 Quality CI 补充证据（2026-11-29）
+
+R3-01 推送后，GitHub Actions Quality Run `46228732856` 已在代码 Commit `0b2b1cf86c663316548770227334abb6c2efd00b` 上完成：
+
+| Job | 结果 | 备注 |
+| --- | --- | --- |
+| `android` | **PASS** | 普通 Android Debug 构建与仪器回归成功 |
+| `web` | **PASS** | Web 全量门禁成功 |
+| `m6-synthetic-android (33)` | **PASS** | 68/68 仪器测试完成，0 failed，0 skipped |
+| `m6-synthetic-android (34)` | **PASS** | 68/68 仪器测试完成，0 failed，0 skipped |
+
+**远端 Job 日志：**
+
+- API 33 Job ID：`141239522945`；Gradle `BUILD SUCCESSFUL`。
+- API 34 Job ID：`141239523231`；Gradle `BUILD SUCCESSFUL`。
+- 两个 Synthetic Job 日志均显示 68 项测试完成，0 failed、0 skipped。
+- Synthetic Release 阻断检查按预期失败，属于负向门禁；后续仪器测试与 Job 最终结果均成功。
+
+**Artifacts：**
+
+| Artifact | ID | 大小 | 状态 |
+| --- | ---: | ---: | --- |
+| `m6-synthetic-api33-reports` | `15297711814` | 905,976 bytes | 未过期 |
+| `m6-synthetic-api34-reports` | `15297239394` | 1,157,789 bytes | 未过期 |
+| `android-test-reports` | `15296907386` | 15,288,556 bytes | 未过期 |
+
+[Quality Run 46228732856](https://github.com/Zhoubin601/ForMyself/actions/runs/46228732856)
+
+本补充只更新 R3-01 的远端验证事实。它不关闭 R03-02 / R03-03，也不构成 M6-03 最终签核。
