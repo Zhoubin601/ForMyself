@@ -44,26 +44,19 @@ if (!device || !device.serial().startsWith('emulator-')) throw new Error('Only t
 device.setDefaultTimeout(120000)
 const files = await readdir(resolve(root, 'dist/assets'))
 const runtimeAsset = files.find(name => name.startsWith('fullBackupRuntime-') && name.endsWith('.js'))
-const restoreStateAsset = files.find(name => name.startsWith('restoreState-') && name.endsWith('.js'))
-const settingsAsset = files.find(name => name.startsWith('settings-') && name.endsWith('.js'))
-if (!runtimeAsset || (!restoreStateAsset && !settingsAsset)) throw new Error('Missing matching production build')
+const appEntryAsset = files.find(name => name.startsWith('index-') && name.endsWith('.js'))
+if (!runtimeAsset || !appEntryAsset) throw new Error('Missing matching production build')
 const evaluate = (page, body) => bounded(page.evaluate(`(async () => { const stores = ${storeExpression}; ${body} })()`),'WebView evaluate',90000)
 const waitState = (page, body, options) => waitForStoreState(page,storeExpression,body,options)
 const waitReady = page => waitState(page,"return ['settings','weight','debt','mood','schedule','todo'].every(k=>stores.get(k)?.isDataLoaded)")
 const waitRestoreIdle = async page => {
-  await bounded(page.evaluate(`(async ({ primary, fallback }) => {
+  await bounded(page.evaluate(`(async () => {
     const resolveState = ${resolveRestoreState.toString()};
-    let entry = await import('/assets/' + (primary || fallback));
-    let state;
-    try {
-      state = resolveState(entry);
-    } catch (error) {
-      if (!fallback || primary === fallback) throw error;
-      entry = await import('/assets/' + fallback);
-      state = resolveState(entry);
-    }
-    window.__qaRestoreState = state;
-  })(${JSON.stringify({ primary: restoreStateAsset, fallback: settingsAsset })})`), 'Load actual restore state')
+    // Resolve the actual singleton through the app entry's explicit export. Vite may inline
+    // restoreState.js into index-*.js, so chunk-name probing is not a stable module contract.
+    const entry = await import('/assets/' + ${JSON.stringify(appEntryAsset)});
+    window.__qaRestoreState = resolveState(entry);
+  })()`), 'Load actual restore state')
   await waitState(page, 'return Boolean(window.__qaRestoreState)&&!window.__qaRestoreState.blocked&&!window.__qaRestoreState.busy', { polling: 250 })
 }
 const cleanupTransport = async () => {

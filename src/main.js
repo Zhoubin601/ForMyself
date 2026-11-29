@@ -63,3 +63,6 @@ probeRecovery().then(() => Promise.all([settings.loadAppearanceSettings(), setti
   performance.mark('app:appearance-ready')
   app.mount('#app')
 })
+
+// Expose the shared restore gate to the native acceptance harness without a window global.
+export { restoreState }
