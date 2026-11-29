@@ -53,7 +53,8 @@ public final class KanataDurableWriterPlugin extends Plugin {
                 SharedPreferences prefs = getContext().getSharedPreferences(CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
                 String value = prefs.getString(key, null);
                 JSObject out = new JSObject();
-                out.put("value", value);
+                // Match Capacitor Preferences: a missing key is represented as an explicit JSON null.
+        out.put("value", value == null ? JSObject.NULL : value);
                 call.resolve(out);
             } catch (Exception e) {
                 call.reject(e.getMessage(), extractCode(e));

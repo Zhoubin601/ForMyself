@@ -142,6 +142,7 @@ public class KanataM603R3WebViewWriterBarrierE2ETest {
                 .remove("my_master_password")
                 .remove("my_master_password_verifier_v1")
                 .remove("my_master_password_biometric_binding_v1")
+                .remove("my_kanata_recovery_encrypted_v1")
                 .commit();
     }
 
@@ -407,6 +408,23 @@ public class KanataM603R3WebViewWriterBarrierE2ETest {
         // ---- PART 1: Real MainActivity WebView full drain -> GATE -> reject -> SQLCipher restore -> FINALIZED -> reopen ----
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
             waitForVueAppMounted(scenario);
+
+            // Regression: KanataRepository.readRecovery() distinguishes null from undefined.
+            // The native bridge must preserve the Capacitor Preferences { value: null } contract.
+            assertNull("Synthetic recovery key must be absent before bridge null-contract check",
+                    ctx.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE)
+                            .getString("my_kanata_recovery_encrypted_v1", null));
+            JSONObject missingRecoveryPreference = evalAsyncJs(scenario,
+                    "(async () => {"
+                            + " const result = await window.Capacitor.Plugins.KanataDurableWriter.getPreference({ key: 'my_kanata_recovery_encrypted_v1' });"
+                            + " return { hasValue: Object.prototype.hasOwnProperty.call(result, 'value'), isNull: result.value === null };"
+                            + "})()",
+                    10_000L);
+            assertTrue("Missing native preference must retain an explicit value field: " + missingRecoveryPreference,
+                    missingRecoveryPreference.optBoolean("hasValue", false));
+            assertTrue("Missing native preference must resolve to JSON null: " + missingRecoveryPreference,
+                    missingRecoveryPreference.optBoolean("isNull", false));
+
             KanataM6RestoreBridgePlugin.setTestPickedDocument(safTarget, "r3e2e-target-42.kpb1");
             KanataM6RestoreBridgePlugin.clearCallTrace();
 
