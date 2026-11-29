@@ -93,13 +93,14 @@ export function createKanataStore(repository, id = 'kanata', { userId = 'user-lo
     }
     /** Encrypt before any asynchronous wait; never capture the password in deferred work.
      * @param {KanataData} value
+     * @param {unknown} [leaseOrToken]
      */
-    const persist = value => {
+    const persist = (value, leaseOrToken = null) => {
       activeWrites += 1
       hasPendingSave.value = true
       saveStatus.value = 'saving'
       let task
-      try { task = repository.write(value, password) }
+      try { task = repository.write(value, password, leaseOrToken) }
       catch (error) { task = Promise.reject(error) }
       return Promise.resolve(task).then(() => {
         writeError = ''
@@ -254,13 +255,13 @@ export function createKanataStore(repository, id = 'kanata', { userId = 'user-lo
       } finally {archiveBusy=false}
     }
 
-    const flush = async () => {
+    const flush = async (leaseOrToken = null) => {
       assertLoaded()
       if (persistenceSuspended) throw failure('KANATA_PERSISTENCE_SUSPENDED')
       if (reencryptRecoveryRequired) throw failure('KANATA_REENCRYPT_RECOVERY_REQUIRED')
       try {
-        if (writeError && !repository.getState().hasPendingSave) await persist(validateKanataData(data.value))
-        await repository.flush()
+        if (writeError && !repository.getState().hasPendingSave) await persist(validateKanataData(data.value), leaseOrToken)
+        await repository.flush(leaseOrToken)
         writeError = ''
       }
       catch (error) {

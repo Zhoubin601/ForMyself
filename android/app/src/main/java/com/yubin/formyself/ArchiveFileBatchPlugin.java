@@ -25,9 +25,10 @@ public class ArchiveFileBatchPlugin extends Plugin {
                     }
                     JSObject result = new JSObject();
                     if (hasMutation) {
-                        org.json.JSONArray executed = KanataDurableTxControl.executeOrdinaryWriteUnderFence(
+                        org.json.JSONArray executed = KanataDurableWriterCoordinator.executeFencedOrdinaryWrite(
                                 getContext(),
                                 KanataDurableTxControl.effectiveControlRoot(getContext()),
+                                "archive_file_batch:execute",
                                 false,
                                 () -> ArchiveFileBatchStore.execute(getContext().getFilesDir(), ops));
                         result.put("results", executed);

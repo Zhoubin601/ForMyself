@@ -17,6 +17,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(TodoPlugin.class);
         registerPlugin(ArchiveFileBatchPlugin.class);
         registerPlugin(KanataSqlitePlugin.class);
+        registerPlugin(KanataDurableWriterPlugin.class);
         registerPlugin(KanataRuntimeCapabilityPlugin.class);
         if (BuildConfig.KANATA_M2_SYNTHETIC && "com.yubin.formyself.m2qa".equals(getPackageName())) {
             try {

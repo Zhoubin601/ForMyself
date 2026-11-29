@@ -2,6 +2,7 @@ import { Directory, Encoding, Filesystem } from '@capacitor/filesystem'
 import { encryptPassphraseAes, decryptPassphraseAes } from '../../../shared/crypto/passphraseAes.js'
 import { sha256Text } from '../../../shared/crypto/sha256Text.js'
 import { preferenceStorage } from '../../../platform/storage/preferences.js'
+import { writerAdmission } from '../../../platform/storage/writerAdmission.js'
 import { assertKanataData } from '../domain/kanataValidation.js'
 import { createMessageArchiveRepository } from './messageArchiveRepository.js'
 import {createArchiveFilesystem} from '../../../platform/storage/archiveFileBatch.js'
@@ -131,35 +132,59 @@ export function createKanataRepository({ filesystem = Filesystem, journal = pref
     if (record.reencrypt !== undefined && typeof record.reencrypt !== 'boolean') throw problem('KANATA_RECOVERY_CORRUPTED')
     return { type: 'kanata-recovery', version: 1, ciphertext: record.ciphertext, baseFingerprint: record.baseFingerprint, reencrypt: record.reencrypt === true }
   }
-  const persistLatest = async () => {
+  const persistLatest = async (leaseOrToken = null) => {
     if (!pending) return
-    const candidate = pending
-    candidate.baseFingerprint = fingerprint
-    let journalFailure = ''
-    recoveryAvailable = false
+    const lease = writerAdmission.acquireLease({
+      scope: 'kanata_repository',
+      label: 'persistLatest',
+      kind: 'batch',
+      token: leaseOrToken,
+    })
     try {
-      const value = JSON.stringify(candidate)
-      await journal.set({ key: KANATA_RECOVERY_KEY, value })
-      if ((await journal.get({ key: KANATA_RECOVERY_KEY })).value !== value) throw problem('KANATA_RECOVERY_VERIFY_FAILED')
-      recoveryAvailable = true
-    } catch (error) { journalFailure = errorCode(error) }
-    try {
-      await saveEncrypted(candidate.ciphertext)
-      if (candidate.reencrypt) await writeVerified(KANATA_BACKUP_PATH, candidate.ciphertext)
+      const candidate = pending
+      candidate.baseFingerprint = fingerprint
+      let journalFailure = ''
+      recoveryAvailable = false
+      try {
+        const value = JSON.stringify(candidate)
+        await journal.set({ key: KANATA_RECOVERY_KEY, value }, lease)
+        if ((await journal.get({ key: KANATA_RECOVERY_KEY })).value !== value) throw problem('KANATA_RECOVERY_VERIFY_FAILED')
+        recoveryAvailable = true
+      } catch (error) {
+        if (error?.code === 'WRITER_ADMISSION_CLOSED') throw error
+        journalFailure = errorCode(error)
+      }
+      try {
+        await saveEncrypted(candidate.ciphertext)
+        if (candidate.reencrypt) await writeVerified(KANATA_BACKUP_PATH, candidate.ciphertext)
+      }
+      catch (error) {
+        saveError = 'KANATA_SAVE_FAILED'
+        throw problem(saveError, [errorCode(error), ...(journalFailure ? [journalFailure] : [])])
+      }
+      if (pending === candidate) pending = null
+      else if (pending) pending.baseFingerprint = fingerprint
+      // Failed removal cannot make an older record override this newer verified primary.
+      try { await journal.remove({ key: KANATA_RECOVERY_KEY }, lease); recoveryAvailable = false } catch { /* stale encrypted recovery remains */ }
+      if (!pending) saveError = ''
+    } finally {
+      lease.release()
     }
-    catch (error) {
-      saveError = 'KANATA_SAVE_FAILED'
-      throw problem(saveError, [errorCode(error), ...(journalFailure ? [journalFailure] : [])])
-    }
-    if (pending === candidate) pending = null
-    else if (pending) pending.baseFingerprint = fingerprint
-    // Failed removal cannot make an older record override this newer verified primary.
-    try { await journal.remove({ key: KANATA_RECOVERY_KEY }); recoveryAvailable = false } catch { /* stale encrypted recovery remains */ }
-    if (!pending) saveError = ''
   }
-  const queueCiphertext = ciphertext => {
+  const queueCiphertext = (ciphertext, leaseOrToken = null) => {
+    let lease
+    try {
+      lease = writerAdmission.acquireLease({
+        scope: 'kanata_repository',
+        label: 'queueCiphertext',
+        kind: 'batch',
+        token: leaseOrToken,
+      })
+    } catch (error) {
+      return Promise.reject(error)
+    }
     pending = { type: 'kanata-recovery', version: 1, baseFingerprint: fingerprint, ciphertext, reencrypt: false }
-    return enqueue(persistLatest)
+    return enqueue(() => persistLatest(lease)).finally(() => lease.release())
   }
   /** @param {string} password @returns {Promise<import('./kanataRepositoryTypes').KanataReadResult>} */
   const read = password => {
@@ -220,31 +245,41 @@ export function createKanataRepository({ filesystem = Filesystem, journal = pref
     }
     })
   }
-  /** @param {import('../domain/kanataTypes').KanataData} value @param {string} password */
-  const write = (value, password) => {
+  /** @param {import('../domain/kanataTypes').KanataData} value @param {string} password @param {unknown} [leaseOrToken] */
+  const write = (value, password, leaseOrToken = null) => {
     if (!loaded) return Promise.reject(problem('KANATA_NOT_LOADED'))
     if (reencrypting) return Promise.reject(problem('KANATA_REENCRYPT_IN_PROGRESS'))
     // Validation/encryption is synchronous. Only ciphertext is captured by asynchronous work.
-    return queueCiphertext(encryptKanataData(value, password))
+    return queueCiphertext(encryptKanataData(value, password), leaseOrToken)
   }
-  const retry = () => {
+  const retry = (leaseOrToken = null) => {
     if (!loaded || loadError) return Promise.reject(problem('KANATA_NOT_LOADED'))
-    return enqueue(persistLatest)
+    return enqueue(() => persistLatest(leaseOrToken))
   }
-  const flush = async () => {
+  const flush = async (leaseOrToken = null) => {
     await chain.catch(() => {})
     if (!loaded || loadError) throw problem('KANATA_NOT_LOADED')
-    if (pending) await retry()
+    if (pending) await retry(leaseOrToken)
     if (pending || saveError) throw problem(saveError || 'KANATA_PENDING_SAVE')
   }
   const scheduleReencrypt = ciphertext => {
+    let lease
+    try {
+      lease = writerAdmission.acquireLease({
+        scope: 'kanata_repository',
+        label: 'reencrypt',
+        kind: 'batch',
+      })
+    } catch (error) {
+      return Promise.reject(error)
+    }
     reencrypting = true
     const task = enqueue(async () => {
-      await persistLatest()
+      await persistLatest(lease)
       pending = { type: 'kanata-recovery', version: 1, baseFingerprint: fingerprint, ciphertext, reencrypt: true }
-      await persistLatest()
+      await persistLatest(lease)
     })
-    task.finally(() => { reencrypting = false }).catch(() => {})
+    task.finally(() => { reencrypting = false; lease.release() }).catch(() => {})
     return task
   }
   /** @param {import('../domain/kanataTypes').KanataData} value @param {string} password */

@@ -13,6 +13,19 @@
 
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { createKanataPortableRestoreCoordinator } from './kanataPortableRestoreCoordinator.js'
+import { writerAdmission as defaultWriterAdmission } from '../platform/storage/writerAdmission.js'
+import {
+  getNativeDurableWriterPlugin,
+  isNativeDurableWriterAvailable,
+} from '../platform/storage/nativeDurableWriter.js'
+
+const PRE_PERSISTENCE_READ_ONLY_CAS_CODES = new Set([
+  'CAS_SEQUENCE_MISMATCH',
+  'CAS_DIGEST_MISMATCH',
+  'CAS_OWNER_OR_EPOCH_MISMATCH',
+  'CAS_TXN_MISMATCH',
+  'CAS_EPOCH_STALE',
+])
 
 /** @type {any} */
 let cachedBridge = null
@@ -93,6 +106,9 @@ export async function pickNativeBackupDocument({
  *   synchronize?: () => Promise<unknown>,
  *   onPhase?: (phase: import('./contracts').RestoreCoordinatorPhase) => void,
  *   onNativeCall?: (method: string, meta?: Record<string, unknown>) => void,
+ *   drainApplicationStores?: (drainToken: object) => Promise<unknown>,
+ *   writerAdmission?: import('./contracts').WriterAdmissionCoordinator,
+ *   drainTimeoutMs?: number,
  *   capacitor?: typeof Capacitor,
  *   bridge?: any,
  * }} options
@@ -103,6 +119,9 @@ export function createSyntheticPortableRestoreCoordinator({
   synchronize = async () => {},
   onPhase,
   onNativeCall,
+  drainApplicationStores,
+  writerAdmission = defaultWriterAdmission,
+  drainTimeoutMs = 15000,
   capacitor = Capacitor,
   bridge = null,
 }) {
@@ -112,6 +131,56 @@ export function createSyntheticPortableRestoreCoordinator({
   const activeBridge = bridge || getNativeRestoreBridge()
   const trace = (/** @type {string} */ method, /** @type {Record<string, unknown>} */ meta = {}) => {
     try { onNativeCall?.(method, meta) } catch {}
+  }
+
+  /**
+   * Verify authoritative Native state is FINALIZED & READY (and activeGenerationId matches when specified)
+   * before allowing JS Writer Admission to reopen.
+   * @param {{ expectedActiveGenerationId?: string, expectedSeq?: number, expectedDigest?: string }} [expect]
+   */
+  const verifyNativeReadyForReopen = async (expect = {}) => {
+    trace('probeState', { purpose: 'verify_reopen' })
+    const probed = await activeBridge.probeState()
+    if (!probed || !probed.initialized || probed.blocked) {
+      return { allowed: false, reason: 'NATIVE_STILL_BLOCKED' }
+    }
+    if (probed.state !== 'FINALIZED') {
+      return { allowed: false, reason: 'NATIVE_NOT_FINALIZED_READY' }
+    }
+    if (probed.recoveryAction !== undefined && probed.recoveryAction !== 'READY') {
+      return { allowed: false, reason: 'NATIVE_NOT_FINALIZED_READY' }
+    }
+    if (probed.legacyInventory && probed.legacyInventory.clean === false) {
+      return { allowed: false, reason: 'LEGACY_INVENTORY_NOT_CLEAN' }
+    }
+    if (Array.isArray(probed.unconfirmed) && probed.unconfirmed.length > 0) {
+      return { allowed: false, reason: 'UNCONFIRMED_TASKS_PENDING' }
+    }
+    if (isNativeDurableWriterAvailable(capacitor)) {
+      const nativeWriterStatus = await getNativeDurableWriterPlugin().getAdmissionStatus()
+      if (!nativeWriterStatus || nativeWriterStatus.state !== 'OPEN') {
+        return { allowed: false, reason: 'NATIVE_WRITER_NOT_OPEN' }
+      }
+    }
+    if (
+      typeof expect.expectedActiveGenerationId === 'string'
+      && expect.expectedActiveGenerationId.length > 0
+      && probed.activeGenerationId !== undefined
+      && probed.activeGenerationId !== expect.expectedActiveGenerationId
+    ) {
+      return { allowed: false, reason: 'ACTIVE_GENERATION_ROUTE_MISMATCH' }
+    }
+    if (typeof expect.expectedSeq === 'number' && probed.sequence !== expect.expectedSeq) {
+      return { allowed: false, reason: 'PRE_GATE_SEQUENCE_CHANGED' }
+    }
+    if (
+      typeof expect.expectedDigest === 'string'
+      && expect.expectedDigest.length > 0
+      && probed.recordDigest !== expect.expectedDigest
+    ) {
+      return { allowed: false, reason: 'PRE_GATE_DIGEST_CHANGED' }
+    }
+    return { allowed: true, reason: 'VERIFIED_FINALIZED_ROUTE' }
   }
 
   /** @type {{ txnId: string, ownerId: string, epoch: number, sequence: number, recordDigest: string, preparedDigest: string, localMasterPassword: string, targetGenerationId: string, selectedGenerationId: string, decisionDirection: 'none' | 'previous' | 'target' } | null} */
@@ -167,12 +236,24 @@ export function createSyntheticPortableRestoreCoordinator({
     async inspect() {
       trace('probeState')
       const st = await activeBridge.probeState()
-      if (!st || !st.blocked) return null
-      return {
-        encrypted: JSON.stringify({ nativeControl: true, txnId: st.txnId || '', state: st.state || '' }),
-        committed: st.state === 'DECISION' && st.decisionDirection === 'target',
-        digest: st.preparedDigest || st.recordDigest || '',
+      const hasUnconfirmed = Array.isArray(st?.unconfirmed) && st.unconfirmed.length > 0
+      if (!st || !st.initialized || st.blocked || st.legacyInventory?.clean === false || hasUnconfirmed) {
+        return {
+          encrypted: JSON.stringify({ nativeControl: true, txnId: st?.txnId || '', state: st?.state || '' }),
+          committed: st?.state === 'DECISION' && st?.decisionDirection === 'target',
+          digest: st?.preparedDigest || st?.recordDigest || '',
+        }
       }
+      // Keep restoreState.blocked = true whenever JS Writer Admission remains Fail-Closed
+      // (e.g. after JS or Native WRITER_DRAIN_TIMEOUT before GATE persisted).
+      if (!writerAdmission.isOpen()) {
+        return {
+          encrypted: JSON.stringify({ nativeControl: true, txnId: '', state: 'WRITER_ADMISSION_CLOSED' }),
+          committed: false,
+          digest: '',
+        }
+      }
+      return null
     },
     async prepare(record, localMasterPassword) {
       if (!activeNativeTx) {
@@ -209,77 +290,117 @@ export function createSyntheticPortableRestoreCoordinator({
       if (expectedDigest && activeNativeTx.preparedDigest && expectedDigest !== activeNativeTx.preparedDigest) {
         throw Object.assign(new Error('RESTORE_COMMIT_MISMATCH'), { code: 'CAS_PREPARED_DIGEST_MISMATCH' })
       }
-      trace('authenticateAndIssueCapability', { operation: 'COMMIT_DECISION', generationId: activeNativeTx.targetGenerationId })
-      const cap = await activeBridge.authenticateAndIssueCapability({
-        localMasterPassword: activeNativeTx.localMasterPassword,
-        txnId: activeNativeTx.txnId,
-        participantId: 'kanata',
-        operation: 'COMMIT_DECISION',
-        generationId: activeNativeTx.targetGenerationId,
-        ownerId: activeNativeTx.ownerId,
-        epoch: activeNativeTx.epoch,
-      })
-      trace('commitDecision', { direction: 'target', generationId: activeNativeTx.targetGenerationId })
-      const decided = await activeBridge.commitDecision({
-        txnId: activeNativeTx.txnId,
-        ownerId: activeNativeTx.ownerId,
-        epoch: activeNativeTx.epoch,
-        expectedSeq: activeNativeTx.sequence,
-        expectedDigest: activeNativeTx.recordDigest,
-        preparedDigest: activeNativeTx.preparedDigest,
-        direction: 'target',
-        capability: cap,
-      })
-      activeNativeTx.sequence = decided.sequence
-      activeNativeTx.recordDigest = decided.recordDigest
-      activeNativeTx.decisionDirection = 'target'
-      activeNativeTx.selectedGenerationId = decided.activeGenerationId || activeNativeTx.targetGenerationId
+      try {
+        trace('authenticateAndIssueCapability', { operation: 'COMMIT_DECISION', generationId: activeNativeTx.targetGenerationId })
+        const cap = await activeBridge.authenticateAndIssueCapability({
+          localMasterPassword: activeNativeTx.localMasterPassword,
+          txnId: activeNativeTx.txnId,
+          participantId: 'kanata',
+          operation: 'COMMIT_DECISION',
+          generationId: activeNativeTx.targetGenerationId,
+          ownerId: activeNativeTx.ownerId,
+          epoch: activeNativeTx.epoch,
+        })
+        trace('commitDecision', { direction: 'target', generationId: activeNativeTx.targetGenerationId })
+        const decided = await activeBridge.commitDecision({
+          txnId: activeNativeTx.txnId,
+          ownerId: activeNativeTx.ownerId,
+          epoch: activeNativeTx.epoch,
+          expectedSeq: activeNativeTx.sequence,
+          expectedDigest: activeNativeTx.recordDigest,
+          preparedDigest: activeNativeTx.preparedDigest,
+          direction: 'target',
+          capability: cap,
+        })
+        activeNativeTx.sequence = decided.sequence
+        activeNativeTx.recordDigest = decided.recordDigest
+        activeNativeTx.decisionDirection = 'target'
+        activeNativeTx.selectedGenerationId = decided.activeGenerationId || activeNativeTx.targetGenerationId
+      } catch (err) {
+        if (activeNativeTx) activeNativeTx.localMasterPassword = ''
+        throw err
+      }
     },
     async abortPrepared(_expectedDigest, localMasterPassword) {
       // Pre-decision abort: converge undecided GATE or PREPARED to DECISION(previous) -> verify -> FINALIZED
       // without ever invoking legacy openRestoreRecord().
+      // If disk has no pending transaction (e.g. pre-GATE WRITER_DRAIN_TIMEOUT), do NOT auto-reopen
+      // a Fail-Closed writer barrier here; keep blocked until explicit authoritative recovery/verification.
+      if (!activeNativeTx) {
+        const preCheck = await activeBridge.probeState()
+        if (preCheck && preCheck.initialized && !preCheck.blocked && !writerAdmission.isOpen()) {
+          throw Object.assign(new Error('WRITER_ADMISSION_CLOSED'), { code: 'WRITER_ADMISSION_CLOSED' })
+        }
+      }
       const owner = getOwnerIdentity()
       const pwd = localMasterPassword || activeNativeTx?.localMasterPassword || ''
+      if (activeNativeTx) activeNativeTx.localMasterPassword = ''
       trace('recoverAuthoritative', { reason: 'pre_commit_abort' })
-      const aborted = await activeBridge.recoverAuthoritative({
-        localMasterPassword: pwd,
-        ownerId: owner?.ownerId || activeNativeTx?.ownerId || 'pre-commit-abort',
-      })
-      activeNativeTx = null
+      let aborted
+      try {
+        aborted = await activeBridge.recoverAuthoritative({
+          localMasterPassword: pwd,
+          ownerId: owner?.ownerId || activeNativeTx?.ownerId || 'pre-commit-abort',
+        })
+      } finally {
+        activeNativeTx = null
+      }
       if (!aborted || aborted.recovered !== true || aborted.blocked !== false) {
         throw Object.assign(new Error('RESTORE_PRE_COMMIT_ABORT_FAILED'), { code: 'ROLLBACK_FAILED' })
+      }
+      const reopened = await writerAdmission.reopenAfterVerifiedReady(() => (
+        verifyNativeReadyForReopen({ expectedActiveGenerationId: aborted.activeGenerationId || '' })
+      ))
+      if (!reopened.reopened) {
+        throw Object.assign(new Error('WRITER_ADMISSION_REOPEN_REFUSED'), { code: 'ROLLBACK_FAILED' })
       }
     },
     async clear() {
       if (!activeNativeTx) return
-      trace('authenticateAndIssueCapability', { operation: 'FINALIZE', generationId: activeNativeTx.selectedGenerationId })
-      const cap = await activeBridge.authenticateAndIssueCapability({
-        localMasterPassword: activeNativeTx.localMasterPassword,
-        txnId: activeNativeTx.txnId,
-        participantId: 'kanata',
-        operation: 'FINALIZE',
-        generationId: activeNativeTx.selectedGenerationId,
-        ownerId: activeNativeTx.ownerId,
-        epoch: activeNativeTx.epoch,
-      })
-      trace('finalizeTransaction', { txnId: activeNativeTx.txnId, direction: activeNativeTx.decisionDirection })
-      const fin = await activeBridge.finalizeTransaction({
-        txnId: activeNativeTx.txnId,
-        ownerId: activeNativeTx.ownerId,
-        epoch: activeNativeTx.epoch,
-        expectedSeq: activeNativeTx.sequence,
-        expectedDigest: activeNativeTx.recordDigest,
-        preparedDigest: activeNativeTx.preparedDigest,
-        gcRetired: false, // Deferred to finalizeArtifacts so cleanup failures remain decoupled from FINALIZED!
-        capability: cap,
-      })
-      activeNativeTx.sequence = fin.sequence
-      activeNativeTx.recordDigest = fin.recordDigest
-      activeNativeTx = null
+      const tx = activeNativeTx
+      const expectedActiveGenId = tx.selectedGenerationId
+      let committedActiveGenId = expectedActiveGenId
+      try {
+        trace('authenticateAndIssueCapability', { operation: 'FINALIZE', generationId: expectedActiveGenId })
+        const cap = await activeBridge.authenticateAndIssueCapability({
+          localMasterPassword: tx.localMasterPassword,
+          txnId: tx.txnId,
+          participantId: 'kanata',
+          operation: 'FINALIZE',
+          generationId: expectedActiveGenId,
+          ownerId: tx.ownerId,
+          epoch: tx.epoch,
+        })
+        trace('finalizeTransaction', { txnId: tx.txnId, direction: tx.decisionDirection })
+        const fin = await activeBridge.finalizeTransaction({
+          txnId: tx.txnId,
+          ownerId: tx.ownerId,
+          epoch: tx.epoch,
+          expectedSeq: tx.sequence,
+          expectedDigest: tx.recordDigest,
+          preparedDigest: tx.preparedDigest,
+          gcRetired: false, // Deferred to finalizeArtifacts so cleanup failures remain decoupled from FINALIZED!
+          capability: cap,
+        })
+        tx.sequence = fin.sequence
+        tx.recordDigest = fin.recordDigest
+        committedActiveGenId = fin.activeGenerationId || expectedActiveGenId
+      } finally {
+        tx.localMasterPassword = ''
+        activeNativeTx = null
+      }
+      // Reopen JS Writer Admission ONLY after verifying authoritative FINALIZED head + active generation route.
+      const reopened = await writerAdmission.reopenAfterVerifiedReady(() => (
+        verifyNativeReadyForReopen({ expectedActiveGenerationId: committedActiveGenId })
+      ))
+      if (!reopened.reopened) {
+        throw Object.assign(new Error('FINALIZED_ROUTE_VERIFICATION_FAILED'), { code: 'TX_CONTROL_BLOCKED' })
+      }
     },
     async resolveRecovery(localMasterPassword) {
       // R01.7: Native cold-start recovery driven through RestoreCoordinator.recover()
       // (prepareDecisionForRecovery -> apply(selected) -> clear(FINALIZED)), NEVER openRestoreRecord!
+      writerAdmission.markClosed('cold_start_recovery')
       const owner = getOwnerIdentity()
       trace('prepareRecoveryDecision')
       const plan = await activeBridge.prepareRecoveryDecision({
@@ -288,6 +409,12 @@ export function createSyntheticPortableRestoreCoordinator({
       })
       if (plan?.alreadyFinalized === true) {
         activeNativeTx = null
+        const reopened = await writerAdmission.reopenAfterVerifiedReady(() => (
+          verifyNativeReadyForReopen({ expectedActiveGenerationId: plan.activeGenerationId || '' })
+        ))
+        if (!reopened.reopened) {
+          throw Object.assign(new Error('FINALIZED_ROUTE_VERIFICATION_FAILED'), { code: 'TX_CONTROL_BLOCKED' })
+        }
         return { direction: /** @type {'none'} */ ('none'), alreadyFinalized: true }
       }
       /** @type {'previous' | 'target'} */
@@ -342,6 +469,18 @@ export function createSyntheticPortableRestoreCoordinator({
       })
     },
     async prepareWriteDrain({ ownerId = 'ui-owner', epoch = 1 } = {}) {
+      // Stage 5 unified order:
+      // 1) Atomically close JS Writer Admission (OPEN -> CLOSING), flush accepted pending store queues,
+      //    wait deterministically for all JS leases to reach 0, and enter CLOSED.
+      //    If drain fails or times out: NEVER persist Native GATE and stay Fail-Closed!
+      trace('jsWriterAdmissionCloseAndDrain', { ownerId })
+      await writerAdmission.closeAndDrain({
+        reason: 'portable_restore_prepare',
+        timeoutMs: drainTimeoutMs,
+        extraDrainHooks: typeof drainApplicationStores === 'function' ? [drainApplicationStores] : [],
+      })
+
+      // 2) Probe authoritative Native head while JS Writer Admission stays CLOSED.
       trace('probeState')
       const probed = await activeBridge.probeState()
       if (!probed || !probed.initialized) {
@@ -350,15 +489,39 @@ export function createSyntheticPortableRestoreCoordinator({
       if (probed.blocked) {
         throw Object.assign(new Error('RESTORE_RECOVERY_REQUIRED'), { code: 'RESTORE_RECOVERY_REQUIRED' })
       }
+
+      // 3) Enter Native GATE (which atomically closes & drains Native Writer + SQLite Admission,
+      //    captures previous generation, and persists durable GATE).
       trace('beginGateAndDrain', { ownerId })
-      const gated = await activeBridge.beginGateAndDrain({
-        txnId: `txn-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`,
-        ownerId,
-        epoch: Math.max((probed.epoch || 0) + 1, epoch || 1),
-        expectedSeq: probed.sequence,
-        expectedDigest: probed.recordDigest,
-        inputDigest: '',
-      })
+      let gated
+      try {
+        gated = await activeBridge.beginGateAndDrain({
+          txnId: `txn-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`,
+          ownerId,
+          epoch: Math.max((probed.epoch || 0) + 1, epoch || 1),
+          expectedSeq: probed.sequence,
+          expectedDigest: probed.recordDigest,
+          inputDigest: '',
+        })
+      } catch (gateError) {
+        // Pre-GATE failure rule (BLOCKER-3 / JS-13):
+        // ONLY reopen JS Writer Admission for explicit pre-persistence read-only CAS rejections
+        // where BOTH authoritative disk readback proves unchanged READY at (expectedSeq, expectedDigest)
+        // AND Native Writer Admission itself has verified & reopened to OPEN.
+        // Drain timeouts (WRITER_DRAIN_TIMEOUT) or I/O failures stay strictly CLOSED (zero JS/Native split-brain!).
+        const errCode = (gateError && typeof gateError === 'object' && 'code' in gateError && typeof gateError.code === 'string')
+          ? gateError.code
+          : ''
+        if (PRE_PERSISTENCE_READ_ONLY_CAS_CODES.has(errCode)) {
+          await writerAdmission.reopenAfterVerifiedReady(() => (
+            verifyNativeReadyForReopen({
+              expectedSeq: probed.sequence,
+              expectedDigest: probed.recordDigest,
+            })
+          )).catch(() => {})
+        }
+        throw gateError
+      }
       activeNativeTx = {
         txnId: gated.txnId,
         ownerId: gated.ownerId,
@@ -382,21 +545,26 @@ export function createSyntheticPortableRestoreCoordinator({
       if (!activeNativeTx || !descriptor || descriptor.absent) return
       // Under `decision_then_apply`, this runs strictly AFTER durable DECISION!
       const chosenGenId = activeNativeTx.selectedGenerationId || descriptor.generationId
-      trace('authenticateAndIssueCapability', { operation: 'APPLY_GENERATION', generationId: chosenGenId })
-      const cap = await activeBridge.authenticateAndIssueCapability({
-        localMasterPassword: activeNativeTx.localMasterPassword,
-        txnId: activeNativeTx.txnId,
-        participantId: 'kanata',
-        operation: 'APPLY_GENERATION',
-        generationId: chosenGenId,
-        ownerId: activeNativeTx.ownerId,
-        epoch: activeNativeTx.epoch,
-      })
-      trace('verifyAndApplyGeneration', { generationId: chosenGenId })
-      await activeBridge.verifyAndApplyGeneration({
-        localMasterPassword: activeNativeTx.localMasterPassword,
-        capability: cap,
-      })
+      try {
+        trace('authenticateAndIssueCapability', { operation: 'APPLY_GENERATION', generationId: chosenGenId })
+        const cap = await activeBridge.authenticateAndIssueCapability({
+          localMasterPassword: activeNativeTx.localMasterPassword,
+          txnId: activeNativeTx.txnId,
+          participantId: 'kanata',
+          operation: 'APPLY_GENERATION',
+          generationId: chosenGenId,
+          ownerId: activeNativeTx.ownerId,
+          epoch: activeNativeTx.epoch,
+        })
+        trace('verifyAndApplyGeneration', { generationId: chosenGenId })
+        await activeBridge.verifyAndApplyGeneration({
+          localMasterPassword: activeNativeTx.localMasterPassword,
+          capability: cap,
+        })
+      } catch (err) {
+        if (activeNativeTx) activeNativeTx.localMasterPassword = ''
+        throw err
+      }
     },
     async finalizeArtifacts({ previous }) {
       if (previous && !previous.absent && previous.generationId) {

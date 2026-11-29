@@ -1,6 +1,7 @@
 import { Capacitor } from '@capacitor/core'
 import { restoreJournal } from './platform/storage/restoreJournal.js'
 import { restoreState } from './platform/storage/restoreState.js'
+import { writerAdmission } from './platform/storage/writerAdmission.js'
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
@@ -15,16 +16,20 @@ app.use(pinia)
 const settings = useSettingsStore(pinia)
 const auth = useAuthStore(pinia)
 restoreState.blocked = true
+writerAdmission.markClosed('boot_probe')
 const probeRecovery = async () => {
   try {
     let blocked = false
+    const hasSyntheticBridge = Capacitor.getPlatform() === 'android'
+      && Capacitor.isPluginAvailable('KanataM6RestoreBridge')
     // R03.7 / H-05: In the isolated candidate build, ALWAYS run the Native read-only 5-path
     // inventory + authoritative head probe FIRST so legacy `restoreJournal.inspect()` can NEVER
     // silently delete orphan markers (`restore-v1.commit` / `restore-v1.tmp`) before inspection!
-    if (Capacitor.getPlatform() === 'android' && Capacitor.isPluginAvailable('KanataM6RestoreBridge')) {
+    if (hasSyntheticBridge) {
       const { probeNativeDurableControlState } = await import('./application/kanataSyntheticRestoreWiring.js')
       const nativeState = await probeNativeDurableControlState()
-      if (!nativeState || nativeState.blocked || nativeState.legacyInventory?.clean === false) {
+      const hasUnconfirmed = Array.isArray(nativeState?.unconfirmed) && nativeState.unconfirmed.length > 0
+      if (!nativeState || nativeState.blocked || nativeState.legacyInventory?.clean === false || hasUnconfirmed) {
         blocked = true
       } else {
         blocked = false
@@ -34,8 +39,24 @@ const probeRecovery = async () => {
       blocked = Boolean(await restoreJournal.inspect())
     }
     restoreState.blocked = blocked
-    if (restoreState.blocked) restoreState.message = '检测到未完成的数据恢复，请验证身份后继续。'
-  } catch { restoreState.blocked = true; restoreState.message = '恢复记录无法读取，请保留应用数据并重试。' }
+    if (restoreState.blocked) {
+      restoreState.message = '检测到未完成的数据恢复，请验证身份后继续。'
+      if (hasSyntheticBridge) {
+        writerAdmission.markClosed('boot_recovery_required')
+      } else {
+        // Legacy JSON restore (`RestoreCoordinator.recover()`) uses `restoreState.blocked` to block
+        // ordinary UI writes while `apply(target)` replays through `preferenceStorage` / stores.
+        // Reopen JS writerAdmission here so legacy cold-start recovery never deadlocks on ordinary APK/Web.
+        await writerAdmission.reopenAfterVerifiedReady(() => ({ allowed: true, reason: 'LEGACY_RESTORE_GATE_ACTIVE' }))
+      }
+    } else {
+      await writerAdmission.reopenAfterVerifiedReady(() => ({ allowed: true, reason: 'BOOT_PROBE_CLEAN' }))
+    }
+  } catch {
+    restoreState.blocked = true
+    writerAdmission.markClosed('boot_probe_failed')
+    restoreState.message = '恢复记录无法读取，请保留应用数据并重试。'
+  }
 }
 probeRecovery().then(() => Promise.all([settings.loadAppearanceSettings(), settings.loadSecuritySettings(), auth.loadAuthData({ checkBiometric: false })])).then(() => {
   if (!settings.requireAppUnlock) auth.enterWithoutUnlock()

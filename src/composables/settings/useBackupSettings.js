@@ -65,6 +65,18 @@ export function useBackupSettings() {
 
   const backupTypeOptions = BACKUP_TYPE_OPTIONS
 
+  const drainLoadedApplicationStores = async (drainToken = null) => {
+    // Settings, StorePersistence, Vault, and Todo each execute their own registered drain hooks
+    // with the unforgeable drainToken inside writerAdmission.closeAndDrain().
+    // Forward drainToken to loaded chatStore so any pending ciphertext flushes during CLOSING.
+    const tasks = []
+    if (todoStore.isDataLoaded) tasks.push(todoStore.flush())
+    if (chatStore.isDataLoaded) tasks.push(chatStore.flush(drainToken))
+    const results = await Promise.allSettled(tasks)
+    const firstFailure = results.find(item => item.status === 'rejected')
+    if (firstFailure) throw firstFailure.reason
+  }
+
   let portableCoordinator = null
   let portableRestore = null
   if (retainedPortableSession) {
@@ -85,6 +97,7 @@ export function useBackupSettings() {
         sessionRevision: authStore.sessionRevision,
         epoch: protectedAccess.revision,
       }),
+      drainApplicationStores: drainLoadedApplicationStores,
       synchronize: async () => {
         await syncReminderNotifications(settingsStore.notificationSettings, {
           personalizedBodies: getPersonalizedReminderBodies(settingsStore.notificationAiContent)

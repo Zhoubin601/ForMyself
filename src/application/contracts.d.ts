@@ -58,14 +58,56 @@ export interface BackupParticipant {
   import?(value: unknown, options: { overwrite: boolean }): unknown
   synchronize?(): unknown
 }
+export type WriterAdmissionState = 'OPEN' | 'CLOSING' | 'CLOSED'
+export interface WriterLease {
+  readonly leaseId: string
+  readonly scope: string
+  readonly label: string
+  readonly kind: 'write' | 'batch'
+  readonly barrierEpoch: number
+  readonly token: object
+  isReleased(): boolean
+  release(): void
+}
+export interface WriterAdmissionCoordinator {
+  getState(): WriterAdmissionState
+  isOpen(): boolean
+  getBarrierEpoch(): number
+  getActiveLeaseCount(): number
+  getActiveLeaseSnapshots(): readonly Readonly<{
+    leaseId: string
+    scope: string
+    label: string
+    kind: 'write' | 'batch'
+    barrierEpoch: number
+  }>[]
+  getLastCloseReason(): string
+  getLastError(): unknown
+  isValidDrainToken(token: unknown): boolean
+  isValidLeaseToken(token: unknown): boolean
+  acquireLease(options?: { scope?: string; label?: string; kind?: 'write' | 'batch'; token?: unknown }): WriterLease
+  withWriteLease<T>(meta: { scope?: string; label?: string; token?: unknown }, fn: (lease: WriterLease) => Promise<T> | T): Promise<T>
+  withBatchLease<T>(meta: { scope?: string; label?: string; token?: unknown }, fn: (lease: WriterLease) => Promise<T> | T): Promise<T>
+  registerDrainHook(id: string, hook: (drainToken: object) => Promise<unknown> | unknown): () => void
+  closeAndDrain(options?: {
+    reason?: string
+    timeoutMs?: number
+    extraDrainHooks?: Array<(drainToken: object) => Promise<unknown> | unknown>
+  }): Promise<{ state: WriterAdmissionState; barrierEpoch: number; drained: boolean }>
+  markClosed(reason?: string): void
+  reopenAfterVerifiedReady(
+    verifyAuthoritativeReady: () => Promise<boolean | { allowed: boolean; reason?: string }> | boolean | { allowed: boolean; reason?: string },
+  ): Promise<{ reopened: boolean; state: WriterAdmissionState; barrierEpoch: number; reason: string }>
+}
+
 export interface PreferenceDriver {
   get(options: { key: string }): Promise<{ value: string | null }>
-  set(options: { key: string; value: string }): Promise<unknown>
-  remove?(options: { key: string }): Promise<unknown>
+  set(options: { key: string; value: string }, leaseOrToken?: unknown): Promise<unknown>
+  remove?(options: { key: string }, leaseOrToken?: unknown): Promise<unknown>
   flush?(): Promise<unknown>
 }
 export interface PreferenceRepository extends PreferenceDriver {
-  remove(options: { key: string }): Promise<unknown>
+  remove(options: { key: string }, leaseOrToken?: unknown): Promise<unknown>
   flush(): Promise<void>
 }
 export interface LifecycleParticipant {

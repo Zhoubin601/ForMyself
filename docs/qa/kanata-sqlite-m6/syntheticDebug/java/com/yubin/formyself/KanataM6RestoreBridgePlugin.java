@@ -54,6 +54,7 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         OVERRIDE_CONTROL_ROOT = controlRoot;
         KanataDurableTxControl.setTestControlRootOverride(controlRoot);
         KanataSqlitePlugin.resetAdmissionForSyntheticTest();
+        KanataDurableWriterCoordinator.resetForSyntheticTest();
     }
 
     public static void setTestPickedDocument(Uri uri, String name) {
@@ -167,6 +168,9 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                         getContext(), root, kb, KanataDurableTxControl.FaultInjector.NONE);
                 if (KanataSqlitePlugin.getAdmissionState() == KanataSqlitePlugin.AdmissionState.UNINITIALIZED) {
                     KanataSqlitePlugin.initializeAdmissionFromAuthoritativeState(getContext(), root, kb);
+                }
+                if (KanataDurableWriterCoordinator.getAdmissionState() == KanataDurableWriterCoordinator.AdmissionState.UNINITIALIZED) {
+                    KanataDurableWriterCoordinator.initializeFromAuthoritativeState(getContext(), root, kb);
                 }
                 List<KanataM6StagingRestoreEngine.UnconfirmedEntry> unconfirmed =
                         KanataM6StagingRestoreEngine.inspectUnconfirmedTasks(new File(root, "unconfirmed-journals"));
@@ -338,9 +342,12 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         boolean drainCompleted = false;
         boolean persistenceAttempted = false;
         try {
-            // 1) Atomically close new ordinary SQLite admission BEFORE draining (I-01 / I-04).
+            // 1) Atomically close BOTH Native Writer (Preferences/Credentials/Todo/Reminder/Widget)
+            //    and Native SQLite admission BEFORE draining (I-01 / I-04 / R03-02 / R03-03).
+            KanataDurableWriterCoordinator.closeAdmission();
             KanataSqlitePlugin.closeAdmission();
-            // 2) Wait deterministically on Condition for in-flight operations to finish (no sleep).
+            // 2) Wait deterministically on Condition for all in-flight Native writers and SQLite ops to finish (no sleep).
+            KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
             KanataSqlitePlugin.awaitInFlightOperationsDrained();
             // 3) Revoke leases, safely rollback/close all active SQLite instances, and enter CLOSED.
             KanataSqlitePlugin.drainAndRevokeAllInstances();
@@ -408,12 +415,16 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                     false, 0L, kb, fi);
         } catch (Exception e) {
             // I-06 Fail-Closed:
-            // - Drain timeout / drain failure -> NEVER reopen.
+            // - Drain timeout / drain failure -> NEVER reopen; force Native Writer CLOSED.
             // - GATE persistence I/O failure or ambiguous outcome -> NEVER reopen.
             // - Only pure pre-persistence read-only CAS rejections whose disk state is verified
             //   unchanged READY at (expectedSeq, expectedDigest) with valid active route may reopen.
-            if (drainCompleted && (!persistenceAttempted || isPrePersistenceReadOnlyRejection(e))) {
+            if (!drainCompleted) {
+                KanataDurableWriterCoordinator.markClosed();
+                KanataSqlitePlugin.closeAdmission();
+            } else if (!persistenceAttempted || isPrePersistenceReadOnlyRejection(e)) {
                 KanataSqlitePlugin.reopenIfVerifiedUnchangedReady(context, root, expectedSeq, expectedDigest, kb);
+                KanataDurableWriterCoordinator.reopenIfVerifiedUnchangedReady(context, root, expectedSeq, expectedDigest, kb);
             }
             throw e;
         }
@@ -660,11 +671,18 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                         KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
                         KanataDurableTxControl.FaultInjector.NONE);
 
-                // I-05 / 4.5: Reopen ordinary SQLite admission ONLY after FINALIZED is persisted
+                // I-05 / 4.5: Reopen ordinary SQLite & Native Writer admission ONLY after FINALIZED is persisted
                 // and active generation routing is verified on disk!
                 KanataSqlitePlugin.reopenAfterVerifiedFinalized(
                         getContext(), root, fin.activeGenerationId,
                         KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE);
+                if (!KanataDurableWriterCoordinator.reopenAfterVerifiedFinalized(
+                        getContext(), root, fin.activeGenerationId,
+                        KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE)) {
+                    throw new KanataDurableTxControl.TxControlException(
+                            "WRITER_ADMISSION_REOPEN_FAILED",
+                            "Failed to reopen Native writer admission after FINALIZED");
+                }
 
                 // F04: Separate GC cleanup outcome from FINALIZED commit success!
                 String cleanupError = "";
@@ -728,12 +746,19 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                         || "BLOCKED_LEGACY_CONFLICT".equals(st.recoveryAction)
                         || "BLOCKED_LEGACY_PENDING".equals(st.recoveryAction)) {
                     KanataSqlitePlugin.closeAdmission();
+                    KanataDurableWriterCoordinator.closeAdmission();
                     throw new KanataDurableTxControl.TxControlException(st.reasonCode,
                             "Authoritative control state cannot auto-converge: " + st.recoveryAction);
                 }
                 if ("READY".equals(st.recoveryAction)) {
                     KanataSqlitePlugin.reopenAfterVerifiedFinalized(
                             getContext(), root, st.headRecord.activeGenerationId, kb);
+                    if (!KanataDurableWriterCoordinator.reopenAfterVerifiedFinalized(
+                            getContext(), root, st.headRecord.activeGenerationId, kb)) {
+                        throw new KanataDurableTxControl.TxControlException(
+                                "WRITER_ADMISSION_REOPEN_FAILED",
+                                "Failed to reopen Native writer admission on READY head");
+                    }
                     JSONObject out = st.toJson();
                     out.put("alreadyFinalized", true);
                     out.put("direction", "none");
@@ -741,10 +766,12 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                     return;
                 }
                 KanataSqlitePlugin.closeAdmission();
+                KanataDurableWriterCoordinator.closeAdmission();
                 if (!KanataM6GenerationStore.verifyRecoveryPassword(root, localMasterPassword)) {
                     throw new KanataDurableTxControl.TxControlException("AUTH_FAILED",
                             "Recovery password verification failed");
                 }
+                KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
                 KanataSqlitePlugin.awaitInFlightOperationsDrained();
                 KanataSqlitePlugin.drainAndRevokeAllInstances();
                 KanataDurableTxControl.ControlRecord cur = st.headRecord;
@@ -840,6 +867,7 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                 || "BLOCKED_LEGACY_CONFLICT".equals(st.recoveryAction)
                 || "BLOCKED_LEGACY_PENDING".equals(st.recoveryAction)) {
             KanataSqlitePlugin.closeAdmission();
+            KanataDurableWriterCoordinator.closeAdmission();
             throw new KanataDurableTxControl.TxControlException(st.reasonCode,
                     "Authoritative control state cannot auto-converge: " + st.recoveryAction);
         }
@@ -847,14 +875,21 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         if ("READY".equals(st.recoveryAction)) {
             KanataSqlitePlugin.reopenAfterVerifiedFinalized(
                     context, controlRoot, st.headRecord.activeGenerationId, kb);
+            if (!KanataDurableWriterCoordinator.reopenAfterVerifiedFinalized(
+                    context, controlRoot, st.headRecord.activeGenerationId, kb)) {
+                throw new KanataDurableTxControl.TxControlException(
+                        "WRITER_ADMISSION_REOPEN_FAILED",
+                        "Failed to reopen Native writer admission on READY head");
+            }
             JSONObject out = st.toJson();
             out.put("recovered", true);
             out.put("convergedDirection", "none");
             return out;
         }
 
-        // Ensure ordinary SQLite admission stays strictly closed during cold-start recovery (I-07).
+        // Ensure ordinary SQLite & Native Writer admission stay strictly closed during cold-start recovery (I-07).
         KanataSqlitePlugin.closeAdmission();
+        KanataDurableWriterCoordinator.closeAdmission();
 
         // 2) Recovery-dedicated authentication bypassing Vault / legacy Kanata / Settings (B-01).
         if (!KanataM6GenerationStore.verifyRecoveryPassword(controlRoot, localMasterPassword)) {
@@ -862,7 +897,8 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                     "Recovery password verification failed");
         }
 
-        // 3) Drain all active SQLite workers deterministically before taking over.
+        // 3) Drain all active Native writers and SQLite workers deterministically before taking over.
+        KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
         KanataSqlitePlugin.awaitInFlightOperationsDrained();
         KanataSqlitePlugin.drainAndRevokeAllInstances();
 
@@ -953,9 +989,14 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                     cur.kind, cur.scope, cur.participants, false, 0L,
                     kb, KanataDurableTxControl.FaultInjector.NONE);
 
-            // I-05 / 4.5: Reopen ordinary SQLite admission ONLY after FINALIZED is persisted
+            // I-05 / 4.5: Reopen ordinary SQLite & Native Writer admission ONLY after FINALIZED is persisted
             // and active generation routing is verified on disk!
             KanataSqlitePlugin.reopenAfterVerifiedFinalized(context, controlRoot, cur.activeGenerationId, kb);
+            if (!KanataDurableWriterCoordinator.reopenAfterVerifiedFinalized(context, controlRoot, cur.activeGenerationId, kb)) {
+                throw new KanataDurableTxControl.TxControlException(
+                        "WRITER_ADMISSION_REOPEN_FAILED",
+                        "Failed to reopen Native writer admission after recovery FINALIZED");
+            }
 
             // Safe post-FINALIZED GC of unreferenced non-active generation
             KanataDurableTxControl.GenerationRegistration retired =

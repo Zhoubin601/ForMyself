@@ -1,12 +1,13 @@
 import { createAppNavigation } from '../application/appNavigation.js'
 import { moduleRegistry } from '../application/moduleRegistry.js'
 import { restoreState } from '../platform/storage/restoreState.js'
+import { writerAdmission } from '../platform/storage/writerAdmission.js'
 import { normalizeCommonNotes } from '../services/commonNotes.js'
 import { normalizeBackgroundEffects } from '../services/backgroundSettings.js'
 import { buildComponentCssVariables, decodeBackground, normalizeComponentTransparency } from '../services/componentAppearance.js'
 import { appToast } from '../services/uiFeedback.js'
 import { defineStore } from 'pinia'
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, getCurrentScope, onScopeDispose } from 'vue'
 import { Capacitor } from '@capacitor/core'
 import { preferenceStorage as Preferences } from '../platform/storage/preferences.js'
 import { STORAGE_KEYS } from '../platform/storage/keys.js'
@@ -84,22 +85,52 @@ export const useSettingsStore = defineStore('settings', () => {
   const weightChangeThreshold = ref(1)
   const pendingPreferenceWrites = new Map()
   const pendingPreferenceTimers = new Map()
+  const inFlightPreferenceFlushes = new Map()
   let pendingApiKey = null
   let apiKeyWritePromise = null
   let apiKeyRevision = 0
 
-  const flushPreferenceWrite = async key => {
-    if (restoreState.blocked) return
+  const isAuthorizedSettingsToken = token => Boolean(
+    token && (writerAdmission.isValidDrainToken(token) || writerAdmission.isValidLeaseToken(token?.token ?? token)),
+  )
+
+  const flushPreferenceWriteInternal = async (key, token = null) => {
+    const authorizedDrain = Boolean(token && writerAdmission.isValidDrainToken(token))
+    const authorized = isAuthorizedSettingsToken(token)
+    if (restoreState.blocked && !authorized) return
+    const existingFlight = inFlightPreferenceFlushes.get(key)
+    if (existingFlight) {
+      if (authorizedDrain) {
+        await existingFlight.catch(() => {})
+      } else {
+        await existingFlight
+      }
+    }
     const pending = pendingPreferenceWrites.get(key)
-    if (!pending) return
+    if (pending === undefined) return
     const timer = pendingPreferenceTimers.get(key)
     if (timer) globalThis.clearTimeout(timer)
     pendingPreferenceTimers.delete(key)
-    pendingPreferenceWrites.delete(key)
-    await Preferences.set({ key, value: pending })
+    const writeTask = (async () => {
+      await Preferences.set({ key, value: pending }, token)
+      if (pendingPreferenceWrites.get(key) === pending) {
+        pendingPreferenceWrites.delete(key)
+      }
+    })().finally(() => {
+      if (inFlightPreferenceFlushes.get(key) === writeTask) {
+        inFlightPreferenceFlushes.delete(key)
+      }
+    })
+    inFlightPreferenceFlushes.set(key, writeTask)
+    await writeTask
+    if (pendingPreferenceWrites.has(key)) {
+      await flushPreferenceWriteInternal(key, token)
+    }
   }
+  const flushPreferenceWrite = key => flushPreferenceWriteInternal(key, null)
+
   const queuePreferenceWrite = (key, value, delay = 300) => {
-    if (!isDataLoaded.value || restoreState.blocked) return
+    if (!isDataLoaded.value || restoreState.blocked || !writerAdmission.isOpen()) return
     pendingPreferenceWrites.set(key, value)
     const previous = pendingPreferenceTimers.get(key)
     if (previous) globalThis.clearTimeout(previous)
@@ -107,11 +138,17 @@ export const useSettingsStore = defineStore('settings', () => {
       flushPreferenceWrite(key).catch(error => console.warn(`保存设置 ${key} 失败`, error))
     }, delay))
   }
-  const flushApiKeyWrite = async () => {
-    if (restoreState.blocked) return
+  const flushApiKeyWriteInternal = async (token = null) => {
+    const authorizedDrain = Boolean(token && writerAdmission.isValidDrainToken(token))
+    const authorized = isAuthorizedSettingsToken(token)
+    if (restoreState.blocked && !authorized) return
     if (apiKeyWritePromise) {
-      await apiKeyWritePromise
-      if (pendingApiKey !== null) await flushApiKeyWrite()
+      if (authorizedDrain) {
+        await apiKeyWritePromise.catch(() => {})
+      } else {
+        await apiKeyWritePromise
+      }
+      if (pendingApiKey !== null) await flushApiKeyWriteInternal(token)
       return
     }
     if (pendingApiKey === null || !Capacitor.isNativePlatform()) return
@@ -121,7 +158,7 @@ export const useSettingsStore = defineStore('settings', () => {
         const value = pendingApiKey
         const revision = apiKeyRevision
         try {
-          await secureCredentials.storeApiKey(value)
+          await secureCredentials.storeApiKey(value, token)
         } catch {
           // A newer edit supersedes this failed write; keep saving the latest value.
           if (revision !== apiKeyRevision) continue
@@ -134,17 +171,35 @@ export const useSettingsStore = defineStore('settings', () => {
       apiKeyStorageStatus.value = aiApiKey.value ? 'saved' : 'empty'
     })().finally(() => { apiKeyWritePromise = null })
     await apiKeyWritePromise
-    if (pendingApiKey !== null) await flushApiKeyWrite()
+    if (pendingApiKey !== null) await flushApiKeyWriteInternal(token)
   }
-  const flushPendingSettingsWrites = async () => {
+  const flushApiKeyWrite = () => flushApiKeyWriteInternal(null)
+
+  const flushPendingSettingsWritesInternal = async (drainToken = null) => {
     // Unrelated preference failures must not prevent the credential from flushing.
+    const keys = new Set([...pendingPreferenceWrites.keys(), ...inFlightPreferenceFlushes.keys()])
     await Promise.all([
-      flushApiKeyWrite(),
-      ...[...pendingPreferenceWrites.keys()].map(flushPreferenceWrite)
+      flushApiKeyWriteInternal(drainToken),
+      ...[...keys].map(key => flushPreferenceWriteInternal(key, drainToken))
     ])
   }
+  const flushPendingSettingsWrites = () => flushPendingSettingsWritesInternal(null)
+
+  const unregisterSettingsDrain = writerAdmission.registerDrainHook('store:settings', async drainToken => {
+    if (!writerAdmission.isValidDrainToken(drainToken)) {
+      throw Object.assign(new Error('WRITER_DRAIN_TOKEN_REQUIRED'), { code: 'WRITER_ADMISSION_CLOSED' })
+    }
+    if (aiSettingsLoadPromise) {
+      await aiSettingsLoadPromise.catch(() => {})
+    }
+    await flushPendingSettingsWritesInternal(drainToken)
+  })
+  if (getCurrentScope()) {
+    onScopeDispose(unregisterSettingsDrain)
+  }
+
   const queueApiKeyWrite = value => {
-    if (!isDataLoaded.value || restoreState.blocked || !Capacitor.isNativePlatform()) return
+    if (!isDataLoaded.value || restoreState.blocked || !writerAdmission.isOpen() || !Capacitor.isNativePlatform()) return
     pendingApiKey = String(value || '')
     apiKeyRevision += 1
     apiKeyStorageStatus.value = 'saving'
@@ -182,15 +237,20 @@ export const useSettingsStore = defineStore('settings', () => {
         let key = current.key || legacy.key || ''
         if (Capacitor.isNativePlatform()) {
           const storedKey = await secureCredentials.getApiKey()
-          if (!restoreState.blocked) {
-            if (!storedKey && key) await secureCredentials.storeApiKey(key)
-            else key = storedKey
-            // Never discard the legacy copy before a successful read or verified migration.
-            await Preferences.set({
-              key: STORAGE_KEYS.aiProviderSettings,
-              value: JSON.stringify({ url: aiProviderUrl.value, model: aiModel.value })
-            })
-            if (legacyRes.value) await Preferences.remove({ key: STORAGE_KEYS.legacyAiSettings })
+          if (!restoreState.blocked && writerAdmission.isOpen()) {
+            await writerAdmission.withBatchLease(
+              { scope: 'settings', label: 'migrateAiSettings' },
+              async lease => {
+                if (!storedKey && key) await secureCredentials.storeApiKey(key, lease)
+                else key = storedKey
+                // Never discard the legacy copy before a successful read or verified migration.
+                await Preferences.set({
+                  key: STORAGE_KEYS.aiProviderSettings,
+                  value: JSON.stringify({ url: aiProviderUrl.value, model: aiModel.value })
+                }, lease)
+                if (legacyRes.value) await Preferences.remove({ key: STORAGE_KEYS.legacyAiSettings }, lease)
+              },
+            )
           } else {
             key = storedKey || key
           }
@@ -336,17 +396,22 @@ export const useSettingsStore = defineStore('settings', () => {
   })
   const updateRequireAppUnlock = async value => {
     const previous = requireAppUnlock.value
-    await flushPreferenceWrite(STORAGE_KEYS.securitySettings)
-    const serialize = required => JSON.stringify({ requireAppUnlock: required, autoLockDelaySeconds: autoLockDelaySeconds.value })
-    try {
-      await Preferences.set({ key: STORAGE_KEYS.securitySettings, value: serialize(value !== false) })
-      const stored = await Preferences.get({ key: STORAGE_KEYS.securitySettings })
-      if (JSON.parse(stored.value || '{}').requireAppUnlock !== (value !== false)) throw new Error('SECURITY_SETTINGS_WRITE_FAILED')
-      requireAppUnlock.value = value !== false
-    } catch (error) {
-      await Preferences.set({ key: STORAGE_KEYS.securitySettings, value: serialize(previous) }).catch(() => {})
-      throw error
-    }
+    await writerAdmission.withBatchLease(
+      { scope: 'settings', label: 'updateRequireAppUnlock' },
+      async lease => {
+        await flushPreferenceWriteInternal(STORAGE_KEYS.securitySettings, lease)
+        const serialize = required => JSON.stringify({ requireAppUnlock: required, autoLockDelaySeconds: autoLockDelaySeconds.value })
+        try {
+          await Preferences.set({ key: STORAGE_KEYS.securitySettings, value: serialize(value !== false) }, lease)
+          const stored = await Preferences.get({ key: STORAGE_KEYS.securitySettings })
+          if (JSON.parse(stored.value || '{}').requireAppUnlock !== (value !== false)) throw new Error('SECURITY_SETTINGS_WRITE_FAILED')
+          requireAppUnlock.value = value !== false
+        } catch (error) {
+          await Preferences.set({ key: STORAGE_KEYS.securitySettings, value: serialize(previous) }, lease).catch(() => {})
+          throw error
+        }
+      },
+    )
   }
   watch(notificationSettings, value => {
     queuePreferenceWrite(STORAGE_KEYS.notificationSettings, JSON.stringify(normalizeReminderSettings(value)))
@@ -429,65 +494,70 @@ export const useSettingsStore = defineStore('settings', () => {
 
   const restoreBackupSnapshot = async (value) => {
     const backup = normalizeFullBackupSettings(value)
-    if (aiSettingsLoadPromise) await aiSettingsLoadPromise
-    if (Capacitor.isNativePlatform()) {
-      await flushApiKeyWrite()
-      await secureCredentials.storeApiKey(backup.ai.key)
-    }
-    commonNotes.value = backup.commonNotes
-    bannerSettings.value = backup.banner
-    customBg.value = backup.customBg
-    backgroundEffects.value = backup.backgroundEffects
-    componentTransparency.value = backup.componentTransparency
-    warmHomePausedAt.value = backup.warmHomePausedAt
-    warmHomeEnabled.value = backup.warmHomeEnabled
-    themeSettings.value = backup.theme
-    aiProviderUrl.value = backup.ai.url
-    applyLoadedApiKey(backup.ai.key)
-    aiSettingsReady = true
-    apiKeyStorageStatus.value = Capacitor.isNativePlatform() ? (backup.ai.key ? 'saved' : 'empty') : 'ready'
-    aiModel.value = backup.ai.model
-    autoLockDelaySeconds.value = backup.autoLockDelaySeconds
-    requireAppUnlock.value = backup.requireAppUnlock
-    notificationSettings.value = backup.notificationSettings
-    notificationAiContent.value = backup.notificationAiContent
-    updateHealthSettings(backup.health)
-    cachedQuote.value = backup.homeCache.cachedQuote
-    dataFingerprint.value = backup.homeCache.dataFingerprint
-    lastEncouragement.value = backup.homeCache.lastEncouragement
+    return writerAdmission.withBatchLease(
+      { scope: 'settings', label: 'restoreBackupSnapshot' },
+      async lease => {
+        if (aiSettingsLoadPromise) await aiSettingsLoadPromise
+        if (Capacitor.isNativePlatform()) {
+          await flushApiKeyWriteInternal(lease)
+          await secureCredentials.storeApiKey(backup.ai.key, lease)
+        }
+        commonNotes.value = backup.commonNotes
+        bannerSettings.value = backup.banner
+        customBg.value = backup.customBg
+        backgroundEffects.value = backup.backgroundEffects
+        componentTransparency.value = backup.componentTransparency
+        warmHomePausedAt.value = backup.warmHomePausedAt
+        warmHomeEnabled.value = backup.warmHomeEnabled
+        themeSettings.value = backup.theme
+        aiProviderUrl.value = backup.ai.url
+        applyLoadedApiKey(backup.ai.key)
+        aiSettingsReady = true
+        apiKeyStorageStatus.value = Capacitor.isNativePlatform() ? (backup.ai.key ? 'saved' : 'empty') : 'ready'
+        aiModel.value = backup.ai.model
+        autoLockDelaySeconds.value = backup.autoLockDelaySeconds
+        requireAppUnlock.value = backup.requireAppUnlock
+        notificationSettings.value = backup.notificationSettings
+        notificationAiContent.value = backup.notificationAiContent
+        updateHealthSettings(backup.health)
+        cachedQuote.value = backup.homeCache.cachedQuote
+        dataFingerprint.value = backup.homeCache.dataFingerprint
+        lastEncouragement.value = backup.homeCache.lastEncouragement
 
-    const writes = [
-      Preferences.set({ key: STORAGE_KEYS.backgroundEffects, value: JSON.stringify(backup.backgroundEffects) }),
-      Preferences.set({ key: STORAGE_KEYS.componentTransparency, value: JSON.stringify(backup.componentTransparency) }),
-      Preferences.set({ key: STORAGE_KEYS.warmHomeEnabled, value: JSON.stringify({ enabled: backup.warmHomeEnabled, pausedAt: backup.warmHomePausedAt }) }),
-      Preferences.set({ key: STORAGE_KEYS.commonNotes, value: JSON.stringify(backup.commonNotes) }),
-      Preferences.set({ key: STORAGE_KEYS.bannerSettings, value: JSON.stringify(backup.banner) }),
-      Preferences.set({ key: STORAGE_KEYS.themeSettings, value: JSON.stringify(backup.theme) }),
-      Preferences.set({
-        key: STORAGE_KEYS.aiProviderSettings,
-        value: JSON.stringify(Capacitor.isNativePlatform()
-          ? { url: backup.ai.url, model: backup.ai.model }
-          : backup.ai)
-      }),
-      Preferences.set({
-        key: STORAGE_KEYS.securitySettings,
-        value: JSON.stringify({ requireAppUnlock: backup.requireAppUnlock, autoLockDelaySeconds: backup.autoLockDelaySeconds })
-      }),
-      Preferences.set({ key: STORAGE_KEYS.notificationSettings, value: JSON.stringify(backup.notificationSettings) }),
-      Preferences.set({ key: STORAGE_KEYS.notificationAiContent, value: JSON.stringify(backup.notificationAiContent) }),
-      Preferences.set({ key: STORAGE_KEYS.healthSettings, value: JSON.stringify(backup.health) }),
-      Preferences.set({ key: STORAGE_KEYS.homeCache, value: JSON.stringify(backup.homeCache) })
-    ]
-    if (backup.customBg) {
-      writes.push(Preferences.set({ key: STORAGE_KEYS.customBackground, value: backup.customBg }))
-    } else {
-      writes.push(Preferences.remove({ key: STORAGE_KEYS.customBackground }))
-    }
-    await Promise.all(writes)
-    if (Capacitor.isNativePlatform()) {
-      await Preferences.remove({ key: STORAGE_KEYS.legacyAiSettings })
-    }
-    return backup
+        const writes = [
+          Preferences.set({ key: STORAGE_KEYS.backgroundEffects, value: JSON.stringify(backup.backgroundEffects) }, lease),
+          Preferences.set({ key: STORAGE_KEYS.componentTransparency, value: JSON.stringify(backup.componentTransparency) }, lease),
+          Preferences.set({ key: STORAGE_KEYS.warmHomeEnabled, value: JSON.stringify({ enabled: backup.warmHomeEnabled, pausedAt: backup.warmHomePausedAt }) }, lease),
+          Preferences.set({ key: STORAGE_KEYS.commonNotes, value: JSON.stringify(backup.commonNotes) }, lease),
+          Preferences.set({ key: STORAGE_KEYS.bannerSettings, value: JSON.stringify(backup.banner) }, lease),
+          Preferences.set({ key: STORAGE_KEYS.themeSettings, value: JSON.stringify(backup.theme) }, lease),
+          Preferences.set({
+            key: STORAGE_KEYS.aiProviderSettings,
+            value: JSON.stringify(Capacitor.isNativePlatform()
+              ? { url: backup.ai.url, model: backup.ai.model }
+              : backup.ai)
+          }, lease),
+          Preferences.set({
+            key: STORAGE_KEYS.securitySettings,
+            value: JSON.stringify({ requireAppUnlock: backup.requireAppUnlock, autoLockDelaySeconds: backup.autoLockDelaySeconds })
+          }, lease),
+          Preferences.set({ key: STORAGE_KEYS.notificationSettings, value: JSON.stringify(backup.notificationSettings) }, lease),
+          Preferences.set({ key: STORAGE_KEYS.notificationAiContent, value: JSON.stringify(backup.notificationAiContent) }, lease),
+          Preferences.set({ key: STORAGE_KEYS.healthSettings, value: JSON.stringify(backup.health) }, lease),
+          Preferences.set({ key: STORAGE_KEYS.homeCache, value: JSON.stringify(backup.homeCache) }, lease)
+        ]
+        if (backup.customBg) {
+          writes.push(Preferences.set({ key: STORAGE_KEYS.customBackground, value: backup.customBg }, lease))
+        } else {
+          writes.push(Preferences.remove({ key: STORAGE_KEYS.customBackground }, lease))
+        }
+        await Promise.all(writes)
+        if (Capacitor.isNativePlatform()) {
+          await Preferences.remove({ key: STORAGE_KEYS.legacyAiSettings }, lease)
+        }
+        return backup
+      },
+    )
   }
 
   return { apiKeyStorageStatus, saveAiSettings, retryApiKeyStorage, requireAppUnlock, loadSecuritySettings, updateRequireAppUnlock, componentTransparency, componentCssVariables, loadAppearanceSettings, backgroundEffects, warmHomePausedAt, warmHomeEnabled, updateWarmHomeEnabled, todoTarget, commonNotes, bannerSettings, customBg, themeSettings, themeCssVariables, currentView, settingsScope, settingsSection, settingsReturnView, scheduleTarget, isDrawerOpen, navigationStack, navigationRevision, currentRoute, currentRouteKey, canGoBack, isDataLoaded, viewTitle, cachedQuote, dataFingerprint, lastEncouragement, aiProviderUrl, aiApiKey, aiModel, autoLockDelaySeconds, notificationSettings, notificationAiContent, targetWeight, heightCm, weightChangeReminderEnabled, weightChangeThreshold, loadSettings, flushPendingSettingsWrites, navigate, replaceRoute, goBack, updateLastHistoryScroll, updateCurrentRouteScroll, switchView, openGeneralSettingsSection, closeGeneralSettingsSection, openModuleSettings, closeModuleSettings, openScheduleTarget, updateBanner, updateBg, updateThemeSettings, updateHealthSettings, getBackupSnapshot, restoreBackupSnapshot }

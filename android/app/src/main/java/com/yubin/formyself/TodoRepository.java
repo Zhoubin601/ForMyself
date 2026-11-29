@@ -43,7 +43,7 @@ public final class TodoRepository {
     }
     public static JSONObject compareAndSet(Context context, java.io.File controlRoot, long expected, JSONObject data) throws Exception {
         synchronized (LOCK) {
-            return KanataDurableTxControl.executeOrdinaryWriteUnderFence(context, controlRoot, false, () -> {
+            return KanataDurableWriterCoordinator.executeFencedOrdinaryWrite(context, controlRoot, "todo:cas", false, () -> {
                 JSONObject current = readUnlocked(context);
                 if (current.optLong("revision") != expected) throw new Exception("TODO_CONFLICT");
                 if (data.optInt("version") != 1 || data.optLong("revision") != expected + 1) throw new Exception("INVALID_TODO_DATA");
@@ -129,7 +129,7 @@ public final class TodoRepository {
     }
     public static JSONObject toggleCompleted(Context context, java.io.File controlRoot, String taskId, String date) throws Exception {
         synchronized (LOCK) {
-            return KanataDurableTxControl.executeOrdinaryWriteUnderFence(context, controlRoot, true, () -> {
+            return KanataDurableWriterCoordinator.executeFencedOrdinaryWrite(context, controlRoot, "todo:toggle", true, () -> {
                 if (!today().equals(date)) throw new Exception("TODO_STALE_WIDGET");
                 for(JSONObject item:day(readUnlocked(context),date)) {
                     if(item.getString("id").equals(taskId)) return setCompletedUnlocked(context,taskId,date,!item.optBoolean("completed"));
@@ -143,7 +143,7 @@ public final class TodoRepository {
     }
     public static JSONObject setCompleted(Context context, java.io.File controlRoot, String taskId, String date, boolean completed) throws Exception {
         synchronized (LOCK) {
-            return KanataDurableTxControl.executeOrdinaryWriteUnderFence(context, controlRoot, true, () ->
+            return KanataDurableWriterCoordinator.executeFencedOrdinaryWrite(context, controlRoot, "todo:setCompleted", true, () ->
                     setCompletedUnlocked(context, taskId, date, completed));
         }
     }

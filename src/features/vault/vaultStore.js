@@ -1,7 +1,9 @@
 import { defineStore } from 'pinia'
-import { ref, watch } from 'vue'
+import { getCurrentScope, onScopeDispose, ref, watch } from 'vue'
 import { vaultRepository as Preferences } from './vaultRepository.js'
 import { STORAGE_KEYS } from '../../platform/storage/keys.js'
+import { restoreState } from '../../platform/storage/restoreState.js'
+import { writerAdmission } from '../../platform/storage/writerAdmission.js'
 import CryptoJS from 'crypto-js'
 import {
   DEFAULT_VAULT_CATEGORY,
@@ -24,37 +26,60 @@ export const usePasswordVaultStore = defineStore('passwordVault', () => {
   const saveError = ref('')
   const pendingSaves = new Map()
   let writes = Promise.resolve()
-  const write = options => {
+  const write = (options, leaseOrToken = null) => {
+    let lease
+    try {
+      lease = writerAdmission.acquireLease({
+        scope: 'vault',
+        label: options?.key || 'write',
+        kind: 'write',
+        token: leaseOrToken,
+      })
+    } catch (error) {
+      return Promise.reject(error)
+    }
     const entry = { ...options }; pendingSaves.set(entry.key, entry)
     let operation
-    try { operation = Preferences.set(entry) } catch (error) { operation = Promise.reject(error) }
+    try { operation = Preferences.set(entry, lease) } catch (error) { operation = Promise.reject(error) }
     const task = Promise.resolve(operation).then(() => {
       if (pendingSaves.get(entry.key) === entry) pendingSaves.delete(entry.key)
       if (!pendingSaves.size) saveError.value = ''
-    }).catch(error => { saveError.value = '密码库尚未保存，请重试保存，成功前请勿关闭应用'; throw error })
+    }).catch(error => {
+      saveError.value = '密码库尚未保存，请重试保存，成功前请勿关闭应用'
+      throw error
+    }).finally(() => {
+      lease.release()
+    })
     writes = Promise.allSettled([writes, task]).then(() => {})
     return task
   }
-  const flush = async () => {
+  const flushInternal = async (drainToken = null) => {
     await writes
-    for (const entry of [...pendingSaves.values()]) await write(entry)
+    for (const entry of [...pendingSaves.values()]) await write(entry, drainToken)
     await writes
     if (pendingSaves.size) throw new Error(saveError.value)
+  }
+  const flush = () => flushInternal(null)
+  const unregisterVaultDrain = writerAdmission.registerDrainHook('store:passwordVault', async drainToken => {
+    await flushInternal(drainToken)
+  })
+  if (getCurrentScope()) {
+    onScopeDispose(unregisterVaultDrain)
   }
   let loadRevision = 0
   let isReencrypting = false
   let changedDuringReencrypt = false
 
-  const persistEncrypted = async (password = encryptionPassword.value) => {
+  const persistEncrypted = async (password = encryptionPassword.value, leaseOrToken = null) => {
     if (!password) return
     const encrypted = CryptoJS.AES.encrypt(JSON.stringify(records.value), password).toString()
-    await write({ key: ENCRYPTED_KEY, value: encrypted })
+    await write({ key: ENCRYPTED_KEY, value: encrypted }, leaseOrToken)
   }
 
-  const persistCategoriesEncrypted = async (password = encryptionPassword.value) => {
+  const persistCategoriesEncrypted = async (password = encryptionPassword.value, leaseOrToken = null) => {
     if (!password) return
     const encrypted = CryptoJS.AES.encrypt(JSON.stringify(categories.value), password).toString()
-    await write({ key: CATEGORIES_ENCRYPTED_KEY, value: encrypted })
+    await write({ key: CATEGORIES_ENCRYPTED_KEY, value: encrypted }, leaseOrToken)
   }
 
   const syncCategoriesFromRecords = () => {
@@ -116,7 +141,7 @@ export const usePasswordVaultStore = defineStore('passwordVault', () => {
   }
 
   watch(records, async () => {
-    if (isDataLoaded.value && !loadError.value && encryptionPassword.value) {
+    if (isDataLoaded.value && !loadError.value && encryptionPassword.value && !restoreState.blocked && writerAdmission.isOpen()) {
       syncCategoriesFromRecords()
       if (isReencrypting) { changedDuringReencrypt = true; return }
       await persistEncrypted().catch(() => {})
@@ -124,7 +149,7 @@ export const usePasswordVaultStore = defineStore('passwordVault', () => {
   }, { deep: true, flush: 'sync' })
 
   watch(categories, async () => {
-    if (isDataLoaded.value && !loadError.value && encryptionPassword.value) {
+    if (isDataLoaded.value && !loadError.value && encryptionPassword.value && !restoreState.blocked && writerAdmission.isOpen()) {
       if (isReencrypting) { changedDuringReencrypt = true; return }
       await persistCategoriesEncrypted().catch(() => {})
     }
@@ -162,11 +187,19 @@ export const usePasswordVaultStore = defineStore('passwordVault', () => {
     syncCategoriesFromRecords()
   }
 
-  const restoreRecords = async (data, metadata = {}) => {
-    records.value = normalizePasswordVaultRecords(data)
-    categories.value = getVaultCategories(records.value, metadata.categories)
-    await Promise.all([persistEncrypted(), persistCategoriesEncrypted()])
-  }
+  const restoreRecords = async (data, metadata = {}) => (
+    writerAdmission.withBatchLease(
+      { scope: 'vault', label: 'restoreRecords' },
+      async lease => {
+        records.value = normalizePasswordVaultRecords(data)
+        categories.value = getVaultCategories(records.value, metadata.categories)
+        await Promise.all([
+          persistEncrypted(encryptionPassword.value, lease),
+          persistCategoriesEncrypted(encryptionPassword.value, lease),
+        ])
+      },
+    )
+  )
 
   const appendRecords = (data) => {
     records.value = normalizePasswordVaultRecords([...records.value, ...data])
@@ -200,14 +233,22 @@ export const usePasswordVaultStore = defineStore('passwordVault', () => {
     if (isReencrypting) throw new Error('VAULT_REENCRYPT_IN_PROGRESS')
     isReencrypting = true
     try {
-      await flush()
-      do {
-        changedDuringReencrypt = false
-        const results = await Promise.allSettled([persistEncrypted(newPassword), persistCategoriesEncrypted(newPassword)])
-        const failure = results.find(result => result.status === 'rejected')
-        if (failure) throw failure.reason
-      } while (changedDuringReencrypt)
-      encryptionPassword.value = newPassword
+      await writerAdmission.withBatchLease(
+        { scope: 'vault', label: 'reencrypt' },
+        async lease => {
+          await flushInternal(lease)
+          do {
+            changedDuringReencrypt = false
+            const results = await Promise.allSettled([
+              persistEncrypted(newPassword, lease),
+              persistCategoriesEncrypted(newPassword, lease),
+            ])
+            const failure = results.find(result => result.status === 'rejected')
+            if (failure) throw failure.reason
+          } while (changedDuringReencrypt)
+          encryptionPassword.value = newPassword
+        },
+      )
     } finally {
       isReencrypting = false
     }

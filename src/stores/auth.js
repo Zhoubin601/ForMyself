@@ -5,6 +5,7 @@ import { NativeBiometric } from '@capgo/capacitor-native-biometric'
 import { STORAGE_KEYS } from '../platform/storage/keys.js'
 import { preferenceStorage } from '../platform/storage/preferences.js'
 import { restoreState } from '../platform/storage/restoreState.js'
+import { writerAdmission } from '../platform/storage/writerAdmission.js'
 import { secureCredentials } from '../platform/security/secureCredentials.js'
 import {
   createMasterPasswordVerifier,
@@ -36,35 +37,40 @@ export const useAuthStore = defineStore('auth', () => {
     hasBiometric.value && hasMasterPassword.value && !biometricCredentialReady.value
   ))
 
-  const saveVerifier = async password => {
-    const verifier = await createMasterPasswordVerifier(password)
-    const previous = verifierRecord.value
-    try {
-      await preferenceStorage.set({
-        key: STORAGE_KEYS.masterPasswordVerifier,
-        value: JSON.stringify(verifier)
-      })
-      const stored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifier })
-      const normalized = normalizeMasterPasswordVerifier(JSON.parse(stored.value || 'null'))
-      if (!masterPasswordVerifierEquals(verifier, normalized)) throw new Error('MASTER_PASSWORD_VERIFIER_WRITE_FAILED')
-      verifierRecord.value = normalized
-      return normalized
-    } catch (error) {
-      try {
-        if (previous) {
+  const saveVerifier = async (password, parentLease = null) => (
+    writerAdmission.withBatchLease(
+      { scope: 'auth', label: 'saveVerifier', token: parentLease },
+      async lease => {
+        const verifier = await createMasterPasswordVerifier(password)
+        const previous = verifierRecord.value
+        try {
           await preferenceStorage.set({
             key: STORAGE_KEYS.masterPasswordVerifier,
-            value: JSON.stringify(previous)
-          })
-        } else {
-          await preferenceStorage.remove({ key: STORAGE_KEYS.masterPasswordVerifier })
+            value: JSON.stringify(verifier)
+          }, lease)
+          const stored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifier })
+          const normalized = normalizeMasterPasswordVerifier(JSON.parse(stored.value || 'null'))
+          if (!masterPasswordVerifierEquals(verifier, normalized)) throw new Error('MASTER_PASSWORD_VERIFIER_WRITE_FAILED')
+          verifierRecord.value = normalized
+          return normalized
+        } catch (error) {
+          try {
+            if (previous) {
+              await preferenceStorage.set({
+                key: STORAGE_KEYS.masterPasswordVerifier,
+                value: JSON.stringify(previous)
+              }, lease)
+            } else {
+              await preferenceStorage.remove({ key: STORAGE_KEYS.masterPasswordVerifier }, lease)
+            }
+          } catch {
+            error.rollbackFailed = true
+          }
+          throw error
         }
-      } catch {
-        error.rollbackFailed = true
-      }
-      throw error
-    }
-  }
+      },
+    )
+  )
 
   const refreshBiometricAvailability = async () => {
     if (!Capacitor.isNativePlatform()) {
@@ -112,24 +118,34 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  const provisionBiometricCredential = async password => {
+  const provisionBiometricCredential = async (password, parentLease = null) => {
     if (restoreState.blocked) return false
     if (!hasBiometric.value || !Capacitor.isNativePlatform() || !verifierRecord.value) {
       biometricCredentialReady.value = false
       return false
     }
     try {
-      await secureCredentials.storeMasterPassword(password)
-      biometricBinding = verifierRecord.value.verifier
-      await preferenceStorage.set({
-        key: STORAGE_KEYS.masterPasswordBiometricBinding,
-        value: biometricBinding
-      })
-      biometricCredentialReady.value = await secureCredentials.hasMasterPassword()
-      return biometricCredentialReady.value
+      return await writerAdmission.withBatchLease(
+        { scope: 'auth', label: 'provisionBiometricCredential', token: parentLease },
+        async lease => {
+          try {
+            await secureCredentials.storeMasterPassword(password, lease)
+            biometricBinding = verifierRecord.value.verifier
+            await preferenceStorage.set({
+              key: STORAGE_KEYS.masterPasswordBiometricBinding,
+              value: biometricBinding
+            }, lease)
+            biometricCredentialReady.value = await secureCredentials.hasMasterPassword()
+            return biometricCredentialReady.value
+          } catch {
+            biometricBinding = ''
+            await preferenceStorage.remove({ key: STORAGE_KEYS.masterPasswordBiometricBinding }, lease).catch(() => {})
+            biometricCredentialReady.value = false
+            return false
+          }
+        },
+      )
     } catch {
-      biometricBinding = ''
-      await preferenceStorage.remove({ key: STORAGE_KEYS.masterPasswordBiometricBinding }).catch(() => {})
       biometricCredentialReady.value = false
       return false
     }
@@ -183,10 +199,15 @@ export const useAuthStore = defineStore('auth', () => {
   const finalizeLegacyMigration = async () => {
     if (!isLegacyPasswordPending.value || !savedMasterPwd.value || !verifierRecord.value) return false
     if (!await verifyMasterPassword(savedMasterPwd.value, verifierRecord.value)) return false
-    await preferenceStorage.remove({ key: STORAGE_KEYS.legacyMasterPassword })
-    legacyPassword = ''
-    isLegacyPasswordPending.value = false
-    return true
+    return writerAdmission.withBatchLease(
+      { scope: 'auth', label: 'finalizeLegacyMigration' },
+      async lease => {
+        await preferenceStorage.remove({ key: STORAGE_KEYS.legacyMasterPassword }, lease)
+        legacyPassword = ''
+        isLegacyPasswordPending.value = false
+        return true
+      },
+    )
   }
 
   const setMasterPassword = async newPassword => {
@@ -231,18 +252,23 @@ export const useAuthStore = defineStore('auth', () => {
     return null
   }
 
-  const commitPasswordChange = async (newPassword, revision = sessionRevision.value) => {
-    const shouldRefreshBiometric = biometricCredentialReady.value
-    await saveVerifier(newPassword)
-    if (revision === sessionRevision.value) savedMasterPwd.value = newPassword
-    legacyPassword = ''
-    isLegacyPasswordPending.value = false
-    await preferenceStorage.remove({ key: STORAGE_KEYS.legacyMasterPassword }).catch(() => {})
-    const biometricReady = shouldRefreshBiometric
-      ? await provisionBiometricCredential(newPassword)
-      : false
-    return { biometricReady, biometricAttempted: shouldRefreshBiometric }
-  }
+  const commitPasswordChange = async (newPassword, revision = sessionRevision.value) => (
+    writerAdmission.withBatchLease(
+      { scope: 'auth', label: 'commitPasswordChange' },
+      async lease => {
+        const shouldRefreshBiometric = biometricCredentialReady.value
+        await saveVerifier(newPassword, lease)
+        if (revision === sessionRevision.value) savedMasterPwd.value = newPassword
+        legacyPassword = ''
+        isLegacyPasswordPending.value = false
+        await preferenceStorage.remove({ key: STORAGE_KEYS.legacyMasterPassword }, lease).catch(() => {})
+        const biometricReady = shouldRefreshBiometric
+          ? await provisionBiometricCredential(newPassword, lease)
+          : false
+        return { biometricReady, biometricAttempted: shouldRefreshBiometric }
+      },
+    )
+  )
 
   const enableBiometricUnlock = async () => {
     if (!savedMasterPwd.value || !needsBiometricSetup.value) return false

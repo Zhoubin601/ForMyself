@@ -1,0 +1,233 @@
+{
+  "schemaVersion": "m6-03-final-evidence-v1",
+  "taskId": "KANATA-M6-03-AI-EXECUTION-2026-11-29",
+  "generatedAt": "2026-11-29T16:36:00+08:00",
+  "repository": "Zhoubin601/ForMyself",
+  "branch": "m6/03-r3-writer-barrier",
+  "worktreePath": ".worktrees/kanata-m6-03-r3",
+  "taskBaselineHead": "262f6461c6e692bde6cf00690e2b4779220996f5",
+  "historicalR301BaselineSha": "0b2b1cf86c663316548770227334abb6c2efd00b",
+  "finalCommitSha": null,
+  "workingTreeDirtyAwaitingPushAuthorization": true,
+  "finalState": "READY_FOR_GPT62_REVIEW",
+  "frozenBoundaries": {
+    "ordinaryApkKanataM2Synthetic": false,
+    "kanataCanonicalStorage": "legacy",
+    "schema001To005Unchanged": true,
+    "kpb1V1Unchanged": true,
+    "todoRevisionCasUnchanged": true,
+    "syntheticReleaseBlocked": {
+      "status": "PASS",
+      "command": ".\\gradlew.bat -PkanataM2Synthetic=true -PkanataM6Synthetic=true :app:assembleRelease",
+      "exitCode": 1,
+      "reason": "Task 'assembleRelease' not found in project ':app'"
+    }
+  },
+  "subtasks": {
+    "R01": "PASS_REVERIFIED",
+    "R02": "PASS_REVERIFIED",
+    "R03_01": "PASS_REVERIFIED",
+    "R03_02": "PASS_LOCAL_AWAITING_REMOTE_CI",
+    "R03_03": "PASS_LOCAL_AWAITING_REMOTE_CI"
+  },
+  "modifiedFiles": [
+    "android/app/src/main/java/com/yubin/formyself/ArchiveFileBatchPlugin.java",
+    "android/app/src/main/java/com/yubin/formyself/MainActivity.java",
+    "android/app/src/main/java/com/yubin/formyself/TodoReminderReceiver.java",
+    "android/app/src/main/java/com/yubin/formyself/TodoRepository.java",
+    "android/app/src/main/java/com/yubin/formyself/TodoWidgetAnimation.java",
+    "android/app/src/main/java/com/yubin/formyself/TodoWidgetProvider.java",
+    "android/app/src/main/java/com/yubin/formyself/TodoWidgetService.java",
+    "android/app/src/main/java/com/yubin/formyself/TodoWidgetSpacing.java",
+    "docs/qa/kanata-sqlite-m6/run-m6-ci.sh",
+    "docs/qa/kanata-sqlite-m6/syntheticDebug/java/com/yubin/formyself/KanataM6RestoreBridgePlugin.java",
+    "src/application/contracts.d.ts",
+    "src/application/kanataSyntheticRestoreWiring.js",
+    "src/composables/settings/useBackupSettings.js",
+    "src/features/chat/kanataStore.js",
+    "src/features/chat/storage/kanataRepository.js",
+    "src/features/todo/todoRepository.js",
+    "src/features/vault/vaultStore.js",
+    "src/main.js",
+    "src/platform/security/secureCredentials.js",
+    "src/platform/storage/preferenceRepository.js",
+    "src/platform/storage/preferences.js",
+    "src/platform/storage/storePersistence.js",
+    "src/stores/auth.js",
+    "src/stores/settings.js",
+    "tests/types/contracts.ts"
+  ],
+  "createdFiles": [
+    "android/app/src/main/java/com/yubin/formyself/KanataDurableWriterCoordinator.java",
+    "android/app/src/main/java/com/yubin/formyself/KanataDurableWriterPlugin.java",
+    "src/platform/storage/nativeDurableWriter.js",
+    "src/platform/storage/writerAdmission.js",
+    "tests/KanataM603R3WriterBarrier.spec.js",
+    "docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM603R3BackgroundWriterBarrierTest.java",
+    "docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM603R3WebViewWriterBarrierE2ETest.java",
+    "docs/qa/kanata-sqlite-m6/m6-03-ai-source-audit-v1.md",
+    "docs/qa/kanata-sqlite-m6/m6-03-final-acceptance-report.md",
+    "docs/qa/kanata-sqlite-m6/m6-03-final-evidence.json"
+  ],
+  "localVerification": {
+    "environment": {
+      "os": "Windows",
+      "node": "v24.14.1",
+      "jdk": "21.0.11",
+      "androidEmulator": {
+        "avd": "Codex_Todo_WebView34",
+        "serial": "emulator-5554",
+        "apiLevel": 34,
+        "androidRelease": "14",
+        "fingerprint": "google/sdk_gphone64_x86_64/emu64xa:14/UE1A.230829.050/12077443:userdebug/dev-keys",
+        "webviewPackage": "com.google.android.webview",
+        "webviewVersion": "113.0.5672.136"
+      }
+    },
+    "webAndJs": {
+      "eslint": { "status": "PASS", "errors": 0, "warnings": 60 },
+      "nodeTest": { "status": "PASS", "passed": 820, "failed": 0, "skipped": 0 },
+      "vitest": {
+        "status": "PASS",
+        "filesPassed": 49,
+        "filesTotal": 49,
+        "testsPassed": 467,
+        "testsFailed": 0,
+        "testsSkipped": 0,
+        "r3BarrierSpec": {
+          "file": "tests/KanataM603R3WriterBarrier.spec.js",
+          "passed": 23,
+          "failed": 0,
+          "coverage": [
+            "JS-01", "JS-02", "JS-03", "JS-04", "JS-05", "JS-06", "JS-07", "JS-08", "JS-09",
+            "JS-10", "JS-11", "JS-12", "JS-13", "JS-14", "JS-15", "JS-16", "JS-17", "JS-18",
+            "REG-01", "REG-02", "REG-03", "REG-04", "REG-05"
+          ]
+        }
+      },
+      "typecheck": { "status": "PASS", "errors": 0 },
+      "viteBuildAndCapSync": { "status": "PASS" }
+    },
+    "androidOrdinaryApk": {
+      "unitTestAndAssemble": { "status": "PASS" },
+      "instrumentationApi34": {
+        "status": "PASS",
+        "passed": 12,
+        "failed": 0,
+        "skipped": 0,
+        "classes": [
+          "com.yubin.formyself.TodoNativeTest",
+          "com.yubin.formyself.ArchitectureContractTest",
+          "com.yubin.formyself.ArchiveFileBatchTest",
+          "com.yubin.formyself.KanataEventActionCompatibilityTest"
+        ]
+      }
+    },
+    "androidSyntheticApi34": {
+      "status": "PASS",
+      "totalExecuted": 36,
+      "passed": 36,
+      "failed": 0,
+      "skipped": 0,
+      "r3AndR2CombinedRun": {
+        "passed": 17,
+        "failed": 0,
+        "skipped": 0,
+        "evidenceLog": "docs/qa/kanata-sqlite-m6/local-api34-evidence/r3-and-r2-post-review-logcat.txt",
+        "classes": [
+          "com.yubin.formyself.KanataM603R3BackgroundWriterBarrierTest",
+          "com.yubin.formyself.KanataM603R3WebViewWriterBarrierE2ETest",
+          "com.yubin.formyself.KanataM603R3AdmissionBarrierTest",
+          "com.yubin.formyself.KanataM603R2FinalRemediationTest"
+        ],
+        "markers": {
+          "AND01_02_03": "PASS",
+          "AND04_05": "PASS",
+          "AND06_07_08_09": "PASS",
+          "AND10_11_12": "PASS",
+          "AND13_14_15": "PASS",
+          "AND16_17_18": "PASS",
+          "R3_WEBVIEW_WRITER_BARRIER_E2E": { "part1Messages": 42, "part2Messages": 55, "status": "PASS" },
+          "R3_TEST01_PRE_GATE_ADMISSION_RACE": "PASS",
+          "R3_TEST02_LIFECYCLE_AND_LEASES": "PASS",
+          "R3_TEST03_FAILURES_AND_COLD_START": "PASS",
+          "R3_TEST04_LEGACY_COMPATIBILITY": "PASS",
+          "R01_NATIVE_STATE_GATES": "PASS",
+          "R01_R03_REAL_APP_WEBVIEW_E2E": { "businessMessageCount": 75, "businessWorldTitle": "world-r01-postdec-75" },
+          "R02_EXCLUSIVE_OWNERSHIP_MATRIX": "PASS",
+          "R03_AUTHORITATIVE_ROUTING_AND_FENCE": "PASS",
+          "R03_PREPARED_IMMUTABLE_CAS_MATRIX": "PASS",
+          "R03_READ_ONLY_FIVE_PATH_ORPHAN_PRESERVED": "PASS"
+        }
+      },
+      "m603OtherFiveClassesRun": {
+        "passed": 19,
+        "failed": 0,
+        "skipped": 0,
+        "evidenceLog": "docs/qa/kanata-sqlite-m6/local-api34-evidence/m603-r3-post-review-logcat.txt",
+        "classes": [
+          "com.yubin.formyself.KanataM603N05DurableTxControlTest",
+          "com.yubin.formyself.KanataM603EndToEndRemediationTest",
+          "com.yubin.formyself.KanataM603RestoreEngineAndCoordinatorTest",
+          "com.yubin.formyself.KanataM603BridgeCapabilityTest",
+          "com.yubin.formyself.KanataSqliteTransactionTest"
+        ]
+      }
+    }
+  },
+  "independentReviews": {
+    "round1SecurityAndConcurrency": {
+      "blockersFound": 6,
+      "majorsFound": 6,
+      "minorsFound": 4,
+      "allBlockersAndMajorsResolved": true
+    },
+    "round2ScopeAndRegression": {
+      "blockersFound": 1,
+      "majorsFound": 2,
+      "minorsFound": 2,
+      "allBlockersAndMajorsResolved": true
+    }
+  },
+  "f03Audit": {
+    "F03-01": { "status": "PASS", "verifiedOn": ["local-vitest", "local-api34"] },
+    "F03-02": { "status": "PASS", "verifiedOn": ["local-api34"] },
+    "F03-03": { "status": "PASS", "verifiedOn": ["local-vitest"] },
+    "F03-04": { "status": "PASS", "verifiedOn": ["local-api34"] },
+    "F03-05": { "status": "PASS", "verifiedOn": ["local-vitest", "local-api34"] },
+    "F03-06": { "status": "PASS", "verifiedOn": ["local-vitest", "local-api34"] },
+    "F03-07": { "status": "PASS", "verifiedOn": ["local-api34"] },
+    "F03-08": { "status": "PASS", "verifiedOn": ["local-api34"] },
+    "F03-09": { "status": "PASS", "verifiedOn": ["local-vitest", "local-api34"] },
+    "F03-10": { "status": "PASS", "verifiedOn": ["local-node", "local-vitest", "local-api34"] }
+  },
+  "remoteCi": {
+    "historicalR301Evidence": {
+      "runId": "46228732856",
+      "commitSha": "0b2b1cf86c663316548770227334abb6c2efd00b",
+      "status": "HISTORICAL_R3_01_ONLY_NOT_FINAL_CODE"
+    },
+    "finalCodeCi": {
+      "status": "NOT_RUN_PENDING_USER_COMMIT_AND_PUSH_AUTHORIZATION",
+      "requiredJobs": [
+        "android",
+        "web",
+        "m6-synthetic-android (33)",
+        "m6-synthetic-android (34)"
+      ],
+      "expectedTestClassesPerApi": 19,
+      "expectedTestsPerApi": 75,
+      "artifacts": "NOT_GENERATED_YET"
+    }
+  },
+  "unexecutedItems": [
+    "Remote GitHub Actions CI run on final code SHA (requires explicit user commit and push authorization)",
+    "API 33 Synthetic Android instrumentation run (scheduled via GitHub Actions m6-synthetic-android (33) after authorized push)",
+    "Local re-run of unchanged M6-00/M6-01/M6-02 probe/benchmark Android classes (covered in CI 19-class matrix after push)"
+  ],
+  "m7Deferrals": [
+    "Offload TodoWidgetProvider.refreshWithFence file/lock I/O off the Android main thread",
+    "Immediate RenderProcessGone WebView credential lease revocation in addition to TTL pruning",
+    "Unify ordinary legacy JSON full-backup coordinator with SQLite durable tx control root"
+  ]
+}
