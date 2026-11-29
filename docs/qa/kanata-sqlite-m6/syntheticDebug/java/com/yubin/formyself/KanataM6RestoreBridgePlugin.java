@@ -44,12 +44,16 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
     private static volatile Uri TEST_PICKED_URI = null;
     private static volatile String TEST_PICKED_NAME = "synthetic-backup.kpb1";
     private static final AtomicBoolean TEST_FAIL_NEXT_VERIFY_APPLY = new AtomicBoolean(false);
+    private static volatile Runnable TEST_AFTER_DRAIN_BEFORE_GATE_HOOK = null;
+    private static volatile KanataDurableTxControl.FaultInjector TEST_GATE_FAULT_INJECTOR =
+            KanataDurableTxControl.FaultInjector.NONE;
     private static final java.util.concurrent.CopyOnWriteArrayList<String> NATIVE_CALL_TRACE =
             new java.util.concurrent.CopyOnWriteArrayList<>();
 
     public static void setTestControlRootOverride(File controlRoot) {
         OVERRIDE_CONTROL_ROOT = controlRoot;
         KanataDurableTxControl.setTestControlRootOverride(controlRoot);
+        KanataSqlitePlugin.resetAdmissionForSyntheticTest();
     }
 
     public static void setTestPickedDocument(Uri uri, String name) {
@@ -59,6 +63,14 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
 
     public static void setTestFailNextVerifyApply(boolean fail) {
         TEST_FAIL_NEXT_VERIFY_APPLY.set(fail);
+    }
+
+    public static void setTestAfterDrainBeforeGateHook(Runnable hook) {
+        TEST_AFTER_DRAIN_BEFORE_GATE_HOOK = hook;
+    }
+
+    public static void setTestGateFaultInjector(KanataDurableTxControl.FaultInjector injector) {
+        TEST_GATE_FAULT_INJECTOR = injector != null ? injector : KanataDurableTxControl.FaultInjector.NONE;
     }
 
     public static void clearCallTrace() {
@@ -150,10 +162,12 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         WORKER.execute(() -> {
             try {
                 File root = controlRoot();
+                KanataDurableTxControl.KeyBackend kb = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
                 KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
-                        getContext(), root,
-                        KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
-                        KanataDurableTxControl.FaultInjector.NONE);
+                        getContext(), root, kb, KanataDurableTxControl.FaultInjector.NONE);
+                if (KanataSqlitePlugin.getAdmissionState() == KanataSqlitePlugin.AdmissionState.UNINITIALIZED) {
+                    KanataSqlitePlugin.initializeAdmissionFromAuthoritativeState(getContext(), root, kb);
+                }
                 List<KanataM6StagingRestoreEngine.UnconfirmedEntry> unconfirmed =
                         KanataM6StagingRestoreEngine.inspectUnconfirmedTasks(new File(root, "unconfirmed-journals"));
                 JSONArray uncArr = new JSONArray();
@@ -287,6 +301,124 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         });
     }
 
+    private static boolean isPrePersistenceReadOnlyRejection(Throwable error) {
+        if (!(error instanceof KanataDurableTxControl.TxControlException txErr)) {
+            return false;
+        }
+        String code = txErr.code;
+        return "CAS_SEQUENCE_MISMATCH".equals(code)
+                || "CAS_DIGEST_MISMATCH".equals(code)
+                || "CAS_OWNER_OR_EPOCH_MISMATCH".equals(code)
+                || "CAS_TXN_MISMATCH".equals(code)
+                || "CAS_EPOCH_STALE".equals(code);
+    }
+
+    /**
+     * Reusable linearizable Gate-and-Drain sequence:
+     * closeAdmission -> awaitInFlightOperationsDrained -> drainAndRevokeAllInstances ->
+     * probeAuthoritativeHead -> verifyPreviousGeneration -> prepareGateMaterials -> persist GATE ->
+     * keep Admission CLOSED.
+     */
+    public static KanataDurableTxControl.ControlRecord executeBeginGateAndDrain(
+            Context context,
+            File root,
+            String txnId,
+            String ownerId,
+            long epoch,
+            long expectedSeq,
+            String expectedDigest,
+            String inputDigest,
+            KanataDurableTxControl.KeyBackend keyBackend,
+            KanataDurableTxControl.FaultInjector gateFaults) throws Exception {
+        KanataDurableTxControl.KeyBackend kb = keyBackend != null
+                ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        KanataDurableTxControl.FaultInjector fi = gateFaults != null
+                ? gateFaults : KanataDurableTxControl.FaultInjector.NONE;
+
+        boolean drainCompleted = false;
+        boolean persistenceAttempted = false;
+        try {
+            // 1) Atomically close new ordinary SQLite admission BEFORE draining (I-01 / I-04).
+            KanataSqlitePlugin.closeAdmission();
+            // 2) Wait deterministically on Condition for in-flight operations to finish (no sleep).
+            KanataSqlitePlugin.awaitInFlightOperationsDrained();
+            // 3) Revoke leases, safely rollback/close all active SQLite instances, and enter CLOSED.
+            KanataSqlitePlugin.drainAndRevokeAllInstances();
+            drainCompleted = true;
+
+            // Synthetic-only deterministic test hook: pauses strictly AFTER drain and BEFORE GATE persistence.
+            Runnable hook = TEST_AFTER_DRAIN_BEFORE_GATE_HOOK;
+            if (hook != null) {
+                hook.run();
+            }
+
+            // 4) Probe authoritative head while Admission stays CLOSED.
+            KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
+                    context, root, kb, KanataDurableTxControl.FaultInjector.NONE);
+            if (!st.initialized || st.blocked || !"READY".equals(st.recoveryAction) || st.headRecord == null
+                    || !KanataDurableTxControl.STATE_FINALIZED.equals(st.headRecord.state)) {
+                throw new KanataDurableTxControl.TxControlException(
+                        st.reasonCode != null && !st.reasonCode.isEmpty() ? st.reasonCode : "TX_CONTROL_BLOCKED",
+                        "Cannot enter GATE from non-READY authoritative state: " + st.recoveryAction);
+            }
+
+            // 5) Verify previousGeneration & prepare GATE materials while no SQLite writer can enter.
+            KanataDurableTxControl.GenerationRegistration curPrev = st.headRecord.previousGeneration;
+            String activeGenId = st.headRecord.activeGenerationId != null ? st.headRecord.activeGenerationId : "";
+            if (!activeGenId.isEmpty()) {
+                File db = KanataDurableTxControl.generationDbFile(root, activeGenId);
+                File env = KanataDurableTxControl.generationEnvelopeFile(root, activeGenId);
+                if (!db.isFile() || !env.isFile()) {
+                    throw new KanataDurableTxControl.TxControlException("GENERATION_MATERIAL_MISSING",
+                            "Active generation materials missing for previousGeneration: " + activeGenId);
+                }
+                String dbSha = KanataDurableTxControl.sha256FileHex(db);
+                String envSha = KanataDurableTxControl.sha256FileHex(env);
+                if (curPrev == null || !activeGenId.equals(curPrev.generationId)
+                        || !dbSha.equals(curPrev.dbSha256Hex) || !envSha.equals(curPrev.envelopeSha256Hex)) {
+                    String datasetId = (st.headRecord.targetGeneration != null
+                            && activeGenId.equals(st.headRecord.targetGeneration.generationId))
+                            ? st.headRecord.targetGeneration.datasetIdentity
+                            : (curPrev != null && activeGenId.equals(curPrev.generationId)
+                                    ? curPrev.datasetIdentity : "active");
+                    String schemaFp = (curPrev != null && !curPrev.schemaFingerprint.isEmpty())
+                            ? curPrev.schemaFingerprint
+                            : "8d4ede29039ca2958146250e618ee78e76163490e47eeaaab74b02dde852f39a";
+                    String cipherProfile = (curPrev != null && !curPrev.cipherProfile.isEmpty())
+                            ? curPrev.cipherProfile : "sqlcipher-4.17.0";
+                    String kekDomain = (curPrev != null && !curPrev.kekBindingDomain.isEmpty())
+                            ? curPrev.kekBindingDomain : "ForMyself/Kanata/KEK/v1";
+                    long totalRows = (curPrev != null && activeGenId.equals(curPrev.generationId))
+                            ? curPrev.totalBusinessRows : 0L;
+                    int tableCount = (curPrev != null && curPrev.tableCount > 0) ? curPrev.tableCount : 50;
+                    curPrev = new KanataDurableTxControl.GenerationRegistration(
+                            activeGenId, false, "generations/" + activeGenId,
+                            dbSha, envSha, schemaFp, cipherProfile, kekDomain, datasetId, totalRows, tableCount);
+                }
+            }
+
+            // 6) Persist GATE atomically under control.lock. Admission remains strictly CLOSED afterward (I-04/I-05).
+            persistenceAttempted = true;
+            return KanataDurableTxControl.compareAndSetTransition(
+                    context, root, txnId, ownerId, epoch, expectedSeq, expectedDigest,
+                    KanataDurableTxControl.STATE_GATE, KanataDurableTxControl.DIR_NONE,
+                    false, "", curPrev, null, activeGenId, inputDigest, "", "gate-drained",
+                    "kanata-portable-restore", "kanata-portable-v1",
+                    Arrays.asList("kanata", "todo", "settings", "vault"),
+                    false, 0L, kb, fi);
+        } catch (Exception e) {
+            // I-06 Fail-Closed:
+            // - Drain timeout / drain failure -> NEVER reopen.
+            // - GATE persistence I/O failure or ambiguous outcome -> NEVER reopen.
+            // - Only pure pre-persistence read-only CAS rejections whose disk state is verified
+            //   unchanged READY at (expectedSeq, expectedDigest) with valid active route may reopen.
+            if (drainCompleted && (!persistenceAttempted || isPrePersistenceReadOnlyRejection(e))) {
+                KanataSqlitePlugin.reopenIfVerifiedUnchangedReady(context, root, expectedSeq, expectedDigest, kb);
+            }
+            throw e;
+        }
+    }
+
     @PluginMethod
     public void beginGateAndDrain(PluginCall call) {
         if (!requireActivated(call)) return;
@@ -300,40 +432,11 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
 
         WORKER.execute(() -> {
             try {
-                // Deterministically revoke and drain all active KanataSqlitePlugin workers (no sleep polling!)
-                KanataSqlitePlugin.drainAndRevokeAllInstances();
                 File root = controlRoot();
-                KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
-                        getContext(), root,
+                KanataDurableTxControl.ControlRecord gated = executeBeginGateAndDrain(
+                        getContext(), root, txnId, ownerId, epoch, expectedSeq, expectedDigest, inputDigest,
                         KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
-                        KanataDurableTxControl.FaultInjector.NONE);
-                KanataDurableTxControl.GenerationRegistration curPrev = st.headRecord != null
-                        ? st.headRecord.previousGeneration : null;
-                String activeGenId = st.headRecord != null ? st.headRecord.activeGenerationId : "";
-                if (st.headRecord != null && !activeGenId.isEmpty()
-                        && (curPrev == null || !activeGenId.equals(curPrev.generationId))) {
-                    File db = KanataDurableTxControl.generationDbFile(root, activeGenId);
-                    File env = KanataDurableTxControl.generationEnvelopeFile(root, activeGenId);
-                    curPrev = new KanataDurableTxControl.GenerationRegistration(
-                            activeGenId, false, "generations/" + activeGenId,
-                            KanataDurableTxControl.sha256FileHex(db),
-                            KanataDurableTxControl.sha256FileHex(env),
-                            "8d4ede29039ca2958146250e618ee78e76163490e47eeaaab74b02dde852f39a",
-                            "sqlcipher-4.17.0", "ForMyself/Kanata/KEK/v1",
-                            st.headRecord.targetGeneration != null && activeGenId.equals(st.headRecord.targetGeneration.generationId)
-                                    ? st.headRecord.targetGeneration.datasetIdentity : "active",
-                            0L, 50);
-                }
-
-                KanataDurableTxControl.ControlRecord gated = KanataDurableTxControl.compareAndSetTransition(
-                        getContext(), root, txnId, ownerId, epoch, expectedSeq, expectedDigest,
-                        KanataDurableTxControl.STATE_GATE, KanataDurableTxControl.DIR_NONE,
-                        false, "", curPrev, null, activeGenId, inputDigest, "", "gate-drained",
-                        "kanata-portable-restore", "kanata-portable-v1",
-                        Arrays.asList("kanata", "todo", "settings", "vault"),
-                        false, 0L,
-                        KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
-                        KanataDurableTxControl.FaultInjector.NONE);
+                        TEST_GATE_FAULT_INJECTOR);
                 call.resolve(JSObject.fromJSONObject(gated.toSummaryJson()));
             } catch (Exception e) {
                 call.reject(e.getMessage(), extractErrorCode(e));
@@ -557,6 +660,12 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                         KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
                         KanataDurableTxControl.FaultInjector.NONE);
 
+                // I-05 / 4.5: Reopen ordinary SQLite admission ONLY after FINALIZED is persisted
+                // and active generation routing is verified on disk!
+                KanataSqlitePlugin.reopenAfterVerifiedFinalized(
+                        getContext(), root, fin.activeGenerationId,
+                        KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE);
+
                 // F04: Separate GC cleanup outcome from FINALIZED commit success!
                 String cleanupError = "";
                 if (gcRetired) {
@@ -618,20 +727,25 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                         || "BLOCKED_CORRUPT_OR_UNKNOWN".equals(st.recoveryAction)
                         || "BLOCKED_LEGACY_CONFLICT".equals(st.recoveryAction)
                         || "BLOCKED_LEGACY_PENDING".equals(st.recoveryAction)) {
+                    KanataSqlitePlugin.closeAdmission();
                     throw new KanataDurableTxControl.TxControlException(st.reasonCode,
                             "Authoritative control state cannot auto-converge: " + st.recoveryAction);
                 }
                 if ("READY".equals(st.recoveryAction)) {
+                    KanataSqlitePlugin.reopenAfterVerifiedFinalized(
+                            getContext(), root, st.headRecord.activeGenerationId, kb);
                     JSONObject out = st.toJson();
                     out.put("alreadyFinalized", true);
                     out.put("direction", "none");
                     call.resolve(JSObject.fromJSONObject(out));
                     return;
                 }
+                KanataSqlitePlugin.closeAdmission();
                 if (!KanataM6GenerationStore.verifyRecoveryPassword(root, localMasterPassword)) {
                     throw new KanataDurableTxControl.TxControlException("AUTH_FAILED",
                             "Recovery password verification failed");
                 }
+                KanataSqlitePlugin.awaitInFlightOperationsDrained();
                 KanataSqlitePlugin.drainAndRevokeAllInstances();
                 KanataDurableTxControl.ControlRecord cur = st.headRecord;
                 long takeoverEpoch = cur.epoch + 1L;
@@ -725,16 +839,22 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         if (!st.initialized || st.headRecord == null || "BLOCKED_CORRUPT_OR_UNKNOWN".equals(st.recoveryAction)
                 || "BLOCKED_LEGACY_CONFLICT".equals(st.recoveryAction)
                 || "BLOCKED_LEGACY_PENDING".equals(st.recoveryAction)) {
+            KanataSqlitePlugin.closeAdmission();
             throw new KanataDurableTxControl.TxControlException(st.reasonCode,
                     "Authoritative control state cannot auto-converge: " + st.recoveryAction);
         }
 
         if ("READY".equals(st.recoveryAction)) {
+            KanataSqlitePlugin.reopenAfterVerifiedFinalized(
+                    context, controlRoot, st.headRecord.activeGenerationId, kb);
             JSONObject out = st.toJson();
             out.put("recovered", true);
             out.put("convergedDirection", "none");
             return out;
         }
+
+        // Ensure ordinary SQLite admission stays strictly closed during cold-start recovery (I-07).
+        KanataSqlitePlugin.closeAdmission();
 
         // 2) Recovery-dedicated authentication bypassing Vault / legacy Kanata / Settings (B-01).
         if (!KanataM6GenerationStore.verifyRecoveryPassword(controlRoot, localMasterPassword)) {
@@ -743,6 +863,7 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         }
 
         // 3) Drain all active SQLite workers deterministically before taking over.
+        KanataSqlitePlugin.awaitInFlightOperationsDrained();
         KanataSqlitePlugin.drainAndRevokeAllInstances();
 
         KanataDurableTxControl.ControlRecord cur = st.headRecord;
@@ -831,6 +952,10 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                     chosenGenId, cur.inputDigest, cur.payloadId, "recovery-finalized",
                     cur.kind, cur.scope, cur.participants, false, 0L,
                     kb, KanataDurableTxControl.FaultInjector.NONE);
+
+            // I-05 / 4.5: Reopen ordinary SQLite admission ONLY after FINALIZED is persisted
+            // and active generation routing is verified on disk!
+            KanataSqlitePlugin.reopenAfterVerifiedFinalized(context, controlRoot, cur.activeGenerationId, kb);
 
             // Safe post-FINALIZED GC of unreferenced non-active generation
             KanataDurableTxControl.GenerationRegistration retired =

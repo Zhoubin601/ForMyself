@@ -1,5 +1,6 @@
 package com.yubin.formyself;
 
+import android.content.Context;
 import android.database.Cursor;
 import android.os.SystemClock;
 import android.system.ErrnoException;
@@ -27,12 +28,21 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 
 import net.zetetic.database.sqlcipher.SQLiteDatabase;
 import net.zetetic.database.sqlcipher.SQLiteStatement;
@@ -42,8 +52,458 @@ import net.zetetic.database.LogTarget;
 @CapacitorPlugin(name = "KanataSqlite")
 public final class KanataSqlitePlugin extends Plugin {
     private static final long MAX_SAFE_INTEGER = 9007199254740991L;
+    private static final long DEFAULT_DRAIN_TIMEOUT_MS = 15_000L;
     private static final java.util.Set<KanataSqlitePlugin> ACTIVE_INSTANCES =
             java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
+
+    public enum AdmissionState {
+        UNINITIALIZED,
+        OPEN,
+        CLOSING,
+        CLOSED
+    }
+
+    /**
+     * Deterministic test hook for isolated synthetic QA verification ONLY.
+     * Strictly gated by BuildConfig.KANATA_M2_SYNTHETIC; never invoked in Release builds.
+     */
+    public interface OperationTestHook {
+        default void onOperationRunning(String operationName) {}
+        default void onCloseStorage() throws Exception {}
+    }
+
+    /**
+     * Process-wide linearizable Native SQLite Admission Barrier.
+     *
+     * Lock ordering invariant:
+     *   stateLock is strictly a LEAF lock. Never acquire KanataDurableTxControl control.lock,
+     *   perform disk/Keystore I/O, invoke external callbacks, or wait on SQLite worker executors
+     *   while holding stateLock. Condition.awaitNanos atomically releases stateLock while waiting
+     *   so active operations can always release their leases without circular wait.
+     */
+    public static final class AdmissionManager {
+        private final ReentrantLock stateLock = new ReentrantLock();
+        private final Condition drainedCondition = stateLock.newCondition();
+
+        private AdmissionState state = AdmissionState.UNINITIALIZED;
+        private long barrierEpoch = 0L;
+        private final Map<String, OperationLease> activeOperations = new LinkedHashMap<>();
+        private final Map<String, ConnectionLease> activeConnections = new LinkedHashMap<>();
+        private final Map<String, TransactionLease> activeTransactions = new LinkedHashMap<>();
+
+        public final class OperationLease {
+            public final String leaseId;
+            public final String operationName;
+            public final long acquiredBarrierEpoch;
+            private final AtomicBoolean released = new AtomicBoolean(false);
+
+            private OperationLease(String leaseId, String operationName, long acquiredBarrierEpoch) {
+                this.leaseId = leaseId;
+                this.operationName = operationName;
+                this.acquiredBarrierEpoch = acquiredBarrierEpoch;
+            }
+
+            public boolean isReleased() {
+                return released.get();
+            }
+
+            public void release() {
+                if (!released.compareAndSet(false, true)) return;
+                stateLock.lock();
+                try {
+                    activeOperations.remove(leaseId);
+                    if (activeOperations.isEmpty()) {
+                        drainedCondition.signalAll();
+                    }
+                } finally {
+                    stateLock.unlock();
+                }
+            }
+        }
+
+        public final class ConnectionLease {
+            public final String leaseId;
+            public final long acquiredBarrierEpoch;
+            private final AtomicBoolean released = new AtomicBoolean(false);
+
+            private ConnectionLease(String leaseId, long acquiredBarrierEpoch) {
+                this.leaseId = leaseId;
+                this.acquiredBarrierEpoch = acquiredBarrierEpoch;
+            }
+
+            public boolean isReleased() {
+                return released.get();
+            }
+
+            public void release() {
+                if (!released.compareAndSet(false, true)) return;
+                stateLock.lock();
+                try {
+                    activeConnections.remove(leaseId);
+                } finally {
+                    stateLock.unlock();
+                }
+            }
+        }
+
+        public final class TransactionLease {
+            public final String transactionId;
+            public final long acquiredBarrierEpoch;
+            private final AtomicBoolean released = new AtomicBoolean(false);
+
+            private TransactionLease(String transactionId, long acquiredBarrierEpoch) {
+                this.transactionId = transactionId;
+                this.acquiredBarrierEpoch = acquiredBarrierEpoch;
+            }
+
+            public boolean isReleased() {
+                return released.get();
+            }
+
+            public void release() {
+                if (!released.compareAndSet(false, true)) return;
+                stateLock.lock();
+                try {
+                    activeTransactions.remove(transactionId);
+                } finally {
+                    stateLock.unlock();
+                }
+            }
+        }
+
+        public AdmissionState getState() {
+            stateLock.lock();
+            try { return state; }
+            finally { stateLock.unlock(); }
+        }
+
+        public boolean isOpen() {
+            return getState() == AdmissionState.OPEN;
+        }
+
+        public long getBarrierEpoch() {
+            stateLock.lock();
+            try { return barrierEpoch; }
+            finally { stateLock.unlock(); }
+        }
+
+        public int getActiveOperationCount() {
+            stateLock.lock();
+            try { return activeOperations.size(); }
+            finally { stateLock.unlock(); }
+        }
+
+        public int getActiveConnectionCount() {
+            stateLock.lock();
+            try { return activeConnections.size(); }
+            finally { stateLock.unlock(); }
+        }
+
+        public int getActiveTransactionCount() {
+            stateLock.lock();
+            try { return activeTransactions.size(); }
+            finally { stateLock.unlock(); }
+        }
+
+        /**
+         * Cold-start initialization from authoritative durable control state.
+         * Never defaults to OPEN without verifying disk state (I-07).
+         * Performs disk/control.lock probe OUTSIDE stateLock to prevent circular locking.
+         */
+        public AdmissionState initializeFromAuthoritativeState(
+                Context context,
+                File controlRoot,
+                KanataDurableTxControl.KeyBackend keyBackend) {
+            long observedEpoch;
+            stateLock.lock();
+            try {
+                if (state != AdmissionState.UNINITIALIZED) {
+                    return state;
+                }
+                observedEpoch = barrierEpoch;
+            } finally {
+                stateLock.unlock();
+            }
+
+            AdmissionState targetState = evaluateAuthoritativeAdmissionState(context, controlRoot, keyBackend, null);
+
+            stateLock.lock();
+            try {
+                // Respect any concurrent closeAdmission() or state transition that occurred during probe.
+                if (state != AdmissionState.UNINITIALIZED || barrierEpoch != observedEpoch) {
+                    return state;
+                }
+                state = targetState;
+                barrierEpoch++;
+                return state;
+            } finally {
+                stateLock.unlock();
+            }
+        }
+
+        /**
+         * Atomically acquire an OperationLease if and only if Admission is OPEN.
+         * If currently UNINITIALIZED, initializes from authoritative disk state first.
+         */
+        public OperationLease tryAcquireOperationLease(Context context, String operationName) {
+            AdmissionState current = getState();
+            if (current == AdmissionState.UNINITIALIZED) {
+                File ctrlRoot = KanataDurableTxControl.effectiveControlRoot(context);
+                initializeFromAuthoritativeState(context, ctrlRoot, KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE);
+            }
+            stateLock.lock();
+            try {
+                if (state != AdmissionState.OPEN) {
+                    return null;
+                }
+                String leaseId = "op-" + UUID.randomUUID();
+                OperationLease lease = new OperationLease(leaseId, operationName, barrierEpoch);
+                activeOperations.put(leaseId, lease);
+                return lease;
+            } finally {
+                stateLock.unlock();
+            }
+        }
+
+        /**
+         * Verify Admission is still OPEN at the exact same barrier epoch before establishing
+         * new connections, issuing challenges, or starting new transactions (I-03).
+         */
+        public boolean isStillOpenForEpoch(long acquiredBarrierEpoch) {
+            stateLock.lock();
+            try {
+                return state == AdmissionState.OPEN && barrierEpoch == acquiredBarrierEpoch;
+            } finally {
+                stateLock.unlock();
+            }
+        }
+
+        public ConnectionLease tryRegisterConnectionLease(long acquiredBarrierEpoch) {
+            stateLock.lock();
+            try {
+                if (state != AdmissionState.OPEN || barrierEpoch != acquiredBarrierEpoch) {
+                    return null;
+                }
+                String leaseId = "conn-" + UUID.randomUUID();
+                ConnectionLease lease = new ConnectionLease(leaseId, acquiredBarrierEpoch);
+                activeConnections.put(leaseId, lease);
+                return lease;
+            } finally {
+                stateLock.unlock();
+            }
+        }
+
+        public TransactionLease tryRegisterTransactionLease(String transactionId, long acquiredBarrierEpoch) {
+            stateLock.lock();
+            try {
+                if (state != AdmissionState.OPEN || barrierEpoch != acquiredBarrierEpoch) {
+                    return null;
+                }
+                TransactionLease lease = new TransactionLease(transactionId, acquiredBarrierEpoch);
+                activeTransactions.put(transactionId, lease);
+                return lease;
+            } finally {
+                stateLock.unlock();
+            }
+        }
+
+        /**
+         * Atomically close new ordinary SQLite admission (I-01).
+         * Idempotent: repeated calls from CLOSING or CLOSED never corrupt state or regress CLOSED -> CLOSING.
+         */
+        public void closeAdmission() {
+            stateLock.lock();
+            try {
+                if (state == AdmissionState.CLOSED) {
+                    return;
+                }
+                if (state != AdmissionState.CLOSING) {
+                    state = AdmissionState.CLOSING;
+                    barrierEpoch++;
+                }
+            } finally {
+                stateLock.unlock();
+            }
+        }
+
+        /**
+         * Wait deterministically using Condition (never Thread.sleep) until all in-flight
+         * operations accepted prior to closeAdmission() have finished and released their leases.
+         */
+        public void awaitInFlightOperationsDrained(long timeoutMs) throws Exception {
+            long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(1L, timeoutMs));
+            stateLock.lock();
+            try {
+                if (state == AdmissionState.OPEN || state == AdmissionState.UNINITIALIZED) {
+                    closeAdmission();
+                }
+                while (!activeOperations.isEmpty()) {
+                    long remainingNanos = deadlineNanos - System.nanoTime();
+                    if (remainingNanos <= 0L) {
+                        throw new IllegalStateException("KANATA_SQLITE_ADMISSION_DRAIN_TIMEOUT");
+                    }
+                    drainedCondition.awaitNanos(remainingNanos);
+                }
+            } finally {
+                stateLock.unlock();
+            }
+        }
+
+        /**
+         * Complete transition CLOSING -> CLOSED after all in-flight operations, connections,
+         * and transactions have been deterministically drained and closed.
+         */
+        void markClosedAfterDrain(boolean forceClosedOnFailure) {
+            stateLock.lock();
+            try {
+                if (state == AdmissionState.CLOSED) return;
+                if (forceClosedOnFailure) {
+                    state = AdmissionState.CLOSED;
+                    barrierEpoch++;
+                    return;
+                }
+                if (state != AdmissionState.CLOSING) {
+                    throw new IllegalStateException("KANATA_SQLITE_ADMISSION_STATE_INVALID:" + state);
+                }
+                if (!activeOperations.isEmpty() || !activeConnections.isEmpty() || !activeTransactions.isEmpty()) {
+                    throw new IllegalStateException("KANATA_SQLITE_ADMISSION_LEASES_REMAINING:"
+                            + "ops=" + activeOperations.size()
+                            + ",conns=" + activeConnections.size()
+                            + ",txs=" + activeTransactions.size());
+                }
+                state = AdmissionState.CLOSED;
+            } finally {
+                stateLock.unlock();
+            }
+        }
+
+        /**
+         * Reopen ordinary SQLite admission ONLY after proving durable control state is FINALIZED (READY)
+         * and the active generation route is verified on disk (I-05).
+         */
+        public void reopenAfterVerifiedFinalized(
+                Context context,
+                File controlRoot,
+                String expectedActiveGenerationId,
+                KanataDurableTxControl.KeyBackend keyBackend) throws Exception {
+            long observedEpoch;
+            stateLock.lock();
+            try {
+                if (state == AdmissionState.CLOSING) {
+                    throw new IllegalStateException("KANATA_SQLITE_ADMISSION_CLOSING");
+                }
+                observedEpoch = barrierEpoch;
+            } finally {
+                stateLock.unlock();
+            }
+
+            AdmissionState verified = evaluateAuthoritativeAdmissionState(
+                    context, controlRoot, keyBackend, expectedActiveGenerationId);
+            if (verified != AdmissionState.OPEN) {
+                stateLock.lock();
+                try {
+                    if (state != AdmissionState.CLOSING) {
+                        state = AdmissionState.CLOSED;
+                    }
+                } finally {
+                    stateLock.unlock();
+                }
+                throw new IllegalStateException("KANATA_SQLITE_ADMISSION_REOPEN_REFUSED");
+            }
+
+            stateLock.lock();
+            try {
+                // If a new closeAdmission() raced while probing, stay fail-closed!
+                if (barrierEpoch != observedEpoch || state == AdmissionState.CLOSING) {
+                    throw new IllegalStateException("KANATA_SQLITE_ADMISSION_EPOCH_CHANGED");
+                }
+                state = AdmissionState.OPEN;
+                barrierEpoch++;
+            } finally {
+                stateLock.unlock();
+            }
+        }
+
+        /**
+         * Fail-closed safe recovery check when a restore attempt fails BEFORE GATE persistence (I-06).
+         * Reopens ONLY if caller proves no I/O persistence ambiguity occurred AND disk state is
+         * still verified READY at the exact pre-gate (expectedSeq, expectedDigest) with intact routing.
+         * Otherwise strictly remains CLOSED.
+         */
+        public boolean reopenIfVerifiedUnchangedReady(
+                Context context,
+                File controlRoot,
+                long expectedSeq,
+                String expectedDigest,
+                KanataDurableTxControl.KeyBackend keyBackend) {
+            long observedEpoch;
+            stateLock.lock();
+            try {
+                if (state != AdmissionState.CLOSED) {
+                    return false;
+                }
+                observedEpoch = barrierEpoch;
+            } finally {
+                stateLock.unlock();
+            }
+
+            try {
+                KanataDurableTxControl.KeyBackend kb = keyBackend != null
+                        ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+                KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
+                        context, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+                if (st.blocked || !st.initialized || !"READY".equals(st.recoveryAction) || st.headRecord == null) {
+                    return false;
+                }
+                if (!KanataDurableTxControl.STATE_FINALIZED.equals(st.headRecord.state)) {
+                    return false;
+                }
+                if (st.headRecord.sequence != expectedSeq) {
+                    return false;
+                }
+                if (expectedDigest == null || !expectedDigest.equals(st.headRecord.recordDigest)) {
+                    return false;
+                }
+                if (!verifyActiveGenerationRouteOnDisk(controlRoot, st.headRecord.activeGenerationId)) {
+                    return false;
+                }
+            } catch (Exception ignored) {
+                return false;
+            }
+
+            stateLock.lock();
+            try {
+                if (state != AdmissionState.CLOSED || barrierEpoch != observedEpoch) {
+                    return false;
+                }
+                state = AdmissionState.OPEN;
+                barrierEpoch++;
+                return true;
+            } finally {
+                stateLock.unlock();
+            }
+        }
+
+        void resetForSyntheticTest() {
+            if (!BuildConfig.KANATA_M2_SYNTHETIC) return;
+            stateLock.lock();
+            try {
+                state = AdmissionState.UNINITIALIZED;
+                barrierEpoch++;
+                activeOperations.clear();
+                activeConnections.clear();
+                activeTransactions.clear();
+                drainedCondition.signalAll();
+            } finally {
+                stateLock.unlock();
+            }
+        }
+    }
+
+    private static final AdmissionManager ADMISSION = new AdmissionManager();
+    private static volatile OperationTestHook TEST_OPERATION_HOOK = null;
+    private static volatile long TEST_DRAIN_TIMEOUT_MS = DEFAULT_DRAIN_TIMEOUT_MS;
+
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final AtomicLong epoch = new AtomicLong();
     private volatile boolean foreground;
@@ -52,7 +512,9 @@ public final class KanataSqlitePlugin extends Plugin {
     private SQLiteDatabase database;
     private byte[] rawKey;
     private Owner owner;
+    private AdmissionManager.ConnectionLease connectionLease;
     private String transaction;
+    private AdmissionManager.TransactionLease transactionLease;
     private boolean transactionFailed;
     private boolean poisoned;
     private boolean creating;
@@ -69,7 +531,7 @@ public final class KanataSqlitePlugin extends Plugin {
         Refusal(String code) { this.code = code; }
     }
 
-    @FunctionalInterface private interface Work { void run(long requestedEpoch) throws Exception; }
+    @FunctionalInterface private interface Work { JSObject run(long requestedEpoch, AdmissionManager.OperationLease opLease) throws Exception; }
 
     private static void require(boolean ok, String code) {
         if (!ok) throw new Refusal(code);
@@ -80,52 +542,268 @@ public final class KanataSqlitePlugin extends Plugin {
         call.reject(fixed, fixed);
     }
 
+    private static AdmissionState evaluateAuthoritativeAdmissionState(
+            Context context,
+            File controlRoot,
+            KanataDurableTxControl.KeyBackend keyBackend,
+            String expectedActiveGenerationId) {
+        try {
+            KanataDurableTxControl.KeyBackend kb = keyBackend != null
+                    ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+            KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
+                    context, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+            if (st.blocked) {
+                return AdmissionState.CLOSED;
+            }
+            if (!st.initialized) {
+                // Legacy uninitialized environment: allow ONLY when 5-path legacy inventory is completely clean.
+                return ("UNINITIALIZED".equals(st.recoveryAction)
+                        && st.legacyInventory != null
+                        && st.legacyInventory.clean
+                        && !st.legacyInventory.orphanOrConflict
+                        && (expectedActiveGenerationId == null || expectedActiveGenerationId.isEmpty()))
+                        ? AdmissionState.OPEN
+                        : AdmissionState.CLOSED;
+            }
+            if (!"READY".equals(st.recoveryAction)
+                    || st.headRecord == null
+                    || !KanataDurableTxControl.STATE_FINALIZED.equals(st.headRecord.state)) {
+                return AdmissionState.CLOSED;
+            }
+            String activeGenId = st.headRecord.activeGenerationId != null ? st.headRecord.activeGenerationId : "";
+            if (expectedActiveGenerationId != null && !expectedActiveGenerationId.equals(activeGenId)) {
+                return AdmissionState.CLOSED;
+            }
+            if (!verifyActiveGenerationRouteOnDisk(controlRoot, activeGenId)) {
+                return AdmissionState.CLOSED;
+            }
+            return AdmissionState.OPEN;
+        } catch (Exception failure) {
+            return AdmissionState.CLOSED;
+        }
+    }
+
+    private static boolean verifyActiveGenerationRouteOnDisk(File controlRoot, String activeGenId) {
+        if (activeGenId == null || activeGenId.isEmpty()) {
+            return true;
+        }
+        try {
+            File genDir = KanataDurableTxControl.generationDir(controlRoot, activeGenId);
+            int dirMode = mode(genDir);
+            if (dirMode == 0 || !OsConstants.S_ISDIR(dirMode)) {
+                return false;
+            }
+            int dbMode = mode(new File(genDir, "kanata.db"));
+            int envMode = mode(new File(genDir, "envelope.json"));
+            if (dbMode == 0 || !OsConstants.S_ISREG(dbMode)) {
+                return false;
+            }
+            if (envMode == 0 || !OsConstants.S_ISREG(envMode)) {
+                return false;
+            }
+            if (exists(new File(genDir, "envelope.json.bak")) || exists(new File(genDir, "envelope.json.new"))) {
+                return false;
+            }
+            return true;
+        } catch (Exception failure) {
+            return false;
+        }
+    }
+
+    public static AdmissionState initializeAdmissionFromAuthoritativeState(Context context) {
+        File ctrlRoot = KanataDurableTxControl.effectiveControlRoot(context);
+        return ADMISSION.initializeFromAuthoritativeState(
+                context, ctrlRoot, KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE);
+    }
+
+    public static AdmissionState initializeAdmissionFromAuthoritativeState(
+            Context context,
+            File controlRoot,
+            KanataDurableTxControl.KeyBackend keyBackend) {
+        return ADMISSION.initializeFromAuthoritativeState(context, controlRoot, keyBackend);
+    }
+
+    public static void closeAdmission() {
+        ADMISSION.closeAdmission();
+    }
+
+    public static void awaitInFlightOperationsDrained() throws Exception {
+        long timeoutMs = BuildConfig.KANATA_M2_SYNTHETIC ? TEST_DRAIN_TIMEOUT_MS : DEFAULT_DRAIN_TIMEOUT_MS;
+        ADMISSION.awaitInFlightOperationsDrained(timeoutMs);
+    }
+
+    public static void reopenAfterVerifiedFinalized(
+            Context context,
+            File controlRoot,
+            String expectedActiveGenerationId,
+            KanataDurableTxControl.KeyBackend keyBackend) throws Exception {
+        ADMISSION.reopenAfterVerifiedFinalized(context, controlRoot, expectedActiveGenerationId, keyBackend);
+    }
+
+    public static void reopenAfterVerifiedFinalized(
+            Context context,
+            File controlRoot,
+            KanataDurableTxControl.KeyBackend keyBackend) throws Exception {
+        ADMISSION.reopenAfterVerifiedFinalized(context, controlRoot, null, keyBackend);
+    }
+
+    public static boolean reopenIfVerifiedUnchangedReady(
+            Context context,
+            File controlRoot,
+            long expectedSeq,
+            String expectedDigest,
+            KanataDurableTxControl.KeyBackend keyBackend) {
+        return ADMISSION.reopenIfVerifiedUnchangedReady(context, controlRoot, expectedSeq, expectedDigest, keyBackend);
+    }
+
+    public static AdmissionState getAdmissionState() {
+        return ADMISSION.getState();
+    }
+
+    public static int getActiveOperationCount() {
+        return ADMISSION.getActiveOperationCount();
+    }
+
+    public static int getActiveConnectionCount() {
+        return ADMISSION.getActiveConnectionCount();
+    }
+
+    public static int getActiveTransactionCount() {
+        return ADMISSION.getActiveTransactionCount();
+    }
+
+    public static long getAdmissionBarrierEpoch() {
+        return ADMISSION.getBarrierEpoch();
+    }
+
+    static AdmissionManager admissionManagerForSyntheticTest() {
+        if (!BuildConfig.KANATA_M2_SYNTHETIC) {
+            throw new IllegalStateException("Synthetic-only test API");
+        }
+        return ADMISSION;
+    }
+
+    public static void resetAdmissionForSyntheticTest() {
+        if (!BuildConfig.KANATA_M2_SYNTHETIC) return;
+        TEST_OPERATION_HOOK = null;
+        TEST_DRAIN_TIMEOUT_MS = DEFAULT_DRAIN_TIMEOUT_MS;
+        ADMISSION.resetForSyntheticTest();
+    }
+
+    public static void setTestOperationHook(OperationTestHook hook) {
+        if (!BuildConfig.KANATA_M2_SYNTHETIC) return;
+        TEST_OPERATION_HOOK = hook;
+    }
+
+    public static void setTestDrainTimeoutMs(long timeoutMs) {
+        if (!BuildConfig.KANATA_M2_SYNTHETIC) return;
+        TEST_DRAIN_TIMEOUT_MS = timeoutMs > 0L ? timeoutMs : DEFAULT_DRAIN_TIMEOUT_MS;
+    }
+
     private boolean activated() {
         return BuildConfig.KANATA_M2_SYNTHETIC && "com.yubin.formyself.m2qa".equals(getContext().getPackageName());
     }
 
-    private void dispatch(PluginCall call, String failureCode, Work work) {
+    private void dispatch(PluginCall call, String operationName, String failureCode, Runnable beforeEnqueue, Work work) {
         if (!activated()) {
             call.getData().remove("kek");
             deny(call, "NOT_ACTIVATED");
             return;
         }
+        AdmissionManager.OperationLease opLease = ADMISSION.tryAcquireOperationLease(getContext(), operationName);
+        if (opLease == null) {
+            call.getData().remove("kek");
+            deny(call, "ADMISSION_CLOSED");
+            return;
+        }
+        if (beforeEnqueue != null) {
+            try {
+                beforeEnqueue.run();
+            } catch (RuntimeException failure) {
+                opLease.release();
+                call.getData().remove("kek");
+                deny(call, failureCode);
+                return;
+            }
+        }
         long requestedEpoch = epoch.get();
         try {
             worker.execute(() -> {
-                try { work.run(requestedEpoch); }
-                catch (Refusal failure) { deny(call, failure.code); }
-                catch (Exception | LinkageError failure) { deny(call, failureCode); }
-                finally { call.getData().remove("kek"); }
+                JSObject result = null;
+                String errorCode = null;
+                try {
+                    if (BuildConfig.KANATA_M2_SYNTHETIC) {
+                        OperationTestHook hook = TEST_OPERATION_HOOK;
+                        if (hook != null) hook.onOperationRunning(operationName);
+                    }
+                    result = work.run(requestedEpoch, opLease);
+                } catch (Refusal failure) {
+                    errorCode = failure.code;
+                } catch (Exception | LinkageError failure) {
+                    errorCode = failureCode;
+                } finally {
+                    opLease.release();
+                    call.getData().remove("kek");
+                }
+                if (errorCode != null) {
+                    deny(call, errorCode);
+                } else if (result != null) {
+                    call.resolve(result);
+                } else {
+                    call.resolve();
+                }
             });
         } catch (RejectedExecutionException destroyed) {
+            opLease.release();
             call.getData().remove("kek");
             deny(call, "LEASE_REVOKED");
         }
     }
 
+    private void dispatch(PluginCall call, String operationName, String failureCode, Work work) {
+        dispatch(call, operationName, failureCode, null, work);
+    }
+
     @Override public void load() {
         ACTIVE_INSTANCES.add(this);
+        if (activated()) {
+            initializeAdmissionFromAuthoritativeState(getContext());
+        }
     }
 
     @Override protected void handleOnResume() { foreground = true; }
     @Override protected void handleOnPause() { revoke(); }
     @Override protected void handleOnDestroy() {
-        ACTIVE_INSTANCES.remove(this);
-        revoke();
+        foreground = false;
+        epoch.incrementAndGet();
+        try {
+            worker.execute(() -> {
+                try { closeStorage(); }
+                catch (Refusal failure) { poisoned = true; }
+                finally { ACTIVE_INSTANCES.remove(this); }
+            });
+        } catch (RejectedExecutionException destroyed) {
+            ACTIVE_INSTANCES.remove(this);
+        }
         worker.shutdown();
     }
 
     /**
-     * Deterministically revoke leases and drain the single-threaded SQLite worker
-     * across all active plugin instances before a restore GATE -> PREPARED barrier.
+     * Deterministically close admission, drain all in-flight operations, revoke leases,
+     * rollback/close all active SQLite instances, and transition Admission CLOSING -> CLOSED.
      * Never uses sleep-based polling.
      */
     static void drainAndRevokeAllInstances() throws Exception {
-        for (KanataSqlitePlugin inst : ACTIVE_INSTANCES) {
+        ADMISSION.closeAdmission();
+        awaitInFlightOperationsDrained();
+        long timeoutMs = BuildConfig.KANATA_M2_SYNTHETIC ? TEST_DRAIN_TIMEOUT_MS : DEFAULT_DRAIN_TIMEOUT_MS;
+        List<KanataSqlitePlugin> snapshot = new ArrayList<>(ACTIVE_INSTANCES);
+        Exception firstFailure = null;
+        for (KanataSqlitePlugin inst : snapshot) {
             inst.epoch.incrementAndGet();
-            java.util.concurrent.CountDownLatch drained = new java.util.concurrent.CountDownLatch(1);
+            CountDownLatch drained = new CountDownLatch(1);
             final Exception[] err = new Exception[1];
+            boolean rejected = false;
             try {
                 inst.worker.execute(() -> {
                     try { inst.closeStorage(); }
@@ -133,13 +811,31 @@ public final class KanataSqlitePlugin extends Plugin {
                     finally { drained.countDown(); }
                 });
             } catch (RejectedExecutionException destroyed) {
+                rejected = true;
                 drained.countDown();
             }
-            if (!drained.await(15, java.util.concurrent.TimeUnit.SECONDS)) {
-                throw new IllegalStateException("KANATA_SQLITE_DRAIN_TIMEOUT");
+            if (rejected) {
+                if (!inst.worker.awaitTermination(timeoutMs, TimeUnit.MILLISECONDS)) {
+                    firstFailure = new IllegalStateException("KANATA_SQLITE_DRAIN_TIMEOUT");
+                    break;
+                }
+            } else {
+                if (!drained.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+                    firstFailure = new IllegalStateException("KANATA_SQLITE_DRAIN_TIMEOUT");
+                    break;
+                }
             }
-            if (err[0] != null) throw err[0];
+            if (err[0] != null) {
+                firstFailure = err[0];
+                break;
+            }
         }
+        if (firstFailure != null) {
+            // Fail-closed: remain non-OPEN (CLOSED) on any drain/rollback/close failure.
+            ADMISSION.markClosedAfterDrain(true);
+            throw firstFailure;
+        }
+        ADMISSION.markClosedAfterDrain(false);
     }
 
     private void revoke() {
@@ -161,11 +857,22 @@ public final class KanataSqlitePlugin extends Plugin {
         ready = creating = false;
         transactionFailed = false;
         boolean rollbackFailed = false;
+        Exception injectedCloseFailure = null;
         try {
+            if (BuildConfig.KANATA_M2_SYNTHETIC) {
+                OperationTestHook hook = TEST_OPERATION_HOOK;
+                if (hook != null) {
+                    try { hook.onCloseStorage(); }
+                    catch (Exception injected) { injectedCloseFailure = injected; }
+                }
+            }
             if (transaction != null) {
                 transaction = null;
-                try { database.endTransaction(); }
-                catch (RuntimeException error) { rollbackFailed = true; }
+                try {
+                    if (database != null) database.endTransaction();
+                } catch (RuntimeException error) {
+                    rollbackFailed = true;
+                }
             }
             if (database != null) database.close();
         } catch (RuntimeException failure) {
@@ -176,6 +883,17 @@ public final class KanataSqlitePlugin extends Plugin {
             activeTarget = null;
             if (rawKey != null) Arrays.fill(rawKey, (byte) 0);
             rawKey = null;
+            AdmissionManager.TransactionLease txLease = transactionLease;
+            transactionLease = null;
+            if (txLease != null) txLease.release();
+            AdmissionManager.ConnectionLease connLease = connectionLease;
+            connectionLease = null;
+            if (connLease != null) connLease.release();
+        }
+        if (injectedCloseFailure != null) {
+            poisoned = true;
+            if (injectedCloseFailure instanceof Refusal r) throw r;
+            throw new Refusal("CLOSE_FAILED");
         }
         if (rollbackFailed) {
             poisoned = true;
@@ -351,28 +1069,31 @@ public final class KanataSqlitePlugin extends Plugin {
     }
 
     @PluginMethod public void prepare(PluginCall call) {
-        dispatch(call, "STATE_UNKNOWN", requestedEpoch -> {
+        dispatch(call, "prepare", "STATE_UNKNOWN", (requestedEpoch, opLease) -> {
             challenge = null;
             front(requestedEpoch, "CHALLENGE_INVALID");
+            require(ADMISSION.isStillOpenForEpoch(opLease.acquiredBarrierEpoch), "ADMISSION_CLOSED");
             require(database == null, "TRANSACTION_BUSY");
             boolean create = Boolean.TRUE.equals(call.getBoolean("create"));
             StorageTarget target = verifyInventory(create);
+            require(ADMISSION.isStillOpenForEpoch(opLease.acquiredBarrierEpoch), "ADMISSION_CLOSED");
             JSONObject header;
             try { header = create ? KanataKeyEnvelope.newHeader() : KanataKeyEnvelope.readHeader(target.env()); }
             catch (Exception failure) { throw new Refusal("UNLOCK_FAILED"); }
             String token = UUID.randomUUID().toString();
             challenge = new Challenge(identity(call), requestedEpoch, token,
                 SystemClock.elapsedRealtime() + 30000, header, create, target);
-            call.resolve(new JSObject().put("token", token).put("salt", header.getString("salt"))
-                .put("activeGenerationId", target.activeGenerationId()));
+            return new JSObject().put("token", token).put("salt", header.getString("salt"))
+                .put("activeGenerationId", target.activeGenerationId());
         });
     }
 
     @PluginMethod public void unlock(PluginCall call) {
-        dispatch(call, "UNLOCK_FAILED", requestedEpoch -> {
+        dispatch(call, "unlock", "UNLOCK_FAILED", (requestedEpoch, opLease) -> {
             Challenge pending = challenge;
             challenge = null;
             front(requestedEpoch, "CHALLENGE_INVALID");
+            require(ADMISSION.isStillOpenForEpoch(opLease.acquiredBarrierEpoch), "ADMISSION_CLOSED");
             require(pending != null && pending.epoch() == requestedEpoch && database == null
                 && pending.token().equals(call.getString("token")) && pending.identity().equals(identity(call))
                 && SystemClock.elapsedRealtime() < pending.expires(), "CHALLENGE_INVALID");
@@ -387,6 +1108,10 @@ public final class KanataSqlitePlugin extends Plugin {
             try {
                 KanataKeyEnvelope.decodeKek(call.getString("kek"), kek);
                 call.getData().remove("kek");
+                AdmissionManager.ConnectionLease connLease =
+                        ADMISSION.tryRegisterConnectionLease(opLease.acquiredBarrierEpoch);
+                require(connLease != null, "ADMISSION_CLOSED");
+                connectionLease = connLease;
                 activeTarget = verifiedTarget;
                 if (pending.create()) {
                     if (!verifiedTarget.rootDir().mkdirs() && !verifiedTarget.rootDir().isDirectory()) throw new IOException();
@@ -395,11 +1120,12 @@ public final class KanataSqlitePlugin extends Plugin {
                 } else dek = KanataKeyEnvelope.unwrap(kek, pending.header());
                 rawKey = KanataKeyEnvelope.rawSqlCipherKey(dek);
                 openStorage(pending.create());
+                require(ADMISSION.isStillOpenForEpoch(opLease.acquiredBarrierEpoch), "ADMISSION_CLOSED");
                 front(requestedEpoch, "LEASE_REVOKED");
                 creating = pending.create();
                 owner = new Owner(pending.identity(), requestedEpoch, UUID.randomUUID().toString());
-                call.resolve(new JSObject().put("lease", owner.lease())
-                    .put("activeGenerationId", verifiedTarget.activeGenerationId()));
+                return new JSObject().put("lease", owner.lease())
+                    .put("activeGenerationId", verifiedTarget.activeGenerationId());
             } catch (Exception | LinkageError failure) {
                 closeStorage();
                 throw failure;
@@ -518,19 +1244,32 @@ public final class KanataSqlitePlugin extends Plugin {
 
     @PluginMethod public void close(PluginCall call) {
         if (!activated()) { call.resolve(); return; }
-        epoch.incrementAndGet();
-        dispatch(call, "CLOSE_FAILED", ignored -> { closeStorage(); call.resolve(); });
+        dispatch(call, "close", "CLOSE_FAILED", () -> epoch.incrementAndGet(), (ignored, opLease) -> {
+            closeStorage();
+            return null;
+        });
     }
 
     @PluginMethod public void begin(PluginCall call) {
-        dispatch(call, "TRANSACTION_BUSY", requestedEpoch -> {
+        dispatch(call, "begin", "TRANSACTION_BUSY", (requestedEpoch, opLease) -> {
             authorize(call, requestedEpoch);
+            require(ADMISSION.isStillOpenForEpoch(opLease.acquiredBarrierEpoch), "ADMISSION_CLOSED");
             verifyPinnedAuthoritativeRoute();
             require(transaction == null, "TRANSACTION_BUSY");
-            database.beginTransactionNonExclusive(); // Pins the primary writer with BEGIN IMMEDIATE.
+            String txId = UUID.randomUUID().toString();
+            AdmissionManager.TransactionLease txLease =
+                    ADMISSION.tryRegisterTransactionLease(txId, opLease.acquiredBarrierEpoch);
+            require(txLease != null, "ADMISSION_CLOSED");
+            try {
+                database.beginTransactionNonExclusive(); // Pins the primary writer with BEGIN IMMEDIATE.
+            } catch (RuntimeException failure) {
+                txLease.release();
+                throw failure;
+            }
+            transactionLease = txLease;
             transactionFailed = false;
-            transaction = UUID.randomUUID().toString();
-            call.resolve(new JSObject().put("transaction", transaction));
+            transaction = txId;
+            return new JSObject().put("transaction", transaction);
         });
     }
 
@@ -547,7 +1286,7 @@ public final class KanataSqlitePlugin extends Plugin {
     }
 
     @PluginMethod public void commit(PluginCall call) {
-        dispatch(call, "TRANSACTION_FAILED", requestedEpoch -> {
+        dispatch(call, "commit", "TRANSACTION_FAILED", (requestedEpoch, opLease) -> {
             authorizeTransaction(call, requestedEpoch);
             if (transactionFailed) {
                 endRollback();
@@ -555,6 +1294,8 @@ public final class KanataSqlitePlugin extends Plugin {
             }
             database.setTransactionSuccessful();
             transaction = null;
+            AdmissionManager.TransactionLease activeTxLease = transactionLease;
+            transactionLease = null;
             long start = SystemClock.elapsedRealtimeNanos();
             try {
                 KanataDurableTxControl.executeOrdinaryWriteUnderFence(
@@ -579,28 +1320,34 @@ public final class KanataSqlitePlugin extends Plugin {
                     throw new Refusal("ROLLBACK_FAILED");
                 }
                 throw new Refusal("TRANSACTION_FAILED");
+            } finally {
+                if (activeTxLease != null) activeTxLease.release();
             }
             profileStatement(call, start, 0);
             front(requestedEpoch, "LEASE_REVOKED");
-            call.resolve();
+            return null;
         });
     }
 
     @PluginMethod public void rollback(PluginCall call) {
-        dispatch(call, "ROLLBACK_FAILED", requestedEpoch -> {
+        dispatch(call, "rollback", "ROLLBACK_FAILED", (requestedEpoch, opLease) -> {
             authorizeTransaction(call, requestedEpoch);
             endRollback();
-            call.resolve();
+            return null;
         });
     }
 
     private void endRollback() {
         transaction = null;
+        AdmissionManager.TransactionLease activeTxLease = transactionLease;
+        transactionLease = null;
         try { database.endTransaction(); }
         catch (RuntimeException failure) {
             poisoned = true;
             closeStorage();
             throw new Refusal("ROLLBACK_FAILED");
+        } finally {
+            if (activeTxLease != null) activeTxLease.release();
         }
     }
 
@@ -640,7 +1387,7 @@ public final class KanataSqlitePlugin extends Plugin {
     }
 
     @PluginMethod public void query(PluginCall call) {
-        dispatch(call, "TRANSACTION_FAILED", requestedEpoch -> {
+        dispatch(call, "query", "TRANSACTION_FAILED", (requestedEpoch, opLease) -> {
             authorizeTransaction(call, requestedEpoch);
             boolean successful = false;
             try {
@@ -669,13 +1416,13 @@ public final class KanataSqlitePlugin extends Plugin {
                 front(requestedEpoch, "LEASE_REVOKED");
                 successful = true;
                 profileStatement(call, start, rows.length());
-                call.resolve(new JSObject().put("rows", rows));
+                return new JSObject().put("rows", rows);
             } finally { if (!successful) transactionFailed = true; }
         });
     }
 
     @PluginMethod public void execute(PluginCall call) {
-        dispatch(call, "TRANSACTION_FAILED", requestedEpoch -> {
+        dispatch(call, "execute", "TRANSACTION_FAILED", (requestedEpoch, opLease) -> {
             authorizeTransaction(call, requestedEpoch);
             verifyPinnedAuthoritativeRoute();
             boolean successful = false;
@@ -697,7 +1444,7 @@ public final class KanataSqlitePlugin extends Plugin {
                 front(requestedEpoch, "LEASE_REVOKED");
                 successful = true;
                 profileStatement(call, start, affected);
-                call.resolve(new JSObject().put("affectedRows", affected));
+                return new JSObject().put("affectedRows", affected);
             } finally { if (!successful) transactionFailed = true; }
         });
     }
@@ -750,21 +1497,23 @@ public final class KanataSqlitePlugin extends Plugin {
     }
 
     @PluginMethod public void health(PluginCall call) {
-        dispatch(call, "INTEGRITY_FAILED", requestedEpoch -> {
+        dispatch(call, "health", "INTEGRITY_FAILED", (requestedEpoch, opLease) -> {
             authorize(call, requestedEpoch);
             JSObject health = inspect();
             front(requestedEpoch, "LEASE_REVOKED");
-            call.resolve(health);
+            return health;
         });
     }
 
     @PluginMethod public void completeOpen(PluginCall call) {
-        dispatch(call, "INTEGRITY_FAILED", requestedEpoch -> {
+        dispatch(call, "completeOpen", "INTEGRITY_FAILED", (requestedEpoch, opLease) -> {
             authorize(call, requestedEpoch);
+            require(ADMISSION.isStillOpenForEpoch(opLease.acquiredBarrierEpoch), "ADMISSION_CLOSED");
             require(!ready && transaction == null, "TRANSACTION_BUSY");
             inspect();
             require(catalog().getString("applicationId").equals(scalar("PRAGMA application_id"))
                 && catalog().getString("version").equals(scalar("PRAGMA user_version")), "INTEGRITY_FAILED");
+            require(ADMISSION.isStillOpenForEpoch(opLease.acquiredBarrierEpoch), "ADMISSION_CLOSED");
             front(requestedEpoch, "LEASE_REVOKED");
             if (creating) {
                 marker().delete();
@@ -772,7 +1521,7 @@ public final class KanataSqlitePlugin extends Plugin {
             }
             creating = false;
             ready = true;
-            call.resolve();
+            return null;
         });
     }
 }
