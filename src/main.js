@@ -26,6 +26,9 @@ const probeRecovery = async () => {
     // inventory + authoritative head probe FIRST so legacy `restoreJournal.inspect()` can NEVER
     // silently delete orphan markers (`restore-v1.commit` / `restore-v1.tmp`) before inspection!
     if (hasSyntheticBridge) {
+      // Load a dedicated split module that exposes the same singleton to the native QA harness.
+      // This is synthetic-only and avoids relying on HTML entry-module export preservation.
+      await import('./platform/storage/restoreStateQaProbe.js')
       const { probeNativeDurableControlState } = await import('./application/kanataSyntheticRestoreWiring.js')
       const nativeState = await probeNativeDurableControlState()
       const hasUnconfirmed = Array.isArray(nativeState?.unconfirmed) && nativeState.unconfirmed.length > 0
@@ -64,5 +67,3 @@ probeRecovery().then(() => Promise.all([settings.loadAppearanceSettings(), setti
   app.mount('#app')
 })
 
-// Expose the shared restore gate to the native acceptance harness without a window global.
-export { restoreState }

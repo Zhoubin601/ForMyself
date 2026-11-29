@@ -44,17 +44,15 @@ if (!device || !device.serial().startsWith('emulator-')) throw new Error('Only t
 device.setDefaultTimeout(120000)
 const files = await readdir(resolve(root, 'dist/assets'))
 const runtimeAsset = files.find(name => name.startsWith('fullBackupRuntime-') && name.endsWith('.js'))
-const appEntryAsset = files.find(name => name.startsWith('index-') && name.endsWith('.js'))
-if (!runtimeAsset || !appEntryAsset) throw new Error('Missing matching production build')
+const restoreStateProbeAsset = files.find(name => name.startsWith('restoreStateQaProbe-') && name.endsWith('.js'))
+if (!runtimeAsset || !restoreStateProbeAsset) throw new Error('Missing matching production build')
 const evaluate = (page, body) => bounded(page.evaluate(`(async () => { const stores = ${storeExpression}; ${body} })()`),'WebView evaluate',90000)
 const waitState = (page, body, options) => waitForStoreState(page,storeExpression,body,options)
 const waitReady = page => waitState(page,"return ['settings','weight','debt','mood','schedule','todo'].every(k=>stores.get(k)?.isDataLoaded)")
 const waitRestoreIdle = async page => {
   await bounded(page.evaluate(`(async () => {
     const resolveState = ${resolveRestoreState.toString()};
-    // Resolve the actual singleton through the app entry's explicit export. Vite may inline
-    // restoreState.js into index-*.js, so chunk-name probing is not a stable module contract.
-    const entry = await import('/assets/' + ${JSON.stringify(appEntryAsset)});
+    const entry = await import('/assets/' + ${JSON.stringify(restoreStateProbeAsset)});
     window.__qaRestoreState = resolveState(entry);
   })()`), 'Load actual restore state')
   await waitState(page, 'return Boolean(window.__qaRestoreState)&&!window.__qaRestoreState.blocked&&!window.__qaRestoreState.busy', { polling: 250 })
