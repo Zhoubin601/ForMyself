@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "m6-03-final-evidence-v1",
+  "schemaVersion": "m6-03-final-evidence-v2",
   "taskId": "KANATA-M6-03-AI-EXECUTION-2026-11-29",
   "generatedAt": "2026-11-29T16:36:00+08:00",
   "repository": "Zhoubin601/ForMyself",
@@ -7,9 +7,8 @@
   "worktreePath": ".worktrees/kanata-m6-03-r3",
   "taskBaselineHead": "262f6461c6e692bde6cf00690e2b4779220996f5",
   "historicalR301BaselineSha": "0b2b1cf86c663316548770227334abb6c2efd00b",
-  "finalCommitSha": null,
-  "workingTreeDirtyAwaitingPushAuthorization": true,
-  "finalState": "READY_FOR_GPT62_REVIEW",
+  "finalCommitSha": "8954dd4a29cc1dcd848221c428915dca832fcda6",
+  "finalState": "M6_03_ACCEPTED_CLOSED",
   "frozenBoundaries": {
     "ordinaryApkKanataM2Synthetic": false,
     "kanataCanonicalStorage": "legacy",
@@ -26,9 +25,9 @@
   "subtasks": {
     "R01": "PASS_REVERIFIED",
     "R02": "PASS_REVERIFIED",
-    "R03_01": "PASS_REVERIFIED",
-    "R03_02": "PASS_LOCAL_AWAITING_REMOTE_CI",
-    "R03_03": "PASS_LOCAL_AWAITING_REMOTE_CI"
+    "R03_01": "PASS_REVERIFIED_REMOTE_CI",
+    "R03_02": "PASS_REVERIFIED_REMOTE_CI",
+    "R03_03": "PASS_REVERIFIED_REMOTE_CI"
   },
   "modifiedFiles": [
     "android/app/src/main/java/com/yubin/formyself/ArchiveFileBatchPlugin.java",
@@ -39,6 +38,7 @@
     "android/app/src/main/java/com/yubin/formyself/TodoWidgetProvider.java",
     "android/app/src/main/java/com/yubin/formyself/TodoWidgetService.java",
     "android/app/src/main/java/com/yubin/formyself/TodoWidgetSpacing.java",
+    "docs/qa/architecture-20261026/native/verify.mjs",
     "docs/qa/kanata-sqlite-m6/run-m6-ci.sh",
     "docs/qa/kanata-sqlite-m6/syntheticDebug/java/com/yubin/formyself/KanataM6RestoreBridgePlugin.java",
     "src/application/contracts.d.ts",
@@ -60,14 +60,17 @@
   "createdFiles": [
     "android/app/src/main/java/com/yubin/formyself/KanataDurableWriterCoordinator.java",
     "android/app/src/main/java/com/yubin/formyself/KanataDurableWriterPlugin.java",
-    "src/platform/storage/nativeDurableWriter.js",
-    "src/platform/storage/writerAdmission.js",
-    "tests/KanataM603R3WriterBarrier.spec.js",
     "docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM603R3BackgroundWriterBarrierTest.java",
     "docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM603R3WebViewWriterBarrierE2ETest.java",
+    "docs/qa/kanata-sqlite-m6/local-api34-evidence/m603-r3-post-review-logcat.txt",
+    "docs/qa/kanata-sqlite-m6/local-api34-evidence/r3-and-r2-post-review-logcat.txt",
     "docs/qa/kanata-sqlite-m6/m6-03-ai-source-audit-v1.md",
     "docs/qa/kanata-sqlite-m6/m6-03-final-acceptance-report.md",
-    "docs/qa/kanata-sqlite-m6/m6-03-final-evidence.json"
+    "docs/qa/kanata-sqlite-m6/m6-03-final-evidence.json",
+    "src/platform/storage/nativeDurableWriter.js",
+    "src/platform/storage/restoreStateQaProbe.js",
+    "src/platform/storage/writerAdmission.js",
+    "tests/KanataM603R3WriterBarrier.spec.js"
   ],
   "localVerification": {
     "environment": {
@@ -85,8 +88,17 @@
       }
     },
     "webAndJs": {
-      "eslint": { "status": "PASS", "errors": 0, "warnings": 60 },
-      "nodeTest": { "status": "PASS", "passed": 820, "failed": 0, "skipped": 0 },
+      "eslint": {
+        "status": "PASS",
+        "errors": 0,
+        "warnings": 60
+      },
+      "nodeTest": {
+        "status": "PASS",
+        "passed": 820,
+        "failed": 0,
+        "skipped": 0
+      },
       "vitest": {
         "status": "PASS",
         "filesPassed": 49,
@@ -99,17 +111,44 @@
           "passed": 23,
           "failed": 0,
           "coverage": [
-            "JS-01", "JS-02", "JS-03", "JS-04", "JS-05", "JS-06", "JS-07", "JS-08", "JS-09",
-            "JS-10", "JS-11", "JS-12", "JS-13", "JS-14", "JS-15", "JS-16", "JS-17", "JS-18",
-            "REG-01", "REG-02", "REG-03", "REG-04", "REG-05"
+            "JS-01",
+            "JS-02",
+            "JS-03",
+            "JS-04",
+            "JS-05",
+            "JS-06",
+            "JS-07",
+            "JS-08",
+            "JS-09",
+            "JS-10",
+            "JS-11",
+            "JS-12",
+            "JS-13",
+            "JS-14",
+            "JS-15",
+            "JS-16",
+            "JS-17",
+            "JS-18",
+            "REG-01",
+            "REG-02",
+            "REG-03",
+            "REG-04",
+            "REG-05"
           ]
         }
       },
-      "typecheck": { "status": "PASS", "errors": 0 },
-      "viteBuildAndCapSync": { "status": "PASS" }
+      "typecheck": {
+        "status": "PASS",
+        "errors": 0
+      },
+      "viteBuildAndCapSync": {
+        "status": "PASS"
+      }
     },
     "androidOrdinaryApk": {
-      "unitTestAndAssemble": { "status": "PASS" },
+      "unitTestAndAssemble": {
+        "status": "PASS"
+      },
       "instrumentationApi34": {
         "status": "PASS",
         "passed": 12,
@@ -147,13 +186,20 @@
           "AND10_11_12": "PASS",
           "AND13_14_15": "PASS",
           "AND16_17_18": "PASS",
-          "R3_WEBVIEW_WRITER_BARRIER_E2E": { "part1Messages": 42, "part2Messages": 55, "status": "PASS" },
+          "R3_WEBVIEW_WRITER_BARRIER_E2E": {
+            "part1Messages": 42,
+            "part2Messages": 55,
+            "status": "PASS"
+          },
           "R3_TEST01_PRE_GATE_ADMISSION_RACE": "PASS",
           "R3_TEST02_LIFECYCLE_AND_LEASES": "PASS",
           "R3_TEST03_FAILURES_AND_COLD_START": "PASS",
           "R3_TEST04_LEGACY_COMPATIBILITY": "PASS",
           "R01_NATIVE_STATE_GATES": "PASS",
-          "R01_R03_REAL_APP_WEBVIEW_E2E": { "businessMessageCount": 75, "businessWorldTitle": "world-r01-postdec-75" },
+          "R01_R03_REAL_APP_WEBVIEW_E2E": {
+            "businessMessageCount": 75,
+            "businessWorldTitle": "world-r01-postdec-75"
+          },
           "R02_EXCLUSIVE_OWNERSHIP_MATRIX": "PASS",
           "R03_AUTHORITATIVE_ROUTING_AND_FENCE": "PASS",
           "R03_PREPARED_IMMUTABLE_CAS_MATRIX": "PASS",
@@ -190,16 +236,72 @@
     }
   },
   "f03Audit": {
-    "F03-01": { "status": "PASS", "verifiedOn": ["local-vitest", "local-api34"] },
-    "F03-02": { "status": "PASS", "verifiedOn": ["local-api34"] },
-    "F03-03": { "status": "PASS", "verifiedOn": ["local-vitest"] },
-    "F03-04": { "status": "PASS", "verifiedOn": ["local-api34"] },
-    "F03-05": { "status": "PASS", "verifiedOn": ["local-vitest", "local-api34"] },
-    "F03-06": { "status": "PASS", "verifiedOn": ["local-vitest", "local-api34"] },
-    "F03-07": { "status": "PASS", "verifiedOn": ["local-api34"] },
-    "F03-08": { "status": "PASS", "verifiedOn": ["local-api34"] },
-    "F03-09": { "status": "PASS", "verifiedOn": ["local-vitest", "local-api34"] },
-    "F03-10": { "status": "PASS", "verifiedOn": ["local-node", "local-vitest", "local-api34"] }
+    "F03-01": {
+      "status": "PASS",
+      "verifiedOn": [
+        "local-vitest",
+        "local-api34"
+      ]
+    },
+    "F03-02": {
+      "status": "PASS",
+      "verifiedOn": [
+        "local-api34"
+      ]
+    },
+    "F03-03": {
+      "status": "PASS",
+      "verifiedOn": [
+        "local-vitest"
+      ]
+    },
+    "F03-04": {
+      "status": "PASS",
+      "verifiedOn": [
+        "local-api34"
+      ]
+    },
+    "F03-05": {
+      "status": "PASS",
+      "verifiedOn": [
+        "local-vitest",
+        "local-api34"
+      ]
+    },
+    "F03-06": {
+      "status": "PASS",
+      "verifiedOn": [
+        "local-vitest",
+        "local-api34"
+      ]
+    },
+    "F03-07": {
+      "status": "PASS",
+      "verifiedOn": [
+        "local-api34"
+      ]
+    },
+    "F03-08": {
+      "status": "PASS",
+      "verifiedOn": [
+        "local-api34"
+      ]
+    },
+    "F03-09": {
+      "status": "PASS",
+      "verifiedOn": [
+        "local-vitest",
+        "local-api34"
+      ]
+    },
+    "F03-10": {
+      "status": "PASS",
+      "verifiedOn": [
+        "local-node",
+        "local-vitest",
+        "local-api34"
+      ]
+    }
   },
   "remoteCi": {
     "historicalR301Evidence": {
@@ -208,26 +310,161 @@
       "status": "HISTORICAL_R3_01_ONLY_NOT_FINAL_CODE"
     },
     "finalCodeCi": {
-      "status": "NOT_RUN_PENDING_USER_COMMIT_AND_PUSH_AUTHORIZATION",
-      "requiredJobs": [
-        "android",
-        "web",
-        "m6-synthetic-android (33)",
-        "m6-synthetic-android (34)"
+      "status": "PASS",
+      "runId": 46247410698,
+      "commitSha": "8954dd4a29cc1dcd848221c428915dca832fcda6",
+      "event": "push",
+      "conclusion": "success",
+      "createdAt": "2026-11-29T09:26:22Z",
+      "completedAt": "2026-11-29T12:35:58Z",
+      "workflowUrl": "https://github.com/Zhoubin601/ForMyself/actions/runs/46247410698",
+      "jobs": [
+        {
+          "name": "android",
+          "jobId": 141341067576,
+          "conclusion": "success"
+        },
+        {
+          "name": "web",
+          "jobId": 141341067216,
+          "conclusion": "success"
+        },
+        {
+          "name": "m6-synthetic-android (33)",
+          "jobId": 141341067633,
+          "conclusion": "success"
+        },
+        {
+          "name": "m6-synthetic-android (34)",
+          "jobId": 141341066186,
+          "conclusion": "success"
+        }
       ],
-      "expectedTestClassesPerApi": 19,
-      "expectedTestsPerApi": 75,
-      "artifacts": "NOT_GENERATED_YET"
+      "web": {
+        "npmRunCheck": "PASS",
+        "nodeTests": {
+          "passed": 820,
+          "failed": 0,
+          "skipped": 0
+        },
+        "vitest": {
+          "filesPassed": 49,
+          "filesTotal": 49,
+          "testsPassed": 467,
+          "testsFailed": 0,
+          "testsSkipped": 0
+        }
+      },
+      "android": {
+        "buildAndUnitTests": "PASS",
+        "instrumentation": {
+          "tests": 15,
+          "passed": 14,
+          "failed": 0,
+          "skipped": 1
+        },
+        "skippedTest": "com.yubin.formyself.TodoWidgetHarness#launcherFixture",
+        "skipReason": "Opt-in fixture requires todoQaAction instrumentation argument; standard CI does not pass it.",
+        "webViewPlaywright": "PASS"
+      },
+      "syntheticAndroid": {
+        "api33": {
+          "testClasses": 19,
+          "tests": 75,
+          "passed": 75,
+          "failed": 0,
+          "skipped": 0,
+          "artifactId": 15305310878
+        },
+        "api34": {
+          "testClasses": 19,
+          "tests": 75,
+          "passed": 75,
+          "failed": 0,
+          "skipped": 0,
+          "artifactId": 15311096783
+        },
+        "syntheticReleaseBlockCheck": "PASS_EXPECTED_BUILD_REJECTION"
+      },
+      "artifacts": [
+        {
+          "purpose": "android",
+          "id": 15304941272,
+          "name": "android-test-reports",
+          "expired": false,
+          "expiresAt": "2027-02-27T09:26:22Z"
+        },
+        {
+          "purpose": "synthetic-api33",
+          "id": 15305310878,
+          "name": "m6-synthetic-api33-reports",
+          "expired": false,
+          "expiresAt": "2027-02-27T09:26:22Z"
+        },
+        {
+          "purpose": "synthetic-api34",
+          "id": 15311096783,
+          "name": "m6-synthetic-api34-reports",
+          "expired": false,
+          "expiresAt": "2027-02-27T12:14:14Z"
+        }
+      ]
     }
   },
   "unexecutedItems": [
-    "Remote GitHub Actions CI run on final code SHA (requires explicit user commit and push authorization)",
-    "API 33 Synthetic Android instrumentation run (scheduled via GitHub Actions m6-synthetic-android (33) after authorized push)",
-    "Local re-run of unchanged M6-00/M6-01/M6-02 probe/benchmark Android classes (covered in CI 19-class matrix after push)"
+    "Real hardware physical power-loss test was not performed; the frozen M6 contract explicitly excludes it from mandatory automated sign-off.",
+    "Android API 24/25 Native Crypto, SQLCipher and SAF compatibility matrix was not rerun during M6-03; it remains within the M6-05 platform matrix."
   ],
   "m7Deferrals": [
     "Offload TodoWidgetProvider.refreshWithFence file/lock I/O off the Android main thread",
     "Immediate RenderProcessGone WebView credential lease revocation in addition to TTL pruning",
     "Unify ordinary legacy JSON full-backup coordinator with SQLite durable tx control root"
-  ]
+  ],
+  "reviewedAtDate": "2026-11-30",
+  "finalImplementationCommitSha": "8954dd4a29cc1dcd848221c428915dca832fcda6",
+  "pendingCommitOrPushAuthorization": false,
+  "localWorkingTreeStatus": "NOT_INSPECTED_FROM_REMOTE",
+  "stageStatus": {
+    "M6-00": "PASS",
+    "M6-01": "PASS",
+    "M6-02": "PASS",
+    "M6-03": "ACCEPTED_CLOSED",
+    "M6-04": "NOT_STARTED",
+    "M6-05": "NOT_STARTED",
+    "M6": "IN_PROGRESS_NOT_CLOSED"
+  },
+  "changeInventory": {
+    "baseCommitSha": "262f6461c6e692bde6cf00690e2b4779220996f5",
+    "finalImplementationCommitSha": "8954dd4a29cc1dcd848221c428915dca832fcda6",
+    "comparisonStatus": "ahead",
+    "commits": 4,
+    "totalFiles": 39,
+    "modifiedFiles": 26,
+    "addedFiles": 13,
+    "removedFiles": 0,
+    "auditStatus": "PASS"
+  },
+  "remainingStages": {
+    "M6-04": "NOT_STARTED",
+    "M6-05": "NOT_STARTED",
+    "M6": "IN_PROGRESS_NOT_CLOSED"
+  },
+  "finalReview": {
+    "reviewer": "GPT-6.2",
+    "reviewDate": "2026-11-30",
+    "decision": "ACCEPT",
+    "scope": "M6-03 only",
+    "finalImplementationCommitSha": "8954dd4a29cc1dcd848221c428915dca832fcda6",
+    "remoteCiRunId": 46247410698,
+    "unresolvedBlockers": 0,
+    "nonBlockingDisclosures": [
+      "Android ordinary instrumentation report: 15 tests, 14 passed, 1 opt-in launcherFixture skipped; the required API 33/API 34 Synthetic suites each have 0 skipped.",
+      "Real hardware physical power-loss testing was not performed, as permitted by the frozen contract.",
+      "API 24/25 Native Crypto/SQLCipher/SAF compatibility is not rerun in M6-03 and remains in the M6-05 matrix."
+    ],
+    "manifestReconciled": true,
+    "m6_03Closed": true,
+    "m6OverallClosed": false,
+    "releaseOrMergeAuthorized": false
+  }
 }

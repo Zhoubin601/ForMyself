@@ -5,8 +5,9 @@
 - **执行分支 / 隔离工作树**：`m6/03-r3-writer-barrier`（`.worktrees/kanata-m6-03-r3`）
 - **任务基线 HEAD**：`262f6461c6e692bde6cf00690e2b4779220996f5`
 - **历史 R3-01 代码基线**：`0b2b1cf86c663316548770227334abb6c2efd00b`（历史 CI Run `46228732856` 仅作 R3-01 基线参考，不冒充最终代码结果）
-- **当前最终代码状态**：工作树已完成全部实现、两轮独立代码审查修复与本地全量验证；因遵守未授权不提交/不推送约束，尚未生成新提交 SHA 与远端 CI Run
-- **最终交付状态**：**`READY_FOR_GPT62_REVIEW`**（不自签 `M6-03 CLOSED`，不开启 M6-04 / M6-05）
+- **最终实现代码 Commit SHA**：`8954dd4a29cc1dcd848221c428915dca832fcda6`（本次远端 CI 的 `head_sha` 与其完全一致）
+- **当前最终代码状态**：已提交并推送；实现代码由任务基线之后的 4 笔提交构成，最终实现 SHA 已通过同 SHA 远端 Quality CI 4/4
+- **最终交付状态**：**`ACCEPTED / M6-03 CLOSED`**（GPT-6.2 独立终审日期：2026-11-30；本签核仅覆盖 M6-03，M6-04 / M6-05 仍为 `NOT STARTED`，M6 整体尚未关闭）
 
 ---
 
@@ -124,9 +125,41 @@
 | Synthetic R3 + R2 跨用例串联回归（`KanataM603R3BackgroundWriterBarrierTest` 6 + `KanataM603R3WebViewWriterBarrierE2ETest` 1 + `KanataM603R3AdmissionBarrierTest` 4 + `KanataM603R2FinalRemediationTest` 6） | API 34 模拟器（`com.yubin.formyself.m2qa`） | **PASS（17 / 17，0 failed，0 skipped）** | `docs/qa/kanata-sqlite-m6/local-api34-evidence/r3-and-r2-post-review-logcat.txt`：`AND01_02_03=PASS` ～ `AND16_17_18=PASS`、`R3_WEBVIEW_WRITER_BARRIER_E2E={"part1Messages":42,"part2Messages":55,"status":"PASS"}`、`R3_TEST01..04=PASS`、`R01_R03_REAL_APP_WEBVIEW_E2E`（75 msgs）等全部 PASS |
 | Synthetic M6-03 其余 5 个测试类回归（`KanataM603N05DurableTxControlTest` 6 + `KanataM603EndToEndRemediationTest` 6 + `KanataM603RestoreEngineAndCoordinatorTest` 5 + `KanataM603BridgeCapabilityTest` 1 + `KanataSqliteTransactionTest` 1） | API 34 模拟器（`com.yubin.formyself.m2qa`） | **PASS（19 / 19，0 failed，0 skipped）** | `docs/qa/kanata-sqlite-m6/local-api34-evidence/m603-r3-post-review-logcat.txt`：`N05_01..06`、`E2E_01..06`、`M603_01..05`、`M603_BRIDGE_CAPABILITY` 全部 PASS |
 
-> **说明（与历史 R3-01 CI 的严格区分）**：
-> - 历史 GitHub Actions Run `46228732856`（代码 SHA `0b2b1cf86c663316548770227334abb6c2efd00b`，API 33 & 34 各 68/68）仅为 R3-01 基线证据，不代表本次最终代码。
-> - 本次最终代码尚未执行 `git commit` / `git push`（严格等待用户明确授权），因此远端 GitHub Actions CI（`android`、`web`、`m6-synthetic-android (33)`、`m6-synthetic-android (34)` 共 4 个 Job 及 3 个 CI Artifact）处于 **PENDING_PUSH_AUTHORIZATION（未在最终代码上运行）** 状态。
+> **说明（历史 R3-01 与最终代码 CI 分开记账）**
+> - 历史 GitHub Actions Run `46228732856`（代码 SHA `0b2b1cf86c663316548770227334abb6c2efd00b`）仅作为 R3-01 历史基线，不替代本次最终代码证据。
+> - 本节的最终 CI 直接绑定实现代码 SHA `8954dd4a29cc1dcd848221c428915dca832fcda6`；此前的待推送占位状态均已由本次终审回填。
+
+### 4.3 最终实现代码 SHA 的远端 GitHub Actions 验证
+
+- **Workflow Run**：[Quality #46247410698](https://github.com/Zhoubin601/ForMyself/actions/runs/46247410698)
+- **触发事件**：`push`
+- **最终实现代码 SHA**：`8954dd4a29cc1dcd848221c428915dca832fcda6`
+- **Run 结果**：`completed / success`
+- **运行时间**：`2026-11-29T09:26:22Z` ～ `2026-11-29T12:35:58Z`
+- **Job 汇总**：4/4 成功，四个 Job 的 `head_sha` 均对应同一最终实现代码。
+
+| Job | Job ID | 结果 | 原始执行证据 |
+| --- | ---: | --- | --- |
+| `android` | `141341067576` | **PASS** | 普通 APK 单测与 Debug / AndroidTest APK 构建成功；Android instrumentation + WebView Playwright 步骤成功 |
+| `web` | `141341067216` | **PASS** | `npm run check` 成功；Node **820/820**，Vitest **49/49 文件、467/467 用例**通过 |
+| `m6-synthetic-android (33)` | `141341067633` | **PASS** | 19 个测试类、**75/75** 通过，0 failed、0 skipped；Synthetic Release 阻断检查成功 |
+| `m6-synthetic-android (34)` | `141341066186` | **PASS** | 19 个测试类、**75/75** 通过，0 failed、0 skipped；Synthetic Release 阻断检查成功 |
+
+**普通 Android 包的跳过项说明：**
+
+Android Test XML 共记录 15 项：14 passed、0 failed、1 skipped。唯一跳过项为 `com.yubin.formyself.TodoWidgetHarness#launcherFixture`。该 Harness 通过 `Assume.assumeTrue(action != null)` 实现显式 opt-in；本次标准 CI 未传入 `todoQaAction` 参数，因此按设计跳过。它不属于 M6 Synthetic 19 类 / 75 项强制回归集合；API 33 与 API 34 的强制集合均为 0 skipped。
+
+**CI 日志说明：** Android Emulator / ADB 日志中出现短暂的 daemon 连接、ColorBuffer 等诊断行；对应 Runner 步骤最终成功完成，两个 Synthetic Artifact 的 JUnit XML 均确认 75 项全通过。API 33 的 Synthetic Release 负向检查中出现预期的构建拒绝，门禁步骤本身结论为 success。
+
+**最终 CI Artifact（均未过期）：**
+
+| 用途 | Artifact ID | 名称 | 过期时间 |
+| --- | ---: | --- | --- |
+| 普通 Android / Playwright 报告 | `15304941272` | `android-test-reports` | `2027-02-27T09:26:22Z` |
+| Synthetic API 33 | `15305310878` | `m6-synthetic-api33-reports` | `2027-02-27T09:26:22Z` |
+| Synthetic API 34（最终成功 Job） | `15304804770` | `m6-synthetic-api34-reports` | `2027-02-27T09:26:22Z` |
+
+以上 Artifact 的原始 XML 已实际读取核对：API 33 为 75 tests / 19 classes / 0 failures / 0 skipped；API 34 同样为 75 tests / 19 classes / 0 failures / 0 skipped。
 
 ---
 
@@ -149,20 +182,69 @@
 
 ## 六、未覆盖项、残余风险与 M7 延后事项
 
-### 6.1 诚实列明尚未运行的检查项
-1. **远端 GitHub Actions CI（最终代码 SHA）**：尚未提交与推送（等待用户明确授权），因此 `android`、`web`、`m6-synthetic-android (33)`、`m6-synthetic-android (34)` 四个 CI Job 及 3 份 CI Artifact 尚未针对最终代码生成。
-2. **本地未重复运行的基线测试项**：
-   - API 33 模拟器与 API 24/25 兼容验证（本地仅在 API 34 模拟器执行，API 33 将在授权推送后由 GitHub Actions `m6-synthetic-android (33)` 执行全部 19 个类 / 75 项测试）。
-   - M6-00 / M6-01 / M6-02 既有基准与探针类（`KanataM6N01..04`, `KanataM6SchemeCInteropAndNegativeTest`, `KanataM6F02FaultMatrixTest`, `KanataM6Fix02..04`, `KanataM603CapacityBenchmarkTest`, `KanataM6AcBenchmarkTest`）本次未变动其代码，将在远端 CI 的 19 类全量回归中执行。
+### 6.1 本轮未覆盖项与明确披露
+
+1. **真实硬件物理断电**：本轮未执行真实设备物理断电。M6 最终验收合同明确规定该项不属于自动化签核必需条件；模拟器独立进程 SIGKILL、force-stop、I/O 故障注入与冷启动恢复均已执行。
+2. **Android API 24 / 25 本轮复测**：本轮 M6-03 未重复执行 API 24 / 25 的 Native Crypto / SQLCipher / SAF 完整兼容矩阵。M6-02 已接受的历史平台证据保持有效；最终平台矩阵仍由 M6-05 按冻结合同执行。
+3. **生产数据迁移与普通 APK SQLite 激活**：本轮未执行，也未获授权；继续保持合同禁止边界。
 
 ### 6.2 残余风险与 M7 延后项（超出 M6-03 冻结合同范围）
-1. **TodoWidgetProvider 主线程 `refreshWithFence` 同步 I/O（M7 延后）**：`TodoWidgetProvider.updateAll`/`update` 保持现有 `TodoWidgetAnimation.MAIN.post(...)` 串行渲染契约以完全兼容 `TodoNativeTest`；后续可在 M7 将 `TodoRepository.read` 与 `control.lock` 文件锁操作剥离到专用后台单线程后再切回主线程更新 `RemoteViews`。
-2. **WebView 崩溃后原生凭据租约清理**：当前已通过 `DEFAULT_CREDENTIAL_LEASE_TTL_MS = 60_000L` 与 `pruneExpiredLeasesAndComputeNextExpiryNanosLocked()` 避免永久阻塞；M7 可进一步绑定 `MainActivity` / WebView `RenderProcessGone` 生命周期即时释放。
+
+1. **TodoWidgetProvider 主线程 `refreshWithFence` 同步 I/O（M7 延后）**：`TodoWidgetProvider.updateAll` / `update` 保持现有 `TodoWidgetAnimation.MAIN.post(...)` 串行渲染契约以兼容既有 `TodoNativeTest`；后续可在 M7 将 `TodoRepository.read` 与 `control.lock` 文件锁操作剥离到专用后台单线程后，再切回主线程更新 `RemoteViews`。
+2. **WebView 崩溃后原生凭据租约清理**：当前通过 `DEFAULT_CREDENTIAL_LEASE_TTL_MS = 60_000L` 与 `pruneExpiredLeasesAndComputeNextExpiryNanosLocked()` 避免永久阻塞；M7 可进一步绑定 `MainActivity` / WebView `RenderProcessGone` 生命周期即时释放。
 3. **非 Kanata 传统 JSON 全量备份（普通生产包）的统一 WriterAdmission 协调**：本次保持普通生产包 `RestoreCoordinator` + `restoreState.blocked` 既有稳定路径零回归（见 R2-B1 修复与 `REG-05`）；若 M7 统一将普通生产包迁移至 SQLite 控制面，再一并收口。
+
+### 6.3 M6 阶段边界
+
+| 阶段 | 状态 | 本次签核影响 |
+| --- | --- | --- |
+| M6-00 | PASS，保持关闭 | 不重开 |
+| M6-01 | PASS，保持关闭 | 不重开 |
+| M6-02 | PASS，保持关闭 | 不重开 |
+| M6-03 | **ACCEPTED / CLOSED** | 本报告签核范围 |
+| M6-04 | NOT STARTED | 不属于本次签核 |
+| M6-05 | NOT STARTED | 不属于本次签核 |
+| M6 整体 | **IN PROGRESS / NOT CLOSED** | 不得标记 M6 CLOSED |
 
 ---
 
-## 七、结论与下一步授权请求
+## 七、结论
 
-- R03-01（保持）、R03-02（新增并完成）、R03-03（新增并完成）与 F03-01～F03-10 在本地 Web/Node/Vitest/TypeScript/Build 及 Android API 34 普通包与 Synthetic 包上已全部通过验证，且完成了两轮独立代码审查与全部 BLOCKER/MAJOR 整改闭环。
-- 当前阶段判定为：**`READY_FOR_GPT62_REVIEW`**（待授权提交、推送并跑通远端 GitHub Actions 4/4 Job 后交付 GPT-6.2 复审签收）。
+- R01、R02、R03-01、R03-02、R03-03 与 F03-01～F03-10 均通过本轮复核。
+- 最终实现代码 SHA `8954dd4a29cc1dcd848221c428915dca832fcda6` 对应的远端 GitHub Actions Quality Run `46247410698` 为 **4/4 Job PASS**。
+- API 33 / API 34 Synthetic 回归分别为 **19 类、75/75、0 failed、0 skipped**；Web 的 `npm run check` 成功。
+- 机器证据、远端 CI、Artifact、代码差异清单与本报告已完成一致性回填。
+- **M6-03 最终裁定：`ACCEPT`；阶段状态：`M6-03 CLOSED`。**
+- M6-04 / M6-05 仍未启动；M6 整体保持 `IN PROGRESS`。本签核不授权合并 main、发布 APK、生产数据迁移或普通 APK SQLite 激活。
+
+---
+
+## 八、GPT-6.2 独立终审签核
+
+| 签核字段 | 记录 |
+| --- | --- |
+| 审查者 | GPT-6.2 |
+| 终审日期 | 2026-11-30 |
+| 审查对象 | `m6/03-r3-writer-barrier` 最终实现代码 `8954dd4a29cc1dcd848221c428915dca832fcda6` |
+| 验收合同 | `KANATA-M6-FINAL-ACCEPTANCE-2026-11-29`（冻结版本 v1） |
+| 远端 CI | Quality Run `46247410698`，4/4 Job success |
+| 变更清单 | 基线 `262f6461c6e692bde6cf00690e2b4779220996f5` 至最终实现 SHA：4 commits、39 files（26 modified、13 added、0 removed） |
+| 未关闭 Blocker | **0** |
+| 最终裁定 | **ACCEPT** |
+| 阶段状态 | **M6-03 CLOSED** |
+
+### 终审检查记录
+
+1. 复核最终实现代码与 R03 Writer Admission / Native commit-backed writer 的关键实现，重点检查线性化准入、租约排空、`control.lock` 下 fence 核验与持久化提交、Fail-Closed、FINALIZED 后权威核验重开。
+2. 复核真实 MainActivity WebView + Native Bridge + SQLCipher 的 R03 E2E 测试，以及 Android 后台 Writer Barrier 确定性并发测试。
+3. 复核 R01 / R02 保持项、PREPARED 不可变绑定、旧日志五路径门禁、冷启动恢复与生产隔离边界。
+4. 直接核对 GitHub Actions 四个 Job、对应最终实现 SHA、三份主要 Artifact 的有效期及 JUnit XML 原始计数。
+5. 对比基线与最终实现的完整 39 文件差异，补齐原机器证据漏记的 `docs/qa/architecture-20261026/native/verify.mjs`（modified）与 `src/platform/storage/restoreStateQaProbe.js`（added），并将 39 个变更路径全部写入机器证据清单。
+6. 将普通 Android 测试中的 opt-in `TodoWidgetHarness#launcherFixture` 单项跳过明确披露；API 33 / API 34 强制 Synthetic 测试集合均无跳过。
+7. 明确保留真实硬件物理断电未执行、API 24 / 25 本轮未复测及 M7 延后项，不将其包装成已完成测试，也不将合同外事项扩大为 M6-03 阻断项。
+
+### 签核结论
+
+**GPT-6.2：ACCEPT。M6-03 正式关闭。**
+
+本签核仅关闭 M6-03。M6-04、M6-05 仍为 `NOT STARTED`，M6 整体不得标记为 `M6 CLOSED`。本签核不授予生产发布、APK 发布、分支合并或真实用户数据迁移权限。
