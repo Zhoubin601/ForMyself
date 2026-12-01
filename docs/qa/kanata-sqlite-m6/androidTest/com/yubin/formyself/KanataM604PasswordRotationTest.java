@@ -327,7 +327,7 @@ public class KanataM604PasswordRotationTest {
     }
 
     @Test
-    public void m604_04_nonEmptyWalSnapshotPreservesPreviousGenerationAndCommittedPages() throws Exception {
+    public void m604_05_nonEmptyWalSnapshotPreservesPreviousGenerationAndCommittedPages() throws Exception {
         KanataDurableTxControl.KeyBackend kb = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
         KanataDurableTxControl.AuthoritativeState init = initSeededControlRoot(50);
         String previousId = init.headRecord.activeGenerationId;
@@ -341,7 +341,7 @@ public class KanataM604PasswordRotationTest {
             previous.execSQL("PRAGMA wal_autocheckpoint=0");
             previous.beginTransaction();
             try {
-                previous.execSQL("UPDATE messages SET content = content || ' [M604-WAL-COMMITTED]' WHERE rowid = (SELECT MIN(rowid) FROM messages)");
+                previous.execSQL("UPDATE messages SET content = content || ' [M604-WAL-COMMITTED]' WHERE id = 'msg-000000'");
                 previous.setTransactionSuccessful();
             } finally {
                 previous.endTransaction();
@@ -381,7 +381,7 @@ public class KanataM604PasswordRotationTest {
             assertEquals(50L, health.messageCount);
 
             target = KanataM6GenerationStore.openGenerationForWalTest(controlRoot, targetId, NEW_PW);
-            try (android.database.Cursor c = target.rawQuery("SELECT content FROM messages ORDER BY created_at ASC LIMIT 1", null)) {
+            try (android.database.Cursor c = target.rawQuery("SELECT content FROM messages WHERE id = 'msg-000000'", null)) {
                 assertTrue(c.moveToFirst());
                 assertTrue("committed WAL page must be visible in the target generation",
                         c.getString(0).contains("[M604-WAL-COMMITTED]"));
