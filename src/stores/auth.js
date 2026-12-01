@@ -216,11 +216,20 @@ export const useAuthStore = defineStore('auth', () => {
   const unlockWithBiometric = async ({ unlockApp = true } = {}) => {
     const revision = sessionRevision.value
     try {
-      const tx = await readRotationControlRecord()
+      // Start the biometric prompt synchronously so callers can invalidate an in-flight result
+      // (e.g. app lock) before its callback resolves. Native authority is checked before using it.
+      const biometricPasswordPromise = biometricCredentialReady.value
+        ? secureCredentials.getMasterPassword()
+        : null
+      const txPromise = readRotationControlRecord()
+      const [tx, biometricPassword] = await Promise.all([
+        txPromise,
+        biometricPasswordPromise || Promise.resolve(null),
+      ])
       const nativeAuthority = await readNativeRotationAuthority(tx && tx.state !== 'OPEN' ? tx : null)
       let password
       if (biometricCredentialReady.value) {
-        password = await secureCredentials.getMasterPassword()
+        password = biometricPassword
       } else if (isLegacyPasswordPending.value && legacyPassword) {
         if (!verifierRecord.value) await saveVerifier(legacyPassword)
         if (!await provisionBiometricCredential(legacyPassword)) return false
