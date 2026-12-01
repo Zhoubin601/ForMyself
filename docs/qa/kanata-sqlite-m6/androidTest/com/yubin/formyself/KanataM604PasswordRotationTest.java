@@ -333,8 +333,8 @@ public class KanataM604PasswordRotationTest {
         String previousId = init.headRecord.activeGenerationId;
         File previousDb = KanataDurableTxControl.generationDbFile(controlRoot, previousId);
         File previousWal = new File(previousDb.getPath() + "-wal");
-        android.database.sqlite.SQLiteDatabase previous = null;
-        android.database.sqlite.SQLiteDatabase target = null;
+        net.zetetic.database.sqlcipher.SQLiteDatabase previous = null;
+        net.zetetic.database.sqlcipher.SQLiteDatabase target = null;
         try {
             previous = KanataM6GenerationStore.openGenerationForWalTest(controlRoot, previousId, OLD_PW);
             previous.execSQL("PRAGMA journal_mode=WAL");
