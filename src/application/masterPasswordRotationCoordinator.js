@@ -19,6 +19,7 @@ import {
   ROTATION_TX_STATE,
   changeMasterPasswordTransaction,
   recoverMasterPasswordRotation,
+  reconcileNativeRotationControlRecord,
 } from '../services/masterPasswordChange.js'
 
 /** @type {any} */
@@ -365,19 +366,68 @@ export function createMasterPasswordRotationCoordinator({
           await persistControlRecordVerified(record, exclusiveTxHandle?.token)
         },
         async persistDecision(record) {
-          if (bridge && nativeState && record.decisionDirection === 'target' && typeof bridge.commitRotationDecision === 'function') {
-            const decided = await bridge.commitRotationDecision({
-              txnId: record.transactionId,
-              ownerId: nativeState.ownerId,
-              epoch: nativeState.epoch,
-              expectedSeq: nativeState.sequence,
-              expectedDigest: nativeState.recordDigest,
-              preparedDigest: nativeState.preparedDigest,
-              direction: 'target',
-              currentPassword,
-            })
-            nativeState = { ...nativeState, ...decided }
-            nativeTargetDecided = true
+          if (bridge && nativeState && record.decisionDirection === 'target') {
+            if (typeof bridge.commitRotationDecision !== 'function') {
+              throw Object.assign(new Error('NATIVE_DECISION_COMMIT_UNAVAILABLE'), { code: 'NATIVE_DECISION_COMMIT_UNAVAILABLE' })
+            }
+            try {
+              const decided = await bridge.commitRotationDecision({
+                txnId: record.transactionId,
+                ownerId: nativeState.ownerId,
+                epoch: nativeState.epoch,
+                expectedSeq: nativeState.sequence,
+                expectedDigest: nativeState.recordDigest,
+                preparedDigest: nativeState.preparedDigest,
+                direction: 'target',
+                currentPassword,
+              })
+              const decidedHead = decided?.headRecord || decided
+              if (decidedHead?.kind !== 'kanata-master-password-rotation'
+                || decidedHead.txnId !== record.transactionId
+                || decidedHead.ownerId !== nativeState.ownerId
+                || Number(decidedHead.epoch) !== Number(nativeState.epoch)
+                || decidedHead.state !== ROTATION_TX_STATE.DECISION
+                || decidedHead.decisionDirection !== 'target'
+                || decidedHead.inputDigest !== nativeState.inputDigest
+                || !/^[a-f0-9]{64}$/.test(String(decidedHead.recordDigest || ''))) {
+                throw Object.assign(new Error('NATIVE_DECISION_READBACK_MISMATCH'), { code: 'NATIVE_DECISION_READBACK_MISMATCH' })
+              }
+              nativeState = { ...nativeState, ...decidedHead }
+              nativeTargetDecided = true
+            } catch (commitErr) {
+              // A rejected/lost Capacitor callback is ambiguous: re-read the authenticated Native head.
+              // Only an exact unchanged PREPARED cursor proves that DECISION(target) did not commit.
+              let observed = null
+              try { observed = await bridge.probeState() } catch {}
+              const head = observed?.headRecord
+              const sameIdentity = head?.kind === 'kanata-master-password-rotation'
+                && head.txnId === record.transactionId
+                && head.ownerId === nativeState.ownerId
+                && Number(head.epoch) === Number(nativeState.epoch)
+              const targetCommitted = sameIdentity
+                && (head.state === ROTATION_TX_STATE.DECISION || head.state === ROTATION_TX_STATE.FINALIZED)
+                && head.decisionDirection === 'target'
+                && head.inputDigest === nativeState.inputDigest
+                && Number(head.sequence) > Number(nativeState.sequence)
+                && /^[a-f0-9]{64}$/.test(String(head.recordDigest || ''))
+              const definitelyNotCommitted = sameIdentity
+                && head.state === ROTATION_TX_STATE.PREPARED
+                && Number(head.sequence) === Number(nativeState.sequence)
+                && head.recordDigest === nativeState.recordDigest
+                && head.inputDigest === nativeState.inputDigest
+              if (targetCommitted) {
+                nativeState = { ...nativeState, ...head }
+                nativeTargetDecided = true
+                restoreState.blocked = true
+                restoreState.message = 'Native 已提交不可逆改密决策，正在等待安全恢复；请使用新主密码。'
+                Object.assign(commitErr, { postDecision: true, nativeDecisionConfirmed: true })
+              } else if (!definitelyNotCommitted) {
+                restoreState.blocked = true
+                restoreState.message = 'Native 改密决策状态无法确认，已保持写入关闭以保护数据。'
+                Object.assign(commitErr, { postDecision: true, nativeDecisionUnknown: true })
+              }
+              throw commitErr
+            }
           }
           try {
             await persistControlRecordVerified(record, exclusiveTxHandle?.token)
@@ -489,17 +539,46 @@ export function createMasterPasswordRotationCoordinator({
       const probed = await probeMasterPasswordRotation({ preferences })
       let nativeProbed = null
       if (bridge && typeof bridge.probeState === 'function') {
-        nativeProbed = await bridge.probeState().catch(() => null)
+        try {
+          nativeProbed = await bridge.probeState()
+        } catch (probeErr) {
+          restoreState.blocked = true
+          restoreState.message = '无法读取 Native 改密权威状态，已保持写入关闭。'
+          writerAdmission.markClosed('native_rotation_probe_failed')
+          throw Object.assign(new Error('NATIVE_ROTATION_STATE_UNVERIFIABLE'), {
+            code: 'NATIVE_ROTATION_STATE_UNVERIFIABLE',
+            cause: probeErr,
+          })
+        }
       }
+      let authority = { isRotation: false, record: probed.record, direction: probed.record?.decisionDirection || '', nativeState: '' }
+      if (bridge && nativeProbed) {
+        try {
+          authority = reconcileNativeRotationControlRecord(probed.pending ? probed.record : null, nativeProbed)
+        } catch (authorityErr) {
+          restoreState.blocked = true
+          restoreState.message = 'Native 与 JS 改密状态不一致，已保持写入关闭并保留恢复材料。'
+          writerAdmission.markClosed('native_rotation_authority_conflict')
+          throw authorityErr
+        }
+      }
+      const nativeHead = nativeProbed?.headRecord || null
       const nativeRotationBlocked = Boolean(
-        nativeProbed?.blocked && nativeProbed?.kind === 'kanata-master-password-rotation',
+        nativeProbed?.blocked && nativeHead?.kind === 'kanata-master-password-rotation',
       )
 
       if (!probed.pending || !probed.record) {
         if (!nativeRotationBlocked) {
           return { recovered: true, direction: 'none', alreadyClean: true, cleanupErrors: [] }
         }
-        // Native GATE/PREPARED/DECISION persisted before JS rotation record could be written (or after JS clear).
+        // With no JS participant journal, only an orphaned Native GATE is safe to auto-abort.
+        // PREPARED/DECISION requires the missing JS slot bindings and therefore remains blocked.
+        if (nativeHead?.state !== ROTATION_TX_STATE.GATE) {
+          restoreState.blocked = true
+          restoreState.message = 'Native 改密事务缺少 JS 参与者日志，已保留全部数据并禁止自动恢复。'
+          writerAdmission.markClosed('native_rotation_js_journal_missing')
+          throw Object.assign(new Error('ROTATION_JS_CONTROL_MISSING'), { code: 'ROTATION_JS_CONTROL_MISSING' })
+        }
         restoreState.blocked = true
         restoreState.busy = true
         await writerAdmission.closeAndDrain({ reason: 'master_password_rotation_native_recovery', timeoutMs: drainTimeoutMs })
@@ -508,8 +587,10 @@ export function createMasterPasswordRotationCoordinator({
           const check = await probeMasterPasswordRotation({ preferences })
           if (check.pending || check.blocked) return { allowed: false, reason: 'ROTATION_CONTROL_STILL_PRESENT' }
           const postNative = await bridge.probeState()
-          if (!postNative || postNative.blocked || postNative.state !== 'FINALIZED') {
-            return { allowed: false, reason: 'NATIVE_ROTATION_NOT_FINALIZED' }
+          const postHead = postNative?.headRecord
+          if (!postNative || postNative.blocked || postHead?.state !== ROTATION_TX_STATE.FINALIZED
+            || postHead?.decisionDirection !== 'previous' || postHead?.txnId !== nativeHead.txnId) {
+            return { allowed: false, reason: 'NATIVE_ROTATION_NOT_FINALIZED_PREVIOUS' }
           }
           return { allowed: true, reason: 'NATIVE_ROTATION_RECOVERED' }
         })
@@ -536,11 +617,26 @@ export function createMasterPasswordRotationCoordinator({
         })
       }
 
-      // Authenticate recovery password against the authoritative direction BEFORE any state transition
-      // (mirrors Native verifyRecoveryPasswordForHead): a mistyped password must reject with AUTH_FAILED
-      // and NEVER poison a recoverable GATE/PREPARED record into ROLLBACK_FAILED!
-      if (probed.record.state !== ROTATION_TX_STATE.FINALIZED && typeof authStore?.unlockWithPassword === 'function') {
-        const authOk = await authStore.unlockWithPassword(password, { unlockApp: false })
+      // Authenticate against the direction selected by the authenticated Native head.
+      // Native DECISION(target) may be durable while the JS journal still says PREPARED because
+      // the Capacitor callback was lost; in that case only the staged target verifier is accepted.
+      const recoveryRecord = authority.record || probed.record
+      const recoveryDirection = authority.isRotation ? authority.direction : recoveryRecord.decisionDirection
+      if (recoveryRecord.state !== ROTATION_TX_STATE.FINALIZED && typeof authStore?.unlockWithPassword === 'function') {
+        let authOk = false
+        if (recoveryDirection === 'target' && typeof authStore.verifyPasswordRotationTarget === 'function') {
+          try {
+            await authStore.verifyPasswordRotationTarget({
+              newPassword: password,
+              slot: recoveryRecord.slots?.auth || null,
+            })
+            authOk = true
+          } catch {
+            authOk = false
+          }
+        } else {
+          authOk = await authStore.unlockWithPassword(password, { unlockApp: false })
+        }
         if (!authOk) {
           throw Object.assign(new Error('AUTH_FAILED'), { code: 'AUTH_FAILED' })
         }
@@ -554,12 +650,15 @@ export function createMasterPasswordRotationCoordinator({
         extraDrainHooks: typeof drainApplicationStores === 'function' ? [drainApplicationStores] : [],
       })
       txHandle = writerAdmission.issueExclusiveTxToken('master_password_rotation_recovery')
-      if (nativeProbed?.blocked && nativeProbed?.txnId) {
+      if (nativeHead?.txnId) {
         txHandle.bindNativeTxContext({
-          txnId: nativeProbed.txnId,
-          ownerId: nativeProbed.ownerId || ownerId,
-          epoch: Number(nativeProbed.epoch || probed.record.epoch || 1),
+          txnId: nativeHead.txnId,
+          ownerId: nativeHead.ownerId || ownerId,
+          epoch: Number(nativeHead.epoch || recoveryRecord.epoch || 1),
         })
+      }
+      if (authority.reconciled && authority.record) {
+        await persistControlRecordVerified(authority.record, txHandle.token)
       }
 
       const protectedList = await getProtectedParticipants()
@@ -590,9 +689,24 @@ export function createMasterPasswordRotationCoordinator({
         },
         async persistFinalized(record) {
           if (bridge && typeof bridge.probeState === 'function' && typeof bridge.recoverRotationAuthoritative === 'function') {
-            const curNative = await bridge.probeState().catch(() => null)
-            if (curNative?.blocked && curNative?.kind === 'kanata-master-password-rotation') {
-              await bridge.recoverRotationAuthoritative({ password, ownerId })
+            const curNative = await bridge.probeState()
+            const curHead = curNative?.headRecord
+            if (!curHead || curHead.kind !== 'kanata-master-password-rotation'
+              || curHead.txnId !== record.transactionId) {
+              throw Object.assign(new Error('NATIVE_ROTATION_FINALIZE_IDENTITY_MISMATCH'), { code: 'NATIVE_ROTATION_FINALIZE_IDENTITY_MISMATCH' })
+            }
+            if (curHead.state !== ROTATION_TX_STATE.FINALIZED
+              || curHead.decisionDirection !== record.decisionDirection) {
+              await bridge.recoverRotationAuthoritative({ password, ownerId: curHead.ownerId || ownerId })
+            }
+            const finalProbe = await bridge.probeState()
+            const finalHead = finalProbe?.headRecord
+            if (!finalHead || finalProbe.blocked
+              || finalHead.kind !== 'kanata-master-password-rotation'
+              || finalHead.txnId !== record.transactionId
+              || finalHead.state !== ROTATION_TX_STATE.FINALIZED
+              || finalHead.decisionDirection !== record.decisionDirection) {
+              throw Object.assign(new Error('NATIVE_ROTATION_FINALIZE_VERIFY_FAILED'), { code: 'NATIVE_ROTATION_FINALIZE_VERIFY_FAILED' })
             }
           }
           await persistControlRecordVerified(record, txHandle?.token)
@@ -614,7 +728,9 @@ export function createMasterPasswordRotationCoordinator({
             if (check.pending || check.blocked) return { allowed: false, reason: 'ROTATION_CONTROL_STILL_PRESENT' }
             if (bridge && typeof bridge.probeState === 'function') {
               const postNative = await bridge.probeState()
-              if (!postNative || postNative.blocked || postNative.state !== 'FINALIZED') {
+              const postHead = postNative?.headRecord
+              if (!postNative || postNative.blocked || postHead?.state !== ROTATION_TX_STATE.FINALIZED
+                || postHead?.decisionDirection !== record.decisionDirection || postHead?.txnId !== record.transactionId) {
                 return { allowed: false, reason: 'NATIVE_ROTATION_NOT_FINALIZED' }
               }
             }
@@ -630,7 +746,7 @@ export function createMasterPasswordRotationCoordinator({
       }
 
       return await recoverMasterPasswordRotation({
-        record: probed.record,
+        record: recoveryRecord,
         password,
         participants,
         durableControl,

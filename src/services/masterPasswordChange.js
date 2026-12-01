@@ -83,6 +83,104 @@ export function computeRotationPreparedDigest(binding) {
 }
 
 /**
+ * Reconcile the JS rotation journal with the authenticated Native control-head snapshot.
+ * Native DECISION is the cross-layer irreversible authority. A missing, stale, or conflicting
+ * JS journal must never cause a rollback across Native DECISION(target).
+ *
+ * @param {any | null} record
+ * @param {any} nativeProbe Result of KanataM6RestoreBridge.probeState().
+ */
+export function reconcileNativeRotationControlRecord(record, nativeProbe) {
+  const head = nativeProbe?.headRecord
+  const pendingJs = Boolean(record && record.state && record.state !== ROTATION_TX_STATE.OPEN)
+  if (!nativeProbe || nativeProbe.initialized === false) {
+    if (pendingJs) throw rotationError('NATIVE_ROTATION_STATE_UNVERIFIABLE', 'Native rotation authority is unavailable')
+    return { isRotation: false, record, direction: '', nativeState: '' }
+  }
+  if (!head || head.kind !== 'kanata-master-password-rotation') {
+    if (pendingJs) throw rotationError('NATIVE_ROTATION_STATE_MISSING', 'JS rotation journal has no matching authenticated Native rotation head')
+    return { isRotation: false, record, direction: '', nativeState: '' }
+  }
+
+  const state = head.state
+  if (!record || record.state === ROTATION_TX_STATE.OPEN) {
+    if (state === ROTATION_TX_STATE.GATE) {
+      return { isRotation: true, record: null, direction: 'previous', nativeState: state, nativeRecord: head, nativeOnly: true }
+    }
+    if (state === ROTATION_TX_STATE.FINALIZED && !nativeProbe.blocked) {
+      return { isRotation: false, record: null, direction: head.decisionDirection || '', nativeState: state, nativeRecord: head }
+    }
+    throw rotationError('ROTATION_JS_CONTROL_MISSING', 'Native rotation advanced beyond GATE but its JS participant journal is missing')
+  }
+
+  if (head.txnId !== record.transactionId
+    || head.ownerId !== record.ownerId
+    || Number(head.epoch) !== Number(record.epoch)) {
+    throw rotationError('ROTATION_AUTHORITY_IDENTITY_MISMATCH', 'Native and JS rotation transaction identity, owner, or epoch differ')
+  }
+  if (!Array.isArray(head.participants)
+    || !Array.isArray(record.participants)
+    || head.participants.length !== record.participants.length
+    || head.participants.some((id, index) => id !== record.participants[index])) {
+    throw rotationError('ROTATION_AUTHORITY_PARTICIPANT_MISMATCH', 'Native and JS rotation participant order differs')
+  }
+  if (!/^[a-f0-9]{64}$/.test(String(head.recordDigest || ''))) {
+    throw rotationError('ROTATION_AUTHORITY_RECORD_INVALID', 'Native rotation head record digest is invalid')
+  }
+
+  if (state === ROTATION_TX_STATE.GATE || state === ROTATION_TX_STATE.PREPARED) {
+    if (record.state === ROTATION_TX_STATE.DECISION && record.decisionDirection === 'target') {
+      throw rotationError('ROTATION_AUTHORITY_DECISION_CONFLICT', 'JS claims DECISION(target) while Native has not committed that decision')
+    }
+    if (record.state === ROTATION_TX_STATE.FINALIZED && record.decisionDirection === 'target') {
+      throw rotationError('ROTATION_AUTHORITY_FINALIZED_CONFLICT', 'JS claims target finalization while Native remains undecided')
+    }
+    return { isRotation: true, record, direction: 'previous', nativeState: state, nativeRecord: head }
+  }
+
+  if (state === ROTATION_TX_STATE.DECISION || state === ROTATION_TX_STATE.FINALIZED) {
+    const direction = head.decisionDirection
+    if (direction !== 'target' && direction !== 'previous') {
+      throw rotationError('ROTATION_AUTHORITY_DIRECTION_INVALID', 'Native rotation decision direction is invalid')
+    }
+    if (record.state === ROTATION_TX_STATE.GATE && direction === 'target') {
+      throw rotationError('ROTATION_AUTHORITY_DECISION_CONFLICT', 'Native target decision has no matching JS PREPARED participant journal')
+    }
+    if (record.decisionDirection && record.decisionDirection !== direction) {
+      throw rotationError('ROTATION_AUTHORITY_DECISION_CONFLICT', 'Native and JS irreversible rotation directions differ')
+    }
+    if (!record.slots || typeof record.slots !== 'object' || !record.preparedDigest) {
+      throw rotationError('ROTATION_JS_PREPARED_BINDING_MISSING', 'JS participant slots or preparedDigest are missing')
+    }
+    const computed = computeRotationPreparedDigest({
+      transactionId: record.transactionId,
+      ownerId: record.ownerId,
+      epoch: record.epoch,
+      protocolVersion: record.protocolVersion,
+      participants: record.participants,
+      slots: record.slots,
+    })
+    if (computed !== record.preparedDigest) {
+      throw rotationError('PREPARED_DIGEST_MISMATCH', 'JS participant preparedDigest failed reconciliation')
+    }
+    if (!/^[a-f0-9]{64}$/.test(String(head.inputDigest || ''))) {
+      throw rotationError('ROTATION_AUTHORITY_INPUT_DIGEST_INVALID', 'Native rotation inputDigest is invalid')
+    }
+    // Normalize to DECISION so recovery replays all JS participants idempotently, even when
+    // Native has already reached FINALIZED but the JS journal write/callback was lost.
+    const reconciled = {
+      ...record,
+      state: ROTATION_TX_STATE.DECISION,
+      decisionDirection: direction,
+      updatedAtMs: Date.now(),
+    }
+    return { isRotation: true, record: reconciled, direction, nativeState: state, nativeRecord: head, reconciled: true }
+  }
+
+  throw rotationError('ROTATION_AUTHORITY_STATE_INVALID', `Unknown Native rotation state: ${state}`)
+}
+
+/**
  * Legacy simple reencryptor transaction path (preserved for existing unit/integration contracts).
  * @param {{
  *   currentPassword: string,

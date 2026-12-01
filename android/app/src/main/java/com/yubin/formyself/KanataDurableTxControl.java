@@ -683,6 +683,8 @@ public final class KanataDurableTxControl {
             }
             if (headRecord != null) {
                 out.put("headRecord", headRecord.toSummaryJson());
+                // Expose the authenticated transaction kind at the probe root for JS authority reconciliation.
+                out.put("kind", headRecord.kind);
                 out.put("activeGenerationId", headRecord.activeGenerationId);
                 out.put("sequence", headRecord.sequence);
                 out.put("state", headRecord.state);
