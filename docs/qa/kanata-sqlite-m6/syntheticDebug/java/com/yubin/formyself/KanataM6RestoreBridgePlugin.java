@@ -875,6 +875,11 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                     "Authoritative control state cannot auto-converge: " + st.recoveryAction);
         }
 
+        if ("kanata-master-password-rotation".equals(st.headRecord.kind)) {
+            return executeRecoverRotationAuthoritative(
+                    context, controlRoot, localMasterPassword, recoveryOwnerId, kb);
+        }
+
         if ("READY".equals(st.recoveryAction)) {
             KanataSqlitePlugin.reopenAfterVerifiedFinalized(
                     context, controlRoot, st.headRecord.activeGenerationId, kb);
@@ -888,11 +893,6 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
             out.put("recovered", true);
             out.put("convergedDirection", "none");
             return out;
-        }
-
-        if ("kanata-master-password-rotation".equals(st.headRecord.kind)) {
-            return executeRecoverRotationAuthoritative(
-                    context, controlRoot, localMasterPassword, recoveryOwnerId, kb);
         }
 
         // Ensure ordinary SQLite & Native Writer admission stay strictly closed during cold-start recovery (I-07).

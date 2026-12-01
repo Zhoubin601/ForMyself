@@ -813,6 +813,10 @@ public final class KanataDurableWriterCoordinator {
             File controlRoot,
             String expectedActiveGenerationId,
             KanataDurableTxControl.KeyBackend keyBackend) {
+        if (getAdmissionState() == AdmissionState.UNINITIALIZED) {
+            File root = controlRoot != null ? controlRoot : KanataDurableTxControl.effectiveControlRoot(context);
+            initializeFromAuthoritativeState(context, root, keyBackend);
+        }
         long observedEpoch;
         STATE_LOCK.lock();
         try {

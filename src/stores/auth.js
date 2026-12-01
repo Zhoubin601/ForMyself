@@ -431,13 +431,14 @@ export const useAuthStore = defineStore('auth', () => {
         await preferenceStorage.remove({ key: STORAGE_KEYS.legacyMasterPassword }, activeLease).catch(() => {})
 
         let biometricReady = false
-        // Always invalidate stale biometric binding and attempt to revoke old credential before refreshing (G-06).
+        // Invalidate stale biometric binding BEFORE refreshing (G-06).
+        // Note: NEVER call @capgo/capacitor-native-biometric deleteCredentials() on Android, because
+        // NativeBiometric.java calls editor.clear() on the shared NativeBiometricSharedPreferences file,
+        // which would wipe API_KEY_CREDENTIAL! Removing masterPasswordBiometricBinding cryptographically
+        // revokes the old biometric unlock binding while preserving API_KEY_CREDENTIAL intact.
         biometricBinding = ''
         await preferenceStorage.remove({ key: STORAGE_KEYS.masterPasswordBiometricBinding }, activeLease).catch(() => {})
         biometricCredentialReady.value = false
-        if (typeof secureCredentials.deleteMasterPassword === 'function') {
-          await secureCredentials.deleteMasterPassword(activeLease).catch(() => {})
-        }
         if (shouldRefreshBiometric) {
           if (hasBiometric.value && Capacitor.isNativePlatform()) {
             try {
@@ -460,9 +461,6 @@ export const useAuthStore = defineStore('auth', () => {
             } catch {
               biometricBinding = ''
               await preferenceStorage.remove({ key: STORAGE_KEYS.masterPasswordBiometricBinding }, activeLease).catch(() => {})
-              if (typeof secureCredentials.deleteMasterPassword === 'function') {
-                await secureCredentials.deleteMasterPassword(activeLease).catch(() => {})
-              }
               biometricCredentialReady.value = false
               biometricReady = false
             }

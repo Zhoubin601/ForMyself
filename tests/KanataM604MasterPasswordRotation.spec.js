@@ -846,8 +846,8 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     expect(res.biometricAttempted).toBe(true)
     expect(res.biometricReady).toBe(false)
     expect(auth.biometricCredentialReady).toBe(false)
-    expect(env.biometricDeleteCalls).toBeGreaterThanOrEqual(1)
-    expect(env.biometricPassword).toBe('')
+    // Must NEVER call NativeBiometric.deleteCredentials() (which clears Android shared prefs & wipes API key)!
+    expect(env.biometricDeleteCalls).toBe(0)
     expect(env.preferences.has(STORAGE_KEYS.masterPasswordBiometricBinding)).toBe(false)
 
     // Master password unlock still works cleanly for all protected data!

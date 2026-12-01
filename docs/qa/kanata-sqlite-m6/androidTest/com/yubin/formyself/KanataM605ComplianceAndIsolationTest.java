@@ -294,10 +294,14 @@ public class KanataM605ComplianceAndIsolationTest {
         assertTrue(tamperedState.blocked);
         assertEquals("BLOCKED_CORRUPT_OR_UNKNOWN", tamperedState.recoveryAction);
 
-        // 1) Unknown control protocolVersion -> Fail-Closed BLOCKED!
+        // 1) Unknown control protocolVersion inside head.json payload -> Fail-Closed BLOCKED!
         JSONObject headJson = new JSONObject(new String(origHead, StandardCharsets.UTF_8));
         JSONObject unknownVerHead = new JSONObject(headJson.toString());
-        unknownVerHead.put("protocolVersion", 999);
+        if (unknownVerHead.has("payload") && unknownVerHead.optJSONObject("payload") != null) {
+            unknownVerHead.getJSONObject("payload").put("protocolVersion", 999);
+        } else {
+            unknownVerHead.put("protocolVersion", 999);
+        }
         try (FileOutputStream fos = new FileOutputStream(headFile, false)) {
             fos.write(unknownVerHead.toString().getBytes(StandardCharsets.UTF_8));
             fos.getFD().sync();
@@ -307,11 +311,28 @@ public class KanataM605ComplianceAndIsolationTest {
         assertTrue("Unknown protocolVersion must be blocked", unknownVerState.blocked);
         assertEquals("BLOCKED_CORRUPT_OR_UNKNOWN", unknownVerState.recoveryAction);
 
-        // 2) Unknown control state -> Fail-Closed BLOCKED!
-        JSONObject unknownStateHead = new JSONObject(headJson.toString());
-        unknownStateHead.put("state", "FUTURE_UNKNOWN_STATE");
+        // Restore valid head, then locate authoritative record file for unknown state & missing generation checks.
         try (FileOutputStream fos = new FileOutputStream(headFile, false)) {
-            fos.write(unknownStateHead.toString().getBytes(StandardCharsets.UTF_8));
+            fos.write(origHead);
+            fos.getFD().sync();
+        }
+        KanataDurableTxControl.AuthoritativeState validBaseline = KanataDurableTxControl.probe(
+                ctx, subRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+        assertFalse(validBaseline.blocked);
+        File recordFile = new File(new File(subRoot, "records"), validBaseline.headRecord.recordDigest + ".json");
+        assertTrue("Authoritative record file must exist", recordFile.isFile());
+        byte[] origRecord = KanataM6SchemeCExporter.readSmallFileBounded(recordFile, 65536);
+
+        // 2) Unknown control state inside authoritative record payload -> Fail-Closed BLOCKED!
+        JSONObject recJson = new JSONObject(new String(origRecord, StandardCharsets.UTF_8));
+        JSONObject unknownStateRec = new JSONObject(recJson.toString());
+        if (unknownStateRec.has("payload") && unknownStateRec.optJSONObject("payload") != null) {
+            unknownStateRec.getJSONObject("payload").put("state", "FUTURE_UNKNOWN_STATE");
+        } else {
+            unknownStateRec.put("state", "FUTURE_UNKNOWN_STATE");
+        }
+        try (FileOutputStream fos = new FileOutputStream(recordFile, false)) {
+            fos.write(unknownStateRec.toString().getBytes(StandardCharsets.UTF_8));
             fos.getFD().sync();
         }
         KanataDurableTxControl.AuthoritativeState unknownStateResult = KanataDurableTxControl.probe(
@@ -319,11 +340,15 @@ public class KanataM605ComplianceAndIsolationTest {
         assertTrue("Unknown state must be blocked", unknownStateResult.blocked);
         assertEquals("BLOCKED_CORRUPT_OR_UNKNOWN", unknownStateResult.recoveryAction);
 
-        // 3) Missing/unknown active generation pointer -> Fail-Closed BLOCKED!
-        JSONObject missingGenHead = new JSONObject(headJson.toString());
-        missingGenHead.put("activeGenerationId", "gen-nonexistent-999");
-        try (FileOutputStream fos = new FileOutputStream(headFile, false)) {
-            fos.write(missingGenHead.toString().getBytes(StandardCharsets.UTF_8));
+        // 3) Missing/unknown active generation pointer inside record payload -> Fail-Closed BLOCKED!
+        JSONObject missingGenRec = new JSONObject(recJson.toString());
+        if (missingGenRec.has("payload") && missingGenRec.optJSONObject("payload") != null) {
+            missingGenRec.getJSONObject("payload").put("activeGenerationId", "gen-nonexistent-999");
+        } else {
+            missingGenRec.put("activeGenerationId", "gen-nonexistent-999");
+        }
+        try (FileOutputStream fos = new FileOutputStream(recordFile, false)) {
+            fos.write(missingGenRec.toString().getBytes(StandardCharsets.UTF_8));
             fos.getFD().sync();
         }
         KanataDurableTxControl.AuthoritativeState missingGenState = KanataDurableTxControl.probe(
@@ -331,7 +356,11 @@ public class KanataM605ComplianceAndIsolationTest {
         assertTrue("Unknown/missing generation must be blocked", missingGenState.blocked);
         assertEquals("BLOCKED_CORRUPT_OR_UNKNOWN", missingGenState.recoveryAction);
 
-        // 4) Restore valid head, then delete Keystore HMAC key -> TX_CONTROL_KEY_UNAVAILABLE Fail-Closed!
+        // 4) Restore valid record & head, then delete Keystore HMAC key -> TX_CONTROL_KEY_UNAVAILABLE Fail-Closed!
+        try (FileOutputStream fos = new FileOutputStream(recordFile, false)) {
+            fos.write(origRecord);
+            fos.getFD().sync();
+        }
         try (FileOutputStream fos = new FileOutputStream(headFile, false)) {
             fos.write(origHead);
             fos.getFD().sync();
