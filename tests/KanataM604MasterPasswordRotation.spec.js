@@ -18,6 +18,7 @@ const env = vi.hoisted(() => ({
   failBiometricStore: false,
   biometricPassword: '',
   biometricDeleteCalls: 0,
+  nativeBridge: null,
   alerts: [],
   toasts: [],
 }))
@@ -26,9 +27,9 @@ vi.mock('@capacitor/core', () => ({
   Capacitor: {
     isNativePlatform: () => env.isNative,
     getPlatform: () => (env.isNative ? 'android' : 'web'),
-    isPluginAvailable: () => false,
+    isPluginAvailable: name => name === 'KanataM6RestoreBridge' && env.isNative && Boolean(env.nativeBridge),
   },
-  registerPlugin: () => ({}),
+  registerPlugin: () => env.nativeBridge || ({}),
 }))
 
 vi.mock('@capacitor/preferences', () => ({
@@ -196,6 +197,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     env.failFileOnce = null
     env.alwaysFailFile = null
     env.isNative = false
+    env.nativeBridge = null
     env.biometricAvailable = false
     env.biometricSaved = false
     env.failBiometricStore = false
@@ -217,15 +219,23 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
    * - commitRotationDecision is STRICTLY REJECTED unless state === 'PREPARED'!
    * - recoverRotationAuthoritative legally converges GATE/PREPARED -> FINALIZED(previous) or DECISION(target) -> FINALIZED(target).
    */
-  function createStrictNativeBridgeMock({ failPrepareError = null } = {}) {
+  function createStrictNativeBridgeMock({ failPrepareError = null, dropDecisionCallback = false, failApplyError = null } = {}) {
     let state = 'FINALIZED'
     let decisionDirection = ''
     let sequence = 2
     let epoch = 1
     let txnId = ''
     let ownerId = ''
-    let preparedDigest = ''
+    let participants = []
+    let inputDigest = ''
     const calls = []
+    const digest = value => String(value).padStart(64, '0').slice(-64)
+    const headRecord = () => ({
+      kind: state === 'FINALIZED' && !txnId ? 'kanata-sqlite-seed' : 'kanata-master-password-rotation',
+      state, decisionDirection, txnId, ownerId, epoch, sequence,
+      participants: [...participants], inputDigest,
+      recordDigest: digest(sequence),
+    })
     return {
       calls,
       getState: () => state,
@@ -233,13 +243,8 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
         initialized: true,
         blocked: state !== 'FINALIZED',
         state,
-        kind: state === 'FINALIZED' ? 'kanata-master-password-rotation' : 'kanata-master-password-rotation',
-        decisionDirection,
-        txnId,
-        ownerId,
-        sequence,
-        epoch,
-        recordDigest: `dig-${sequence}`,
+        kind: headRecord().kind,
+        headRecord: headRecord(),
       }),
       beginRotationGateAndDrain: async args => {
         if (state !== 'FINALIZED') throw Object.assign(new Error('TX_CONTROL_BLOCKED'), { code: 'TX_CONTROL_BLOCKED' })
@@ -248,8 +253,9 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
         txnId = args.txnId
         ownerId = args.ownerId
         epoch = args.epoch
+        participants = [...args.participants]
         sequence += 1
-        return { txnId, ownerId, epoch, sequence, recordDigest: `dig-${sequence}` }
+        return headRecord()
       },
       prepareRotationTransaction: async () => {
         if (state !== 'GATE') throw Object.assign(new Error('CAS_STATE_DRIFT'), { code: 'CAS_STATE_DRIFT' })
@@ -257,11 +263,9 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
         if (failPrepareError) throw failPrepareError
         state = 'PREPARED'
         sequence += 1
-        preparedDigest = `prep-${sequence}`
+        inputDigest = 'c'.repeat(64)
         return {
-          sequence,
-          recordDigest: `dig-${sequence}`,
-          preparedDigest,
+          ...headRecord(),
           previousGenerationId: 'gen-prev',
           targetGenerationId: 'gen-rot-1',
           dekFingerprintBefore: 'aa'.repeat(32),
@@ -276,13 +280,15 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
         state = 'DECISION'
         decisionDirection = args.direction
         sequence += 1
-        return { sequence, recordDigest: `dig-${sequence}` }
+        if (dropDecisionCallback) throw Object.assign(new Error('BRIDGE_CALLBACK_LOST'), { code: 'BRIDGE_CALLBACK_LOST' })
+        return headRecord()
       },
       applyRotationTarget: async () => {
         if (state !== 'DECISION' || decisionDirection !== 'target') {
           throw Object.assign(new Error('RECOVERY_CAPABILITY_STATE_INVALID'), { code: 'RECOVERY_CAPABILITY_STATE_INVALID' })
         }
         calls.push('apply')
+        if (failApplyError) throw failApplyError
         return { applied: true }
       },
       finalizeRotationTransaction: async () => {
@@ -292,7 +298,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
         calls.push('finalize')
         state = 'FINALIZED'
         sequence += 1
-        return { sequence, recordDigest: `dig-${sequence}`, finalized: true }
+        return headRecord()
       },
       cleanupRotationRetired: async () => {
         if (state !== 'FINALIZED') {
@@ -301,13 +307,13 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
         calls.push('cleanup')
         return { cleaned: true }
       },
-      recoverRotationAuthoritative: async () => {
+      recoverRotationAuthoritative: async ({ password } = {}) => {
         calls.push(`recover:${state}`)
         const dir = state === 'DECISION' && decisionDirection === 'target' ? 'target' : 'previous'
         state = 'FINALIZED'
         decisionDirection = dir
         sequence += 1
-        return { recovered: true, blocked: false, state: 'FINALIZED', convergedDirection: dir }
+        return { ...headRecord(), recovered: true, blocked: false, convergedDirection: dir }
       },
     }
   }
@@ -415,25 +421,8 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     const prevArchiveFiles = [...env.files.keys()].filter(k => k.startsWith(KANATA_ARCHIVE_DIRECTORY))
     expect(prevArchiveFiles).toHaveLength(4)
 
-    const nativeCalls = []
-    const nativeBridge = {
-      probeState: async () => ({ initialized: true, blocked: false, state: 'FINALIZED', sequence: 2, epoch: 1, recordDigest: 'dig-2' }),
-      beginRotationGateAndDrain: async args => { nativeCalls.push('gate'); return { ...args, sequence: 3, recordDigest: 'dig-3' } },
-      prepareRotationTransaction: async () => {
-        nativeCalls.push('prepare')
-        return {
-          sequence: 4, recordDigest: 'dig-4', preparedDigest: 'prep-4',
-          previousGenerationId: 'gen-prev', targetGenerationId: 'gen-rot-1',
-          dekFingerprintBefore: 'aa'.repeat(32), dekFingerprintAfter: 'aa'.repeat(32),
-          targetEnvelopeSha256Hex: 'bb'.repeat(32), recoveryVerifierDigest: 'cc'.repeat(32),
-        }
-      },
-      commitRotationDecision: async () => { nativeCalls.push('decision'); return { sequence: 5, recordDigest: 'dig-5' } },
-      applyRotationTarget: async () => { nativeCalls.push('apply'); return { applied: true } },
-      finalizeRotationTransaction: async () => { nativeCalls.push('finalize'); return { sequence: 6, recordDigest: 'dig-6', finalized: true } },
-      cleanupRotationRetired: async () => { nativeCalls.push('cleanup'); return { cleaned: true } },
-      recoverRotationAuthoritative: async () => { nativeCalls.push('recover'); return { recovered: true } },
-    }
+    const nativeBridge = createStrictNativeBridgeMock()
+    const nativeCalls = nativeBridge.calls
 
     const phases = []
     const coordinator = buildCoordinator(auth, access, nativeBridge)
@@ -446,7 +435,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     expect(res.finalized).toBe(true)
     expect(res.cleanupErrors).toEqual([])
     expect(phases).toEqual(['GATE', 'PREPARED', 'DECISION', 'FINALIZED', 'CLEANUP', 'OPEN'])
-    expect(nativeCalls).toEqual(['gate', 'prepare', 'decision', 'apply', 'finalize', 'cleanup'])
+    expect(nativeCalls).toEqual(['gate', 'prepare', 'decision:target', 'apply', 'finalize', 'cleanup'])
     expect(res.slots['kanata-sqlite'].metadata.dekFingerprintBefore).toBe(res.slots['kanata-sqlite'].metadata.dekFingerprintAfter)
 
     // Temporary target slots & tx record must be cleaned up after FINALIZED.
@@ -779,40 +768,11 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     void coordinator
   })
 
-  it('T16: Bridge 回调丢失（无回应/抛错）后可通过幂等冷启动恢复收敛', async () => {
+  it('T16: DECISION 后 Native apply 回调丢失仍通过幂等冷启动恢复收敛', async () => {
     const { auth, access } = await seedFullProtectedWorld({ withArchives: false })
-    let nativePhase = 'READY'
-    const flakyBridge = {
-      probeState: async () => ({
-        initialized: true,
-        blocked: nativePhase !== 'READY',
-        state: nativePhase === 'READY' ? 'FINALIZED' : nativePhase,
-        sequence: 2,
-        epoch: 1,
-        recordDigest: 'd2',
-      }),
-      beginRotationGateAndDrain: async args => { nativePhase = 'GATE'; return { ...args, sequence: 3, recordDigest: 'd3' } },
-      prepareRotationTransaction: async () => {
-        nativePhase = 'PREPARED'
-        return {
-          sequence: 4, recordDigest: 'd4', preparedDigest: 'p4',
-          previousGenerationId: 'g1', targetGenerationId: 'g2',
-          dekFingerprintBefore: '11'.repeat(32), dekFingerprintAfter: '11'.repeat(32),
-          targetEnvelopeSha256Hex: '22'.repeat(32),
-        }
-      },
-      commitRotationDecision: async () => { nativePhase = 'DECISION'; return { sequence: 5, recordDigest: 'd5' } },
-      applyRotationTarget: async () => {
-        // Native applied, but Bridge callback dropped before returning to JS!
-        throw Object.assign(new Error('BRIDGE_CALLBACK_LOST'), { code: 'BRIDGE_CALLBACK_LOST' })
-      },
-      recoverRotationAuthoritative: async () => {
-        nativePhase = 'READY'
-        return { recovered: true, direction: 'target' }
-      },
-      cleanupRotationRetired: async () => ({ cleaned: true }),
-    }
-
+    const flakyBridge = createStrictNativeBridgeMock({
+      failApplyError: Object.assign(new Error('BRIDGE_CALLBACK_LOST'), { code: 'BRIDGE_CALLBACK_LOST' }),
+    })
     const coord = buildCoordinator(auth, access, flakyBridge)
     await expect(coord.rotate({ currentPassword: OLD_PWD, newPassword: NEW_PWD }))
       .rejects.toMatchObject({ postDecision: true })
@@ -820,6 +780,38 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     const rec = await coord.recover(NEW_PWD)
     expect(rec.recovered).toBe(true)
     expect(rec.direction).toBe('target')
+    expect(flakyBridge.getState()).toBe('FINALIZED')
+    expect(restoreState.blocked).toBe(false)
+    expect(writerAdmission.isOpen()).toBe(true)
+  })
+
+  it('T21: Native DECISION(target) 回调丢失而 JS 仍为 PREPARED 时，冷启动只接受新密码并向 target 收敛', async () => {
+    env.isNative = true
+    const nativeBridge = createStrictNativeBridgeMock({ dropDecisionCallback: true })
+    env.nativeBridge = nativeBridge
+    const { auth, access } = await seedFullProtectedWorld({ withArchives: false })
+    const coordinator = buildCoordinator(auth, access, nativeBridge)
+
+    await expect(coordinator.rotate({ currentPassword: OLD_PWD, newPassword: NEW_PWD }))
+      .rejects.toMatchObject({ postDecision: true, nativeDecisionConfirmed: true })
+    const jsRecord = await probeMasterPasswordRotation()
+    expect(jsRecord.state).toBe(ROTATION_TX_STATE.PREPARED)
+    expect(nativeBridge.getState()).toBe(ROTATION_TX_STATE.DECISION)
+    expect(writerAdmission.isOpen()).toBe(false)
+
+    setActivePinia(createPinia())
+    const recoveredAuth = useAuthStore()
+    await recoveredAuth.loadAuthData({ checkBiometric: false })
+    expect(await recoveredAuth.unlockWithPassword(OLD_PWD, { unlockApp: false })).toBe(false)
+    expect(await recoveredAuth.unlockWithPassword(NEW_PWD, { unlockApp: false })).toBe(true)
+
+    const recoveredAccess = useProtectedAccessStore()
+    const recoveredCoordinator = buildCoordinator(recoveredAuth, recoveredAccess, nativeBridge)
+    const recovered = await recoveredCoordinator.recover(NEW_PWD)
+    expect(recovered.recovered).toBe(true)
+    expect(recovered.direction).toBe('target')
+    expect((await probeMasterPasswordRotation()).pending).toBe(false)
+    expect(nativeBridge.getState()).toBe(ROTATION_TX_STATE.FINALIZED)
     expect(restoreState.blocked).toBe(false)
     expect(writerAdmission.isOpen()).toBe(true)
   })

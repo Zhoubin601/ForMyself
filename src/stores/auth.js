@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import { Capacitor } from '@capacitor/core'
+import { Capacitor, registerPlugin } from '@capacitor/core'
 import { NativeBiometric } from '@capgo/capacitor-native-biometric'
 import { STORAGE_KEYS } from '../platform/storage/keys.js'
 import { preferenceStorage } from '../platform/storage/preferences.js'
@@ -15,6 +15,7 @@ import {
   verifyMasterPassword
 } from '../services/masterPasswordSecurity.js'
 import { sha256Text } from '../shared/crypto/sha256Text.js'
+import { reconcileNativeRotationControlRecord } from '../services/masterPasswordChange.js'
 
 export const useAuthStore = defineStore('auth', () => {
   const isLocked = ref(true)
@@ -152,32 +153,54 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  const readNativeRotationAuthority = async jsRecord => {
+    if (!Capacitor.isNativePlatform?.() || !Capacitor.isPluginAvailable?.('KanataM6RestoreBridge')) return null
+    const bridge = registerPlugin('KanataM6RestoreBridge')
+    const nativeProbe = await bridge.probeState()
+    return reconcileNativeRotationControlRecord(jsRecord, nativeProbe)
+  }
+
+  const readRotationControlRecord = async () => {
+    const stored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordRotationTx })
+    if (!stored?.value) return null
+    return JSON.parse(stored.value)
+  }
+
   const unlockWithPassword = async (inputPassword, { unlockApp = true } = {}) => {
     const revision = sessionRevision.value
     const password = String(inputPassword || '')
-    // Honor irreversible DECISION(target) during interrupted master-password rotation cold-start recovery:
-    // reject old password and verify against staged target verifier (or already-switched active verifier).
+    let tx = null
+    let nativeAuthority = null
     try {
-      const txStored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordRotationTx })
-      if (txStored?.value) {
-        const tx = JSON.parse(txStored.value)
-        if (tx && tx.state === 'DECISION' && tx.decisionDirection === 'target') {
-          const targetStored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifierTarget })
-          const targetNorm = targetStored?.value ? normalizeMasterPasswordVerifier(JSON.parse(targetStored.value)) : null
-          const activeNorm = verifierRecord.value
-          const matchesTarget = targetNorm
-            ? await verifyMasterPassword(password, targetNorm)
-            : (activeNorm ? await verifyMasterPassword(password, activeNorm) : false)
-          if (!matchesTarget) return false
-          if (revision !== sessionRevision.value) return false
-          savedMasterPwd.value = password
-          if (unlockApp) isLocked.value = false
-          return true
-        }
-      }
+      tx = await readRotationControlRecord()
+      nativeAuthority = await readNativeRotationAuthority(tx && tx.state !== 'OPEN' ? tx : null)
     } catch {
-      // Malformed rotation record falls through to fail-closed recovery; do not bypass standard verification.
+      // A native probe failure or malformed cross-layer transaction must fail closed.
+      return false
     }
+
+    const targetDecision = nativeAuthority?.isRotation
+      ? nativeAuthority.direction === 'target'
+      : tx?.state === 'DECISION' && tx?.decisionDirection === 'target'
+    if (targetDecision) {
+      const effectiveRecord = nativeAuthority?.record || tx
+      if (!effectiveRecord) return false
+      const targetStored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifierTarget })
+      const targetParsed = targetStored?.value ? JSON.parse(targetStored.value) : null
+      if (targetParsed?.transactionId && targetParsed.transactionId !== effectiveRecord.transactionId) return false
+      const targetNorm = targetParsed ? normalizeMasterPasswordVerifier(targetParsed) : null
+      const activeNorm = verifierRecord.value
+      const candidate = targetNorm || activeNorm
+      if (!candidate) return false
+      const expectedDigest = effectiveRecord.slots?.auth?.targetDigest
+      if (expectedDigest && verifierDigestOf(candidate) !== expectedDigest) return false
+      if (!await verifyMasterPassword(password, candidate)) return false
+      if (revision !== sessionRevision.value) return false
+      savedMasterPwd.value = password
+      if (unlockApp) isLocked.value = false
+      return true
+    }
+
     const valid = verifierRecord.value
       ? await verifyMasterPassword(password, verifierRecord.value)
       : Boolean(legacyPassword) && password === legacyPassword
@@ -193,6 +216,8 @@ export const useAuthStore = defineStore('auth', () => {
   const unlockWithBiometric = async ({ unlockApp = true } = {}) => {
     const revision = sessionRevision.value
     try {
+      const tx = await readRotationControlRecord()
+      const nativeAuthority = await readNativeRotationAuthority(tx && tx.state !== 'OPEN' ? tx : null)
       let password
       if (biometricCredentialReady.value) {
         password = await secureCredentials.getMasterPassword()
@@ -203,7 +228,21 @@ export const useAuthStore = defineStore('auth', () => {
       } else {
         return false
       }
-      if (verifierRecord.value && !await verifyMasterPassword(password, verifierRecord.value)) {
+      if (nativeAuthority?.isRotation && nativeAuthority.direction === 'target') {
+        const effectiveRecord = nativeAuthority.record
+        const targetStored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifierTarget })
+        const targetParsed = targetStored?.value ? JSON.parse(targetStored.value) : null
+        if (targetParsed?.transactionId && targetParsed.transactionId !== effectiveRecord?.transactionId) return false
+        const targetNorm = targetParsed ? normalizeMasterPasswordVerifier(targetParsed) : null
+        const candidate = targetNorm || verifierRecord.value
+        if (!candidate || (effectiveRecord?.slots?.auth?.targetDigest
+          && verifierDigestOf(candidate) !== effectiveRecord.slots.auth.targetDigest)
+          || !await verifyMasterPassword(password, candidate)) {
+          // A stale biometric credential must never unlock after Native DECISION(target).
+          biometricCredentialReady.value = false
+          return false
+        }
+      } else if (verifierRecord.value && !await verifyMasterPassword(password, verifierRecord.value)) {
         biometricBinding = ''
         await preferenceStorage.remove({ key: STORAGE_KEYS.masterPasswordBiometricBinding }).catch(() => {})
         biometricCredentialReady.value = false
