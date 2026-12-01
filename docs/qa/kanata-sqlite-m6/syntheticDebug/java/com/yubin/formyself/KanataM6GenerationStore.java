@@ -507,10 +507,12 @@ public final class KanataM6GenerationStore {
                 throw new KanataDurableTxControl.TxControlException("AUTH_FAILED",
                         "Old master password failed to unwrap previous SQLite DEK envelope", unwrapErr);
             }
-            // Flush & truncate any non-empty WAL sidecar BEFORE hashing & verbatim copying kanata.db
-            // so committed WAL pages are never dropped during same-DEK generation staging.
-            checkpointWalTruncateIfPresent(prevDb, dek);
+            // Previous Generation is immutable after Native GATE. Snapshot the exact database + committed
+            // WAL pair into the isolated target; never checkpoint, truncate, or otherwise mutate Previous.
+            File prevWal = new File(prevDb.getPath() + "-wal");
             String prevDbSha = KanataDurableTxControl.sha256FileHex(prevDb);
+            String prevWalSha = prevWal.isFile() && prevWal.length() > 0L
+                    ? KanataDurableTxControl.sha256FileHex(prevWal) : "absent";
             String dekFpBefore = computeDekFingerprintHex(dek);
 
             // Generate guaranteed fresh salt & GCM nonce (never reuse salt or nonce).
@@ -533,10 +535,21 @@ public final class KanataM6GenerationStore {
             long tCopyStart = android.os.SystemClock.elapsedRealtime();
             fi.beforeFileWrite("rotation-db-copy");
             copyFileDurable(prevDb, targetDb);
+            File targetWal = new File(targetDb.getPath() + "-wal");
+            if (!"absent".equals(prevWalSha)) copyFileDurable(prevWal, targetWal);
             String targetDbSha = KanataDurableTxControl.sha256FileHex(targetDb);
-            if (!prevDbSha.equals(targetDbSha)) {
-                throw new KanataDurableTxControl.TxControlException("ROTATION_DB_COPY_MISMATCH",
-                        "Copied kanata.db digest mismatch");
+            String targetWalSha = targetWal.isFile() && targetWal.length() > 0L
+                    ? KanataDurableTxControl.sha256FileHex(targetWal) : "absent";
+            String sourceDbAfterCopySha = KanataDurableTxControl.sha256FileHex(prevDb);
+            String sourceWalAfterCopySha = prevWal.isFile() && prevWal.length() > 0L
+                    ? KanataDurableTxControl.sha256FileHex(prevWal) : "absent";
+            if (!prevDbSha.equals(targetDbSha) || !prevWalSha.equals(targetWalSha)) {
+                throw new KanataDurableTxControl.TxControlException("ROTATION_DB_SNAPSHOT_MISMATCH",
+                        "Copied database/WAL pair digest mismatch");
+            }
+            if (!prevDbSha.equals(sourceDbAfterCopySha) || !prevWalSha.equals(sourceWalAfterCopySha)) {
+                throw new KanataDurableTxControl.TxControlException("PREVIOUS_GENERATION_MUTATED",
+                        "Previous Generation changed while its immutable snapshot was copied");
             }
             long dbCopyMs = android.os.SystemClock.elapsedRealtime() - tCopyStart;
 
@@ -550,6 +563,18 @@ public final class KanataM6GenerationStore {
             if (!prevDbSha.equals(targetHealth.dbSha256Hex)) {
                 throw new KanataDurableTxControl.TxControlException("ROTATION_DB_DIGEST_CHANGED",
                         "SQLCipher DB digest changed across KEK rotation");
+            }
+            String targetWalAfterVerify = targetWal.isFile() && targetWal.length() > 0L
+                    ? KanataDurableTxControl.sha256FileHex(targetWal) : "absent";
+            if (!prevWalSha.equals(targetWalAfterVerify)) {
+                throw new KanataDurableTxControl.TxControlException("ROTATION_WAL_DIGEST_CHANGED",
+                        "SQLCipher verification changed the copied WAL sidecar");
+            }
+            if (!prevDbSha.equals(KanataDurableTxControl.sha256FileHex(prevDb))
+                    || !prevWalSha.equals(prevWal.isFile() && prevWal.length() > 0L
+                            ? KanataDurableTxControl.sha256FileHex(prevWal) : "absent")) {
+                throw new KanataDurableTxControl.TxControlException("PREVIOUS_GENERATION_MUTATED",
+                        "Previous Generation changed during independent target verification");
             }
             // Negative check: old password must NOT unwrap target envelope when password changed.
             if (!oldMasterPassword.equals(newMasterPassword)) {
@@ -588,11 +613,13 @@ public final class KanataM6GenerationStore {
                     "ForMyself/Kanata/KEK/v1",
                     targetHealth.datasetIdentity,
                     targetHealth.totalBusinessRows,
-                    50);
+                    50,
+                    targetWalAfterVerify);
 
             KanataDurableTxControl.sealGenerationDirectory(controlRoot, targetReg, fi);
             String inputDigest = KanataDurableTxControl.sha256Hex(
-                    ("ForMyself/KekeRewrap/v1\0" + previousGenerationId + "\0" + prevDbSha + "\0" + targetEnvSha)
+                    ("ForMyself/KekeRewrap/v1\0" + previousGenerationId + "\0" + prevDbSha + "\0" + prevWalSha
+                            + "\0" + targetEnvSha + "\0" + targetWalAfterVerify)
                             .getBytes(StandardCharsets.UTF_8));
             createdHandle = KanataDurableTxControl.registerVerifiedStaging(
                     context, controlRoot, targetReg, ownerId, sessionRevision, epoch, inputDigest, keyBackend);
@@ -639,34 +666,27 @@ public final class KanataM6GenerationStore {
         return KanataM6PortableCrypto.bytesToHex(md.digest());
     }
 
-    private static void checkpointWalTruncateIfPresent(File dbFile, byte[] dek) throws Exception {
-        File walFile = new File(dbFile.getPath() + "-wal");
-        if (!walFile.isFile() || walFile.length() == 0L) {
-            return;
-        }
-        byte[] rawKey = KanataKeyEnvelope.rawSqlCipherKey(dek);
-        SQLiteDatabase db = null;
+
+
+    /** Open a generation for the non-empty-WAL instrumentation fixture while retaining its WAL connection. */
+    public static SQLiteDatabase openGenerationForWalTest(
+            File controlRoot, String generationId, String localMasterPassword) throws Exception {
+        System.loadLibrary("sqlcipher");
+        File dbFile = KanataDurableTxControl.generationDbFile(controlRoot, generationId);
+        File envFile = KanataDurableTxControl.generationEnvelopeFile(controlRoot, generationId);
+        JSONObject header = KanataKeyEnvelope.readHeader(new AtomicFile(envFile));
+        byte[] kek = deriveLocalKek(localMasterPassword, header.getString("salt"));
+        byte[] dek = null;
+        byte[] rawKey = null;
         try {
-            db = SQLiteDatabase.openDatabase(
+            dek = KanataKeyEnvelope.unwrap(kek, header);
+            rawKey = KanataKeyEnvelope.rawSqlCipherKey(dek);
+            return SQLiteDatabase.openDatabase(
                     dbFile.getPath(), rawKey, null, SQLiteDatabase.OPEN_READWRITE, null, null);
-            try (android.database.Cursor c = db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null)) {
-                if (c.moveToFirst()) {
-                    int busy = c.getInt(0);
-                    if (busy != 0) {
-                        throw new KanataDurableTxControl.TxControlException("WAL_CHECKPOINT_BUSY",
-                                "PRAGMA wal_checkpoint(TRUNCATE) reported busy=" + busy);
-                    }
-                }
-            }
         } finally {
-            if (db != null) {
-                try { db.close(); } catch (Exception ignored) {}
-            }
-            Arrays.fill(rawKey, (byte) 0);
-        }
-        if (walFile.isFile() && walFile.length() > 0L) {
-            throw new KanataDurableTxControl.TxControlException("WAL_CHECKPOINT_INCOMPLETE",
-                    "Non-empty WAL sidecar remained after PRAGMA wal_checkpoint(TRUNCATE)");
+            Arrays.fill(kek, (byte) 0);
+            if (dek != null) Arrays.fill(dek, (byte) 0);
+            if (rawKey != null) Arrays.fill(rawKey, (byte) 0);
         }
     }
 

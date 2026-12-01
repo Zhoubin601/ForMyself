@@ -1170,8 +1170,12 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                 }
                 String dbSha = KanataDurableTxControl.sha256FileHex(db);
                 String envSha = KanataDurableTxControl.sha256FileHex(env);
+                File walFile = new File(db.getPath() + "-wal");
+                String walSha = walFile.isFile() && walFile.length() > 0L
+                        ? KanataDurableTxControl.sha256FileHex(walFile) : "absent";
                 if (curPrev == null || !activeGenId.equals(curPrev.generationId)
-                        || !dbSha.equals(curPrev.dbSha256Hex) || !envSha.equals(curPrev.envelopeSha256Hex)) {
+                        || !dbSha.equals(curPrev.dbSha256Hex) || !envSha.equals(curPrev.envelopeSha256Hex)
+                        || !walSha.equals(curPrev.walSha256Hex)) {
                     String datasetId = (st.headRecord.targetGeneration != null
                             && activeGenId.equals(st.headRecord.targetGeneration.generationId))
                             ? st.headRecord.targetGeneration.datasetIdentity
@@ -1185,7 +1189,7 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                             dbSha, envSha,
                             "8d4ede29039ca2958146250e618ee78e76163490e47eeaaab74b02dde852f39a",
                             "sqlcipher-4.17.0", "ForMyself/Kanata/KEK/v1", datasetId,
-                            businessRows, 50);
+                            businessRows, 50, walSha);
                 }
             } else {
                 curPrev = KanataDurableTxControl.GenerationRegistration.absentGeneration("gen-prev-absent");
@@ -1278,6 +1282,8 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         KanataM6GenerationStore.RewrappedGenerationResult rewrapped = null;
         KanataDurableTxControl.GenerationRegistration targetGen;
         if (!prevGen.absent && prevGen.generationId != null && !prevGen.generationId.isEmpty()) {
+            // The GATE record binds the exact Previous database/WAL pair; reject drift before staging.
+            KanataDurableTxControl.verifyGenerationMaterialsOnDisk(root, prevGen);
             rewrapped = KanataM6GenerationStore.stageSameDekRewrapGeneration(
                     context, root, prevGen.generationId, currentPassword, newPassword,
                     txnId, ownerId, 0L, epoch, kb, fi);

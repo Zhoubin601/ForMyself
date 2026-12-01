@@ -420,6 +420,9 @@ public final class KanataDurableTxControl {
         public final String datasetIdentity;
         public final long totalBusinessRows;
         public final int tableCount;
+        // Empty means a legacy registration without WAL binding; "absent" means explicitly no WAL;
+        // otherwise this is the SHA-256 of the immutable SQLCipher WAL sidecar.
+        public final String walSha256Hex;
 
         public GenerationRegistration(
                 String generationId,
@@ -433,6 +436,23 @@ public final class KanataDurableTxControl {
                 String datasetIdentity,
                 long totalBusinessRows,
                 int tableCount) {
+            this(generationId, absent, relativeDir, dbSha256Hex, envelopeSha256Hex, schemaFingerprint,
+                    cipherProfile, kekBindingDomain, datasetIdentity, totalBusinessRows, tableCount, "");
+        }
+
+        public GenerationRegistration(
+                String generationId,
+                boolean absent,
+                String relativeDir,
+                String dbSha256Hex,
+                String envelopeSha256Hex,
+                String schemaFingerprint,
+                String cipherProfile,
+                String kekBindingDomain,
+                String datasetIdentity,
+                long totalBusinessRows,
+                int tableCount,
+                String walSha256Hex) {
             this.generationId = generationId;
             this.absent = absent;
             this.relativeDir = relativeDir == null ? "" : relativeDir;
@@ -444,10 +464,11 @@ public final class KanataDurableTxControl {
             this.datasetIdentity = datasetIdentity == null ? "" : datasetIdentity;
             this.totalBusinessRows = totalBusinessRows;
             this.tableCount = tableCount;
+            this.walSha256Hex = walSha256Hex == null ? "" : walSha256Hex;
         }
 
         public JSONObject toJson() throws Exception {
-            return new JSONObject()
+            JSONObject out = new JSONObject()
                     .put("generationId", generationId)
                     .put("absent", absent)
                     .put("relativeDir", relativeDir)
@@ -459,6 +480,8 @@ public final class KanataDurableTxControl {
                     .put("datasetIdentity", datasetIdentity)
                     .put("totalBusinessRows", totalBusinessRows)
                     .put("tableCount", tableCount);
+            if (!walSha256Hex.isEmpty()) out.put("walSha256Hex", walSha256Hex);
+            return out;
         }
 
         public static GenerationRegistration fromJson(JSONObject j) throws Exception {
@@ -474,7 +497,8 @@ public final class KanataDurableTxControl {
                     j.optString("kekBindingDomain", ""),
                     j.optString("datasetIdentity", ""),
                     j.optLong("totalBusinessRows", 0L),
-                    j.optInt("tableCount", 0));
+                    j.optInt("tableCount", 0),
+                    j.optString("walSha256Hex", ""));
         }
 
         public static GenerationRegistration absentGeneration(String id) {
@@ -2124,13 +2148,17 @@ public final class KanataDurableTxControl {
             }
             String actualDbSha = sha256FileHex(db);
             String actualEnvSha = sha256FileHex(env);
-            if (!actualDbSha.equals(gen.dbSha256Hex) || !actualEnvSha.equals(gen.envelopeSha256Hex)) {
+            File wal = new File(db.getPath() + "-wal");
+            String actualWalSha = wal.isFile() && wal.length() > 0L ? sha256FileHex(wal) : "absent";
+            if (!actualDbSha.equals(gen.dbSha256Hex) || !actualEnvSha.equals(gen.envelopeSha256Hex)
+                    || (!gen.walSha256Hex.isEmpty() && !actualWalSha.equals(gen.walSha256Hex))) {
                 throw new TxControlException("GENERATION_DIGEST_MISMATCH",
-                        "Generation file digests do not match registration");
+                        "Generation db/envelope/WAL digests do not match registration");
             }
-            // Fsync db and envelope files before sealing manifest.
+            // Fsync db, envelope and any immutable WAL sidecar before sealing manifest.
             fsyncExistingFile(db, "generation-db", fi);
             fsyncExistingFile(env, "generation-envelope", fi);
+            if (!"absent".equals(actualWalSha)) fsyncExistingFile(wal, "generation-wal", fi);
             byte[] manifestBytes = gen.toJson().toString().getBytes(StandardCharsets.UTF_8);
             writeAtomicDurableVerified(new File(dir, "generation-manifest.json"), manifestBytes, "generation-manifest", fi);
             fi.beforeParentDirFsync("generations-root");
@@ -2166,6 +2194,14 @@ public final class KanataDurableTxControl {
                 if (!actualDbSha.equals(gen.dbSha256Hex)) {
                     throw new TxControlException("GENERATION_DB_MISMATCH",
                             "Database SHA-256 mismatch for generation " + gen.generationId);
+                }
+            }
+            if (!gen.walSha256Hex.isEmpty()) {
+                File wal = new File(db.getPath() + "-wal");
+                String actualWalSha = wal.isFile() && wal.length() > 0L ? sha256FileHex(wal) : "absent";
+                if (!actualWalSha.equals(gen.walSha256Hex)) {
+                    throw new TxControlException("GENERATION_WAL_MISMATCH",
+                            "WAL sidecar digest mismatch for generation " + gen.generationId);
                 }
             }
         } catch (TxControlException e) {

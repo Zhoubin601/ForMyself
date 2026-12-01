@@ -327,6 +327,84 @@ public class KanataM604PasswordRotationTest {
     }
 
     @Test
+    public void m604_04_nonEmptyWalSnapshotPreservesPreviousGenerationAndCommittedPages() throws Exception {
+        KanataDurableTxControl.KeyBackend kb = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        KanataDurableTxControl.AuthoritativeState init = initSeededControlRoot(50);
+        String previousId = init.headRecord.activeGenerationId;
+        File previousDb = KanataDurableTxControl.generationDbFile(controlRoot, previousId);
+        File previousWal = new File(previousDb.getPath() + "-wal");
+        android.database.sqlite.SQLiteDatabase previous = null;
+        android.database.sqlite.SQLiteDatabase target = null;
+        try {
+            previous = KanataM6GenerationStore.openGenerationForWalTest(controlRoot, previousId, OLD_PW);
+            previous.execSQL("PRAGMA journal_mode=WAL");
+            previous.execSQL("PRAGMA wal_autocheckpoint=0");
+            previous.beginTransaction();
+            try {
+                previous.execSQL("UPDATE messages SET content = content || ' [M604-WAL-COMMITTED]' WHERE rowid = (SELECT MIN(rowid) FROM messages)");
+                previous.setTransactionSuccessful();
+            } finally {
+                previous.endTransaction();
+            }
+            assertTrue("fixture must retain a non-empty committed WAL", previousWal.isFile() && previousWal.length() > 0L);
+            String previousDbSha = KanataDurableTxControl.sha256FileHex(previousDb);
+            String previousWalSha = KanataDurableTxControl.sha256FileHex(previousWal);
+
+            KanataDurableTxControl.ControlRecord gated = KanataM6RestoreBridgePlugin.executeBeginRotationGateAndDrain(
+                    ctx, controlRoot, "rot-m604-wal", "m604-wal-owner", init.headRecord.epoch + 1L,
+                    init.headRecord.sequence, init.headRecord.recordDigest,
+                    Arrays.asList("auth", "passwords", "chat", "kanata-sqlite"),
+                    kb, KanataDurableTxControl.FaultInjector.NONE);
+            assertEquals(KanataDurableTxControl.STATE_GATE, gated.state);
+            assertEquals(previousDbSha, KanataDurableTxControl.sha256FileHex(previousDb));
+            assertEquals(previousWalSha, KanataDurableTxControl.sha256FileHex(previousWal));
+
+            JSONObject prepared = KanataM6RestoreBridgePlugin.executePrepareRotationTransaction(
+                    ctx, controlRoot, gated.txnId, "m604-wal-owner", gated.epoch,
+                    gated.sequence, gated.recordDigest, OLD_PW, NEW_PW,
+                    "{\"participants\":[\"auth\",\"passwords\",\"chat\",\"kanata-sqlite\"]}",
+                    kb, KanataDurableTxControl.FaultInjector.NONE);
+            String targetId = prepared.getString("targetGenerationId");
+            File targetDb = KanataDurableTxControl.generationDbFile(controlRoot, targetId);
+            File targetWal = new File(targetDb.getPath() + "-wal");
+            assertEquals(previousDbSha, KanataDurableTxControl.sha256FileHex(targetDb));
+            assertTrue(targetWal.isFile() && targetWal.length() > 0L);
+            assertEquals(previousWalSha, KanataDurableTxControl.sha256FileHex(targetWal));
+            assertEquals(previousDbSha, KanataDurableTxControl.sha256FileHex(previousDb));
+            assertEquals(previousWalSha, KanataDurableTxControl.sha256FileHex(previousWal));
+
+            KanataDurableTxControl.AuthoritativeState afterPrepare = KanataDurableTxControl.probe(
+                    ctx, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+            KanataDurableTxControl.verifyGenerationMaterialsOnDisk(controlRoot, afterPrepare.headRecord.targetGeneration);
+            KanataM6GenerationStore.ActiveGenerationHealth health =
+                    KanataM6GenerationStore.openAndVerifyGeneration(controlRoot, targetId, NEW_PW);
+            assertEquals(50L, health.messageCount);
+
+            target = KanataM6GenerationStore.openGenerationForWalTest(controlRoot, targetId, NEW_PW);
+            try (android.database.Cursor c = target.rawQuery("SELECT content FROM messages ORDER BY created_at ASC LIMIT 1", null)) {
+                assertTrue(c.moveToFirst());
+                assertTrue("committed WAL page must be visible in the target generation",
+                        c.getString(0).contains("[M604-WAL-COMMITTED]"));
+            }
+            assertEquals("Previous Generation primary DB must remain byte-identical", previousDbSha,
+                    KanataDurableTxControl.sha256FileHex(previousDb));
+            assertEquals("Previous Generation WAL must remain byte-identical", previousWalSha,
+                    KanataDurableTxControl.sha256FileHex(previousWal));
+            Log.i(TAG, "M604_WAL_SNAPSHOT=" + new JSONObject()
+                    .put("status", "PASS")
+                    .put("previousDbSha256", previousDbSha)
+                    .put("previousWalSha256", previousWalSha)
+                    .put("targetDbSha256", KanataDurableTxControl.sha256FileHex(targetDb))
+                    .put("targetWalSha256", KanataDurableTxControl.sha256FileHex(targetWal))
+                    .put("messageCount", health.messageCount)
+                    .toString());
+        } finally {
+            if (target != null) target.close();
+            if (previous != null) previous.close();
+        }
+    }
+
+    @Test
     public void m604_03_100kSyntheticDatasetRotationPerformanceBenchmark() throws Exception {
         KanataDurableTxControl.KeyBackend kb = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
         KanataDurableTxControl.AuthoritativeState init = initSeededControlRoot(100_000);
