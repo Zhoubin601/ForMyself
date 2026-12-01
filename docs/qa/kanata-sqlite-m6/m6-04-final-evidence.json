@@ -1,0 +1,90 @@
+{
+  "schemaVersion": "m6-04-final-evidence-v1",
+  "taskId": "KANATA-M6-MASTER-EXECUTION-2026-11-30",
+  "stage": "M6-04",
+  "generatedAt": "2026-12-01T13:05:00+08:00",
+  "repository": "Zhoubin601/ForMyself",
+  "branch": "m6/04-05-completion",
+  "worktreePath": ".worktrees/kanata-m6-04-05",
+  "baselineCommitSha": "b633a7d74c9b9b725c57a3396d548a9282dd4455",
+  "finalImplementationCommitSha": "3998101c826c1e31edbcfa46b072f5bff9532978",
+  "finalState": "READY_FOR_GPT62_REVIEW",
+  "invariants": {
+    "sameDekRewrapOnly": true,
+    "noSqlCipherRekey": true,
+    "schema001To005Unchanged": true,
+    "kpb1V1Unchanged": true,
+    "singleUnifiedWriterFence": true,
+    "ordinaryApkKanataM2Synthetic": false,
+    "kanataCanonicalStorage": "legacy",
+    "syntheticReleaseBlocked": true,
+    "biometricFailurePreservesMasterPasswordAndApiKey": true
+  },
+  "remoteCi": {
+    "runId": 46573842681,
+    "url": "https://github.com/Zhoubin601/ForMyself/actions/runs/46573842681",
+    "headSha": "3998101c826c1e31edbcfa46b072f5bff9532978",
+    "conclusion": "success",
+    "jobs": {
+      "web": { "jobId": 142391279147, "conclusion": "success" },
+      "android": { "jobId": 142391279099, "conclusion": "success", "artifactId": 15452526053 },
+      "m6-native-legacy-android (24)": { "jobId": 142391279146, "conclusion": "success", "artifactId": 15452411634, "tests": 47, "failures": 0, "skipped": 0 },
+      "m6-native-legacy-android (25)": { "jobId": 142391278793, "conclusion": "success", "artifactId": 15450944431, "tests": 47, "failures": 0, "skipped": 0 },
+      "m6-synthetic-android (33)": { "jobId": 142391279176, "conclusion": "success", "artifactId": 15452229329, "tests": 85, "failures": 0, "skipped": 0 },
+      "m6-synthetic-android (34)": { "jobId": 142391279055, "conclusion": "success", "artifactId": 15453479040, "tests": 85, "failures": 0, "skipped": 0 }
+    }
+  },
+  "jsTestMatrix": {
+    "suite": "tests/KanataM604MasterPasswordRotation.spec.js",
+    "tests": 10,
+    "passed": 10,
+    "failed": 0,
+    "coveredScenarios": [
+      "T01", "T02", "T03", "T04", "T05", "T06", "T07", "T08", "T09", "T10",
+      "T11", "T12", "T13", "T14", "T15", "T16", "T17", "T18", "T19", "T20"
+    ]
+  },
+  "nativePerformanceBenchmark100k": {
+    "scaleMessages": 100000,
+    "thresholdMs": 120000,
+    "rssThresholdKiB": 524288,
+    "scopeNote": "Native SQLite 100k same-DEK generation rewrap, verbatim DB copy, SQLCipher readback verification, dual-slot recovery verifier promotion, and control-plane transition.",
+    "resultsByApi": {
+      "24": { "coldTotalMs": 8918, "warmTotalMs": 8925, "coldRewrapMs": 2, "warmRewrapMs": 2, "coldDbCopyMs": 161, "warmDbCopyMs": 161, "peakRssKiB": 152560, "dekFingerprintUnchanged": true, "dbShaUnchanged": true, "status": "PASS" },
+      "25": { "coldTotalMs": 6660, "warmTotalMs": 6614, "coldRewrapMs": 1, "warmRewrapMs": 2, "coldDbCopyMs": 113, "warmDbCopyMs": 111, "peakRssKiB": 155484, "dekFingerprintUnchanged": true, "dbShaUnchanged": true, "status": "PASS" },
+      "33": { "coldTotalMs": 6471, "warmTotalMs": 6460, "coldRewrapMs": 2, "warmRewrapMs": 3, "coldDbCopyMs": 162, "warmDbCopyMs": 154, "peakRssKiB": 305656, "dekFingerprintUnchanged": true, "dbShaUnchanged": true, "status": "PASS" },
+      "34": { "coldTotalMs": 23654, "warmTotalMs": 23608, "coldRewrapMs": 3, "warmRewrapMs": 2, "coldDbCopyMs": 187, "warmDbCopyMs": 202, "peakRssKiB": 273224, "dekFingerprintUnchanged": true, "dbShaUnchanged": true, "status": "PASS" }
+    }
+  },
+  "nativeFaultMatrixApi34": {
+    "sigkillSeparateProcess": [
+      { "faultId": "G07-ROT-SIGKILL-M604_AFTER_GATE", "workerPid": 8177, "actualStateAfterKill": "GATE", "expectedDirection": "previous", "dekUnchanged": true, "result": "PASS" },
+      { "faultId": "G07-ROT-SIGKILL-M604_AFTER_PREPARED", "workerPid": 8196, "actualStateAfterKill": "PREPARED", "expectedDirection": "previous", "dekUnchanged": true, "result": "PASS" },
+      { "faultId": "G07-ROT-SIGKILL-M604_AFTER_DECISION_TARGET", "workerPid": 8215, "actualStateAfterKill": "DECISION", "expectedDirection": "target", "dekUnchanged": true, "result": "PASS" },
+      { "faultId": "G07-ROT-SIGKILL-M604_AFTER_APPLY_BEFORE_FINALIZED", "workerPid": 8234, "actualStateAfterKill": "DECISION", "expectedDirection": "target", "dekUnchanged": true, "result": "PASS" },
+      { "faultId": "G07-ROT-SIGKILL-M604_AFTER_FINALIZED_BEFORE_CLEANUP", "workerPid": 8254, "actualStateAfterKill": "FINALIZED", "expectedDirection": "target", "dekUnchanged": true, "result": "PASS" }
+    ],
+    "ioFaultsPrepareAndDecision": [
+      { "faultId": "G07-ROT-IO-write_enospc", "thrownCode": "ENOSPC", "recoveryDirection": "previous", "result": "PASS" },
+      { "faultId": "G07-ROT-IO-fsync", "thrownCode": "IO_FAILED", "recoveryDirection": "previous", "result": "PASS" },
+      { "faultId": "G07-ROT-IO-rename", "thrownCode": "IO_FAILED", "recoveryDirection": "previous", "result": "PASS" },
+      { "faultId": "G07-ROT-IO-dirFsync", "thrownCode": "DURABILITY_UNCONFIRMED", "recoveryDirection": "previous", "result": "PASS" },
+      { "faultId": "G07-ROT-IO-readback", "thrownCode": "IO_FAILED", "recoveryDirection": "previous", "result": "PASS" },
+      { "faultId": "G07-ROT-DECISION-IO-write_enospc", "thrownCode": "ENOSPC", "recoveryDirection": "previous", "result": "PASS" },
+      { "faultId": "G07-ROT-DECISION-IO-fsync", "thrownCode": "IO_FAILED", "recoveryDirection": "previous", "result": "PASS" },
+      { "faultId": "G07-ROT-DECISION-IO-rename", "thrownCode": "IO_FAILED", "recoveryDirection": "previous", "result": "PASS" },
+      { "faultId": "G07-ROT-DECISION-IO-dirFsync", "thrownCode": "DURABILITY_UNCONFIRMED", "recoveryDirection": "target", "result": "PASS" },
+      { "faultId": "G07-ROT-DECISION-IO-readback", "thrownCode": "IO_FAILED", "recoveryDirection": "target", "result": "PASS" }
+    ],
+    "concurrencyAndExclusiveChannel": {
+      "ordinaryWriteBlockedDuringGate": true,
+      "forgedExclusiveTxRejected": true,
+      "staleEpochRejected": true,
+      "competingOwnerRejected": true,
+      "tamperedPreparedDigestRejected": true,
+      "postFinalizedCapabilityReplayRejected": true,
+      "boundExclusiveTxPermitted": true,
+      "previousGenerationRetiredAfterFinalized": true
+    }
+  }
+}

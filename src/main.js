@@ -1,0 +1,78 @@
+import { Capacitor } from '@capacitor/core'
+import { restoreJournal } from './platform/storage/restoreJournal.js'
+import { restoreState } from './platform/storage/restoreState.js'
+import { writerAdmission } from './platform/storage/writerAdmission.js'
+import { probeMasterPasswordRotation } from './application/masterPasswordRotationCoordinator.js'
+import { createApp } from 'vue'
+import { createPinia } from 'pinia'
+import App from './App.vue'
+import { useSettingsStore } from './stores/settings.js'
+import { useAuthStore } from './stores/auth.js'
+
+const app = createApp(App)
+const pinia = createPinia()
+
+app.use(pinia)
+// Read and decode the wallpaper before the first app frame, independently of auth/native setup.
+const settings = useSettingsStore(pinia)
+const auth = useAuthStore(pinia)
+restoreState.blocked = true
+writerAdmission.markClosed('boot_probe')
+const probeRecovery = async () => {
+  try {
+    let blocked = false
+    const hasSyntheticBridge = Capacitor.getPlatform() === 'android'
+      && Capacitor.isPluginAvailable('KanataM6RestoreBridge')
+    // R03.7 / H-05: In the isolated candidate build, ALWAYS run the Native read-only 5-path
+    // inventory + authoritative head probe FIRST so legacy `restoreJournal.inspect()` can NEVER
+    // silently delete orphan markers (`restore-v1.commit` / `restore-v1.tmp`) before inspection!
+    if (hasSyntheticBridge) {
+      // Load a dedicated split module that exposes the same singleton to the native QA harness.
+      // This is synthetic-only and avoids relying on HTML entry-module export preservation.
+      await import('./platform/storage/restoreStateQaProbe.js')
+      const { probeNativeDurableControlState } = await import('./application/kanataSyntheticRestoreWiring.js')
+      const nativeState = await probeNativeDurableControlState()
+      const hasUnconfirmed = Array.isArray(nativeState?.unconfirmed) && nativeState.unconfirmed.length > 0
+      if (!nativeState || nativeState.blocked || nativeState.legacyInventory?.clean === false || hasUnconfirmed) {
+        blocked = true
+      } else {
+        blocked = false
+      }
+    } else {
+      // Ordinary production APK & Web keep existing legacy RestoreJournal inspection path unchanged.
+      blocked = Boolean(await restoreJournal.inspect())
+    }
+    const rotationProbe = await probeMasterPasswordRotation()
+    if (rotationProbe.pending || rotationProbe.blocked) {
+      blocked = true
+    }
+    restoreState.blocked = blocked
+    if (restoreState.blocked) {
+      restoreState.message = rotationProbe.rollbackFailed
+        ? '检测到主密码修改回滚未完成，请保留现有应用数据并联系维护者。'
+        : rotationProbe.pending
+          ? '检测到未完成的主密码修改，请验证身份后完成恢复。'
+          : '检测到未完成的数据恢复，请验证身份后继续。'
+      if (hasSyntheticBridge || rotationProbe.pending) {
+        writerAdmission.markClosed(rotationProbe.pending ? 'boot_rotation_recovery_required' : 'boot_recovery_required')
+      } else {
+        // Legacy JSON restore (`RestoreCoordinator.recover()`) uses `restoreState.blocked` to block
+        // ordinary UI writes while `apply(target)` replays through `preferenceStorage` / stores.
+        // Reopen JS writerAdmission here so legacy cold-start recovery never deadlocks on ordinary APK/Web.
+        await writerAdmission.reopenAfterVerifiedReady(() => ({ allowed: true, reason: 'LEGACY_RESTORE_GATE_ACTIVE' }))
+      }
+    } else {
+      await writerAdmission.reopenAfterVerifiedReady(() => ({ allowed: true, reason: 'BOOT_PROBE_CLEAN' }))
+    }
+  } catch {
+    restoreState.blocked = true
+    writerAdmission.markClosed('boot_probe_failed')
+    restoreState.message = '恢复记录无法读取，请保留应用数据并重试。'
+  }
+}
+probeRecovery().then(() => Promise.all([settings.loadAppearanceSettings(), settings.loadSecuritySettings(), auth.loadAuthData({ checkBiometric: false })])).then(() => {
+  if (!settings.requireAppUnlock) auth.enterWithoutUnlock()
+  performance.mark('app:appearance-ready')
+  app.mount('#app')
+})
+

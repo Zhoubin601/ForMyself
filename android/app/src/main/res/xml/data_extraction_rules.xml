@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <!-- M6-05 Android 12+ Cloud Backup & Device Transfer Isolation -->
+    <cloud-backup>
+        <exclude domain="file" path="formyself" />
+        <exclude domain="file" path="kanata-tx-control-v1" />
+        <exclude domain="file" path="spool" />
+        <exclude domain="sharedpref" path="CapacitorStorage.xml" />
+        <exclude domain="sharedpref" path="NativeBiometricSharedPreferences.xml" />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="database" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="formyself" />
+        <exclude domain="file" path="kanata-tx-control-v1" />
+        <exclude domain="file" path="spool" />
+        <exclude domain="sharedpref" path="CapacitorStorage.xml" />
+        <exclude domain="sharedpref" path="NativeBiometricSharedPreferences.xml" />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="database" path="." />
+    </device-transfer>
+</data-extraction-rules>
