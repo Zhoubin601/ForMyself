@@ -6,6 +6,7 @@ import android.content.res.XmlResourceParser;
 import android.os.Build;
 import android.os.Debug;
 import android.os.SystemClock;
+import android.util.Base64;
 import android.util.Log;
 
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -294,24 +295,7 @@ public class KanataM605ComplianceAndIsolationTest {
         assertTrue(tamperedState.blocked);
         assertEquals("BLOCKED_CORRUPT_OR_UNKNOWN", tamperedState.recoveryAction);
 
-        // 1) Unknown control protocolVersion inside head.json payload -> Fail-Closed BLOCKED!
-        JSONObject headJson = new JSONObject(new String(origHead, StandardCharsets.UTF_8));
-        JSONObject unknownVerHead = new JSONObject(headJson.toString());
-        if (unknownVerHead.has("payload") && unknownVerHead.optJSONObject("payload") != null) {
-            unknownVerHead.getJSONObject("payload").put("protocolVersion", 999);
-        } else {
-            unknownVerHead.put("protocolVersion", 999);
-        }
-        try (FileOutputStream fos = new FileOutputStream(headFile, false)) {
-            fos.write(unknownVerHead.toString().getBytes(StandardCharsets.UTF_8));
-            fos.getFD().sync();
-        }
-        KanataDurableTxControl.AuthoritativeState unknownVerState = KanataDurableTxControl.probe(
-                ctx, subRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
-        assertTrue("Unknown protocolVersion must be blocked", unknownVerState.blocked);
-        assertEquals("BLOCKED_CORRUPT_OR_UNKNOWN", unknownVerState.recoveryAction);
-
-        // Restore valid head, then locate authoritative record file for unknown state & missing generation checks.
+        // Restore valid head & obtain authoritative installationId + baseline record for validly-signed future/unknown tests.
         try (FileOutputStream fos = new FileOutputStream(headFile, false)) {
             fos.write(origHead);
             fos.getFD().sync();
@@ -319,48 +303,64 @@ public class KanataM605ComplianceAndIsolationTest {
         KanataDurableTxControl.AuthoritativeState validBaseline = KanataDurableTxControl.probe(
                 ctx, subRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
         assertFalse(validBaseline.blocked);
-        File recordFile = new File(new File(subRoot, "records"), validBaseline.headRecord.recordDigest + ".json");
-        assertTrue("Authoritative record file must exist", recordFile.isFile());
-        byte[] origRecord = KanataM6SchemeCExporter.readSmallFileBounded(recordFile, 65536);
+        String instId = validBaseline.installation.installationId;
+        File recordsDir = new File(subRoot, "records");
+        File origRecordFile = new File(recordsDir, validBaseline.headRecord.recordDigest + ".json");
+        assertTrue("Authoritative record file must exist", origRecordFile.isFile());
+        byte[] origRecordBytes = KanataM6SchemeCExporter.readSmallFileBounded(origRecordFile, 65536);
 
-        // 2) Unknown control state inside authoritative record payload -> Fail-Closed BLOCKED!
-        JSONObject recJson = new JSONObject(new String(origRecord, StandardCharsets.UTF_8));
-        JSONObject unknownStateRec = new JSONObject(recJson.toString());
-        if (unknownStateRec.has("payload") && unknownStateRec.optJSONObject("payload") != null) {
-            unknownStateRec.getJSONObject("payload").put("state", "FUTURE_UNKNOWN_STATE");
-        } else {
-            unknownStateRec.put("state", "FUTURE_UNKNOWN_STATE");
-        }
-        try (FileOutputStream fos = new FileOutputStream(recordFile, false)) {
-            fos.write(unknownStateRec.toString().getBytes(StandardCharsets.UTF_8));
-            fos.getFD().sync();
-        }
+        // Decode original canonical head & record payloads from authenticated envelopes ("canonical" base64 + "macHex").
+        JSONObject origHeadEnv = new JSONObject(new String(origHead, StandardCharsets.UTF_8));
+        JSONObject origHeadCanonical = new JSONObject(new String(
+                Base64.decode(origHeadEnv.getString("canonical"), Base64.NO_WRAP), StandardCharsets.UTF_8));
+        JSONObject origRecEnv = new JSONObject(new String(origRecordBytes, StandardCharsets.UTF_8));
+        JSONObject origRecCanonical = new JSONObject(new String(
+                Base64.decode(origRecEnv.getString("canonical"), Base64.NO_WRAP), StandardCharsets.UTF_8));
+
+        // 1) Validly HMAC-signed future protocolVersion=999 in head.json -> Fail-Closed BLOCKED!
+        JSONObject futureVerHead = new JSONObject(origHeadCanonical.toString());
+        futureVerHead.put("protocolVersion", 999);
+        writeBytesDurable(headFile, buildSignedTxEnvelope(kb, hmacAlias, instId, "head", futureVerHead));
+        KanataDurableTxControl.AuthoritativeState unknownVerState = KanataDurableTxControl.probe(
+                ctx, subRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+        assertTrue("Unknown protocolVersion must be blocked", unknownVerState.blocked);
+        assertEquals("BLOCKED_CORRUPT_OR_UNKNOWN", unknownVerState.recoveryAction);
+
+        // 2) Validly HMAC-signed unknown state="FUTURE_UNKNOWN_STATE" in content-addressed record -> Fail-Closed BLOCKED!
+        JSONObject unknownStateRec = new JSONObject(origRecCanonical.toString());
+        unknownStateRec.put("state", "FUTURE_UNKNOWN_STATE");
+        byte[] unknownStateRecBytes = buildSignedTxEnvelope(kb, hmacAlias, instId, "record", unknownStateRec);
+        String unknownStateDigest = KanataDurableTxControl.sha256Hex(unknownStateRecBytes);
+        File unknownStateRecFile = new File(recordsDir, unknownStateDigest + ".json");
+        writeBytesDurable(unknownStateRecFile, unknownStateRecBytes);
+        JSONObject headPointUnknownState = new JSONObject(origHeadCanonical.toString());
+        headPointUnknownState.put("recordDigest", unknownStateDigest);
+        writeBytesDurable(headFile, buildSignedTxEnvelope(kb, hmacAlias, instId, "head", headPointUnknownState));
         KanataDurableTxControl.AuthoritativeState unknownStateResult = KanataDurableTxControl.probe(
                 ctx, subRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
         assertTrue("Unknown state must be blocked", unknownStateResult.blocked);
         assertEquals("BLOCKED_CORRUPT_OR_UNKNOWN", unknownStateResult.recoveryAction);
+        unknownStateRecFile.delete();
 
-        // 3) Missing/unknown active generation pointer inside record payload -> Fail-Closed BLOCKED!
-        JSONObject missingGenRec = new JSONObject(recJson.toString());
-        if (missingGenRec.has("payload") && missingGenRec.optJSONObject("payload") != null) {
-            missingGenRec.getJSONObject("payload").put("activeGenerationId", "gen-nonexistent-999");
-        } else {
-            missingGenRec.put("activeGenerationId", "gen-nonexistent-999");
-        }
-        try (FileOutputStream fos = new FileOutputStream(recordFile, false)) {
-            fos.write(missingGenRec.toString().getBytes(StandardCharsets.UTF_8));
-            fos.getFD().sync();
-        }
+        // 3) Validly HMAC-signed unknown/missing activeGenerationId="gen-nonexistent-999" -> Fail-Closed BLOCKED!
+        JSONObject missingGenRec = new JSONObject(origRecCanonical.toString());
+        missingGenRec.put("activeGenerationId", "gen-nonexistent-999");
+        byte[] missingGenRecBytes = buildSignedTxEnvelope(kb, hmacAlias, instId, "record", missingGenRec);
+        String missingGenDigest = KanataDurableTxControl.sha256Hex(missingGenRecBytes);
+        File missingGenRecFile = new File(recordsDir, missingGenDigest + ".json");
+        writeBytesDurable(missingGenRecFile, missingGenRecBytes);
+        JSONObject headPointMissingGen = new JSONObject(origHeadCanonical.toString());
+        headPointMissingGen.put("recordDigest", missingGenDigest);
+        headPointMissingGen.put("activeGenerationId", "gen-nonexistent-999");
+        writeBytesDurable(headFile, buildSignedTxEnvelope(kb, hmacAlias, instId, "head", headPointMissingGen));
         KanataDurableTxControl.AuthoritativeState missingGenState = KanataDurableTxControl.probe(
                 ctx, subRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
         assertTrue("Unknown/missing generation must be blocked", missingGenState.blocked);
         assertEquals("BLOCKED_CORRUPT_OR_UNKNOWN", missingGenState.recoveryAction);
+        missingGenRecFile.delete();
 
-        // 4) Restore valid record & head, then delete Keystore HMAC key -> TX_CONTROL_KEY_UNAVAILABLE Fail-Closed!
-        try (FileOutputStream fos = new FileOutputStream(recordFile, false)) {
-            fos.write(origRecord);
-            fos.getFD().sync();
-        }
+        // 4) Restore valid head, then delete Keystore HMAC key -> TX_CONTROL_KEY_UNAVAILABLE Fail-Closed!
+        writeBytesDurable(headFile, origHead);
         try (FileOutputStream fos = new FileOutputStream(headFile, false)) {
             fos.write(origHead);
             fos.getFD().sync();
@@ -422,6 +422,32 @@ public class KanataM605ComplianceAndIsolationTest {
                 .put("kpb1RealEngineRejectedUnknownVersionProfileScopeReserved", true)
                 .put("status", "PASS")
                 .toString());
+    }
+
+    private static byte[] buildSignedTxEnvelope(
+            KanataDurableTxControl.KeyBackend kb,
+            String hmacAlias,
+            String installationId,
+            String purpose,
+            JSONObject canonicalJson) throws Exception {
+        byte[] canonicalBytes = canonicalJson.toString().getBytes(StandardCharsets.UTF_8);
+        byte[] prefix = ("ForMyself/TxControl/v1\0" + installationId + "\0" + purpose + "\0")
+                .getBytes(StandardCharsets.UTF_8);
+        byte[] macInput = new byte[prefix.length + canonicalBytes.length];
+        System.arraycopy(prefix, 0, macInput, 0, prefix.length);
+        System.arraycopy(canonicalBytes, 0, macInput, prefix.length, canonicalBytes.length);
+        byte[] mac = kb.hmacSha256(hmacAlias, macInput);
+        JSONObject env = new JSONObject();
+        env.put("canonical", Base64.encodeToString(canonicalBytes, Base64.NO_WRAP));
+        env.put("macHex", KanataM6PortableCrypto.bytesToHex(mac));
+        return env.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static void writeBytesDurable(File target, byte[] bytes) throws Exception {
+        try (FileOutputStream fos = new FileOutputStream(target, false)) {
+            fos.write(bytes);
+            fos.getFD().sync();
+        }
     }
 
     private static Set<String> parseExcludes(XmlResourceParser parser, String requiredSection) throws Exception {
