@@ -66,8 +66,12 @@ export function createWriterAdmissionCoordinator({
   const validLeaseTokens = new WeakSet()
   /** @type {WeakSet<object>} */
   const validDrainTokens = new WeakSet()
+  /** @type {WeakMap<object, { barrierEpoch: number, reason: string }>} */
+  const validExclusiveTxTokens = new WeakMap()
   /** @type {object | null} */
   let activeDrainToken = null
+  /** @type {object | null} */
+  let activeExclusiveTxToken = null
 
   /** @type {Map<string, (drainToken: object) => Promise<unknown> | unknown>} */
   const drainHooks = new Map()
@@ -133,6 +137,32 @@ export function createWriterAdmissionCoordinator({
     && validLeaseTokens.has(token),
   )
 
+  /** @param {unknown} token */
+  const isValidExclusiveTxToken = token => {
+    if (state !== WRITER_ADMISSION_STATE.CLOSED || !token || typeof token !== 'object') {
+      return false
+    }
+    if (token !== activeExclusiveTxToken) return false
+    const meta = validExclusiveTxTokens.get(token)
+    return Boolean(meta && meta.barrierEpoch === barrierEpoch)
+  }
+
+  /** @type {WeakMap<object, object>} */
+  const leaseToExclusiveTx = new WeakMap()
+
+  /** @type {WeakMap<object, Readonly<{ txnId: string, ownerId: string, epoch: number }>>} */
+  const exclusiveTxNativeContexts = new WeakMap()
+
+  /** @param {unknown} token */
+  const isAuthorizedForClosedTx = token => {
+    if (isValidExclusiveTxToken(token)) return true
+    if (token && typeof token === 'object' && validLeaseTokens.has(token)) {
+      const parentTx = leaseToExclusiveTx.get(token)
+      return isValidExclusiveTxToken(parentTx)
+    }
+    return false
+  }
+
   /**
    * Extract a private token from either a WriterLease object or raw token object.
    * Plain flags like `{ recovering: true }` are NEVER accepted.
@@ -144,6 +174,37 @@ export function createWriterAdmissionCoordinator({
       return leaseOrToken.token
     }
     return leaseOrToken
+  }
+
+  /**
+   * Resolve the bound Native exclusive transaction context ({ txnId, ownerId, epoch })
+   * for a valid exclusive transaction token or a lease derived from it.
+   * @param {unknown} leaseOrToken
+   * @returns {Readonly<{ txnId: string, ownerId: string, epoch: number }> | null}
+   */
+  const getExclusiveNativeTxContext = leaseOrToken => {
+    const raw = extractToken(leaseOrToken)
+    if (!raw) return null
+    if (isValidExclusiveTxToken(raw)) {
+      return exclusiveTxNativeContexts.get(raw) || null
+    }
+    if (validLeaseTokens.has(raw)) {
+      const parentTx = leaseToExclusiveTx.get(raw)
+      if (parentTx && isValidExclusiveTxToken(parentTx)) {
+        return exclusiveTxNativeContexts.get(parentTx) || null
+      }
+    }
+    return null
+  }
+
+  /**
+   * Resolve the currently active exclusive transaction's Native context when admission is CLOSED.
+   * Used by batch file adapters invoked inside an already-verified withBatchLease(exclusiveTx).
+   * @returns {Readonly<{ txnId: string, ownerId: string, epoch: number }> | null}
+   */
+  const getActiveExclusiveNativeTxContext = () => {
+    if (!activeExclusiveTxToken || !isValidExclusiveTxToken(activeExclusiveTxToken)) return null
+    return exclusiveTxNativeContexts.get(activeExclusiveTxToken) || null
   }
 
   /**
@@ -161,12 +222,19 @@ export function createWriterAdmissionCoordinator({
     token = null,
   } = {}) => {
     const resolvedToken = extractToken(token)
+    /** @type {object | null} */
+    let boundExclusiveTx = null
     if (state === WRITER_ADMISSION_STATE.CLOSED) {
-      throw createAdmissionError(
-        'WRITER_ADMISSION_CLOSED',
-        `Ordinary write blocked (${scope}${label ? `:${label}` : ''}): JS writer admission is CLOSED`,
-        { admissionState: state, scope, label },
-      )
+      if (!isAuthorizedForClosedTx(resolvedToken)) {
+        throw createAdmissionError(
+          'WRITER_ADMISSION_CLOSED',
+          `Ordinary write blocked (${scope}${label ? `:${label}` : ''}): JS writer admission is CLOSED`,
+          { admissionState: state, scope, label },
+        )
+      }
+      boundExclusiveTx = isValidExclusiveTxToken(resolvedToken)
+        ? resolvedToken
+        : (resolvedToken ? leaseToExclusiveTx.get(resolvedToken) || null : null)
     }
     if (state === WRITER_ADMISSION_STATE.CLOSING) {
       const authorizedForDrain = isValidDrainToken(resolvedToken) || isValidLeaseToken(resolvedToken)
@@ -183,6 +251,9 @@ export function createWriterAdmissionCoordinator({
     const acquiredEpoch = barrierEpoch
     const leaseToken = Object.freeze({ __writerLeaseId: leaseId })
     validLeaseTokens.add(leaseToken)
+    if (boundExclusiveTx) {
+      leaseToExclusiveTx.set(leaseToken, boundExclusiveTx)
+    }
     activeLeases.set(leaseId, {
       leaseId,
       scope,
@@ -205,6 +276,7 @@ export function createWriterAdmissionCoordinator({
         if (released) return
         released = true
         validLeaseTokens.delete(leaseToken)
+        leaseToExclusiveTx.delete(leaseToken)
         activeLeases.delete(leaseId)
         if (activeLeases.size === 0) {
           notifyZeroWaiters()
@@ -291,6 +363,10 @@ export function createWriterAdmissionCoordinator({
       // reopenAfterVerifiedReady() observing a prior epoch cannot flip CLOSED -> OPEN (BLOCKER-4).
       barrierEpoch += 1
       lastCloseReason = reason
+      if (activeExclusiveTxToken) {
+        validExclusiveTxTokens.delete(activeExclusiveTxToken)
+        activeExclusiveTxToken = null
+      }
       if (activeLeases.size === 0) {
         return Promise.resolve({
           state: WRITER_ADMISSION_STATE.CLOSED,
@@ -384,6 +460,68 @@ export function createWriterAdmissionCoordinator({
       validDrainTokens.delete(activeDrainToken)
       activeDrainToken = null
     }
+    if (activeExclusiveTxToken) {
+      validExclusiveTxTokens.delete(activeExclusiveTxToken)
+      activeExclusiveTxToken = null
+    }
+  }
+
+  /**
+   * Issue an unforgeable single-transaction token bound to the current CLOSED barrierEpoch.
+   * Only callable when admission is CLOSED and drained (0 active leases). Ordinary writes
+   * without this private token continue to fail closed with WRITER_ADMISSION_CLOSED.
+   * @param {string} [reason]
+   */
+  const issueExclusiveTxToken = (reason = 'exclusive_tx') => {
+    if (state !== WRITER_ADMISSION_STATE.CLOSED || activeLeases.size > 0) {
+      throw createAdmissionError(
+        'WRITER_ADMISSION_NOT_CLOSED_DRAINED',
+        'Exclusive transaction token requires CLOSED drained writer admission',
+        { admissionState: state, activeLeases: activeLeases.size },
+      )
+    }
+    if (activeExclusiveTxToken) {
+      throw createAdmissionError(
+        'WRITER_EXCLUSIVE_TX_ACTIVE',
+        'An exclusive transaction token is already active',
+        { admissionState: state },
+      )
+    }
+    const txEpoch = barrierEpoch
+    const token = Object.freeze({ __exclusiveTxEpoch: txEpoch, reason })
+    validExclusiveTxTokens.set(token, { barrierEpoch: txEpoch, reason })
+    activeExclusiveTxToken = token
+    let revoked = false
+    return Object.freeze({
+      token,
+      barrierEpoch: txEpoch,
+      reason,
+      isRevoked: () => revoked || !isValidExclusiveTxToken(token),
+      /** @param {{ txnId: string, ownerId: string, epoch: number } | null} nativeCtx */
+      bindNativeTxContext(nativeCtx) {
+        if (revoked || !isValidExclusiveTxToken(token)) {
+          throw createAdmissionError('WRITER_EXCLUSIVE_TX_REVOKED', 'Cannot bind native context to revoked exclusive tx')
+        }
+        if (!nativeCtx) {
+          exclusiveTxNativeContexts.delete(token)
+          return
+        }
+        exclusiveTxNativeContexts.set(token, Object.freeze({
+          txnId: String(nativeCtx.txnId || ''),
+          ownerId: String(nativeCtx.ownerId || ''),
+          epoch: Number(nativeCtx.epoch || 0),
+        }))
+      },
+      revoke() {
+        if (revoked) return
+        revoked = true
+        validExclusiveTxTokens.delete(token)
+        exclusiveTxNativeContexts.delete(token)
+        if (activeExclusiveTxToken === token) {
+          activeExclusiveTxToken = null
+        }
+      },
+    })
   }
 
   /**
@@ -397,6 +535,9 @@ export function createWriterAdmissionCoordinator({
     }
     if (state === WRITER_ADMISSION_STATE.OPEN) {
       return { reopened: true, state, barrierEpoch, reason: 'ALREADY_OPEN' }
+    }
+    if (activeExclusiveTxToken !== null) {
+      return { reopened: false, state, barrierEpoch, reason: 'EXCLUSIVE_TX_ACTIVE' }
     }
     if (state !== WRITER_ADMISSION_STATE.CLOSED || activeLeases.size > 0) {
       return { reopened: false, state, barrierEpoch, reason: 'NOT_DRAINED_CLOSED' }
@@ -417,7 +558,7 @@ export function createWriterAdmissionCoordinator({
         : 'AUTHORITATIVE_NOT_READY'
       return { reopened: false, state, barrierEpoch, reason }
     }
-    if (barrierEpoch !== observedEpoch || state !== WRITER_ADMISSION_STATE.CLOSED || activeLeases.size > 0) {
+    if (barrierEpoch !== observedEpoch || state !== WRITER_ADMISSION_STATE.CLOSED || activeLeases.size > 0 || activeExclusiveTxToken !== null) {
       return { reopened: false, state, barrierEpoch, reason: 'EPOCH_CHANGED_DURING_VERIFY' }
     }
     state = WRITER_ADMISSION_STATE.OPEN
@@ -437,12 +578,16 @@ export function createWriterAdmissionCoordinator({
     getLastError: () => lastError,
     isValidDrainToken,
     isValidLeaseToken,
+    isValidExclusiveTxToken,
+    getExclusiveNativeTxContext,
+    getActiveExclusiveNativeTxContext,
     acquireLease,
     withWriteLease,
     withBatchLease,
     registerDrainHook,
     closeAndDrain,
     markClosed,
+    issueExclusiveTxToken,
     reopenAfterVerifiedReady,
   })
 }

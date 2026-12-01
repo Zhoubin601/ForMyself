@@ -2,6 +2,7 @@
 import { computed, readonly, ref, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
 import { assertOrdinaryWriteAllowed, restoreState } from '../../platform/storage/restoreState.js'
+import { writerAdmission } from '../../platform/storage/writerAdmission.js'
 import { createEmptyKanataData } from './domain/kanataCore.js'
 import { instantiateWorldPreset } from './domain/presetCore.js'
 import { isKanataInitializationAllowed } from './domain/initializationGate.js'
@@ -11,6 +12,7 @@ import { createMessageArchiveRepository } from './storage/messageArchiveReposito
 import { planMessageArchive, messageOrder } from './storage/messageArchiveCore.js'
 import {mapInBatches} from '../../shared/async/mapInBatches.js'
 import {kanataRestoreDraft} from './domain/kanataOwnedImage.js'
+import { sha256Text } from '../../shared/crypto/sha256Text.js'
 
 /** @typedef {import('./domain/kanataTypes').KanataData} KanataData */
 /** @typedef {ReturnType<typeof createKanataRepository>} KanataRepository */
@@ -57,6 +59,8 @@ export function createKanataStore(repository, id = 'kanata', { userId = 'user-lo
     let preparedBackup = null
     /** @type {import('./domain/kanataTypes').MessageArchiveDescriptor[]} */
     let retiredArchives = []
+    /** @type {string[]} */
+    let stagedRotationArchiveKeys = []
     /** @type {Promise<boolean> | null} */
     let loading = null
     let releasing = Promise.resolve()
@@ -255,6 +259,7 @@ export function createKanataStore(repository, id = 'kanata', { userId = 'user-lo
       } finally {archiveBusy=false}
     }
 
+    /** @param {unknown} [leaseOrToken] */
     const flush = async (leaseOrToken = null) => {
       assertLoaded()
       if (persistenceSuspended) throw failure('KANATA_PERSISTENCE_SUSPENDED')
@@ -458,11 +463,273 @@ export function createKanataStore(repository, id = 'kanata', { userId = 'user-lo
       loadError.value = 'KANATA_PERSISTENCE_SUSPENDED'
     }
 
+    /** Compute deterministic business identity summary for worlds, conversations, active messages, and archive pages.
+     * @param {KanataData} value
+     */
+    const summarizeKanataIdentity = value => {
+      const worldIds = value.worlds.map(w => w.id).sort()
+      const conversationIds = value.conversations.map(c => c.id).sort()
+      const messageIds = value.messages.map(m => `${m.id}:${m.revision}`).sort()
+      const archivePageSummaries = (value.messageArchives ?? []).map(p => ({
+        worldId: p.worldId,
+        conversationId: p.conversationId,
+        messageIds: p.messages.map(m => `${m.id}:${m.revision}`),
+      }))
+      return {
+        worldCount: worldIds.length,
+        conversationCount: conversationIds.length,
+        activeMessageCount: messageIds.length,
+        archivePageCount: archivePageSummaries.length,
+        archivedMessageCount: archivePageSummaries.reduce((acc, p) => acc + p.messageIds.length, 0),
+        identityDigest: sha256Text(JSON.stringify({
+          worldIds,
+          conversationIds,
+          messageIds,
+          archivePageSummaries,
+        })),
+      }
+    }
+
+    /**
+     * M6-04 dual-slot Kanata Chat + historical archive pages preparation:
+     * - Copy-on-write reencrypts every historical archive page with newPassword into new hash-named files.
+     * - Independently reads back every target archive page with newPassword to verify content & index.
+     * - Encrypts target header referencing target archive pages into KANATA_ROTATION_TARGET_PATH & reads back.
+     * - Preserves original primary header and all previous archive pages untouched until post-FINALIZED cleanup.
+     * @param {{ currentPassword: string, newPassword: string, lease?: unknown }} params
+     */
+    const preparePasswordRotation = async ({ currentPassword, newPassword, lease = null }) => {
+      assertLoaded()
+      if (persistenceSuspended) throw failure('KANATA_PERSISTENCE_SUSPENDED')
+      if (reencrypting) throw failure('KANATA_REENCRYPT_IN_PROGRESS')
+      if (archiveBusy) throw failure('KANATA_ARCHIVE_BUSY')
+      if (typeof currentPassword !== 'string' || !currentPassword || typeof newPassword !== 'string' || !newPassword) {
+        throw failure('KANATA_PASSWORD_REQUIRED')
+      }
+      const session = revision
+      reencrypting = true
+      saveStatus.value = 'saving'
+      try {
+        await flush(lease)
+        const captured = data.value
+        if (!captured) throw failure('KANATA_NOT_LOADED')
+        const assertCurrent = () => {
+          assertLoaded()
+          if (session !== revision || captured !== data.value) throw failure('KANATA_ARCHIVE_SESSION_CHANGED')
+        }
+        const value = validateKanataData(captured)
+        const expectedIdentity = summarizeKanataIdentity(value)
+        const previousArchiveKeys = (value.messageArchives ?? []).map(page => page.key)
+
+        // Verify previous primary file (if present) and previous archive pages remain readable with currentPassword.
+        if (typeof repository.readPrimaryStrict === 'function') {
+          const prevPrimary = await repository.readPrimaryStrict(currentPassword)
+          if (prevPrimary.exists && prevPrimary.data) {
+            const prevId = summarizeKanataIdentity(prevPrimary.data)
+            if (prevId.identityDigest !== expectedIdentity.identityDigest) {
+              throw failure('KANATA_PREVIOUS_IDENTITY_MISMATCH')
+            }
+          }
+        }
+
+        // Copy-on-write rekey every archive page without touching or deleting old page files,
+        // fenced under writerAdmission.withBatchLease and tracking every written target page key immediately.
+        stagedRotationArchiveKeys = []
+        const prevKeySet = new Set(previousArchiveKeys)
+        const nextPages = await writerAdmission.withBatchLease(
+          { scope: 'kanata', label: 'preparePasswordRotationArchives', token: lease },
+          async () => mapInBatches(
+            value.messageArchives ?? [],
+            async page => {
+              const nextPage = await archives.reencrypt(page, currentPassword, newPassword, page, assertCurrent)
+              if (!prevKeySet.has(nextPage.key)) stagedRotationArchiveKeys.push(nextPage.key)
+              return nextPage
+            },
+          ),
+        )
+        // Independently read back every newly created target archive page with newPassword and verify digest.
+        /** @type {string[]} */
+        const targetArchiveContentDigests = []
+        for (const nextPage of nextPages) {
+          const decodedMessages = await archives.read(nextPage, newPassword, nextPage, assertCurrent)
+          targetArchiveContentDigests.push(sha256Text(JSON.stringify(decodedMessages)))
+        }
+
+        if (value.messageArchives) value.messageArchives = nextPages
+        assertCurrent()
+
+        if (typeof repository.writeRotationTarget !== 'function' || typeof repository.readRotationTarget !== 'function') {
+          throw failure('KANATA_ROTATION_UNSUPPORTED')
+        }
+        const written = await repository.writeRotationTarget(value, newPassword, lease)
+        const readBack = await repository.readRotationTarget(newPassword)
+        if (!readBack.exists || !readBack.data || readBack.digest !== written.targetDigest) {
+          throw failure('KANATA_ROTATION_TARGET_VERIFY_FAILED')
+        }
+        const targetIdentity = summarizeKanataIdentity(readBack.data)
+        if (targetIdentity.identityDigest !== expectedIdentity.identityDigest) {
+          throw failure('KANATA_ROTATION_TARGET_IDENTITY_MISMATCH')
+        }
+        const targetArchiveKeys = nextPages.map(page => page.key)
+        return {
+          participantId: 'chat',
+          previousSlot: written.previousSlot,
+          targetSlot: written.targetSlot,
+          previousDigest: written.previousDigest,
+          targetDigest: written.targetDigest,
+          metadata: {
+            identityDigest: expectedIdentity.identityDigest,
+            worldCount: expectedIdentity.worldCount,
+            conversationCount: expectedIdentity.conversationCount,
+            activeMessageCount: expectedIdentity.activeMessageCount,
+            archivePageCount: expectedIdentity.archivePageCount,
+            archivedMessageCount: expectedIdentity.archivedMessageCount,
+            previousArchiveKeys,
+            targetArchiveKeys,
+            archiveContentDigest: sha256Text(JSON.stringify(targetArchiveContentDigests)),
+          },
+        }
+      } finally {
+        reencrypting = false
+        syncPersistence()
+      }
+    }
+
+    /** @param {{ newPassword: string, slot?: any }} params */
+    const verifyPasswordRotationTarget = async ({ newPassword, slot }) => {
+      if (typeof repository.readRotationTarget !== 'function') throw failure('KANATA_ROTATION_UNSUPPORTED')
+      const readBack = await repository.readRotationTarget(newPassword)
+      if (!readBack.exists || !readBack.data) throw failure('KANATA_ROTATION_TARGET_MISSING')
+      if (slot?.targetDigest && readBack.digest !== slot.targetDigest) {
+        throw failure('KANATA_ROTATION_TARGET_DIGEST_MISMATCH')
+      }
+      const targetIdentity = summarizeKanataIdentity(readBack.data)
+      if (slot?.metadata?.identityDigest && targetIdentity.identityDigest !== slot.metadata.identityDigest) {
+        throw failure('KANATA_ROTATION_TARGET_IDENTITY_MISMATCH')
+      }
+      // Independently verify every referenced historical archive page with newPassword.
+      for (const page of readBack.data.messageArchives ?? []) {
+        await archives.read(page, newPassword, page)
+      }
+    }
+
+    /** Post-DECISION(target) idempotent promotion (works in-session and on cold-start recovery).
+     * @param {{ newPassword: string, slot?: any, lease?: unknown }} params
+     */
+    const commitPasswordRotation = async ({ newPassword, slot = null, lease = null }) => {
+      if (typeof repository.commitRotationTarget !== 'function') throw failure('KANATA_ROTATION_UNSUPPORTED')
+      const committed = await repository.commitRotationTarget(newPassword, slot?.targetDigest || '', lease)
+      const targetIdentity = summarizeKanataIdentity(committed.data)
+      if (slot?.metadata?.identityDigest && targetIdentity.identityDigest !== slot.metadata.identityDigest) {
+        throw failure('KANATA_ROTATION_COMMIT_IDENTITY_MISMATCH')
+      }
+      // Verify every archive page referenced by committed target header is readable with newPassword.
+      for (const page of committed.data.messageArchives ?? []) {
+        await archives.read(page, newPassword, page)
+      }
+      if (isDataLoaded.value) {
+        commitDraft(committed.data)
+        password = newPassword
+        reencryptRecoveryRequired = false
+        writeError = ''
+        syncPersistence()
+      }
+      return {
+        committed: true,
+        alreadyActive: committed.alreadyActive,
+        archivePageCount: (committed.data.messageArchives ?? []).length,
+      }
+    }
+
+    /** @param {{ newPassword: string, slot?: any }} params */
+    const verifyActivePasswordRotationTarget = async ({ newPassword, slot = null }) => {
+      if (typeof repository.readPrimaryStrict !== 'function') throw failure('KANATA_ROTATION_UNSUPPORTED')
+      const primary = await repository.readPrimaryStrict(newPassword)
+      if (!primary.exists || !primary.data) throw failure('KANATA_ACTIVE_TARGET_MISSING')
+      if (slot?.targetDigest && primary.digest !== slot.targetDigest) {
+        throw failure('KANATA_ACTIVE_TARGET_DIGEST_MISMATCH')
+      }
+      const actualId = summarizeKanataIdentity(primary.data)
+      if (slot?.metadata?.identityDigest && actualId.identityDigest !== slot.metadata.identityDigest) {
+        throw failure('KANATA_ACTIVE_TARGET_IDENTITY_MISMATCH')
+      }
+      for (const page of primary.data.messageArchives ?? []) {
+        await archives.read(page, newPassword, page)
+      }
+    }
+
+    /** Pre-DECISION rollback: verify previous primary & previous archive pages remain readable with currentPassword.
+     * Preserves target header & target archive pages intact until FINALIZED(previous) cleanup so ROLLBACK_FAILED retains dual-slot materials.
+     * @param {{ currentPassword: string, slot?: any, lease?: unknown }} params
+     */
+    const rollbackPasswordRotation = async ({ currentPassword, slot = null, lease = null }) => (
+      writerAdmission.withBatchLease(
+        { scope: 'kanata', label: 'rollbackPasswordRotation', token: lease },
+        async () => {
+          if (typeof repository.readPrimaryStrict === 'function') {
+            const prevPrimary = await repository.readPrimaryStrict(currentPassword)
+            if (prevPrimary.exists && prevPrimary.data) {
+              const prevId = summarizeKanataIdentity(prevPrimary.data)
+              if (slot?.metadata?.identityDigest && prevId.identityDigest !== slot.metadata.identityDigest) {
+                throw failure('KANATA_PREVIOUS_IDENTITY_MISMATCH')
+              }
+              for (const page of prevPrimary.data.messageArchives ?? []) {
+                await archives.read(page, currentPassword, page)
+              }
+            }
+          }
+        },
+      )
+    )
+
+    /** Post-FINALIZED idempotent retirement of superseded slots and archive pages.
+     * @param {{ direction?: 'previous' | 'target', slot?: any, lease?: unknown }} [params]
+     */
+    const cleanupPasswordRotation = async ({ direction = 'target', slot = null, lease = null } = {}) => (
+      writerAdmission.withBatchLease(
+        { scope: 'kanata', label: 'cleanupPasswordRotation', token: lease },
+        async activeLease => {
+          if (typeof repository.removeRotationTarget === 'function') {
+            await repository.removeRotationTarget(activeLease)
+          }
+          const prevKeys = Array.isArray(slot?.metadata?.previousArchiveKeys) ? slot.metadata.previousArchiveKeys : []
+          const targetKeys = Array.from(new Set([
+            ...(Array.isArray(slot?.metadata?.targetArchiveKeys) ? slot.metadata.targetArchiveKeys : []),
+            ...stagedRotationArchiveKeys,
+          ]))
+          if (direction === 'target') {
+            const keep = new Set(targetKeys)
+            const obsolete = prevKeys
+              .filter((/** @type {string} */ key) => !keep.has(key))
+              .map((/** @type {string} */ key) => ({ key }))
+            if (obsolete.length > 0) {
+              await archives.retire(obsolete)
+            }
+            if (targetKeys.length > 0) {
+              await repository.retireArchives?.(targetKeys)
+            }
+            retiredArchives = []
+          } else {
+            const keep = new Set(prevKeys)
+            const obsolete = targetKeys
+              .filter((/** @type {string} */ key) => !keep.has(key))
+              .map((/** @type {string} */ key) => ({ key }))
+            if (obsolete.length > 0) {
+              await archives.retire(obsolete)
+            }
+          }
+          stagedRotationArchiveKeys = []
+        },
+      )
+    )
+
     return {
       snapshot, isDataLoaded, loadStatus, loadError, saveStatus, saveError, hasPendingSave,
       needsInitialization, recoveredFromBackup, archiveError,
       load, loadChatData: load, initializePreset, update, restoreSnapshot, restoreChatData: restoreSnapshot,
       flush, retrySave: flush, release, reencrypt, suspendPersistence,
+      preparePasswordRotation, verifyPasswordRotationTarget, commitPasswordRotation,
+      verifyActivePasswordRotationTarget, rollbackPasswordRotation, cleanupPasswordRotation,
       archiveHistory, readHistory, activateHistoryMessage, prepareBackup, backupSnapshot
     }
   })

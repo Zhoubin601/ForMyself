@@ -1,6 +1,7 @@
 // @ts-check
 import {Capacitor,registerPlugin} from '@capacitor/core'
 import {Filesystem,Directory} from '@capacitor/filesystem'
+import {writerAdmission} from './writerAdmission.js'
 /** @type {import('./archiveFileBatchTypes').ArchiveFileBatchDriver} */
 const nativeBatch=registerPlugin('ArchiveFileBatch')
 const MAX_CHARS=256*1024
@@ -33,7 +34,8 @@ export function createArchiveFilesystem(filesystem,directory,{enabled=filesystem
     }
     const jobs=queue.splice(0,limit)
     try{
-      const response=await batch.execute({operations:jobs.map(job=>job.command)})
+      const exclusiveTx=writerAdmission.getActiveExclusiveNativeTxContext?.()||null
+      const response=await batch.execute(exclusiveTx?{operations:jobs.map(job=>job.command),exclusiveTx}:{operations:jobs.map(job=>job.command)})
       if(!Array.isArray(response?.results)||response.results.length!==jobs.length)throw invalid()
       // Reject malformed batch responses before exposing any of them as successful I/O.
       response.results.forEach((row,index)=>{

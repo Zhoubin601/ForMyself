@@ -47,6 +47,13 @@ public final class KanataM6KillableWorkerService extends Service {
     public static final String STAGE_E2E_BEFORE_HEAD_RENAME = "E2E_BEFORE_HEAD_RENAME";
     public static final String STAGE_E2E_AFTER_DECISION_TARGET = "E2E_AFTER_DECISION_TARGET";
     public static final String STAGE_E2E_AFTER_FINALIZED_BEFORE_GC = "E2E_AFTER_FINALIZED_BEFORE_GC";
+    public static final String ACTION_M604_ROTATION_SIGKILL = "com.yubin.formyself.M604_ROTATION_SIGKILL";
+    public static final String EXTRA_NEW_MASTER_PASSWORD = "newMasterPassword";
+    public static final String STAGE_M604_AFTER_GATE = "M604_AFTER_GATE";
+    public static final String STAGE_M604_AFTER_PREPARED = "M604_AFTER_PREPARED";
+    public static final String STAGE_M604_AFTER_DECISION_TARGET = "M604_AFTER_DECISION_TARGET";
+    public static final String STAGE_M604_AFTER_APPLY_BEFORE_FINALIZED = "M604_AFTER_APPLY_BEFORE_FINALIZED";
+    public static final String STAGE_M604_AFTER_FINALIZED_BEFORE_CLEANUP = "M604_AFTER_FINALIZED_BEFORE_CLEANUP";
     public static final String EXTRA_JOURNAL_DIR = "journalDir";
     public static final String EXTRA_MASTER_PASSWORD = "masterPassword";
     public static final String STAGE_M603_DURING_STAGING = "M603_DURING_STAGING";
@@ -961,6 +968,88 @@ public final class KanataM6KillableWorkerService extends Service {
                 }
                 stopSelf(startId);
             }, "e2e-m603r-sigkill-worker").start();
+        } else if (ACTION_M604_ROTATION_SIGKILL.equals(action)) {
+            final String controlRootPath = intent.getStringExtra(EXTRA_CONTROL_ROOT);
+            final String oldMasterPassword = intent.getStringExtra(EXTRA_MASTER_PASSWORD);
+            final String newMasterPassword = intent.getStringExtra(EXTRA_NEW_MASTER_PASSWORD);
+            final String pauseStage = intent.getStringExtra(EXTRA_PAUSE_STAGE);
+            final String ownerId = intent.getStringExtra(EXTRA_OWNER_ID);
+            new Thread(() -> {
+                File controlRoot = new File(controlRootPath);
+                try {
+                    KanataDurableTxControl.KeyBackend kb = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+                    KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
+                            getApplicationContext(), controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+                    KanataDurableTxControl.ControlRecord cur = st.headRecord;
+                    String txnId = "rot-sigkill-" + taskId;
+
+                    KanataDurableTxControl.ControlRecord gated = KanataM6RestoreBridgePlugin.executeBeginRotationGateAndDrain(
+                            getApplicationContext(), controlRoot, txnId, ownerId, cur.epoch + 1L,
+                            cur.sequence, cur.recordDigest,
+                            java.util.Arrays.asList("passwords", "chat", "auth", "kanata-sqlite"),
+                            kb, KanataDurableTxControl.FaultInjector.NONE);
+                    if (STAGE_M604_AFTER_GATE.equals(pauseStage)) {
+                        signalReadyAndHoldForSigkill(workDir, taskId, pauseStage, null,
+                                new JSONObject().put("txnId", gated.txnId).put("sequence", gated.sequence));
+                        return;
+                    }
+
+                    JSONObject prep = KanataM6RestoreBridgePlugin.executePrepareRotationTransaction(
+                            getApplicationContext(), controlRoot, gated.txnId, gated.ownerId, gated.epoch,
+                            gated.sequence, gated.recordDigest, oldMasterPassword, newMasterPassword,
+                            "{}", kb, KanataDurableTxControl.FaultInjector.NONE);
+                    if (STAGE_M604_AFTER_PREPARED.equals(pauseStage)) {
+                        signalReadyAndHoldForSigkill(workDir, taskId, pauseStage, null,
+                                new JSONObject().put("txnId", gated.txnId)
+                                        .put("preparedDigest", prep.getString("preparedDigest"))
+                                        .put("targetGenerationId", prep.optString("targetGenerationId", ""))
+                                        .put("dekFingerprintBefore", prep.optString("dekFingerprintBefore", ""))
+                                        .put("dekFingerprintAfter", prep.optString("dekFingerprintAfter", "")));
+                        return;
+                    }
+
+                    KanataDurableTxControl.ControlRecord decided = KanataM6RestoreBridgePlugin.executeCommitRotationDecision(
+                            getApplicationContext(), controlRoot, gated.txnId, gated.ownerId, gated.epoch,
+                            prep.getLong("sequence"), prep.getString("recordDigest"),
+                            prep.getString("preparedDigest"), KanataDurableTxControl.DIR_TARGET,
+                            oldMasterPassword, kb, KanataDurableTxControl.FaultInjector.NONE);
+                    if (STAGE_M604_AFTER_DECISION_TARGET.equals(pauseStage)) {
+                        signalReadyAndHoldForSigkill(workDir, taskId, pauseStage, null,
+                                new JSONObject().put("txnId", decided.txnId)
+                                        .put("targetGenerationId", decided.activeGenerationId)
+                                        .put("dekFingerprintBefore", prep.optString("dekFingerprintBefore", ""))
+                                        .put("dekFingerprintAfter", prep.optString("dekFingerprintAfter", "")));
+                        return;
+                    }
+
+                    KanataM6RestoreBridgePlugin.executeApplyRotationTarget(
+                            getApplicationContext(), controlRoot, decided.txnId, decided.ownerId, decided.epoch,
+                            newMasterPassword, kb, KanataDurableTxControl.FaultInjector.NONE);
+                    if (STAGE_M604_AFTER_APPLY_BEFORE_FINALIZED.equals(pauseStage)) {
+                        signalReadyAndHoldForSigkill(workDir, taskId, pauseStage, null,
+                                new JSONObject().put("txnId", decided.txnId)
+                                        .put("targetGenerationId", decided.activeGenerationId));
+                        return;
+                    }
+
+                    JSONObject fin = KanataM6RestoreBridgePlugin.executeFinalizeRotationTransaction(
+                            getApplicationContext(), controlRoot, decided.txnId, decided.ownerId, decided.epoch,
+                            decided.sequence, decided.recordDigest, decided.preparedDigest,
+                            newMasterPassword, kb, KanataDurableTxControl.FaultInjector.NONE);
+                    if (STAGE_M604_AFTER_FINALIZED_BEFORE_CLEANUP.equals(pauseStage)) {
+                        signalReadyAndHoldForSigkill(workDir, taskId, pauseStage, null,
+                                new JSONObject().put("txnId", decided.txnId)
+                                        .put("activeGenerationId", fin.optString("activeGenerationId", "")));
+                        return;
+                    }
+                } catch (Throwable t) {
+                    try {
+                        writeJsonAtomically(new File(workDir, "worker_error.txt"),
+                                new JSONObject().put("error", t.getClass().getName() + ":" + t.getMessage()));
+                    } catch (Throwable ignored) {}
+                }
+                stopSelf(startId);
+            }, "m604-rotation-sigkill-worker").start();
         }
         return START_NOT_STICKY;
     }

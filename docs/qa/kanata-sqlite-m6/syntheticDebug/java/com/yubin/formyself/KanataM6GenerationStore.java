@@ -37,11 +37,57 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class KanataM6GenerationStore {
     private static final String KEK_DOMAIN = "ForMyself/Kanata/KEK/v1\0";
     private static final String RECOVERY_VERIFIER_FILE = "recovery-verifier.json";
+    private static final String RECOVERY_VERIFIER_TARGET_FILE = "recovery-verifier-target.json";
     private static final int KEK_ITERATIONS = 600000;
     private static final int RECOVERY_VERIFIER_ITERATIONS = 210000;
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private KanataM6GenerationStore() {}
+
+    public static final class RewrappedGenerationResult {
+        public final String previousGenerationId;
+        public final String targetGenerationId;
+        public final KanataDurableTxControl.GenerationRegistration registration;
+        public final String stagingHandle;
+        public final String dekFingerprintBeforeHex;
+        public final String dekFingerprintAfterHex;
+        public final String previousEnvelopeSha256Hex;
+        public final String targetEnvelopeSha256Hex;
+        public final String dbSha256Hex;
+        public final long kdfMs;
+        public final long rewrapMs;
+        public final long dbCopyMs;
+        public final long verifyMs;
+
+        RewrappedGenerationResult(
+                String previousGenerationId,
+                String targetGenerationId,
+                KanataDurableTxControl.GenerationRegistration registration,
+                String stagingHandle,
+                String dekFingerprintBeforeHex,
+                String dekFingerprintAfterHex,
+                String previousEnvelopeSha256Hex,
+                String targetEnvelopeSha256Hex,
+                String dbSha256Hex,
+                long kdfMs,
+                long rewrapMs,
+                long dbCopyMs,
+                long verifyMs) {
+            this.previousGenerationId = previousGenerationId;
+            this.targetGenerationId = targetGenerationId;
+            this.registration = registration;
+            this.stagingHandle = stagingHandle;
+            this.dekFingerprintBeforeHex = dekFingerprintBeforeHex;
+            this.dekFingerprintAfterHex = dekFingerprintAfterHex;
+            this.previousEnvelopeSha256Hex = previousEnvelopeSha256Hex;
+            this.targetEnvelopeSha256Hex = targetEnvelopeSha256Hex;
+            this.dbSha256Hex = dbSha256Hex;
+            this.kdfMs = kdfMs;
+            this.rewrapMs = rewrapMs;
+            this.dbCopyMs = dbCopyMs;
+            this.verifyMs = verifyMs;
+        }
+    }
 
     public static final class StagedGenerationResult {
         public final KanataDurableTxControl.GenerationRegistration registration;
@@ -149,27 +195,40 @@ public final class KanataM6GenerationStore {
         byte[] salt = new byte[16];
         RANDOM.nextBytes(salt);
         byte[] pwdBytes = localMasterPassword.getBytes(StandardCharsets.UTF_8);
-        byte[] hash;
+        byte[] hash = null;
         try {
             byte[] domain = "ForMyself/RecoveryVerifier/v1\0".getBytes(StandardCharsets.UTF_8);
             byte[] domainSalt = new byte[domain.length + salt.length];
             System.arraycopy(domain, 0, domainSalt, 0, domain.length);
             System.arraycopy(salt, 0, domainSalt, domain.length, salt.length);
             hash = KanataM6PortableCrypto.pbkdf2HmacSha256ZeroAlloc(pwdBytes, domainSalt, RECOVERY_VERIFIER_ITERATIONS, 32, null);
+            JSONObject obj = new JSONObject()
+                    .put("version", 1)
+                    .put("iterations", RECOVERY_VERIFIER_ITERATIONS)
+                    .put("saltBase64", Base64.encodeToString(salt, Base64.NO_WRAP))
+                    .put("hashHex", KanataM6PortableCrypto.bytesToHex(hash));
+            KanataDurableTxControl.writeAtomicDurableVerified(
+                    new File(controlRoot, RECOVERY_VERIFIER_FILE),
+                    obj.toString().getBytes(StandardCharsets.UTF_8),
+                    "recovery-verifier",
+                    KanataDurableTxControl.FaultInjector.NONE);
         } finally {
             Arrays.fill(pwdBytes, (byte) 0);
+            if (hash != null) Arrays.fill(hash, (byte) 0);
         }
-        JSONObject obj = new JSONObject()
-                .put("version", 1)
-                .put("iterations", RECOVERY_VERIFIER_ITERATIONS)
-                .put("saltBase64", Base64.encodeToString(salt, Base64.NO_WRAP))
-                .put("hashHex", KanataM6PortableCrypto.bytesToHex(hash));
-        Arrays.fill(hash, (byte) 0);
-        KanataDurableTxControl.writeAtomicDurableVerified(
-                new File(controlRoot, RECOVERY_VERIFIER_FILE),
-                obj.toString().getBytes(StandardCharsets.UTF_8),
-                "recovery-verifier",
-                KanataDurableTxControl.FaultInjector.NONE);
+    }
+
+    public static File targetRecoveryVerifierFile(File controlRoot, String txnId) {
+        if (txnId == null || txnId.isEmpty()) {
+            return new File(controlRoot, RECOVERY_VERIFIER_TARGET_FILE);
+        }
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            String suffix = KanataM6PortableCrypto.bytesToHex(md.digest(txnId.getBytes(StandardCharsets.UTF_8))).substring(0, 24);
+            return new File(controlRoot, "recovery-verifier-target-" + suffix + ".json");
+        } catch (Exception e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
     }
 
     /**
@@ -177,9 +236,59 @@ public final class KanataM6GenerationStore {
      * WITHOUT loading Vault, legacy Kanata, or Settings (B-01 / G-04).
      */
     public static boolean verifyRecoveryPassword(File controlRoot, String localMasterPassword) {
+        return verifyRecoveryVerifierFile(new File(controlRoot, RECOVERY_VERIFIER_FILE), localMasterPassword);
+    }
+
+    public static boolean verifyTargetRecoveryPassword(File controlRoot, String localMasterPassword) {
+        return verifyRecoveryVerifierFile(new File(controlRoot, RECOVERY_VERIFIER_TARGET_FILE), localMasterPassword);
+    }
+
+    public static boolean verifyTargetRecoveryPassword(File controlRoot, String txnId, String localMasterPassword) {
+        File scoped = targetRecoveryVerifierFile(controlRoot, txnId);
+        if (scoped.isFile()) {
+            return verifyRecoveryVerifierFile(scoped, localMasterPassword);
+        }
+        return verifyRecoveryVerifierFile(new File(controlRoot, RECOVERY_VERIFIER_TARGET_FILE), localMasterPassword);
+    }
+
+    /**
+     * Compute SHA-256 hex digest of the staged target recovery verifier for a specific txnId.
+     * Throws RECOVERY_VERIFIER_TARGET_MISSING if absent.
+     */
+    public static String targetRecoveryVerifierDigestHex(File controlRoot, String txnId) throws Exception {
+        File targetFile = targetRecoveryVerifierFile(controlRoot, txnId);
+        if (!targetFile.isFile()) {
+            throw new KanataDurableTxControl.TxControlException("RECOVERY_VERIFIER_TARGET_MISSING",
+                    "Target recovery verifier missing for txnId=" + txnId);
+        }
+        return KanataDurableTxControl.sha256FileHex(targetFile);
+    }
+
+    /**
+     * Verify recovery password honoring irreversible DECISION(target) direction for rotation transactions:
+     * - Under rotation DECISION(target), only the new password (matching txn-scoped target verifier or already-switched primary) is accepted.
+     * - Under GATE/PREPARED/DECISION(previous)/FINALIZED, the active primary verifier is used.
+     */
+    public static boolean verifyRecoveryPasswordForHead(
+            File controlRoot,
+            KanataDurableTxControl.ControlRecord headRecord,
+            String password) {
+        if (headRecord != null
+                && "kanata-master-password-rotation".equals(headRecord.kind)
+                && KanataDurableTxControl.STATE_DECISION.equals(headRecord.state)
+                && KanataDurableTxControl.DIR_TARGET.equals(headRecord.decisionDirection)) {
+            File targetFile = targetRecoveryVerifierFile(controlRoot, headRecord.txnId);
+            if (targetFile.isFile()) {
+                return verifyRecoveryVerifierFile(targetFile, password);
+            }
+            return verifyRecoveryPassword(controlRoot, password);
+        }
+        return verifyRecoveryPassword(controlRoot, password);
+    }
+
+    private static boolean verifyRecoveryVerifierFile(File vf, String localMasterPassword) {
         if (localMasterPassword == null || localMasterPassword.isEmpty()) return false;
-        File vf = new File(controlRoot, RECOVERY_VERIFIER_FILE);
-        if (!vf.isFile()) return false;
+        if (vf == null || !vf.isFile()) return false;
         byte[] pwdBytes = localMasterPassword.getBytes(StandardCharsets.UTF_8);
         byte[] computed = null;
         try {
@@ -204,6 +313,373 @@ public final class KanataM6GenerationStore {
         } finally {
             Arrays.fill(pwdBytes, (byte) 0);
             if (computed != null) Arrays.fill(computed, (byte) 0);
+        }
+    }
+
+    /**
+     * M6-04 dual-slot Native recovery verifier staging:
+     * Writes target verifier into recovery-verifier-target.json WITHOUT altering recovery-verifier.json,
+     * reads back and verifies with newMasterPassword, and returns SHA-256 digest of the target file.
+     */
+    public static String stageTargetRecoveryVerifier(
+            File controlRoot,
+            String txnId,
+            String newMasterPassword,
+            KanataDurableTxControl.FaultInjector faults) throws Exception {
+        if (newMasterPassword == null || newMasterPassword.length() < 4) {
+            throw new KanataDurableTxControl.TxControlException("INVALID_PASSWORD_INPUT", "Master password too short");
+        }
+        KanataDurableTxControl.FaultInjector fi = faults != null ? faults : KanataDurableTxControl.FaultInjector.NONE;
+        byte[] salt = new byte[16];
+        RANDOM.nextBytes(salt);
+        byte[] pwdBytes = newMasterPassword.getBytes(StandardCharsets.UTF_8);
+        byte[] hash = null;
+        try {
+            byte[] domain = "ForMyself/RecoveryVerifier/v1\0".getBytes(StandardCharsets.UTF_8);
+            byte[] domainSalt = new byte[domain.length + salt.length];
+            System.arraycopy(domain, 0, domainSalt, 0, domain.length);
+            System.arraycopy(salt, 0, domainSalt, domain.length, salt.length);
+            hash = KanataM6PortableCrypto.pbkdf2HmacSha256ZeroAlloc(pwdBytes, domainSalt, RECOVERY_VERIFIER_ITERATIONS, 32, null);
+            JSONObject obj = new JSONObject()
+                    .put("version", 1)
+                    .put("txnId", txnId == null ? "" : txnId)
+                    .put("iterations", RECOVERY_VERIFIER_ITERATIONS)
+                    .put("saltBase64", Base64.encodeToString(salt, Base64.NO_WRAP))
+                    .put("hashHex", KanataM6PortableCrypto.bytesToHex(hash));
+            byte[] bytes = obj.toString().getBytes(StandardCharsets.UTF_8);
+            File targetFile = targetRecoveryVerifierFile(controlRoot, txnId);
+            KanataDurableTxControl.writeAtomicDurableVerified(targetFile, bytes, "recovery-verifier-target", fi);
+            if (!verifyRecoveryVerifierFile(targetFile, newMasterPassword)) {
+                throw new KanataDurableTxControl.TxControlException("RECOVERY_VERIFIER_VERIFY_FAILED",
+                        "Target recovery verifier failed independent readback check");
+            }
+            return KanataDurableTxControl.sha256FileHex(targetFile);
+        } finally {
+            Arrays.fill(pwdBytes, (byte) 0);
+            if (hash != null) Arrays.fill(hash, (byte) 0);
+        }
+    }
+
+    /**
+     * Post-DECISION(target) idempotent promotion of txn-scoped target verifier -> recovery-verifier.json.
+     * Verifies primary recovery verifier accepts newMasterPassword after atomic durable replacement.
+     */
+    public static void commitTargetRecoveryVerifier(
+            File controlRoot,
+            String expectedTxnId,
+            String newMasterPassword,
+            KanataDurableTxControl.FaultInjector faults) throws Exception {
+        commitTargetRecoveryVerifier(controlRoot, expectedTxnId, null, newMasterPassword, faults);
+    }
+
+    public static void commitTargetRecoveryVerifier(
+            File controlRoot,
+            String expectedTxnId,
+            String expectedInputDigest,
+            String newMasterPassword,
+            KanataDurableTxControl.FaultInjector faults) throws Exception {
+        KanataDurableTxControl.FaultInjector fi = faults != null ? faults : KanataDurableTxControl.FaultInjector.NONE;
+        File targetFile = targetRecoveryVerifierFile(controlRoot, expectedTxnId);
+        File primaryFile = new File(controlRoot, RECOVERY_VERIFIER_FILE);
+        if (!targetFile.isFile()) {
+            // Idempotent convergence: primary may already have been switched before crash.
+            if (verifyRecoveryPassword(controlRoot, newMasterPassword)) {
+                return;
+            }
+            throw new KanataDurableTxControl.TxControlException("RECOVERY_VERIFIER_TARGET_MISSING",
+                    "Target recovery verifier missing and primary does not match new password");
+        }
+        if (expectedInputDigest != null && !expectedInputDigest.isEmpty()) {
+            String actualDigest = KanataDurableTxControl.sha256FileHex(targetFile);
+            if (!expectedInputDigest.equals(actualDigest)) {
+                throw new KanataDurableTxControl.TxControlException("RECOVERY_VERIFIER_DIGEST_MISMATCH",
+                        "Target recovery verifier digest drifted from PREPARED binding");
+            }
+        }
+        byte[] raw = KanataM6SchemeCExporter.readSmallFileBounded(targetFile, 4096);
+        JSONObject obj = new JSONObject(new String(raw, StandardCharsets.UTF_8));
+        if (expectedTxnId != null && !expectedTxnId.isEmpty()) {
+            String storedTxn = obj.optString("txnId", "");
+            if (!expectedTxnId.equals(storedTxn)) {
+                throw new KanataDurableTxControl.TxControlException("RECOVERY_VERIFIER_TXN_MISMATCH",
+                        "Target recovery verifier belongs to another transaction");
+            }
+        }
+        if (!verifyRecoveryVerifierFile(targetFile, newMasterPassword)) {
+            throw new KanataDurableTxControl.TxControlException("AUTH_FAILED",
+                    "New password does not match staged recovery verifier");
+        }
+        JSONObject canonicalPrimary = new JSONObject()
+                .put("version", obj.getInt("version"))
+                .put("iterations", obj.getInt("iterations"))
+                .put("saltBase64", obj.getString("saltBase64"))
+                .put("hashHex", obj.getString("hashHex"));
+        KanataDurableTxControl.writeAtomicDurableVerified(
+                primaryFile,
+                canonicalPrimary.toString().getBytes(StandardCharsets.UTF_8),
+                "recovery-verifier",
+                fi);
+        if (!verifyRecoveryPassword(controlRoot, newMasterPassword)) {
+            throw new KanataDurableTxControl.TxControlException("RECOVERY_VERIFIER_VERIFY_FAILED",
+                    "Primary recovery verifier failed verification after switch");
+        }
+    }
+
+    /** Idempotent cleanup of staged target recovery verifier for a specific txnId. */
+    public static boolean retireTargetRecoveryVerifier(File controlRoot) {
+        File legacy = new File(controlRoot, RECOVERY_VERIFIER_TARGET_FILE);
+        return legacy.exists() && legacy.delete();
+    }
+
+    public static boolean retireTargetRecoveryVerifier(File controlRoot, String txnId) {
+        boolean removed = false;
+        File scoped = targetRecoveryVerifierFile(controlRoot, txnId);
+        if (scoped.exists() && scoped.delete()) {
+            removed = true;
+        }
+        File legacy = new File(controlRoot, RECOVERY_VERIFIER_TARGET_FILE);
+        if (!legacy.equals(scoped) && legacy.exists() && legacy.delete()) {
+            removed = true;
+        }
+        return removed;
+    }
+
+    /**
+     * M6-04 Same-DEK KEK Rewrap into an isolated target generation directory:
+     * 1. Unwraps the original 32-byte DEK from previousGeneration's envelope.json using oldMasterPassword.
+     * 2. Generates a fresh v1 envelope header (new random salt + new random GCM nonce) and derives new KEK
+     *    from newMasterPassword.
+     * 3. Rewraps THE EXACT SAME DEK via KanataKeyEnvelope.rewrap() (NO SQLCipher rekey, NO new DEK, NO schema change).
+     * 4. Copies previousGeneration/kanata.db verbatim into targetGeneration/kanata.db with fsync & SHA-256 verification.
+     * 5. Independently reads back targetGeneration via openAndVerifyGeneration(newMasterPassword), asserting
+     *    DEK_before == DEK_after, identical dbSha256Hex, Schema 005 integrity, and that oldMasterPassword cannot
+     *    unwrap targetEnvelope (when passwords differ) while previousGeneration stays readable with oldMasterPassword.
+     */
+    public static RewrappedGenerationResult stageSameDekRewrapGeneration(
+            Context context,
+            File controlRoot,
+            String previousGenerationId,
+            String oldMasterPassword,
+            String newMasterPassword,
+            String taskId,
+            String ownerId,
+            long sessionRevision,
+            long epoch,
+            KanataDurableTxControl.KeyBackend keyBackend,
+            KanataDurableTxControl.FaultInjector faults) throws Exception {
+        System.loadLibrary("sqlcipher");
+        KanataDurableTxControl.FaultInjector fi = faults != null ? faults : KanataDurableTxControl.FaultInjector.NONE;
+        if (previousGenerationId == null || previousGenerationId.isEmpty()) {
+            throw new KanataDurableTxControl.TxControlException("ACTIVE_GENERATION_ABSENT",
+                    "Previous generation ID required for same-DEK rewrap");
+        }
+        File prevDb = KanataDurableTxControl.generationDbFile(controlRoot, previousGenerationId);
+        File prevEnv = KanataDurableTxControl.generationEnvelopeFile(controlRoot, previousGenerationId);
+        if (!prevDb.isFile() || !prevEnv.isFile()) {
+            throw new KanataDurableTxControl.TxControlException("GENERATION_MATERIAL_MISSING",
+                    "Previous generation materials missing: " + previousGenerationId);
+        }
+
+        String targetGenId = "gen-rot-" + taskId;
+        KanataDurableTxControl.GenerationReservation reservation = KanataDurableTxControl.reserveGenerationExclusive(
+                context, controlRoot, targetGenId, taskId, ownerId, keyBackend);
+        File targetDir = reservation.generationDir;
+        File targetDb = new File(targetDir, "kanata.db");
+        File targetEnv = new File(targetDir, "envelope.json");
+
+        byte[] oldKek = null;
+        byte[] newKek = null;
+        byte[] dek = null;
+        byte[] rewrappedDek = null;
+        String createdHandle = null;
+        boolean succeeded = false;
+        try {
+            String prevEnvSha = KanataDurableTxControl.sha256FileHex(prevEnv);
+            JSONObject prevHeader = KanataKeyEnvelope.readHeader(new AtomicFile(prevEnv));
+            String oldSalt = prevHeader.getString("salt");
+            String oldNonce = prevHeader.getString("nonce");
+
+            long tKdfStart = android.os.SystemClock.elapsedRealtime();
+            oldKek = deriveLocalKek(oldMasterPassword, oldSalt);
+            try {
+                dek = KanataKeyEnvelope.unwrap(oldKek, prevHeader);
+            } catch (Exception unwrapErr) {
+                throw new KanataDurableTxControl.TxControlException("AUTH_FAILED",
+                        "Old master password failed to unwrap previous SQLite DEK envelope", unwrapErr);
+            }
+            // Flush & truncate any non-empty WAL sidecar BEFORE hashing & verbatim copying kanata.db
+            // so committed WAL pages are never dropped during same-DEK generation staging.
+            checkpointWalTruncateIfPresent(prevDb, dek);
+            String prevDbSha = KanataDurableTxControl.sha256FileHex(prevDb);
+            String dekFpBefore = computeDekFingerprintHex(dek);
+
+            // Generate guaranteed fresh salt & GCM nonce (never reuse salt or nonce).
+            JSONObject newHeader = KanataKeyEnvelope.newHeader();
+            while (oldSalt.equals(newHeader.getString("salt")) || oldNonce.equals(newHeader.getString("nonce"))) {
+                newHeader = KanataKeyEnvelope.newHeader();
+            }
+            newKek = deriveLocalKek(newMasterPassword, newHeader.getString("salt"));
+            long kdfMs = android.os.SystemClock.elapsedRealtime() - tKdfStart;
+
+            long tRewrapStart = android.os.SystemClock.elapsedRealtime();
+            fi.beforeFileWrite("rotation-envelope");
+            rewrappedDek = KanataKeyEnvelope.rewrap(new AtomicFile(targetEnv), newHeader, dek, newKek);
+            if (!MessageDigest.isEqual(dek, rewrappedDek)) {
+                throw new KanataDurableTxControl.TxControlException("DEK_MISMATCH",
+                        "Rewrapped DEK does not match original DEK");
+            }
+            long rewrapMs = android.os.SystemClock.elapsedRealtime() - tRewrapStart;
+
+            long tCopyStart = android.os.SystemClock.elapsedRealtime();
+            fi.beforeFileWrite("rotation-db-copy");
+            copyFileDurable(prevDb, targetDb);
+            String targetDbSha = KanataDurableTxControl.sha256FileHex(targetDb);
+            if (!prevDbSha.equals(targetDbSha)) {
+                throw new KanataDurableTxControl.TxControlException("ROTATION_DB_COPY_MISMATCH",
+                        "Copied kanata.db digest mismatch");
+            }
+            long dbCopyMs = android.os.SystemClock.elapsedRealtime() - tCopyStart;
+
+            long tVerifyStart = android.os.SystemClock.elapsedRealtime();
+            // Independent readback & SQLCipher verification with newMasterPassword.
+            ActiveGenerationHealth targetHealth = openAndVerifyGeneration(controlRoot, targetGenId, newMasterPassword);
+            if (!dekFpBefore.equals(targetHealth.dekFingerprintHex)) {
+                throw new KanataDurableTxControl.TxControlException("DEK_INVARIANT_VIOLATION",
+                        "DEK fingerprint changed across KEK rotation");
+            }
+            if (!prevDbSha.equals(targetHealth.dbSha256Hex)) {
+                throw new KanataDurableTxControl.TxControlException("ROTATION_DB_DIGEST_CHANGED",
+                        "SQLCipher DB digest changed across KEK rotation");
+            }
+            // Negative check: old password must NOT unwrap target envelope when password changed.
+            if (!oldMasterPassword.equals(newMasterPassword)) {
+                JSONObject readTargetHeader = KanataKeyEnvelope.readHeader(new AtomicFile(targetEnv));
+                byte[] wrongKek = deriveLocalKek(oldMasterPassword, readTargetHeader.getString("salt"));
+                try {
+                    boolean unexpectedlyUnwrapped = false;
+                    byte[] leak = null;
+                    try {
+                        leak = KanataKeyEnvelope.unwrap(wrongKek, readTargetHeader);
+                        unexpectedlyUnwrapped = true;
+                    } catch (Exception expected) {
+                        // Expected AEADBadTagException
+                    } finally {
+                        if (leak != null) Arrays.fill(leak, (byte) 0);
+                    }
+                    if (unexpectedlyUnwrapped) {
+                        throw new KanataDurableTxControl.TxControlException("OLD_PASSWORD_NOT_REJECTED",
+                                "Old master password unexpectedly unwrapped target envelope");
+                    }
+                } finally {
+                    Arrays.fill(wrongKek, (byte) 0);
+                }
+            }
+            long verifyMs = android.os.SystemClock.elapsedRealtime() - tVerifyStart;
+
+            String targetEnvSha = KanataDurableTxControl.sha256FileHex(targetEnv);
+            KanataDurableTxControl.GenerationRegistration targetReg = new KanataDurableTxControl.GenerationRegistration(
+                    targetGenId,
+                    false,
+                    "generations/" + targetGenId,
+                    targetDbSha,
+                    targetEnvSha,
+                    "8d4ede29039ca2958146250e618ee78e76163490e47eeaaab74b02dde852f39a",
+                    "sqlcipher-4.17.0",
+                    "ForMyself/Kanata/KEK/v1",
+                    targetHealth.datasetIdentity,
+                    targetHealth.totalBusinessRows,
+                    50);
+
+            KanataDurableTxControl.sealGenerationDirectory(controlRoot, targetReg, fi);
+            String inputDigest = KanataDurableTxControl.sha256Hex(
+                    ("ForMyself/KekeRewrap/v1\0" + previousGenerationId + "\0" + prevDbSha + "\0" + targetEnvSha)
+                            .getBytes(StandardCharsets.UTF_8));
+            createdHandle = KanataDurableTxControl.registerVerifiedStaging(
+                    context, controlRoot, targetReg, ownerId, sessionRevision, epoch, inputDigest, keyBackend);
+
+            KanataDurableTxControl.releaseGenerationReservation(
+                    context, controlRoot, reservation, false, null, keyBackend);
+            succeeded = true;
+
+            return new RewrappedGenerationResult(
+                    previousGenerationId,
+                    targetGenId,
+                    targetReg,
+                    createdHandle,
+                    dekFpBefore,
+                    targetHealth.dekFingerprintHex,
+                    prevEnvSha,
+                    targetEnvSha,
+                    targetDbSha,
+                    kdfMs,
+                    rewrapMs,
+                    dbCopyMs,
+                    verifyMs);
+        } catch (Exception e) {
+            if (!succeeded) {
+                try {
+                    KanataDurableTxControl.releaseGenerationReservation(
+                            context, controlRoot, reservation, true, createdHandle, keyBackend);
+                } catch (Exception ignoredCleanup) {
+                }
+            }
+            throw e;
+        } finally {
+            if (oldKek != null) Arrays.fill(oldKek, (byte) 0);
+            if (newKek != null) Arrays.fill(newKek, (byte) 0);
+            if (dek != null) Arrays.fill(dek, (byte) 0);
+            if (rewrappedDek != null) Arrays.fill(rewrappedDek, (byte) 0);
+        }
+    }
+
+    private static String computeDekFingerprintHex(byte[] dek) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        md.update("ForMyself/DekFp/v1\0".getBytes(StandardCharsets.UTF_8));
+        md.update(dek);
+        return KanataM6PortableCrypto.bytesToHex(md.digest());
+    }
+
+    private static void checkpointWalTruncateIfPresent(File dbFile, byte[] dek) throws Exception {
+        File walFile = new File(dbFile.getPath() + "-wal");
+        if (!walFile.isFile() || walFile.length() == 0L) {
+            return;
+        }
+        byte[] rawKey = KanataKeyEnvelope.rawSqlCipherKey(dek);
+        SQLiteDatabase db = null;
+        try {
+            db = SQLiteDatabase.openDatabase(
+                    dbFile.getPath(), rawKey, null, SQLiteDatabase.OPEN_READWRITE, null, null);
+            try (android.database.Cursor c = db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null)) {
+                if (c.moveToFirst()) {
+                    int busy = c.getInt(0);
+                    if (busy != 0) {
+                        throw new KanataDurableTxControl.TxControlException("WAL_CHECKPOINT_BUSY",
+                                "PRAGMA wal_checkpoint(TRUNCATE) reported busy=" + busy);
+                    }
+                }
+            }
+        } finally {
+            if (db != null) {
+                try { db.close(); } catch (Exception ignored) {}
+            }
+            Arrays.fill(rawKey, (byte) 0);
+        }
+        if (walFile.isFile() && walFile.length() > 0L) {
+            throw new KanataDurableTxControl.TxControlException("WAL_CHECKPOINT_INCOMPLETE",
+                    "Non-empty WAL sidecar remained after PRAGMA wal_checkpoint(TRUNCATE)");
+        }
+    }
+
+    private static void copyFileDurable(File src, File dst) throws IOException {
+        byte[] buf = new byte[65536];
+        try (java.io.FileInputStream fis = new java.io.FileInputStream(src);
+             FileOutputStream fos = new FileOutputStream(dst, false)) {
+            int n;
+            while ((n = fis.read(buf)) != -1) {
+                fos.write(buf, 0, n);
+            }
+            fos.flush();
+            fos.getFD().sync();
         }
     }
 
@@ -330,8 +806,7 @@ public final class KanataM6GenerationStore {
             kek = deriveLocalKek(localMasterPassword, envHeader.getString("salt"));
             File envFile = new File(genDir, "envelope.json");
             dek = KanataKeyEnvelope.create(new AtomicFile(envFile), envHeader, kek);
-            String dekFingerprintHex = KanataDurableTxControl.sha256Hex(
-                    concat("ForMyself/DekFp/v1\0".getBytes(StandardCharsets.UTF_8), dek));
+            String dekFingerprintHex = computeDekFingerprintHex(dek);
             rawKey = KanataKeyEnvelope.rawSqlCipherKey(dek);
 
             KanataM6StagingRestoreEngine.PreparedStagingArtifact artifact;
@@ -439,8 +914,7 @@ public final class KanataM6GenerationStore {
                 throw new KanataDurableTxControl.TxControlException("UNLOCK_FAILED",
                         "Envelope unwrap failed (wrong local password or corrupt envelope)", unwrapErr);
             }
-            String dekFp = KanataDurableTxControl.sha256Hex(
-                    concat("ForMyself/DekFp/v1\0".getBytes(StandardCharsets.UTF_8), dek));
+            String dekFp = computeDekFingerprintHex(dek);
             rawKey = KanataKeyEnvelope.rawSqlCipherKey(dek);
 
             SQLiteDatabase db = SQLiteDatabase.openDatabase(

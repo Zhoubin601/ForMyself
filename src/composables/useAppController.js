@@ -540,6 +540,36 @@ export function useAppController() {
   const retryFullRecovery = async () => {
     if (restoreState.busy) return
     try {
+      // M6-04: Prioritize pending/interrupted master-password rotation recovery on cold start
+      // BEFORE loading Vault/Kanata/legacy full backup recovery so interrupted rotations never deadlock.
+      const {
+        probeMasterPasswordRotation,
+        getSharedMasterPasswordRotationCoordinator,
+      } = await import('../application/masterPasswordRotationCoordinator.js')
+      const rotationProbe = await probeMasterPasswordRotation().catch(error => ({
+        pending: true,
+        blocked: true,
+        rollbackFailed: true,
+        error,
+      }))
+      if (rotationProbe?.pending || rotationProbe?.blocked) {
+        if (rotationProbe.rollbackFailed) {
+          appToast('上次主密码修改回滚未完成，已保留双槽数据，请勿清空应用数据', { tone: 'danger' })
+          return
+        }
+        if (!await protectedAccess.authenticate({ force: true })) return
+        const coordinator = getSharedMasterPasswordRotationCoordinator({
+          authStore,
+          getProtectedParticipants: () => protectedAccess.rotationParticipants(),
+          drainApplicationStores: () => protectedAccess.flushPendingWrites?.() ?? Promise.resolve(),
+        })
+        const recovered = await coordinator.recover(authStore.savedMasterPwd)
+        if (recovered?.recovered === true && !restoreState.blocked) {
+          appToast('已完成主密码变更恢复并解除写入保护', { tone: 'success' })
+          return
+        }
+      }
+
       // R01 / G-04 / B-01: When the Native durable transaction control root holds an active/pending
       // transaction in the isolated synthetic candidate build, authenticate directly via local
       // password WITHOUT loading potentially damaged Vault, legacy Kanata, or Settings readiness,
@@ -552,6 +582,18 @@ export function useAppController() {
         const nativeState = await probeNativeDurableControlState()
         if (nativeState?.blocked) {
           if (!await protectedAccess.authenticate()) return
+          if (nativeState.kind === 'kanata-master-password-rotation') {
+            const coordinator = getSharedMasterPasswordRotationCoordinator({
+              authStore,
+              getProtectedParticipants: () => protectedAccess.rotationParticipants(),
+              drainApplicationStores: () => protectedAccess.flushPendingWrites?.() ?? Promise.resolve(),
+            })
+            const recovered = await coordinator.recover(authStore.savedMasterPwd)
+            if (recovered?.recovered === true && !restoreState.blocked) {
+              appToast('已完成主密码变更持久恢复并解除写入保护', { tone: 'success' })
+              return
+            }
+          }
           const portableCoordinator = createSyntheticPortableRestoreCoordinator({
             state: restoreState,
             getOwnerIdentity: () => ({

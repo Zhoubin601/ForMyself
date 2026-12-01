@@ -12,8 +12,19 @@ export function createProtectedModuleRegistry(modules) {
     for (const method of ['release', 'reencrypt', 'suspendPersistence', 'flush']) {
       if (typeof store[method] !== 'function') throw new Error('INVALID_PROTECTED_RUNTIME')
     }
-    return { store, load: password => module.load(store, password), release: () => store.release(),
+    return { id: module.id, store, load: password => module.load(store, password), release: () => store.release(),
       reencrypt: password => store.reencrypt(password), flush: () => store.flush(), suspendPersistence: () => store.suspendPersistence(),
+      rotationParticipant: typeof store.preparePasswordRotation === 'function' && typeof store.commitPasswordRotation === 'function'
+        ? {
+            id: module.id,
+            prepare: ctx => store.preparePasswordRotation(ctx),
+            verifyTarget: typeof store.verifyPasswordRotationTarget === 'function' ? ctx => store.verifyPasswordRotationTarget(ctx) : undefined,
+            commitTarget: ctx => store.commitPasswordRotation(ctx),
+            verifyActiveTarget: typeof store.verifyActivePasswordRotationTarget === 'function' ? ctx => store.verifyActivePasswordRotationTarget(ctx) : undefined,
+            rollbackPrepared: ctx => store.rollbackPasswordRotation(ctx),
+            cleanupRetired: typeof store.cleanupPasswordRotation === 'function' ? ctx => store.cleanupPasswordRotation(ctx) : undefined,
+          }
+        : null,
       get isDataLoaded() { return store.isDataLoaded }, get loadError() { return store.loadError }, get saveError() { return store.saveError } }
   } })
 }

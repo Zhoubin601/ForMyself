@@ -11,6 +11,7 @@ export const KANATA_DATA_DIRECTORY = 'formyself'
 export const KANATA_DATA_PATH = KANATA_DATA_DIRECTORY + '/kanata-v1.enc'
 export const KANATA_TEMP_PATH = KANATA_DATA_DIRECTORY + '/kanata-v1.tmp'
 export const KANATA_BACKUP_PATH = KANATA_DATA_DIRECTORY + '/kanata-v1.bak'
+export const KANATA_ROTATION_TARGET_PATH = KANATA_DATA_DIRECTORY + '/kanata-v1.rotation-target.enc'
 export const KANATA_RECOVERY_KEY = 'my_kanata_recovery_encrypted_v1'
 const PATHS = Object.freeze([KANATA_DATA_PATH, KANATA_BACKUP_PATH, KANATA_TEMP_PATH])
 const fingerprintOf = value => value ? sha256Text(value) : ''
@@ -252,10 +253,12 @@ export function createKanataRepository({ filesystem = Filesystem, journal = pref
     // Validation/encryption is synchronous. Only ciphertext is captured by asynchronous work.
     return queueCiphertext(encryptKanataData(value, password), leaseOrToken)
   }
+  /** @param {unknown} [leaseOrToken] */
   const retry = (leaseOrToken = null) => {
     if (!loaded || loadError) return Promise.reject(problem('KANATA_NOT_LOADED'))
     return enqueue(() => persistLatest(leaseOrToken))
   }
+  /** @param {unknown} [leaseOrToken] */
   const flush = async (leaseOrToken = null) => {
     await chain.catch(() => {})
     if (!loaded || loadError) throw problem('KANATA_NOT_LOADED')
@@ -294,6 +297,120 @@ export function createKanataRepository({ filesystem = Filesystem, journal = pref
     await chain.catch(() => {})
     if (pending) throw problem('KANATA_PENDING_SAVE')
   }
+
+  /** M6-04 dual-slot rotation helpers: isolated target file copy-on-write, readback, and atomic promotion.
+   * @param {import('../domain/kanataTypes').KanataData} value @param {string} nextPassword @param {unknown} [leaseOrToken]
+   */
+  const writeRotationTarget = async (value, nextPassword, leaseOrToken = null) => {
+    const ciphertext = encryptKanataData(value, nextPassword)
+    const lease = writerAdmission.acquireLease({
+      scope: 'kanata_repository',
+      label: 'writeRotationTarget',
+      kind: 'batch',
+      token: leaseOrToken,
+    })
+    try {
+      return await enqueue(async () => {
+        try { await filesystem.mkdir({ path: KANATA_DATA_DIRECTORY, directory, recursive: true }) }
+        catch (error) { if (!alreadyExists(error)) throw error }
+        await writeVerified(KANATA_ROTATION_TARGET_PATH, ciphertext)
+        const targetDigest = fingerprintOf(ciphertext)
+        const primaryCiphertext = await exists(KANATA_DATA_PATH) ? await readEncrypted(KANATA_DATA_PATH) : ''
+        return {
+          previousSlot: KANATA_DATA_PATH,
+          targetSlot: KANATA_ROTATION_TARGET_PATH,
+          previousDigest: primaryCiphertext ? fingerprintOf(primaryCiphertext) : '',
+          targetDigest,
+          ciphertext,
+        }
+      })
+    } finally {
+      lease.release()
+    }
+  }
+
+  const readRotationTarget = async nextPassword => enqueue(async () => {
+    if (!await exists(KANATA_ROTATION_TARGET_PATH)) {
+      return { exists: false, ciphertext: '', digest: '', data: null }
+    }
+    const ciphertext = await readEncrypted(KANATA_ROTATION_TARGET_PATH)
+    const data = decryptKanataData(ciphertext, nextPassword)
+    return { exists: true, ciphertext, digest: fingerprintOf(ciphertext), data }
+  })
+
+  const readPrimaryStrict = async passwordToVerify => enqueue(async () => {
+    if (!await exists(KANATA_DATA_PATH)) {
+      return { exists: false, ciphertext: '', digest: '', data: null }
+    }
+    const ciphertext = await readEncrypted(KANATA_DATA_PATH)
+    const data = decryptKanataData(ciphertext, passwordToVerify)
+    return { exists: true, ciphertext, digest: fingerprintOf(ciphertext), data }
+  })
+
+  /** Post-DECISION(target) atomic promotion from verified rotation target slot to primary + backup copies.
+   * @param {string} nextPassword @param {string} [expectedTargetDigest] @param {unknown} [leaseOrToken]
+   */
+  const commitRotationTarget = async (nextPassword, expectedTargetDigest = '', leaseOrToken = null) => {
+    const lease = writerAdmission.acquireLease({
+      scope: 'kanata_repository',
+      label: 'commitRotationTarget',
+      kind: 'batch',
+      token: leaseOrToken,
+    })
+    try {
+      return await enqueue(async () => {
+        let ciphertext = ''
+        let data = null
+        if (await exists(KANATA_ROTATION_TARGET_PATH)) {
+          ciphertext = await readEncrypted(KANATA_ROTATION_TARGET_PATH)
+          const actualDigest = fingerprintOf(ciphertext)
+          if (expectedTargetDigest && actualDigest !== expectedTargetDigest) {
+            throw problem('KANATA_ROTATION_TARGET_DIGEST_MISMATCH')
+          }
+          data = decryptKanataData(ciphertext, nextPassword)
+        } else if (await exists(KANATA_DATA_PATH)) {
+          // Idempotent cold-start convergence: primary may already contain the committed target ciphertext.
+          ciphertext = await readEncrypted(KANATA_DATA_PATH)
+          const actualDigest = fingerprintOf(ciphertext)
+          if (expectedTargetDigest && actualDigest !== expectedTargetDigest) {
+            throw problem('KANATA_ROTATION_TARGET_MISSING')
+          }
+          data = decryptKanataData(ciphertext, nextPassword)
+          fingerprint = actualDigest
+          return { data, digest: actualDigest, alreadyActive: true }
+        } else {
+          throw problem('KANATA_ROTATION_TARGET_MISSING')
+        }
+
+        await saveEncrypted(ciphertext)
+        await writeVerified(KANATA_BACKUP_PATH, ciphertext)
+        // Clear any stale recovery journal from before rotation.
+        try { await journal.remove({ key: KANATA_RECOVERY_KEY }, lease); recoveryAvailable = false } catch {}
+        pending = null
+        saveError = ''
+        return { data, digest: fingerprint, alreadyActive: false }
+      })
+    } finally {
+      lease.release()
+    }
+  }
+
+  /** @param {unknown} [leaseOrToken] */
+  const removeRotationTarget = async (leaseOrToken = null) => {
+    const lease = writerAdmission.acquireLease({
+      scope: 'kanata_repository',
+      label: 'removeRotationTarget',
+      kind: 'batch',
+      token: leaseOrToken,
+    })
+    try {
+      await enqueue(() => removeIfPresent(KANATA_ROTATION_TARGET_PATH))
+    } finally {
+      lease.release()
+    }
+  }
+
   return { read, write, retry, flush, reencrypt, release, archives,
+    writeRotationTarget, readRotationTarget, readPrimaryStrict, commitRotationTarget, removeRotationTarget,
     retireArchives: (/** @type {string[]} */ keepKeys) => archives.retireExcept(keepKeys), wait: () => chain.catch(() => {}), getState: state }
 }

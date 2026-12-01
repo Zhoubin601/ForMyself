@@ -4,7 +4,14 @@ import { createModuleLifecycle } from '../../src/application/moduleLifecycle.js'
 import { createPreferenceRepository } from '../../src/platform/storage/preferenceRepository.js'
 import { createRestoreCoordinator } from '../../src/application/restoreCoordinator.js'
 import { createWriterAdmissionCoordinator } from '../../src/platform/storage/writerAdmission.js'
-import type { FullBackupDTO, RestoreRecord, RestoreCoordinatorOptions, WriterAdmissionState } from '../../src/application/contracts'
+import type {
+  FullBackupDTO,
+  RestoreRecord,
+  RestoreCoordinatorOptions,
+  WriterAdmissionState,
+  MasterPasswordRotationState,
+  MasterPasswordRotationRecord,
+} from '../../src/application/contracts'
 import type {CompressedRestorePayload,RestoreCipherEnvelope} from '../../src/application/contracts'
 // @ts-expect-error data wrapping must not silently change the cryptographic envelope version
 const badCipherEnvelope: RestoreCipherEnvelope={version:2,salt:'synthetic',iv:'synthetic',ciphertext:'synthetic'}
@@ -62,3 +69,12 @@ void badWriterState
 void writerCoord.reopenAfterVerifiedReady(true)
 // @ts-expect-error drain hook must be callable
 writerCoord.registerDrainHook('bad', 'not-a-fn')
+
+const validRotationState: MasterPasswordRotationState = 'DECISION'
+void validRotationState
+// @ts-expect-error unknown master password rotation state must not typecheck
+const badRotationState: MasterPasswordRotationState = 'PARTIAL_COMMIT'
+void badRotationState
+// @ts-expect-error rotation protocolVersion is frozen to 1
+const badRotationRecord: MasterPasswordRotationRecord = { protocolVersion: 2, transactionId: 't1', ownerId: 'o1', epoch: 1, state: 'GATE', decisionDirection: '', participants: [], slots: {}, preparedDigest: '', updatedAtMs: 0 }
+void badRotationRecord

@@ -2,6 +2,7 @@ import { Capacitor } from '@capacitor/core'
 import { restoreJournal } from './platform/storage/restoreJournal.js'
 import { restoreState } from './platform/storage/restoreState.js'
 import { writerAdmission } from './platform/storage/writerAdmission.js'
+import { probeMasterPasswordRotation } from './application/masterPasswordRotationCoordinator.js'
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
@@ -41,11 +42,19 @@ const probeRecovery = async () => {
       // Ordinary production APK & Web keep existing legacy RestoreJournal inspection path unchanged.
       blocked = Boolean(await restoreJournal.inspect())
     }
+    const rotationProbe = await probeMasterPasswordRotation()
+    if (rotationProbe.pending || rotationProbe.blocked) {
+      blocked = true
+    }
     restoreState.blocked = blocked
     if (restoreState.blocked) {
-      restoreState.message = '检测到未完成的数据恢复，请验证身份后继续。'
-      if (hasSyntheticBridge) {
-        writerAdmission.markClosed('boot_recovery_required')
+      restoreState.message = rotationProbe.rollbackFailed
+        ? '检测到主密码修改回滚未完成，请保留现有应用数据并联系维护者。'
+        : rotationProbe.pending
+          ? '检测到未完成的主密码修改，请验证身份后完成恢复。'
+          : '检测到未完成的数据恢复，请验证身份后继续。'
+      if (hasSyntheticBridge || rotationProbe.pending) {
+        writerAdmission.markClosed(rotationProbe.pending ? 'boot_rotation_recovery_required' : 'boot_recovery_required')
       } else {
         // Legacy JSON restore (`RestoreCoordinator.recover()`) uses `restoreState.blocked` to block
         // ordinary UI writes while `apply(target)` replays through `preferenceStorage` / stores.

@@ -14,6 +14,7 @@ import {
   validateNewMasterPassword,
   verifyMasterPassword
 } from '../services/masterPasswordSecurity.js'
+import { sha256Text } from '../shared/crypto/sha256Text.js'
 
 export const useAuthStore = defineStore('auth', () => {
   const isLocked = ref(true)
@@ -154,6 +155,29 @@ export const useAuthStore = defineStore('auth', () => {
   const unlockWithPassword = async (inputPassword, { unlockApp = true } = {}) => {
     const revision = sessionRevision.value
     const password = String(inputPassword || '')
+    // Honor irreversible DECISION(target) during interrupted master-password rotation cold-start recovery:
+    // reject old password and verify against staged target verifier (or already-switched active verifier).
+    try {
+      const txStored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordRotationTx })
+      if (txStored?.value) {
+        const tx = JSON.parse(txStored.value)
+        if (tx && tx.state === 'DECISION' && tx.decisionDirection === 'target') {
+          const targetStored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifierTarget })
+          const targetNorm = targetStored?.value ? normalizeMasterPasswordVerifier(JSON.parse(targetStored.value)) : null
+          const activeNorm = verifierRecord.value
+          const matchesTarget = targetNorm
+            ? await verifyMasterPassword(password, targetNorm)
+            : (activeNorm ? await verifyMasterPassword(password, activeNorm) : false)
+          if (!matchesTarget) return false
+          if (revision !== sessionRevision.value) return false
+          savedMasterPwd.value = password
+          if (unlockApp) isLocked.value = false
+          return true
+        }
+      }
+    } catch {
+      // Malformed rotation record falls through to fail-closed recovery; do not bypass standard verification.
+    }
     const valid = verifierRecord.value
       ? await verifyMasterPassword(password, verifierRecord.value)
       : Boolean(legacyPassword) && password === legacyPassword
@@ -270,6 +294,227 @@ export const useAuthStore = defineStore('auth', () => {
     )
   )
 
+  const canonicalVerifierPayload = value => ({
+    version: value.version,
+    algorithm: value.algorithm,
+    iterations: value.iterations,
+    salt: value.salt,
+    verifier: value.verifier,
+  })
+  const verifierDigestOf = value => sha256Text(JSON.stringify(canonicalVerifierPayload(value)))
+
+  /**
+   * M6-04 dual-slot Auth verifier preparation:
+   * - Verifies currentPassword against persisted previous verifier slot.
+   * - Creates target verifier for newPassword, writes to masterPasswordVerifierTarget,
+   *   and independently reads back & verifies it WITHOUT touching the previous slot.
+   */
+  const preparePasswordRotation = async ({ transactionId, currentPassword, newPassword, lease = null }) => (
+    writerAdmission.withBatchLease(
+      { scope: 'auth', label: 'preparePasswordRotation', token: lease },
+      async activeLease => {
+        const prevStored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifier })
+        const prevNormalized = prevStored.value
+          ? normalizeMasterPasswordVerifier(JSON.parse(prevStored.value))
+          : verifierRecord.value
+        const validCurrent = prevNormalized
+          ? await verifyMasterPassword(currentPassword, prevNormalized)
+          : Boolean(legacyPassword) && currentPassword === legacyPassword
+        if (!validCurrent) {
+          throw Object.assign(new Error('AUTH_CURRENT_PASSWORD_INVALID'), { code: 'AUTH_FAILED' })
+        }
+
+        const targetVerifier = await createMasterPasswordVerifier(newPassword)
+        const targetRaw = JSON.stringify({ ...targetVerifier, transactionId })
+        await preferenceStorage.set({
+          key: STORAGE_KEYS.masterPasswordVerifierTarget,
+          value: targetRaw,
+        }, activeLease)
+
+        const targetStored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifierTarget })
+        if (!targetStored.value) throw new Error('AUTH_TARGET_VERIFIER_MISSING')
+        const targetParsed = JSON.parse(targetStored.value)
+        const targetNormalized = normalizeMasterPasswordVerifier(targetParsed)
+        if (!masterPasswordVerifierEquals(targetVerifier, targetNormalized)) {
+          throw new Error('AUTH_TARGET_VERIFIER_READBACK_MISMATCH')
+        }
+        if (!await verifyMasterPassword(newPassword, targetNormalized)) {
+          throw new Error('AUTH_TARGET_VERIFIER_VERIFY_FAILED')
+        }
+        // Independent check that previous slot was NOT mutated during PREPARE.
+        if (prevNormalized) {
+          const prevAgain = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifier })
+          const prevAgainNorm = normalizeMasterPasswordVerifier(JSON.parse(prevAgain.value || 'null'))
+          if (!masterPasswordVerifierEquals(prevNormalized, prevAgainNorm)) {
+            throw new Error('AUTH_PREVIOUS_SLOT_MUTATED')
+          }
+        }
+
+        return {
+          participantId: 'auth',
+          previousSlot: STORAGE_KEYS.masterPasswordVerifier,
+          targetSlot: STORAGE_KEYS.masterPasswordVerifierTarget,
+          previousDigest: prevNormalized ? verifierDigestOf(prevNormalized) : '',
+          targetDigest: verifierDigestOf(targetNormalized),
+          metadata: {
+            version: targetNormalized.version,
+            iterations: targetNormalized.iterations,
+          },
+        }
+      },
+    )
+  )
+
+  const verifyPasswordRotationTarget = async ({ newPassword, slot }) => {
+    const stored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifierTarget })
+    if (!stored.value) throw new Error('AUTH_TARGET_VERIFIER_MISSING')
+    const normalized = normalizeMasterPasswordVerifier(JSON.parse(stored.value))
+    if (!normalized) throw new Error('AUTH_TARGET_VERIFIER_INVALID')
+    if (slot?.targetDigest && verifierDigestOf(normalized) !== slot.targetDigest) {
+      throw new Error('AUTH_TARGET_VERIFIER_DIGEST_MISMATCH')
+    }
+    if (!await verifyMasterPassword(newPassword, normalized)) {
+      throw new Error('AUTH_TARGET_VERIFIER_VERIFY_FAILED')
+    }
+  }
+
+  /**
+   * Post-DECISION(target) idempotent switch of Auth verifier + safe biometric refresh.
+   * Biometric failure clears stale binding and disables biometric entry while preserving
+   * master password unlock capability.
+   */
+  const commitPasswordRotation = async ({ newPassword, slot = null, revision = sessionRevision.value, lease = null }) => (
+    writerAdmission.withBatchLease(
+      { scope: 'auth', label: 'commitPasswordRotation', token: lease },
+      async activeLease => {
+        const shouldRefreshBiometric = biometricCredentialReady.value
+        let targetNormalized = null
+        const targetStored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifierTarget })
+        if (targetStored.value) {
+          targetNormalized = normalizeMasterPasswordVerifier(JSON.parse(targetStored.value))
+        }
+        if (!targetNormalized) {
+          // Idempotent cold-start convergence: check if primary slot already holds target verifier.
+          const primaryStored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifier })
+          const primaryNorm = primaryStored.value ? normalizeMasterPasswordVerifier(JSON.parse(primaryStored.value)) : null
+          if (primaryNorm && await verifyMasterPassword(newPassword, primaryNorm)
+            && (!slot?.targetDigest || verifierDigestOf(primaryNorm) === slot.targetDigest)) {
+            targetNormalized = primaryNorm
+          } else {
+            throw new Error('AUTH_TARGET_VERIFIER_MISSING')
+          }
+        }
+        if (!await verifyMasterPassword(newPassword, targetNormalized)) {
+          throw Object.assign(new Error('AUTH_TARGET_PASSWORD_MISMATCH'), { code: 'AUTH_FAILED' })
+        }
+        const canonicalTarget = {
+          version: targetNormalized.version,
+          algorithm: targetNormalized.algorithm,
+          iterations: targetNormalized.iterations,
+          salt: targetNormalized.salt,
+          verifier: targetNormalized.verifier,
+        }
+        await preferenceStorage.set({
+          key: STORAGE_KEYS.masterPasswordVerifier,
+          value: JSON.stringify(canonicalTarget),
+        }, activeLease)
+        const readBack = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifier })
+        const readBackNorm = normalizeMasterPasswordVerifier(JSON.parse(readBack.value || 'null'))
+        if (!masterPasswordVerifierEquals(canonicalTarget, readBackNorm)) {
+          throw new Error('MASTER_PASSWORD_VERIFIER_WRITE_FAILED')
+        }
+        verifierRecord.value = readBackNorm
+        hasMasterPassword.value = true
+        if (revision === sessionRevision.value) savedMasterPwd.value = newPassword
+        legacyPassword = ''
+        isLegacyPasswordPending.value = false
+        await preferenceStorage.remove({ key: STORAGE_KEYS.legacyMasterPassword }, activeLease).catch(() => {})
+
+        let biometricReady = false
+        // Always invalidate stale biometric binding and attempt to revoke old credential before refreshing (G-06).
+        biometricBinding = ''
+        await preferenceStorage.remove({ key: STORAGE_KEYS.masterPasswordBiometricBinding }, activeLease).catch(() => {})
+        biometricCredentialReady.value = false
+        if (typeof secureCredentials.deleteMasterPassword === 'function') {
+          await secureCredentials.deleteMasterPassword(activeLease).catch(() => {})
+        }
+        if (shouldRefreshBiometric) {
+          if (hasBiometric.value && Capacitor.isNativePlatform()) {
+            try {
+              await secureCredentials.storeMasterPassword(newPassword, activeLease)
+              const hasCred = await secureCredentials.hasMasterPassword()
+              if (hasCred) {
+                biometricBinding = readBackNorm.verifier
+                await preferenceStorage.set({
+                  key: STORAGE_KEYS.masterPasswordBiometricBinding,
+                  value: biometricBinding,
+                }, activeLease)
+                biometricReady = true
+                biometricCredentialReady.value = true
+              } else {
+                biometricBinding = ''
+                await preferenceStorage.remove({ key: STORAGE_KEYS.masterPasswordBiometricBinding }, activeLease).catch(() => {})
+                biometricCredentialReady.value = false
+                biometricReady = false
+              }
+            } catch {
+              biometricBinding = ''
+              await preferenceStorage.remove({ key: STORAGE_KEYS.masterPasswordBiometricBinding }, activeLease).catch(() => {})
+              if (typeof secureCredentials.deleteMasterPassword === 'function') {
+                await secureCredentials.deleteMasterPassword(activeLease).catch(() => {})
+              }
+              biometricCredentialReady.value = false
+              biometricReady = false
+            }
+          }
+        }
+        return { biometricReady, biometricAttempted: shouldRefreshBiometric }
+      },
+    )
+  )
+
+  const verifyActivePasswordRotationTarget = async ({ newPassword, slot = null }) => {
+    const stored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifier })
+    if (!stored.value) throw new Error('AUTH_ACTIVE_VERIFIER_MISSING')
+    const normalized = normalizeMasterPasswordVerifier(JSON.parse(stored.value))
+    if (!normalized || !await verifyMasterPassword(newPassword, normalized)) {
+      throw new Error('AUTH_ACTIVE_VERIFIER_VERIFY_FAILED')
+    }
+    if (slot?.targetDigest && verifierDigestOf(normalized) !== slot.targetDigest) {
+      throw new Error('AUTH_ACTIVE_VERIFIER_DIGEST_MISMATCH')
+    }
+  }
+
+  /**
+   * Pre-DECISION rollback: verify previous verifier slot remains valid for currentPassword.
+   * Preserves target slot intact until FINALIZED(previous) cleanup so ROLLBACK_FAILED retains dual-slot materials.
+   */
+  const rollbackPasswordRotation = async ({ currentPassword, lease = null }) => (
+    writerAdmission.withBatchLease(
+      { scope: 'auth', label: 'rollbackPasswordRotation', token: lease },
+      async () => {
+        const stored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifier })
+        const normalized = stored.value ? normalizeMasterPasswordVerifier(JSON.parse(stored.value)) : null
+        const valid = normalized
+          ? await verifyMasterPassword(currentPassword, normalized)
+          : Boolean(legacyPassword) && currentPassword === legacyPassword
+        if (!valid) {
+          throw new Error('AUTH_PREVIOUS_VERIFIER_INVALID_ON_ROLLBACK')
+        }
+      },
+    )
+  )
+
+  /** Post-FINALIZED idempotent cleanup of target staging verifier slot. */
+  const cleanupPasswordRotation = async ({ lease = null } = {}) => (
+    writerAdmission.withBatchLease(
+      { scope: 'auth', label: 'cleanupPasswordRotation', token: lease },
+      async activeLease => {
+        await preferenceStorage.remove({ key: STORAGE_KEYS.masterPasswordVerifierTarget }, activeLease)
+      },
+    )
+  )
+
   const enableBiometricUnlock = async () => {
     if (!savedMasterPwd.value || !needsBiometricSetup.value) return false
     return provisionBiometricCredential(savedMasterPwd.value)
@@ -312,6 +557,12 @@ export const useAuthStore = defineStore('auth', () => {
     authorizeBiometricPasswordChange,
     validateBiometricPasswordChange,
     commitPasswordChange,
+    preparePasswordRotation,
+    verifyPasswordRotationTarget,
+    commitPasswordRotation,
+    verifyActivePasswordRotationTarget,
+    rollbackPasswordRotation,
+    cleanupPasswordRotation,
     lockApp
   }
 })

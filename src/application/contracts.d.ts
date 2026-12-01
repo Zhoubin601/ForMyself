@@ -85,6 +85,11 @@ export interface WriterAdmissionCoordinator {
   getLastError(): unknown
   isValidDrainToken(token: unknown): boolean
   isValidLeaseToken(token: unknown): boolean
+  isValidExclusiveTxToken(token: unknown): boolean
+  getExclusiveNativeTxContext(
+    leaseOrToken: unknown,
+  ): Readonly<{ txnId: string; ownerId: string; epoch: number }> | null
+  getActiveExclusiveNativeTxContext(): Readonly<{ txnId: string; ownerId: string; epoch: number }> | null
   acquireLease(options?: { scope?: string; label?: string; kind?: 'write' | 'batch'; token?: unknown }): WriterLease
   withWriteLease<T>(meta: { scope?: string; label?: string; token?: unknown }, fn: (lease: WriterLease) => Promise<T> | T): Promise<T>
   withBatchLease<T>(meta: { scope?: string; label?: string; token?: unknown }, fn: (lease: WriterLease) => Promise<T> | T): Promise<T>
@@ -95,9 +100,49 @@ export interface WriterAdmissionCoordinator {
     extraDrainHooks?: Array<(drainToken: object) => Promise<unknown> | unknown>
   }): Promise<{ state: WriterAdmissionState; barrierEpoch: number; drained: boolean }>
   markClosed(reason?: string): void
+  issueExclusiveTxToken(reason?: string): Readonly<{
+    token: object
+    barrierEpoch: number
+    reason: string
+    isRevoked(): boolean
+    bindNativeTxContext(nativeCtx: { txnId: string; ownerId: string; epoch: number } | null): void
+    revoke(): void
+  }>
   reopenAfterVerifiedReady(
     verifyAuthoritativeReady: () => Promise<boolean | { allowed: boolean; reason?: string }> | boolean | { allowed: boolean; reason?: string },
   ): Promise<{ reopened: boolean; state: WriterAdmissionState; barrierEpoch: number; reason: string }>
+}
+
+export type MasterPasswordRotationState =
+  | 'OPEN'
+  | 'GATE'
+  | 'PREPARED'
+  | 'DECISION'
+  | 'FINALIZED'
+  | 'CLEANUP'
+  | 'ROLLBACK_FAILED'
+
+export interface MasterPasswordRotationSlot {
+  participantId: string
+  previousSlot: string
+  targetSlot: string
+  previousDigest?: string
+  targetDigest: string
+  metadata?: Record<string, unknown>
+}
+
+export interface MasterPasswordRotationRecord {
+  protocolVersion: 1
+  transactionId: string
+  ownerId: string
+  epoch: number
+  state: MasterPasswordRotationState
+  decisionDirection: '' | 'previous' | 'target'
+  participants: string[]
+  slots: Record<string, MasterPasswordRotationSlot>
+  preparedDigest: string
+  updatedAtMs: number
+  rollbackFailed?: boolean
 }
 
 export interface PreferenceDriver {

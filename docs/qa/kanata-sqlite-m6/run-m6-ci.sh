@@ -2,6 +2,7 @@
 set -euo pipefail
 
 API_LEVEL="${1:-unknown}"
+MODE="${2:-full}"
 ARTIFACT_DIR="docs/qa/kanata-sqlite-m6/ci-artifacts/api-${API_LEVEL}"
 mkdir -p "$ARTIFACT_DIR"
 
@@ -14,12 +15,13 @@ collect_ci_artifacts() {
   set +e
   adb logcat -d > "$ARTIFACT_DIR/adb-logcat.txt" 2>&1 || true
 
-  python3 - "$ARTIFACT_DIR" "$API_LEVEL" <<'PYEOF' || true
+  python3 - "$ARTIFACT_DIR" "$API_LEVEL" "$MODE" <<'PYEOF' || true
 import json, re, statistics, sys
 from pathlib import Path
 
 art = Path(sys.argv[1])
 api = sys.argv[2]
+mode = sys.argv[3] if len(sys.argv) > 3 else "full"
 logcat_path = art / "adb-logcat.txt"
 if not logcat_path.exists():
     sys.exit(0)
@@ -50,11 +52,11 @@ for line in text.splitlines():
         m6_probes.setdefault(tag, {})[k] = v
         if k in ("N03_BRIDGE_AND_WEBVIEW", "N03_LONG_FIELDS_AND_BOUNDED_MEMORY"):
             bridge[k] = v
-    elif tag in ("KanataM6F02", "KanataM6Fix02", "KanataM6Fix03", "KanataM6Fix04", "KanataM603", "KanataM603Bridge", "KanataM603N05", "KanataM603E2E", "KanataM603R2", "KanataM603R3", "KanataM603R3Bg", "KanataM603R3E2E"):
+    elif tag in ("KanataM6F02", "KanataM6Fix02", "KanataM6Fix03", "KanataM6Fix04", "KanataM603", "KanataM603Bridge", "KanataM603N05", "KanataM603E2E", "KanataM603R2", "KanataM603R3", "KanataM603R3Bg", "KanataM603R3E2E", "KanataM604", "KanataM604Fault", "KanataM605"):
         faults.setdefault(tag, {})[k] = v
         if k in ("P1_03", "M603_BRIDGE_CAPABILITY", "E2E_01_REAL_BRIDGE_SAF_RESTORE", "R01_R03_REAL_APP_WEBVIEW_E2E", "R3_WEBVIEW_WRITER_BARRIER_E2E"):
             bridge[k] = v
-    elif tag == "KanataM603Bench":
+    elif tag in ("KanataM603Bench", "KanataM604Bench"):
         bench_summaries[k] = v
     elif tag == "KanataM6Bench":
         if k.startswith("SAMPLE_"):
@@ -68,8 +70,14 @@ for line in text.splitlines():
 (art / "m6-test-results.json").write_text(
     json.dumps({"apiLevel": api, "probes": m6_probes}, indent=2) + "\n", encoding="utf-8"
 )
+bridge_payload = {"apiLevel": api, "mode": mode, "bridge": bridge}
+if mode == "native-only":
+    bridge_payload["bridgeRestriction"] = (
+        "Android API 24/25 stock AOSP WebView 52.0.2743.100 is below Capacitor 8 Bridge minimum "
+        "WebView requirement; WebView bridge classes are explicitly excluded and Native suites run in full."
+    )
 (art / "bridge-report.json").write_text(
-    json.dumps({"apiLevel": api, "bridge": bridge}, indent=2) + "\n", encoding="utf-8"
+    json.dumps(bridge_payload, indent=2) + "\n", encoding="utf-8"
 )
 (art / "fault-injection-report.json").write_text(
     json.dumps({"apiLevel": api, "faults": faults}, indent=2) + "\n", encoding="utf-8"
@@ -154,7 +162,12 @@ fi
 adb logcat -G 16M || true
 adb logcat -c || true
 
-TEST_CLASSES="com.yubin.formyself.KanataM6N01CryptoProbeTest,com.yubin.formyself.KanataM6N02SnapshotProbeTest,com.yubin.formyself.KanataM6N03BoundedMemoryTest,com.yubin.formyself.KanataM6N04SafLifecycleTest,com.yubin.formyself.KanataM6SchemeCInteropAndNegativeTest,com.yubin.formyself.KanataM6F02FaultMatrixTest,com.yubin.formyself.KanataM6Fix02FaultInjectionTest,com.yubin.formyself.KanataM6Fix03CommitAndLockTest,com.yubin.formyself.KanataM6Fix04StableLockTest,com.yubin.formyself.KanataM603N05DurableTxControlTest,com.yubin.formyself.KanataM603EndToEndRemediationTest,com.yubin.formyself.KanataM603R2FinalRemediationTest,com.yubin.formyself.KanataM603R3AdmissionBarrierTest,com.yubin.formyself.KanataM603R3BackgroundWriterBarrierTest,com.yubin.formyself.KanataM603R3WebViewWriterBarrierE2ETest,com.yubin.formyself.KanataM603RestoreEngineAndCoordinatorTest,com.yubin.formyself.KanataM603BridgeCapabilityTest,com.yubin.formyself.KanataM603CapacityBenchmarkTest,com.yubin.formyself.KanataM6AcBenchmarkTest"
+if [ "$MODE" = "native-only" ]; then
+  # API 24/25 stock WebView 52 is below Capacitor 8 bridge floor; execute full independent Native Crypto / SQLCipher / SAF / Durable Control / Rotation / Compliance suite.
+  TEST_CLASSES="com.yubin.formyself.KanataM6N01CryptoProbeTest,com.yubin.formyself.KanataM6N02SnapshotProbeTest,com.yubin.formyself.KanataM6N04SafLifecycleTest,com.yubin.formyself.KanataM6SchemeCInteropAndNegativeTest,com.yubin.formyself.KanataM6F02FaultMatrixTest,com.yubin.formyself.KanataM6Fix02FaultInjectionTest,com.yubin.formyself.KanataM6Fix03CommitAndLockTest,com.yubin.formyself.KanataM6Fix04StableLockTest,com.yubin.formyself.KanataM603N05DurableTxControlTest,com.yubin.formyself.KanataM604PasswordRotationTest,com.yubin.formyself.KanataM604RotationFaultMatrixTest,com.yubin.formyself.KanataM605ComplianceAndIsolationTest"
+else
+  TEST_CLASSES="com.yubin.formyself.KanataM6N01CryptoProbeTest,com.yubin.formyself.KanataM6N02SnapshotProbeTest,com.yubin.formyself.KanataM6N03BoundedMemoryTest,com.yubin.formyself.KanataM6N04SafLifecycleTest,com.yubin.formyself.KanataM6SchemeCInteropAndNegativeTest,com.yubin.formyself.KanataM6F02FaultMatrixTest,com.yubin.formyself.KanataM6Fix02FaultInjectionTest,com.yubin.formyself.KanataM6Fix03CommitAndLockTest,com.yubin.formyself.KanataM6Fix04StableLockTest,com.yubin.formyself.KanataM603N05DurableTxControlTest,com.yubin.formyself.KanataM603EndToEndRemediationTest,com.yubin.formyself.KanataM603R2FinalRemediationTest,com.yubin.formyself.KanataM603R3AdmissionBarrierTest,com.yubin.formyself.KanataM603R3BackgroundWriterBarrierTest,com.yubin.formyself.KanataM603R3WebViewWriterBarrierE2ETest,com.yubin.formyself.KanataM603RestoreEngineAndCoordinatorTest,com.yubin.formyself.KanataM603BridgeCapabilityTest,com.yubin.formyself.KanataM603CapacityBenchmarkTest,com.yubin.formyself.KanataM6AcBenchmarkTest,com.yubin.formyself.KanataM604PasswordRotationTest,com.yubin.formyself.KanataM604RotationFaultMatrixTest,com.yubin.formyself.KanataM605ComplianceAndIsolationTest"
+fi
 
 (
   cd android

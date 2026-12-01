@@ -109,6 +109,9 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         if (call == null || call.getData() == null) return;
         call.getData().remove("backupPassword");
         call.getData().remove("localMasterPassword");
+        call.getData().remove("currentPassword");
+        call.getData().remove("newPassword");
+        call.getData().remove("password");
     }
 
     private static String extractErrorCode(Throwable t) {
@@ -887,6 +890,11 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
             return out;
         }
 
+        if ("kanata-master-password-rotation".equals(st.headRecord.kind)) {
+            return executeRecoverRotationAuthoritative(
+                    context, controlRoot, localMasterPassword, recoveryOwnerId, kb);
+        }
+
         // Ensure ordinary SQLite & Native Writer admission stay strictly closed during cold-start recovery (I-07).
         KanataSqlitePlugin.closeAdmission();
         KanataDurableWriterCoordinator.closeAdmission();
@@ -1106,5 +1114,770 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                 .put("resolved", r.resolved)
                 .put("outcome", r.outcome)
                 .put("reason", r.reason);
+    }
+
+    // ---- M6-04 Master Password & Local KEK Rotation (Same-DEK Rewrap) ----
+
+    public static final String ROTATION_TX_KIND = "kanata-master-password-rotation";
+    public static final String ROTATION_TX_SCOPE = "master-password-rotation-v1";
+
+    public static KanataDurableTxControl.ControlRecord executeBeginRotationGateAndDrain(
+            Context context,
+            File root,
+            String txnId,
+            String ownerId,
+            long epoch,
+            long expectedSeq,
+            String expectedDigest,
+            List<String> participants,
+            KanataDurableTxControl.KeyBackend keyBackend,
+            KanataDurableTxControl.FaultInjector gateFaults) throws Exception {
+        KanataDurableTxControl.KeyBackend kb = keyBackend != null
+                ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        KanataDurableTxControl.FaultInjector fi = gateFaults != null
+                ? gateFaults : KanataDurableTxControl.FaultInjector.NONE;
+        List<String> safeParticipants = (participants != null && !participants.isEmpty())
+                ? participants
+                : Arrays.asList("passwords", "chat", "auth", "kanata-sqlite");
+
+        boolean drainCompleted = false;
+        boolean persistenceAttempted = false;
+        try {
+            KanataDurableWriterCoordinator.closeAdmission();
+            KanataSqlitePlugin.closeAdmission();
+            KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+            KanataSqlitePlugin.awaitInFlightOperationsDrained();
+            KanataSqlitePlugin.drainAndRevokeAllInstances();
+            drainCompleted = true;
+
+            KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
+                    context, root, kb, KanataDurableTxControl.FaultInjector.NONE);
+            if (!st.initialized || st.blocked || !"READY".equals(st.recoveryAction) || st.headRecord == null
+                    || !KanataDurableTxControl.STATE_FINALIZED.equals(st.headRecord.state)) {
+                throw new KanataDurableTxControl.TxControlException(
+                        st.reasonCode != null && !st.reasonCode.isEmpty() ? st.reasonCode : "TX_CONTROL_BLOCKED",
+                        "Cannot enter rotation GATE from non-READY state: " + st.recoveryAction);
+            }
+
+            KanataDurableTxControl.GenerationRegistration curPrev = st.headRecord.previousGeneration;
+            String activeGenId = st.headRecord.activeGenerationId != null ? st.headRecord.activeGenerationId : "";
+            if (!activeGenId.isEmpty()) {
+                File db = KanataDurableTxControl.generationDbFile(root, activeGenId);
+                File env = KanataDurableTxControl.generationEnvelopeFile(root, activeGenId);
+                if (!db.isFile() || !env.isFile()) {
+                    throw new KanataDurableTxControl.TxControlException("GENERATION_MATERIAL_MISSING",
+                            "Active generation materials missing for rotation GATE: " + activeGenId);
+                }
+                String dbSha = KanataDurableTxControl.sha256FileHex(db);
+                String envSha = KanataDurableTxControl.sha256FileHex(env);
+                if (curPrev == null || !activeGenId.equals(curPrev.generationId)
+                        || !dbSha.equals(curPrev.dbSha256Hex) || !envSha.equals(curPrev.envelopeSha256Hex)) {
+                    String datasetId = (st.headRecord.targetGeneration != null
+                            && activeGenId.equals(st.headRecord.targetGeneration.generationId))
+                            ? st.headRecord.targetGeneration.datasetIdentity
+                            : (curPrev != null && activeGenId.equals(curPrev.generationId) ? curPrev.datasetIdentity : "active");
+                    long businessRows = (st.headRecord.targetGeneration != null
+                            && activeGenId.equals(st.headRecord.targetGeneration.generationId))
+                            ? st.headRecord.targetGeneration.totalBusinessRows
+                            : (curPrev != null && activeGenId.equals(curPrev.generationId) ? curPrev.totalBusinessRows : 0L);
+                    curPrev = new KanataDurableTxControl.GenerationRegistration(
+                            activeGenId, false, "generations/" + activeGenId,
+                            dbSha, envSha,
+                            "8d4ede29039ca2958146250e618ee78e76163490e47eeaaab74b02dde852f39a",
+                            "sqlcipher-4.17.0", "ForMyself/Kanata/KEK/v1", datasetId,
+                            businessRows, 50);
+                }
+            } else {
+                curPrev = KanataDurableTxControl.GenerationRegistration.absentGeneration("gen-prev-absent");
+            }
+
+            persistenceAttempted = true;
+            return KanataDurableTxControl.compareAndSetTransition(
+                    context, root, txnId, ownerId, epoch, expectedSeq, expectedDigest,
+                    KanataDurableTxControl.STATE_GATE, KanataDurableTxControl.DIR_NONE,
+                    false, "", curPrev, null, activeGenId, "", "", "rotation-gate-drained",
+                    ROTATION_TX_KIND, ROTATION_TX_SCOPE, safeParticipants,
+                    false, 0L, kb, fi);
+        } catch (Exception e) {
+            if (!drainCompleted) {
+                KanataDurableWriterCoordinator.markClosed();
+                KanataSqlitePlugin.closeAdmission();
+            } else if (!persistenceAttempted || isPrePersistenceReadOnlyRejection(e)) {
+                KanataSqlitePlugin.reopenIfVerifiedUnchangedReady(context, root, expectedSeq, expectedDigest, kb);
+                KanataDurableWriterCoordinator.reopenIfVerifiedUnchangedReady(context, root, expectedSeq, expectedDigest, kb);
+            }
+            throw e;
+        }
+    }
+
+    private static String computeRotationInputDigest(
+            String txnId,
+            String prevGenId,
+            String targetGenId,
+            String recoveryVerifierDigest) throws Exception {
+        return KanataDurableTxControl.sha256Hex(
+                ("ForMyself/RotationPrepared/v1\0" + txnId + "\0" + prevGenId + "\0"
+                        + targetGenId + "\0" + recoveryVerifierDigest).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void verifyTargetRecoveryVerifierBinding(
+            File root,
+            KanataDurableTxControl.ControlRecord rec) throws Exception {
+        String prevGenId = rec.previousGeneration != null ? rec.previousGeneration.generationId : "";
+        String targetGenId = rec.targetGeneration != null ? rec.targetGeneration.generationId : "";
+        String actualDigest = KanataM6GenerationStore.targetRecoveryVerifierDigestHex(root, rec.txnId);
+        String expectedInput = computeRotationInputDigest(rec.txnId, prevGenId, targetGenId, actualDigest);
+        if (!expectedInput.equals(rec.inputDigest)) {
+            throw new KanataDurableTxControl.TxControlException("RECOVERY_VERIFIER_DIGEST_MISMATCH",
+                    "Target recovery verifier digest drifted from PREPARED inputDigest binding");
+        }
+    }
+
+    public static JSONObject executePrepareRotationTransaction(
+            Context context,
+            File root,
+            String txnId,
+            String ownerId,
+            long epoch,
+            long expectedSeq,
+            String expectedDigest,
+            String currentPassword,
+            String newPassword,
+            String participantPayloadJson,
+            KanataDurableTxControl.KeyBackend keyBackend,
+            KanataDurableTxControl.FaultInjector faults) throws Exception {
+        KanataDurableTxControl.KeyBackend kb = keyBackend != null
+                ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        KanataDurableTxControl.FaultInjector fi = faults != null
+                ? faults : KanataDurableTxControl.FaultInjector.NONE;
+
+        if (!KanataM6GenerationStore.verifyRecoveryPassword(root, currentPassword)) {
+            throw new KanataDurableTxControl.TxControlException("AUTH_FAILED",
+                    "Current master password verification failed before rotation PREPARE");
+        }
+        KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
+                context, root, kb, KanataDurableTxControl.FaultInjector.NONE);
+        if (!st.initialized || st.headRecord == null || !KanataDurableTxControl.STATE_GATE.equals(st.headRecord.state)
+                || !ROTATION_TX_KIND.equals(st.headRecord.kind)) {
+            throw new KanataDurableTxControl.TxControlException("CAS_STATE_DRIFT",
+                    "Expected rotation GATE state before PREPARE");
+        }
+        // Reject stale owner / stale epoch / mismatched txnId / stale sequence BEFORE staging any target materials.
+        if (!st.headRecord.txnId.equals(txnId)
+                || !st.headRecord.ownerId.equals(ownerId)
+                || st.headRecord.epoch != epoch
+                || st.headRecord.sequence != expectedSeq
+                || !st.headRecord.recordDigest.equals(expectedDigest)) {
+            throw new KanataDurableTxControl.TxControlException("CAS_OWNER_EPOCH_MISMATCH",
+                    "Competing owner, stale epoch, or mismatched CAS cursor rejected before rotation PREPARE");
+        }
+        KanataDurableTxControl.GenerationRegistration prevGen = st.headRecord.previousGeneration != null
+                ? st.headRecord.previousGeneration
+                : KanataDurableTxControl.GenerationRegistration.absentGeneration("gen-prev-absent");
+
+        KanataM6GenerationStore.RewrappedGenerationResult rewrapped = null;
+        KanataDurableTxControl.GenerationRegistration targetGen;
+        if (!prevGen.absent && prevGen.generationId != null && !prevGen.generationId.isEmpty()) {
+            rewrapped = KanataM6GenerationStore.stageSameDekRewrapGeneration(
+                    context, root, prevGen.generationId, currentPassword, newPassword,
+                    txnId, ownerId, 0L, epoch, kb, fi);
+            targetGen = rewrapped.registration;
+        } else {
+            targetGen = KanataDurableTxControl.GenerationRegistration.absentGeneration("gen-rot-target-absent");
+        }
+
+        boolean verifierStaged = false;
+        try {
+            String recoveryVerifierDigest = KanataM6GenerationStore.stageTargetRecoveryVerifier(root, txnId, newPassword, fi);
+            verifierStaged = true;
+
+            String safePayload = participantPayloadJson != null ? participantPayloadJson : "{}";
+            String payloadId = KanataDurableTxControl.writeEncryptedPayload(
+                    context, root, txnId, "rotation-state", targetGen.generationId,
+                    safePayload.getBytes(StandardCharsets.UTF_8), kb, fi);
+
+            String inputDigest = computeRotationInputDigest(txnId, prevGen.generationId, targetGen.generationId, recoveryVerifierDigest);
+
+            KanataDurableTxControl.ControlRecord prepared = KanataDurableTxControl.compareAndSetTransition(
+                    context, root, txnId, ownerId, epoch, expectedSeq, expectedDigest,
+                    KanataDurableTxControl.STATE_PREPARED, KanataDurableTxControl.DIR_NONE,
+                    false, "", prevGen, targetGen, st.headRecord.activeGenerationId,
+                    inputDigest, payloadId, "rotation-prepared-durable",
+                    ROTATION_TX_KIND, ROTATION_TX_SCOPE, st.headRecord.participants,
+                    false, 0L, kb, fi);
+
+            JSONObject out = prepared.toSummaryJson();
+            out.put("previousGenerationId", prevGen.absent ? "" : prevGen.generationId);
+            out.put("targetGenerationId", targetGen.absent ? "" : targetGen.generationId);
+            out.put("recoveryVerifierDigest", recoveryVerifierDigest);
+            if (rewrapped != null) {
+                out.put("stagingHandle", rewrapped.stagingHandle);
+                out.put("dekFingerprintBefore", rewrapped.dekFingerprintBeforeHex);
+                out.put("dekFingerprintAfter", rewrapped.dekFingerprintAfterHex);
+                out.put("previousEnvelopeSha256Hex", rewrapped.previousEnvelopeSha256Hex);
+                out.put("targetEnvelopeSha256Hex", rewrapped.targetEnvelopeSha256Hex);
+                out.put("dbSha256Hex", rewrapped.dbSha256Hex);
+                out.put("kdfMs", rewrapped.kdfMs);
+                out.put("rewrapMs", rewrapped.rewrapMs);
+                out.put("dbCopyMs", rewrapped.dbCopyMs);
+                out.put("verifyMs", rewrapped.verifyMs);
+            }
+            return out;
+        } catch (Exception prepErr) {
+            // Only remove unreferenced staged target artifacts if head never advanced to STATE_PREPARED.
+            try {
+                KanataDurableTxControl.AuthoritativeState after = KanataDurableTxControl.probe(
+                        context, root, kb, KanataDurableTxControl.FaultInjector.NONE);
+                boolean stillAtGate = after.initialized && after.headRecord != null
+                        && KanataDurableTxControl.STATE_GATE.equals(after.headRecord.state)
+                        && txnId.equals(after.headRecord.txnId);
+                if (stillAtGate) {
+                    if (verifierStaged) {
+                        KanataM6GenerationStore.retireTargetRecoveryVerifier(root, txnId);
+                    }
+                    if (rewrapped != null) {
+                        KanataDurableTxControl.destroyUnreferencedGeneration(
+                                context, root, rewrapped.targetGenerationId, rewrapped.stagingHandle, kb);
+                    }
+                }
+            } catch (Exception ignoredCleanup) {}
+            throw prepErr;
+        }
+    }
+
+    public static KanataDurableTxControl.ControlRecord executeCommitRotationDecision(
+            Context context,
+            File root,
+            String txnId,
+            String ownerId,
+            long epoch,
+            long expectedSeq,
+            String expectedDigest,
+            String preparedDigest,
+            String direction,
+            String authPassword,
+            KanataDurableTxControl.KeyBackend keyBackend,
+            KanataDurableTxControl.FaultInjector faults) throws Exception {
+        KanataDurableTxControl.KeyBackend kb = keyBackend != null
+                ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        KanataDurableTxControl.FaultInjector fi = faults != null
+                ? faults : KanataDurableTxControl.FaultInjector.NONE;
+        if (!KanataM6GenerationStore.verifyRecoveryPassword(root, authPassword)) {
+            throw new KanataDurableTxControl.TxControlException("AUTH_FAILED", "Rotation decision auth failed");
+        }
+        KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
+                context, root, kb, KanataDurableTxControl.FaultInjector.NONE);
+        if (!st.initialized || st.headRecord == null || !KanataDurableTxControl.STATE_PREPARED.equals(st.headRecord.state)) {
+            throw new KanataDurableTxControl.TxControlException("CAS_STATE_DRIFT",
+                    "Rotation DECISION requires STATE_PREPARED");
+        }
+        if (KanataDurableTxControl.DIR_TARGET.equals(direction)) {
+            // Re-verify txn-scoped target recovery verifier digest matches PREPARED HMAC-authenticated binding before DECISION(target).
+            verifyTargetRecoveryVerifierBinding(root, st.headRecord);
+        }
+        KanataDurableTxControl.GenerationRegistration chosen = KanataDurableTxControl.DIR_TARGET.equals(direction)
+                ? st.headRecord.targetGeneration : st.headRecord.previousGeneration;
+        String activeGen = (chosen != null && !chosen.absent) ? chosen.generationId : "";
+        KanataDurableTxControl.RecoveryCapability cap = KanataDurableTxControl.issueRecoveryCapability(
+                context, root, txnId, "kanata", KanataDurableTxControl.OP_COMMIT_DECISION,
+                activeGen, ownerId, epoch, KanataDurableTxControl.DEFAULT_CAPABILITY_TTL_MS, kb);
+        try (KanataDurableTxControl.StableControlLock ignored = KanataDurableTxControl.acquireControlLock(root)) {
+            KanataDurableTxControl.verifyRecoveryCapabilityLocked(
+                    context, root, cap, "kanata", KanataDurableTxControl.OP_COMMIT_DECISION, kb);
+        }
+        return KanataDurableTxControl.compareAndSetTransition(
+                context, root, txnId, ownerId, epoch, expectedSeq, expectedDigest,
+                KanataDurableTxControl.STATE_DECISION, direction,
+                false, preparedDigest, st.headRecord.previousGeneration, st.headRecord.targetGeneration,
+                activeGen, st.headRecord.inputDigest, st.headRecord.payloadId, "rotation-decided-" + direction,
+                st.headRecord.kind, st.headRecord.scope, st.headRecord.participants,
+                false, 0L, kb, fi);
+    }
+
+    public static JSONObject executeApplyRotationTarget(
+            Context context,
+            File root,
+            String txnId,
+            String ownerId,
+            long epoch,
+            String newPassword,
+            KanataDurableTxControl.KeyBackend keyBackend,
+            KanataDurableTxControl.FaultInjector faults) throws Exception {
+        KanataDurableTxControl.KeyBackend kb = keyBackend != null
+                ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        KanataDurableTxControl.FaultInjector fi = faults != null
+                ? faults : KanataDurableTxControl.FaultInjector.NONE;
+        KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
+                context, root, kb, KanataDurableTxControl.FaultInjector.NONE);
+        if (!st.initialized || st.headRecord == null
+                || !KanataDurableTxControl.STATE_DECISION.equals(st.headRecord.state)
+                || !KanataDurableTxControl.DIR_TARGET.equals(st.headRecord.decisionDirection)) {
+            throw new KanataDurableTxControl.TxControlException("RECOVERY_CAPABILITY_STATE_INVALID",
+                    "applyRotationTarget requires STATE_DECISION(target)");
+        }
+        KanataDurableTxControl.ControlRecord cur = st.headRecord;
+        if (txnId == null || !cur.txnId.equals(txnId)) {
+            throw new KanataDurableTxControl.TxControlException("RECOVERY_CAPABILITY_TXN_MISMATCH",
+                    "applyRotationTarget txnId does not match authoritative head");
+        }
+        if (!KanataM6GenerationStore.verifyRecoveryPasswordForHead(root, cur, newPassword)) {
+            throw new KanataDurableTxControl.TxControlException("AUTH_FAILED",
+                    "New password failed target recovery verifier check");
+        }
+        KanataDurableTxControl.GenerationRegistration targetGen = cur.targetGeneration;
+        String targetGenId = (targetGen != null && !targetGen.absent) ? targetGen.generationId : "";
+        KanataDurableTxControl.RecoveryCapability cap = KanataDurableTxControl.issueRecoveryCapability(
+                context, root, txnId, "kanata", KanataDurableTxControl.OP_APPLY_GENERATION,
+                targetGenId, ownerId, epoch, KanataDurableTxControl.DEFAULT_CAPABILITY_TTL_MS, kb);
+
+        // 1) Atomically promote staged recovery verifier inside control.lock under verified RecoveryCapability.
+        KanataDurableTxControl.executeRecoveryWriteWithCapability(
+                context, root, cap, "kanata", KanataDurableTxControl.OP_APPLY_GENERATION, kb,
+                () -> {
+                    File targetFile = KanataM6GenerationStore.targetRecoveryVerifierFile(root, cur.txnId);
+                    if (targetFile.isFile()) {
+                        verifyTargetRecoveryVerifierBinding(root, cur);
+                    }
+                    KanataM6GenerationStore.commitTargetRecoveryVerifier(root, cur.txnId, null, newPassword, fi);
+                    return null;
+                });
+
+        // 2) Independently verify target SQLite generation & record HMAC-authenticated decision verification receipt.
+        JSONObject out = new JSONObject().put("applied", true).put("txnId", cur.txnId);
+        if (!targetGenId.isEmpty()) {
+            KanataDurableTxControl.verifyGenerationMaterialsOnDisk(root, targetGen);
+            KanataM6GenerationStore.ActiveGenerationHealth health =
+                    KanataM6GenerationStore.openAndVerifyGeneration(root, targetGenId, newPassword);
+            KanataDurableTxControl.recordDecisionGenerationVerified(context, root, cur, targetGen, kb);
+            out.put("activeHealth", health.toJson());
+        }
+        return out;
+    }
+
+    public static JSONObject executeFinalizeRotationTransaction(
+            Context context,
+            File root,
+            String txnId,
+            String ownerId,
+            long epoch,
+            long expectedSeq,
+            String expectedDigest,
+            String preparedDigest,
+            String password,
+            KanataDurableTxControl.KeyBackend keyBackend,
+            KanataDurableTxControl.FaultInjector faults) throws Exception {
+        KanataDurableTxControl.KeyBackend kb = keyBackend != null
+                ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        KanataDurableTxControl.FaultInjector fi = faults != null
+                ? faults : KanataDurableTxControl.FaultInjector.NONE;
+        KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
+                context, root, kb, KanataDurableTxControl.FaultInjector.NONE);
+        if (!st.initialized || st.headRecord == null) {
+            throw new KanataDurableTxControl.TxControlException("TX_CONTROL_CORRUPT", "Control root unreadable");
+        }
+        if (KanataDurableTxControl.STATE_FINALIZED.equals(st.headRecord.state)
+                && txnId != null && txnId.equals(st.headRecord.txnId)) {
+            if (!KanataM6GenerationStore.verifyRecoveryPasswordForHead(root, st.headRecord, password)) {
+                throw new KanataDurableTxControl.TxControlException("AUTH_FAILED",
+                        "Duplicate finalize rotation password verification failed");
+            }
+            // Idempotent duplicate finalize call!
+            KanataSqlitePlugin.reopenAfterVerifiedFinalized(context, root, st.headRecord.activeGenerationId, kb);
+            if (!KanataDurableWriterCoordinator.reopenAfterVerifiedFinalized(context, root, st.headRecord.activeGenerationId, kb)) {
+                throw new KanataDurableTxControl.TxControlException("WRITER_ADMISSION_REOPEN_FAILED",
+                        "Failed to reopen Native writer admission on duplicate rotation FINALIZED");
+            }
+            return st.headRecord.toSummaryJson().put("finalized", true).put("alreadyFinalized", true);
+        }
+        KanataDurableTxControl.ControlRecord cur = st.headRecord;
+        if (!KanataM6GenerationStore.verifyRecoveryPasswordForHead(root, cur, password)) {
+            throw new KanataDurableTxControl.TxControlException("AUTH_FAILED", "Finalize rotation password verification failed");
+        }
+        KanataDurableTxControl.RecoveryCapability finCap = KanataDurableTxControl.issueRecoveryCapability(
+                context, root, txnId, "kanata", KanataDurableTxControl.OP_FINALIZE,
+                cur.activeGenerationId, ownerId, epoch, KanataDurableTxControl.DEFAULT_CAPABILITY_TTL_MS, kb);
+        try (KanataDurableTxControl.StableControlLock ignored = KanataDurableTxControl.acquireControlLock(root)) {
+            KanataDurableTxControl.verifyRecoveryCapabilityLocked(
+                    context, root, finCap, "kanata", KanataDurableTxControl.OP_FINALIZE, kb);
+        }
+        KanataDurableTxControl.assertDecisionGenerationVerified(context, root, cur, kb);
+
+        KanataDurableTxControl.ControlRecord fin = KanataDurableTxControl.compareAndSetTransition(
+                context, root, txnId, ownerId, epoch, expectedSeq, expectedDigest,
+                KanataDurableTxControl.STATE_FINALIZED, cur.decisionDirection,
+                cur.abortOnly, preparedDigest, cur.previousGeneration, cur.targetGeneration,
+                cur.activeGenerationId, cur.inputDigest, cur.payloadId, "rotation-finalized",
+                cur.kind, cur.scope, cur.participants, false, 0L, kb, fi);
+
+        KanataSqlitePlugin.reopenAfterVerifiedFinalized(context, root, fin.activeGenerationId, kb);
+        if (!KanataDurableWriterCoordinator.reopenAfterVerifiedFinalized(context, root, fin.activeGenerationId, kb)) {
+            throw new KanataDurableTxControl.TxControlException("WRITER_ADMISSION_REOPEN_FAILED",
+                    "Failed to reopen Native writer admission after rotation FINALIZED");
+        }
+        return fin.toSummaryJson().put("finalized", true).put("alreadyFinalized", false);
+    }
+
+    public static JSONObject executeCleanupRotationRetired(
+            Context context,
+            File root,
+            String txnId,
+            String direction,
+            KanataDurableTxControl.KeyBackend keyBackend) throws Exception {
+        KanataDurableTxControl.KeyBackend kb = keyBackend != null
+                ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
+                context, root, kb, KanataDurableTxControl.FaultInjector.NONE);
+        if (!st.initialized || st.headRecord == null || !KanataDurableTxControl.STATE_FINALIZED.equals(st.headRecord.state)) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_CLEANUP_BEFORE_FINALIZED",
+                    "Refusing to retire rotation slots before STATE_FINALIZED");
+        }
+        KanataDurableTxControl.ControlRecord fin = st.headRecord;
+        if (txnId != null && !txnId.isEmpty() && !txnId.equals(fin.txnId)) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_CLEANUP_TXN_MISMATCH",
+                    "Cleanup txnId does not match finalized authoritative head");
+        }
+        // Always trust authoritative persisted decisionDirection, never caller-supplied direction.
+        String authoritativeDir = fin.decisionDirection;
+        KanataDurableTxControl.GenerationRegistration retired = KanataDurableTxControl.DIR_TARGET.equals(authoritativeDir)
+                ? fin.previousGeneration : fin.targetGeneration;
+        boolean genRemoved = false;
+        if (retired != null && !retired.absent && !retired.generationId.equals(fin.activeGenerationId)) {
+            genRemoved = KanataDurableTxControl.destroyUnreferencedGeneration(
+                    context, root, retired.generationId, null, kb);
+        }
+        boolean targetVerifierRemoved;
+        try (KanataDurableTxControl.StableControlLock ignored = KanataDurableTxControl.acquireControlLock(root)) {
+            targetVerifierRemoved = KanataM6GenerationStore.retireTargetRecoveryVerifier(root, fin.txnId);
+        }
+        return new JSONObject()
+                .put("cleaned", true)
+                .put("txnId", fin.txnId)
+                .put("retiredGenerationRemoved", genRemoved)
+                .put("targetVerifierRemoved", targetVerifierRemoved);
+    }
+
+    /**
+     * Authoritative cold-start recovery for an interrupted M6-04 rotation transaction:
+     * - GATE / PREPARED -> converges strictly to previous (old password), preserves original DB & verifier, cleans target.
+     * - DECISION(target) -> converges strictly forward to target (new password), NEVER rolls back to previous!
+     * - DECISION(previous) -> converges strictly to previous (old password).
+     * - FINALIZED -> idempotent cleanup (including retired generation) + admission reopen.
+     */
+    public static JSONObject executeRecoverRotationAuthoritative(
+            Context context,
+            File controlRoot,
+            String password,
+            String recoveryOwnerId,
+            KanataDurableTxControl.KeyBackend keyBackend) throws Exception {
+        KanataDurableTxControl.KeyBackend kb = keyBackend != null
+                ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
+                context, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+        if (!st.initialized || st.headRecord == null
+                || "BLOCKED_CORRUPT_OR_UNKNOWN".equals(st.recoveryAction)
+                || "BLOCKED_LEGACY_CONFLICT".equals(st.recoveryAction)
+                || "BLOCKED_LEGACY_PENDING".equals(st.recoveryAction)) {
+            KanataSqlitePlugin.closeAdmission();
+            KanataDurableWriterCoordinator.closeAdmission();
+            throw new KanataDurableTxControl.TxControlException(st.reasonCode,
+                    "Authoritative rotation state cannot auto-converge: " + st.recoveryAction);
+        }
+        if ("READY".equals(st.recoveryAction)) {
+            KanataSqlitePlugin.reopenAfterVerifiedFinalized(context, controlRoot, st.headRecord.activeGenerationId, kb);
+            if (!KanataDurableWriterCoordinator.reopenAfterVerifiedFinalized(context, controlRoot, st.headRecord.activeGenerationId, kb)) {
+                throw new KanataDurableTxControl.TxControlException("WRITER_ADMISSION_REOPEN_FAILED",
+                        "Failed to reopen Native writer admission on READY rotation head");
+            }
+            // Idempotent post-FINALIZED cleanup: retire both txn-scoped target verifier AND retired generation directory.
+            boolean retiredGenRemoved = false;
+            try {
+                JSONObject cleanOut = executeCleanupRotationRetired(
+                        context, controlRoot, st.headRecord.txnId, st.headRecord.decisionDirection, kb);
+                retiredGenRemoved = cleanOut.optBoolean("retiredGenerationRemoved", false);
+            } catch (Exception ignoredCleanup) {
+                KanataM6GenerationStore.retireTargetRecoveryVerifier(controlRoot, st.headRecord.txnId);
+            }
+            JSONObject out = st.toJson();
+            out.put("recovered", true);
+            out.put("blocked", false);
+            out.put("retiredGenerationRemoved", retiredGenRemoved);
+            out.put("convergedDirection", st.headRecord.decisionDirection.isEmpty() ? "none" : st.headRecord.decisionDirection);
+            return out;
+        }
+
+        KanataSqlitePlugin.closeAdmission();
+        KanataDurableWriterCoordinator.closeAdmission();
+        KanataDurableTxControl.ControlRecord cur = st.headRecord;
+
+        if (!KanataM6GenerationStore.verifyRecoveryPasswordForHead(controlRoot, cur, password)) {
+            throw new KanataDurableTxControl.TxControlException("AUTH_FAILED",
+                    "Rotation recovery password rejected for state=" + cur.state + " dir=" + cur.decisionDirection);
+        }
+
+        KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        KanataSqlitePlugin.awaitInFlightOperationsDrained();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();
+
+        if (KanataDurableTxControl.STATE_GATE.equals(cur.state)) {
+            KanataDurableTxControl.GenerationRegistration prevGen = cur.previousGeneration != null
+                    ? cur.previousGeneration
+                    : KanataDurableTxControl.GenerationRegistration.absentGeneration("gen-prev-absent");
+            cur = KanataDurableTxControl.compareAndSetTransition(
+                    context, controlRoot, cur.txnId, recoveryOwnerId, cur.epoch,
+                    cur.sequence, cur.recordDigest,
+                    KanataDurableTxControl.STATE_PREPARED, KanataDurableTxControl.DIR_NONE,
+                    true, "", prevGen, null, cur.activeGenerationId,
+                    cur.inputDigest, cur.payloadId, "rotation-recovery-abort-gate",
+                    cur.kind, cur.scope, cur.participants, true, cur.epoch + 1L,
+                    kb, KanataDurableTxControl.FaultInjector.NONE);
+        }
+        if (KanataDurableTxControl.STATE_PREPARED.equals(cur.state)) {
+            boolean needTakeover = !recoveryOwnerId.equals(cur.ownerId);
+            long nextEpoch = needTakeover ? cur.epoch + 1L : cur.epoch;
+            String prevActive = (cur.previousGeneration != null && !cur.previousGeneration.absent)
+                    ? cur.previousGeneration.generationId : "";
+            cur = KanataDurableTxControl.compareAndSetTransition(
+                    context, controlRoot, cur.txnId, recoveryOwnerId, cur.epoch,
+                    cur.sequence, cur.recordDigest,
+                    KanataDurableTxControl.STATE_DECISION, KanataDurableTxControl.DIR_PREVIOUS,
+                    cur.abortOnly, cur.preparedDigest, cur.previousGeneration, cur.targetGeneration,
+                    prevActive, cur.inputDigest, cur.payloadId, "rotation-recovery-decided-previous",
+                    cur.kind, cur.scope, cur.participants, needTakeover, nextEpoch,
+                    kb, KanataDurableTxControl.FaultInjector.NONE);
+        }
+        if (KanataDurableTxControl.STATE_DECISION.equals(cur.state)) {
+            if (!recoveryOwnerId.equals(cur.ownerId)) {
+                cur = KanataDurableTxControl.compareAndSetTransition(
+                        context, controlRoot, cur.txnId, recoveryOwnerId, cur.epoch,
+                        cur.sequence, cur.recordDigest,
+                        KanataDurableTxControl.STATE_DECISION, cur.decisionDirection,
+                        cur.abortOnly, cur.preparedDigest, cur.previousGeneration, cur.targetGeneration,
+                        cur.activeGenerationId, cur.inputDigest, cur.payloadId, "rotation-recovery-owner-takeover",
+                        cur.kind, cur.scope, cur.participants, true, cur.epoch + 1L,
+                        kb, KanataDurableTxControl.FaultInjector.NONE);
+            }
+            final KanataDurableTxControl.ControlRecord decisionCur = cur;
+            boolean toTarget = KanataDurableTxControl.DIR_TARGET.equals(decisionCur.decisionDirection);
+            KanataDurableTxControl.GenerationRegistration chosen = toTarget
+                    ? decisionCur.targetGeneration : decisionCur.previousGeneration;
+            String chosenGenId = (chosen != null && !chosen.absent) ? chosen.generationId : "";
+
+            KanataDurableTxControl.RecoveryCapability applyCap = KanataDurableTxControl.issueRecoveryCapability(
+                    context, controlRoot, decisionCur.txnId, "kanata", KanataDurableTxControl.OP_APPLY_GENERATION,
+                    chosenGenId, decisionCur.ownerId, decisionCur.epoch, KanataDurableTxControl.DEFAULT_CAPABILITY_TTL_MS, kb);
+
+            KanataDurableTxControl.executeRecoveryWriteWithCapability(
+                    context, controlRoot, applyCap, "kanata", KanataDurableTxControl.OP_APPLY_GENERATION, kb,
+                    () -> {
+                        if (toTarget) {
+                            File targetFile = KanataM6GenerationStore.targetRecoveryVerifierFile(controlRoot, decisionCur.txnId);
+                            if (targetFile.isFile()) {
+                                verifyTargetRecoveryVerifierBinding(controlRoot, decisionCur);
+                            }
+                            KanataM6GenerationStore.commitTargetRecoveryVerifier(
+                                    controlRoot, decisionCur.txnId, null, password, KanataDurableTxControl.FaultInjector.NONE);
+                        }
+                        return null;
+                    });
+
+            KanataM6GenerationStore.ActiveGenerationHealth health = null;
+            if (!chosenGenId.isEmpty()) {
+                KanataDurableTxControl.verifyGenerationMaterialsOnDisk(controlRoot, chosen);
+                health = KanataM6GenerationStore.openAndVerifyGeneration(controlRoot, chosenGenId, password);
+                KanataDurableTxControl.recordDecisionGenerationVerified(context, controlRoot, decisionCur, chosen, kb);
+            }
+
+            JSONObject finOut = executeFinalizeRotationTransaction(
+                    context, controlRoot, decisionCur.txnId, decisionCur.ownerId, decisionCur.epoch,
+                    decisionCur.sequence, decisionCur.recordDigest, decisionCur.preparedDigest, password,
+                    kb, KanataDurableTxControl.FaultInjector.NONE);
+
+            String cleanupError = "";
+            try {
+                executeCleanupRotationRetired(context, controlRoot, decisionCur.txnId, decisionCur.decisionDirection, kb);
+            } catch (Exception gcErr) {
+                cleanupError = extractErrorCode(gcErr);
+            }
+
+            finOut.put("recovered", true);
+            finOut.put("blocked", false);
+            finOut.put("convergedDirection", decisionCur.decisionDirection);
+            finOut.put("cleanupError", cleanupError);
+            if (health != null) {
+                finOut.put("activeHealth", health.toJson());
+            }
+            return finOut;
+        }
+        throw new KanataDurableTxControl.TxControlException("TX_CONTROL_UNKNOWN_STATE",
+                "Unexpected rotation recovery state: " + cur.state);
+    }
+
+    @PluginMethod
+    public void beginRotationGateAndDrain(PluginCall call) {
+        if (!requireActivated(call)) return;
+        recordCall("beginRotationGateAndDrain");
+        final String txnId = call.getString("txnId", "rot-" + UUID.randomUUID().toString().substring(0, 12));
+        final String ownerId = call.getString("ownerId", "ui-password-rotation");
+        final long epoch = call.getData().optLong("epoch", 1L);
+        final long expectedSeq = call.getData().optLong("expectedSeq", 0L);
+        final String expectedDigest = call.getString("expectedDigest", "");
+        final JSArray participantsArr = call.getArray("participants");
+        final List<String> participants = new ArrayList<>();
+        if (participantsArr != null) {
+            for (int i = 0; i < participantsArr.length(); i++) {
+                String p = participantsArr.optString(i, "");
+                if (!p.isEmpty()) participants.add(p);
+            }
+        }
+        WORKER.execute(() -> {
+            try {
+                KanataDurableTxControl.ControlRecord gated = executeBeginRotationGateAndDrain(
+                        getContext(), controlRoot(), txnId, ownerId, epoch, expectedSeq, expectedDigest,
+                        participants, KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
+                        TEST_GATE_FAULT_INJECTOR);
+                call.resolve(JSObject.fromJSONObject(gated.toSummaryJson()));
+            } catch (Exception e) {
+                call.reject(e.getMessage(), extractErrorCode(e));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void prepareRotationTransaction(PluginCall call) {
+        if (!requireActivated(call)) return;
+        recordCall("prepareRotationTransaction");
+        final String txnId = call.getString("txnId", "");
+        final String ownerId = call.getString("ownerId", "");
+        final long epoch = call.getData().optLong("epoch", 0L);
+        final long expectedSeq = call.getData().optLong("expectedSeq", 0L);
+        final String expectedDigest = call.getString("expectedDigest", "");
+        final String currentPassword = call.getString("currentPassword", "");
+        final String newPassword = call.getString("newPassword", "");
+        final String participantPayloadJson = call.getString("participantPayloadJson", "{}");
+        scrubSecrets(call);
+        WORKER.execute(() -> {
+            try {
+                JSONObject res = executePrepareRotationTransaction(
+                        getContext(), controlRoot(), txnId, ownerId, epoch, expectedSeq, expectedDigest,
+                        currentPassword, newPassword, participantPayloadJson,
+                        KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
+                        KanataDurableTxControl.FaultInjector.NONE);
+                call.resolve(JSObject.fromJSONObject(res));
+            } catch (Exception e) {
+                call.reject(e.getMessage(), extractErrorCode(e));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void commitRotationDecision(PluginCall call) {
+        if (!requireActivated(call)) return;
+        recordCall("commitRotationDecision");
+        final String txnId = call.getString("txnId", "");
+        final String ownerId = call.getString("ownerId", "");
+        final long epoch = call.getData().optLong("epoch", 0L);
+        final long expectedSeq = call.getData().optLong("expectedSeq", 0L);
+        final String expectedDigest = call.getString("expectedDigest", "");
+        final String preparedDigest = call.getString("preparedDigest", "");
+        final String direction = call.getString("direction", KanataDurableTxControl.DIR_TARGET);
+        final String currentPassword = call.getString("currentPassword", "");
+        scrubSecrets(call);
+        WORKER.execute(() -> {
+            try {
+                KanataDurableTxControl.ControlRecord decided = executeCommitRotationDecision(
+                        getContext(), controlRoot(), txnId, ownerId, epoch, expectedSeq, expectedDigest,
+                        preparedDigest, direction, currentPassword,
+                        KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
+                        KanataDurableTxControl.FaultInjector.NONE);
+                call.resolve(JSObject.fromJSONObject(decided.toSummaryJson()));
+            } catch (Exception e) {
+                call.reject(e.getMessage(), extractErrorCode(e));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void applyRotationTarget(PluginCall call) {
+        if (!requireActivated(call)) return;
+        recordCall("applyRotationTarget");
+        final String txnId = call.getString("txnId", "");
+        final String ownerId = call.getString("ownerId", "");
+        final long epoch = call.getData().optLong("epoch", 0L);
+        final String newPassword = call.getString("newPassword", "");
+        scrubSecrets(call);
+        WORKER.execute(() -> {
+            try {
+                JSONObject applied = executeApplyRotationTarget(
+                        getContext(), controlRoot(), txnId, ownerId, epoch, newPassword,
+                        KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
+                        KanataDurableTxControl.FaultInjector.NONE);
+                call.resolve(JSObject.fromJSONObject(applied));
+            } catch (Exception e) {
+                call.reject(e.getMessage(), extractErrorCode(e));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void finalizeRotationTransaction(PluginCall call) {
+        if (!requireActivated(call)) return;
+        recordCall("finalizeRotationTransaction");
+        final String txnId = call.getString("txnId", "");
+        final String ownerId = call.getString("ownerId", "");
+        final long epoch = call.getData().optLong("epoch", 0L);
+        final long expectedSeq = call.getData().optLong("expectedSeq", 0L);
+        final String expectedDigest = call.getString("expectedDigest", "");
+        final String preparedDigest = call.getString("preparedDigest", "");
+        final String password = call.getString("password", "");
+        scrubSecrets(call);
+        WORKER.execute(() -> {
+            try {
+                JSONObject fin = executeFinalizeRotationTransaction(
+                        getContext(), controlRoot(), txnId, ownerId, epoch, expectedSeq, expectedDigest,
+                        preparedDigest, password,
+                        KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
+                        KanataDurableTxControl.FaultInjector.NONE);
+                call.resolve(JSObject.fromJSONObject(fin));
+            } catch (Exception e) {
+                call.reject(e.getMessage(), extractErrorCode(e));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void cleanupRotationRetired(PluginCall call) {
+        if (!requireActivated(call)) return;
+        recordCall("cleanupRotationRetired");
+        final String txnId = call.getString("txnId", "");
+        final String direction = call.getString("direction", "");
+        WORKER.execute(() -> {
+            try {
+                JSONObject cleaned = executeCleanupRotationRetired(
+                        getContext(), controlRoot(), txnId, direction,
+                        KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE);
+                call.resolve(JSObject.fromJSONObject(cleaned));
+            } catch (Exception e) {
+                call.reject(e.getMessage(), extractErrorCode(e));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void recoverRotationAuthoritative(PluginCall call) {
+        if (!requireActivated(call)) return;
+        recordCall("recoverRotationAuthoritative");
+        final String password = call.getString("password", "");
+        final String ownerId = call.getString("ownerId", "cold-start-rotation-recovery");
+        scrubSecrets(call);
+        WORKER.execute(() -> {
+            try {
+                JSONObject res = executeRecoverRotationAuthoritative(
+                        getContext(), controlRoot(), password, ownerId,
+                        KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE);
+                call.resolve(JSObject.fromJSONObject(res));
+            } catch (Exception e) {
+                call.reject(e.getMessage(), extractErrorCode(e));
+            }
+        });
     }
 }

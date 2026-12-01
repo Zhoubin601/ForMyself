@@ -66,6 +66,7 @@ public final class KanataDurableWriterPlugin extends Plugin {
     public void setPreference(PluginCall call) {
         final String key = call.getString("key");
         final String value = call.getString("value");
+        final JSObject exclusiveTx = call.getObject("exclusiveTx");
         if (key == null) {
             call.reject("Must provide key", "INVALID_ARGUMENT");
             return;
@@ -73,13 +74,29 @@ public final class KanataDurableWriterPlugin extends Plugin {
         WORKER.execute(() -> {
             try {
                 File root = KanataDurableTxControl.effectiveControlRoot(getContext());
-                KanataDurableWriterCoordinator.commitSharedPreferencesUnderFence(
-                        getContext(),
-                        root,
-                        "preference:set:" + key,
-                        CAPACITOR_STORAGE_GROUP,
-                        false,
-                        editor -> editor.putString(key, value));
+                if (exclusiveTx != null) {
+                    String txnId = exclusiveTx.getString("txnId", "");
+                    String ownerId = exclusiveTx.getString("ownerId", "");
+                    long epoch = exclusiveTx.optLong("epoch", 0L);
+                    KanataDurableWriterCoordinator.commitSharedPreferencesForExclusiveTx(
+                            getContext(),
+                            root,
+                            txnId,
+                            ownerId,
+                            epoch,
+                            "preference:exclusive-set:" + key,
+                            CAPACITOR_STORAGE_GROUP,
+                            false,
+                            editor -> editor.putString(key, value));
+                } else {
+                    KanataDurableWriterCoordinator.commitSharedPreferencesUnderFence(
+                            getContext(),
+                            root,
+                            "preference:set:" + key,
+                            CAPACITOR_STORAGE_GROUP,
+                            false,
+                            editor -> editor.putString(key, value));
+                }
                 call.resolve();
             } catch (Exception e) {
                 call.reject(e.getMessage(), extractCode(e));
@@ -90,6 +107,7 @@ public final class KanataDurableWriterPlugin extends Plugin {
     @PluginMethod
     public void removePreference(PluginCall call) {
         final String key = call.getString("key");
+        final JSObject exclusiveTx = call.getObject("exclusiveTx");
         if (key == null) {
             call.reject("Must provide key", "INVALID_ARGUMENT");
             return;
@@ -97,13 +115,29 @@ public final class KanataDurableWriterPlugin extends Plugin {
         WORKER.execute(() -> {
             try {
                 File root = KanataDurableTxControl.effectiveControlRoot(getContext());
-                KanataDurableWriterCoordinator.commitSharedPreferencesUnderFence(
-                        getContext(),
-                        root,
-                        "preference:remove:" + key,
-                        CAPACITOR_STORAGE_GROUP,
-                        false,
-                        editor -> editor.remove(key));
+                if (exclusiveTx != null) {
+                    String txnId = exclusiveTx.getString("txnId", "");
+                    String ownerId = exclusiveTx.getString("ownerId", "");
+                    long epoch = exclusiveTx.optLong("epoch", 0L);
+                    KanataDurableWriterCoordinator.commitSharedPreferencesForExclusiveTx(
+                            getContext(),
+                            root,
+                            txnId,
+                            ownerId,
+                            epoch,
+                            "preference:exclusive-remove:" + key,
+                            CAPACITOR_STORAGE_GROUP,
+                            false,
+                            editor -> editor.remove(key));
+                } else {
+                    KanataDurableWriterCoordinator.commitSharedPreferencesUnderFence(
+                            getContext(),
+                            root,
+                            "preference:remove:" + key,
+                            CAPACITOR_STORAGE_GROUP,
+                            false,
+                            editor -> editor.remove(key));
+                }
                 call.resolve();
             } catch (Exception e) {
                 call.reject(e.getMessage(), extractCode(e));
@@ -114,11 +148,21 @@ public final class KanataDurableWriterPlugin extends Plugin {
     @PluginMethod
     public void acquireCredentialWriteLease(PluginCall call) {
         final String scope = call.getString("scope", "credential");
+        final JSObject exclusiveTx = call.getObject("exclusiveTx");
         WORKER.execute(() -> {
             try {
                 File root = KanataDurableTxControl.effectiveControlRoot(getContext());
-                KanataDurableWriterCoordinator.WriterLease lease =
-                        KanataDurableWriterCoordinator.acquireCredentialLease(getContext(), root, "credential:" + scope);
+                KanataDurableWriterCoordinator.WriterLease lease;
+                if (exclusiveTx != null) {
+                    String txnId = exclusiveTx.getString("txnId", "");
+                    String ownerId = exclusiveTx.getString("ownerId", "");
+                    long epoch = exclusiveTx.optLong("epoch", 0L);
+                    lease = KanataDurableWriterCoordinator.acquireExclusiveCredentialLease(
+                            getContext(), root, txnId, ownerId, epoch, "credential:" + scope);
+                } else {
+                    lease = KanataDurableWriterCoordinator.acquireCredentialLease(
+                            getContext(), root, "credential:" + scope);
+                }
                 JSObject out = new JSObject();
                 out.put("leaseId", lease.leaseId);
                 out.put("scope", lease.scope);

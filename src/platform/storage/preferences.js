@@ -32,6 +32,14 @@ export function createPreferenceStorage(
 ) {
   let mutationChain = Promise.resolve()
 
+  const withNativeTxOptions = (options, leaseOrToken) => {
+    const exclusiveTx = typeof admission.getExclusiveNativeTxContext === 'function'
+      ? admission.getExclusiveNativeTxContext(leaseOrToken)
+      : null
+    if (!exclusiveTx) return options
+    return { ...options, exclusiveTx }
+  }
+
   const enqueueMutation = (label, operation, leaseOrToken = null) => {
     let lease
     try {
@@ -62,14 +70,14 @@ export function createPreferenceStorage(
     set(options, leaseOrToken = null) {
       return enqueueMutation(
         `set:${options?.key || ''}`,
-        () => driver.set(options),
+        lease => driver.set(withNativeTxOptions(options, lease)),
         leaseOrToken,
       )
     },
     remove(options, leaseOrToken = null) {
       return enqueueMutation(
         `remove:${options?.key || ''}`,
-        () => driver.remove(options),
+        lease => driver.remove(withNativeTxOptions(options, lease)),
         leaseOrToken,
       )
     },

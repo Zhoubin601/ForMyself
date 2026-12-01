@@ -123,9 +123,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Stock GitHub Actions android-30;google_apis ships legacy WebView 83.0.4103.106 (26/28 PASS;
-        # Capacitor 8 bridge injection requires modern WebView; local API 30 w/ WebView 113 passes 28/28).
-        # CI matrix covers dual modern API levels (33 + 34) for full 28/28 M6 regression + benchmarks.
+        # Stock GitHub Actions android-30;google_apis ships legacy WebView 83.0.4103.106
+        # (Capacitor 8 bridge injection requires modern WebView).
+        # CI matrix covers dual modern API levels (33 + 34) for full M6-01~M6-05 regression + benchmarks,
+        # while m6-native-legacy-android covers API 24 + 25 Native suites (with WebView 52 disclosure).
         api-level: [33, 34]
     steps:
       - uses: actions/checkout@v4
@@ -174,6 +175,57 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: m6-synthetic-api${{ matrix.api-level }}-reports
+          path: |
+            android/app/build/outputs/androidTest-results/connected/
+            android/app/build/reports/androidTests/connected/
+            docs/qa/kanata-sqlite-m6/ci-artifacts/api-${{ matrix.api-level }}/
+
+  m6-native-legacy-android:
+    if: github.ref != 'refs/heads/m5/json-archive-migration'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # M6-05 Native-only compatibility verification on API 24 & 25 (stock WebView 52 Bridge restriction preserved per contract).
+        api-level: [24, 25]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - name: Enable KVM for isolated device tests
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+      - run: npm ci
+      - run: npm run build
+      - run: npx cap sync android
+      - name: Run M6 Native-Only Compatibility Suite (API ${{ matrix.api-level }})
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          target: default
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -memory 3072 -cores 2 -accel on -skin 720x1600
+          script: bash docs/qa/kanata-sqlite-m6/run-m6-ci.sh ${{ matrix.api-level }} native-only
+      - name: Upload M6 Native Legacy CI Artifacts (API ${{ matrix.api-level }})
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m6-native-api${{ matrix.api-level }}-reports
           path: |
             android/app/build/outputs/androidTest-results/connected/
             android/app/build/reports/androidTests/connected/

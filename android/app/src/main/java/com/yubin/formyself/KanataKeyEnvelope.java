@@ -119,6 +119,30 @@ final class KanataKeyEnvelope {
         } finally { Arrays.fill(generated, (byte) 0); }
     }
 
+    /**
+     * M6-04 same-DEK KEK rewrap: wraps the caller-supplied existing 32-byte DEK under a fresh
+     * v1 header (new random 16-byte salt & 12-byte GCM nonce) and new 32-byte KEK, persists via
+     * AtomicFile + fsync, and independently reads back & unwraps to prove byte-identical DEK.
+     * Never generates a new DEK and never alters the SQLCipher database key.
+     */
+    static byte[] rewrap(AtomicFile file, JSONObject header, byte[] existingDek, byte[] newKek) throws Exception {
+        if (file == null || header == null || existingDek == null || existingDek.length != 32
+                || newKek == null || newKek.length != 32) {
+            throw new IOException("INVALID_REWRAP_ARGUMENTS");
+        }
+        byte[] dekCopy = Arrays.copyOf(existingDek, 32);
+        try {
+            header.put("ciphertext", encode(crypt(Cipher.ENCRYPT_MODE, newKek, header, dekCopy)));
+            writeVerified(file, header.toString().getBytes(StandardCharsets.UTF_8));
+            byte[] verified = unwrap(newKek, readHeader(file));
+            if (MessageDigest.isEqual(dekCopy, verified)) return verified;
+            Arrays.fill(verified, (byte) 0);
+            throw new IOException("REWRAP_READBACK_DEK_MISMATCH");
+        } finally {
+            Arrays.fill(dekCopy, (byte) 0);
+        }
+    }
+
     static void decodeKek(String text, byte[] result) throws IOException {
         if (text == null || text.length() != 64 || result.length != 32) throw new IOException();
         for (int i = 0; i < result.length; i++) {

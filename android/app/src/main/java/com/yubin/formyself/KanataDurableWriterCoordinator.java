@@ -491,6 +491,178 @@ public final class KanataDurableWriterCoordinator {
     }
 
     /**
+     * Execute an exclusive control-plane transaction write (e.g. M6-04 dual-slot rotation / recovery)
+     * while ordinary writer admission is CLOSED.
+     *
+     * Security guarantee:
+     * - Uninitialized ordinary APKs (controlRoot absent) delegate cleanly to executeFencedOrdinaryWrite.
+     * - Initialized control roots require cryptographic verification under control.lock via
+     *   KanataDurableTxControl.issueRecoveryCapability + executeRecoveryWriteWithCapability binding
+     *   (txnId, ownerId, epoch) to the persisted HMAC-authenticated authoritative head.
+     * - Any ordinary write without valid (txnId, ownerId, epoch), or any stale epoch / competing owner,
+     *   is strictly rejected.
+     */
+    public static <T> T executeExclusiveTxWrite(
+            Context context,
+            File controlRoot,
+            String txnId,
+            String ownerId,
+            long epoch,
+            String scope,
+            boolean blockOnLegacyPending,
+            KanataDurableTxControl.LockedWork<T> work) throws Exception {
+        File root = controlRoot != null ? controlRoot : KanataDurableTxControl.effectiveControlRoot(context);
+        int rootMode = safeLstatMode(root);
+        if (rootMode == 0) {
+            return executeFencedOrdinaryWrite(context, root, scope, blockOnLegacyPending, work);
+        }
+        if (!OsConstants.S_ISDIR(rootMode)) {
+            throw new KanataDurableTxControl.TxControlException("TX_CONTROL_CORRUPT", "Control root is not a directory");
+        }
+        if (txnId == null || txnId.isEmpty() || ownerId == null || ownerId.isEmpty() || epoch <= 0L) {
+            throw KanataDurableTxControl.TxControlException.withExactCodeMessage(
+                    "RECOVERY_CAPABILITY_BINDING_FAILED",
+                    "Missing exclusive transaction binding (txnId/ownerId/epoch) for " + scope);
+        }
+        KanataDurableTxControl.KeyBackend kb = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        try {
+            KanataDurableTxControl.RecoveryCapability cap = KanataDurableTxControl.issueRecoveryCapability(
+                    context,
+                    root,
+                    txnId,
+                    "exclusive-tx-writer",
+                    "EXCLUSIVE_TX_WRITE",
+                    "",
+                    ownerId,
+                    epoch,
+                    30_000L,
+                    kb);
+            return KanataDurableTxControl.executeRecoveryWriteWithCapability(
+                    context,
+                    root,
+                    cap,
+                    "exclusive-tx-writer",
+                    "EXCLUSIVE_TX_WRITE",
+                    kb,
+                    work);
+        } catch (KanataDurableTxControl.TxControlException e) {
+            // Post-FINALIZED cleanup phase: head is already FINALIZED and matches this exact (txnId, ownerId, epoch).
+            if ("RECOVERY_CAPABILITY_NO_ACTIVE_TX".equals(e.code)) {
+                KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
+                        context, root, kb, KanataDurableTxControl.FaultInjector.NONE);
+                if (st.initialized && !st.blocked && st.headRecord != null
+                        && KanataDurableTxControl.STATE_FINALIZED.equals(st.headRecord.state)
+                        && txnId.equals(st.headRecord.txnId)
+                        && ownerId.equals(st.headRecord.ownerId)
+                        && st.headRecord.epoch == epoch) {
+                    return executeFencedOrdinaryWrite(context, root, scope, blockOnLegacyPending, work);
+                }
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * Commit SharedPreferences inside an authorized exclusive transaction (rotation/recovery) while
+     * ordinary writer admission is CLOSED.
+     */
+    public static void commitSharedPreferencesForExclusiveTx(
+            Context context,
+            File controlRoot,
+            String txnId,
+            String ownerId,
+            long epoch,
+            String scope,
+            String prefsName,
+            boolean blockOnLegacyPending,
+            SharedPrefsEdit edit) throws Exception {
+        executeExclusiveTxWrite(context, controlRoot, txnId, ownerId, epoch, scope, blockOnLegacyPending, () -> {
+            SharedPreferences prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE);
+            SharedPreferences.Editor editor = prefs.edit();
+            edit.apply(editor);
+            commitEditorChecked(editor, prefsName, scope);
+            return null;
+        });
+    }
+
+    /**
+     * Acquire a tracked Native WriterLease for SecureCredentials during an authorized exclusive
+     * transaction (e.g. biometric binding refresh during M6-04 rotation) while ordinary writers
+     * remain strictly blocked.
+     */
+    public static WriterLease acquireExclusiveCredentialLease(
+            Context context,
+            File controlRoot,
+            String txnId,
+            String ownerId,
+            long epoch,
+            String scope) throws KanataDurableTxControl.TxControlException {
+        File root = controlRoot != null ? controlRoot : KanataDurableTxControl.effectiveControlRoot(context);
+        int rootMode;
+        try {
+            rootMode = safeLstatMode(root);
+        } catch (Exception e) {
+            throw new KanataDurableTxControl.TxControlException("TX_CONTROL_BLOCKED", "Unable to inspect control root", e);
+        }
+        if (rootMode == 0) {
+            return acquireCredentialLease(context, root, scope);
+        }
+        if (!OsConstants.S_ISDIR(rootMode)) {
+            throw new KanataDurableTxControl.TxControlException("TX_CONTROL_CORRUPT", "Control root is not a directory");
+        }
+        if (txnId == null || txnId.isEmpty() || ownerId == null || ownerId.isEmpty() || epoch <= 0L) {
+            throw KanataDurableTxControl.TxControlException.withExactCodeMessage(
+                    "RECOVERY_CAPABILITY_BINDING_FAILED",
+                    "Missing exclusive transaction binding for credential lease");
+        }
+        KanataDurableTxControl.KeyBackend kb = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        String boundActiveGen = "";
+        try {
+            KanataDurableTxControl.RecoveryCapability cap = KanataDurableTxControl.issueRecoveryCapability(
+                    context, root, txnId, "exclusive-tx-writer", "EXCLUSIVE_TX_WRITE", "",
+                    ownerId, epoch, DEFAULT_CREDENTIAL_LEASE_TTL_MS, kb);
+            KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
+                    context, root, kb, KanataDurableTxControl.FaultInjector.NONE);
+            if (st.headRecord != null && st.headRecord.activeGenerationId != null) {
+                boundActiveGen = st.headRecord.activeGenerationId;
+            }
+            // Verify cap is still valid before binding.
+            if (cap == null || cap.macHex == null || cap.macHex.isEmpty()) {
+                throw new KanataDurableTxControl.TxControlException("RECOVERY_CAPABILITY_REQUIRED", "Invalid capability");
+            }
+        } catch (KanataDurableTxControl.TxControlException e) {
+            if ("RECOVERY_CAPABILITY_NO_ACTIVE_TX".equals(e.code)) {
+                KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
+                        context, root, kb, KanataDurableTxControl.FaultInjector.NONE);
+                if (st.initialized && !st.blocked && st.headRecord != null
+                        && KanataDurableTxControl.STATE_FINALIZED.equals(st.headRecord.state)
+                        && txnId.equals(st.headRecord.txnId)
+                        && ownerId.equals(st.headRecord.ownerId)
+                        && st.headRecord.epoch == epoch) {
+                    return acquireCredentialLease(context, root, scope);
+                }
+            }
+            throw e;
+        }
+        STATE_LOCK.lock();
+        try {
+            String leaseId = "nwx-" + UUID.randomUUID();
+            WriterLease lease = new WriterLease(
+                    leaseId,
+                    scope != null ? scope : "exclusive_credential",
+                    ownerId,
+                    boundActiveGen,
+                    epoch,
+                    barrierEpoch,
+                    DEFAULT_CREDENTIAL_LEASE_TTL_MS);
+            ACTIVE_LEASES.put(leaseId, lease);
+            return lease;
+        } finally {
+            STATE_LOCK.unlock();
+        }
+    }
+
+    /**
      * Same as commitSharedPreferencesUnderFence, for callers already holding an active WriterLease.
      * Package-private and validates the caller's live WriterLease before entering control.lock.
      */

@@ -4,6 +4,7 @@ import { useSettingsStore } from '../../stores/settings.js'
 import { useProtectedAccessStore } from '../../stores/protectedAccess.js'
 import { appAlert, appToast } from '../../services/uiFeedback'
 import { changeMasterPasswordTransaction } from '../../services/masterPasswordChange.js'
+import { getSharedMasterPasswordRotationCoordinator } from '../../application/masterPasswordRotationCoordinator.js'
 
 export function useSecuritySettings() {
 
@@ -37,18 +38,35 @@ export function useSecuritySettings() {
 
   // --- 安全 ---
   const passwordChangeBusy = ref(false)
+  const rotationCoordinator = getSharedMasterPasswordRotationCoordinator({
+    authStore,
+    getProtectedParticipants: () => protectedAccess.rotationParticipants(),
+    drainApplicationStores: () => protectedAccess.flushPendingWrites?.() ?? Promise.resolve(),
+  })
   const applyPasswordChange = async () => {
     if (passwordChangeBusy.value) return false
     passwordChangeBusy.value = true
     const requestedPassword = newPwdInput.value
     try {
       return await protectedAccess.runOperation(protectedAccess.moduleIds, async (currentPassword, session) => {
-        const result = await changeMasterPasswordTransaction({
-          currentPassword,
-          newPassword: requestedPassword,
-          reencryptors: await protectedAccess.reencryptors(),
-          commit: password => authStore.commitPasswordChange(password, session)
-        })
+        if (session !== authStore.sessionRevision) return false
+        const dualSlotParticipants = typeof protectedAccess.rotationParticipants === 'function'
+          ? await protectedAccess.rotationParticipants()
+          : []
+        const canUseDualSlot = dualSlotParticipants.length === protectedAccess.moduleIds.length
+          && typeof authStore.preparePasswordRotation === 'function'
+        const result = canUseDualSlot
+          ? await rotationCoordinator.rotate({
+              currentPassword,
+              newPassword: requestedPassword,
+              sessionRevision: session,
+            })
+          : await changeMasterPasswordTransaction({
+              currentPassword,
+              newPassword: requestedPassword,
+              reencryptors: await protectedAccess.reencryptors(),
+              commit: password => authStore.commitPasswordChange(password, session)
+            })
         if (result.biometricAttempted && !result.biometricReady) {
           appToast('主密码已更新；生物快捷解锁未启用，请下次用主密码解锁', { duration: 3600 })
         } else {

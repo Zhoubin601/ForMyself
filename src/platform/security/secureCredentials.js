@@ -31,12 +31,17 @@ export function createSecureCredentials({
   const withCredentialWriteBarrier = async (scope, leaseOrToken, action) => (
     admission.withWriteLease(
       { scope: 'secure_credentials', label: scope, token: leaseOrToken },
-      async () => {
+      async activeLease => {
         const writer = resolveNativeWriter()
         if (!writer || typeof writer.acquireCredentialWriteLease !== 'function') {
           return action(null)
         }
-        const nativeLease = await writer.acquireCredentialWriteLease({ scope })
+        const exclusiveTx = typeof admission.getExclusiveNativeTxContext === 'function'
+          ? admission.getExclusiveNativeTxContext(activeLease)
+          : null
+        const nativeLease = await writer.acquireCredentialWriteLease(
+          exclusiveTx ? { scope, exclusiveTx } : { scope },
+        )
         if (!nativeLease || typeof nativeLease.leaseId !== 'string' || !nativeLease.leaseId) {
           throw Object.assign(new Error('NATIVE_CREDENTIAL_LEASE_INVALID'), { code: 'WRITER_ADMISSION_CLOSED' })
         }
@@ -69,6 +74,17 @@ export function createSecureCredentials({
           accessControl: AccessControl.BIOMETRY_CURRENT_SET
         })
       })
+    },
+    async deleteMasterPassword(leaseOrToken = null) {
+      if (!isNative() || typeof biometric?.deleteCredentials !== 'function') return false
+      try {
+        await withCredentialWriteBarrier('master_password_delete', leaseOrToken, async () => {
+          await biometric.deleteCredentials({ server: MASTER_PASSWORD_CREDENTIAL })
+        })
+        return true
+      } catch {
+        return false
+      }
     },
     async getMasterPassword(options = {}) {
       nativeOnly()

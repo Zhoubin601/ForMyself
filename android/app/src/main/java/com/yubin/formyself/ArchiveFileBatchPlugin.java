@@ -16,6 +16,7 @@ public class ArchiveFileBatchPlugin extends Plugin {
             executor.execute(() -> {
                 try {
                     org.json.JSONArray ops = call.getArray("operations");
+                    JSObject exclusiveTx = call.getObject("exclusiveTx");
                     boolean hasMutation = false;
                     if (ops != null) {
                         for (int i = 0; i < ops.length(); i++) {
@@ -25,12 +26,28 @@ public class ArchiveFileBatchPlugin extends Plugin {
                     }
                     JSObject result = new JSObject();
                     if (hasMutation) {
-                        org.json.JSONArray executed = KanataDurableWriterCoordinator.executeFencedOrdinaryWrite(
-                                getContext(),
-                                KanataDurableTxControl.effectiveControlRoot(getContext()),
-                                "archive_file_batch:execute",
-                                false,
-                                () -> ArchiveFileBatchStore.execute(getContext().getFilesDir(), ops));
+                        org.json.JSONArray executed;
+                        if (exclusiveTx != null) {
+                            String txnId = exclusiveTx.getString("txnId", "");
+                            String ownerId = exclusiveTx.getString("ownerId", "");
+                            long epoch = exclusiveTx.optLong("epoch", 0L);
+                            executed = KanataDurableWriterCoordinator.executeExclusiveTxWrite(
+                                    getContext(),
+                                    KanataDurableTxControl.effectiveControlRoot(getContext()),
+                                    txnId,
+                                    ownerId,
+                                    epoch,
+                                    "archive_file_batch:exclusive_execute",
+                                    false,
+                                    () -> ArchiveFileBatchStore.execute(getContext().getFilesDir(), ops));
+                        } else {
+                            executed = KanataDurableWriterCoordinator.executeFencedOrdinaryWrite(
+                                    getContext(),
+                                    KanataDurableTxControl.effectiveControlRoot(getContext()),
+                                    "archive_file_batch:execute",
+                                    false,
+                                    () -> ArchiveFileBatchStore.execute(getContext().getFilesDir(), ops));
+                        }
                         result.put("results", executed);
                     } else {
                         result.put("results", ArchiveFileBatchStore.execute(getContext().getFilesDir(), ops));

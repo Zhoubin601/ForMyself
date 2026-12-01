@@ -168,12 +168,16 @@ export const createProtectedAccessStore = (registry = protectedModules, id = 'pr
   }
 
   const reencryptors = async () => Promise.all(registry.ids.map(async id => (await runtime(id)).reencrypt))
+  const rotationParticipants = async () => {
+    const resolved = await Promise.all(registry.ids.map(id => runtime(id)))
+    return resolved.map(target => target.rotationParticipant).filter(Boolean)
+  }
   const getRuntimeStore = async id => (await runtime(id)).store
 
   const persistenceIssues = computed(() => registry.ids.flatMap(id => status[id] === 'ready' && stores[id]?.saveError
     ? [{ id, message: stores[id].saveError, action: '重试保存', retry: () => stores[id].flush() }] : []))
 
-  return { persistenceIssues, moduleIds: registry.ids, reencryptors, getRuntimeStore, prepareRecovery, status, revision, recoveryRequired, releaseError, authenticated, authenticate, ensureModule, ensureModules, runOperation }
+  return { persistenceIssues, moduleIds: registry.ids, reencryptors, rotationParticipants, getRuntimeStore, prepareRecovery, status, revision, recoveryRequired, releaseError, authenticated, authenticate, ensureModule, ensureModules, runOperation }
 })
 
 export const useProtectedAccessStore = createProtectedAccessStore()
