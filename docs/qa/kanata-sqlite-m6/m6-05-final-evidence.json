@@ -1,0 +1,70 @@
+{
+  "schemaVersion": "m6-05-final-evidence-v1",
+  "taskId": "KANATA-M6-MASTER-EXECUTION-2026-11-30",
+  "stage": "M6-05",
+  "generatedAt": "2026-12-01T13:06:00+08:00",
+  "repository": "Zhoubin601/ForMyself",
+  "branch": "m6/04-05-completion",
+  "finalImplementationCommitSha": "3998101c826c1e31edbcfa46b072f5bff9532978",
+  "finalState": "READY_FOR_GPT62_REVIEW",
+  "remoteCiRunId": 46573842681,
+  "compatibilityMatrix": {
+    "jsSuite": "tests/kanataM605CompatAndKdf.test.js",
+    "testsPassed": 5,
+    "testsFailed": 0,
+    "fullBackupV1ToV12": "PASS",
+    "fullBackupV13ReplaceOnly": "PASS",
+    "fullBackupMergeModeRejected": "PASS",
+    "kanataChatBackupV1": "PASS",
+    "legacyChatBackupRejected": "PASS",
+    "kpb1V1FrozenWireContract": "PASS",
+    "schema001To005And53TablesFrozen": true,
+    "schema005Fingerprint": "8d4ede29039ca2958146250e618ee78e76163490e47eeaaab74b02dde852f39a"
+  },
+  "kdfProfile0001Matrix": {
+    "productionProfile": "0x0001",
+    "syntheticProfile": "0xff01",
+    "profileIsolated": true,
+    "iterations": 600000,
+    "webStrictUtf8AndKatMatch": true,
+    "crossApiEdgeDigestsIdentical": true,
+    "edgeDigests": {
+      "asciiHex": "05b2faa5462667bf94fd6825c0136119f8b162c140a3bc9d369c4bfa134da921",
+      "chineseHex": "fd83db5d32c1d74390036c91ebbe01e823fced7f7dd7ea04f2e404139f34350a",
+      "astralHex": "9b2ed4eff89593731aa88cee470ac1c6d02bfcc423035e3757021ce22fd2ddf7",
+      "nfcHex": "62a1ffb614603d0944366b77b24aa5a7fd4d4cf985cb077f175967bc0b8eacc5",
+      "nfdHex": "d31cbf43c56a5d0f5d3a8e8b0b8d4194ede77d3a1e422a14f1b16da50ae917ac",
+      "bomHex": "64662d24327016a6e4d88f55d395c2d34be3d7a4b59f720e61595ef9265cfa03"
+    },
+    "androidResults": {
+      "24": { "provider": "AndroidOpenSSL", "katMatch": true, "cold600kMs": 485, "warm600kMs": 492, "cancelLatencyMs": 0, "boundary1024Pass1025Reject": true, "status": "PASS" },
+      "25": { "provider": "AndroidOpenSSL", "katMatch": true, "cold600kMs": 367, "warm600kMs": 385, "cancelLatencyMs": 0, "boundary1024Pass1025Reject": true, "status": "PASS" },
+      "33": { "provider": "AndroidOpenSSL", "katMatch": true, "cold600kMs": 289, "warm600kMs": 293, "cancelLatencyMs": 0, "boundary1024Pass1025Reject": true, "status": "PASS" },
+      "34": { "provider": "AndroidOpenSSL", "katMatch": true, "cold600kMs": 2214, "warm600kMs": 2205, "cancelLatencyMs": 2, "boundary1024Pass1025Reject": true, "status": "PASS" }
+    }
+  },
+  "androidOsBackupAndFailClosedIsolation": {
+    "controlRootInNoBackupFilesDir": true,
+    "fullBackupContentXml": "android/app/src/main/res/xml/backup_rules.xml",
+    "dataExtractionRulesXml": "android/app/src/main/res/xml/data_extraction_rules.xml",
+    "excludedPathsVerified": [
+      "file:formyself",
+      "file:kanata-tx-control-v1",
+      "file:spool",
+      "sharedpref:CapacitorStorage.xml",
+      "sharedpref:NativeBiometricSharedPreferences.xml",
+      "sharedpref:.",
+      "database:."
+    ],
+    "tamperedHeadBlocked": true,
+    "signedUnknownProtocolVersion999Blocked": true,
+    "signedUnknownStateBlocked": true,
+    "signedMissingActiveGenerationBlocked": true,
+    "missingKeystoreKeyReasonCode": "TX_CONTROL_KEY_UNAVAILABLE",
+    "realKpb1EngineRejectedUnknownVersionProfileScopeReserved": true
+  },
+  "platformRestrictionsAndDisclosures": {
+    "api24And25WebView52": "Stock AOSP WebView 52.0.2743.100 on Android API 24/25 is below Capacitor 8 Bridge floor; API 24/25 execute 12 Native classes (47/47 PASS, excluding WebView bridge classes and Fix02#p1_03), while API 33/34 execute all 22 classes (85/85 PASS) including full WebView Bridge E2E.",
+    "physicalPowerLoss": "Not automated in emulator CI; separate OS process SIGKILL and write/fsync/rename/dirFsync/readback fault injections are verified."
+  }
+}
