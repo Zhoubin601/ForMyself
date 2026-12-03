@@ -1,17 +1,22 @@
 {
-  "schemaVersion": "m6-05-final-evidence-v1",
-  "taskId": "KANATA-M6-MASTER-EXECUTION-2026-11-30",
+  "schemaVersion": "m6-05-final-evidence-v2",
+  "taskId": "KANATA-M6-RV-02",
   "stage": "M6-05",
-  "generatedAt": "2026-12-01T13:06:00+08:00",
+  "generatedAt": "2026-12-03T12:25:00+08:00",
   "repository": "Zhoubin601/ForMyself",
   "branch": "m6/04-05-completion",
-  "finalImplementationCommitSha": "3998101c826c1e31edbcfa46b072f5bff9532978",
+  "finalImplementationCommitSha": "363743b9c83c52bea06552b96d1cb35fd57e1f07",
   "finalState": "READY_FOR_GPT62_REVIEW",
-  "remoteCiRunId": 46573842681,
+  "remoteCiRunId": 47028402948,
   "compatibilityMatrix": {
     "jsSuite": "tests/kanataM605CompatAndKdf.test.js",
-    "testsPassed": 5,
+    "testsPassed": 7,
     "testsFailed": 0,
+    "historicalFixtureManifest": "docs/qa/kanata-sqlite-m6/fixtures/manifest.json",
+    "historicalFixtureCount": 13,
+    "historicalFullBackupVersionsExtractedFromGit": [1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+    "fullBackupV4Status": "NOT_PRESENT_IN_GIT_HISTORY_TESTED_VIA_EXTERNAL_INLINE_V4",
+    "historicalKanataChatBackupVersionsExtractedFromGit": [1],
     "fullBackupV1ToV12": "PASS",
     "fullBackupV13ReplaceOnly": "PASS",
     "fullBackupMergeModeRejected": "PASS",
@@ -37,10 +42,10 @@
       "bomHex": "64662d24327016a6e4d88f55d395c2d34be3d7a4b59f720e61595ef9265cfa03"
     },
     "androidResults": {
-      "24": { "provider": "AndroidOpenSSL", "katMatch": true, "cold600kMs": 485, "warm600kMs": 492, "cancelLatencyMs": 0, "boundary1024Pass1025Reject": true, "status": "PASS" },
-      "25": { "provider": "AndroidOpenSSL", "katMatch": true, "cold600kMs": 367, "warm600kMs": 385, "cancelLatencyMs": 0, "boundary1024Pass1025Reject": true, "status": "PASS" },
-      "33": { "provider": "AndroidOpenSSL", "katMatch": true, "cold600kMs": 289, "warm600kMs": 293, "cancelLatencyMs": 0, "boundary1024Pass1025Reject": true, "status": "PASS" },
-      "34": { "provider": "AndroidOpenSSL", "katMatch": true, "cold600kMs": 2214, "warm600kMs": 2205, "cancelLatencyMs": 2, "boundary1024Pass1025Reject": true, "status": "PASS" }
+      "24": { "provider": "AndroidOpenSSL", "katMatch": true, "cold600kMs": 770, "warm600kMs": 762, "cancelLatencyMs": 0, "boundary1024Pass1025Reject": true, "status": "PASS" },
+      "25": { "provider": "AndroidOpenSSL", "katMatch": true, "cold600kMs": 616, "warm600kMs": 621, "cancelLatencyMs": 0, "boundary1024Pass1025Reject": true, "status": "PASS" },
+      "33": { "provider": "AndroidOpenSSL", "katMatch": true, "cold600kMs": 842, "warm600kMs": 550, "cancelLatencyMs": 0, "boundary1024Pass1025Reject": true, "status": "PASS" },
+      "34": { "provider": "AndroidOpenSSL", "katMatch": true, "cold600kMs": 2099, "warm600kMs": 1883, "cancelLatencyMs": 2, "boundary1024Pass1025Reject": true, "status": "PASS" }
     }
   },
   "androidOsBackupAndFailClosedIsolation": {
@@ -64,7 +69,8 @@
     "realKpb1EngineRejectedUnknownVersionProfileScopeReserved": true
   },
   "platformRestrictionsAndDisclosures": {
-    "api24And25WebView52": "Stock AOSP WebView 52.0.2743.100 on Android API 24/25 is below Capacitor 8 Bridge floor; API 24/25 execute 12 Native classes (47/47 PASS, excluding WebView bridge classes and Fix02#p1_03), while API 33/34 execute all 22 classes (85/85 PASS) including full WebView Bridge E2E.",
+    "api24And25WebView52": "Stock AOSP WebView 52.0.2743.100 on Android API 24/25 is below Capacitor 8 Bridge floor; API 24/25 execute 12 Native classes (49/49 PASS, excluding WebView bridge classes and Fix02#p1_03), while API 33/34 execute all 23 classes (89/89 PASS) including full WebView Bridge E2E.",
+    "fullBackupV4GitHistoryAbsence": "FULL_BACKUP_VERSION = 4 never existed in repository Git history (skipped cleanly between 97728383 v3 and fca39e9b v5); therefore fixtures include authentic v01-v03 and v05-v13 plus kanata-chat-backup v01 extracted verbatim from Git history, while legacy v4 compatibility is verified separately as an inline external format check.",
     "physicalPowerLoss": "Not automated in emulator CI; separate OS process SIGKILL and write/fsync/rename/dirFsync/readback fault injections are verified."
   }
 }

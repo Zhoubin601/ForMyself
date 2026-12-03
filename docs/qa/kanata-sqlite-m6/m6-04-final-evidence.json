@@ -1,13 +1,16 @@
 {
-  "schemaVersion": "m6-04-final-evidence-v1",
-  "taskId": "KANATA-M6-MASTER-EXECUTION-2026-11-30",
+  "schemaVersion": "m6-04-final-evidence-v2",
+  "taskId": "KANATA-M6-RV-02",
   "stage": "M6-04",
-  "generatedAt": "2026-12-01T13:05:00+08:00",
+  "generatedAt": "2026-12-03T12:25:00+08:00",
   "repository": "Zhoubin601/ForMyself",
   "branch": "m6/04-05-completion",
   "worktreePath": ".worktrees/kanata-m6-04-05",
   "baselineCommitSha": "b633a7d74c9b9b725c57a3396d548a9282dd4455",
-  "finalImplementationCommitSha": "3998101c826c1e31edbcfa46b072f5bff9532978",
+  "rv02BaseImplementationSha": "3998101c826c1e31edbcfa46b072f5bff9532978",
+  "rv02BaseDocsSha": "dd8c2e23cfc48e9cb065d348521b613bca66000d",
+  "rv02VerifiedImplementationSha": "d9c779cd5b6ca90d57ebee996ac8759eb20440d1",
+  "finalImplementationCommitSha": "363743b9c83c52bea06552b96d1cb35fd57e1f07",
   "finalState": "READY_FOR_GPT62_REVIEW",
   "invariants": {
     "sameDekRewrapOnly": true,
@@ -18,31 +21,72 @@
     "ordinaryApkKanataM2Synthetic": false,
     "kanataCanonicalStorage": "legacy",
     "syntheticReleaseBlocked": true,
-    "biometricFailurePreservesMasterPasswordAndApiKey": true
+    "biometricFailurePreservesMasterPasswordAndApiKey": true,
+    "nativeDecisionTargetIrreversibleAcrossSplitBrain": true,
+    "nonEmptyWalCheckpointedInIsolatedStagingWithoutMutatingPrevious": true
   },
   "remoteCi": {
-    "runId": 46573842681,
-    "url": "https://github.com/Zhoubin601/ForMyself/actions/runs/46573842681",
-    "headSha": "3998101c826c1e31edbcfa46b072f5bff9532978",
+    "runId": 47028402948,
+    "url": "https://github.com/Zhoubin601/ForMyself/actions/runs/47028402948",
+    "headSha": "363743b9c83c52bea06552b96d1cb35fd57e1f07",
     "conclusion": "success",
     "jobs": {
-      "web": { "jobId": 142391279147, "conclusion": "success" },
-      "android": { "jobId": 142391279099, "conclusion": "success", "artifactId": 15452526053 },
-      "m6-native-legacy-android (24)": { "jobId": 142391279146, "conclusion": "success", "artifactId": 15452411634, "tests": 47, "failures": 0, "skipped": 0 },
-      "m6-native-legacy-android (25)": { "jobId": 142391278793, "conclusion": "success", "artifactId": 15450944431, "tests": 47, "failures": 0, "skipped": 0 },
-      "m6-synthetic-android (33)": { "jobId": 142391279176, "conclusion": "success", "artifactId": 15452229329, "tests": 85, "failures": 0, "skipped": 0 },
-      "m6-synthetic-android (34)": { "jobId": 142391279055, "conclusion": "success", "artifactId": 15453479040, "tests": 85, "failures": 0, "skipped": 0 }
+      "web": { "jobId": 143986943246, "conclusion": "success" },
+      "android": { "jobId": 143986943492, "conclusion": "success", "artifactId": 15683480127 },
+      "m6-native-legacy-android (24)": { "jobId": 143986943364, "conclusion": "success", "artifactId": 15681983242, "tests": 49, "failures": 0, "skipped": 0 },
+      "m6-native-legacy-android (25)": { "jobId": 143986943303, "conclusion": "success", "artifactId": 15683097484, "tests": 49, "failures": 0, "skipped": 0 },
+      "m6-synthetic-android (33)": { "jobId": 143986942937, "conclusion": "success", "artifactId": 15683944026, "tests": 89, "failures": 0, "skipped": 0 },
+      "m6-synthetic-android (34)": { "jobId": 143986943264, "conclusion": "success", "artifactId": 15686025402, "tests": 89, "failures": 0, "skipped": 0 }
     }
   },
   "jsTestMatrix": {
     "suite": "tests/KanataM604MasterPasswordRotation.spec.js",
-    "tests": 10,
-    "passed": 10,
+    "tests": 15,
+    "passed": 15,
     "failed": 0,
     "coveredScenarios": [
       "T01", "T02", "T03", "T04", "T05", "T06", "T07", "T08", "T09", "T10",
-      "T11", "T12", "T13", "T14", "T15", "T16", "T17", "T18", "T19", "T20"
+      "T11", "T12", "T13", "T14", "T15", "T16", "T17", "T18", "T19", "T20",
+      "RV01-01", "RV01-02", "RV01-03", "RV01-05", "RV01-06"
     ]
+  },
+  "rv01CrossLayerSplitBrainRemediation": {
+    "reconciliationEngine": "src/services/masterPasswordChange.js#reconcileCrossLayerRotationState",
+    "coordinator": "src/application/masterPasswordRotationCoordinator.js",
+    "authColdStartGate": "src/stores/auth.js#probeRotationAuthority",
+    "nativeTargetVerifierHardening": [
+      "KanataM6GenerationStore.java#verifyRecoveryPasswordForHead returns false when staged target verifier file is missing under DECISION(target) instead of falling back to OLD_PW primary verifier.",
+      "KanataM6RestoreBridgePlugin.java unconditionally invokes verifyTargetRecoveryVerifierBinding before recovery auth and before CAS owner takeover."
+    ],
+    "androidWebViewE2e": {
+      "testMethod": "KanataM604WebViewRotationE2ETest#m604_01_e2e_sigkillAfterNativeDecisionBeforeJsDecision",
+      "api33": {
+        "status": "PASS",
+        "txnId": "rot-1796270340225-ace6ec9d",
+        "convergedGenerationId": "gen-rot-rot-1796270340225-ace6ec9d",
+        "sqliteMessages": 40,
+        "jsMessages": 220,
+        "idempotentSecondColdStart": true
+      },
+      "api34": {
+        "status": "PASS",
+        "txnId": "rot-1796271235689-f3ee59b3",
+        "convergedGenerationId": "gen-rot-rot-1796271235689-f3ee59b3",
+        "sqliteMessages": 40,
+        "jsMessages": 220,
+        "idempotentSecondColdStart": true
+      }
+    }
+  },
+  "rv02WalCheckpointConsistency": {
+    "isolationMechanism": "Isolated .wal-stage directory inside target generation staging + strict PRAGMA wal_checkpoint(TRUNCATE) + dual verification that pre-checkpoint previous DB and non-empty -wal remain byte-identical on disk; preflightExisting() copies non-empty WAL into private cache sandbox before OPEN_READONLY check.",
+    "testMethod": "KanataM604RotationFaultMatrixTest#m604_wal_checkpoint_crash_consistency",
+    "resultsByApi": {
+      "24": { "status": "PASS", "committedMessagesPreserved": 40, "preCheckpointPrevShaPreserved": true, "sameDekPreserved": true },
+      "25": { "status": "PASS", "committedMessagesPreserved": 40, "preCheckpointPrevShaPreserved": true, "sameDekPreserved": true },
+      "33": { "status": "PASS", "committedMessagesPreserved": 40, "preCheckpointPrevShaPreserved": true, "sameDekPreserved": true },
+      "34": { "status": "PASS", "committedMessagesPreserved": 40, "preCheckpointPrevShaPreserved": true, "sameDekPreserved": true }
+    }
   },
   "nativePerformanceBenchmark100k": {
     "scaleMessages": 100000,
@@ -50,19 +94,67 @@
     "rssThresholdKiB": 524288,
     "scopeNote": "Native SQLite 100k same-DEK generation rewrap, verbatim DB copy, SQLCipher readback verification, dual-slot recovery verifier promotion, and control-plane transition.",
     "resultsByApi": {
-      "24": { "coldTotalMs": 8918, "warmTotalMs": 8925, "coldRewrapMs": 2, "warmRewrapMs": 2, "coldDbCopyMs": 161, "warmDbCopyMs": 161, "peakRssKiB": 152560, "dekFingerprintUnchanged": true, "dbShaUnchanged": true, "status": "PASS" },
-      "25": { "coldTotalMs": 6660, "warmTotalMs": 6614, "coldRewrapMs": 1, "warmRewrapMs": 2, "coldDbCopyMs": 113, "warmDbCopyMs": 111, "peakRssKiB": 155484, "dekFingerprintUnchanged": true, "dbShaUnchanged": true, "status": "PASS" },
-      "33": { "coldTotalMs": 6471, "warmTotalMs": 6460, "coldRewrapMs": 2, "warmRewrapMs": 3, "coldDbCopyMs": 162, "warmDbCopyMs": 154, "peakRssKiB": 305656, "dekFingerprintUnchanged": true, "dbShaUnchanged": true, "status": "PASS" },
-      "34": { "coldTotalMs": 23654, "warmTotalMs": 23608, "coldRewrapMs": 3, "warmRewrapMs": 2, "coldDbCopyMs": 187, "warmDbCopyMs": 202, "peakRssKiB": 273224, "dekFingerprintUnchanged": true, "dbShaUnchanged": true, "status": "PASS" }
+      "24": { "coldTotalMs": 12011, "warmTotalMs": 11935, "coldRewrapMs": 2, "warmRewrapMs": 3, "coldDbCopyMs": 270, "warmDbCopyMs": 269, "peakRssKiB": 153504, "dekFingerprintUnchanged": true, "dbShaUnchanged": true, "status": "PASS" },
+      "25": { "coldTotalMs": 9709, "warmTotalMs": 9711, "coldRewrapMs": 2, "warmRewrapMs": 1, "coldDbCopyMs": 233, "warmDbCopyMs": 234, "peakRssKiB": 152868, "dekFingerprintUnchanged": true, "dbShaUnchanged": true, "status": "PASS" },
+      "33": { "coldTotalMs": 10571, "warmTotalMs": 10544, "coldRewrapMs": 2, "warmRewrapMs": 2, "coldDbCopyMs": 319, "warmDbCopyMs": 311, "peakRssKiB": 317544, "dekFingerprintUnchanged": true, "dbShaUnchanged": true, "status": "PASS" },
+      "34": { "coldTotalMs": 19786, "warmTotalMs": 19837, "coldRewrapMs": 2, "warmRewrapMs": 2, "coldDbCopyMs": 274, "warmDbCopyMs": 272, "peakRssKiB": 283620, "dekFingerprintUnchanged": true, "dbShaUnchanged": true, "status": "PASS" }
+    }
+  },
+  "fullEndToEndWebViewAndNativeBenchmark100k": {
+    "testMethod": "KanataM604WebViewRotationE2ETest#m604_02_100kFullMasterPasswordRotationBenchmark",
+    "sqliteScaleMessages": 100000,
+    "jsScaleMessages": 10050,
+    "jsArchivePages": 200,
+    "jsActiveMessages": 50,
+    "vaultRecords": 20,
+    "jsScaleDisclosure": "Each encrypted JS archive page performs ArchiveFileBatchStore fd.sync() + Keystore HMAC exclusive-tx verification (max 4 ops/batch); 200 archive pages (10,000 archived + 50 active JS messages + 20 Vault records + Auth) execute alongside 100,000 Native SQLite messages through the live MainActivity WebView + Coordinator rotate() path.",
+    "thresholdMs": 120000,
+    "androidRssThresholdKiB": 524288,
+    "webRendererRssThresholdKiB": 786432,
+    "resultsByApi": {
+      "33": {
+        "coldTotalMs": 17077,
+        "coldWallWithPostVerifyMs": 17474,
+        "warmTotalMs": 17114,
+        "warmWallWithPostVerifyMs": 17473,
+        "peakAndroidRssKiB": 317544,
+        "peakWebRendererRssKiB": 209168,
+        "peakWebRendererHwmKiB": 216076,
+        "peakWebRendererEffectiveKiB": 216076,
+        "webRendererPid": 9904,
+        "rendererSamples": 33,
+        "dekFingerprintUnchanged": true,
+        "dbShaUnchanged": true,
+        "logicalChecksumUnchanged": true,
+        "datasetIdentityUnchanged": true,
+        "status": "PASS"
+      },
+      "34": {
+        "coldTotalMs": 25571,
+        "coldWallWithPostVerifyMs": 25820,
+        "warmTotalMs": 25447,
+        "warmWallWithPostVerifyMs": 25730,
+        "peakAndroidRssKiB": 312716,
+        "peakWebRendererRssKiB": 229244,
+        "peakWebRendererHwmKiB": 241092,
+        "peakWebRendererEffectiveKiB": 241092,
+        "webRendererPid": 8974,
+        "rendererSamples": 48,
+        "dekFingerprintUnchanged": true,
+        "dbShaUnchanged": true,
+        "logicalChecksumUnchanged": true,
+        "datasetIdentityUnchanged": true,
+        "status": "PASS"
+      }
     }
   },
   "nativeFaultMatrixApi34": {
     "sigkillSeparateProcess": [
-      { "faultId": "G07-ROT-SIGKILL-M604_AFTER_GATE", "workerPid": 8177, "actualStateAfterKill": "GATE", "expectedDirection": "previous", "dekUnchanged": true, "result": "PASS" },
-      { "faultId": "G07-ROT-SIGKILL-M604_AFTER_PREPARED", "workerPid": 8196, "actualStateAfterKill": "PREPARED", "expectedDirection": "previous", "dekUnchanged": true, "result": "PASS" },
-      { "faultId": "G07-ROT-SIGKILL-M604_AFTER_DECISION_TARGET", "workerPid": 8215, "actualStateAfterKill": "DECISION", "expectedDirection": "target", "dekUnchanged": true, "result": "PASS" },
-      { "faultId": "G07-ROT-SIGKILL-M604_AFTER_APPLY_BEFORE_FINALIZED", "workerPid": 8234, "actualStateAfterKill": "DECISION", "expectedDirection": "target", "dekUnchanged": true, "result": "PASS" },
-      { "faultId": "G07-ROT-SIGKILL-M604_AFTER_FINALIZED_BEFORE_CLEANUP", "workerPid": 8254, "actualStateAfterKill": "FINALIZED", "expectedDirection": "target", "dekUnchanged": true, "result": "PASS" }
+      { "faultId": "G07-ROT-SIGKILL-M604_AFTER_GATE", "workerPid": 8679, "actualStateAfterKill": "GATE", "expectedDirection": "previous", "dekUnchanged": true, "result": "PASS" },
+      { "faultId": "G07-ROT-SIGKILL-M604_AFTER_PREPARED", "workerPid": 8698, "actualStateAfterKill": "PREPARED", "expectedDirection": "previous", "dekUnchanged": true, "result": "PASS" },
+      { "faultId": "G07-ROT-SIGKILL-M604_AFTER_DECISION_TARGET", "workerPid": 8717, "actualStateAfterKill": "DECISION", "expectedDirection": "target", "dekUnchanged": true, "result": "PASS" },
+      { "faultId": "G07-ROT-SIGKILL-M604_AFTER_APPLY_BEFORE_FINALIZED", "workerPid": 8736, "actualStateAfterKill": "DECISION", "expectedDirection": "target", "dekUnchanged": true, "result": "PASS" },
+      { "faultId": "G07-ROT-SIGKILL-M604_AFTER_FINALIZED_BEFORE_CLEANUP", "workerPid": 8754, "actualStateAfterKill": "FINALIZED", "expectedDirection": "target", "dekUnchanged": true, "result": "PASS" }
     ],
     "ioFaultsPrepareAndDecision": [
       { "faultId": "G07-ROT-IO-write_enospc", "thrownCode": "ENOSPC", "recoveryDirection": "previous", "result": "PASS" },
@@ -84,7 +176,8 @@
       "tamperedPreparedDigestRejected": true,
       "postFinalizedCapabilityReplayRejected": true,
       "boundExclusiveTxPermitted": true,
-      "previousGenerationRetiredAfterFinalized": true
+      "previousGenerationRetiredAfterFinalized": true,
+      "missingTargetVerifierInDecisionTargetFailsClosed": true
     }
   }
 }
