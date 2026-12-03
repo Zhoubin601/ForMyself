@@ -2,6 +2,7 @@ package com.yubin.formyself;
 
 import android.content.Context;
 import android.net.Uri;
+import android.system.Os;
 import android.util.AtomicFile;
 import android.util.Base64;
 
@@ -15,10 +16,12 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -119,6 +122,7 @@ public final class KanataM6GenerationStore {
         public final boolean integrityOk;
         public final boolean cipherIntegrityOk;
         public final boolean foreignKeysOk;
+        public final String logicalChecksumHex;
 
         ActiveGenerationHealth(
                 String activeGenerationId,
@@ -131,7 +135,8 @@ public final class KanataM6GenerationStore {
                 String dekFingerprintHex,
                 boolean integrityOk,
                 boolean cipherIntegrityOk,
-                boolean foreignKeysOk) {
+                boolean foreignKeysOk,
+                String logicalChecksumHex) {
             this.activeGenerationId = activeGenerationId;
             this.datasetIdentity = datasetIdentity;
             this.worldCount = worldCount;
@@ -143,6 +148,7 @@ public final class KanataM6GenerationStore {
             this.integrityOk = integrityOk;
             this.cipherIntegrityOk = cipherIntegrityOk;
             this.foreignKeysOk = foreignKeysOk;
+            this.logicalChecksumHex = logicalChecksumHex == null ? "" : logicalChecksumHex;
         }
 
         public JSONObject toJson() throws Exception {
@@ -157,8 +163,25 @@ public final class KanataM6GenerationStore {
                     .put("dekFingerprintHex", dekFingerprintHex)
                     .put("integrityOk", integrityOk)
                     .put("cipherIntegrityOk", cipherIntegrityOk)
-                    .put("foreignKeysOk", foreignKeysOk);
+                    .put("foreignKeysOk", foreignKeysOk)
+                    .put("logicalChecksumHex", logicalChecksumHex);
         }
+    }
+
+    /** Synthetic-only WAL checkpoint test hooks (reset in test finally blocks). */
+    public interface WalCheckpointTestHook {
+        default void beforeWalStageCopy(File prevDb, File prevWal) throws Exception {}
+        default void beforeWalCheckpoint(File stageDb, File stageWal) throws Exception {}
+        default int[] filterCheckpointResult(int busy, int logFrames, int checkpointedFrames) {
+            return new int[] { busy, logFrames, checkpointedFrames };
+        }
+        default void afterWalCheckpointBeforePromote(File stageDb, File targetDb) throws Exception {}
+    }
+
+    private static volatile WalCheckpointTestHook walCheckpointTestHook = null;
+
+    public static void setWalCheckpointTestHookForTest(WalCheckpointTestHook hook) {
+        walCheckpointTestHook = hook;
     }
 
     /** Exact byte-for-byte match with src/platform/security/kanataSqliteKek.js. */
@@ -266,7 +289,8 @@ public final class KanataM6GenerationStore {
 
     /**
      * Verify recovery password honoring irreversible DECISION(target) direction for rotation transactions:
-     * - Under rotation DECISION(target), only the new password (matching txn-scoped target verifier or already-switched primary) is accepted.
+     * - Under rotation DECISION(target), ONLY the txn-scoped staged target verifier is accepted
+     *   (never fall back to the active primary verifier, which may still hold OLD_PW).
      * - Under GATE/PREPARED/DECISION(previous)/FINALIZED, the active primary verifier is used.
      */
     public static boolean verifyRecoveryPasswordForHead(
@@ -278,10 +302,10 @@ public final class KanataM6GenerationStore {
                 && KanataDurableTxControl.STATE_DECISION.equals(headRecord.state)
                 && KanataDurableTxControl.DIR_TARGET.equals(headRecord.decisionDirection)) {
             File targetFile = targetRecoveryVerifierFile(controlRoot, headRecord.txnId);
-            if (targetFile.isFile()) {
-                return verifyRecoveryVerifierFile(targetFile, password);
+            if (!targetFile.isFile()) {
+                return false;
             }
-            return verifyRecoveryPassword(controlRoot, password);
+            return verifyRecoveryVerifierFile(targetFile, password);
         }
         return verifyRecoveryPassword(controlRoot, password);
     }
@@ -507,10 +531,11 @@ public final class KanataM6GenerationStore {
                 throw new KanataDurableTxControl.TxControlException("AUTH_FAILED",
                         "Old master password failed to unwrap previous SQLite DEK envelope", unwrapErr);
             }
-            // Flush & truncate any non-empty WAL sidecar BEFORE hashing & verbatim copying kanata.db
-            // so committed WAL pages are never dropped during same-DEK generation staging.
-            checkpointWalTruncateIfPresent(prevDb, dek);
-            String prevDbSha = KanataDurableTxControl.sha256FileHex(prevDb);
+            // Never mutate Previous Generation in place! If a non-empty -wal exists on Previous,
+            // copy (prevDb, prevWal) into an isolated staging dir under targetDir, checkpoint + truncate
+            // inside staging, verify zero mutation of prevDb/prevWal, and promote cleanly to targetDb.
+            StageTargetDbOutcome dbOutcome = stageTargetDatabaseFromPrevious(prevDb, targetDb, targetDir, dek, fi);
+            String prevDbSha = dbOutcome.prevDbSha;
             String dekFpBefore = computeDekFingerprintHex(dek);
 
             // Generate guaranteed fresh salt & GCM nonce (never reuse salt or nonce).
@@ -530,15 +555,8 @@ public final class KanataM6GenerationStore {
             }
             long rewrapMs = android.os.SystemClock.elapsedRealtime() - tRewrapStart;
 
-            long tCopyStart = android.os.SystemClock.elapsedRealtime();
-            fi.beforeFileWrite("rotation-db-copy");
-            copyFileDurable(prevDb, targetDb);
-            String targetDbSha = KanataDurableTxControl.sha256FileHex(targetDb);
-            if (!prevDbSha.equals(targetDbSha)) {
-                throw new KanataDurableTxControl.TxControlException("ROTATION_DB_COPY_MISMATCH",
-                        "Copied kanata.db digest mismatch");
-            }
-            long dbCopyMs = android.os.SystemClock.elapsedRealtime() - tCopyStart;
+            String targetDbSha = dbOutcome.targetDbSha;
+            long dbCopyMs = dbOutcome.copyAndCheckpointMs;
 
             long tVerifyStart = android.os.SystemClock.elapsedRealtime();
             // Independent readback & SQLCipher verification with newMasterPassword.
@@ -547,9 +565,32 @@ public final class KanataM6GenerationStore {
                 throw new KanataDurableTxControl.TxControlException("DEK_INVARIANT_VIOLATION",
                         "DEK fingerprint changed across KEK rotation");
             }
-            if (!prevDbSha.equals(targetHealth.dbSha256Hex)) {
-                throw new KanataDurableTxControl.TxControlException("ROTATION_DB_DIGEST_CHANGED",
-                        "SQLCipher DB digest changed across KEK rotation");
+            if (!targetDbSha.equals(targetHealth.dbSha256Hex)) {
+                throw new KanataDurableTxControl.TxControlException("ROTATION_TARGET_DIGEST_MISMATCH",
+                        "Target SQLCipher DB digest drifted before sealing");
+            }
+            if (!dbOutcome.hadNonEmptyWal) {
+                if (!prevDbSha.equals(targetHealth.dbSha256Hex)) {
+                    throw new KanataDurableTxControl.TxControlException("ROTATION_DB_DIGEST_CHANGED",
+                            "SQLCipher DB digest changed across KEK rotation");
+                }
+            } else {
+                // Verify Previous Generation stayed byte-identical on disk AND all committed WAL transactions survived!
+                ActiveGenerationHealth prevHealth = openAndVerifyGeneration(
+                        controlRoot, previousGenerationId, oldMasterPassword);
+                if (!prevDbSha.equals(prevHealth.dbSha256Hex)
+                        || !prevDbSha.equals(KanataDurableTxControl.sha256FileHex(prevDb))) {
+                    throw new KanataDurableTxControl.TxControlException("PREVIOUS_GENERATION_MUTATED",
+                            "Previous generation DB bytes changed during WAL staging");
+                }
+                if (!prevHealth.datasetIdentity.equals(targetHealth.datasetIdentity)
+                        || prevHealth.worldCount != targetHealth.worldCount
+                        || prevHealth.messageCount != targetHealth.messageCount
+                        || prevHealth.totalBusinessRows != targetHealth.totalBusinessRows
+                        || !prevHealth.logicalChecksumHex.equals(targetHealth.logicalChecksumHex)) {
+                    throw new KanataDurableTxControl.TxControlException("WAL_CHECKPOINT_PARITY_MISMATCH",
+                            "Checkpointed target database diverged logically from previous + WAL");
+                }
             }
             // Negative check: old password must NOT unwrap target envelope when password changed.
             if (!oldMasterPassword.equals(newMasterPassword)) {
@@ -639,23 +680,151 @@ public final class KanataM6GenerationStore {
         return KanataM6PortableCrypto.bytesToHex(md.digest());
     }
 
-    private static void checkpointWalTruncateIfPresent(File dbFile, byte[] dek) throws Exception {
-        File walFile = new File(dbFile.getPath() + "-wal");
-        if (!walFile.isFile() || walFile.length() == 0L) {
-            return;
+    private static final class StageTargetDbOutcome {
+        final boolean hadNonEmptyWal;
+        final String prevDbSha;
+        final String targetDbSha;
+        final long copyAndCheckpointMs;
+
+        StageTargetDbOutcome(boolean hadNonEmptyWal, String prevDbSha, String targetDbSha, long copyAndCheckpointMs) {
+            this.hadNonEmptyWal = hadNonEmptyWal;
+            this.prevDbSha = prevDbSha;
+            this.targetDbSha = targetDbSha;
+            this.copyAndCheckpointMs = copyAndCheckpointMs;
         }
+    }
+
+    private static StageTargetDbOutcome stageTargetDatabaseFromPrevious(
+            File prevDb,
+            File targetDb,
+            File targetDir,
+            byte[] dek,
+            KanataDurableTxControl.FaultInjector fi) throws Exception {
+        long tStart = android.os.SystemClock.elapsedRealtime();
+        String prevDbSha = KanataDurableTxControl.sha256FileHex(prevDb);
+        File prevWal = new File(prevDb.getPath() + "-wal");
+        if (!prevWal.isFile() || prevWal.length() == 0L) {
+            copyFileDurable(prevDb, targetDb, "rotation-target-db", fi);
+            String targetDbSha = KanataDurableTxControl.sha256FileHex(targetDb);
+            if (!prevDbSha.equals(targetDbSha)) {
+                throw new KanataDurableTxControl.TxControlException("ROTATION_DB_COPY_MISMATCH",
+                        "Same-DEK target DB digest mismatch after copy");
+            }
+            return new StageTargetDbOutcome(false, prevDbSha, targetDbSha,
+                    android.os.SystemClock.elapsedRealtime() - tStart);
+        }
+
+        String prevWalSha = KanataDurableTxControl.sha256FileHex(prevWal);
+        WalCheckpointTestHook hook = walCheckpointTestHook;
+        if (hook != null) {
+            hook.beforeWalStageCopy(prevDb, prevWal);
+        }
+
+        File walStageDir = new File(targetDir, ".wal-stage");
+        if (walStageDir.exists()) {
+            deleteRecursiveQuiet(walStageDir);
+        }
+        if (!walStageDir.mkdirs() && !walStageDir.isDirectory()) {
+            throw new IOException("Unable to create isolated WAL staging dir: " + walStageDir);
+        }
+        try {
+            File stageDb = new File(walStageDir, "kanata.db");
+            File stageWal = new File(walStageDir, "kanata.db-wal");
+            copyFileDurable(prevDb, stageDb, "wal-stage-copy-db", fi);
+            copyFileDurable(prevWal, stageWal, "wal-stage-copy-wal", fi);
+            if (!prevDbSha.equals(KanataDurableTxControl.sha256FileHex(stageDb))
+                    || !prevWalSha.equals(KanataDurableTxControl.sha256FileHex(stageWal))) {
+                throw new KanataDurableTxControl.TxControlException("WAL_STAGE_COPY_MISMATCH",
+                        "Copied DB or WAL digest mismatch in isolated WAL staging");
+            }
+            if (hook != null) {
+                hook.beforeWalCheckpoint(stageDb, stageWal);
+            }
+            checkpointWalTruncateStrict(stageDb, dek, fi, hook);
+
+            // Clean any empty leftover sidecars inside stage dir & verify previous files remained untouched.
+            File stageShm = new File(stageDb.getPath() + "-shm");
+            if (stageWal.exists() && stageWal.length() == 0L) {
+                stageWal.delete();
+            }
+            if (stageShm.exists()) {
+                stageShm.delete();
+            }
+            fsyncFileStrict(stageDb, "wal-checkpoint-truncate", fi);
+            String stageCleanSha = KanataDurableTxControl.sha256FileHex(stageDb);
+
+            if (hook != null) {
+                hook.afterWalCheckpointBeforePromote(stageDb, targetDb);
+            }
+            fi.beforeRename("rotation-target-db");
+            Os.rename(stageDb.getPath(), targetDb.getPath());
+            fi.beforeParentDirFsync("rotation-target-db");
+            KanataDurableTxControl.fsyncDirectoryStrict(targetDir);
+            fi.afterRenameBeforeReadback("rotation-target-db");
+
+            String targetDbSha = KanataDurableTxControl.sha256FileHex(targetDb);
+            if (!stageCleanSha.equals(targetDbSha)) {
+                throw new KanataDurableTxControl.TxControlException("ROTATION_DB_COPY_MISMATCH",
+                        "Promoted checkpointed target DB digest mismatch");
+            }
+            if (!prevDbSha.equals(KanataDurableTxControl.sha256FileHex(prevDb))
+                    || !prevWalSha.equals(KanataDurableTxControl.sha256FileHex(prevWal))) {
+                throw new KanataDurableTxControl.TxControlException("PREVIOUS_GENERATION_MUTATED",
+                        "Previous generation DB or WAL modified during isolated staging");
+            }
+            return new StageTargetDbOutcome(true, prevDbSha, targetDbSha,
+                    android.os.SystemClock.elapsedRealtime() - tStart);
+        } finally {
+            deleteRecursiveQuiet(walStageDir);
+        }
+    }
+
+    private static void checkpointWalTruncateStrict(
+            File stageDb,
+            byte[] dek,
+            KanataDurableTxControl.FaultInjector fi,
+            WalCheckpointTestHook hook) throws Exception {
+        File stageWal = new File(stageDb.getPath() + "-wal");
         byte[] rawKey = KanataKeyEnvelope.rawSqlCipherKey(dek);
         SQLiteDatabase db = null;
         try {
+            fi.beforeFileWrite("wal-checkpoint-truncate");
             db = SQLiteDatabase.openDatabase(
-                    dbFile.getPath(), rawKey, null, SQLiteDatabase.OPEN_READWRITE, null, null);
+                    stageDb.getPath(), rawKey, null,
+                    SQLiteDatabase.OPEN_READWRITE
+                            | SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING
+                            | SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+                    null, null);
+            if (!db.isWriteAheadLoggingEnabled()) {
+                if (!db.enableWriteAheadLogging()) {
+                    throw new KanataDurableTxControl.TxControlException("WAL_CHECKPOINT_INCOMPLETE",
+                            "Failed to enable WAL mode before PRAGMA wal_checkpoint(TRUNCATE)");
+                }
+            }
             try (android.database.Cursor c = db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null)) {
-                if (c.moveToFirst()) {
-                    int busy = c.getInt(0);
-                    if (busy != 0) {
-                        throw new KanataDurableTxControl.TxControlException("WAL_CHECKPOINT_BUSY",
-                                "PRAGMA wal_checkpoint(TRUNCATE) reported busy=" + busy);
+                if (!c.moveToFirst()) {
+                    throw new KanataDurableTxControl.TxControlException("WAL_CHECKPOINT_INCOMPLETE",
+                            "PRAGMA wal_checkpoint(TRUNCATE) returned no status row");
+                }
+                int busy = c.getInt(0);
+                int logFrames = c.getInt(1);
+                int checkpointedFrames = c.getInt(2);
+                if (hook != null) {
+                    int[] filtered = hook.filterCheckpointResult(busy, logFrames, checkpointedFrames);
+                    if (filtered != null && filtered.length >= 3) {
+                        busy = filtered[0];
+                        logFrames = filtered[1];
+                        checkpointedFrames = filtered[2];
                     }
+                }
+                if (busy != 0) {
+                    throw new KanataDurableTxControl.TxControlException("WAL_CHECKPOINT_BUSY",
+                            "PRAGMA wal_checkpoint(TRUNCATE) reported busy=" + busy);
+                }
+                if (logFrames < 0 || checkpointedFrames < 0 || checkpointedFrames != logFrames) {
+                    throw new KanataDurableTxControl.TxControlException("WAL_CHECKPOINT_INCOMPLETE",
+                            "PRAGMA wal_checkpoint(TRUNCATE) incomplete: log=" + logFrames
+                                    + " checkpointed=" + checkpointedFrames);
                 }
             }
         } finally {
@@ -664,13 +833,34 @@ public final class KanataM6GenerationStore {
             }
             Arrays.fill(rawKey, (byte) 0);
         }
-        if (walFile.isFile() && walFile.length() > 0L) {
+        if (stageWal.isFile() && stageWal.length() > 0L) {
             throw new KanataDurableTxControl.TxControlException("WAL_CHECKPOINT_INCOMPLETE",
-                    "Non-empty WAL sidecar remained after PRAGMA wal_checkpoint(TRUNCATE)");
+                    "Non-empty staged WAL sidecar remained after PRAGMA wal_checkpoint(TRUNCATE)");
+        }
+        if (stageWal.isFile() && stageWal.length() == 0L) {
+            stageWal.delete();
+        }
+        new File(stageDb.getPath() + "-shm").delete();
+    }
+
+    private static void fsyncFileStrict(
+            File f, String label, KanataDurableTxControl.FaultInjector fi) throws IOException {
+        if (fi != null) fi.beforeFileFsync(label);
+        try (RandomAccessFile raf = new RandomAccessFile(f, "rw")) {
+            raf.getFD().sync();
         }
     }
 
     private static void copyFileDurable(File src, File dst) throws IOException {
+        copyFileDurable(src, dst, "generation-copy", KanataDurableTxControl.FaultInjector.NONE);
+    }
+
+    private static void copyFileDurable(
+            File src,
+            File dst,
+            String faultLabel,
+            KanataDurableTxControl.FaultInjector fi) throws IOException {
+        if (fi != null) fi.beforeFileWrite(faultLabel);
         byte[] buf = new byte[65536];
         try (java.io.FileInputStream fis = new java.io.FileInputStream(src);
              FileOutputStream fos = new FileOutputStream(dst, false)) {
@@ -679,6 +869,7 @@ public final class KanataM6GenerationStore {
                 fos.write(buf, 0, n);
             }
             fos.flush();
+            if (fi != null) fi.beforeFileFsync(faultLabel);
             fos.getFD().sync();
         }
     }
@@ -907,6 +1098,10 @@ public final class KanataM6GenerationStore {
         byte[] kek = deriveLocalKek(localMasterPassword, header.getString("salt"));
         byte[] dek = null;
         byte[] rawKey = null;
+        File walFile = new File(dbFile.getPath() + "-wal");
+        String diskDbSha = KanataDurableTxControl.sha256FileHex(dbFile);
+        String diskEnvSha = KanataDurableTxControl.sha256FileHex(envFile);
+        File verifySandboxDir = null;
         try {
             try {
                 dek = KanataKeyEnvelope.unwrap(kek, header);
@@ -917,8 +1112,24 @@ public final class KanataM6GenerationStore {
             String dekFp = computeDekFingerprintHex(dek);
             rawKey = KanataKeyEnvelope.rawSqlCipherKey(dek);
 
+            File openDbTarget = dbFile;
+            if (walFile.isFile() && walFile.length() > 0L) {
+                // When a generation holds an un-checkpointed non-empty -wal sidecar (e.g. preserved Previous),
+                // open & checkpoint in an isolated temporary sandbox so source generation bytes never mutate!
+                verifySandboxDir = new File(controlRoot, "tmp-wal-verify-" + UUID.randomUUID().toString().substring(0, 12));
+                if (!verifySandboxDir.mkdirs() && !verifySandboxDir.isDirectory()) {
+                    throw new IOException("Unable to create isolated WAL verify dir: " + verifySandboxDir);
+                }
+                File sandboxDb = new File(verifySandboxDir, "kanata.db");
+                File sandboxWal = new File(verifySandboxDir, "kanata.db-wal");
+                copyFileDurable(dbFile, sandboxDb);
+                copyFileDurable(walFile, sandboxWal);
+                checkpointWalTruncateStrict(sandboxDb, dek, KanataDurableTxControl.FaultInjector.NONE, null);
+                openDbTarget = sandboxDb;
+            }
+
             SQLiteDatabase db = SQLiteDatabase.openDatabase(
-                    dbFile.getPath(), rawKey, null, SQLiteDatabase.OPEN_READONLY, null, null);
+                    openDbTarget.getPath(), rawKey, null, SQLiteDatabase.OPEN_READONLY, null, null);
             try {
                 int userVer = (int) scalarLong(db, "PRAGMA user_version");
                 int appId = (int) scalarLong(db, "PRAGMA application_id");
@@ -943,22 +1154,27 @@ public final class KanataM6GenerationStore {
                 String datasetId = scalarString(db, "SELECT user_id FROM dataset_metadata WHERE singleton = 1");
                 long worlds = scalarLong(db, "SELECT COUNT(*) FROM worlds");
                 long messages = scalarLong(db, "SELECT COUNT(*) FROM messages");
+                String logicalChecksum = computeLogicalChecksumHex(db, datasetId, worlds, messages);
                 return new ActiveGenerationHealth(
                         generationId,
                         datasetId,
                         worlds,
                         messages,
                         messages,
-                        KanataDurableTxControl.sha256FileHex(dbFile),
-                        KanataDurableTxControl.sha256FileHex(envFile),
+                        diskDbSha,
+                        diskEnvSha,
                         dekFp,
                         integrityOk,
                         cipherOk,
-                        fkOk);
+                        fkOk,
+                        logicalChecksum);
             } finally {
                 db.close();
             }
         } finally {
+            if (verifySandboxDir != null) {
+                deleteRecursiveQuiet(verifySandboxDir);
+            }
             Arrays.fill(kek, (byte) 0);
             if (dek != null) Arrays.fill(dek, (byte) 0);
             if (rawKey != null) Arrays.fill(rawKey, (byte) 0);
@@ -1055,6 +1271,26 @@ public final class KanataM6GenerationStore {
         }
         new File(dbFile.getPath() + "-wal").delete();
         new File(dbFile.getPath() + "-shm").delete();
+    }
+
+    private static String computeLogicalChecksumHex(
+            SQLiteDatabase db, String datasetId, long worlds, long messages) throws Exception {
+        long conversations = scalarLong(db, "SELECT COUNT(*) FROM conversations");
+        long archives = scalarLong(db, "SELECT COUNT(*) FROM archived_message_marks");
+        long memories = scalarLong(db, "SELECT COUNT(*) FROM memories");
+        long events = scalarLong(db, "SELECT COUNT(*) FROM world_events");
+        String firstMsgId = messages > 0L ? scalarString(db, "SELECT id FROM messages ORDER BY id ASC LIMIT 1") : "";
+        String lastMsgId = messages > 0L ? scalarString(db, "SELECT id FROM messages ORDER BY id DESC LIMIT 1") : "";
+        String lastContent = messages > 0L ? scalarString(db, "SELECT content FROM messages ORDER BY rowid DESC LIMIT 1") : "";
+        StringBuilder sb = new StringBuilder();
+        sb.append(datasetId).append('|').append(worlds).append('|').append(conversations)
+                .append('|').append(messages).append('|').append(archives)
+                .append('|').append(memories).append('|').append(events)
+                .append('|').append(firstMsgId).append('|').append(lastMsgId)
+                .append('|').append(lastContent);
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        md.update(sb.toString().getBytes(StandardCharsets.UTF_8));
+        return KanataM6PortableCrypto.bytesToHex(md.digest());
     }
 
     private static long scalarLong(SQLiteDatabase db, String sql) {

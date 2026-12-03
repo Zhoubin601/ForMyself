@@ -19,11 +19,15 @@ import org.junit.runner.RunWith;
 import org.junit.runners.MethodSorters;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.Arrays;
 import java.util.UUID;
+
+import net.zetetic.database.sqlcipher.SQLiteDatabase;
 
 import static org.junit.Assert.*;
 
@@ -562,6 +566,283 @@ public class KanataM604RotationFaultMatrixTest {
                 .put("status", "PASS")
                 .put("previousGenRetired", !KanataDurableTxControl.generationDir(controlRoot, gen0Id).exists())
                 .toString());
+    }
+
+    /**
+     * RV-02 P0: WAL Checkpoint vs. Previous Generation Digest & Crash Consistency Matrix.
+     * Tests real SQLCipher Schema 005 DB with committed non-empty -wal sidecar across:
+     * - WAL_CHECKPOINT_BUSY & WAL_CHECKPOINT_INCOMPLETE rejections
+     * - IO failures during isolated WAL staging / fsync / post-checkpoint promotion
+     * - Real separate OS process (:m6worker) SIGKILL right AFTER WAL checkpoint before PREPARED
+     * - Failure before PREPARED persistence after full target staging
+     * - Verifies ZERO GENERATION_DB_MISMATCH, ZERO Previous mutation, ZERO lost committed WAL rows,
+     *   clean integrity_check, and subsequent complete Same-DEK rotation to target.
+     */
+    @Test
+    public void m604_wal_checkpoint_crash_consistency() throws Exception {
+        KanataDurableTxControl.KeyBackend kb = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        File walSubRoot = new File(testRoot, "wal-crash-ctrl");
+        String subHmac = hmacAlias + ".wal";
+        String subAead = aeadAlias + ".wal";
+        try {
+            KanataDurableTxControl.GenerationRegistration seedReg =
+                    KanataM6GenerationStore.createInitialGenerationWithPopulator(
+                            walSubRoot,
+                            "gen-wal-0",
+                            OLD_PW,
+                            (dbFile, rawKey) -> KanataM6SyntheticDataset.populateUniformDataset(
+                                    dbFile, rawKey, catalog, 30));
+            String gen0Id = seedReg.generationId;
+            File gen0Dir = KanataDurableTxControl.generationDir(walSubRoot, gen0Id);
+            File gen0Db = KanataDurableTxControl.generationDbFile(walSubRoot, gen0Id);
+            File gen0Env = KanataDurableTxControl.generationEnvelopeFile(walSubRoot, gen0Id);
+
+            // Unwrap DEK and append 10 committed WAL transactions leaving a real non-empty -wal sidecar on disk!
+            org.json.JSONObject envHeader = KanataKeyEnvelope.readHeader(new android.util.AtomicFile(gen0Env));
+            byte[] kek = KanataM6GenerationStore.deriveLocalKek(OLD_PW, envHeader.getString("salt"));
+            byte[] dek = KanataKeyEnvelope.unwrap(kek, envHeader);
+            byte[] rawKey = KanataKeyEnvelope.rawSqlCipherKey(dek);
+            Arrays.fill(kek, (byte) 0);
+            Arrays.fill(dek, (byte) 0);
+
+            File snapshotDb = new File(testRoot, "snap-pre-checkpoint.db");
+            File snapshotWal = new File(testRoot, "snap-pre-checkpoint.db-wal");
+            SQLiteDatabase rwDb = SQLiteDatabase.openDatabase(
+                    gen0Db.getPath(), rawKey, null,
+                    SQLiteDatabase.OPEN_READWRITE | SQLiteDatabase.NO_LOCALIZED_COLLATORS, null, null);
+            try {
+                rwDb.setForeignKeyConstraintsEnabled(true);
+                assertTrue(rwDb.enableWriteAheadLogging());
+                rwDb.rawExecSQL("PRAGMA wal_autocheckpoint=0");
+                rwDb.beginTransaction();
+                try {
+                    for (int i = 0; i < 10; i++) {
+                        String id = String.format("msg-wal-%02d", i);
+                        rwDb.execSQL(
+                                "INSERT INTO messages VALUES(?, 'w1', 'c1', 'user', 'user', 'id-1', '用户', ?, ?, 1, 'complete', 'turn-wal', 'batch-wal', NULL, NULL, NULL, '{\"wal\":true}')",
+                                new Object[] { id, "Committed WAL Message #" + i, 1700000900000L + i });
+                    }
+                    rwDb.setTransactionSuccessful();
+                } finally {
+                    rwDb.endTransaction();
+                }
+                File liveWal = new File(gen0Db.getPath() + "-wal");
+                assertTrue("Committed WAL sidecar must exist and be non-empty", liveWal.isFile() && liveWal.length() > 0L);
+                copyRawFile(gen0Db, snapshotDb);
+                copyRawFile(liveWal, snapshotWal);
+            } finally {
+                rwDb.close();
+                Arrays.fill(rawKey, (byte) 0);
+            }
+
+            // Restore exact uncommitted-to-main-db WAL state (kanata.db + non-empty kanata.db-wal) and seal gen0!
+            copyRawFile(snapshotDb, gen0Db);
+            copyRawFile(snapshotWal, new File(gen0Db.getPath() + "-wal"));
+            new File(gen0Db.getPath() + "-shm").delete();
+
+            String preCheckpointDbSha = KanataDurableTxControl.sha256FileHex(gen0Db);
+            String preCheckpointWalSha = KanataDurableTxControl.sha256FileHex(new File(gen0Db.getPath() + "-wal"));
+            assertTrue("WAL sidecar size must be non-empty", new File(gen0Db.getPath() + "-wal").length() > 0L);
+
+            KanataM6GenerationStore.ActiveGenerationHealth seededWalHealth =
+                    KanataM6GenerationStore.openAndVerifyGeneration(walSubRoot, gen0Id, OLD_PW);
+            assertEquals(40L, seededWalHealth.messageCount);
+            assertEquals("openAndVerifyGeneration must NEVER mutate gen0/kanata.db!", preCheckpointDbSha, seededWalHealth.dbSha256Hex);
+            assertEquals(preCheckpointWalSha, KanataDurableTxControl.sha256FileHex(new File(gen0Db.getPath() + "-wal")));
+
+            KanataDurableTxControl.GenerationRegistration walAwareReg =
+                    new KanataDurableTxControl.GenerationRegistration(
+                            gen0Id, false, "generations/" + gen0Id,
+                            preCheckpointDbSha, seededWalHealth.envelopeSha256Hex,
+                            seedReg.schemaFingerprint, seedReg.cipherProfile, seedReg.kekBindingDomain,
+                            seededWalHealth.datasetIdentity, seededWalHealth.totalBusinessRows, 50);
+            KanataDurableTxControl.sealGenerationDirectory(walSubRoot, walAwareReg, KanataDurableTxControl.FaultInjector.NONE);
+            KanataM6GenerationStore.installRecoveryVerifier(walSubRoot, OLD_PW);
+            KanataDurableTxControl.initializeControlRoot(
+                    ctx, walSubRoot, subHmac, subAead, gen0Id, walAwareReg, kb, KanataDurableTxControl.FaultInjector.NONE);
+
+            // 1) Inject WAL_CHECKPOINT_BUSY -> recover previous safely, zero GENERATION_DB_MISMATCH!
+            runWalPrepareFaultAndVerifyPreviousRecovery(
+                    walSubRoot, kb, gen0Id, preCheckpointDbSha, preCheckpointWalSha, "WAL_CHECKPOINT_BUSY",
+                    new KanataM6GenerationStore.WalCheckpointTestHook() {
+                        @Override
+                        public int[] filterCheckpointResult(int busy, int logFrames, int checkpointedFrames) {
+                            return new int[] { 1, logFrames, checkpointedFrames };
+                        }
+                    },
+                    KanataDurableTxControl.FaultInjector.NONE);
+
+            // 2) Inject WAL_CHECKPOINT_INCOMPLETE -> recover previous safely!
+            runWalPrepareFaultAndVerifyPreviousRecovery(
+                    walSubRoot, kb, gen0Id, preCheckpointDbSha, preCheckpointWalSha, "WAL_CHECKPOINT_INCOMPLETE",
+                    new KanataM6GenerationStore.WalCheckpointTestHook() {
+                        @Override
+                        public int[] filterCheckpointResult(int busy, int logFrames, int checkpointedFrames) {
+                            return new int[] { 0, Math.max(2, logFrames), 0 };
+                        }
+                    },
+                    KanataDurableTxControl.FaultInjector.NONE);
+
+            // 3) Inject crash right AFTER isolated wal_checkpoint(TRUNCATE) before promote -> recover previous cleanly!
+            runWalPrepareFaultAndVerifyPreviousRecovery(
+                    walSubRoot, kb, gen0Id, preCheckpointDbSha, preCheckpointWalSha, "WAL_POST_CKPT_CRASH",
+                    new KanataM6GenerationStore.WalCheckpointTestHook() {
+                        @Override
+                        public void afterWalCheckpointBeforePromote(File stageDb, File targetDb) throws Exception {
+                            throw new IOException("SIMULATED_CRASH_AFTER_WAL_CHECKPOINT");
+                        }
+                    },
+                    KanataDurableTxControl.FaultInjector.NONE);
+
+            // 4) Inject FaultInjector failure right BEFORE writing PREPARED record -> recover previous cleanly!
+            runWalPrepareFaultAndVerifyPreviousRecovery(
+                    walSubRoot, kb, gen0Id, preCheckpointDbSha, preCheckpointWalSha, "BEFORE_PREPARED_RECORD",
+                    null,
+                    new KanataDurableTxControl.FaultInjector() {
+                        @Override
+                        public void beforeFileWrite(String targetLabel) throws IOException {
+                            if ("record".equals(targetLabel)) {
+                                throw new IOException("SIMULATED_PRE_PREPARED_ENOSPC");
+                            }
+                        }
+                    });
+
+            // 5) Real OS process (:m6worker) SIGKILL right AFTER WAL checkpoint before PREPARED!
+            JSONObject killedInfo = launchWorkerAndSigkill(
+                    walSubRoot, KanataM6KillableWorkerService.STAGE_M604_AFTER_WAL_CHECKPOINT_BEFORE_PREPARED);
+            assertEquals(KanataM6KillableWorkerService.STAGE_M604_AFTER_WAL_CHECKPOINT_BEFORE_PREPARED,
+                    killedInfo.getString("stage"));
+            KanataDurableTxControl.AuthoritativeState postSigkillProbe =
+                    KanataDurableTxControl.probe(ctx, walSubRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+            assertEquals(KanataDurableTxControl.STATE_GATE, postSigkillProbe.headRecord.state);
+            assertEquals(preCheckpointDbSha, KanataDurableTxControl.sha256FileHex(gen0Db));
+            assertEquals(preCheckpointWalSha, KanataDurableTxControl.sha256FileHex(new File(gen0Db.getPath() + "-wal")));
+            JSONObject recAfterSigkill = KanataM6RestoreBridgePlugin.executeRecoverRotationAuthoritative(
+                    ctx, walSubRoot, OLD_PW, "wal-cold-start-sigkill", kb);
+            assertEquals("previous", recAfterSigkill.getString("convergedDirection"));
+            assertFalse(recAfterSigkill.getBoolean("blocked"));
+            KanataM6GenerationStore.ActiveGenerationHealth postSigkillHealth =
+                    KanataM6GenerationStore.openAuthoritativeActiveGeneration(ctx, walSubRoot, OLD_PW, kb);
+            assertEquals(40L, postSigkillHealth.messageCount);
+            assertTrue(postSigkillHealth.integrityOk);
+            assertTrue(postSigkillHealth.cipherIntegrityOk);
+            assertTrue(postSigkillHealth.foreignKeysOk);
+
+            // 6) Complete successful Same-DEK rotation starting from non-empty WAL generation!
+            KanataDurableTxControl.AuthoritativeState ready =
+                    KanataDurableTxControl.probe(ctx, walSubRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+            String dekBefore = postSigkillHealth.dekFingerprintHex;
+            KanataDurableTxControl.ControlRecord gated = KanataM6RestoreBridgePlugin.executeBeginRotationGateAndDrain(
+                    ctx, walSubRoot, "rot-wal-final-1", "wal-owner", ready.headRecord.epoch + 1L,
+                    ready.headRecord.sequence, ready.headRecord.recordDigest,
+                    Arrays.asList("passwords", "chat", "auth", "kanata-sqlite"),
+                    kb, KanataDurableTxControl.FaultInjector.NONE);
+            JSONObject prep = KanataM6RestoreBridgePlugin.executePrepareRotationTransaction(
+                    ctx, walSubRoot, gated.txnId, gated.ownerId, gated.epoch,
+                    gated.sequence, gated.recordDigest, OLD_PW, NEW_PW,
+                    "{}", kb, KanataDurableTxControl.FaultInjector.NONE);
+            assertEquals(dekBefore, prep.getString("dekFingerprintBefore"));
+            assertEquals(dekBefore, prep.getString("dekFingerprintAfter"));
+            KanataDurableTxControl.ControlRecord decided = KanataM6RestoreBridgePlugin.executeCommitRotationDecision(
+                    ctx, walSubRoot, gated.txnId, gated.ownerId, gated.epoch,
+                    prep.getLong("sequence"), prep.getString("recordDigest"),
+                    prep.getString("preparedDigest"), KanataDurableTxControl.DIR_TARGET,
+                    OLD_PW, kb, KanataDurableTxControl.FaultInjector.NONE);
+            KanataM6RestoreBridgePlugin.executeApplyRotationTarget(
+                    ctx, walSubRoot, decided.txnId, decided.ownerId, decided.epoch, NEW_PW,
+                    kb, KanataDurableTxControl.FaultInjector.NONE);
+            JSONObject fin = KanataM6RestoreBridgePlugin.executeFinalizeRotationTransaction(
+                    ctx, walSubRoot, decided.txnId, decided.ownerId, decided.epoch,
+                    decided.sequence, decided.recordDigest, decided.preparedDigest, NEW_PW,
+                    kb, KanataDurableTxControl.FaultInjector.NONE);
+            String targetGenId = fin.getString("activeGenerationId");
+            KanataM6RestoreBridgePlugin.executeCleanupRotationRetired(ctx, walSubRoot, decided.txnId, "target", kb);
+
+            KanataM6GenerationStore.ActiveGenerationHealth finalTarget =
+                    KanataM6GenerationStore.openAuthoritativeActiveGeneration(ctx, walSubRoot, NEW_PW, kb);
+            assertEquals(40L, finalTarget.messageCount);
+            assertEquals(dekBefore, finalTarget.dekFingerprintHex);
+            assertTrue(finalTarget.integrityOk && finalTarget.cipherIntegrityOk && finalTarget.foreignKeysOk);
+            File targetWal = new File(KanataDurableTxControl.generationDbFile(walSubRoot, targetGenId).getPath() + "-wal");
+            assertFalse("Target generation must hold self-contained DB with zero pending WAL frames",
+                    targetWal.isFile() && targetWal.length() > 0L);
+
+            Log.i(TAG, "M604_WAL_CHECKPOINT_CONSISTENCY=" + new JSONObject()
+                    .put("status", "PASS")
+                    .put("committedMessagesPreserved", finalTarget.messageCount)
+                    .put("preCheckpointPrevShaPreserved", true)
+                    .put("sameDekPreserved", dekBefore.equals(finalTarget.dekFingerprintHex))
+                    .toString());
+        } finally {
+            KanataM6GenerationStore.setWalCheckpointTestHookForTest(null);
+            deleteKeystoreAliasQuiet(subHmac);
+            deleteKeystoreAliasQuiet(subAead);
+        }
+    }
+
+    private void runWalPrepareFaultAndVerifyPreviousRecovery(
+            File walSubRoot,
+            KanataDurableTxControl.KeyBackend kb,
+            String gen0Id,
+            String preCheckpointDbSha,
+            String preCheckpointWalSha,
+            String faultLabel,
+            KanataM6GenerationStore.WalCheckpointTestHook walHook,
+            KanataDurableTxControl.FaultInjector fi) throws Exception {
+        KanataDurableTxControl.AuthoritativeState st =
+                KanataDurableTxControl.probe(ctx, walSubRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+        assertFalse(st.blocked);
+        String owner = "wal-fault-" + faultLabel;
+        KanataDurableTxControl.ControlRecord gated = KanataM6RestoreBridgePlugin.executeBeginRotationGateAndDrain(
+                ctx, walSubRoot, "rot-wal-" + UUID.randomUUID().toString().substring(0, 6),
+                owner, st.headRecord.epoch + 1L, st.headRecord.sequence, st.headRecord.recordDigest,
+                Arrays.asList("passwords", "chat", "auth", "kanata-sqlite"),
+                kb, KanataDurableTxControl.FaultInjector.NONE);
+        try {
+            KanataM6GenerationStore.setWalCheckpointTestHookForTest(walHook);
+            try {
+                KanataM6RestoreBridgePlugin.executePrepareRotationTransaction(
+                        ctx, walSubRoot, gated.txnId, owner, gated.epoch,
+                        gated.sequence, gated.recordDigest, OLD_PW, NEW_PW,
+                        "{}", kb, fi);
+                fail("Expected fault failure at " + faultLabel);
+            } catch (Exception expectedFault) {
+                // Expected failure before PREPARED head commit.
+            }
+        } finally {
+            KanataM6GenerationStore.setWalCheckpointTestHookForTest(null);
+        }
+
+        // Previous DB & WAL files on disk MUST remain byte-identical to GATE snapshot!
+        File gen0Db = KanataDurableTxControl.generationDbFile(walSubRoot, gen0Id);
+        File gen0Wal = new File(gen0Db.getPath() + "-wal");
+        assertEquals("Previous DB SHA drifted after " + faultLabel, preCheckpointDbSha, KanataDurableTxControl.sha256FileHex(gen0Db));
+        assertEquals("Previous WAL SHA drifted after " + faultLabel, preCheckpointWalSha, KanataDurableTxControl.sha256FileHex(gen0Wal));
+
+        // Authoritative recovery to previous MUST succeed with ZERO GENERATION_DB_MISMATCH and ZERO data loss!
+        JSONObject recovered = KanataM6RestoreBridgePlugin.executeRecoverRotationAuthoritative(
+                ctx, walSubRoot, OLD_PW, "wal-rec-" + faultLabel, kb);
+        assertEquals("previous", recovered.getString("convergedDirection"));
+        assertFalse(recovered.getBoolean("blocked"));
+        KanataM6GenerationStore.ActiveGenerationHealth health =
+                KanataM6GenerationStore.openAuthoritativeActiveGeneration(ctx, walSubRoot, OLD_PW, kb);
+        assertEquals(gen0Id, health.activeGenerationId);
+        assertEquals(40L, health.messageCount);
+        assertEquals(preCheckpointDbSha, health.dbSha256Hex);
+        assertTrue(health.integrityOk && health.cipherIntegrityOk && health.foreignKeysOk);
+    }
+
+    private static void copyRawFile(File src, File dst) throws IOException {
+        byte[] buf = new byte[65536];
+        try (FileInputStream fis = new FileInputStream(src);
+             FileOutputStream fos = new FileOutputStream(dst, false)) {
+            int n;
+            while ((n = fis.read(buf)) != -1) {
+                fos.write(buf, 0, n);
+            }
+            fos.flush();
+            fos.getFD().sync();
+        }
     }
 
     private static void deleteKeystoreAliasQuiet(String alias) {

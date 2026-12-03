@@ -1,0 +1,414 @@
+{
+  "type": "formyself-full-backup",
+  "version": 11,
+  "createdAt": "2026-09-18T08:00:00.000Z",
+  "data": {
+    "savings": [
+      {
+        "id": "sav-hist-v11-1",
+        "name": "合成攒钱计划 v11",
+        "targetAmount": 3000,
+        "groupId": "grp-main",
+        "records": [
+          {
+            "id": "sr-11-1",
+            "amount": 260,
+            "note": "合成存入",
+            "date": "2026-07-18"
+          }
+        ]
+      }
+    ],
+    "weight": [
+      {
+        "id": "wt-hist-v11-1",
+        "date": "2026-07-18",
+        "weight": 61.5,
+        "note": "合成体重记录"
+      }
+    ],
+    "mood": [
+      {
+        "id": "md-hist-v11-1",
+        "date": "2026-07-18",
+        "moodId": "happy",
+        "mood": "happy",
+        "tags": [
+          "散步"
+        ],
+        "note": "合成心情 v11"
+      }
+    ],
+    "passwords": [
+      {
+        "id": "pv-hist-v11-1",
+        "appName": "SyntheticServiceV11",
+        "account": "user-v11@example.invalid",
+        "password": "SYNTHETIC-NONPROD-PASS-V11",
+        "category": "工作",
+        "favorite": true,
+        "extraFields": [
+          {
+            "fieldName": "备注",
+            "fieldValue": "脱敏合成字段"
+          }
+        ]
+      }
+    ],
+    "schedules": {
+      "series": [
+        {
+          "id": "sch-hist-v11-1",
+          "type": "event",
+          "title": "合成日程 v11",
+          "categoryId": "cat-default",
+          "allDay": false,
+          "startDate": "2026-07-19",
+          "startTime": "09:30",
+          "endDate": "2026-07-19",
+          "endTime": "10:00",
+          "lunar": false,
+          "timeZone": "Asia/Shanghai",
+          "location": "",
+          "note": "",
+          "reminderOffset": null,
+          "reminderMode": "notification",
+          "recurrence": {
+            "type": "none",
+            "weekdays": [],
+            "intervalDays": 2
+          },
+          "endsOn": "",
+          "createdAt": 1796191060318,
+          "updatedAt": 1796191060318
+        }
+      ],
+      "occurrences": [],
+      "categories": [
+        {
+          "id": "study",
+          "name": "学习",
+          "color": "#ff4d55",
+          "builtIn": true
+        },
+        {
+          "id": "cat-default",
+          "name": "日常",
+          "color": "#4f7cff",
+          "builtIn": false
+        }
+      ]
+    },
+    "todos": {
+      "version": 1,
+      "revision": 0,
+      "tasks": [
+        {
+          "id": "td-hist-v11-1",
+          "parentTaskId": null,
+          "title": "合成待办 v11",
+          "note": "合成备注",
+          "startDate": "2026-10-03",
+          "endsOn": "",
+          "archived": false,
+          "recurrenceAnchorDate": "2026-10-03",
+          "recurrence": {
+            "type": "daily",
+            "weekdays": [],
+            "intervalDays": 2
+          },
+          "time": "20:00",
+          "reminder": true,
+          "createdAt": 1759492800000,
+          "updatedAt": 1759492800000
+        }
+      ],
+      "overrides": [],
+      "completions": []
+    },
+    "chat": {
+      "version": 4,
+      "profile": {
+        "companionName": "小暖（合成）",
+        "companionAvatar": ""
+      },
+      "messages": [
+        {
+          "id": "msg-h-11-1",
+          "role": "user",
+          "content": "合成历史消息 v11",
+          "createdAt": 1753593600000,
+          "status": "complete",
+          "type": "text",
+          "replyTo": null,
+          "reactions": [],
+          "origin": "chat",
+          "proactiveId": ""
+        },
+        {
+          "id": "msg-h-11-2",
+          "role": "assistant",
+          "content": "合成历史回复 v11",
+          "createdAt": 1753593660000,
+          "status": "complete",
+          "type": "text",
+          "replyTo": null,
+          "reactions": [],
+          "origin": "chat",
+          "proactiveId": ""
+        }
+      ],
+      "memories": [
+        {
+          "id": "mem-h-11-1",
+          "key": "偏好:热茶",
+          "scope": "user",
+          "category": "偏好",
+          "content": "喜欢乌龙茶（合成）",
+          "sourceMessageId": "",
+          "createdAt": 1753593600000,
+          "updatedAt": 1753593600000
+        }
+      ],
+      "selfProfile": {
+        "summary": "",
+        "interests": [],
+        "dislikes": [],
+        "opinions": [],
+        "habits": [],
+        "updatedAt": 0
+      },
+      "socialCast": [],
+      "virtualEvents": [],
+      "evolutionLog": [],
+      "evolutionCandidates": [],
+      "companionState": {
+        "date": "2026-07-27",
+        "mood": "平静",
+        "energy": "平稳",
+        "statusText": "合成状态",
+        "currentThought": "",
+        "virtualMoment": "合成片段",
+        "attitude": "想和哥哥自然地说说话",
+        "emotionArc": {
+          "kind": "none",
+          "intensity": 0,
+          "reason": "",
+          "turns": 0,
+          "repairDue": false
+        },
+        "updatedAt": 1753593660000
+      },
+      "openLoops": [
+        {
+          "id": "loop-h-11-1",
+          "key": "合成约定",
+          "type": "promise",
+          "content": "合成未完成事项",
+          "sourceMessageId": "",
+          "createdAt": 1753593600000,
+          "updatedAt": 1753593600000
+        }
+      ],
+      "proactiveOutbox": [],
+      "followupOutbox": [],
+      "proactiveSettings": {
+        "enabled": true,
+        "dailyMin": 0,
+        "dailyMax": 2,
+        "activeStart": "09:00",
+        "activeEnd": "22:00"
+      },
+      "realismSettings": {
+        "followupEnabled": true,
+        "followupFrequency": "occasional",
+        "pacing": "balanced"
+      },
+      "readState": {
+        "lastReadAt": 1753593660000
+      }
+    }
+  },
+  "metadata": {
+    "savings": {
+      "groups": [
+        "未分组"
+      ]
+    },
+    "mood": {
+      "builtInTags": [
+        "工作",
+        "学习",
+        "家庭",
+        "睡眠"
+      ],
+      "defaultTags": [
+        "学习"
+      ],
+      "trackingStartDate": "2026-07-01",
+      "customTags": [
+        "散步",
+        "阅读"
+      ],
+      "definitions": [
+        {
+          "id": "great",
+          "emoji": "🤩",
+          "label": "超赞",
+          "color": "#34C759",
+          "order": 0,
+          "displayPriority": 50,
+          "archived": false,
+          "isDefault": false,
+          "priorityDefaultsVersion": 1
+        },
+        {
+          "id": "good",
+          "emoji": "🙂",
+          "label": "开心",
+          "color": "#75C86B",
+          "order": 1,
+          "displayPriority": 40,
+          "archived": false,
+          "isDefault": false,
+          "priorityDefaultsVersion": 1
+        },
+        {
+          "id": "normal",
+          "emoji": "😐",
+          "label": "一般",
+          "color": "#FFCC00",
+          "order": 2,
+          "displayPriority": 30,
+          "archived": false,
+          "isDefault": true,
+          "priorityDefaultsVersion": 1
+        },
+        {
+          "id": "bad",
+          "emoji": "😔",
+          "label": "低落",
+          "color": "#FF9500",
+          "order": 3,
+          "displayPriority": 20,
+          "archived": false,
+          "isDefault": false,
+          "priorityDefaultsVersion": 1
+        },
+        {
+          "id": "terrible",
+          "emoji": "😫",
+          "label": "极差",
+          "color": "#FF3B30",
+          "order": 4,
+          "displayPriority": 10,
+          "archived": false,
+          "isDefault": false,
+          "priorityDefaultsVersion": 1
+        },
+        {
+          "id": "happy",
+          "emoji": "❔",
+          "label": "历史心情 happy",
+          "color": "#8E8E93",
+          "order": 5,
+          "archived": true,
+          "isDefault": false,
+          "priorityDefaultsVersion": 1,
+          "displayPriority": 0
+        }
+      ]
+    },
+    "vault": {
+      "categories": [
+        "工作",
+        "财务",
+        "未分类"
+      ]
+    }
+  },
+  "settings": {
+    "commonNotes": {
+      "savings": [],
+      "weight": []
+    },
+    "banner": {
+      "prefix": "累计记录",
+      "suffix": "元",
+      "subtitle": "合成标语",
+      "titleSize": 36
+    },
+    "customBg": "",
+    "backgroundEffects": {
+      "lock": {
+        "blur": 20,
+        "fade": 20
+      },
+      "pages": {
+        "blur": 20,
+        "fade": 20
+      }
+    },
+    "warmHomeEnabled": false,
+    "warmHomePausedAt": 0,
+    "theme": {
+      "mode": "preset",
+      "presetId": "cloud",
+      "customPrimary": "#4F7CFF"
+    },
+    "ai": {
+      "url": "https://example.invalid/v1",
+      "key": "SYNTHETIC-ENCRYPTED-PLACEHOLDER",
+      "model": "synthetic-model"
+    },
+    "autoLockDelaySeconds": 60,
+    "notificationSettings": {
+      "mood": {
+        "enabled": false,
+        "time": "21:00",
+        "useAI": false
+      },
+      "weight": {
+        "enabled": false,
+        "time": "08:00",
+        "useAI": false
+      },
+      "savings": {
+        "enabled": false,
+        "time": "20:00",
+        "useAI": false
+      }
+    },
+    "notificationAiContent": {
+      "mood": {
+        "body": "",
+        "fingerprint": "",
+        "generatedAt": ""
+      },
+      "weight": {
+        "body": "",
+        "fingerprint": "",
+        "generatedAt": ""
+      },
+      "savings": {
+        "body": "",
+        "fingerprint": "",
+        "generatedAt": ""
+      }
+    },
+    "health": {
+      "heightCm": 170,
+      "targetWeight": 60,
+      "weightChangeReminderEnabled": true,
+      "weightChangeThreshold": 0.8
+    },
+    "homeCache": {
+      "cachedQuote": {
+        "text": "",
+        "date": ""
+      },
+      "dataFingerprint": "",
+      "lastEncouragement": ""
+    }
+  }
+}

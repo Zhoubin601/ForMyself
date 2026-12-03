@@ -545,15 +545,18 @@ export function createKanataStore(repository, id = 'kanata', { userId = 'user-lo
               if (!prevKeySet.has(nextPage.key)) stagedRotationArchiveKeys.push(nextPage.key)
               return nextPage
             },
+            8,
           ),
         )
         // Independently read back every newly created target archive page with newPassword and verify digest.
-        /** @type {string[]} */
-        const targetArchiveContentDigests = []
-        for (const nextPage of nextPages) {
-          const decodedMessages = await archives.read(nextPage, newPassword, nextPage, assertCurrent)
-          targetArchiveContentDigests.push(sha256Text(JSON.stringify(decodedMessages)))
-        }
+        const targetArchiveContentDigests = await mapInBatches(
+          nextPages,
+          async nextPage => {
+            const decodedMessages = await archives.read(nextPage, newPassword, nextPage, assertCurrent)
+            return sha256Text(JSON.stringify(decodedMessages))
+          },
+          8,
+        )
 
         if (value.messageArchives) value.messageArchives = nextPages
         assertCurrent()
@@ -608,9 +611,11 @@ export function createKanataStore(repository, id = 'kanata', { userId = 'user-lo
         throw failure('KANATA_ROTATION_TARGET_IDENTITY_MISMATCH')
       }
       // Independently verify every referenced historical archive page with newPassword.
-      for (const page of readBack.data.messageArchives ?? []) {
-        await archives.read(page, newPassword, page)
-      }
+      await mapInBatches(
+        readBack.data.messageArchives ?? [],
+        page => archives.read(page, newPassword, page),
+        8,
+      )
     }
 
     /** Post-DECISION(target) idempotent promotion (works in-session and on cold-start recovery).
@@ -624,9 +629,11 @@ export function createKanataStore(repository, id = 'kanata', { userId = 'user-lo
         throw failure('KANATA_ROTATION_COMMIT_IDENTITY_MISMATCH')
       }
       // Verify every archive page referenced by committed target header is readable with newPassword.
-      for (const page of committed.data.messageArchives ?? []) {
-        await archives.read(page, newPassword, page)
-      }
+      await mapInBatches(
+        committed.data.messageArchives ?? [],
+        page => archives.read(page, newPassword, page),
+        8,
+      )
       if (isDataLoaded.value) {
         commitDraft(committed.data)
         password = newPassword
@@ -653,9 +660,11 @@ export function createKanataStore(repository, id = 'kanata', { userId = 'user-lo
       if (slot?.metadata?.identityDigest && actualId.identityDigest !== slot.metadata.identityDigest) {
         throw failure('KANATA_ACTIVE_TARGET_IDENTITY_MISMATCH')
       }
-      for (const page of primary.data.messageArchives ?? []) {
-        await archives.read(page, newPassword, page)
-      }
+      await mapInBatches(
+        primary.data.messageArchives ?? [],
+        page => archives.read(page, newPassword, page),
+        8,
+      )
     }
 
     /** Pre-DECISION rollback: verify previous primary & previous archive pages remain readable with currentPassword.
@@ -673,9 +682,11 @@ export function createKanataStore(repository, id = 'kanata', { userId = 'user-lo
               if (slot?.metadata?.identityDigest && prevId.identityDigest !== slot.metadata.identityDigest) {
                 throw failure('KANATA_PREVIOUS_IDENTITY_MISMATCH')
               }
-              for (const page of prevPrimary.data.messageArchives ?? []) {
-                await archives.read(page, currentPassword, page)
-              }
+              await mapInBatches(
+                prevPrimary.data.messageArchives ?? [],
+                page => archives.read(page, currentPassword, page),
+                8,
+              )
             }
           }
         },

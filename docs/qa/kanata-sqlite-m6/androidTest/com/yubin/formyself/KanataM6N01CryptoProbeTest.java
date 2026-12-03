@@ -832,7 +832,7 @@ public class KanataM6N01CryptoProbeTest {
                         "348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9" },
                 { "pass\u0000word".getBytes(StandardCharsets.UTF_8), "sa\u0000lt".getBytes(StandardCharsets.UTF_8), 4096, 16,
                         "89b69d0516f829893c696226650a8687" },
-                { ("A".repeat(70) + "\u0000" + "B".repeat(10)).getBytes(StandardCharsets.UTF_8),
+                { "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\u0000BBBBBBBBBB".getBytes(StandardCharsets.UTF_8),
                         "long-key-salt-0123456789".getBytes(StandardCharsets.UTF_8), 1000, 48,
                         "5f1a8aa74130b6f114322e03286f836a18c4b3384f2c3cf4a9d94a3200db2eccf299dde4bac2020386b3daa7d443f62c" }
         };

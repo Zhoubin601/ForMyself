@@ -24,6 +24,7 @@ import org.xmlpull.v1.XmlPullParser;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -1158,9 +1159,48 @@ public final class KanataSqlitePlugin extends Plugin {
     }
 
     private void preflightExisting() {
-        int flags = SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS;
-        database = SQLiteDatabase.openDatabase(dbFile().getPath(), rawKey, null, flags, (db, error) -> {}, null);
+        File sourceDb = dbFile();
+        File sourceWal = new File(sourceDb.getPath() + "-wal");
+        File walSandboxDir = null;
+        File openTarget = sourceDb;
         try {
+            if (sourceWal.isFile() && sourceWal.length() > 0L) {
+                // Non-empty WAL sidecar exists (e.g., recovered Previous Generation): checkpoint inside
+                // a private cache sandbox BEFORE read-only schema/integrity verification so original DB+WAL
+                // remain byte-identical on disk until openStorage() explicitly opens read-write.
+                walSandboxDir = new File(getContext().getCacheDir(), "kanata-preflight-" + UUID.randomUUID().toString());
+                if (!walSandboxDir.mkdirs() && !walSandboxDir.isDirectory()) {
+                    throw new Refusal("INTEGRITY_FAILED");
+                }
+                File sandboxDb = new File(walSandboxDir, "kanata.db");
+                File sandboxWal = new File(walSandboxDir, "kanata.db-wal");
+                copyFileBytes(sourceDb, sandboxDb);
+                copyFileBytes(sourceWal, sandboxWal);
+                SQLiteDatabase rwSandbox = SQLiteDatabase.openDatabase(
+                        sandboxDb.getPath(), rawKey, null,
+                        SQLiteDatabase.OPEN_READWRITE
+                                | SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING
+                                | SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+                        (db, error) -> {}, null);
+                try {
+                    if (!rwSandbox.isWriteAheadLoggingEnabled()) {
+                        require(rwSandbox.enableWriteAheadLogging(), "INTEGRITY_FAILED");
+                    }
+                    try (Cursor wc = rwSandbox.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", new Object[0])) {
+                        require(wc.moveToFirst() && wc.getInt(0) == 0 && wc.getInt(1) >= 0 && wc.getInt(2) == wc.getInt(1),
+                                "INTEGRITY_FAILED");
+                    }
+                } finally {
+                    try { rwSandbox.close(); } catch (RuntimeException ignored) {}
+                }
+                if (sandboxWal.isFile() && sandboxWal.length() == 0L) {
+                    sandboxWal.delete();
+                }
+                new File(sandboxDb.getPath() + "-shm").delete();
+                openTarget = sandboxDb;
+            }
+            int flags = SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS;
+            database = SQLiteDatabase.openDatabase(openTarget.getPath(), rawKey, null, flags, (db, error) -> {}, null);
             int version = Integer.parseInt(scalar("PRAGMA user_version"));
             int applicationId = Integer.parseInt(scalar("PRAGMA application_id"));
             JSONObject known = catalog();
@@ -1174,12 +1214,41 @@ public final class KanataSqlitePlugin extends Plugin {
         } catch (Refusal failure) { throw failure; }
         catch (Exception failure) { throw new Refusal("INTEGRITY_FAILED"); }
         finally {
-            try { database.close(); }
-            catch (RuntimeException failure) {
-                poisoned = true;
-                throw new Refusal("CLOSE_FAILED");
-            } finally { database = null; }
+            if (database != null) {
+                try { database.close(); }
+                catch (RuntimeException failure) {
+                    poisoned = true;
+                    throw new Refusal("CLOSE_FAILED");
+                } finally { database = null; }
+            }
+            if (walSandboxDir != null) {
+                deleteDirRecursiveQuiet(walSandboxDir);
+            }
         }
+    }
+
+    private static void copyFileBytes(File src, File dst) throws IOException {
+        byte[] buf = new byte[65536];
+        try (FileInputStream fis = new FileInputStream(src);
+             FileOutputStream fos = new FileOutputStream(dst, false)) {
+            int n;
+            while ((n = fis.read(buf)) != -1) {
+                fos.write(buf, 0, n);
+            }
+            fos.flush();
+        }
+    }
+
+    private static void deleteDirRecursiveQuiet(File f) {
+        if (f == null || !f.exists()) return;
+        File[] children = f.listFiles();
+        if (children != null) {
+            for (File c : children) {
+                deleteDirRecursiveQuiet(c);
+            }
+        }
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
     }
 
     private void verifyReadOnlySchema(JSONObject known, int version) throws Exception {

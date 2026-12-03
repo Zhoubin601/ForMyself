@@ -42,19 +42,29 @@ const probeRecovery = async () => {
       // Ordinary production APK & Web keep existing legacy RestoreJournal inspection path unchanged.
       blocked = Boolean(await restoreJournal.inspect())
     }
-    const rotationProbe = await probeMasterPasswordRotation()
-    if (rotationProbe.pending || rotationProbe.blocked) {
+    const rotationProbe = await probeMasterPasswordRotation({ throwOnCorrupt: false })
+    if (rotationProbe.pending || rotationProbe.blocked || rotationProbe.conflict || rotationProbe.rollbackFailed) {
       blocked = true
     }
     restoreState.blocked = blocked
     if (restoreState.blocked) {
       restoreState.message = rotationProbe.rollbackFailed
         ? '检测到主密码修改回滚未完成，请保留现有应用数据并联系维护者。'
-        : rotationProbe.pending
-          ? '检测到未完成的主密码修改，请验证身份后完成恢复。'
-          : '检测到未完成的数据恢复，请验证身份后继续。'
-      if (hasSyntheticBridge || rotationProbe.pending) {
-        writerAdmission.markClosed(rotationProbe.pending ? 'boot_rotation_recovery_required' : 'boot_recovery_required')
+        : rotationProbe.conflict
+          ? '检测到主密码修改控制记录冲突或无法验证，请保留现有应用数据。'
+          : rotationProbe.pending
+            ? '检测到未完成的主密码修改，请验证身份后完成恢复。'
+            : '检测到未完成的数据恢复，请验证身份后继续。'
+      if (hasSyntheticBridge || rotationProbe.pending || rotationProbe.conflict || rotationProbe.rollbackFailed) {
+        writerAdmission.markClosed(
+          rotationProbe.rollbackFailed
+            ? 'boot_rotation_rollback_failed'
+            : rotationProbe.conflict
+              ? 'boot_rotation_conflict'
+              : rotationProbe.pending
+                ? 'boot_rotation_recovery_required'
+                : 'boot_recovery_required',
+        )
       } else {
         // Legacy JSON restore (`RestoreCoordinator.recover()`) uses `restoreState.blocked` to block
         // ordinary UI writes while `apply(target)` replays through `preferenceStorage` / stores.

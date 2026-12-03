@@ -82,6 +82,577 @@ export function computeRotationPreparedDigest(binding) {
   return sha256Text(`ForMyself/MasterPasswordRotation/Prepared/v1\0${canonicalJson(payload)}`)
 }
 
+export const NATIVE_ROTATION_TX_KIND = 'kanata-master-password-rotation'
+
+const VALID_ROTATION_STATES = new Set(Object.values(ROTATION_TX_STATE))
+const VALID_NATIVE_STATES = new Set(['GATE', 'PREPARED', 'DECISION', 'FINALIZED'])
+const VALID_DIRECTIONS = new Set(['', 'previous', 'target'])
+const BLOCKING_NATIVE_RECOVERY_ACTIONS = new Set([
+  'BLOCKED_CORRUPT_OR_UNKNOWN',
+  'BLOCKED_LEGACY_CONFLICT',
+  'BLOCKED_LEGACY_PENDING',
+])
+
+/**
+ * Normalize and validate a persisted JS rotation control record.
+ * Never allows unknown protocol versions or malformed shapes to silently pass as clean.
+ * @param {string | null | undefined} raw
+ */
+export function parseRotationControlRecord(raw) {
+  if (raw === null || raw === undefined || raw === '') return null
+  if (typeof raw !== 'string') {
+    throw rotationError('ROTATION_CONTROL_CORRUPT', 'Rotation control record must be JSON string')
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw rotationError('ROTATION_CONTROL_CORRUPT', 'Rotation control record is invalid JSON')
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw rotationError('ROTATION_CONTROL_CORRUPT', 'Rotation control record must be an object')
+  }
+  if (parsed.protocolVersion !== MASTER_PASSWORD_ROTATION_PROTOCOL_VERSION) {
+    throw rotationError(
+      'UNSUPPORTED_ROTATION_PROTOCOL_VERSION',
+      `UNSUPPORTED_ROTATION_PROTOCOL_VERSION:${parsed.protocolVersion}`,
+    )
+  }
+  if (!VALID_ROTATION_STATES.has(parsed.state) || typeof parsed.transactionId !== 'string' || !parsed.transactionId) {
+    throw rotationError('ROTATION_CONTROL_CORRUPT', 'Invalid rotation state or transactionId')
+  }
+  if (typeof parsed.ownerId !== 'string' || !parsed.ownerId || !Number.isSafeInteger(parsed.epoch) || parsed.epoch < 0) {
+    throw rotationError('ROTATION_CONTROL_CORRUPT', 'Invalid rotation ownerId or epoch')
+  }
+  if (!Array.isArray(parsed.participants) || parsed.participants.some((/** @type {unknown} */ id) => typeof id !== 'string' || !id)) {
+    throw rotationError('ROTATION_CONTROL_CORRUPT', 'Invalid rotation participants')
+  }
+  if (parsed.slots !== undefined) {
+    if (typeof parsed.slots !== 'object' || parsed.slots === null || Array.isArray(parsed.slots)) {
+      throw rotationError('ROTATION_CONTROL_CORRUPT', 'Invalid rotation slots')
+    }
+    for (const [slotKey, slotVal] of Object.entries(parsed.slots)) {
+      if (!slotVal || typeof slotVal !== 'object' || Array.isArray(slotVal) || slotVal.participantId !== slotKey) {
+        throw rotationError('ROTATION_CONTROL_CORRUPT', `Invalid rotation slot descriptor for ${slotKey}`)
+      }
+    }
+  }
+  if (parsed.decisionDirection !== undefined && !VALID_DIRECTIONS.has(parsed.decisionDirection)) {
+    throw rotationError('ROTATION_CONTROL_CORRUPT', 'Invalid rotation decisionDirection')
+  }
+  return parsed
+}
+
+/**
+ * Validate and extract Native durable control header from `KanataM6RestoreBridge.probeState()`.
+ * Verifies all 8 binding fields (`txnId`, `ownerId`, `epoch`, `sequence`, `recordDigest`,
+ * `preparedDigest`, `state`, `decisionDirection`) and rejects corrupted or contradictory envelopes.
+ * @param {any} nativeProbe
+ */
+export function normalizeNativeRotationProbe(nativeProbe) {
+  if (!nativeProbe || typeof nativeProbe !== 'object' || Array.isArray(nativeProbe)) {
+    return { valid: false, uninitializedClean: false, reasonCode: 'NATIVE_PROBE_UNAVAILABLE', header: null }
+  }
+  if (BLOCKING_NATIVE_RECOVERY_ACTIONS.has(nativeProbe.recoveryAction)) {
+    return {
+      valid: false,
+      uninitializedClean: false,
+      corruptOrLegacyBlocked: true,
+      reasonCode: nativeProbe.reasonCode || nativeProbe.recoveryAction,
+      header: null,
+    }
+  }
+  if (nativeProbe.initialized !== true) {
+    if (!nativeProbe.blocked && nativeProbe.recoveryAction === 'UNINITIALIZED') {
+      return { valid: true, uninitializedClean: true, reasonCode: nativeProbe.reasonCode || 'NOT_INITIALIZED', header: null }
+    }
+    return {
+      valid: false,
+      uninitializedClean: false,
+      reasonCode: nativeProbe.reasonCode || 'NATIVE_TX_CONTROL_NOT_INITIALIZED',
+      header: null,
+    }
+  }
+
+  const head = (nativeProbe.headRecord && typeof nativeProbe.headRecord === 'object' && !Array.isArray(nativeProbe.headRecord))
+    ? nativeProbe.headRecord
+    : null
+
+  /** @param {string} field @param {string} [fallback] */
+  const pickConsistentString = (field, fallback = '') => {
+    const hasTop = Object.prototype.hasOwnProperty.call(nativeProbe, field) && nativeProbe[field] !== undefined && nativeProbe[field] !== null
+    const hasHead = head ? (Object.prototype.hasOwnProperty.call(head, field) && head[field] !== undefined && head[field] !== null) : false
+    if (hasTop && typeof nativeProbe[field] !== 'string') return { ok: false, value: '' }
+    if (hasHead && typeof head[field] !== 'string') return { ok: false, value: '' }
+    if (hasTop && hasHead && nativeProbe[field] !== head[field]) return { ok: false, value: '' }
+    if (hasTop) return { ok: true, value: /** @type {string} */ (nativeProbe[field]) }
+    if (hasHead) return { ok: true, value: /** @type {string} */ (head[field]) }
+    return { ok: true, value: fallback }
+  }
+
+  /** @param {string} field @param {number} minVal */
+  const pickConsistentInt = (field, minVal) => {
+    const hasTop = Object.prototype.hasOwnProperty.call(nativeProbe, field) && nativeProbe[field] !== undefined && nativeProbe[field] !== null
+    const hasHead = head ? (Object.prototype.hasOwnProperty.call(head, field) && head[field] !== undefined && head[field] !== null) : false
+    const topVal = hasTop ? Number(nativeProbe[field]) : NaN
+    const headVal = hasHead ? Number(head[field]) : NaN
+    if (hasTop && (!Number.isSafeInteger(topVal) || topVal < minVal)) return { ok: false, value: -1 }
+    if (hasHead && (!Number.isSafeInteger(headVal) || headVal < minVal)) return { ok: false, value: -1 }
+    if (hasTop && hasHead && topVal !== headVal) return { ok: false, value: -1 }
+    if (hasTop) return { ok: true, value: topVal }
+    if (hasHead) return { ok: true, value: headVal }
+    return { ok: false, value: -1 }
+  }
+
+  const stateRes = pickConsistentString('state')
+  const txnIdRes = pickConsistentString('txnId')
+  const ownerIdRes = pickConsistentString('ownerId')
+  const epochRes = pickConsistentInt('epoch', 0)
+  const seqRes = pickConsistentInt('sequence', 0)
+  const recDigestRes = pickConsistentString('recordDigest')
+  const prepDigestRes = pickConsistentString('preparedDigest', '')
+  const dirRes = pickConsistentString('decisionDirection', '')
+  const kindRes = pickConsistentString('kind', '')
+  const scopeRes = pickConsistentString('scope', '')
+  const abortOnly = Boolean(
+    Object.prototype.hasOwnProperty.call(nativeProbe, 'abortOnly')
+      ? nativeProbe.abortOnly
+      : head?.abortOnly,
+  )
+
+  if (!stateRes.ok || !VALID_NATIVE_STATES.has(stateRes.value)
+    || !txnIdRes.ok || !txnIdRes.value
+    || !ownerIdRes.ok || !ownerIdRes.value
+    || !epochRes.ok
+    || !seqRes.ok
+    || (stateRes.value !== 'FINALIZED' && seqRes.value < 1)
+    || !recDigestRes.ok || !recDigestRes.value
+    || !prepDigestRes.ok
+    || !dirRes.ok || !VALID_DIRECTIONS.has(dirRes.value)
+    || !kindRes.ok) {
+    return { valid: false, uninitializedClean: false, reasonCode: 'NATIVE_CONTROL_HEADER_INVALID', header: null }
+  }
+
+  const state = stateRes.value
+  const decisionDirection = dirRes.value
+  if ((state === 'GATE' || state === 'PREPARED') && decisionDirection !== '') {
+    return { valid: false, uninitializedClean: false, reasonCode: 'NATIVE_CONTROL_HEADER_INVALID', header: null }
+  }
+  if (state === 'DECISION' && decisionDirection !== 'previous' && decisionDirection !== 'target') {
+    return { valid: false, uninitializedClean: false, reasonCode: 'NATIVE_CONTROL_HEADER_INVALID', header: null }
+  }
+  if (kindRes.value === NATIVE_ROTATION_TX_KIND && !abortOnly
+    && (state === 'PREPARED' || ((state === 'DECISION' || state === 'FINALIZED') && decisionDirection === 'target'))
+    && !prepDigestRes.value) {
+    return { valid: false, uninitializedClean: false, reasonCode: 'NATIVE_PREPARED_DIGEST_MISSING', header: null }
+  }
+
+  return {
+    valid: true,
+    uninitializedClean: false,
+    reasonCode: nativeProbe.reasonCode || state,
+    header: {
+      state,
+      txnId: txnIdRes.value,
+      ownerId: ownerIdRes.value,
+      epoch: epochRes.value,
+      sequence: seqRes.value,
+      recordDigest: recDigestRes.value,
+      preparedDigest: prepDigestRes.value,
+      decisionDirection,
+      kind: kindRes.value,
+      scope: scopeRes.value,
+      abortOnly,
+      blocked: Boolean(nativeProbe.blocked),
+      reasonCode: typeof nativeProbe.reasonCode === 'string' ? nativeProbe.reasonCode : state,
+      recoveryAction: typeof nativeProbe.recoveryAction === 'string' ? nativeProbe.recoveryAction : '',
+      activeGenerationId: typeof nativeProbe.activeGenerationId === 'string'
+        ? nativeProbe.activeGenerationId
+        : (typeof head?.activeGenerationId === 'string' ? head.activeGenerationId : ''),
+    },
+  }
+}
+
+/**
+ * Validate JS record internal slot/preparedDigest integrity when in PREPARED/DECISION/non-abort FINALIZED.
+ * @param {any} jsRecord
+ */
+function verifyJsPreparedDigest(jsRecord) {
+  const needsPreparedDigest = jsRecord.state === ROTATION_TX_STATE.PREPARED
+    || jsRecord.state === ROTATION_TX_STATE.DECISION
+    || (jsRecord.state === ROTATION_TX_STATE.FINALIZED && jsRecord.abortOnly !== true)
+  if (!needsPreparedDigest) {
+    return { ok: true, reasonCode: '' }
+  }
+  if (typeof jsRecord.preparedDigest !== 'string' || !jsRecord.preparedDigest
+    || !jsRecord.slots || typeof jsRecord.slots !== 'object' || Array.isArray(jsRecord.slots)) {
+    return { ok: false, reasonCode: 'PREPARED_DIGEST_MISSING' }
+  }
+  /** @type {string[]} */
+  const orderedIds = Array.isArray(jsRecord.participants) ? jsRecord.participants : []
+  if (orderedIds.length === 0 || orderedIds.some(id => !jsRecord.slots[id])) {
+    return { ok: false, reasonCode: 'PREPARED_DIGEST_MISMATCH' }
+  }
+  const recomputed = computeRotationPreparedDigest({
+    transactionId: jsRecord.transactionId,
+    ownerId: jsRecord.ownerId,
+    epoch: jsRecord.epoch,
+    protocolVersion: jsRecord.protocolVersion,
+    participants: orderedIds,
+    slots: jsRecord.slots,
+  })
+  if (recomputed !== jsRecord.preparedDigest) {
+    return { ok: false, reasonCode: 'PREPARED_DIGEST_MISMATCH' }
+  }
+  return { ok: true, reasonCode: '' }
+}
+
+/**
+ * Authoritative cross-layer JS / Native state reconciliation matrix.
+ * Enforces:
+ * - Native DECISION(target) is the single irreversible point of no return: even if JS stays PREPARED
+ *   or absent, recovery & unlock converge strictly to target (rejecting old password).
+ * - Cross-layer identity (`txnId`, `ownerId`, `epoch`, `preparedDigest`, `kind`) mismatches,
+ *   stale transaction replays, JS target without Native decision, or corrupt/unverifiable Native probes
+ *   Fail-Closed (`CONFLICT_BLOCKED`, `unlockMode: 'BLOCKED'`) and retain dual-slot materials.
+ *
+ * @param {{
+ *   jsRecord?: any,
+ *   jsParseError?: unknown,
+ *   nativeProbe?: any,
+ *   nativeProbeError?: unknown,
+ *   bridgeAvailable?: boolean,
+ * }} options
+ */
+export function reconcileCrossLayerRotationState({
+  jsRecord = null,
+  jsParseError = null,
+  nativeProbe = null,
+  nativeProbeError = null,
+  bridgeAvailable = false,
+} = {}) {
+  /** @param {string} reasonCode @param {string} [authoritativeState] @param {Record<string, unknown>} [extra] */
+  const conflictResult = (reasonCode, authoritativeState = 'CONFLICT', extra = {}) => ({
+    status: /** @type {'CONFLICT_BLOCKED'} */ ('CONFLICT_BLOCKED'),
+    pending: true,
+    blocked: true,
+    rollbackFailed: false,
+    conflict: true,
+    direction: /** @type {'blocked'} */ ('blocked'),
+    unlockMode: /** @type {'BLOCKED'} */ ('BLOCKED'),
+    action: /** @type {'BLOCKED'} */ ('BLOCKED'),
+    reasonCode,
+    authoritativeState,
+    transactionId: jsRecord?.transactionId || '',
+    ownerId: jsRecord?.ownerId || '',
+    epoch: Number.isSafeInteger(jsRecord?.epoch) ? jsRecord.epoch : 0,
+    jsRecord,
+    nativeHeader: null,
+    ...extra,
+  })
+
+  if (jsParseError) {
+    const code = (jsParseError && typeof jsParseError === 'object' && 'code' in jsParseError && typeof jsParseError.code === 'string')
+      ? jsParseError.code
+      : 'ROTATION_CONTROL_CORRUPT'
+    return conflictResult(code)
+  }
+
+  if (jsRecord && (jsRecord.state === ROTATION_TX_STATE.ROLLBACK_FAILED || jsRecord.rollbackFailed === true)) {
+    return {
+      status: /** @type {'ROLLBACK_FAILED'} */ ('ROLLBACK_FAILED'),
+      pending: true,
+      blocked: true,
+      rollbackFailed: true,
+      conflict: false,
+      direction: /** @type {'previous'} */ ('previous'),
+      unlockMode: /** @type {'BLOCKED'} */ ('BLOCKED'),
+      action: /** @type {'BLOCKED'} */ ('BLOCKED'),
+      reasonCode: 'ROTATION_ROLLBACK_FAILED_BLOCKED',
+      authoritativeState: ROTATION_TX_STATE.ROLLBACK_FAILED,
+      transactionId: jsRecord.transactionId,
+      ownerId: jsRecord.ownerId,
+      epoch: jsRecord.epoch,
+      jsRecord,
+      nativeHeader: null,
+    }
+  }
+
+  const checkNative = Boolean(bridgeAvailable || nativeProbe !== null || nativeProbeError !== null)
+  let nativeNorm = null
+  if (checkNative) {
+    if (nativeProbeError) {
+      return conflictResult('NATIVE_PROBE_FAILED', 'UNVERIFIABLE')
+    }
+    nativeNorm = normalizeNativeRotationProbe(nativeProbe)
+    if (!nativeNorm.valid) {
+      return conflictResult(nativeNorm.reasonCode || 'NATIVE_PROBE_UNVERIFIABLE', 'UNVERIFIABLE')
+    }
+  }
+  const nativeHeader = nativeNorm?.header || null
+  const hasActiveJs = Boolean(jsRecord && jsRecord.state !== ROTATION_TX_STATE.OPEN)
+
+  // No active JS rotation record.
+  if (!hasActiveJs) {
+    if (!nativeHeader || (!nativeHeader.blocked && nativeHeader.state === 'FINALIZED')) {
+      return {
+        status: /** @type {'CLEAN'} */ ('CLEAN'),
+        pending: false,
+        blocked: false,
+        rollbackFailed: false,
+        conflict: false,
+        direction: /** @type {'none'} */ ('none'),
+        unlockMode: /** @type {'ACTIVE'} */ ('ACTIVE'),
+        action: /** @type {'NONE'} */ ('NONE'),
+        reasonCode: 'CLEAN',
+        authoritativeState: nativeHeader?.state || ROTATION_TX_STATE.OPEN,
+        transactionId: '',
+        ownerId: '',
+        epoch: 0,
+        jsRecord: jsRecord || null,
+        nativeHeader,
+      }
+    }
+    if (nativeHeader.kind !== NATIVE_ROTATION_TX_KIND) {
+      return {
+        status: /** @type {'NATIVE_NON_ROTATION_BLOCKED'} */ ('NATIVE_NON_ROTATION_BLOCKED'),
+        pending: false,
+        blocked: true,
+        rollbackFailed: false,
+        conflict: false,
+        direction: /** @type {'none'} */ ('none'),
+        unlockMode: /** @type {'ACTIVE'} */ ('ACTIVE'),
+        action: /** @type {'NONE'} */ ('NONE'),
+        reasonCode: nativeHeader.reasonCode || nativeHeader.recoveryAction || 'NATIVE_RESTORE_BLOCKED',
+        authoritativeState: nativeHeader.state,
+        transactionId: nativeHeader.txnId,
+        ownerId: nativeHeader.ownerId,
+        epoch: nativeHeader.epoch,
+        jsRecord: jsRecord || null,
+        nativeHeader,
+      }
+    }
+    if (nativeHeader.state === 'FINALIZED') {
+      return conflictResult('NATIVE_FINALIZED_BLOCKED', 'FINALIZED', { nativeHeader })
+    }
+    if (nativeHeader.state === 'DECISION' && nativeHeader.decisionDirection === 'target') {
+      return {
+        status: /** @type {'PENDING_RECOVERY'} */ ('PENDING_RECOVERY'),
+        pending: true,
+        blocked: true,
+        rollbackFailed: false,
+        conflict: false,
+        direction: /** @type {'target'} */ ('target'),
+        unlockMode: /** @type {'TARGET'} */ ('TARGET'),
+        action: /** @type {'RECOVER_TARGET_NATIVE_ONLY'} */ ('RECOVER_TARGET_NATIVE_ONLY'),
+        reasonCode: 'NATIVE_DECISION_TARGET_JS_ABSENT',
+        authoritativeState: 'DECISION',
+        transactionId: nativeHeader.txnId,
+        ownerId: nativeHeader.ownerId,
+        epoch: nativeHeader.epoch,
+        jsRecord: null,
+        nativeHeader,
+      }
+    }
+    const isRecoverablePreviousNativeOnly = nativeHeader.state === 'GATE'
+      || nativeHeader.state === 'PREPARED'
+      || (nativeHeader.state === 'DECISION' && nativeHeader.decisionDirection === 'previous')
+    if (!isRecoverablePreviousNativeOnly) {
+      return conflictResult('NATIVE_UNEXPECTED_STATE_FOR_RECOVERY', nativeHeader.state, { nativeHeader })
+    }
+    return {
+      status: /** @type {'PENDING_RECOVERY'} */ ('PENDING_RECOVERY'),
+      pending: true,
+      blocked: true,
+      rollbackFailed: false,
+      conflict: false,
+      direction: /** @type {'previous'} */ ('previous'),
+      unlockMode: /** @type {'PREVIOUS'} */ ('PREVIOUS'),
+      action: /** @type {'RECOVER_PREVIOUS_NATIVE_ONLY'} */ ('RECOVER_PREVIOUS_NATIVE_ONLY'),
+      reasonCode: `NATIVE_${nativeHeader.state}_JS_ABSENT`,
+      authoritativeState: nativeHeader.state,
+      transactionId: nativeHeader.txnId,
+      ownerId: nativeHeader.ownerId,
+      epoch: nativeHeader.epoch,
+      jsRecord: null,
+      nativeHeader,
+    }
+  }
+
+  // Active JS record exists: verify JS preparedDigest before anything else.
+  const digestCheck = verifyJsPreparedDigest(jsRecord)
+  if (!digestCheck.ok) {
+    return conflictResult(digestCheck.reasonCode, jsRecord.state, { nativeHeader })
+  }
+
+  // Pure JS mode (no Native bridge present).
+  if (!checkNative) {
+    const toTarget = (jsRecord.state === ROTATION_TX_STATE.DECISION || jsRecord.state === ROTATION_TX_STATE.FINALIZED)
+      && jsRecord.decisionDirection === 'target'
+    return {
+      status: /** @type {'PENDING_RECOVERY'} */ ('PENDING_RECOVERY'),
+      pending: true,
+      blocked: true,
+      rollbackFailed: false,
+      conflict: false,
+      direction: toTarget ? /** @type {'target'} */ ('target') : /** @type {'previous'} */ ('previous'),
+      unlockMode: toTarget ? /** @type {'TARGET'} */ ('TARGET') : /** @type {'PREVIOUS'} */ ('PREVIOUS'),
+      action: toTarget ? /** @type {'RECOVER_TARGET'} */ ('RECOVER_TARGET') : /** @type {'RECOVER_PREVIOUS'} */ ('RECOVER_PREVIOUS'),
+      reasonCode: `JS_${jsRecord.state}`,
+      authoritativeState: jsRecord.state,
+      transactionId: jsRecord.transactionId,
+      ownerId: jsRecord.ownerId,
+      epoch: jsRecord.epoch,
+      jsRecord,
+      nativeHeader: null,
+    }
+  }
+
+  // Cross-layer mode: Native bridge exists alongside active JS record.
+  if (!nativeHeader) {
+    // Active JS rotation record while Native control root is uninitialized -> Fail-Closed!
+    return conflictResult('NATIVE_UNINITIALIZED_WITH_ACTIVE_JS_TX', jsRecord.state)
+  }
+  if (nativeHeader.kind !== NATIVE_ROTATION_TX_KIND) {
+    return conflictResult('CROSS_LAYER_KIND_MISMATCH', nativeHeader.state, { nativeHeader })
+  }
+  if (nativeHeader.txnId !== jsRecord.transactionId) {
+    return conflictResult('CROSS_LAYER_TXN_ID_MISMATCH', nativeHeader.state, { nativeHeader })
+  }
+  if (nativeHeader.ownerId !== jsRecord.ownerId) {
+    return conflictResult('CROSS_LAYER_OWNER_MISMATCH', nativeHeader.state, { nativeHeader })
+  }
+  if (nativeHeader.epoch !== jsRecord.epoch) {
+    return conflictResult('CROSS_LAYER_EPOCH_MISMATCH', nativeHeader.state, { nativeHeader })
+  }
+
+  const boundNativePrep = jsRecord.slots?.['kanata-sqlite']?.metadata?.nativePreparedDigest || ''
+  if (boundNativePrep && nativeHeader.state === 'GATE') {
+    return conflictResult('NATIVE_STATE_REGRESSION_TO_GATE', nativeHeader.state, { nativeHeader })
+  }
+  const hasSqliteSlot = Boolean(jsRecord.slots && Object.prototype.hasOwnProperty.call(jsRecord.slots, 'kanata-sqlite'))
+  const expectsNativePrepared = jsRecord.state !== ROTATION_TX_STATE.GATE
+    && nativeHeader.state !== 'GATE'
+    && !nativeHeader.abortOnly
+    && (hasSqliteSlot || (Array.isArray(jsRecord.participants) && jsRecord.participants.includes('kanata-sqlite')))
+    && !(jsRecord.state === ROTATION_TX_STATE.DECISION && jsRecord.decisionDirection === 'previous')
+    && !(jsRecord.state === ROTATION_TX_STATE.FINALIZED && jsRecord.decisionDirection === 'previous')
+  if (expectsNativePrepared && (!boundNativePrep || (nativeHeader.preparedDigest && boundNativePrep !== nativeHeader.preparedDigest))) {
+    return conflictResult(
+      boundNativePrep ? 'NATIVE_PREPARED_DIGEST_MISMATCH' : 'JS_NATIVE_PREPARED_DIGEST_MISSING',
+      nativeHeader.state,
+      { nativeHeader },
+    )
+  }
+  if (boundNativePrep && nativeHeader.preparedDigest && boundNativePrep !== nativeHeader.preparedDigest) {
+    return conflictResult('NATIVE_PREPARED_DIGEST_MISMATCH', nativeHeader.state, { nativeHeader })
+  }
+
+  // Native DECISION(target) or FINALIZED(target) -> authoritative irreversible target convergence!
+  if ((nativeHeader.state === 'DECISION' || nativeHeader.state === 'FINALIZED')
+    && nativeHeader.decisionDirection === 'target') {
+    if (jsRecord.state === ROTATION_TX_STATE.PREPARED) {
+      return {
+        status: /** @type {'PENDING_RECOVERY'} */ ('PENDING_RECOVERY'),
+        pending: true,
+        blocked: true,
+        rollbackFailed: false,
+        conflict: false,
+        direction: /** @type {'target'} */ ('target'),
+        unlockMode: /** @type {'TARGET'} */ ('TARGET'),
+        action: /** @type {'RECONCILE_TARGET_FROM_NATIVE'} */ ('RECONCILE_TARGET_FROM_NATIVE'),
+        reasonCode: nativeHeader.state === 'FINALIZED' ? 'NATIVE_FINALIZED_TARGET_JS_PREPARED' : 'NATIVE_DECISION_TARGET_JS_PREPARED',
+        authoritativeState: nativeHeader.state,
+        transactionId: jsRecord.transactionId,
+        ownerId: jsRecord.ownerId,
+        epoch: jsRecord.epoch,
+        jsRecord,
+        nativeHeader,
+      }
+    }
+    if ((jsRecord.state === ROTATION_TX_STATE.DECISION || jsRecord.state === ROTATION_TX_STATE.FINALIZED)
+      && jsRecord.decisionDirection === 'target') {
+      return {
+        status: /** @type {'PENDING_RECOVERY'} */ ('PENDING_RECOVERY'),
+        pending: true,
+        blocked: true,
+        rollbackFailed: false,
+        conflict: false,
+        direction: /** @type {'target'} */ ('target'),
+        unlockMode: /** @type {'TARGET'} */ ('TARGET'),
+        action: /** @type {'RECOVER_TARGET'} */ ('RECOVER_TARGET'),
+        reasonCode: nativeHeader.state === 'FINALIZED' ? 'NATIVE_FINALIZED_TARGET_JS_PENDING' : 'NATIVE_DECISION_TARGET',
+        authoritativeState: nativeHeader.state,
+        transactionId: jsRecord.transactionId,
+        ownerId: jsRecord.ownerId,
+        epoch: jsRecord.epoch,
+        jsRecord,
+        nativeHeader,
+      }
+    }
+    return conflictResult('CROSS_LAYER_STATE_CONFLICT', nativeHeader.state, { nativeHeader })
+  }
+
+  // Native GATE / PREPARED -> only safe to converge to previous if JS has NOT claimed DECISION(target)/FINALIZED(target).
+  if (nativeHeader.state === 'GATE' || nativeHeader.state === 'PREPARED') {
+    const jsIsPreOrPrevious = jsRecord.state === ROTATION_TX_STATE.GATE
+      || jsRecord.state === ROTATION_TX_STATE.PREPARED
+      || ((jsRecord.state === ROTATION_TX_STATE.DECISION || jsRecord.state === ROTATION_TX_STATE.FINALIZED)
+        && jsRecord.decisionDirection === 'previous')
+    if (jsIsPreOrPrevious) {
+      return {
+        status: /** @type {'PENDING_RECOVERY'} */ ('PENDING_RECOVERY'),
+        pending: true,
+        blocked: true,
+        rollbackFailed: false,
+        conflict: false,
+        direction: /** @type {'previous'} */ ('previous'),
+        unlockMode: /** @type {'PREVIOUS'} */ ('PREVIOUS'),
+        action: /** @type {'RECOVER_PREVIOUS'} */ ('RECOVER_PREVIOUS'),
+        reasonCode: `NATIVE_${nativeHeader.state}_RECOVER_PREVIOUS`,
+        authoritativeState: nativeHeader.state,
+        transactionId: jsRecord.transactionId,
+        ownerId: jsRecord.ownerId,
+        epoch: jsRecord.epoch,
+        jsRecord,
+        nativeHeader,
+      }
+    }
+    return conflictResult('JS_DECIDED_WITHOUT_NATIVE_DECISION', nativeHeader.state, { nativeHeader })
+  }
+
+  // Native DECISION(previous) or FINALIZED(previous).
+  if ((nativeHeader.state === 'DECISION' || nativeHeader.state === 'FINALIZED')
+    && nativeHeader.decisionDirection === 'previous') {
+    const jsIsPreOrPrevious = jsRecord.state === ROTATION_TX_STATE.GATE
+      || jsRecord.state === ROTATION_TX_STATE.PREPARED
+      || ((jsRecord.state === ROTATION_TX_STATE.DECISION || jsRecord.state === ROTATION_TX_STATE.FINALIZED)
+        && jsRecord.decisionDirection === 'previous')
+    if (jsIsPreOrPrevious) {
+      return {
+        status: /** @type {'PENDING_RECOVERY'} */ ('PENDING_RECOVERY'),
+        pending: true,
+        blocked: true,
+        rollbackFailed: false,
+        conflict: false,
+        direction: /** @type {'previous'} */ ('previous'),
+        unlockMode: /** @type {'PREVIOUS'} */ ('PREVIOUS'),
+        action: /** @type {'RECOVER_PREVIOUS'} */ ('RECOVER_PREVIOUS'),
+        reasonCode: 'NATIVE_PREVIOUS_CONVERGE',
+        authoritativeState: nativeHeader.state,
+        transactionId: jsRecord.transactionId,
+        ownerId: jsRecord.ownerId,
+        epoch: jsRecord.epoch,
+        jsRecord,
+        nativeHeader,
+      }
+    }
+    return conflictResult('CROSS_LAYER_DIRECTION_CONFLICT', nativeHeader.state, { nativeHeader })
+  }
+
+  return conflictResult('CROSS_LAYER_UNHANDLED_STATE', nativeHeader.state, { nativeHeader })
+}
+
 /**
  * Legacy simple reencryptor transaction path (preserved for existing unit/integration contracts).
  * @param {{
@@ -208,6 +779,7 @@ export async function changeMasterPasswordTransaction(options) {
   }
 
   const seenIds = new Set()
+  /** @type {string[]} */
   const participantIds = []
   for (const participant of participants) {
     if (!participant?.id || seenIds.has(participant.id)) {
@@ -560,6 +1132,7 @@ export async function recoverMasterPasswordRotation({
   }
 
   const participantMap = new Map(participants.map(p => [p.id, p]))
+  /** @type {string[]} */
   const orderedIds = Array.isArray(record.participants) && record.participants.length > 0
     ? record.participants
     : participants.map(p => p.id)

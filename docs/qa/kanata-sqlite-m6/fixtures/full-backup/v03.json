@@ -1,0 +1,206 @@
+{
+  "type": "formyself-full-backup",
+  "version": 3,
+  "createdAt": "2026-03-18T08:00:00.000Z",
+  "data": {
+    "savings": [
+      {
+        "id": "sav-hist-v3-1",
+        "name": "合成攒钱计划 v3",
+        "targetAmount": 3000,
+        "records": [
+          {
+            "id": "sr-3-1",
+            "amount": 180,
+            "note": "合成存入",
+            "date": "2026-07-18"
+          }
+        ]
+      }
+    ],
+    "weight": [
+      {
+        "id": "wt-hist-v3-1",
+        "date": "2026-07-18",
+        "weight": 61.5,
+        "note": "合成体重记录"
+      }
+    ],
+    "mood": [
+      {
+        "id": "md-hist-v3-1",
+        "date": "2026-07-18",
+        "mood": "good",
+        "tags": [
+          "散步"
+        ],
+        "note": "合成心情 v3"
+      }
+    ],
+    "passwords": [
+      {
+        "id": "pv-hist-v3-1",
+        "appName": "SyntheticServiceV3",
+        "account": "user-v3@example.invalid",
+        "password": "SYNTHETIC-NONPROD-PASS-V3",
+        "category": "工作",
+        "favorite": true,
+        "extraFields": [
+          {
+            "fieldName": "备注",
+            "fieldValue": "脱敏合成字段"
+          }
+        ]
+      }
+    ],
+    "schedules": {
+      "series": [
+        {
+          "id": "sch-hist-v3-1",
+          "type": "event",
+          "title": "合成日程 v3",
+          "categoryId": "study",
+          "allDay": false,
+          "startDate": "2026-07-19",
+          "startTime": "09:30",
+          "endDate": "2026-07-19",
+          "endTime": "10:00",
+          "lunar": false,
+          "timeZone": "Asia/Shanghai",
+          "location": "",
+          "note": "",
+          "reminderOffset": null,
+          "reminderMode": "notification",
+          "recurrence": {
+            "type": "none",
+            "weekdays": [],
+            "intervalDays": 2
+          },
+          "endsOn": "",
+          "createdAt": 1796191017176,
+          "updatedAt": 1796191017176
+        }
+      ],
+      "occurrences": [],
+      "categories": [
+        {
+          "id": "study",
+          "name": "学习",
+          "color": "#ff4d55",
+          "builtIn": true
+        }
+      ]
+    },
+    "chat": {
+      "profile": {
+        "companionName": "小暖",
+        "companionAvatar": ""
+      },
+      "messages": [
+        {
+          "id": "msg-h-3-1",
+          "role": "user",
+          "content": "早期聊天记录 v3",
+          "createdAt": 1753536000000,
+          "status": "complete",
+          "replyTo": null
+        }
+      ],
+      "memories": [
+        {
+          "id": "mem-h-3-1",
+          "key": "早期记忆",
+          "category": "经历",
+          "content": "合成记忆文本",
+          "sourceMessageId": "",
+          "createdAt": 1796191017177,
+          "updatedAt": 1796191017177
+        }
+      ]
+    }
+  },
+  "metadata": {
+    "mood": {
+      "trackingStartDate": "2026-07-01",
+      "customTags": [
+        "散步",
+        "阅读"
+      ]
+    },
+    "vault": {
+      "categories": [
+        "工作",
+        "财务",
+        "未分类"
+      ]
+    }
+  },
+  "settings": {
+    "banner": {
+      "prefix": "累计记录",
+      "suffix": "元",
+      "subtitle": "合成标语",
+      "titleSize": 36
+    },
+    "customBg": "",
+    "theme": {
+      "mode": "preset",
+      "presetId": "cloud",
+      "customPrimary": "#4F7CFF"
+    },
+    "ai": {
+      "url": "https://example.invalid/v1",
+      "key": "SYNTHETIC-ENCRYPTED-PLACEHOLDER",
+      "model": "synthetic-model"
+    },
+    "autoLockDelaySeconds": 60,
+    "notificationSettings": {
+      "mood": {
+        "enabled": false,
+        "time": "21:00",
+        "useAI": false
+      },
+      "weight": {
+        "enabled": false,
+        "time": "08:00",
+        "useAI": false
+      },
+      "savings": {
+        "enabled": false,
+        "time": "20:00",
+        "useAI": false
+      }
+    },
+    "notificationAiContent": {
+      "mood": {
+        "body": "",
+        "fingerprint": "",
+        "generatedAt": ""
+      },
+      "weight": {
+        "body": "",
+        "fingerprint": "",
+        "generatedAt": ""
+      },
+      "savings": {
+        "body": "",
+        "fingerprint": "",
+        "generatedAt": ""
+      }
+    },
+    "health": {
+      "heightCm": 170,
+      "targetWeight": 60,
+      "weightChangeReminderEnabled": true,
+      "weightChangeThreshold": 0.8
+    },
+    "homeCache": {
+      "cachedQuote": {
+        "text": "",
+        "date": ""
+      },
+      "dataFingerprint": "",
+      "lastEncouragement": ""
+    }
+  }
+}

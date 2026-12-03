@@ -131,6 +131,38 @@ export interface MasterPasswordRotationSlot {
   metadata?: Record<string, unknown>
 }
 
+export type CrossLayerUnlockMode = 'ACTIVE' | 'PREVIOUS' | 'TARGET' | 'BLOCKED'
+
+export type CrossLayerRotationStatus =
+  | 'CLEAN'
+  | 'PENDING_RECOVERY'
+  | 'ROLLBACK_FAILED'
+  | 'CONFLICT_BLOCKED'
+  | 'NATIVE_NON_ROTATION_BLOCKED'
+
+export interface CrossLayerRotationProbe {
+  status: CrossLayerRotationStatus
+  pending: boolean
+  blocked: boolean
+  rollbackFailed: boolean
+  conflict: boolean
+  direction: 'none' | 'previous' | 'target' | 'blocked'
+  unlockMode: CrossLayerUnlockMode
+  action:
+    | 'NONE'
+    | 'RECOVER_PREVIOUS'
+    | 'RECOVER_TARGET'
+    | 'RECONCILE_TARGET_FROM_NATIVE'
+    | 'RECOVER_PREVIOUS_NATIVE_ONLY'
+    | 'RECOVER_TARGET_NATIVE_ONLY'
+    | 'BLOCKED'
+  reasonCode: string
+  authoritativeState: string
+  transactionId: string
+  ownerId: string
+  epoch: number
+}
+
 export interface MasterPasswordRotationRecord {
   protocolVersion: 1
   transactionId: string

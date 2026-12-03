@@ -436,6 +436,55 @@ public class KanataM604PasswordRotationTest {
         assertEquals("previous", rec.getString("convergedDirection"));
     }
 
+    @Test
+    public void m604_05_missingTargetVerifierInDecisionTargetFailsClosedWithoutMutatingHead() throws Exception {
+        KanataDurableTxControl.KeyBackend kb = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        KanataDurableTxControl.AuthoritativeState init = initSeededControlRoot(8);
+        String txnId = "rot-missing-tv-01";
+        String ownerId = "owner-missing-tv";
+        KanataDurableTxControl.ControlRecord gated = KanataM6RestoreBridgePlugin.executeBeginRotationGateAndDrain(
+                ctx, controlRoot, txnId, ownerId, init.headRecord.epoch + 1L,
+                init.headRecord.sequence, init.headRecord.recordDigest,
+                Arrays.asList("auth", "kanata-sqlite"),
+                kb, KanataDurableTxControl.FaultInjector.NONE);
+
+        JSONObject prep = KanataM6RestoreBridgePlugin.executePrepareRotationTransaction(
+                ctx, controlRoot, txnId, ownerId, gated.epoch,
+                gated.sequence, gated.recordDigest, OLD_PW, NEW_PW,
+                "{}", kb, KanataDurableTxControl.FaultInjector.NONE);
+
+        KanataDurableTxControl.ControlRecord decided = KanataM6RestoreBridgePlugin.executeCommitRotationDecision(
+                ctx, controlRoot, txnId, ownerId, gated.epoch,
+                prep.getLong("sequence"), prep.getString("recordDigest"),
+                prep.getString("preparedDigest"), KanataDurableTxControl.DIR_TARGET,
+                OLD_PW, kb, KanataDurableTxControl.FaultInjector.NONE);
+
+        // Delete txn-scoped target recovery verifier while head is DECISION(target) and primary verifier still holds OLD_PW.
+        File targetFile = KanataM6GenerationStore.targetRecoveryVerifierFile(controlRoot, txnId);
+        assertTrue(targetFile.isFile());
+        assertTrue(targetFile.delete());
+
+        // Must reject BOTH OLD_PW and NEW_PW (no fallback to OLD_PW primary) and must NOT mutate head owner/epoch!
+        assertFalse(KanataM6GenerationStore.verifyRecoveryPasswordForHead(controlRoot, decided, OLD_PW));
+        assertFalse(KanataM6GenerationStore.verifyRecoveryPasswordForHead(controlRoot, decided, NEW_PW));
+
+        try {
+            KanataM6RestoreBridgePlugin.executeRecoverRotationAuthoritative(
+                    ctx, controlRoot, OLD_PW, "attacker-new-owner", kb);
+            fail("Expected RECOVERY_VERIFIER_TARGET_MISSING when target verifier is deleted under DECISION(target)");
+        } catch (KanataDurableTxControl.TxControlException expected) {
+            assertEquals("RECOVERY_VERIFIER_TARGET_MISSING", expected.code);
+        }
+
+        KanataDurableTxControl.AuthoritativeState afterFail = KanataDurableTxControl.probe(
+                ctx, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+        assertEquals(ownerId, afterFail.headRecord.ownerId);
+        assertEquals(decided.epoch, afterFail.headRecord.epoch);
+        assertEquals(decided.sequence, afterFail.headRecord.sequence);
+        assertEquals(KanataDurableTxControl.STATE_DECISION, afterFail.headRecord.state);
+        assertEquals(KanataDurableTxControl.DIR_TARGET, afterFail.headRecord.decisionDirection);
+    }
+
     private JSONObject runTimedRotation(
             String label,
             KanataDurableTxControl.AuthoritativeState startState,

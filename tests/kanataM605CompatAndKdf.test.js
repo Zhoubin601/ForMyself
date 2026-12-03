@@ -1,23 +1,17 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { webcrypto } from 'node:crypto'
+import { createHash, webcrypto } from 'node:crypto'
 import test from 'node:test'
 
 import {
-  buildFullBackupSnapshot,
   normalizeFullBackupSnapshot,
 } from '../src/services/fullBackup.js'
 import {
-  buildKanataFullBackupSnapshot,
   prepareKanataFullRestore,
-  buildKanataChatBackupSnapshot,
   readKanataChatBackupSnapshot,
   validateKanataRestoreSnapshot,
 } from '../src/features/chat/backup/kanataBackup.js'
-import { createEmptyKanataData } from '../src/features/chat/domain/kanataCore.js'
-import { instantiateWorldPreset } from '../src/features/chat/domain/presetCore.js'
-import preset from '../src/features/chat/presets/abydos.v1.json' with { type: 'json' }
 import {
   PORTABLE_PRODUCTION_PROFILE,
   PORTABLE_SYNTHETIC_PROFILE,
@@ -48,13 +42,9 @@ import {
 
 const ROOT = resolve(import.meta.dirname, '..')
 const VECTORS_V1 = JSON.parse(readFileSync(resolve(ROOT, 'docs/qa/kanata-sqlite-m6/portable/vectors-v1.json'), 'utf8'))
+const FIXTURE_MANIFEST = JSON.parse(readFileSync(resolve(ROOT, 'docs/qa/kanata-sqlite-m6/fixtures/manifest.json'), 'utf8'))
 
-const makeKanataData = () => instantiateWorldPreset(createEmptyKanataData('user-local'), preset, {
-  initializationKey: 'm605-compat',
-  now: 1700000000000,
-  timeZone: 'Asia/Shanghai',
-  idFactory: (kind, key) => `${kind}-${[...key].reduce((v, c) => ((v * 31 + c.charCodeAt(0)) >>> 0), 1).toString(16)}`,
-})
+const sha256Text = text => createHash('sha256').update(text, 'utf8').digest('hex')
 
 async function webPbkdf2HmacSha256(passwordBytes, saltBytes, iterations, keyBits = 256) {
   const key = await webcrypto.subtle.importKey('raw', passwordBytes, 'PBKDF2', false, ['deriveBits'])
@@ -66,65 +56,144 @@ async function webPbkdf2HmacSha256(passwordBytes, saltBytes, iterations, keyBits
   return new Uint8Array(bits)
 }
 
-test('M6-05 兼容矩阵：formyself-full-backup v1～v12 逐版本核心记录、默认值与旧聊天隔离', () => {
-  for (let version = 1; version <= 12; version += 1) {
-    const legacy = buildFullBackupSnapshot({
-      savings: [{ id: `s-${version}`, name: `省钱v${version}`, records: [{ amount: version * 10 }] }],
-      weight: [{ id: `w-${version}`, date: '2026-10-01', weight: 62.5 }],
-      mood: [{ id: `m-${version}`, date: '2026-10-01', mood: 'good', note: `v${version}` }],
-      passwords: [{ id: `p-${version}`, appName: `App${version}`, password: 'synthetic-only-password' }],
-      schedules: { series: [{ id: `sc-${version}`, title: `日程v${version}`, startDate: '2026-10-02', startTime: '09:00' }], occurrences: [], categories: [] },
-      chat: { messages: [{ id: `cm-${version}`, role: 'user', content: `old-chat-${version}`, createdAt: 1700000000000 }] },
-    }, '2026-10-01T00:00:00.000Z')
-    legacy.version = version
-    if (version < 2) delete legacy.data.schedules
-    if (version < 3) delete legacy.data.chat
-    if (version < 12) delete legacy.settings.requireAppUnlock
+test('M6-05 历史 Fixture 仓单完整性校验（SHA-256、Git 溯源与 v4 缺失诚实披露）', () => {
+  assert.equal(FIXTURE_MANIFEST.schemaVersion, 1)
+  assert.equal(FIXTURE_MANIFEST.fixtures.length, 13)
 
-    const normalized = normalizeFullBackupSnapshot(legacy)
-    assert.equal(normalized.data.weight[0].id, `w-${version}`)
-    assert.equal(normalized.data.passwords[0].id, `p-${version}`)
-    if (version < 12) {
-      assert.equal(normalized.settings.requireAppUnlock, true)
+  const v4Missing = FIXTURE_MANIFEST.missingVersions.find(item => item.version === 4)
+  assert.ok(v4Missing, 'manifest must disclose that FULL_BACKUP_VERSION = 4 never existed in Git history')
+  assert.equal(v4Missing.status, 'NOT_PRESENT_IN_GIT_HISTORY')
+  assert.equal(existsSync(resolve(ROOT, 'docs/qa/kanata-sqlite-m6/fixtures/full-backup/v04.json')), false)
+
+  const seenVersions = []
+  for (const entry of FIXTURE_MANIFEST.fixtures) {
+    const absPath = resolve(ROOT, entry.path)
+    assert.equal(existsSync(absPath), true, `Missing committed historical fixture: ${entry.path}`)
+    const rawText = readFileSync(absPath, 'utf8')
+    assert.equal(Buffer.byteLength(rawText, 'utf8'), entry.bytes, `Byte size mismatch for ${entry.path}`)
+    assert.equal(sha256Text(rawText), entry.sha256, `SHA-256 mismatch for ${entry.path}`)
+    assert.match(entry.sourceCommit, /^[0-9a-f]{40}$/)
+    assert.equal(rawText.includes('U2FsdGVkX1'), false, `Private ciphertext forbidden in ${entry.path}`)
+
+    const parsed = JSON.parse(rawText)
+    assert.equal(parsed.type, entry.type)
+    assert.equal(parsed.version, entry.version)
+    if (entry.type === 'formyself-full-backup') seenVersions.push(entry.version)
+  }
+  assert.deepEqual(seenVersions, [1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13])
+})
+
+test('M6-05 兼容矩阵：Git 历史序列化的 formyself-full-backup v1～v3 & v5～v12 真实 Fixture 兼容与旧聊天隔离', () => {
+  const historicalFullEntries = FIXTURE_MANIFEST.fixtures.filter(
+    entry => entry.type === 'formyself-full-backup' && entry.version >= 1 && entry.version <= 12,
+  )
+  assert.equal(historicalFullEntries.length, 11)
+
+  for (const entry of historicalFullEntries) {
+    const rawText = readFileSync(resolve(ROOT, entry.path), 'utf8')
+    const raw = JSON.parse(rawText)
+    const v = entry.version
+
+    // Verify authentic historical schema absence BEFORE normalization
+    if (v === 1) {
+      assert.equal(Object.hasOwn(raw.data, 'schedules'), false)
+      assert.equal(Object.hasOwn(raw.data, 'chat'), false)
+      assert.equal(Object.hasOwn(raw.metadata, 'vault'), false)
+    }
+    if (v <= 2) {
+      assert.equal(Object.hasOwn(raw.data, 'chat'), false)
+    }
+    if (v <= 9) {
+      assert.equal(Object.hasOwn(raw.data, 'todos'), false)
+    }
+    if (v <= 11) {
+      assert.equal(Object.hasOwn(raw.settings, 'security'), false)
+      assert.equal(Object.hasOwn(raw.settings, 'requireAppUnlock'), false)
     }
 
-    // Kanata full restore path requires explicit discard consent for v1-v12 and never revives old chat
-    assert.throws(() => prepareKanataFullRestore(legacy), /LEGACY_CHAT_DISCARD_CONFIRMATION_REQUIRED/)
-    const plan = prepareKanataFullRestore(legacy, { legacyChat: 'discard' })
+    const normalized = normalizeFullBackupSnapshot(raw)
+    assert.equal(normalized.data.savings[0].id, `sav-hist-v${v}-1`)
+    assert.equal(normalized.data.weight[0].id, `wt-hist-v${v}-1`)
+    assert.equal(normalized.data.mood[0].id, `md-hist-v${v}-1`)
+    assert.equal(normalized.data.passwords[0].id, `pv-hist-v${v}-1`)
+    assert.ok(Array.isArray(normalized.data.schedules.series))
+    assert.equal(normalized.settings.requireAppUnlock, true)
+
+    if (v >= 2) {
+      assert.equal(normalized.data.schedules.series[0].id, `sch-hist-v${v}-1`)
+      assert.ok(normalized.metadata.vault.categories.includes('工作'))
+    } else {
+      assert.equal(normalized.data.schedules.series.length, 0)
+    }
+    if (v >= 3) {
+      assert.equal(normalized.data.chat.messages[0].id, `msg-h-${v}-1`)
+    }
+    if (v >= 5) {
+      assert.equal(normalized.data.chat.openLoops[0].id, `loop-h-${v}-1`)
+    }
+    if (v >= 10) {
+      assert.equal(normalized.data.todos.tasks[0].id, `td-hist-v${v}-1`)
+    }
+
+    // Legacy v1-v12 restores MUST require explicit legacyChat discard consent and NEVER revive legacy chat into Kanata
+    assert.throws(() => prepareKanataFullRestore(raw), /LEGACY_CHAT_DISCARD_CONFIRMATION_REQUIRED/)
+    const plan = prepareKanataFullRestore(raw, { legacyChat: 'discard' })
     assert.equal(plan.mode, 'preserve')
     assert.equal(plan.kanata, null)
+    assert.equal(plan.backup.data.weight[0].id, `wt-hist-v${v}-1`)
+    assert.equal(plan.backup.data.passwords[0].id, `pv-hist-v${v}-1`)
   }
 })
 
-test('M6-05 兼容矩阵：v13 完整备份、旧 kanata-chat-backup v1 与未知版本/scope/必需字段拒绝', () => {
-  const kanata = makeKanataData()
-  const v13 = buildKanataFullBackupSnapshot({
-    savings: { data: [{ id: 's-13' }], metadata: { groups: [] } },
-    weight: { data: [{ id: 'w-13', date: '2026-10-01', weight: 60 }] },
-    mood: { data: [], metadata: {} },
-    passwords: { data: [], metadata: { categories: [] } },
-    schedules: { data: {} },
-    chat: { data: kanata },
-    settings: { data: {} },
-  }, '2026-10-01T00:00:00.000Z')
+test('M6-05 兼容矩阵：external version=4 read-compat-only 与损坏/缺省字段严格拒绝', () => {
+  const v3Raw = JSON.parse(readFileSync(resolve(ROOT, 'docs/qa/kanata-sqlite-m6/fixtures/full-backup/v03.json'), 'utf8'))
+  const externalV4Compat = { ...structuredClone(v3Raw), version: 4 }
+  const normV4 = normalizeFullBackupSnapshot(externalV4Compat)
+  assert.equal(normV4.data.weight[0].id, 'wt-hist-v3-1')
+  assert.equal(normV4.settings.requireAppUnlock, true)
+  assert.throws(() => prepareKanataFullRestore(externalV4Compat), /LEGACY_CHAT_DISCARD_CONFIRMATION_REQUIRED/)
+  assert.equal(prepareKanataFullRestore(externalV4Compat, { legacyChat: 'discard' }).mode, 'preserve')
+
+  // Corrupted or missing required datasets must fail closed
+  const v12Raw = JSON.parse(readFileSync(resolve(ROOT, 'docs/qa/kanata-sqlite-m6/fixtures/full-backup/v12.json'), 'utf8'))
+  assert.throws(() => normalizeFullBackupSnapshot(null), /INVALID_FULL_BACKUP/)
+  assert.throws(() => normalizeFullBackupSnapshot({ ...v12Raw, data: null }), /INVALID_FULL_BACKUP_DATA/)
+  assert.throws(() => normalizeFullBackupSnapshot({ ...v12Raw, settings: null }), /INVALID_FULL_BACKUP_SETTINGS/)
+  assert.throws(() => normalizeFullBackupSnapshot({ ...v12Raw, data: { ...v12Raw.data, savings: 'bad' } }), /INVALID_FULL_BACKUP_SAVINGS/)
+  assert.throws(() => normalizeFullBackupSnapshot({ ...v12Raw, data: { ...v12Raw.data, weight: undefined } }), /INVALID_FULL_BACKUP_WEIGHT/)
+  assert.throws(() => normalizeFullBackupSnapshot({ ...v12Raw, data: { ...v12Raw.data, passwords: undefined } }), /INVALID_FULL_BACKUP_PASSWORDS/)
+  assert.throws(() => normalizeFullBackupSnapshot({ ...v12Raw, version: 0 }), /UNSUPPORTED_FULL_BACKUP_VERSION/)
+})
+
+test('M6-05 兼容矩阵：真实 Fixture v13 完整备份、kanata-chat-backup v1 与未知版本/scope/必需字段拒绝', () => {
+  const v13 = JSON.parse(readFileSync(resolve(ROOT, 'docs/qa/kanata-sqlite-m6/fixtures/full-backup/v13.json'), 'utf8'))
   assert.equal(v13.version, 13)
+  assert.equal(v13.taskPolicy, 'pause-sending-v1')
   const plan = prepareKanataFullRestore(v13)
   assert.equal(plan.mode, 'replace')
-  assert.deepEqual(plan.kanata, kanata)
+  assert.ok(plan.kanata)
+  assert.equal(plan.kanata.userId, 'user-synth-v13')
+  assert.equal(plan.kanata.worlds.length, 1)
+  assert.equal(plan.backup.data.todos.tasks[0].id, 'td-hist-v12-1')
 
-  const singleV1 = buildKanataChatBackupSnapshot(kanata)
+  const singleV1 = JSON.parse(readFileSync(resolve(ROOT, 'docs/qa/kanata-sqlite-m6/fixtures/kanata-chat-backup/v01.json'), 'utf8'))
   assert.equal(singleV1.type, 'kanata-chat-backup')
   assert.equal(singleV1.version, 1)
-  assert.deepEqual(readKanataChatBackupSnapshot(singleV1).data, kanata)
+  assert.equal(singleV1.taskPolicy, 'pause-sending-v1')
+  const readChat = readKanataChatBackupSnapshot(singleV1)
+  assert.equal(readChat.data.userId, 'user-synth-chat-v1')
+  assert.equal(readChat.data.worlds.length, 1)
 
-  // Unknown backup versions, unknown types, unknown taskPolicy, missing required datasets must fail closed
+  // Unknown backup versions, unknown types, unknown taskPolicy/scope, missing required datasets must fail closed
   assert.throws(() => prepareKanataFullRestore({ ...v13, version: 14 }), /UNSUPPORTED_FULL_BACKUP_VERSION/)
   assert.throws(() => prepareKanataFullRestore({ ...v13, type: 'unknown-backup-type' }), /INVALID_FULL_BACKUP_TYPE/)
+  assert.throws(() => prepareKanataFullRestore({ ...v13, taskPolicy: 'unknown-scope-policy' }), /UNSUPPORTED_KANATA_TASK_POLICY/)
+  assert.throws(() => prepareKanataFullRestore({ ...v13, data: { ...v13.data, chat: null } }), /INVALID_/)
   assert.throws(() => readKanataChatBackupSnapshot({ ...singleV1, type: 'formyself-chat-backup' }), /LEGACY_CHAT_BACKUP_UNSUPPORTED/)
   assert.throws(() => readKanataChatBackupSnapshot({ ...singleV1, version: 2 }), /UNSUPPORTED_KANATA_CHAT_BACKUP_VERSION|INVALID_/)
   assert.throws(() => readKanataChatBackupSnapshot({ ...singleV1, taskPolicy: 'unknown-scope-policy' }), /UNSUPPORTED_KANATA_TASK_POLICY/)
+  assert.throws(() => readKanataChatBackupSnapshot({ ...singleV1, data: null }), /INVALID_/)
   assert.throws(() => validateKanataRestoreSnapshot({ ...plan, mode: 'merge' }), /INVALID_KANATA_RESTORE_MODE/)
-  assert.throws(() => normalizeFullBackupSnapshot({ ...v13, version: 12, data: { ...v13.data, weight: undefined } }), /INVALID_FULL_BACKUP_WEIGHT/)
 })
 
 test('M6-05 KPB1 v1 协议冻结与未知格式/Profile/Scope 严格拒绝', () => {

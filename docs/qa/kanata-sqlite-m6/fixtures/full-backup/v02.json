@@ -1,0 +1,174 @@
+{
+  "type": "formyself-full-backup",
+  "version": 2,
+  "createdAt": "2026-02-18T08:00:00.000Z",
+  "data": {
+    "savings": [
+      {
+        "id": "sav-hist-v2-1",
+        "name": "合成攒钱计划 v2",
+        "targetAmount": 3000,
+        "records": [
+          {
+            "id": "sr-2-1",
+            "amount": 170,
+            "note": "合成存入",
+            "date": "2026-07-18"
+          }
+        ]
+      }
+    ],
+    "weight": [
+      {
+        "id": "wt-hist-v2-1",
+        "date": "2026-07-18",
+        "weight": 61.5,
+        "note": "合成体重记录"
+      }
+    ],
+    "mood": [
+      {
+        "id": "md-hist-v2-1",
+        "date": "2026-07-18",
+        "mood": "good",
+        "tags": [
+          "散步"
+        ],
+        "note": "合成心情 v2"
+      }
+    ],
+    "passwords": [
+      {
+        "id": "pv-hist-v2-1",
+        "appName": "SyntheticServiceV2",
+        "account": "user-v2@example.invalid",
+        "password": "SYNTHETIC-NONPROD-PASS-V2",
+        "category": "工作",
+        "favorite": true,
+        "extraFields": [
+          {
+            "fieldName": "备注",
+            "fieldValue": "脱敏合成字段"
+          }
+        ]
+      }
+    ],
+    "schedules": {
+      "series": [
+        {
+          "id": "sch-hist-v2-1",
+          "type": "event",
+          "title": "合成日程 v2",
+          "categoryId": "study",
+          "allDay": false,
+          "startDate": "2026-07-19",
+          "startTime": "09:30",
+          "endDate": "2026-07-19",
+          "endTime": "10:00",
+          "lunar": false,
+          "timeZone": "Asia/Shanghai",
+          "location": "",
+          "note": "",
+          "reminderOffset": null,
+          "reminderMode": "notification",
+          "recurrence": {
+            "type": "none",
+            "weekdays": [],
+            "intervalDays": 2
+          },
+          "endsOn": "",
+          "createdAt": 1796191013519,
+          "updatedAt": 1796191013519
+        }
+      ],
+      "occurrences": [],
+      "categories": [
+        {
+          "id": "study",
+          "name": "学习",
+          "color": "#ff4d55",
+          "builtIn": true
+        }
+      ]
+    }
+  },
+  "metadata": {
+    "mood": {
+      "trackingStartDate": "2026-07-01",
+      "customTags": [
+        "散步",
+        "阅读"
+      ]
+    },
+    "vault": {
+      "categories": [
+        "工作",
+        "财务",
+        "未分类"
+      ]
+    }
+  },
+  "settings": {
+    "banner": {
+      "prefix": "累计记录",
+      "suffix": "元",
+      "subtitle": "合成标语",
+      "titleSize": 36
+    },
+    "customBg": "",
+    "ai": {
+      "url": "https://example.invalid/v1",
+      "key": "SYNTHETIC-ENCRYPTED-PLACEHOLDER",
+      "model": "synthetic-model"
+    },
+    "autoLockDelaySeconds": 60,
+    "notificationSettings": {
+      "mood": {
+        "enabled": false,
+        "time": "21:00",
+        "useAI": false
+      },
+      "weight": {
+        "enabled": false,
+        "time": "08:00",
+        "useAI": false
+      },
+      "savings": {
+        "enabled": false,
+        "time": "20:00",
+        "useAI": false
+      }
+    },
+    "notificationAiContent": {
+      "mood": {
+        "body": "",
+        "fingerprint": "",
+        "generatedAt": ""
+      },
+      "weight": {
+        "body": "",
+        "fingerprint": "",
+        "generatedAt": ""
+      },
+      "savings": {
+        "body": "",
+        "fingerprint": "",
+        "generatedAt": ""
+      }
+    },
+    "health": {
+      "heightCm": 170,
+      "targetWeight": 60,
+      "weightChangeReminderEnabled": true,
+      "weightChangeThreshold": 0.8
+    },
+    "homeCache": {
+      "cachedQuote": {
+        "text": "",
+        "date": ""
+      },
+      "dataFingerprint": "",
+      "lastEncouragement": ""
+    }
+  }
+}

@@ -157,6 +157,7 @@ describe('历史旧聊天兼容回归：受保护会话与独立加载（非Kana
     auth.biometricCredentialReady = true
     mocks.secureGet.mockImplementationOnce(() => new Promise(r => { resolve = r }))
     const task = auth.unlockWithBiometric()
+    await vi.waitFor(() => expect(typeof resolve).toBe('function'))
     auth.lockApp()
     resolve('Synthetic-QA-2026')
     expect(await task).toBe(false)

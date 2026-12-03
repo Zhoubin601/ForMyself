@@ -686,6 +686,9 @@ public final class KanataDurableTxControl {
                 out.put("activeGenerationId", headRecord.activeGenerationId);
                 out.put("sequence", headRecord.sequence);
                 out.put("state", headRecord.state);
+                out.put("kind", headRecord.kind);
+                out.put("scope", headRecord.scope);
+                out.put("abortOnly", headRecord.abortOnly);
                 out.put("txnId", headRecord.txnId);
                 out.put("decisionDirection", headRecord.decisionDirection);
                 out.put("recordDigest", headRecord.recordDigest);
@@ -2327,10 +2330,65 @@ public final class KanataDurableTxControl {
             return new AuthoritativeState(true, true, "BLOCKED_ABORT_GATE", "TX_IN_GATE", installation, headRecord, legacy);
         }
         if (STATE_PREPARED.equals(headRecord.state)) {
+            if (headRecord.preparedDigest.isEmpty()) {
+                return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
+                        "TX_CONTROL_PREPARED_DIGEST_MISSING", installation, null, legacy);
+            }
+            try {
+                String recomputed = computePreparedDigest(
+                        installation.installationId,
+                        headRecord.txnId,
+                        headRecord.abortOnly,
+                        headRecord.inputDigest,
+                        headRecord.scope,
+                        headRecord.participants,
+                        headRecord.previousGeneration,
+                        headRecord.targetGeneration);
+                if (!recomputed.equals(headRecord.preparedDigest)) {
+                    return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
+                            "TX_CONTROL_PREPARED_DIGEST_MISMATCH", installation, null, legacy);
+                }
+            } catch (Exception e) {
+                return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
+                        "TX_CONTROL_RECORD_CORRUPT", installation, null, legacy);
+            }
             return new AuthoritativeState(true, true, "BLOCKED_ROLLBACK_PREPARED",
                     "TX_PREPARED_UNDECIDED", installation, headRecord, legacy);
         }
         if (STATE_DECISION.equals(headRecord.state)) {
+            if (!headRecord.abortOnly && headRecord.preparedDigest.isEmpty()) {
+                return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
+                        "TX_CONTROL_PREPARED_DIGEST_MISSING", installation, null, legacy);
+            }
+            if (!headRecord.preparedDigest.isEmpty()) {
+                try {
+                    String recomputed = computePreparedDigest(
+                            installation.installationId,
+                            headRecord.txnId,
+                            headRecord.abortOnly,
+                            headRecord.inputDigest,
+                            headRecord.scope,
+                            headRecord.participants,
+                            headRecord.previousGeneration,
+                            headRecord.targetGeneration);
+                    if (!recomputed.equals(headRecord.preparedDigest)) {
+                        return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
+                                "TX_CONTROL_PREPARED_DIGEST_MISMATCH", installation, null, legacy);
+                    }
+                } catch (Exception e) {
+                    return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
+                            "TX_CONTROL_RECORD_CORRUPT", installation, null, legacy);
+                }
+            }
+            GenerationRegistration chosen = DIR_TARGET.equals(headRecord.decisionDirection)
+                    ? headRecord.targetGeneration : headRecord.previousGeneration;
+            boolean chosenGenMatches = chosen != null && (chosen.absent
+                    ? headRecord.activeGenerationId.isEmpty()
+                    : chosen.generationId.equals(headRecord.activeGenerationId));
+            if (!chosenGenMatches) {
+                return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
+                        "TX_CONTROL_DECISION_GENERATION_MISMATCH", installation, null, legacy);
+            }
             if (DIR_PREVIOUS.equals(headRecord.decisionDirection)) {
                 return new AuthoritativeState(true, true, "BLOCKED_REPLAY_PREVIOUS",
                         "TX_DECIDED_PREVIOUS", installation, headRecord, legacy);

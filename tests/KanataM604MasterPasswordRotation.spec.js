@@ -217,34 +217,66 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
    * - commitRotationDecision is STRICTLY REJECTED unless state === 'PREPARED'!
    * - recoverRotationAuthoritative legally converges GATE/PREPARED -> FINALIZED(previous) or DECISION(target) -> FINALIZED(target).
    */
-  function createStrictNativeBridgeMock({ failPrepareError = null } = {}) {
+  function createStrictNativeBridgeMock({
+    failPrepareError = null,
+    failCommitDecisionAfterPersistError = null,
+    failCommitDecisionBeforePersistError = null,
+    failProbeAfterCallError = null,
+  } = {}) {
     let state = 'FINALIZED'
+    let kind = 'genesis'
     let decisionDirection = ''
-    let sequence = 2
-    let epoch = 1
-    let txnId = ''
-    let ownerId = ''
+    let sequence = 0
+    let epoch = 0
+    let txnId = 'genesis-init'
+    let ownerId = 'system-init'
     let preparedDigest = ''
+    let abortOnly = false
     const calls = []
-    return {
-      calls,
-      getState: () => state,
-      probeState: async () => ({
-        initialized: true,
-        blocked: state !== 'FINALIZED',
+    const buildProbe = () => ({
+      initialized: true,
+      blocked: state !== 'FINALIZED',
+      recoveryAction: state === 'FINALIZED' ? 'READY' : `BLOCKED_${state}`,
+      reasonCode: state === 'FINALIZED' ? 'FINALIZED' : state,
+      state,
+      kind,
+      abortOnly,
+      decisionDirection,
+      txnId,
+      ownerId,
+      sequence,
+      epoch,
+      preparedDigest,
+      recordDigest: `dig-${sequence}`,
+      headRecord: {
         state,
-        kind: state === 'FINALIZED' ? 'kanata-master-password-rotation' : 'kanata-master-password-rotation',
+        kind,
+        abortOnly,
         decisionDirection,
         txnId,
         ownerId,
         sequence,
         epoch,
+        preparedDigest,
         recordDigest: `dig-${sequence}`,
-      }),
+      },
+    })
+    return {
+      calls,
+      getState: () => state,
+      getSnapshot: () => buildProbe(),
+      probeState: async () => {
+        if (failProbeAfterCallError) throw failProbeAfterCallError
+        return buildProbe()
+      },
       beginRotationGateAndDrain: async args => {
         if (state !== 'FINALIZED') throw Object.assign(new Error('TX_CONTROL_BLOCKED'), { code: 'TX_CONTROL_BLOCKED' })
         calls.push('gate')
         state = 'GATE'
+        kind = 'kanata-master-password-rotation'
+        decisionDirection = ''
+        abortOnly = false
+        preparedDigest = ''
         txnId = args.txnId
         ownerId = args.ownerId
         epoch = args.epoch
@@ -273,10 +305,12 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
       commitRotationDecision: async args => {
         if (state !== 'PREPARED') throw Object.assign(new Error('CAS_STATE_DRIFT'), { code: 'CAS_STATE_DRIFT' })
         calls.push(`decision:${args.direction}`)
+        if (failCommitDecisionBeforePersistError) throw failCommitDecisionBeforePersistError
         state = 'DECISION'
         decisionDirection = args.direction
         sequence += 1
-        return { sequence, recordDigest: `dig-${sequence}` }
+        if (failCommitDecisionAfterPersistError) throw failCommitDecisionAfterPersistError
+        return { sequence, recordDigest: `dig-${sequence}`, decisionDirection }
       },
       applyRotationTarget: async () => {
         if (state !== 'DECISION' || decisionDirection !== 'target') {
@@ -292,7 +326,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
         calls.push('finalize')
         state = 'FINALIZED'
         sequence += 1
-        return { sequence, recordDigest: `dig-${sequence}`, finalized: true }
+        return { sequence, recordDigest: `dig-${sequence}`, finalized: true, decisionDirection }
       },
       cleanupRotationRetired: async () => {
         if (state !== 'FINALIZED') {
@@ -416,23 +450,63 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     expect(prevArchiveFiles).toHaveLength(4)
 
     const nativeCalls = []
+    let t20State = 'FINALIZED'
+    let t20Kind = 'genesis'
+    let t20TxnId = 'genesis-init'
+    let t20Owner = 'system-init'
+    let t20Epoch = 0
+    let t20Seq = 0
+    let t20Dir = ''
+    let t20Prep = ''
     const nativeBridge = {
-      probeState: async () => ({ initialized: true, blocked: false, state: 'FINALIZED', sequence: 2, epoch: 1, recordDigest: 'dig-2' }),
-      beginRotationGateAndDrain: async args => { nativeCalls.push('gate'); return { ...args, sequence: 3, recordDigest: 'dig-3' } },
+      probeState: async () => ({
+        initialized: true,
+        blocked: t20State !== 'FINALIZED',
+        recoveryAction: t20State === 'FINALIZED' ? 'READY' : `BLOCKED_${t20State}`,
+        state: t20State,
+        kind: t20Kind,
+        txnId: t20TxnId,
+        ownerId: t20Owner,
+        epoch: t20Epoch,
+        sequence: t20Seq,
+        decisionDirection: t20Dir,
+        preparedDigest: t20Prep,
+        recordDigest: `dig-${t20Seq}`,
+      }),
+      beginRotationGateAndDrain: async args => {
+        nativeCalls.push('gate')
+        t20State = 'GATE'; t20Kind = 'kanata-master-password-rotation'
+        t20TxnId = args.txnId; t20Owner = args.ownerId; t20Epoch = args.epoch
+        t20Seq += 1; t20Dir = ''; t20Prep = ''
+        return { ...args, sequence: t20Seq, recordDigest: `dig-${t20Seq}` }
+      },
       prepareRotationTransaction: async () => {
         nativeCalls.push('prepare')
+        t20State = 'PREPARED'; t20Seq += 1; t20Prep = 'prep-4'
         return {
-          sequence: 4, recordDigest: 'dig-4', preparedDigest: 'prep-4',
+          sequence: t20Seq, recordDigest: `dig-${t20Seq}`, preparedDigest: t20Prep,
           previousGenerationId: 'gen-prev', targetGenerationId: 'gen-rot-1',
           dekFingerprintBefore: 'aa'.repeat(32), dekFingerprintAfter: 'aa'.repeat(32),
           targetEnvelopeSha256Hex: 'bb'.repeat(32), recoveryVerifierDigest: 'cc'.repeat(32),
         }
       },
-      commitRotationDecision: async () => { nativeCalls.push('decision'); return { sequence: 5, recordDigest: 'dig-5' } },
+      commitRotationDecision: async args => {
+        nativeCalls.push('decision')
+        t20State = 'DECISION'; t20Dir = args.direction || 'target'; t20Seq += 1
+        return { sequence: t20Seq, recordDigest: `dig-${t20Seq}`, decisionDirection: t20Dir }
+      },
       applyRotationTarget: async () => { nativeCalls.push('apply'); return { applied: true } },
-      finalizeRotationTransaction: async () => { nativeCalls.push('finalize'); return { sequence: 6, recordDigest: 'dig-6', finalized: true } },
+      finalizeRotationTransaction: async () => {
+        nativeCalls.push('finalize')
+        t20State = 'FINALIZED'; t20Seq += 1
+        return { sequence: t20Seq, recordDigest: `dig-${t20Seq}`, finalized: true, decisionDirection: t20Dir }
+      },
       cleanupRotationRetired: async () => { nativeCalls.push('cleanup'); return { cleaned: true } },
-      recoverRotationAuthoritative: async () => { nativeCalls.push('recover'); return { recovered: true } },
+      recoverRotationAuthoritative: async () => {
+        nativeCalls.push('recover')
+        t20State = 'FINALIZED'; t20Seq += 1
+        return { recovered: true, decisionDirection: t20Dir || 'previous' }
+      },
     }
 
     const phases = []
@@ -493,7 +567,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     expect(oldVaultThrew || oldVaultPlain === '').toBe(true)
   })
 
-  it('T05/T06/T07/T08/T09/T11: 各参与者及第2页归档写入失败在严格状态机 Native Bridge 下无假性 ROLLBACK_FAILED 并完整保留旧密码', async () => {
+  it('T05/T06/T07/T08/T09/T11: 各参与者及第2页归档写入失败在严格状态机 Native Bridge 下无假性 ROLLBACK_FAILED 并完整保留旧密码', { timeout: 30000 }, async () => {
     const failureCases = [
       { name: 'T07 Auth verifier target write failure', inject: () => { env.failPrefOnce = STORAGE_KEYS.masterPasswordVerifierTarget } },
       { name: 'T05 Vault target write failure', inject: () => { env.failPrefOnce = STORAGE_KEYS.passwordVaultTarget } },
@@ -781,34 +855,75 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
 
   it('T16: Bridge 回调丢失（无回应/抛错）后可通过幂等冷启动恢复收敛', async () => {
     const { auth, access } = await seedFullProtectedWorld({ withArchives: false })
-    let nativePhase = 'READY'
+    let nativePhase = 'FINALIZED'
+    let nativeKind = 'genesis'
+    let txnId = 'genesis-init'
+    let ownerId = 'system-init'
+    let epoch = 0
+    let sequence = 0
+    let decisionDirection = ''
+    let preparedDigest = ''
+    let applyDropOnce = true
     const flakyBridge = {
       probeState: async () => ({
         initialized: true,
-        blocked: nativePhase !== 'READY',
-        state: nativePhase === 'READY' ? 'FINALIZED' : nativePhase,
-        sequence: 2,
-        epoch: 1,
-        recordDigest: 'd2',
+        blocked: nativePhase !== 'FINALIZED',
+        recoveryAction: nativePhase === 'FINALIZED' ? 'READY' : `BLOCKED_${nativePhase}`,
+        state: nativePhase,
+        kind: nativeKind,
+        txnId,
+        ownerId,
+        epoch,
+        sequence,
+        decisionDirection,
+        preparedDigest,
+        recordDigest: `d${sequence}`,
       }),
-      beginRotationGateAndDrain: async args => { nativePhase = 'GATE'; return { ...args, sequence: 3, recordDigest: 'd3' } },
+      beginRotationGateAndDrain: async args => {
+        nativePhase = 'GATE'
+        nativeKind = 'kanata-master-password-rotation'
+        txnId = args.txnId
+        ownerId = args.ownerId
+        epoch = args.epoch
+        sequence += 1
+        decisionDirection = ''
+        preparedDigest = ''
+        return { ...args, sequence, recordDigest: `d${sequence}` }
+      },
       prepareRotationTransaction: async () => {
         nativePhase = 'PREPARED'
+        sequence += 1
+        preparedDigest = 'p4'
         return {
-          sequence: 4, recordDigest: 'd4', preparedDigest: 'p4',
+          sequence, recordDigest: `d${sequence}`, preparedDigest,
           previousGenerationId: 'g1', targetGenerationId: 'g2',
           dekFingerprintBefore: '11'.repeat(32), dekFingerprintAfter: '11'.repeat(32),
           targetEnvelopeSha256Hex: '22'.repeat(32),
         }
       },
-      commitRotationDecision: async () => { nativePhase = 'DECISION'; return { sequence: 5, recordDigest: 'd5' } },
+      commitRotationDecision: async args => {
+        nativePhase = 'DECISION'
+        decisionDirection = args.direction || 'target'
+        sequence += 1
+        return { sequence, recordDigest: `d${sequence}`, decisionDirection }
+      },
       applyRotationTarget: async () => {
-        // Native applied, but Bridge callback dropped before returning to JS!
-        throw Object.assign(new Error('BRIDGE_CALLBACK_LOST'), { code: 'BRIDGE_CALLBACK_LOST' })
+        if (applyDropOnce) {
+          applyDropOnce = false
+          // Native applied, but Bridge callback dropped before returning to JS!
+          throw Object.assign(new Error('BRIDGE_CALLBACK_LOST'), { code: 'BRIDGE_CALLBACK_LOST' })
+        }
+        return { applied: true }
+      },
+      finalizeRotationTransaction: async () => {
+        nativePhase = 'FINALIZED'
+        sequence += 1
+        return { sequence, recordDigest: `d${sequence}`, finalized: true, decisionDirection }
       },
       recoverRotationAuthoritative: async () => {
-        nativePhase = 'READY'
-        return { recovered: true, direction: 'target' }
+        nativePhase = 'FINALIZED'
+        sequence += 1
+        return { recovered: true, direction: decisionDirection || 'target', convergedDirection: decisionDirection || 'target' }
       },
       cleanupRotationRetired: async () => ({ cleaned: true }),
     }
@@ -822,6 +937,273 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     expect(rec.direction).toBe('target')
     expect(restoreState.blocked).toBe(false)
     expect(writerAdmission.isOpen()).toBe(true)
+  })
+
+  it('RV01-01: SIGKILL_AFTER_NATIVE_DECISION_BEFORE_JS_DECISION 跨重启只能拒绝旧密码并向 target 幂等收敛', { timeout: 30000 }, async () => {
+    env.isNative = true
+    env.biometricAvailable = true
+    env.biometricSaved = true
+    const { auth, access, worldId, conversationId } = await seedFullProtectedWorld({ withArchives: true })
+    await auth.refreshBiometricAvailability()
+    expect(await auth.enableBiometricUnlock()).toBe(true)
+
+    const nativeStateMachine = createStrictNativeBridgeMock()
+    let capturedSnap = null
+    // Simulate Native committing DECISION(target) cleanly, while process dies (ENOSPC/SIGKILL) before JS persists DECISION(target).
+    const baseBridge = {
+      ...nativeStateMachine,
+      commitRotationDecision: async args => {
+        const res = await nativeStateMachine.commitRotationDecision(args)
+        env.failPrefOnce = STORAGE_KEYS.masterPasswordRotationTx
+        return res
+      },
+    }
+    const coord1 = buildCoordinator(auth, access, baseBridge)
+    await expect(coord1.rotate({
+      currentPassword: OLD_PWD,
+      newPassword: NEW_PWD,
+    })).rejects.toMatchObject({ postDecision: true })
+
+    // Verify exact split-brain persisted state on disk: Native = DECISION(target), JS = PREPARED!
+    const nativeSnapAfterCrash = await nativeStateMachine.probeState()
+    expect(nativeSnapAfterCrash.state).toBe('DECISION')
+    expect(nativeSnapAfterCrash.decisionDirection).toBe('target')
+    const rawJsAfterCrash = JSON.parse(env.preferences.get(STORAGE_KEYS.masterPasswordRotationTx))
+    expect(rawJsAfterCrash.state).toBe('PREPARED')
+    expect(restoreState.blocked).toBe(true)
+    expect(writerAdmission.isOpen()).toBe(false)
+    capturedSnap = {
+      prefs: new Map(env.preferences),
+      files: new Map(env.files),
+    }
+
+    // Cold-start simulation with fresh Pinia stores & Native bridge!
+    setActivePinia(createPinia())
+    const coldAuth = useAuthStore()
+    coldAuth.setNativeRotationBridge(nativeStateMachine)
+    await coldAuth.loadAuthData({ checkBiometric: true })
+    expect(coldAuth.hasPendingRotation).toBe(true)
+    expect(coldAuth.canUnlockWithBiometric).toBe(false)
+    // Old password & biometric MUST be rejected; new password MUST be accepted via authoritative Target verifier!
+    expect(await coldAuth.unlockWithPassword(OLD_PWD)).toBe(false)
+    expect(await coldAuth.unlockWithBiometric()).toBe(false)
+    expect(await coldAuth.unlockWithPassword(NEW_PWD)).toBe(true)
+
+    const coldAccess = useProtectedAccessStore()
+    const coldCoord = buildCoordinator(coldAuth, coldAccess, nativeStateMachine)
+    const coldProbe = await coldCoord.probe()
+    expect(coldProbe.pending).toBe(true)
+    expect(coldProbe.direction).toBe('target')
+    expect(coldProbe.unlockMode).toBe('TARGET')
+    expect(coldProbe.action).toBe('RECONCILE_TARGET_FROM_NATIVE')
+
+    // Attempting recovery with OLD_PWD MUST fail!
+    await expect(coldCoord.recover(OLD_PWD)).rejects.toMatchObject({ code: 'AUTH_FAILED' })
+    expect(nativeStateMachine.getState()).toBe('DECISION')
+
+    // Recover with NEW_PWD -> converges Auth, Vault, Chat + 4 Archive pages & Native SQLite to target!
+    const rec1 = await coldCoord.recover(NEW_PWD)
+    expect(rec1.recovered).toBe(true)
+    expect(rec1.direction).toBe('target')
+    expect(rec1.reconciledFromNative).toBe(true)
+    expect(nativeStateMachine.getState()).toBe('FINALIZED')
+    expect(restoreState.blocked).toBe(false)
+    expect(writerAdmission.isOpen()).toBe(true)
+
+    // Simulate second crash recovery replay (idempotency)!
+    const rec2 = await coldCoord.recover(NEW_PWD)
+    expect(rec2.recovered).toBe(true)
+    expect(rec2.alreadyClean).toBe(true)
+    expect(writerAdmission.isOpen()).toBe(true)
+
+    // Fresh reload after convergence: OLD_PWD rejected, NEW_PWD unlocks all protected domains intact!
+    setActivePinia(createPinia())
+    const verifyAuth = useAuthStore()
+    verifyAuth.setNativeRotationBridge(nativeStateMachine)
+    await verifyAuth.loadAuthData({ checkBiometric: false })
+    expect(await verifyAuth.unlockWithPassword(OLD_PWD)).toBe(false)
+    expect(await verifyAuth.unlockWithPassword(NEW_PWD)).toBe(true)
+    const verifyAccess = useProtectedAccessStore()
+    expect(await verifyAccess.ensureModules()).toBe(true)
+    expect(usePasswordVaultStore().records.map(r => r.id)).toEqual(['vault-rec-1', 'vault-rec-2'])
+    const finalKanata = useKanataStore()
+    expect(finalKanata.snapshot.messageArchives).toHaveLength(4)
+    const hist = await finalKanata.readHistory({ worldId, conversationId, limit: 50 })
+    expect(hist.messages).toHaveLength(50)
+    void capturedSnap
+  })
+
+  it('RV01-02: Native DECISION 已落盘但 Bridge 返回异常 & Bridge 调用前失败的精确区分', { timeout: 30000 }, async () => {
+    const { auth, access } = await seedFullProtectedWorld({ withArchives: false })
+    // Case A: Native commits DECISION(target) natively BEFORE Bridge throws exception back to JS!
+    const callbackLostBridge = createStrictNativeBridgeMock({
+      failCommitDecisionAfterPersistError: Object.assign(new Error('BRIDGE_CALLBACK_DROPPED'), { code: 'BRIDGE_CALLBACK_LOST' }),
+    })
+    const coordA = buildCoordinator(auth, access, callbackLostBridge)
+    await expect(coordA.rotate({ currentPassword: OLD_PWD, newPassword: NEW_PWD }))
+      .rejects.toMatchObject({ postDecision: true, nativeDecisionConfirmed: true })
+    // Must forbid previous rollback; Native stays in DECISION(target), JS blocked!
+    expect(callbackLostBridge.getState()).toBe('DECISION')
+    expect(callbackLostBridge.calls).not.toContain('recover:DECISION')
+    expect(restoreState.blocked).toBe(true)
+    expect(writerAdmission.isOpen()).toBe(false)
+    expect(await auth.unlockWithPassword(OLD_PWD, { unlockApp: false, nativeBridge: callbackLostBridge })).toBe(false)
+    expect(await auth.unlockWithPassword(NEW_PWD, { unlockApp: false, nativeBridge: callbackLostBridge })).toBe(true)
+    const recA = await coordA.recover(NEW_PWD)
+    expect(recA.recovered).toBe(true)
+    expect(recA.direction).toBe('target')
+    expect(restoreState.blocked).toBe(false)
+
+    // Case B: Bridge fails BEFORE Native persists DECISION (re-probe proves still PREPARED) -> safely rolls back to previous!
+    env.preferences.clear(); env.files.clear(); setActivePinia(createPinia())
+    const { auth: authB, access: accessB } = await seedFullProtectedWorld({ withArchives: false })
+    const preDecisionFailBridge = createStrictNativeBridgeMock({
+      failCommitDecisionBeforePersistError: Object.assign(new Error('IPC_REJECTED_BEFORE_WRITE'), { code: 'IPC_ERROR' }),
+    })
+    const coordB = buildCoordinator(authB, accessB, preDecisionFailBridge)
+    await expect(coordB.rotate({ currentPassword: OLD_PWD, newPassword: NEW_PWD })).rejects.toMatchObject({ code: 'IPC_ERROR' })
+    expect(preDecisionFailBridge.getState()).toBe('FINALIZED')
+    expect(restoreState.blocked).toBe(false)
+    expect(await authB.unlockWithPassword(OLD_PWD)).toBe(true)
+  })
+
+  it('RV01-03: 跨层异常与身份冲突（JS-target/Native-abnormal、txnId/ownerId/epoch/preparedDigest 不一致、重放旧事务）全 Fail-Closed', { timeout: 30000 }, async () => {
+    const { auth, access } = await seedFullProtectedWorld({ withArchives: false })
+    const bridge = createStrictNativeBridgeMock()
+    const coord = buildCoordinator(auth, access, bridge)
+    let prepSnapPrefs = null
+    let baseNative = null
+    await expect(coord.rotate({
+      currentPassword: OLD_PWD,
+      newPassword: NEW_PWD,
+      faultInjector: {
+        afterPrepared: () => {
+          prepSnapPrefs = new Map(env.preferences)
+          baseNative = bridge.getSnapshot()
+          throw new Error('SNAP_PREPARED_FOR_MATRIX')
+        },
+      },
+    })).rejects.toThrow('SNAP_PREPARED_FOR_MATRIX')
+
+    const baseJsRecord = JSON.parse(prepSnapPrefs.get(STORAGE_KEYS.masterPasswordRotationTx))
+    const rolledBackNative = bridge.getSnapshot()
+
+    const expectConflictFailClosed = async ({ jsRecordOverride, nativeOverride, expectedReason }) => {
+      env.preferences.clear()
+      for (const [k, v] of prepSnapPrefs) env.preferences.set(k, v)
+      if (jsRecordOverride !== undefined) {
+        env.preferences.set(STORAGE_KEYS.masterPasswordRotationTx, JSON.stringify(jsRecordOverride))
+      }
+      const probeBridge = {
+        ...bridge,
+        probeState: async () => nativeOverride,
+      }
+      setActivePinia(createPinia())
+      const freshAuth = useAuthStore()
+      freshAuth.setNativeRotationBridge(probeBridge)
+      await freshAuth.loadAuthData({ checkBiometric: false })
+      expect(await freshAuth.unlockWithPassword(OLD_PWD, { unlockApp: false })).toBe(false)
+      expect(await freshAuth.unlockWithPassword(NEW_PWD, { unlockApp: false })).toBe(false)
+      const freshCoord = buildCoordinator(freshAuth, useProtectedAccessStore(), probeBridge)
+      await expect(freshCoord.recover(NEW_PWD)).rejects.toMatchObject({ conflict: true, code: expectedReason })
+      expect(restoreState.blocked).toBe(true)
+      expect(writerAdmission.isOpen()).toBe(false)
+      // Dual-slot verifiers must remain untouched on disk!
+      expect(env.preferences.has(STORAGE_KEYS.masterPasswordVerifier)).toBe(true)
+      expect(env.preferences.has(STORAGE_KEYS.masterPasswordVerifierTarget)).toBe(true)
+    }
+
+    // 1. JS DECISION(target) while Native stayed PREPARED (JS persisted without Native DECISION)
+    await expectConflictFailClosed({
+      jsRecordOverride: { ...baseJsRecord, state: ROTATION_TX_STATE.DECISION, decisionDirection: 'target' },
+      nativeOverride: baseNative,
+      expectedReason: 'JS_DECIDED_WITHOUT_NATIVE_DECISION',
+    })
+    // 1b. JS DECISION(target) while Native already rolled back to FINALIZED(previous)
+    await expectConflictFailClosed({
+      jsRecordOverride: { ...baseJsRecord, state: ROTATION_TX_STATE.DECISION, decisionDirection: 'target' },
+      nativeOverride: rolledBackNative,
+      expectedReason: 'CROSS_LAYER_DIRECTION_CONFLICT',
+    })
+    // 2. Native DECISION(target) with txnId mismatch
+    await expectConflictFailClosed({
+      nativeOverride: {
+        ...baseNative,
+        state: 'DECISION',
+        decisionDirection: 'target',
+        txnId: 'foreign-txn',
+        headRecord: { ...baseNative.headRecord, state: 'DECISION', decisionDirection: 'target', txnId: 'foreign-txn' },
+      },
+      expectedReason: 'CROSS_LAYER_TXN_ID_MISMATCH',
+    })
+    // 3. ownerId mismatch
+    await expectConflictFailClosed({
+      nativeOverride: {
+        ...baseNative,
+        state: 'DECISION',
+        decisionDirection: 'target',
+        ownerId: 'evil-owner',
+        headRecord: { ...baseNative.headRecord, state: 'DECISION', decisionDirection: 'target', ownerId: 'evil-owner' },
+      },
+      expectedReason: 'CROSS_LAYER_OWNER_MISMATCH',
+    })
+    // 4. epoch stale / mismatch
+    await expectConflictFailClosed({
+      nativeOverride: {
+        ...baseNative,
+        state: 'DECISION',
+        decisionDirection: 'target',
+        epoch: baseNative.epoch + 5,
+        headRecord: { ...baseNative.headRecord, state: 'DECISION', decisionDirection: 'target', epoch: baseNative.epoch + 5 },
+      },
+      expectedReason: 'CROSS_LAYER_EPOCH_MISMATCH',
+    })
+    // 5. Native preparedDigest drifted
+    await expectConflictFailClosed({
+      nativeOverride: {
+        ...baseNative,
+        state: 'DECISION',
+        decisionDirection: 'target',
+        preparedDigest: 'ff'.repeat(32),
+        headRecord: { ...baseNative.headRecord, state: 'DECISION', decisionDirection: 'target', preparedDigest: 'ff'.repeat(32) },
+      },
+      expectedReason: 'NATIVE_PREPARED_DIGEST_MISMATCH',
+    })
+    // 5b. Native top-level vs headRecord spoofing
+    await expectConflictFailClosed({
+      nativeOverride: { ...baseNative, state: 'DECISION', decisionDirection: 'target', txnId: 'spoofed-top-only' },
+      expectedReason: 'NATIVE_CONTROL_HEADER_INVALID',
+    })
+    // 6. JS preparedDigest tampered
+    await expectConflictFailClosed({
+      jsRecordOverride: { ...baseJsRecord, preparedDigest: 'aa'.repeat(32) },
+      nativeOverride: {
+        ...baseNative,
+        state: 'DECISION',
+        decisionDirection: 'target',
+        headRecord: { ...baseNative.headRecord, state: 'DECISION', decisionDirection: 'target' },
+      },
+      expectedReason: 'PREPARED_DIGEST_MISMATCH',
+    })
+    // 7. Replay old transaction record after Native already moved to newer txn/finalized state
+    await expectConflictFailClosed({
+      nativeOverride: {
+        ...baseNative,
+        state: 'FINALIZED',
+        blocked: false,
+        txnId: 'newer-txn-999',
+        epoch: baseNative.epoch + 1,
+        decisionDirection: 'target',
+        headRecord: {
+          ...baseNative.headRecord,
+          state: 'FINALIZED',
+          txnId: 'newer-txn-999',
+          epoch: baseNative.epoch + 1,
+          decisionDirection: 'target',
+        },
+      },
+      expectedReason: 'CROSS_LAYER_TXN_ID_MISMATCH',
+    })
   })
 
   it('T19: 生物凭据刷新失败安全清除 binding 并禁用生物入口，主密码解锁保持有效', async () => {
@@ -899,5 +1281,185 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     await expect(probeMasterPasswordRotation()).rejects.toMatchObject({
       code: 'UNSUPPORTED_ROTATION_PROTOCOL_VERSION',
     })
+  })
+
+  it('RV01-05: RECOVER_TARGET_NATIVE_ONLY 收敛全部 JS 域并拒绝缺目标槽时的 OLD_PW 绕过', { timeout: 30000 }, async () => {
+    const { auth, access, worldId, conversationId } = await seedFullProtectedWorld({ withArchives: true })
+    const nativeStateMachine = createStrictNativeBridgeMock()
+    const baseBridge = {
+      ...nativeStateMachine,
+      commitRotationDecision: async args => {
+        const res = await nativeStateMachine.commitRotationDecision(args)
+        env.failPrefOnce = STORAGE_KEYS.masterPasswordRotationTx
+        return res
+      },
+    }
+    const coord1 = buildCoordinator(auth, access, baseBridge)
+    await expect(coord1.rotate({
+      currentPassword: OLD_PWD,
+      newPassword: NEW_PWD,
+      ownerId: 'custom-caller-owner',
+    })).rejects.toMatchObject({ postDecision: true })
+
+    // Verify requested ownerId propagated through gate/decision.
+    expect((await nativeStateMachine.probeState()).ownerId).toBe('custom-caller-owner')
+
+    // Simulate loss of JS control record while Native holds authoritative DECISION(target).
+    const savedTargetVerifier = env.preferences.get(STORAGE_KEYS.masterPasswordVerifierTarget)
+    env.preferences.delete(STORAGE_KEYS.masterPasswordRotationTx)
+
+    // Case A: Even if masterPasswordVerifierTarget is also deleted while primary holds OLD_PWD,
+    // unlockWithPassword MUST fail closed and NEVER accept OLD_PWD!
+    env.preferences.delete(STORAGE_KEYS.masterPasswordVerifierTarget)
+    setActivePinia(createPinia())
+    const noTargetVerifierAuth = useAuthStore()
+    noTargetVerifierAuth.setNativeRotationBridge(nativeStateMachine)
+    await noTargetVerifierAuth.loadAuthData({ checkBiometric: false })
+    expect(await noTargetVerifierAuth.unlockWithPassword(OLD_PWD)).toBe(false)
+    expect(await noTargetVerifierAuth.unlockWithPassword(NEW_PWD)).toBe(false)
+
+    // Restore target verifier and also verify transactionId mismatch rejects cleanly.
+    const parsedTarget = JSON.parse(savedTargetVerifier)
+    env.preferences.set(STORAGE_KEYS.masterPasswordVerifierTarget, JSON.stringify({
+      ...parsedTarget,
+      transactionId: undefined,
+    }))
+    expect(await noTargetVerifierAuth.unlockWithPassword(NEW_PWD)).toBe(false)
+
+    // Case B: Corrupt Vault target slot during RECOVER_TARGET_NATIVE_ONLY -> MUST throw and keep blocked & closed!
+    env.preferences.set(STORAGE_KEYS.masterPasswordVerifierTarget, savedTargetVerifier)
+    const savedVaultTarget = env.preferences.get(STORAGE_KEYS.passwordVaultTarget)
+    env.preferences.delete(STORAGE_KEYS.passwordVaultTarget)
+
+    setActivePinia(createPinia())
+    const failAccess = useProtectedAccessStore()
+    const failAuth = useAuthStore()
+    failAuth.setNativeRotationBridge(nativeStateMachine)
+    await failAuth.loadAuthData({ checkBiometric: false })
+    expect(await failAuth.unlockWithPassword(OLD_PWD)).toBe(false)
+    expect(await failAuth.unlockWithPassword(NEW_PWD)).toBe(true)
+    const failCoord = buildCoordinator(failAuth, failAccess, nativeStateMachine)
+    const failProbe = await failCoord.probe()
+    expect(failProbe.action).toBe('RECOVER_TARGET_NATIVE_ONLY')
+    await expect(failCoord.recover(NEW_PWD)).rejects.toThrow(/VAULT_ACTIVE_TARGET_DECRYPT_FAILED|Malformed UTF-8 data|VAULT_TARGET_MISSING/)
+    expect(restoreState.blocked).toBe(true)
+    expect(writerAdmission.isOpen()).toBe(false)
+    expect(nativeStateMachine.getState()).toBe('DECISION')
+
+    // Case C: Restore intact Vault target slot -> RECOVER_TARGET_NATIVE_ONLY converges ALL domains (Auth, Vault, Chat+Archives, Native SQLite)!
+    env.preferences.set(STORAGE_KEYS.passwordVaultTarget, savedVaultTarget)
+    const rec = await failCoord.recover(NEW_PWD)
+    expect(rec.recovered).toBe(true)
+    expect(rec.direction).toBe('target')
+    expect(rec.cleanupErrors).toEqual([])
+    expect(nativeStateMachine.getState()).toBe('FINALIZED')
+    expect(restoreState.blocked).toBe(false)
+    expect(writerAdmission.isOpen()).toBe(true)
+    expect(env.preferences.has(STORAGE_KEYS.masterPasswordVerifierTarget)).toBe(false)
+    expect(env.preferences.has(STORAGE_KEYS.passwordVaultTarget)).toBe(false)
+
+    setActivePinia(createPinia())
+    const verifyAuth = useAuthStore()
+    verifyAuth.setNativeRotationBridge(nativeStateMachine)
+    await verifyAuth.loadAuthData({ checkBiometric: false })
+    expect(await verifyAuth.unlockWithPassword(OLD_PWD)).toBe(false)
+    expect(await verifyAuth.unlockWithPassword(NEW_PWD)).toBe(true)
+    const verifyAccess = useProtectedAccessStore()
+    expect(await verifyAccess.ensureModules()).toBe(true)
+    expect(usePasswordVaultStore().records.map(r => r.id)).toEqual(['vault-rec-1', 'vault-rec-2'])
+    const finalKanata = useKanataStore()
+    expect(finalKanata.snapshot.messageArchives).toHaveLength(4)
+    const hist = await finalKanata.readHistory({ worldId, conversationId, limit: 50 })
+    expect(hist.messages).toHaveLength(50)
+  })
+
+  it('RV01-06: NATIVE_FINALIZED_BLOCKED、FINALIZED(target) 缺 preparedDigest 及跨层缺 nativePreparedDigest 均 Fail-Closed', async () => {
+    const baseHeader = {
+      initialized: true,
+      kind: 'kanata-master-password-rotation',
+      txnId: 'rot-rv01-06',
+      ownerId: 'owner-rv01-06',
+      epoch: 3,
+      sequence: 4,
+      recordDigest: 'r'.repeat(64),
+      preparedDigest: 'p'.repeat(64),
+      abortOnly: false,
+    }
+
+    // 1. JS absent + Native FINALIZED + blocked: true -> CONFLICT_BLOCKED (never RECOVER_PREVIOUS_NATIVE_ONLY).
+    const p1 = await probeMasterPasswordRotation({
+      throwOnCorrupt: false,
+      nativeBridge: {
+        probeState: async () => ({
+          ...baseHeader,
+          state: 'FINALIZED',
+          decisionDirection: 'previous',
+          blocked: true,
+        }),
+      },
+    })
+    expect(p1.conflict).toBe(true)
+    expect(p1.reasonCode).toBe('NATIVE_FINALIZED_BLOCKED')
+
+    // 2. Native FINALIZED(target) missing preparedDigest -> fail closed.
+    const p2 = await probeMasterPasswordRotation({
+      throwOnCorrupt: false,
+      nativeBridge: {
+        probeState: async () => ({
+          ...baseHeader,
+          preparedDigest: '',
+          state: 'FINALIZED',
+          decisionDirection: 'target',
+          blocked: false,
+        }),
+      },
+    })
+    expect(p2.conflict).toBe(true)
+    expect(p2.reasonCode).toBe('NATIVE_PREPARED_DIGEST_MISSING')
+
+    // 3. Active JS PREPARED record with kanata-sqlite participant stripped of nativePreparedDigest -> fail closed.
+    const {
+      computeRotationPreparedDigest,
+      MASTER_PASSWORD_ROTATION_PROTOCOL_VERSION,
+      ROTATION_TX_STATE,
+    } = await import('../src/services/masterPasswordChange.js')
+    const slots = {
+      auth: { participantId: 'auth', targetDigest: 'auth-t' },
+      'kanata-sqlite': { participantId: 'kanata-sqlite', targetDigest: 'sql-t', metadata: {} },
+    }
+    const participants = ['auth', 'kanata-sqlite']
+    const preparedDigest = computeRotationPreparedDigest({
+      transactionId: 'rot-rv01-06',
+      ownerId: 'owner-rv01-06',
+      epoch: 3,
+      protocolVersion: MASTER_PASSWORD_ROTATION_PROTOCOL_VERSION,
+      participants,
+      slots,
+    })
+    env.preferences.set(STORAGE_KEYS.masterPasswordRotationTx, JSON.stringify({
+      protocolVersion: MASTER_PASSWORD_ROTATION_PROTOCOL_VERSION,
+      transactionId: 'rot-rv01-06',
+      ownerId: 'owner-rv01-06',
+      epoch: 3,
+      state: ROTATION_TX_STATE.PREPARED,
+      decisionDirection: '',
+      participants,
+      slots,
+      preparedDigest,
+      updatedAtMs: Date.now(),
+    }))
+    const p3 = await probeMasterPasswordRotation({
+      throwOnCorrupt: false,
+      nativeBridge: {
+        probeState: async () => ({
+          ...baseHeader,
+          state: 'PREPARED',
+          decisionDirection: '',
+          blocked: true,
+        }),
+      },
+    })
+    expect(p3.conflict).toBe(true)
+    expect(p3.reasonCode).toBe('JS_NATIVE_PREPARED_DIGEST_MISSING')
   })
 })

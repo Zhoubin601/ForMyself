@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import { Capacitor } from '@capacitor/core'
+import { Capacitor, registerPlugin } from '@capacitor/core'
 import { NativeBiometric } from '@capgo/capacitor-native-biometric'
 import { STORAGE_KEYS } from '../platform/storage/keys.js'
 import { preferenceStorage } from '../platform/storage/preferences.js'
@@ -14,6 +14,10 @@ import {
   validateNewMasterPassword,
   verifyMasterPassword
 } from '../services/masterPasswordSecurity.js'
+import {
+  parseRotationControlRecord,
+  reconcileCrossLayerRotationState
+} from '../services/masterPasswordChange.js'
 import { sha256Text } from '../shared/crypto/sha256Text.js'
 
 export const useAuthStore = defineStore('auth', () => {
@@ -27,12 +31,29 @@ export const useAuthStore = defineStore('auth', () => {
   const isDataLoaded = ref(false)
   const loadError = ref('')
   const verifierRecord = ref(null)
+  const hasPendingRotation = ref(false)
   let legacyPassword = ''
   let biometricBinding = ''
   let biometricChangeAuthorizedUntil = 0
+  let boundNativeRotationBridge = null
+  let cachedNativeRotationBridge = null
+
+  const resolveNativeRotationBridge = (override = null) => {
+    if (override) return override
+    if (boundNativeRotationBridge) return boundNativeRotationBridge
+    if (Capacitor?.getPlatform?.() === 'android' && Capacitor?.isPluginAvailable?.('KanataM6RestoreBridge')) {
+      if (!cachedNativeRotationBridge) cachedNativeRotationBridge = registerPlugin('KanataM6RestoreBridge')
+      return cachedNativeRotationBridge
+    }
+    return null
+  }
+
+  const setNativeRotationBridge = bridge => {
+    boundNativeRotationBridge = bridge || null
+  }
 
   const canUnlockWithBiometric = computed(() => (
-    hasBiometric.value && (biometricCredentialReady.value || isLegacyPasswordPending.value)
+    hasBiometric.value && !hasPendingRotation.value && (biometricCredentialReady.value || isLegacyPasswordPending.value)
   ))
   const needsBiometricSetup = computed(() => (
     hasBiometric.value && hasMasterPassword.value && !biometricCredentialReady.value
@@ -110,6 +131,9 @@ export const useAuthStore = defineStore('auth', () => {
       biometricBinding = String(bindingResult.value || '')
       isLegacyPasswordPending.value = Boolean(legacyPassword)
       hasMasterPassword.value = Boolean(verifierRecord.value || legacyPassword)
+      await probeRotationAuthority({ updateReactive: true }).catch(() => {
+        hasPendingRotation.value = true
+      })
       if (options.checkBiometric !== false) await refreshBiometricAvailability()
     } catch (error) {
       console.error('读取授权数据失败', error)
@@ -152,32 +176,123 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  const unlockWithPassword = async (inputPassword, { unlockApp = true } = {}) => {
+  const probeRotationAuthority = async ({ nativeBridge = null, updateReactive = false } = {}) => {
+    const txStored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordRotationTx })
+    let jsRecord = null
+    let jsParseError = null
+    try {
+      jsRecord = parseRotationControlRecord(txStored?.value ?? null)
+    } catch (err) {
+      jsParseError = err
+    }
+    const activeBridge = resolveNativeRotationBridge(nativeBridge)
+    const bridgeAvailable = Boolean(activeBridge && typeof activeBridge.probeState === 'function')
+    let nativeProbe = null
+    let nativeProbeError = null
+    if (bridgeAvailable) {
+      try {
+        nativeProbe = await activeBridge.probeState()
+      } catch (err) {
+        nativeProbeError = err
+      }
+    }
+    const recon = reconcileCrossLayerRotationState({
+      jsRecord,
+      jsParseError,
+      nativeProbe,
+      nativeProbeError,
+      bridgeAvailable,
+    })
+    if (updateReactive) {
+      hasPendingRotation.value = Boolean(recon.pending || recon.rollbackFailed || recon.conflict)
+    }
+    return { recon, jsRecord, nativeProbe, bridgeAvailable }
+  }
+
+  const refreshRotationState = ({ nativeBridge = null } = {}) => (
+    probeRotationAuthority({ nativeBridge, updateReactive: true })
+  )
+
+  const unlockWithPassword = async (inputPassword, { unlockApp = true, nativeBridge = null } = {}) => {
     const revision = sessionRevision.value
     const password = String(inputPassword || '')
-    // Honor irreversible DECISION(target) during interrupted master-password rotation cold-start recovery:
-    // reject old password and verify against staged target verifier (or already-switched active verifier).
+    let authority
     try {
-      const txStored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordRotationTx })
-      if (txStored?.value) {
-        const tx = JSON.parse(txStored.value)
-        if (tx && tx.state === 'DECISION' && tx.decisionDirection === 'target') {
-          const targetStored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifierTarget })
-          const targetNorm = targetStored?.value ? normalizeMasterPasswordVerifier(JSON.parse(targetStored.value)) : null
-          const activeNorm = verifierRecord.value
-          const matchesTarget = targetNorm
-            ? await verifyMasterPassword(password, targetNorm)
-            : (activeNorm ? await verifyMasterPassword(password, activeNorm) : false)
-          if (!matchesTarget) return false
-          if (revision !== sessionRevision.value) return false
-          savedMasterPwd.value = password
-          if (unlockApp) isLocked.value = false
-          return true
-        }
-      }
+      authority = await probeRotationAuthority({ nativeBridge, updateReactive: true })
     } catch {
-      // Malformed rotation record falls through to fail-closed recovery; do not bypass standard verification.
+      return false
     }
+    const { recon, jsRecord } = authority
+    if (recon.unlockMode === 'BLOCKED') {
+      return false
+    }
+
+    if (recon.unlockMode === 'TARGET') {
+      try {
+        let matchesTarget = false
+        let targetRaw = null
+        let targetNorm = null
+        const targetStored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifierTarget })
+        if (targetStored?.value) {
+          targetRaw = JSON.parse(targetStored.value)
+          targetNorm = normalizeMasterPasswordVerifier(targetRaw)
+          if (!targetNorm) return false
+          const expectedTxnId = recon.transactionId || jsRecord?.transactionId || ''
+          if (expectedTxnId && targetRaw?.transactionId !== expectedTxnId) {
+            return false
+          }
+          const expectedTargetDigest = jsRecord?.slots?.auth?.targetDigest || ''
+          if (expectedTargetDigest && verifierDigestOf(targetNorm) !== expectedTargetDigest) {
+            return false
+          }
+          matchesTarget = await verifyMasterPassword(password, targetNorm)
+        } else {
+          // Target verifier already promoted onto active slot before final cleanup:
+          // refuse unless jsRecord explicitly binds targetDigest to the active verifier.
+          const expectedTargetDigest = jsRecord?.slots?.auth?.targetDigest || ''
+          if (!expectedTargetDigest) return false
+          const activeStored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifier })
+          const activeNorm = activeStored?.value
+            ? normalizeMasterPasswordVerifier(JSON.parse(activeStored.value))
+            : null
+          if (!activeNorm || verifierDigestOf(activeNorm) !== expectedTargetDigest) {
+            return false
+          }
+          matchesTarget = await verifyMasterPassword(password, activeNorm)
+        }
+        if (!matchesTarget) return false
+        if (revision !== sessionRevision.value) return false
+        savedMasterPwd.value = password
+        if (unlockApp) isLocked.value = false
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    if (recon.unlockMode === 'PREVIOUS') {
+      try {
+        const activeStored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifier })
+        const activeNorm = activeStored?.value
+          ? normalizeMasterPasswordVerifier(JSON.parse(activeStored.value))
+          : verifierRecord.value
+        const expectedPrevDigest = jsRecord?.slots?.auth?.previousDigest || ''
+        if (expectedPrevDigest && (!activeNorm || verifierDigestOf(activeNorm) !== expectedPrevDigest)) {
+          return false
+        }
+        const validPrev = activeNorm
+          ? await verifyMasterPassword(password, activeNorm)
+          : Boolean(legacyPassword) && password === legacyPassword
+        if (!validPrev) return false
+        if (revision !== sessionRevision.value) return false
+        savedMasterPwd.value = password
+        if (unlockApp) isLocked.value = false
+        return true
+      } catch {
+        return false
+      }
+    }
+
     const valid = verifierRecord.value
       ? await verifyMasterPassword(password, verifierRecord.value)
       : Boolean(legacyPassword) && password === legacyPassword
@@ -190,9 +305,15 @@ export const useAuthStore = defineStore('auth', () => {
     return true
   }
 
-  const unlockWithBiometric = async ({ unlockApp = true } = {}) => {
+  const unlockWithBiometric = async ({ unlockApp = true, nativeBridge = null } = {}) => {
     const revision = sessionRevision.value
     try {
+      const authority = await probeRotationAuthority({ nativeBridge, updateReactive: true })
+      if (revision !== sessionRevision.value) return false
+      const { recon } = authority
+      if (recon.pending || recon.blocked || recon.rollbackFailed || recon.conflict || recon.unlockMode !== 'ACTIVE') {
+        return false
+      }
       let password
       if (biometricCredentialReady.value) {
         password = await secureCredentials.getMasterPassword()
@@ -252,8 +373,12 @@ export const useAuthStore = defineStore('auth', () => {
 
   const authorizeBiometricPasswordChange = async () => {
     const revision = sessionRevision.value
-    if (!biometricCredentialReady.value) return false
+    if (!biometricCredentialReady.value || hasPendingRotation.value) return false
     try {
+      const authority = await probeRotationAuthority({ updateReactive: true })
+      if (authority.recon.pending || authority.recon.blocked || authority.recon.unlockMode !== 'ACTIVE') {
+        return false
+      }
       const password = await secureCredentials.getMasterPassword({
         title: '安全认证',
         reason: '验证生物信息以重设主密码'
@@ -544,6 +669,9 @@ export const useAuthStore = defineStore('auth', () => {
     isLegacyPasswordPending,
     isDataLoaded,
     loadError,
+    hasPendingRotation,
+    setNativeRotationBridge,
+    refreshRotationState,
     loadAuthData,
     refreshBiometricAvailability,
     enableBiometricUnlock,

@@ -11,6 +11,8 @@ import type {
   WriterAdmissionState,
   MasterPasswordRotationState,
   MasterPasswordRotationRecord,
+  CrossLayerUnlockMode,
+  CrossLayerRotationProbe,
 } from '../../src/application/contracts'
 import type {CompressedRestorePayload,RestoreCipherEnvelope} from '../../src/application/contracts'
 // @ts-expect-error data wrapping must not silently change the cryptographic envelope version
@@ -78,3 +80,11 @@ void badRotationState
 // @ts-expect-error rotation protocolVersion is frozen to 1
 const badRotationRecord: MasterPasswordRotationRecord = { protocolVersion: 2, transactionId: 't1', ownerId: 'o1', epoch: 1, state: 'GATE', decisionDirection: '', participants: [], slots: {}, preparedDigest: '', updatedAtMs: 0 }
 void badRotationRecord
+const validUnlockMode: CrossLayerUnlockMode = 'TARGET'
+void validUnlockMode
+// @ts-expect-error unknown cross-layer unlock mode must not bypass TARGET/BLOCKED enforcement
+const badUnlockMode: CrossLayerUnlockMode = 'FALLBACK_OLD'
+void badUnlockMode
+// @ts-expect-error unknown cross-layer reconciliation action must not typecheck
+const badReconcileAction: CrossLayerRotationProbe['action'] = 'SKIP_AND_REOPEN'
+void badReconcileAction

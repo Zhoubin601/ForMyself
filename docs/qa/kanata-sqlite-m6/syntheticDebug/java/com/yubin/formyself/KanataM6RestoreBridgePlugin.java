@@ -49,6 +49,25 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
             KanataDurableTxControl.FaultInjector.NONE;
     private static final java.util.concurrent.CopyOnWriteArrayList<String> NATIVE_CALL_TRACE =
             new java.util.concurrent.CopyOnWriteArrayList<>();
+    private static volatile JSONObject LAST_ROTATION_TELEMETRY = new JSONObject();
+
+    public static synchronized void resetRotationTelemetryForTest() {
+        LAST_ROTATION_TELEMETRY = new JSONObject();
+    }
+
+    public static synchronized JSONObject snapshotRotationTelemetryForTest() {
+        try {
+            return new JSONObject(LAST_ROTATION_TELEMETRY.toString());
+        } catch (Exception ignored) {
+            return new JSONObject();
+        }
+    }
+
+    private static synchronized void updateRotationTelemetry(String key, Object value) {
+        try {
+            LAST_ROTATION_TELEMETRY.put(key, value);
+        } catch (Exception ignored) {}
+    }
 
     public static void setTestControlRootOverride(File controlRoot) {
         OVERRIDE_CONTROL_ROOT = controlRoot;
@@ -1362,14 +1381,28 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                 ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
         KanataDurableTxControl.FaultInjector fi = faults != null
                 ? faults : KanataDurableTxControl.FaultInjector.NONE;
-        if (!KanataM6GenerationStore.verifyRecoveryPassword(root, authPassword)) {
-            throw new KanataDurableTxControl.TxControlException("AUTH_FAILED", "Rotation decision auth failed");
-        }
         KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
                 context, root, kb, KanataDurableTxControl.FaultInjector.NONE);
-        if (!st.initialized || st.headRecord == null || !KanataDurableTxControl.STATE_PREPARED.equals(st.headRecord.state)) {
+        if (!st.initialized || st.headRecord == null
+                || !KanataDurableTxControl.STATE_PREPARED.equals(st.headRecord.state)
+                || !ROTATION_TX_KIND.equals(st.headRecord.kind)) {
             throw new KanataDurableTxControl.TxControlException("CAS_STATE_DRIFT",
-                    "Rotation DECISION requires STATE_PREPARED");
+                    "Rotation DECISION requires STATE_PREPARED with rotation kind");
+        }
+        if (!st.headRecord.txnId.equals(txnId)
+                || !st.headRecord.ownerId.equals(ownerId)
+                || st.headRecord.epoch != epoch
+                || st.headRecord.sequence != expectedSeq
+                || !st.headRecord.recordDigest.equals(expectedDigest)) {
+            throw new KanataDurableTxControl.TxControlException("CAS_OWNER_EPOCH_MISMATCH",
+                    "Rotation DECISION identity or CAS cursor mismatch");
+        }
+        if (preparedDigest == null || !preparedDigest.equals(st.headRecord.preparedDigest)) {
+            throw new KanataDurableTxControl.TxControlException("CAS_PREPARED_DIGEST_MISMATCH",
+                    "Rotation DECISION preparedDigest mismatch");
+        }
+        if (!KanataM6GenerationStore.verifyRecoveryPassword(root, authPassword)) {
+            throw new KanataDurableTxControl.TxControlException("AUTH_FAILED", "Rotation decision auth failed");
         }
         if (KanataDurableTxControl.DIR_TARGET.equals(direction)) {
             // Re-verify txn-scoped target recovery verifier digest matches PREPARED HMAC-authenticated binding before DECISION(target).
@@ -1434,10 +1467,7 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         KanataDurableTxControl.executeRecoveryWriteWithCapability(
                 context, root, cap, "kanata", KanataDurableTxControl.OP_APPLY_GENERATION, kb,
                 () -> {
-                    File targetFile = KanataM6GenerationStore.targetRecoveryVerifierFile(root, cur.txnId);
-                    if (targetFile.isFile()) {
-                        verifyTargetRecoveryVerifierBinding(root, cur);
-                    }
+                    verifyTargetRecoveryVerifierBinding(root, cur);
                     KanataM6GenerationStore.commitTargetRecoveryVerifier(root, cur.txnId, null, newPassword, fi);
                     return null;
                 });
@@ -1609,6 +1639,10 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         KanataDurableWriterCoordinator.closeAdmission();
         KanataDurableTxControl.ControlRecord cur = st.headRecord;
 
+        if (KanataDurableTxControl.STATE_DECISION.equals(cur.state)
+                && KanataDurableTxControl.DIR_TARGET.equals(cur.decisionDirection)) {
+            verifyTargetRecoveryVerifierBinding(controlRoot, cur);
+        }
         if (!KanataM6GenerationStore.verifyRecoveryPasswordForHead(controlRoot, cur, password)) {
             throw new KanataDurableTxControl.TxControlException("AUTH_FAILED",
                     "Rotation recovery password rejected for state=" + cur.state + " dir=" + cur.decisionDirection);
@@ -1670,10 +1704,7 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                     context, controlRoot, applyCap, "kanata", KanataDurableTxControl.OP_APPLY_GENERATION, kb,
                     () -> {
                         if (toTarget) {
-                            File targetFile = KanataM6GenerationStore.targetRecoveryVerifierFile(controlRoot, decisionCur.txnId);
-                            if (targetFile.isFile()) {
-                                verifyTargetRecoveryVerifierBinding(controlRoot, decisionCur);
-                            }
+                            verifyTargetRecoveryVerifierBinding(controlRoot, decisionCur);
                             KanataM6GenerationStore.commitTargetRecoveryVerifier(
                                     controlRoot, decisionCur.txnId, null, password, KanataDurableTxControl.FaultInjector.NONE);
                         }
@@ -1731,10 +1762,12 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         }
         WORKER.execute(() -> {
             try {
+                long t0 = android.os.SystemClock.elapsedRealtime();
                 KanataDurableTxControl.ControlRecord gated = executeBeginRotationGateAndDrain(
                         getContext(), controlRoot(), txnId, ownerId, epoch, expectedSeq, expectedDigest,
                         participants, KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
                         TEST_GATE_FAULT_INJECTOR);
+                updateRotationTelemetry("nativeGateMs", android.os.SystemClock.elapsedRealtime() - t0);
                 call.resolve(JSObject.fromJSONObject(gated.toSummaryJson()));
             } catch (Exception e) {
                 call.reject(e.getMessage(), extractErrorCode(e));
@@ -1757,11 +1790,22 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         scrubSecrets(call);
         WORKER.execute(() -> {
             try {
+                long t0 = android.os.SystemClock.elapsedRealtime();
                 JSONObject res = executePrepareRotationTransaction(
                         getContext(), controlRoot(), txnId, ownerId, epoch, expectedSeq, expectedDigest,
                         currentPassword, newPassword, participantPayloadJson,
                         KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
                         KanataDurableTxControl.FaultInjector.NONE);
+                updateRotationTelemetry("nativePrepareMs", android.os.SystemClock.elapsedRealtime() - t0);
+                updateRotationTelemetry("kdfMs", res.optLong("kdfMs", -1L));
+                updateRotationTelemetry("rewrapMs", res.optLong("rewrapMs", -1L));
+                updateRotationTelemetry("dbCopyMs", res.optLong("dbCopyMs", -1L));
+                updateRotationTelemetry("verifyMs", res.optLong("verifyMs", -1L));
+                updateRotationTelemetry("dekFingerprintBefore", res.optString("dekFingerprintBefore", ""));
+                updateRotationTelemetry("dekFingerprintAfter", res.optString("dekFingerprintAfter", ""));
+                updateRotationTelemetry("dbSha256Hex", res.optString("dbSha256Hex", ""));
+                updateRotationTelemetry("previousGenerationId", res.optString("previousGenerationId", ""));
+                updateRotationTelemetry("targetGenerationId", res.optString("targetGenerationId", ""));
                 call.resolve(JSObject.fromJSONObject(res));
             } catch (Exception e) {
                 call.reject(e.getMessage(), extractErrorCode(e));
@@ -1784,11 +1828,13 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         scrubSecrets(call);
         WORKER.execute(() -> {
             try {
+                long t0 = android.os.SystemClock.elapsedRealtime();
                 KanataDurableTxControl.ControlRecord decided = executeCommitRotationDecision(
                         getContext(), controlRoot(), txnId, ownerId, epoch, expectedSeq, expectedDigest,
                         preparedDigest, direction, currentPassword,
                         KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
                         KanataDurableTxControl.FaultInjector.NONE);
+                updateRotationTelemetry("nativeDecisionMs", android.os.SystemClock.elapsedRealtime() - t0);
                 call.resolve(JSObject.fromJSONObject(decided.toSummaryJson()));
             } catch (Exception e) {
                 call.reject(e.getMessage(), extractErrorCode(e));
@@ -1807,10 +1853,12 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         scrubSecrets(call);
         WORKER.execute(() -> {
             try {
+                long t0 = android.os.SystemClock.elapsedRealtime();
                 JSONObject applied = executeApplyRotationTarget(
                         getContext(), controlRoot(), txnId, ownerId, epoch, newPassword,
                         KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
                         KanataDurableTxControl.FaultInjector.NONE);
+                updateRotationTelemetry("nativeApplyMs", android.os.SystemClock.elapsedRealtime() - t0);
                 call.resolve(JSObject.fromJSONObject(applied));
             } catch (Exception e) {
                 call.reject(e.getMessage(), extractErrorCode(e));
@@ -1832,11 +1880,13 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         scrubSecrets(call);
         WORKER.execute(() -> {
             try {
+                long t0 = android.os.SystemClock.elapsedRealtime();
                 JSONObject fin = executeFinalizeRotationTransaction(
                         getContext(), controlRoot(), txnId, ownerId, epoch, expectedSeq, expectedDigest,
                         preparedDigest, password,
                         KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
                         KanataDurableTxControl.FaultInjector.NONE);
+                updateRotationTelemetry("nativeFinalizeMs", android.os.SystemClock.elapsedRealtime() - t0);
                 call.resolve(JSObject.fromJSONObject(fin));
             } catch (Exception e) {
                 call.reject(e.getMessage(), extractErrorCode(e));
@@ -1852,9 +1902,11 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         final String direction = call.getString("direction", "");
         WORKER.execute(() -> {
             try {
+                long t0 = android.os.SystemClock.elapsedRealtime();
                 JSONObject cleaned = executeCleanupRotationRetired(
                         getContext(), controlRoot(), txnId, direction,
                         KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE);
+                updateRotationTelemetry("nativeCleanupMs", android.os.SystemClock.elapsedRealtime() - t0);
                 call.resolve(JSObject.fromJSONObject(cleaned));
             } catch (Exception e) {
                 call.reject(e.getMessage(), extractErrorCode(e));

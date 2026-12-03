@@ -546,17 +546,22 @@ export function useAppController() {
         probeMasterPasswordRotation,
         getSharedMasterPasswordRotationCoordinator,
       } = await import('../application/masterPasswordRotationCoordinator.js')
-      const rotationProbe = await probeMasterPasswordRotation().catch(error => ({
+      const rotationProbe = await probeMasterPasswordRotation({ throwOnCorrupt: false }).catch(error => ({
         pending: true,
         blocked: true,
-        rollbackFailed: true,
+        rollbackFailed: false,
+        conflict: true,
         error,
       }))
-      if (rotationProbe?.pending || rotationProbe?.blocked) {
-        if (rotationProbe.rollbackFailed) {
-          appToast('上次主密码修改回滚未完成，已保留双槽数据，请勿清空应用数据', { tone: 'danger' })
-          return
-        }
+      if (rotationProbe?.rollbackFailed) {
+        appToast('上次主密码修改回滚未完成，已保留双槽数据，请勿清空应用数据', { tone: 'danger' })
+        return
+      }
+      if (rotationProbe?.conflict) {
+        appToast('主密码修改控制状态冲突或无法验证，已保留双槽数据并维持写入保护', { tone: 'danger' })
+        return
+      }
+      if (rotationProbe?.pending) {
         if (!await protectedAccess.authenticate({ force: true })) return
         const coordinator = getSharedMasterPasswordRotationCoordinator({
           authStore,
@@ -566,8 +571,10 @@ export function useAppController() {
         const recovered = await coordinator.recover(authStore.savedMasterPwd)
         if (recovered?.recovered === true && !restoreState.blocked) {
           appToast('已完成主密码变更恢复并解除写入保护', { tone: 'success' })
-          return
+        } else {
+          appToast('主密码变更恢复尚未完成，已继续保持写入保护。', { tone: 'danger' })
         }
+        return
       }
 
       // R01 / G-04 / B-01: When the Native durable transaction control root holds an active/pending
@@ -580,9 +587,10 @@ export function useAppController() {
           createSyntheticPortableRestoreCoordinator,
         } = await import('../application/kanataSyntheticRestoreWiring.js')
         const nativeState = await probeNativeDurableControlState()
+        const nativeKind = nativeState?.kind || nativeState?.headRecord?.kind || ''
         if (nativeState?.blocked) {
           if (!await protectedAccess.authenticate()) return
-          if (nativeState.kind === 'kanata-master-password-rotation') {
+          if (nativeKind === 'kanata-master-password-rotation') {
             const coordinator = getSharedMasterPasswordRotationCoordinator({
               authStore,
               getProtectedParticipants: () => protectedAccess.rotationParticipants(),
