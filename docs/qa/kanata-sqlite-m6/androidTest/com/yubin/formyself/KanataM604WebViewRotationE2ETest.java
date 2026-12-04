@@ -292,6 +292,63 @@ public class KanataM604WebViewRotationE2ETest {
         return rawRef.get();
     }
 
+    private void quiesceWebViewBeforeClose(ActivityScenario<MainActivity> scenario) {
+        if (scenario == null) return;
+        try {
+            CountDownLatch navLatch = new CountDownLatch(1);
+            scenario.onActivity(act -> {
+                try {
+                    if (act.getBridge() != null && act.getBridge().getWebView() != null) {
+                        android.webkit.WebView wv = act.getBridge().getWebView();
+                        wv.stopLoading();
+                        wv.loadUrl("about:blank");
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    navLatch.countDown();
+                }
+            });
+            navLatch.await(3, TimeUnit.SECONDS);
+
+            long deadline = SystemClock.uptimeMillis() + 1500L;
+            while (SystemClock.uptimeMillis() < deadline) {
+                CountDownLatch urlLatch = new CountDownLatch(1);
+                AtomicBoolean atBlank = new AtomicBoolean(false);
+                scenario.onActivity(act -> {
+                    try {
+                        if (act.getBridge() == null || act.getBridge().getWebView() == null) {
+                            atBlank.set(true);
+                        } else {
+                            String url = act.getBridge().getWebView().getUrl();
+                            atBlank.set(url == null || "about:blank".equals(url));
+                        }
+                    } catch (Throwable ignored) {
+                        atBlank.set(true);
+                    } finally {
+                        urlLatch.countDown();
+                    }
+                });
+                if (!urlLatch.await(2, TimeUnit.SECONDS) || atBlank.get()) break;
+                SystemClock.sleep(50);
+            }
+
+            CountDownLatch pauseLatch = new CountDownLatch(1);
+            scenario.onActivity(act -> {
+                try {
+                    if (act.getBridge() != null && act.getBridge().getWebView() != null) {
+                        act.getBridge().getWebView().onPause();
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    pauseLatch.countDown();
+                }
+            });
+            pauseLatch.await(2, TimeUnit.SECONDS);
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            SystemClock.sleep(250);
+        } catch (Throwable ignored) {}
+    }
+
     private static JSONObject waitForJsonFile(File file, long timeoutMs) throws Exception {
         long deadline = SystemClock.uptimeMillis() + timeoutMs;
         while (SystemClock.uptimeMillis() < deadline) {
@@ -508,10 +565,11 @@ public class KanataM604WebViewRotationE2ETest {
         String conversationId;
         String initialTxnId;
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
-            waitForVueAppMounted(scenario);
+            try {
+                waitForVueAppMounted(scenario);
 
-            // Steps 1-3: Seed full synthetic Auth + Vault + Chat + 4 Archive pages in real WebView,
-            // then start coordinator.rotate() paused RIGHT AFTER JS+Native PREPARED, BEFORE JS DECISION.
+                // Steps 1-3: Seed full synthetic Auth + Vault + Chat + 4 Archive pages in real WebView,
+                // then start coordinator.rotate() paused RIGHT AFTER JS+Native PREPARED, BEFORE JS DECISION.
             String seedAndPauseJs = "(async () => {"
                     + " const app = document.querySelector('#app').__vue_app__;"
                     + " const stores = app.config.globalProperties.$pinia._s;"
@@ -581,7 +639,11 @@ public class KanataM604WebViewRotationE2ETest {
                 SystemClock.sleep(100);
             }
             assertTrue("Rotation did not pause before DECISION; err=" + rotErr, paused);
+            } finally {
+                quiesceWebViewBeforeClose(scenario);
+            }
         }
+        SystemClock.sleep(250);
 
         // Verify disk state RIGHT BEFORE :m6worker commits Native DECISION(target):
         // Native == STATE_PREPARED, JS == PREPARED.
@@ -641,7 +703,8 @@ public class KanataM604WebViewRotationE2ETest {
 
         // Steps 6-11: Cold start fresh MainActivity, assert OLD_PW rejection, NEW_PW acceptance & full convergence!
         try (ActivityScenario<MainActivity> coldScenario = ActivityScenario.launch(MainActivity.class)) {
-            waitForVueAppMounted(coldScenario);
+            try {
+                waitForVueAppMounted(coldScenario);
 
             String recoverJs = "(async () => {"
                     + " const app = document.querySelector('#app').__vue_app__;"
@@ -738,7 +801,11 @@ public class KanataM604WebViewRotationE2ETest {
             assertEquals(4, res.getInt("archivePages"));
             assertTrue(res.getInt("activeMsgs") >= 20);
             assertEquals(220, res.getInt("historyCount"));
+            } finally {
+                quiesceWebViewBeforeClose(coldScenario);
+            }
         }
+        SystemClock.sleep(250);
 
         // Verify Native SQLite converged cleanly to NEW_PW (OLD_PW must fail!).
         KanataM6GenerationStore.ActiveGenerationHealth postHealth =
@@ -758,7 +825,8 @@ public class KanataM604WebViewRotationE2ETest {
         KanataSqlitePlugin.resetAdmissionForSyntheticTest();
         KanataDurableWriterCoordinator.resetForSyntheticTest();
         try (ActivityScenario<MainActivity> secondCold = ActivityScenario.launch(MainActivity.class)) {
-            waitForVueAppMounted(secondCold);
+            try {
+                waitForVueAppMounted(secondCold);
             String idempotentJs = "(async () => {"
                     + " const app = document.querySelector('#app').__vue_app__;"
                     + " const stores = app.config.globalProperties.$pinia._s;"
@@ -794,7 +862,11 @@ public class KanataM604WebViewRotationE2ETest {
             assertTrue(res2.getBoolean("modsOk"));
             assertEquals(2, res2.getInt("vaultCount"));
             assertEquals(4, res2.getInt("archivePages"));
+            } finally {
+                quiesceWebViewBeforeClose(secondCold);
+            }
         }
+        SystemClock.sleep(250);
 
         Log.i(TAG, "M604_SIGKILL_AFTER_NATIVE_DECISION_E2E=" + new JSONObject()
                 .put("status", "PASS")
@@ -831,7 +903,8 @@ public class KanataM604WebViewRotationE2ETest {
         String worldId;
         String conversationId;
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
-            waitForVueAppMounted(scenario);
+            try {
+                waitForVueAppMounted(scenario);
 
             // Seed Auth + Vault + JS Chat/Archive (200 encrypted archive pages + 50 active) alongside 100,000 Native SQLite messages.
             String seedJs = "(async () => {"
@@ -952,7 +1025,11 @@ public class KanataM604WebViewRotationE2ETest {
                     peakWebEffectiveKiB > 0L);
             assertTrue("WebView Renderer OS RSS/HWM exceeded 768 MiB: " + peakWebEffectiveKiB + " KiB",
                     peakWebEffectiveKiB <= WEB_RSS_THRESHOLD_KIB);
+            } finally {
+                quiesceWebViewBeforeClose(scenario);
+            }
         }
+        SystemClock.sleep(250);
     }
 
     private JSONObject runMeasuredFullRotation(
