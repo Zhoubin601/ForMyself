@@ -1,38 +1,39 @@
-# Kanata M6-04 / M6-05 全流程与 RV-02 整改执行日志
+# Kanata M6-04 / M6-05 全流程、RV-02 与终审整改 R1 执行日志
 
-- **主任务编号**：`KANATA-M6-MASTER-EXECUTION-2026-11-30` → 终审整改 **`KANATA-M6-RV-02`**
+- **主任务编号**：`KANATA-M6-MASTER-EXECUTION-2026-11-30` → 终审整改 `KANATA-M6-RV-02` → 终审整改 **`M6-FINAL-REMEDIATION-R1`**
 - **执行 Agent**：Neon
-- **独立终审指定方**：GPT-6.2（最终状态保持 **`READY_FOR_GPT62_REVIEW`**）
+- **最终审查人**：GPT-6.2（最终状态保持 **`READY_FOR_GPT62_FINAL_REVIEW`**）
 - **目标仓库 / 分支 / 工作树**：`Zhoubin601/ForMyself` / `m6/04-05-completion` / `.worktrees/kanata-m6-04-05`
-- **初始基线 Commit SHA**：`b633a7d74c9b9b725c57a3396d548a9282dd4455`（RV-02 起点实现 `3998101c` / 归档 `dd8c2e23`）
-- **最终同 SHA 全绿实现 Commit SHA**：`363743b9c83c52bea06552b96d1cb35fd57e1f07`（与已验证树 `d9c779cd5b6ca90d57ebee996ac8759eb20440d1` 完全一致，非破坏 `-s ours` 合并保留远端 `2344cccb` 历史）
-- **最终权威同 SHA CI Run ID**：`47028402948`（**6/6 Jobs `success`**）
+- **基线演变链**：`b633a7d7` → `3998101c` / `dd8c2e23` → `363743b9` / `089f99c4`（Run `47028402948`）→ `99f1b23f`（Run `47270864115` `cancelled`）→ `fd965300`（Run `47275035118` `failure`）→ **`8f2dfbe156b2667fe7c2bbcb92c4a36f3db1df5e`**（Run **`47281014197` 6/6 `success`**）
 
 ---
 
-## 一、首轮交付与 RV-02 终审整改执行轨迹
+## 一、R0/RV-02 与 R1 终审整改执行轨迹
 
 | 阶段 | 核心交付与处理摘要 | 状态 |
 |---|---|---|
 | **P0–P7 首轮 M6-04/05** | 完成双槽轮换状态机、Same-DEK 封套重封装、独立进程 SIGKILL / 10 项 I/O 矩阵、KDF `0x0001`、OS Backup 隔离及 Run `46573842681`（6/6 PASS），交付 `3998101c` / `dd8c2e23`。 | 已合入历史 |
-| **RV-01 跨层 DECISION 脑裂修复** | 1) 新增 `normalizeNativeRotationProbe` 与 `reconcileCrossLayerRotationState`；2) `auth.js#probeRotationAuthority()`、`unlockWithPassword()` 及 `unlockWithBiometric()` 统一经跨层仲裁判断 `ACTIVE/PREVIOUS/TARGET/BLOCKED`，阻断缺失 `targetDigest` 或 `txnId` 时回退主槽；3) `masterPasswordRotationCoordinator.js` 补齐 `commitRotationDecision` 回调异常重探、`RECOVER_TARGET_NATIVE_ONLY` 全域参与者（Auth/Vault/Chat+Archives/Native）无吞错独占租约收敛及 `reopenAfterFinalized` 前置 Native FINALIZED 核验；4) Native `KanataM6GenerationStore.verifyRecoveryPasswordForHead` 与 `KanataM6RestoreBridgePlugin` 取消 `DECISION(target)` 缺目标验证器时的 `OLD_PW` 主槽回退并在认证前强制核验绑定；5) 新增 `KanataM604WebViewRotationE2ETest#m604_01`、Vitest `RV01-01..06` 与 `KanataM604PasswordRotationTest#m604_05`。 | **PASS** |
-| **RV-02 WAL 摘要与崩溃一致性** | 1) 先分析 GATE 冻结 Previous SHA → PREPARE `.wal-stage` 隔离检查点 → PREPARED `preparedDigest` 固化 → 恢复只读 `preflightExisting` 缓存沙箱完整调用链；2) 修复 `checkpointWalTruncateStrict()` 以 `OPEN_READWRITE \| ENABLE_WRITE_AHEAD_LOGGING \| NO_LOCALIZED_COLLATORS` 打开 SQLCipher 避免退回回滚日志导致 `(-1,-1)` 失败，并修正 `computeLogicalChecksumHex()` Schema 005 真实表名（`archived_message_marks`、`world_events`）；3) 新增 `m604_wal_checkpoint_crash_consistency` 在 API 24/25/33/34 全通过。 | **PASS** |
-| **RV-03 100k WebView+Native 全链路基准** | 1) 在 `restoreStateQaProbe.js`、`kanataStore.js` 与 `KanataM604WebViewRotationE2ETest#m604_02` 跑通真机 `MainActivity` WebView + Coordinator `rotate()` + 100k Native SQLite + 20 Vault + 200 页 JS 归档（10,050 消息）冷/热两轮改密；2) 修复 Chromium seccomp 沙箱因 `dumpsys meminfo <pid>` 崩溃隐患，改用内核 `/proc` 动态列匹配采集 `VmRSS` / `VmHWM` 与 `peakWebRendererEffectiveKiB` 门禁检查，实测 API 33 `17.1s / 211.0 MiB`、API 34 `25.6s / 235.4 MiB`。 | **PASS** |
-| **RV-04 真实历史 Fixture 替代** | 基于 `git show <commit>` 运行真实历史序列化器导出 `v01..v03, v05..v13` 与 `kanata-chat-backup/v01` 至 `docs/qa/kanata-sqlite-m6/fixtures/` 并建 `manifest.json` 登记 SHA-256，如实披露 Git 历史从未存在 `v4` 并升级 `tests/kanataM605CompatAndKdf.test.js`（7/7 PASS）。 | **PASS** |
-| **独立双轮对抗审查与修复归零** | Pass 1 与 Pass 2 联合检出 `RECOVER_TARGET_NATIVE_ONLY` 吞错/漏参与者/`OLD_PW` 主槽回退、Native 缺 target verifier 回退、`RECOVER_PREVIOUS_NATIVE_ONLY` 对 `FINALIZED && blocked` 误判、`KanataM6N01CryptoProbeTest` 行 835 Java 11 `String.repeat` 破坏 API 24/25 等问题，逐项根治并补测后经独立审查员复核回复 `ALL_RESOLVED`（0 CRITICAL / 0 MAJOR 遗留）。 | **PASS** |
-| **最终本地验证与远端 6/6 CI** | 本地复跑 `npm run check`、`npm run build`、`npx cap sync android`、普通 Android 隔离构建及 `Codex_Todo_WebView34` (`emulator-5564`) 12/12 真机全绿；就远端 `origin/m6/04-05-completion` 已存在 `2344ccc` 分叉先向用户报告并按授权 `merge -s ours` 正常快进推送 `363743b9`，在 CI Run `47028402948` 取得 **6/6 Jobs 全绿** 并下载核对全部 5 份官方 Artifacts。 | **`READY_FOR_GPT62_REVIEW`** |
+| **RV-01 ～ RV-04 首轮闭环** | 完成跨层 `DECISION` 脑裂对账（`reconcileCrossLayerRotationState`）、`.wal-stage` 与 `preflightExisting` WAL 隔离检查点、真机 WebView + Coordinator 100k 全链路基准（API 33/34）、Git 历史 13 份脱敏 Fixture 替换与双轮对抗复核，交付 `363743b9` / `089f99c4`（Run `47028402948` 6/6 PASS）。 | 已合入历史 |
+| **R1-1：Native-only Recovery Chat 归档清理（P1）** | 1) `kanataStore.js#cleanupPasswordRotation()` 不再依赖内存中已丢失的 `stagedRotationArchiveKeys` 或可空的 `slot.metadata`，改以已验证方向密码经 `kanataRepository.readPrimaryStrict()` 解密权威 Primary/Previous Header、`validateKanataData()`、`digest` 与 `identityDigest`（文件存在而 Header 丢失时抛 `KANATA_PRIMARY_HEADER_MISSING`）；2) 逐页 `archives.inspectAll()` + `archives.read()` 解密验证后再 `retireExcept(activeKeys)` 并二次 `readdir` 确认目录仅余保留集；3) `masterPasswordRotationCoordinator.js#recover()` 清理失败写回 `FINALIZED + cleanupPending=true + scope='master-password-rotation-v1'` 控制记录并保持 `restoreState.blocked=true` 以支持安全重试；4) Vitest 新增 `RV01-05b` 与 `RV01-05c` 真实归档加密/清理回归。 | **PASS** |
+| **R1-2：WAL 真实故障 vs 合成注入与 51+2 表逻辑校验和（P1）** | 1) `KanataM6GenerationStore` 实现 `computeFullTableLogicalChecksum()`（51 内容表 = 45 业务 + 5 派生 + `data_migrations`，按主键排序、`0x00..0x04` 类型编码）与 `verifySchema005StructureAndJournal()`（53 表 DDL/触发器/索引/视图及含时间戳的迁移日志独立校验）；2) `KanataM604RotationFaultMatrixTest` 拆分 Group A 真实 SQLite WAL 锁竞争（`m604_wal_real_sqlite_checkpoint_faults`，零 `filterCheckpointResult` 拦截，实测 `realBusyTuple=[1,12,12]`、`realIncompleteTuple=[1,14,12]`）与 Group B Hook 合成故障（`m604_wal_checkpoint_crash_consistency`），修复 Schema 005 触发器/列名违规（`fd965300`）并在 API 24/25/33/34 全通过。 | **PASS** |
+| **R1-3：Native Transaction Scope Fail-Closed（P1）** | 对 `kind = kanata-master-password-rotation` 全栈强制校验 `scope === 'master-password-rotation-v1'`（`masterPasswordChange.js`、`masterPasswordRotationCoordinator.js`、`contracts.d.ts`、`tests/types/contracts.ts#badRotationScope`、`KanataDurableTxControl.java`、`KanataM6RestoreBridgePlugin.java`），缺失/空/不匹配/未知版本/跨层不一致全 Fail-Closed 且零修改 Head/Generation/DB/Archive；Vitest `SC-01` + API 24/25/33/34 `m604_06_transaction_scope_fail_closed` PASS。 | **PASS** |
+| **R1-4：生物认证历史合并审查与回归（P2）** | 对比 `2344cccb`、`d9c779cd`、`363743b9` 后保留 `probeRotationAuthority()` 弹窗前阻塞拦截，并在 `src/stores/auth.js` 补强单调序号（`biometricUnlockAttemptSeq`/`biometricChangeAttemptSeq`）、单飞锁定、`invalidateBiometricAttempts()`、弹窗后二次 `probeRotationAuthority()` 复核与取消可重试码；Vitest `BIO-01`（7 场景）+ `ProtectedAccess.spec.js`（12/12）PASS。 | **PASS** |
+| **API 33 WebView 109 Teardown 修复与 Run `47281014197` 6/6 收敛** | 在 `99f1b23f`（Run `47270864115` `cancelled`：Schema 005 触发器兼容修复于 `fd965300`）与 `fd965300`（Run `47275035118` `failure`：API 33 `m604_01` WebView `109.0.5414.123` 连续 `ActivityScenario.close()` `SIGSEGV`）之后，提交 `8f2dfbe` 增加 `quiesceWebViewBeforeClose()`，于 Run **`47281014197`** 取得 **6/6 Jobs `success`**（web、android、API 24/25 52/52、API 33/34 92/92）并下载核验全部 5 份 Artifacts。 | **`READY_FOR_GPT62_FINAL_REVIEW`** |
 
 ---
 
-## 二、最终代码变更清单（RV-02 `dd8c2e2..363743b9`）与验证快照
+## 二、R1 代码变更清单（`089f99c4..8f2dfbe`）与最终验证快照
 
-- **新增（15 项）**：`KanataM604WebViewRotationE2ETest.java`、`docs/qa/kanata-sqlite-m6/fixtures/manifest.json` 及 13 份历史备份脱敏 Fixture（`full-backup/v01..v03, v05..v13.json`、`kanata-chat-backup/v01.json`）。
-- **修改（21 项）**：`KanataDurableTxControl.java`、`KanataSqlitePlugin.java`、`KanataM6GenerationStore.java`、`KanataM6KillableWorkerService.java`、`KanataM6RestoreBridgePlugin.java`、`KanataM604PasswordRotationTest.java`、`KanataM604RotationFaultMatrixTest.java`、`KanataM6N01CryptoProbeTest.java`、`docs/qa/kanata-sqlite-m6/run-m6-ci.sh`、`src/application/contracts.d.ts`、`src/application/masterPasswordRotationCoordinator.js`、`src/composables/useAppController.js`、`src/features/chat/kanataStore.js`、`src/main.js`、`src/platform/storage/restoreStateQaProbe.js`、`src/services/masterPasswordChange.js`、`src/stores/auth.js`、`tests/KanataM604MasterPasswordRotation.spec.js`、`tests/ProtectedAccess.spec.js`、`tests/kanataM605CompatAndKdf.test.js`、`tests/types/contracts.ts`。
-- **最终同 SHA 验证（`363743b9` · Run `47028402948`）**：
-  - `npm run lint`: 0 errors（60 既有警告）
-  - `npm test`: **827/827 PASS**
-  - `npm run test:component`: **50 files / 482/482 PASS**
-  - `npm run typecheck` & `vite build`: PASS
-  - `android` Job: 普通 Debug 单测/编译 + API 34 Playwright E2E PASS（15 tests: 0 fail, 1 skipped `TodoWidgetHarness#launcherFixture`）
-  - `m6-native-legacy-android (24 / 25)`: **49/49 PASS**（0 fail, 0 skip）
-  - `m6-synthetic-android (33 / 34)`: **89/89 PASS**（0 fail, 0 skip）+ Synthetic Release Block PASS
+- **修改文件（15 项，0 新增、0 删除）**：
+  - Native 核心与合成控制面源码（3 项）：`android/app/src/main/java/com/yubin/formyself/KanataDurableTxControl.java`、`docs/qa/kanata-sqlite-m6/syntheticDebug/java/com/yubin/formyself/KanataM6GenerationStore.java`、`docs/qa/kanata-sqlite-m6/syntheticDebug/java/com/yubin/formyself/KanataM6RestoreBridgePlugin.java`
+  - Android 测试（3 项）：`docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM604PasswordRotationTest.java`、`docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM604RotationFaultMatrixTest.java`、`docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM604WebViewRotationE2ETest.java`
+  - JS/TS 业务与契约（8 项）：`src/application/contracts.d.ts`、`src/application/masterPasswordRotationCoordinator.js`、`src/features/chat/kanataStore.js`、`src/features/chat/storage/kanataRepository.js`、`src/features/chat/storage/messageArchiveRepository.js`、`src/services/masterPasswordChange.js`、`src/stores/auth.js`、`tests/types/contracts.ts`
+  - JS 回归套件（1 项）：`tests/KanataM604MasterPasswordRotation.spec.js`（15 → **19 tests**）
+- **最终同 SHA 验证（`8f2dfbe156b2667fe7c2bbcb92c4a36f3db1df5e` · Run `47281014197`）**：
+  - `eslint`: 0 errors（60 既有警告）
+  - `npm test`: **827/827 PASS**（0 fail, 0 skip）
+  - `vitest`: **50 files / 486/486 PASS**（其中 `KanataM604MasterPasswordRotation.spec.js` **19/19**、`ProtectedAccess.spec.js` **12/12**）
+  - `typecheck` (0 errors) & `vite build` (`763ms`): PASS
+  - `android` Job: 普通 Debug 单测/编译 + API 34 Instrumentation（7 类 `15 tests: 0 fail, 1 skipped TodoWidgetHarness#launcherFixture`）+ Playwright API 34 WebView `113.0.5672.136` E2E PASS
+  - `m6-native-legacy-android (24 / 25)`: 12 类 **52/52 PASS**（0 fail, 0 skip）
+  - `m6-synthetic-android (33 / 34)`: 23 类 **92/92 PASS**（0 fail, 0 skip）+ Synthetic Release Block (`BUILD FAILED in 9s`) PASS

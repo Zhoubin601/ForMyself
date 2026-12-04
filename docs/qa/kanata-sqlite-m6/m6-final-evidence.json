@@ -1,9 +1,9 @@
 {
-  "schemaVersion": "kanata-m6-final-evidence-v2",
-  "taskId": "KANATA-M6-RV-02",
+  "schemaVersion": "kanata-m6-final-evidence-v3",
+  "taskId": "M6-FINAL-REMEDIATION-R1",
   "executorAgent": "Neon",
   "designatedIndependentAuditor": "GPT-6.2",
-  "generatedAt": "2026-12-03T12:27:00+08:00",
+  "generatedAt": "2026-12-04T15:20:00+08:00",
   "repository": "Zhoubin601/ForMyself",
   "branch": "m6/04-05-completion",
   "worktreePath": ".worktrees/kanata-m6-04-05",
@@ -11,17 +11,18 @@
   "m603AcceptedImplementationSha": "8954dd4a29cc1dcd848221c428915dca832fcda6",
   "rv02BaseImplementationSha": "3998101c826c1e31edbcfa46b072f5bff9532978",
   "rv02BaseDocsSha": "dd8c2e23cfc48e9cb065d348521b613bca66000d",
-  "rv02VerifiedImplementationSha": "d9c779cd5b6ca90d57ebee996ac8759eb20440d1",
-  "finalImplementationCommitSha": "363743b9c83c52bea06552b96d1cb35fd57e1f07",
-  "finalStatus": "READY_FOR_GPT62_REVIEW",
+  "rv02VerifiedImplementationSha": "363743b9c83c52bea06552b96d1cb35fd57e1f07",
+  "rv02DocsArchiveSha": "089f99c40840579a59a72cee31e1c0f52c5ce3e3",
+  "finalImplementationCommitSha": "8f2dfbe156b2667fe7c2bbcb92c4a36f3db1df5e",
+  "finalStatus": "READY_FOR_GPT62_FINAL_REVIEW",
   "m6ClosedSignedByGpt62": false,
   "milestones": {
     "M6-00": "ACCEPTED_FROZEN",
     "M6-01": "ACCEPTED_REGRESSION_PASS",
     "M6-02": "ACCEPTED_REGRESSION_PASS",
     "M6-03": "ACCEPTED_REGRESSION_PASS",
-    "M6-04": "READY_FOR_GPT62_REVIEW",
-    "M6-05": "READY_FOR_GPT62_REVIEW"
+    "M6-04": "READY_FOR_GPT62_FINAL_REVIEW",
+    "M6-05": "READY_FOR_GPT62_FINAL_REVIEW"
   },
   "frozenBoundaries": {
     "ordinaryApkKanataM2Synthetic": false,
@@ -31,6 +32,7 @@
     "schemaVersion": 5,
     "applicationId": "0x4b4e5441",
     "tableCatalogCount": 53,
+    "logicalChecksumContentTableCount": 51,
     "footerTableCount": 50,
     "schema005Fingerprint": "8d4ede29039ca2958146250e618ee78e76163490e47eeaaab74b02dde852f39a",
     "kpb1V1WireContractUnchanged": true,
@@ -39,26 +41,66 @@
     "noApkReleasedOrBranchMerged": true
   },
   "sameShaRemoteCi": {
-    "runId": 47028402948,
-    "url": "https://github.com/Zhoubin601/ForMyself/actions/runs/47028402948",
-    "headSha": "363743b9c83c52bea06552b96d1cb35fd57e1f07",
+    "runId": 47281014197,
+    "url": "https://github.com/Zhoubin601/ForMyself/actions/runs/47281014197",
+    "headSha": "8f2dfbe156b2667fe7c2bbcb92c4a36f3db1df5e",
     "conclusion": "success",
-    "startedAt": "2026-12-03T03:32:12Z",
-    "completedAt": "2026-12-03T04:15:53Z",
+    "startedAt": "2026-12-04T06:24:01Z",
+    "completedAt": "2026-12-04T07:02:32Z",
+    "historicalBaselineRunId": 47028402948,
+    "intermediateFailedRuns": [
+      {
+        "runId": 47270864115,
+        "headSha": "99f1b23f9493e08e3e11dede27b2fe62c1608994",
+        "conclusion": "cancelled",
+        "reason": "m604_full_table_logical_checksum_and_schema_verification SQL test mutations violated Schema 005 triggers/columns; fixed in fd965300."
+      },
+      {
+        "runId": 47275035118,
+        "headSha": "fd9653007f1ba232ebcc849dd17e7c8a82faa035",
+        "conclusion": "failure",
+        "reason": "API 33 WebView 109.0.5414.123 teardown SIGSEGV on repeated ActivityScenario.close() in m604_01; fixed via quiesceWebViewBeforeClose() in 8f2dfbe."
+      }
+    ],
     "jobs": [
-      { "name": "web", "jobId": 143986943246, "conclusion": "success", "startedAt": "2026-12-03T03:32:14Z", "completedAt": "2026-12-03T03:34:33Z", "webUnit": { "nodeTests": 827, "nodeFailed": 0, "vitestFiles": 50, "vitestTests": 482, "vitestFailed": 0, "eslintErrors": 0, "typecheckErrors": 0 } },
-      { "name": "android", "jobId": 143986943492, "conclusion": "success", "startedAt": "2026-12-03T03:32:15Z", "completedAt": "2026-12-03T03:38:10Z", "junit": { "tests": 15, "failures": 0, "errors": 0, "skipped": 1, "skippedNote": "TodoWidgetHarness#launcherFixture" } },
-      { "name": "m6-native-legacy-android (24)", "jobId": 143986943364, "conclusion": "success", "startedAt": "2026-12-03T03:32:14Z", "completedAt": "2026-12-03T03:41:27Z", "junit": { "classes": 12, "tests": 49, "failures": 0, "errors": 0, "skipped": 0 } },
-      { "name": "m6-native-legacy-android (25)", "jobId": 143986943303, "conclusion": "success", "startedAt": "2026-12-03T03:32:14Z", "completedAt": "2026-12-03T03:40:12Z", "junit": { "classes": 12, "tests": 49, "failures": 0, "errors": 0, "skipped": 0 } },
-      { "name": "m6-synthetic-android (33)", "jobId": 143986942937, "conclusion": "success", "startedAt": "2026-12-03T03:32:15Z", "completedAt": "2026-12-03T04:00:22Z", "junit": { "classes": 23, "tests": 89, "failures": 0, "errors": 0, "skipped": 0 }, "syntheticReleaseBlocked": true },
-      { "name": "m6-synthetic-android (34)", "jobId": 143986943264, "conclusion": "success", "startedAt": "2026-12-03T03:32:14Z", "completedAt": "2026-12-03T04:15:53Z", "junit": { "classes": 23, "tests": 89, "failures": 0, "errors": 0, "skipped": 0 }, "syntheticReleaseBlocked": true }
+      { "name": "web", "jobId": 144866333708, "conclusion": "success", "startedAt": "2026-12-04T06:24:03Z", "completedAt": "2026-12-04T06:26:22Z", "webUnit": { "nodeTests": 827, "nodeFailed": 0, "vitestFiles": 50, "vitestTests": 486, "vitestFailed": 0, "eslintErrors": 0, "eslintPreExistingWarnings": 60, "typecheckErrors": 0 } },
+      { "name": "android", "jobId": 144866333966, "conclusion": "success", "startedAt": "2026-12-04T06:24:03Z", "completedAt": "2026-12-04T06:29:01Z", "junit": { "classes": 7, "tests": 15, "failures": 0, "errors": 0, "skipped": 1, "skippedNote": "TodoWidgetHarness#launcherFixture" } },
+      { "name": "m6-native-legacy-android (24)", "jobId": 144866334072, "conclusion": "success", "startedAt": "2026-12-04T06:24:03Z", "completedAt": "2026-12-04T06:32:00Z", "junit": { "classes": 12, "tests": 52, "failures": 0, "errors": 0, "skipped": 0 } },
+      { "name": "m6-native-legacy-android (25)", "jobId": 144866333983, "conclusion": "success", "startedAt": "2026-12-04T06:24:03Z", "completedAt": "2026-12-04T06:35:26Z", "junit": { "classes": 12, "tests": 52, "failures": 0, "errors": 0, "skipped": 0 } },
+      { "name": "m6-synthetic-android (33)", "jobId": 144866334133, "conclusion": "success", "startedAt": "2026-12-04T06:24:03Z", "completedAt": "2026-12-04T06:49:32Z", "junit": { "classes": 23, "tests": 92, "failures": 0, "errors": 0, "skipped": 0 }, "syntheticReleaseBlocked": true },
+      { "name": "m6-synthetic-android (34)", "jobId": 144866333873, "conclusion": "success", "startedAt": "2026-12-04T06:24:04Z", "completedAt": "2026-12-04T07:02:32Z", "junit": { "classes": 23, "tests": 92, "failures": 0, "errors": 0, "skipped": 0 }, "syntheticReleaseBlocked": true }
     ],
     "artifacts": [
-      { "name": "android-test-reports", "artifactId": 15683480127, "sizeBytes": 15338283, "expiresAt": "2027-03-03T03:32:12Z", "digest": "sha256:506b59d532108ca160b50a37d36d4a2a622cf026401579d4d1e49ffbe74a5457" },
-      { "name": "m6-native-api24-reports", "artifactId": 15681983242, "sizeBytes": 159545, "expiresAt": "2027-03-03T03:32:12Z", "digest": "sha256:e2e26197d19f2429454cbe43f8e20e7676ea4c3f151476d8784dc705f05ed973" },
-      { "name": "m6-native-api25-reports", "artifactId": 15683097484, "sizeBytes": 161178, "expiresAt": "2027-03-03T03:32:12Z", "digest": "sha256:b8745697825249702f55765e4a04cd14a517419652bd12768ba6d624525bb5a" },
-      { "name": "m6-synthetic-api33-reports", "artifactId": 15683944026, "sizeBytes": 1412863, "expiresAt": "2027-03-03T03:32:12Z", "digest": "sha256:e11c5f4f1d9fbb5038797cf16aaae6305c725a52a9929090a4990cef225025f9" },
-      { "name": "m6-synthetic-api34-reports", "artifactId": 15686025402, "sizeBytes": 1662272, "expiresAt": "2027-03-03T03:32:12Z", "digest": "sha256:8fac77c743351d84f0f862c3df17d20533f394195e97ff21e850d8bc9f038abe" }
+      { "name": "android-test-reports", "artifactId": 15815193104, "sizeBytes": 15339947, "expiresAt": "2027-03-04T06:24:01Z", "digest": "sha256:c417532bbe7fca3acc75ea6f0d3fb808ba1ffe491a1332deebc3aa631bc3baf5" },
+      { "name": "m6-native-api24-reports", "artifactId": 15814819142, "sizeBytes": 163457, "expiresAt": "2027-03-04T06:24:01Z", "digest": "sha256:095b1f5c3a02f4246bc68f938bcbcecdae0c0448d0189fd4171720445c3b7236" },
+      { "name": "m6-native-api25-reports", "artifactId": 15816403247, "sizeBytes": 165855, "expiresAt": "2027-03-04T06:24:01Z", "digest": "sha256:2d69bea82987724505e3d6d7021fd9bd48cdf98a2cf1d5e39f3960f1c1a6e0b2" },
+      { "name": "m6-synthetic-api33-reports", "artifactId": 15816631691, "sizeBytes": 1452163, "expiresAt": "2027-03-04T06:24:01Z", "digest": "sha256:eb2e25c533c992b61e6f3400bda1a084b4180ef24481802d85262185b9ccfda6" },
+      { "name": "m6-synthetic-api34-reports", "artifactId": 15816553683, "sizeBytes": 1440186, "expiresAt": "2027-03-04T06:24:01Z", "digest": "sha256:717ba0f4562703d8840bf640e7343dce43c76a8f50e97abd559fb7ef831c0071" }
+    ]
+  },
+  "r1RemediationDeltaSince089f99c4": {
+    "commits": [
+      "99f1b23f9493e08e3e11dede27b2fe62c1608994",
+      "fd9653007f1ba232ebcc849dd17e7c8a82faa035",
+      "8f2dfbe156b2667fe7c2bbcb92c4a36f3db1df5e"
+    ],
+    "added": [],
+    "modified": [
+      "android/app/src/main/java/com/yubin/formyself/KanataDurableTxControl.java",
+      "docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM604PasswordRotationTest.java",
+      "docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM604RotationFaultMatrixTest.java",
+      "docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM604WebViewRotationE2ETest.java",
+      "docs/qa/kanata-sqlite-m6/syntheticDebug/java/com/yubin/formyself/KanataM6GenerationStore.java",
+      "docs/qa/kanata-sqlite-m6/syntheticDebug/java/com/yubin/formyself/KanataM6RestoreBridgePlugin.java",
+      "src/application/contracts.d.ts",
+      "src/application/masterPasswordRotationCoordinator.js",
+      "src/features/chat/kanataStore.js",
+      "src/features/chat/storage/kanataRepository.js",
+      "src/features/chat/storage/messageArchiveRepository.js",
+      "src/services/masterPasswordChange.js",
+      "src/stores/auth.js",
+      "tests/KanataM604MasterPasswordRotation.spec.js",
+      "tests/types/contracts.ts"
     ]
   },
   "rv02DeltaSinceDd8c2e2": {
@@ -113,10 +155,12 @@
     "docs/qa/kanata-sqlite-m6/m6-final-evidence.json"
   ],
   "disclosuresAndResidualRisks": [
-    "Android API 24/25 stock AOSP WebView 52.0.2743.100 is below Capacitor 8 Bridge minimum requirement; API 24/25 execute 12 Native suites (49/49 PASS, 0 skipped, excluding WebView Bridge classes and Fix02#p1_03), while API 33/34 execute all 23 suites (89/89 PASS, 0 skipped) including full WebView Bridge E2E.",
+    "Full-table logical checksum (KanataM6GenerationStore#computeFullTableLogicalChecksum) digests all 51 content tables (45 business + 5 derived + data_migrations) canonically sorted by PK with explicit SQLite affinity type prefixes; schema_migrations and schema_migration_applications (containing migration applied_at timestamps) plus all 53 tables/triggers/indexes/views are verified separately by verifySchema005StructureAndJournal().",
+    "Android API 24/25 stock AOSP WebView 52.0.2743.100 is below Capacitor 8 Bridge minimum requirement; API 24/25 execute 12 Native suites (52/52 PASS, 0 skipped, excluding WebView Bridge classes and Fix02#p1_03), while API 33/34 execute all 23 suites (92/92 PASS, 0 skipped) including full WebView Bridge E2E.",
+    "Ordinary android connectedCheck executes 15 tests across 7 classes with 1 explicitly skipped test (TodoWidgetHarness#launcherFixture) and passes Playwright API 34 WebView E2E.",
     "In M6-04 end-to-end 100k WebView+Native rotation benchmark (m604_02_100kFullMasterPasswordRotationBenchmark), Native SQLite contains 100,000 synthetic messages while JS Archive stores 200 encrypted archive pages (10,000 archived + 50 active = 10,050 JS messages + 20 Vault records + Auth) due to per-batch Keystore HMAC and fsync overhead inside ArchiveFileBatchStore (max 4 ops/batch).",
     "FULL_BACKUP_VERSION = 4 never existed in repository Git history (skipped cleanly between 97728383 v3 and fca39e9b v5); v01-v03, v05-v13, and kanata-chat-backup v01 fixtures are extracted verbatim from Git history, while v4 compatibility is verified via an explicit inline external-format test.",
-    "Physical power-loss and hardware kernel crash on physical devices are not automated in emulator CI; separate OS process SIGKILL (:m6worker) and write/fsync/rename/dirFsync/readback fault injections are verified.",
+    "Physical power-loss and hardware kernel crash on physical devices are not automated in emulator CI; separate OS process SIGKILL (:m6worker), real SQLite WAL lock contention, and write/fsync/rename/dirFsync/readback fault injections are verified.",
     "Final M6 CLOSED sign-off is strictly reserved for GPT-6.2 independent audit."
   ]
 }
