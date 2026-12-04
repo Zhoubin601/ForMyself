@@ -622,30 +622,48 @@ public class KanataM604RotationFaultMatrixTest {
             Arrays.fill(kek, (byte) 0);
             Arrays.fill(dek, (byte) 0);
             try {
-                // 1) Mutate middle message (msg-000015: neither first, last, nor row count changes).
+                // 1) Mutate middle message (msg-000015: neither first, last, nor row count changes; obey Schema 005 revision trigger).
                 mutateGenerationDb(dbFile, rawKey, db ->
-                        db.execSQL("UPDATE messages SET content = 'Tampered Middle Message' WHERE id = 'msg-000015'"));
+                        db.execSQL("UPDATE messages SET content = 'Tampered Middle Message', revision = revision + 1 WHERE id = 'msg-000015'"));
                 KanataM6GenerationStore.ActiveGenerationHealth afterMidMsg =
                         KanataM6GenerationStore.openAndVerifyGeneration(root, gen0.generationId, OLD_PW);
                 assertEquals(h1.schemaDigestHex, afterMidMsg.schemaDigestHex);
                 assertEquals(h1.messageCount, afterMidMsg.messageCount);
                 assertNotEquals("Middle message edit MUST alter full-table checksum", h1.logicalChecksumHex, afterMidMsg.logicalChecksumHex);
 
-                // 2) Mutate non-messages business table (memories content).
+                // 2) Mutate non-messages business table (memories.content, obeying Schema 005 schema & revision).
                 mutateGenerationDb(dbFile, rawKey, db ->
-                        db.execSQL("UPDATE memories SET summary = 'Tampered Memory Summary' WHERE id = 'mem-1'"));
+                        db.execSQL("UPDATE memories SET content = 'Tampered Memory Content', revision = revision + 1 WHERE id = 'mem-1'"));
                 KanataM6GenerationStore.ActiveGenerationHealth afterMemory =
                         KanataM6GenerationStore.openAndVerifyGeneration(root, gen0.generationId, OLD_PW);
                 assertEquals(h1.schemaDigestHex, afterMemory.schemaDigestHex);
                 assertNotEquals("memories table edit MUST alter full-table checksum", afterMidMsg.logicalChecksumHex, afterMemory.logicalChecksumHex);
 
-                // 3) Mutate derived table integer field (effect_array_order).
+                // 3a) Mutate INTEGER field in data_migrations (one of 51 checksum-covered tables).
                 mutateGenerationDb(dbFile, rawKey, db ->
-                        db.execSQL("UPDATE effect_array_order SET ord = ord + 7 WHERE array_key = (SELECT array_key FROM effect_array_order ORDER BY array_key LIMIT 1)"));
+                        db.execSQL("UPDATE data_migrations SET imported_count = imported_count + 7 WHERE id = 'dm-1'"));
+                KanataM6GenerationStore.ActiveGenerationHealth afterRuntimeInt =
+                        KanataM6GenerationStore.openAndVerifyGeneration(root, gen0.generationId, OLD_PW);
+                assertEquals(h1.schemaDigestHex, afterRuntimeInt.schemaDigestHex);
+                assertEquals(h1.totalAllTablesRows, afterRuntimeInt.totalAllTablesRows);
+                assertNotEquals("data_migrations integer edit MUST alter full-table checksum", afterMemory.logicalChecksumHex, afterRuntimeInt.logicalChecksumHex);
+
+                // 3b) Mutate FLOAT field in relationships (obeying [-1, 1] check constraint).
+                mutateGenerationDb(dbFile, rawKey, db ->
+                        db.execSQL("UPDATE relationships SET trust = 0.25, revision = revision + 1 WHERE id = 'rel-1'"));
+                KanataM6GenerationStore.ActiveGenerationHealth afterFloat =
+                        KanataM6GenerationStore.openAndVerifyGeneration(root, gen0.generationId, OLD_PW);
+                assertEquals(h1.schemaDigestHex, afterFloat.schemaDigestHex);
+                assertNotEquals("FLOAT edit MUST alter full-table checksum", afterRuntimeInt.logicalChecksumHex, afterFloat.logicalChecksumHex);
+
+                // 3c) Trigger-maintained derived tables (world_effects + effect_array_order + entity_ids = +3 rows).
+                mutateGenerationDb(dbFile, rawKey, db ->
+                        db.execSQL("INSERT INTO world_effects VALUES('eff-2', 'w1', 'evt-1', 'instance', 'inst-1', 'inst-1', NULL, 'set', 'state.location', '\"park\"', 1, '{}')"));
                 KanataM6GenerationStore.ActiveGenerationHealth afterDerived =
                         KanataM6GenerationStore.openAndVerifyGeneration(root, gen0.generationId, OLD_PW);
                 assertEquals(h1.schemaDigestHex, afterDerived.schemaDigestHex);
-                assertNotEquals("Derived table edit MUST alter full-table checksum", afterMemory.logicalChecksumHex, afterDerived.logicalChecksumHex);
+                assertEquals(afterFloat.totalAllTablesRows + 3L, afterDerived.totalAllTablesRows);
+                assertNotEquals("Derived table mutation MUST alter full-table checksum", afterFloat.logicalChecksumHex, afterDerived.logicalChecksumHex);
 
                 // 4) Schema tampering (unexpected rogue table) MUST be rejected cleanly by SCHEMA_INVALID!
                 mutateGenerationDb(dbFile, rawKey, db ->
