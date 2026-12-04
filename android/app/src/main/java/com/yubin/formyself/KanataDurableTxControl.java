@@ -71,6 +71,24 @@ public final class KanataDurableTxControl {
     public static final String DIR_PREVIOUS = "previous";
     public static final String DIR_TARGET = "target";
 
+    public static final String ROTATION_TX_KIND = "kanata-master-password-rotation";
+    public static final String ROTATION_TX_SCOPE = "master-password-rotation-v1";
+
+    public static boolean isValidScopeForKind(String kind, String scope) {
+        if (ROTATION_TX_KIND.equals(kind)) {
+            return ROTATION_TX_SCOPE.equals(scope);
+        }
+        return true;
+    }
+
+    public static void requireValidTransactionScope(String kind, String scope) throws TxControlException {
+        if (ROTATION_TX_KIND.equals(kind) && !ROTATION_TX_SCOPE.equals(scope)) {
+            throw new TxControlException("TX_CONTROL_SCOPE_INVALID",
+                    "Transaction kind " + ROTATION_TX_KIND + " requires scope " + ROTATION_TX_SCOPE
+                            + ", got: " + (scope == null || scope.isEmpty() ? "<missing>" : scope));
+        }
+    }
+
     public static final String OP_APPLY_GENERATION = "APPLY_GENERATION";
     public static final String OP_COMPENSATE_PARTICIPANT = "COMPENSATE_PARTICIPANT";
     public static final String OP_COMMIT_DECISION = "COMMIT_DECISION";
@@ -595,7 +613,7 @@ public final class KanataDurableTxControl {
                     obj.getLong("sequence"),
                     obj.getString("txnId"),
                     obj.getString("kind"),
-                    obj.getString("scope"),
+                    obj.isNull("scope") ? "" : obj.optString("scope", ""),
                     parts,
                     obj.getString("ownerId"),
                     obj.getLong("epoch"),
@@ -1235,6 +1253,10 @@ public final class KanataDurableTxControl {
             }
 
             ControlRecord cur = current.headRecord;
+            if (!isValidScopeForKind(cur.kind, cur.scope)) {
+                throw new TxControlException("TX_CONTROL_SCOPE_INVALID",
+                        "Current authoritative rotation record has invalid scope");
+            }
             if (cur.sequence != expectedSeq) {
                 throw new TxControlException("CAS_SEQUENCE_MISMATCH",
                         "Expected seq " + expectedSeq + " but head is " + cur.sequence);
@@ -1356,6 +1378,7 @@ public final class KanataDurableTxControl {
                         ? participants : cur.participants;
                 resolvedInputDigest = (inputDigest != null && !inputDigest.isEmpty()) ? inputDigest : cur.inputDigest;
                 resolvedPayloadId = (payloadId != null && !payloadId.isEmpty()) ? payloadId : cur.payloadId;
+                requireValidTransactionScope(resolvedKind, resolvedScope);
                 if (STATE_GATE.equals(nextState)) {
                     resolvedPreparedDigest = "";
                 } else if (STATE_PREPARED.equals(nextState)) {
@@ -2306,6 +2329,12 @@ public final class KanataDurableTxControl {
             String code = STATE_FINALIZED.equals(headRecord.state)
                     ? legacy.status : "LEGACY_NEW_CONFLICT";
             return new AuthoritativeState(true, true, "BLOCKED_LEGACY_CONFLICT", code, installation, headRecord, legacy);
+        }
+
+        // Fail-Closed if a rotation head carries missing, empty, unknown, or mismatched transaction scope.
+        if (!isValidScopeForKind(headRecord.kind, headRecord.scope)) {
+            return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
+                    "TX_CONTROL_SCOPE_INVALID", installation, headRecord, legacy);
         }
 
         // Evaluate G-04 cold-start decision table.

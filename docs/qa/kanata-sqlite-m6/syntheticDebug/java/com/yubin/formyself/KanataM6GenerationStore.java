@@ -20,7 +20,15 @@ import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -110,6 +118,49 @@ public final class KanataM6GenerationStore {
         }
     }
 
+    public static final String LOGICAL_CHECKSUM_SCOPE =
+            "schema-005-full:45-business+5-derived+data_migrations(51-tables;excluding-schema-journal-timestamps)";
+
+    private static final List<String> SCHEMA_005_BUSINESS_TABLES = Collections.unmodifiableList(Arrays.asList(
+            "archived_message_marks", "autonomy_policies", "background_tasks", "card_versions",
+            "character_cards", "character_instances", "conversation_participants", "conversations",
+            "dataset_metadata", "domain_command_receipts", "effect_baselines", "event_audits",
+            "event_causes", "event_life_sources", "event_participants", "event_sources",
+            "life_grants", "lorebook_entries", "lorebook_known_by", "memories",
+            "memory_events", "memory_known_by", "memory_life_sources", "memory_links",
+            "memory_policies", "memory_sources", "message_audits", "message_life_sources",
+            "messages", "preset_applications", "relationship_events", "relationships",
+            "role_binding_state", "role_bindings", "task_result_events", "task_result_memories",
+            "task_social_participants", "task_sources", "usage_events", "virtual_schedule_days",
+            "virtual_schedules", "world_effects", "world_events", "world_identities", "worlds"
+    ));
+
+    private static final List<String> SCHEMA_005_DERIVED_TABLES = Collections.unmodifiableList(Arrays.asList(
+            "baseline_array_order", "effect_array_order", "entity_ids", "event_array_order", "participants"
+    ));
+
+    private static final List<String> SCHEMA_005_RUNTIME_TABLES = Collections.unmodifiableList(Arrays.asList(
+            "data_migrations", "schema_migration_applications", "schema_migrations"
+    ));
+
+    private static final Set<String> SCHEMA_005_ALL_TABLES;
+    private static final List<String> LOGICAL_CHECKSUM_COVERED_TABLES;
+    private static final Set<String> BUSINESS_TABLE_SET;
+    static {
+        Set<String> all = new HashSet<>();
+        all.addAll(SCHEMA_005_BUSINESS_TABLES);
+        all.addAll(SCHEMA_005_DERIVED_TABLES);
+        all.addAll(SCHEMA_005_RUNTIME_TABLES);
+        SCHEMA_005_ALL_TABLES = Collections.unmodifiableSet(all);
+        BUSINESS_TABLE_SET = Collections.unmodifiableSet(new HashSet<>(SCHEMA_005_BUSINESS_TABLES));
+        List<String> covered = new ArrayList<>(51);
+        covered.addAll(SCHEMA_005_BUSINESS_TABLES);
+        covered.addAll(SCHEMA_005_DERIVED_TABLES);
+        covered.add("data_migrations");
+        Collections.sort(covered);
+        LOGICAL_CHECKSUM_COVERED_TABLES = Collections.unmodifiableList(covered);
+    }
+
     public static final class ActiveGenerationHealth {
         public final String activeGenerationId;
         public final String datasetIdentity;
@@ -123,6 +174,10 @@ public final class KanataM6GenerationStore {
         public final boolean cipherIntegrityOk;
         public final boolean foreignKeysOk;
         public final String logicalChecksumHex;
+        public final String schemaDigestHex;
+        public final String logicalChecksumScope;
+        public final int coveredTableCount;
+        public final long totalAllTablesRows;
 
         ActiveGenerationHealth(
                 String activeGenerationId,
@@ -136,7 +191,11 @@ public final class KanataM6GenerationStore {
                 boolean integrityOk,
                 boolean cipherIntegrityOk,
                 boolean foreignKeysOk,
-                String logicalChecksumHex) {
+                String logicalChecksumHex,
+                String schemaDigestHex,
+                String logicalChecksumScope,
+                int coveredTableCount,
+                long totalAllTablesRows) {
             this.activeGenerationId = activeGenerationId;
             this.datasetIdentity = datasetIdentity;
             this.worldCount = worldCount;
@@ -149,6 +208,10 @@ public final class KanataM6GenerationStore {
             this.cipherIntegrityOk = cipherIntegrityOk;
             this.foreignKeysOk = foreignKeysOk;
             this.logicalChecksumHex = logicalChecksumHex == null ? "" : logicalChecksumHex;
+            this.schemaDigestHex = schemaDigestHex == null ? "" : schemaDigestHex;
+            this.logicalChecksumScope = logicalChecksumScope == null ? LOGICAL_CHECKSUM_SCOPE : logicalChecksumScope;
+            this.coveredTableCount = coveredTableCount;
+            this.totalAllTablesRows = totalAllTablesRows;
         }
 
         public JSONObject toJson() throws Exception {
@@ -164,14 +227,19 @@ public final class KanataM6GenerationStore {
                     .put("integrityOk", integrityOk)
                     .put("cipherIntegrityOk", cipherIntegrityOk)
                     .put("foreignKeysOk", foreignKeysOk)
-                    .put("logicalChecksumHex", logicalChecksumHex);
+                    .put("logicalChecksumHex", logicalChecksumHex)
+                    .put("schemaDigestHex", schemaDigestHex)
+                    .put("logicalChecksumScope", logicalChecksumScope)
+                    .put("coveredTableCount", coveredTableCount)
+                    .put("totalAllTablesRows", totalAllTablesRows);
         }
     }
 
-    /** Synthetic-only WAL checkpoint test hooks (reset in test finally blocks). */
+    /** WAL checkpoint test & observation hooks (reset in test finally blocks). */
     public interface WalCheckpointTestHook {
         default void beforeWalStageCopy(File prevDb, File prevWal) throws Exception {}
         default void beforeWalCheckpoint(File stageDb, File stageWal) throws Exception {}
+        default void onCheckpointRawResult(int busy, int logFrames, int checkpointedFrames) {}
         default int[] filterCheckpointResult(int busy, int logFrames, int checkpointedFrames) {
             return new int[] { busy, logFrames, checkpointedFrames };
         }
@@ -298,7 +366,12 @@ public final class KanataM6GenerationStore {
             KanataDurableTxControl.ControlRecord headRecord,
             String password) {
         if (headRecord != null
-                && "kanata-master-password-rotation".equals(headRecord.kind)
+                && KanataDurableTxControl.ROTATION_TX_KIND.equals(headRecord.kind)
+                && !KanataDurableTxControl.ROTATION_TX_SCOPE.equals(headRecord.scope)) {
+            return false;
+        }
+        if (headRecord != null
+                && KanataDurableTxControl.ROTATION_TX_KIND.equals(headRecord.kind)
                 && KanataDurableTxControl.STATE_DECISION.equals(headRecord.state)
                 && KanataDurableTxControl.DIR_TARGET.equals(headRecord.decisionDirection)) {
             File targetFile = targetRecoveryVerifierFile(controlRoot, headRecord.txnId);
@@ -587,9 +660,11 @@ public final class KanataM6GenerationStore {
                         || prevHealth.worldCount != targetHealth.worldCount
                         || prevHealth.messageCount != targetHealth.messageCount
                         || prevHealth.totalBusinessRows != targetHealth.totalBusinessRows
+                        || prevHealth.totalAllTablesRows != targetHealth.totalAllTablesRows
+                        || !prevHealth.schemaDigestHex.equals(targetHealth.schemaDigestHex)
                         || !prevHealth.logicalChecksumHex.equals(targetHealth.logicalChecksumHex)) {
                     throw new KanataDurableTxControl.TxControlException("WAL_CHECKPOINT_PARITY_MISMATCH",
-                            "Checkpointed target database diverged logically from previous + WAL");
+                            "Checkpointed target database diverged logically or structurally from previous + WAL");
                 }
             }
             // Negative check: old password must NOT unwrap target envelope when password changed.
@@ -810,6 +885,7 @@ public final class KanataM6GenerationStore {
                 int logFrames = c.getInt(1);
                 int checkpointedFrames = c.getInt(2);
                 if (hook != null) {
+                    hook.onCheckpointRawResult(busy, logFrames, checkpointedFrames);
                     int[] filtered = hook.filterCheckpointResult(busy, logFrames, checkpointedFrames);
                     if (filtered != null && filtered.length >= 3) {
                         busy = filtered[0];
@@ -817,9 +893,15 @@ public final class KanataM6GenerationStore {
                         checkpointedFrames = filtered[2];
                     }
                 }
+                if (busy != 0 && logFrames > 0 && checkpointedFrames > 0 && checkpointedFrames < logFrames) {
+                    throw new KanataDurableTxControl.TxControlException("WAL_CHECKPOINT_INCOMPLETE",
+                            "PRAGMA wal_checkpoint(TRUNCATE) partial/incomplete: busy=" + busy
+                                    + " log=" + logFrames + " checkpointed=" + checkpointedFrames);
+                }
                 if (busy != 0) {
                     throw new KanataDurableTxControl.TxControlException("WAL_CHECKPOINT_BUSY",
-                            "PRAGMA wal_checkpoint(TRUNCATE) reported busy=" + busy);
+                            "PRAGMA wal_checkpoint(TRUNCATE) reported busy=" + busy
+                                    + " log=" + logFrames + " checkpointed=" + checkpointedFrames);
                 }
                 if (logFrames < 0 || checkpointedFrames < 0 || checkpointedFrames != logFrames) {
                     throw new KanataDurableTxControl.TxControlException("WAL_CHECKPOINT_INCOMPLETE",
@@ -1151,10 +1233,11 @@ public final class KanataM6GenerationStore {
                     throw new KanataDurableTxControl.TxControlException("INTEGRITY_FAILED",
                             "cipherOk=" + cipherOk + " integrityOk=" + integrityOk + " fkOk=" + fkOk);
                 }
+                String schemaDigestHex = verifySchema005StructureAndJournal(db);
                 String datasetId = scalarString(db, "SELECT user_id FROM dataset_metadata WHERE singleton = 1");
                 long worlds = scalarLong(db, "SELECT COUNT(*) FROM worlds");
                 long messages = scalarLong(db, "SELECT COUNT(*) FROM messages");
-                String logicalChecksum = computeLogicalChecksumHex(db, datasetId, worlds, messages);
+                LogicalChecksumSummary logical = computeFullTableLogicalChecksum(db);
                 return new ActiveGenerationHealth(
                         generationId,
                         datasetId,
@@ -1167,7 +1250,11 @@ public final class KanataM6GenerationStore {
                         integrityOk,
                         cipherOk,
                         fkOk,
-                        logicalChecksum);
+                        logical.digestHex,
+                        schemaDigestHex,
+                        LOGICAL_CHECKSUM_SCOPE,
+                        logical.coveredTablesCount,
+                        logical.totalRowsCount);
             } finally {
                 db.close();
             }
@@ -1273,24 +1360,357 @@ public final class KanataM6GenerationStore {
         new File(dbFile.getPath() + "-shm").delete();
     }
 
-    private static String computeLogicalChecksumHex(
-            SQLiteDatabase db, String datasetId, long worlds, long messages) throws Exception {
-        long conversations = scalarLong(db, "SELECT COUNT(*) FROM conversations");
-        long archives = scalarLong(db, "SELECT COUNT(*) FROM archived_message_marks");
-        long memories = scalarLong(db, "SELECT COUNT(*) FROM memories");
-        long events = scalarLong(db, "SELECT COUNT(*) FROM world_events");
-        String firstMsgId = messages > 0L ? scalarString(db, "SELECT id FROM messages ORDER BY id ASC LIMIT 1") : "";
-        String lastMsgId = messages > 0L ? scalarString(db, "SELECT id FROM messages ORDER BY id DESC LIMIT 1") : "";
-        String lastContent = messages > 0L ? scalarString(db, "SELECT content FROM messages ORDER BY rowid DESC LIMIT 1") : "";
-        StringBuilder sb = new StringBuilder();
-        sb.append(datasetId).append('|').append(worlds).append('|').append(conversations)
-                .append('|').append(messages).append('|').append(archives)
-                .append('|').append(memories).append('|').append(events)
-                .append('|').append(firstMsgId).append('|').append(lastMsgId)
-                .append('|').append(lastContent);
+    private static final class LogicalChecksumSummary {
+        final String digestHex;
+        final int coveredTablesCount;
+        final long totalRowsCount;
+
+        LogicalChecksumSummary(String digestHex, int coveredTablesCount, long totalRowsCount) {
+            this.digestHex = digestHex;
+            this.coveredTablesCount = coveredTablesCount;
+            this.totalRowsCount = totalRowsCount;
+        }
+    }
+
+    private static final class DirectBaos extends ByteArrayOutputStream {
+        DirectBaos(int initialCapacity) {
+            super(initialCapacity);
+        }
+
+        byte[] backingBuffer() {
+            return this.buf;
+        }
+    }
+
+    private static String verifySchema005StructureAndJournal(SQLiteDatabase db) throws Exception {
+        MessageDigest schemaMd = MessageDigest.getInstance("SHA-256");
+        schemaMd.update("ForMyself/Kanata/Schema005/v1\0".getBytes(StandardCharsets.US_ASCII));
+
+        Set<String> presentTables = new HashSet<>();
+        byte[] u32 = new byte[4];
+        byte[] u64 = new byte[8];
+        try (android.database.Cursor c = db.rawQuery(
+                "SELECT type, name, COALESCE(sql, '') FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type ASC, name ASC",
+                null)) {
+            while (c.moveToNext()) {
+                String objType = c.getString(0);
+                String objName = c.getString(1);
+                String objSql = c.getString(2).trim().replaceFirst(";$", "");
+                writeLengthPrefixedUtf8(schemaMd, u32, objType);
+                writeLengthPrefixedUtf8(schemaMd, u32, objName);
+                writeLengthPrefixedUtf8(schemaMd, u32, objSql);
+                if ("table".equals(objType)) {
+                    presentTables.add(objName);
+                }
+            }
+        }
+        if (!SCHEMA_005_ALL_TABLES.equals(presentTables)) {
+            Set<String> missing = new TreeSet<>(SCHEMA_005_ALL_TABLES);
+            missing.removeAll(presentTables);
+            Set<String> extra = new TreeSet<>(presentTables);
+            extra.removeAll(SCHEMA_005_ALL_TABLES);
+            throw new KanataDurableTxControl.TxControlException("SCHEMA_INVALID",
+                    "Schema 005 tables mismatch: missing=" + missing + " extra=" + extra);
+        }
+
+        int expectedVersion = 1;
+        try (android.database.Cursor c = db.rawQuery(
+                "SELECT version, name, checksum FROM schema_migrations ORDER BY version ASC", null)) {
+            while (c.moveToNext()) {
+                int ver = c.getInt(0);
+                String migName = c.getString(1);
+                String migChecksum = c.getString(2);
+                if (ver != expectedVersion || migName == null || migName.isEmpty()
+                        || migChecksum == null || migChecksum.isEmpty()) {
+                    throw new KanataDurableTxControl.TxControlException("SCHEMA_INVALID",
+                            "schema_migrations row invalid at version=" + ver);
+                }
+                writeBE32(u32, ver);
+                schemaMd.update(u32);
+                writeLengthPrefixedUtf8(schemaMd, u32, migName);
+                writeLengthPrefixedUtf8(schemaMd, u32, migChecksum);
+                expectedVersion++;
+            }
+        }
+        if (expectedVersion != 6) {
+            throw new KanataDurableTxControl.TxControlException("SCHEMA_INVALID",
+                    "Expected 5 sequential schema_migrations entries, got " + (expectedVersion - 1));
+        }
+
+        int expectedAppVer = 1;
+        try (android.database.Cursor c = db.rawQuery(
+                "SELECT version, applied_at, time_source FROM schema_migration_applications ORDER BY version ASC",
+                null)) {
+            while (c.moveToNext()) {
+                int ver = c.getInt(0);
+                String source = c.getString(2);
+                boolean validAppRow = ver == expectedAppVer
+                        && (("legacy-unrecorded".equals(source) && ver <= 2 && c.isNull(1))
+                        || ("js-wall-clock-utc-ms".equals(source)
+                            && c.getType(1) == android.database.Cursor.FIELD_TYPE_INTEGER
+                            && c.getLong(1) >= 0L));
+                if (!validAppRow) {
+                    throw new KanataDurableTxControl.TxControlException("SCHEMA_INVALID",
+                            "schema_migration_applications row invalid at version=" + ver);
+                }
+                expectedAppVer++;
+            }
+        }
+        if (expectedAppVer != 6) {
+            throw new KanataDurableTxControl.TxControlException("SCHEMA_INVALID",
+                    "Expected 5 sequential schema_migration_applications entries, got " + (expectedAppVer - 1));
+        }
+        writeBE64(u64, 5L);
+        schemaMd.update(u64);
+        return KanataM6PortableCrypto.bytesToHex(schemaMd.digest());
+    }
+
+    private static LogicalChecksumSummary computeFullTableLogicalChecksum(SQLiteDatabase db) throws Exception {
         MessageDigest md = MessageDigest.getInstance("SHA-256");
-        md.update(sb.toString().getBytes(StandardCharsets.UTF_8));
-        return KanataM6PortableCrypto.bytesToHex(md.digest());
+        md.update("ForMyself/Kanata/LogicalChecksum/v2\0".getBytes(StandardCharsets.US_ASCII));
+        byte[] tableTag = "TBL\0".getBytes(StandardCharsets.US_ASCII);
+        byte[] rowTag = "ROW\0".getBytes(StandardCharsets.US_ASCII);
+        byte[] tableEndTag = "TEND\0".getBytes(StandardCharsets.US_ASCII);
+        byte[] u32 = new byte[4];
+        byte[] u64 = new byte[8];
+        DirectBaos rowBuf = new DirectBaos(1024);
+
+        long totalRowsAllTables = 0L;
+        for (String tableName : LOGICAL_CHECKSUM_COVERED_TABLES) {
+            List<String> colNames = new ArrayList<>();
+            List<String> colTypes = new ArrayList<>();
+            Map<String, String> colTypeByName = new HashMap<>();
+            java.util.TreeMap<Integer, String> pkCols = new java.util.TreeMap<>();
+
+            try (android.database.Cursor ti = db.rawQuery("PRAGMA table_info(\"" + tableName + "\")", null)) {
+                while (ti.moveToNext()) {
+                    String colName = ti.getString(1);
+                    String colType = ti.isNull(2) ? "" : ti.getString(2);
+                    int pkPos = ti.getInt(5);
+                    colNames.add(colName);
+                    colTypes.add(colType);
+                    colTypeByName.put(colName, colType);
+                    if (pkPos > 0) {
+                        pkCols.put(pkPos, colName);
+                    }
+                }
+            }
+            if (colNames.isEmpty()) {
+                throw new KanataDurableTxControl.TxControlException("SCHEMA_INVALID",
+                        "Missing columns for table " + tableName);
+            }
+
+            md.update(tableTag);
+            writeLengthPrefixedUtf8(md, u32, tableName);
+            int colCount = colNames.size();
+            writeBE32(u32, colCount);
+            for (int i = 0; i < colCount; i++) {
+                writeLengthPrefixedUtf8(md, u32, colNames.get(i));
+                writeLengthPrefixedUtf8(md, u32, colTypes.get(i));
+            }
+
+            StringBuilder orderBy = new StringBuilder();
+            if (!pkCols.isEmpty()) {
+                boolean first = true;
+                for (String pkCol : pkCols.values()) {
+                    if (!first) orderBy.append(", ");
+                    first = false;
+                    String declared = colTypeByName.get(pkCol);
+                    boolean isText = declared != null && declared.toUpperCase(java.util.Locale.ROOT).contains("TEXT");
+                    orderBy.append('"').append(pkCol).append('"');
+                    if (isText) orderBy.append(" COLLATE BINARY");
+                    orderBy.append(" ASC");
+                }
+            } else {
+                orderBy.append("_rowid_ ASC");
+            }
+
+            String querySql = "SELECT * FROM \"" + tableName + "\" ORDER BY " + orderBy;
+            long tableRowCount = 0L;
+            try (android.database.Cursor c = db.rawQuery(querySql, null)) {
+                while (c.moveToNext()) {
+                    rowBuf.reset();
+                    try {
+                        for (int colIdx = 0; colIdx < colCount; colIdx++) {
+                            appendEncodedCell(rowBuf, c, colIdx, u64);
+                        }
+                    } catch (RuntimeException windowEx) {
+                        // CursorWindow >2 MiB overflow fallback: deterministic chunked column read.
+                        rowBuf.reset();
+                        readRowChunkedFallback(db, tableName, colNames, orderBy.toString(), tableRowCount, rowBuf, u64);
+                    }
+                    md.update(rowTag);
+                    md.update(rowBuf.backingBuffer(), 0, rowBuf.size());
+                    tableRowCount++;
+                }
+            }
+            md.update(tableEndTag);
+            writeBE64(u64, tableRowCount);
+            md.update(u64);
+            totalRowsAllTables += tableRowCount;
+        }
+
+        return new LogicalChecksumSummary(
+                KanataM6PortableCrypto.bytesToHex(md.digest()),
+                LOGICAL_CHECKSUM_COVERED_TABLES.size(),
+                totalRowsAllTables);
+    }
+
+    private static void appendEncodedCell(
+            DirectBaos out,
+            android.database.Cursor c,
+            int colIdx,
+            byte[] u64) throws KanataDurableTxControl.TxControlException {
+        int type = c.getType(colIdx);
+        switch (type) {
+            case android.database.Cursor.FIELD_TYPE_NULL:
+                out.write(0x00);
+                break;
+            case android.database.Cursor.FIELD_TYPE_INTEGER: {
+                out.write(0x01);
+                writeBE64(u64, c.getLong(colIdx));
+                out.write(u64, 0, 8);
+                break;
+            }
+            case android.database.Cursor.FIELD_TYPE_FLOAT: {
+                out.write(0x02);
+                double d = c.getDouble(colIdx);
+                long bits = Double.isNaN(d)
+                        ? 0x7ff8000000000000L
+                        : Double.doubleToLongBits(d == 0.0d ? 0.0d : d);
+                writeBE64(u64, bits);
+                out.write(u64, 0, 8);
+                break;
+            }
+            case android.database.Cursor.FIELD_TYPE_STRING: {
+                out.write(0x03);
+                String val = c.getString(colIdx);
+                byte[] utf8 = val == null ? new byte[0] : val.getBytes(StandardCharsets.UTF_8);
+                writeBE32(u64, utf8.length);
+                out.write(u64, 0, 4);
+                out.write(utf8, 0, utf8.length);
+                break;
+            }
+            case android.database.Cursor.FIELD_TYPE_BLOB: {
+                out.write(0x04);
+                byte[] blob = c.getBlob(colIdx);
+                int len = blob == null ? 0 : blob.length;
+                writeBE32(u64, len);
+                out.write(u64, 0, 4);
+                if (len > 0) {
+                    out.write(blob, 0, len);
+                }
+                break;
+            }
+            default:
+                throw new KanataDurableTxControl.TxControlException("INTEGRITY_FAILED",
+                        "Unsupported SQLite field type: " + type);
+        }
+    }
+
+    private static void readRowChunkedFallback(
+            SQLiteDatabase db,
+            String tableName,
+            List<String> colNames,
+            String orderBySql,
+            long rowOffset,
+            DirectBaos out,
+            byte[] u64) throws KanataDurableTxControl.TxControlException {
+        for (String colName : colNames) {
+            String metaSql = "SELECT typeof(\"" + colName + "\"), length(CAST(\"" + colName
+                    + "\" AS BLOB)) FROM \"" + tableName + "\" ORDER BY " + orderBySql
+                    + " LIMIT 1 OFFSET " + rowOffset;
+            String sqlType;
+            long byteLen;
+            try (android.database.Cursor mc = db.rawQuery(metaSql, null)) {
+                if (!mc.moveToFirst()) {
+                    throw new KanataDurableTxControl.TxControlException("INTEGRITY_FAILED",
+                            "Chunked fallback row missing in " + tableName + " at offset " + rowOffset);
+                }
+                sqlType = mc.getString(0);
+                byteLen = mc.isNull(1) ? 0L : mc.getLong(1);
+            }
+            if ("null".equals(sqlType)) {
+                out.write(0x00);
+            } else if ("integer".equals(sqlType)) {
+                String valSql = "SELECT \"" + colName + "\" FROM \"" + tableName + "\" ORDER BY "
+                        + orderBySql + " LIMIT 1 OFFSET " + rowOffset;
+                try (android.database.Cursor vc = db.rawQuery(valSql, null)) {
+                    if (!vc.moveToFirst()) {
+                        throw new KanataDurableTxControl.TxControlException("INTEGRITY_FAILED", "Chunked int missing");
+                    }
+                    out.write(0x01);
+                    writeBE64(u64, vc.getLong(0));
+                    out.write(u64, 0, 8);
+                }
+            } else if ("real".equals(sqlType)) {
+                String valSql = "SELECT \"" + colName + "\" FROM \"" + tableName + "\" ORDER BY "
+                        + orderBySql + " LIMIT 1 OFFSET " + rowOffset;
+                try (android.database.Cursor vc = db.rawQuery(valSql, null)) {
+                    if (!vc.moveToFirst()) {
+                        throw new KanataDurableTxControl.TxControlException("INTEGRITY_FAILED", "Chunked float missing");
+                    }
+                    out.write(0x02);
+                    double d = vc.getDouble(0);
+                    long bits = Double.isNaN(d)
+                            ? 0x7ff8000000000000L
+                            : Double.doubleToLongBits(d == 0.0d ? 0.0d : d);
+                    writeBE64(u64, bits);
+                    out.write(u64, 0, 8);
+                }
+            } else if ("text".equals(sqlType) || "blob".equals(sqlType)) {
+                out.write("text".equals(sqlType) ? 0x03 : 0x04);
+                writeBE32(u64, (int) byteLen);
+                out.write(u64, 0, 4);
+                long copied = 0L;
+                final int chunkMax = 131072;
+                while (copied < byteLen) {
+                    int take = (int) Math.min(chunkMax, byteLen - copied);
+                    String chunkSql = "SELECT substr(CAST(\"" + colName + "\" AS BLOB), " + (copied + 1L)
+                            + ", " + take + ") FROM \"" + tableName + "\" ORDER BY " + orderBySql
+                            + " LIMIT 1 OFFSET " + rowOffset;
+                    try (android.database.Cursor cc = db.rawQuery(chunkSql, null)) {
+                        if (!cc.moveToFirst()) {
+                            throw new KanataDurableTxControl.TxControlException("INTEGRITY_FAILED", "Chunk slice missing");
+                        }
+                        byte[] slice = cc.getBlob(0);
+                        if (slice == null || slice.length != take) {
+                            throw new KanataDurableTxControl.TxControlException("INTEGRITY_FAILED", "Chunk slice len mismatch");
+                        }
+                        out.write(slice, 0, take);
+                    }
+                    copied += take;
+                }
+            } else {
+                throw new KanataDurableTxControl.TxControlException("INTEGRITY_FAILED",
+                        "Unexpected SQLite typeof: " + sqlType);
+            }
+        }
+    }
+
+    private static void writeLengthPrefixedUtf8(MessageDigest md, byte[] u32, String text) {
+        byte[] bytes = text == null ? new byte[0] : text.getBytes(StandardCharsets.UTF_8);
+        writeBE32(u32, bytes.length);
+        md.update(u32);
+        md.update(bytes);
+    }
+
+    private static void writeBE32(byte[] buf, int val) {
+        buf[0] = (byte) (val >>> 24);
+        buf[1] = (byte) (val >>> 16);
+        buf[2] = (byte) (val >>> 8);
+        buf[3] = (byte) val;
+    }
+
+    private static void writeBE64(byte[] buf, long val) {
+        buf[0] = (byte) (val >>> 56);
+        buf[1] = (byte) (val >>> 48);
+        buf[2] = (byte) (val >>> 40);
+        buf[3] = (byte) (val >>> 32);
+        buf[4] = (byte) (val >>> 24);
+        buf[5] = (byte) (val >>> 16);
+        buf[6] = (byte) (val >>> 8);
+        buf[7] = (byte) val;
     }
 
     private static long scalarLong(SQLiteDatabase db, String sql) {

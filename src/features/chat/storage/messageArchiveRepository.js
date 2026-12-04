@@ -191,6 +191,17 @@ export function createMessageArchiveRepository({ filesystem = Filesystem, direct
       catch (error) { if (!['ENOENT','OS-PLUG-FILE-0008'].includes(error?.code)) throw fail('KANATA_ARCHIVE_RETIRE_FAILED') }
     })
   }
+  const hasAnyFiles = async () => {
+    let result
+    try { result = await filesystem.readdir({ path: KANATA_ARCHIVE_DIRECTORY, directory }) }
+    catch (error) {
+      if (['ENOENT', 'OS-PLUG-FILE-0008'].includes(error?.code) || ['Folder does not exist.', 'Directory does not exist.'].includes(error?.message)) {
+        return false
+      }
+      throw fail('KANATA_ARCHIVE_READ_FAILED')
+    }
+    return Array.isArray(result?.files) && result.files.length > 0
+  }
   /** @param {string[]} [keepKeys] */
   const retireExcept = async (keepKeys = []) => {
     keepKeys.forEach(pathOf)
@@ -206,6 +217,21 @@ export function createMessageArchiveRepository({ filesystem = Filesystem, direct
     const present = new Set(result.files.map(file=>file.name.slice(0,-4)))
     if (keepKeys.some(key=>!present.has(key))) throw fail('KANATA_ARCHIVE_RETIRE_FAILED')
     await retire(result.files.map(file => ({key:file.name.slice(0,-4)})).filter(page=>!keep.has(page.key)))
+    // Re-enumerate directory after retirement so leftover old/unreferenced archive pages never report clean success.
+    let verified
+    try { verified = await filesystem.readdir({ path: KANATA_ARCHIVE_DIRECTORY, directory }) }
+    catch (error) {
+      if (!keep.size && (['ENOENT','OS-PLUG-FILE-0008'].includes(error?.code) || ['Folder does not exist.','Directory does not exist.'].includes(error?.message))) return
+      throw fail('KANATA_ARCHIVE_RETIRE_FAILED')
+    }
+    if (!Array.isArray(verified?.files)
+      || verified.files.some(file => file.type !== 'file' || !/^[a-f0-9]{64}\.enc$/.test(file.name))) {
+      throw fail('KANATA_ARCHIVE_RETIRE_FAILED')
+    }
+    const remaining = new Set(verified.files.map(file => file.name.slice(0, -4)))
+    if (remaining.size !== keep.size || [...remaining].some(key => !keep.has(key)) || keepKeys.some(key => !remaining.has(key))) {
+      throw fail('KANATA_ARCHIVE_RETIRE_FAILED')
+    }
   }
-  return { read, write, reencrypt, inspect, inspectAll, query, retire, retireExcept, retireAll: () => retireExcept() }
+  return { read, write, reencrypt, inspect, inspectAll, query, retire, retireExcept, retireAll: () => retireExcept(), hasAnyFiles }
 }

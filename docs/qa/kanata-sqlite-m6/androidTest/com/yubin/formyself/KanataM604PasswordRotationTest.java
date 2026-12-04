@@ -4,11 +4,13 @@ import android.content.Context;
 import android.os.Debug;
 import android.os.SystemClock;
 import android.util.AtomicFile;
+import android.util.Base64;
 import android.util.Log;
 
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
@@ -19,8 +21,10 @@ import org.junit.runners.MethodSorters;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.Arrays;
 import java.util.UUID;
@@ -483,6 +487,268 @@ public class KanataM604PasswordRotationTest {
         assertEquals(decided.sequence, afterFail.headRecord.sequence);
         assertEquals(KanataDurableTxControl.STATE_DECISION, afterFail.headRecord.state);
         assertEquals(KanataDurableTxControl.DIR_TARGET, afterFail.headRecord.decisionDirection);
+    }
+
+    /**
+     * Item 3 P1: Native Transaction Scope Fail-Closed for kind = "kanata-master-password-rotation".
+     * Enforces exact scope = "master-password-rotation-v1" and fails closed BEFORE auth, decision,
+     * owner takeover, or head/generation/DB mutation when scope is missing, empty, mismatched, or unknown,
+     * while preserving legal non-rotation kinds ("genesis", "kanata-portable-restore").
+     */
+    @Test
+    public void m604_06_transaction_scope_fail_closed() throws Exception {
+        KanataDurableTxControl.KeyBackend kb = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        KanataDurableTxControl.AuthoritativeState init = initSeededControlRoot(8);
+        String gen0Id = init.headRecord.activeGenerationId;
+        File gen0Db = KanataDurableTxControl.generationDbFile(controlRoot, gen0Id);
+        File gen0Env = KanataDurableTxControl.generationEnvelopeFile(controlRoot, gen0Id);
+        String origDbSha = KanataDurableTxControl.sha256FileHex(gen0Db);
+        String origEnvSha = KanataDurableTxControl.sha256FileHex(gen0Env);
+
+        // 1) Direct CAS transition must reject empty, null, mismatched, and unknown-version scope for rotation kind,
+        //    leaving head and generation completely untouched.
+        String origHeadSha = KanataDurableTxControl.sha256FileHex(new File(controlRoot, "head.json"));
+        String[] badCasScopes = new String[] {
+                "",
+                null,
+                "kanata-portable-v1",
+                "master-password-rotation-v2"
+        };
+        for (int i = 0; i < badCasScopes.length; i++) {
+            String badScope = badCasScopes[i];
+            try {
+                KanataDurableTxControl.compareAndSetTransition(
+                        ctx, controlRoot, "rot-bad-cas-" + i, "owner-bad-cas",
+                        init.headRecord.epoch + 1L, init.headRecord.sequence, init.headRecord.recordDigest,
+                        KanataDurableTxControl.STATE_GATE, KanataDurableTxControl.DIR_NONE,
+                        false, "", init.headRecord.previousGeneration, null, gen0Id, "", "",
+                        "bad-scope", KanataDurableTxControl.ROTATION_TX_KIND, badScope,
+                        Arrays.asList("auth", "kanata-sqlite"), false, 0L, kb, KanataDurableTxControl.FaultInjector.NONE);
+                fail("Expected TX_CONTROL_SCOPE_INVALID for badScope=" + badScope);
+            } catch (KanataDurableTxControl.TxControlException expected) {
+                assertEquals("TX_CONTROL_SCOPE_INVALID", expected.code);
+            }
+            assertEquals(origHeadSha, KanataDurableTxControl.sha256FileHex(new File(controlRoot, "head.json")));
+        }
+
+        // Legal non-rotation kind ("kanata-portable-restore" with "kanata-portable-v1") must continue to succeed!
+        KanataDurableTxControl.ControlRecord legalNonRotGate = KanataDurableTxControl.compareAndSetTransition(
+                ctx, controlRoot, "restore-legal-1", "restore-owner",
+                init.headRecord.epoch + 1L, init.headRecord.sequence, init.headRecord.recordDigest,
+                KanataDurableTxControl.STATE_GATE, KanataDurableTxControl.DIR_NONE,
+                false, "", init.headRecord.previousGeneration, null, gen0Id, "", "",
+                "restore-gate", "kanata-portable-restore", "kanata-portable-v1",
+                Arrays.asList("kanata"), false, 0L, kb, KanataDurableTxControl.FaultInjector.NONE);
+        assertEquals("kanata-portable-restore", legalNonRotGate.kind);
+        JSONObject restoredBack = KanataM6RestoreBridgePlugin.executeAuthoritativeColdStartRecovery(
+                ctx, controlRoot, OLD_PW, "restore-rec", kb);
+        assertEquals("FINALIZED", restoredBack.getString("state"));
+
+        // 2) Authentic HMAC-signed on-disk rotation records with missing / empty / mismatched / unknown scope
+        //    MUST fail closed at probe AND across ALL rotation entrypoints BEFORE auth, decision, or takeover!
+        KanataDurableTxControl.AuthoritativeState baseline =
+                KanataDurableTxControl.probe(ctx, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+        assertFalse(baseline.blocked);
+        String hmacKeyAlias = baseline.installation.hmacKeyAlias;
+        String instId = baseline.installation.installationId;
+
+        String[] forgedModes = new String[] { "OMIT_SCOPE", "EMPTY_SCOPE", "MISMATCH_SCOPE", "UNKNOWN_VERSION_SCOPE" };
+        for (int i = 0; i < forgedModes.length; i++) {
+            File subRoot = new File(testRoot, "scope-forged-" + i);
+            String subHmac = hmacAlias + ".sf" + i;
+            String subAead = aeadAlias + ".sf" + i;
+            try {
+                KanataDurableTxControl.GenerationRegistration subGen =
+                        KanataM6GenerationStore.createInitialGenerationWithPopulator(
+                                subRoot, "gen-sf-" + i, OLD_PW,
+                                (dbFile, rawKey) -> KanataM6SyntheticDataset.populateUniformDataset(dbFile, rawKey, catalog, 8));
+                KanataM6GenerationStore.installRecoveryVerifier(subRoot, OLD_PW);
+                KanataDurableTxControl.AuthoritativeState subInit = KanataDurableTxControl.initializeControlRoot(
+                        ctx, subRoot, subHmac, subAead, subGen.generationId, subGen, kb, KanataDurableTxControl.FaultInjector.NONE);
+
+                String badScopeValue;
+                boolean omitScopeKey = false;
+                if ("OMIT_SCOPE".equals(forgedModes[i])) {
+                    omitScopeKey = true;
+                    badScopeValue = "";
+                } else if ("EMPTY_SCOPE".equals(forgedModes[i])) {
+                    badScopeValue = "";
+                } else if ("MISMATCH_SCOPE".equals(forgedModes[i])) {
+                    badScopeValue = "kanata-portable-v1";
+                } else {
+                    badScopeValue = "master-password-rotation-v2";
+                }
+
+                // First transition legitimately into DECISION(target) or install validly signed forged scope head.
+                String forgedTxnId = "rot-forged-" + i;
+                String forgedOwner = "orig-owner-" + i;
+                long forgedSeq = subInit.headRecord.sequence + 1L;
+                long forgedEpoch = subInit.headRecord.epoch + 1L;
+                JSONObject forgedRecJson = new JSONObject();
+                forgedRecJson.put("abortOnly", false);
+                forgedRecJson.put("activeGenerationId", subGen.generationId);
+                forgedRecJson.put("decisionDirection", KanataDurableTxControl.DIR_TARGET);
+                forgedRecJson.put("epoch", forgedEpoch);
+                forgedRecJson.put("inputDigest", "");
+                forgedRecJson.put("installationId", subInit.installation.installationId);
+                forgedRecJson.put("kind", KanataDurableTxControl.ROTATION_TX_KIND);
+                forgedRecJson.put("ownerId", forgedOwner);
+                forgedRecJson.put("participants", new JSONArray(Arrays.asList("auth", "kanata-sqlite")));
+                forgedRecJson.put("payloadId", "");
+                String dummyPreparedHex = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+                forgedRecJson.put("preparedDigest", dummyPreparedHex);
+                forgedRecJson.put("previousGeneration", subGen.toJson());
+                forgedRecJson.put("progress", "forged-scope");
+                forgedRecJson.put("protocolVersion", KanataDurableTxControl.PROTOCOL_VERSION);
+                if (!omitScopeKey) {
+                    forgedRecJson.put("scope", badScopeValue);
+                }
+                forgedRecJson.put("sequence", forgedSeq);
+                forgedRecJson.put("state", KanataDurableTxControl.STATE_DECISION);
+                forgedRecJson.put("targetGeneration", subGen.toJson());
+                forgedRecJson.put("txnId", forgedTxnId);
+                forgedRecJson.put("updatedAtMs", System.currentTimeMillis());
+
+                String forgedRecordDigest = writeSignedTestRecordAndHead(
+                        subRoot, kb, subInit.installation.hmacKeyAlias,
+                        subInit.installation.installationId, forgedSeq, subGen.generationId, forgedRecJson);
+
+                File subHeadFile = new File(subRoot, "head.json");
+                File subDbFile = KanataDurableTxControl.generationDbFile(subRoot, subGen.generationId);
+                File subEnvFile = KanataDurableTxControl.generationEnvelopeFile(subRoot, subGen.generationId);
+                String beforeHeadSha = KanataDurableTxControl.sha256FileHex(subHeadFile);
+                String beforeSubDbSha = KanataDurableTxControl.sha256FileHex(subDbFile);
+                String beforeSubEnvSha = KanataDurableTxControl.sha256FileHex(subEnvFile);
+
+                // Probe MUST fail closed with BLOCKED_CORRUPT_OR_UNKNOWN + TX_CONTROL_SCOPE_INVALID!
+                KanataDurableTxControl.AuthoritativeState badProbe =
+                        KanataDurableTxControl.probe(ctx, subRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+                assertTrue(badProbe.blocked);
+                assertEquals("BLOCKED_CORRUPT_OR_UNKNOWN", badProbe.recoveryAction);
+                assertEquals("TX_CONTROL_SCOPE_INVALID", badProbe.reasonCode);
+                assertFalse(KanataM6GenerationStore.verifyRecoveryPasswordForHead(subRoot, badProbe.headRecord, OLD_PW));
+
+                // Passing WRONG password to recovery MUST still fail with TX_CONTROL_SCOPE_INVALID (never reaches AUTH_FAILED!),
+                // proving auth, decision, and owner takeover never execute for invalid scope!
+                try {
+                    KanataM6RestoreBridgePlugin.executeAuthoritativeColdStartRecovery(
+                            ctx, subRoot, "DEFINITELY_WRONG_PASSWORD", "attacker-takeover", kb);
+                    fail("Expected TX_CONTROL_SCOPE_INVALID before auth on mode=" + forgedModes[i]);
+                } catch (KanataDurableTxControl.TxControlException expected) {
+                    assertEquals("TX_CONTROL_SCOPE_INVALID", expected.code);
+                }
+
+                try {
+                    KanataM6RestoreBridgePlugin.executeRecoverRotationAuthoritative(
+                            ctx, subRoot, OLD_PW, "attacker-takeover", kb);
+                    fail("Expected TX_CONTROL_SCOPE_INVALID on recoverRotationAuthoritative mode=" + forgedModes[i]);
+                } catch (KanataDurableTxControl.TxControlException expected) {
+                    assertEquals("TX_CONTROL_SCOPE_INVALID", expected.code);
+                }
+
+                try {
+                    KanataM6RestoreBridgePlugin.executeApplyRotationTarget(
+                            ctx, subRoot, forgedTxnId, forgedOwner, forgedEpoch, OLD_PW,
+                            kb, KanataDurableTxControl.FaultInjector.NONE);
+                    fail("Expected TX_CONTROL_SCOPE_INVALID on applyRotationTarget");
+                } catch (KanataDurableTxControl.TxControlException expected) {
+                    assertEquals("TX_CONTROL_SCOPE_INVALID", expected.code);
+                }
+
+                try {
+                    KanataM6RestoreBridgePlugin.executeFinalizeRotationTransaction(
+                            ctx, subRoot, forgedTxnId, forgedOwner, forgedEpoch, forgedSeq,
+                            forgedRecordDigest, "aa".repeat(32), OLD_PW, kb, KanataDurableTxControl.FaultInjector.NONE);
+                    fail("Expected TX_CONTROL_SCOPE_INVALID on finalizeRotationTransaction");
+                } catch (KanataDurableTxControl.TxControlException expected) {
+                    assertEquals("TX_CONTROL_SCOPE_INVALID", expected.code);
+                }
+
+                try {
+                    KanataM6RestoreBridgePlugin.executeCleanupRotationRetired(
+                            ctx, subRoot, forgedTxnId, "target", kb);
+                    fail("Expected TX_CONTROL_SCOPE_INVALID on cleanupRotationRetired");
+                } catch (KanataDurableTxControl.TxControlException expected) {
+                    assertEquals("TX_CONTROL_SCOPE_INVALID", expected.code);
+                }
+
+                // Head, generation, DB, and envelope MUST remain byte-identical!
+                assertEquals(beforeHeadSha, KanataDurableTxControl.sha256FileHex(subHeadFile));
+                assertEquals(beforeSubDbSha, KanataDurableTxControl.sha256FileHex(subDbFile));
+                assertEquals(beforeSubEnvSha, KanataDurableTxControl.sha256FileHex(subEnvFile));
+                KanataDurableTxControl.AuthoritativeState afterRefusal =
+                        KanataDurableTxControl.probe(ctx, subRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+                assertEquals(forgedOwner, afterRefusal.headRecord.ownerId);
+                assertEquals(forgedEpoch, afterRefusal.headRecord.epoch);
+                assertEquals(forgedSeq, afterRefusal.headRecord.sequence);
+            } finally {
+                deleteKeystoreAliasQuiet(subHmac);
+                deleteKeystoreAliasQuiet(subAead);
+            }
+        }
+        assertEquals(origDbSha, KanataDurableTxControl.sha256FileHex(gen0Db));
+        assertEquals(origEnvSha, KanataDurableTxControl.sha256FileHex(gen0Env));
+        Log.i(TAG, "M604_TRANSACTION_SCOPE_FAIL_CLOSED=" + new JSONObject()
+                .put("status", "PASS")
+                .put("rejectedModes", new JSONArray(Arrays.asList(forgedModes)))
+                .toString());
+    }
+
+    private static String writeSignedTestRecordAndHead(
+            File controlRoot,
+            KanataDurableTxControl.KeyBackend kb,
+            String hmacAlias,
+            String installationId,
+            long sequence,
+            String activeGenId,
+            JSONObject recordCanonical) throws Exception {
+        byte[] recBytes = buildSignedTestEnvelope(kb, hmacAlias, installationId, "record", recordCanonical);
+        String recDigest = KanataDurableTxControl.sha256Hex(recBytes);
+        File recDest = new File(new File(controlRoot, "records"), recDigest + ".json");
+        try (FileOutputStream fos = new FileOutputStream(recDest, false)) {
+            fos.write(recBytes);
+            fos.flush();
+            fos.getFD().sync();
+        }
+        JSONObject headCanonical = new JSONObject();
+        headCanonical.put("activeGenerationId", activeGenId);
+        headCanonical.put("installationId", installationId);
+        headCanonical.put("protocolVersion", KanataDurableTxControl.PROTOCOL_VERSION);
+        headCanonical.put("recordDigest", recDigest);
+        headCanonical.put("sequence", sequence);
+        headCanonical.put("updatedAtMs", System.currentTimeMillis());
+        byte[] headBytes = buildSignedTestEnvelope(kb, hmacAlias, installationId, "head", headCanonical);
+        File headDest = new File(controlRoot, "head.json");
+        try (FileOutputStream fos = new FileOutputStream(headDest, false)) {
+            fos.write(headBytes);
+            fos.flush();
+            fos.getFD().sync();
+        }
+        return recDigest;
+    }
+
+    private static byte[] buildSignedTestEnvelope(
+            KanataDurableTxControl.KeyBackend kb,
+            String hmacAlias,
+            String installationId,
+            String purpose,
+            JSONObject canonicalJson) throws Exception {
+        byte[] canonicalBytes = canonicalJson.toString().getBytes(StandardCharsets.UTF_8);
+        byte[] prefix = ("ForMyself/TxControl/v1\0" + installationId + "\0" + purpose + "\0")
+                .getBytes(StandardCharsets.UTF_8);
+        byte[] macInput = new byte[prefix.length + canonicalBytes.length];
+        System.arraycopy(prefix, 0, macInput, 0, prefix.length);
+        System.arraycopy(canonicalBytes, 0, macInput, prefix.length, canonicalBytes.length);
+        byte[] mac = kb.hmacSha256(hmacAlias, macInput);
+        StringBuilder hex = new StringBuilder(mac.length * 2);
+        for (byte b : mac) {
+            hex.append(Character.forDigit((b >>> 4) & 0xF, 16));
+            hex.append(Character.forDigit(b & 0xF, 16));
+        }
+        JSONObject env = new JSONObject();
+        env.put("canonical", Base64.encodeToString(canonicalBytes, Base64.NO_WRAP));
+        env.put("macHex", hex.toString());
+        return env.toString().getBytes(StandardCharsets.UTF_8);
     }
 
     private JSONObject runTimedRotation(

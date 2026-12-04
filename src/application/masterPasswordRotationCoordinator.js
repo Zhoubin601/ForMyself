@@ -15,14 +15,19 @@ import { preferenceStorage as defaultPreferenceStorage } from '../platform/stora
 import { restoreState as defaultRestoreState } from '../platform/storage/restoreState.js'
 import { writerAdmission as defaultWriterAdmission } from '../platform/storage/writerAdmission.js'
 import {
+  MASTER_PASSWORD_ROTATION_PROTOCOL_VERSION,
   NATIVE_ROTATION_TX_KIND,
+  NATIVE_ROTATION_TX_SCOPE,
   ROTATION_TX_STATE,
   changeMasterPasswordTransaction,
+  computeRotationPreparedDigest,
   normalizeNativeRotationProbe,
   parseRotationControlRecord,
   reconcileCrossLayerRotationState,
   recoverMasterPasswordRotation,
 } from '../services/masterPasswordChange.js'
+import { normalizeMasterPasswordVerifier } from '../services/masterPasswordSecurity.js'
+import { sha256Text } from '../shared/crypto/sha256Text.js'
 
 /** @type {any} */
 let cachedBridge = null
@@ -362,6 +367,7 @@ export function createMasterPasswordRotationCoordinator({
           try {
             await persistControlRecordVerified({
               protocolVersion: ctx.protocolVersion,
+              scope: NATIVE_ROTATION_TX_SCOPE,
               transactionId: ctx.transactionId,
               ownerId: ctx.ownerId,
               epoch: resolvedEpoch,
@@ -751,6 +757,8 @@ export function createMasterPasswordRotationCoordinator({
                   transactionId: probed.nativeHeader.txnId,
                   direction: 'target',
                   slot: null,
+                  password,
+                  newPassword: password,
                   lease: txHandle.token,
                 })
               } catch (err) {
@@ -797,6 +805,8 @@ export function createMasterPasswordRotationCoordinator({
                   transactionId: probed.nativeHeader.txnId,
                   direction: 'previous',
                   slot: null,
+                  password,
+                  currentPassword: password,
                   lease: txHandle.token,
                 })
               } catch (err) {
@@ -804,6 +814,108 @@ export function createMasterPasswordRotationCoordinator({
               }
             }
           }
+          if (typeof bridge.cleanupRotationRetired === 'function') {
+            try {
+              await bridge.cleanupRotationRetired({ txnId: probed.nativeHeader.txnId, direction: 'previous' })
+            } catch (err) {
+              cleanupErrors.push({ participantId: 'kanata-sqlite', message: err instanceof Error ? err.message : String(err) })
+            }
+          }
+        }
+
+        if (cleanupErrors.length > 0) {
+          let activeAuthDigest = ''
+          try {
+            const storedAuth = await preferences.get({ key: STORAGE_KEYS.masterPasswordVerifier })
+            if (storedAuth?.value) {
+              const normAuth = normalizeMasterPasswordVerifier(JSON.parse(storedAuth.value))
+              if (normAuth) {
+                activeAuthDigest = sha256Text(JSON.stringify({
+                  version: normAuth.version,
+                  algorithm: normAuth.algorithm,
+                  iterations: normAuth.iterations,
+                  salt: normAuth.salt,
+                  verifier: normAuth.verifier,
+                }))
+              }
+            }
+          } catch {}
+
+          const retryParticipants = Array.from(new Set([
+            'auth',
+            ...jsParticipants.map(p => p.id),
+            ...(probed.nativeHeader ? ['kanata-sqlite'] : []),
+          ]))
+          /** @type {Record<string, any>} */
+          const retrySlots = Object.fromEntries(retryParticipants.map(id => {
+            if (id === 'auth') {
+              return [id, {
+                participantId: 'auth',
+                previousSlot: STORAGE_KEYS.masterPasswordVerifier,
+                targetSlot: STORAGE_KEYS.masterPasswordVerifier,
+                targetDigest: activeAuthDigest || 'recovered-active',
+                metadata: { nativeRecoveryPlaceholder: true },
+              }]
+            }
+            if (id === 'kanata-sqlite') {
+              return [id, {
+                participantId: 'kanata-sqlite',
+                previousSlot: '',
+                targetSlot: '',
+                targetDigest: 'recovered-active',
+                metadata: {
+                  nativeRecoveryPlaceholder: true,
+                  ...(probed.nativeHeader?.preparedDigest ? { nativePreparedDigest: probed.nativeHeader.preparedDigest } : {}),
+                },
+              }]
+            }
+            return [id, {
+              participantId: id,
+              previousSlot: '',
+              targetSlot: '',
+              targetDigest: 'recovered-active',
+              metadata: { nativeRecoveryPlaceholder: true },
+            }]
+          }))
+
+          const retryPreparedDigest = nativeDir === 'target'
+            ? computeRotationPreparedDigest({
+                protocolVersion: MASTER_PASSWORD_ROTATION_PROTOCOL_VERSION,
+                transactionId: probed.nativeHeader.txnId,
+                ownerId: effectiveNativeOwner,
+                epoch: probed.nativeHeader.epoch,
+                participants: retryParticipants,
+                slots: retrySlots,
+              })
+            : ''
+
+          await persistControlRecordVerified({
+            protocolVersion: MASTER_PASSWORD_ROTATION_PROTOCOL_VERSION,
+            scope: NATIVE_ROTATION_TX_SCOPE,
+            transactionId: probed.nativeHeader.txnId,
+            ownerId: effectiveNativeOwner,
+            epoch: probed.nativeHeader.epoch,
+            state: ROTATION_TX_STATE.FINALIZED,
+            decisionDirection: nativeDir,
+            abortOnly: nativeDir !== 'target',
+            cleanupPending: true,
+            cleanupErrors,
+            participants: retryParticipants,
+            slots: retrySlots,
+            preparedDigest: retryPreparedDigest,
+            updatedAtMs: Date.now(),
+          }, txHandle.token)
+
+          restoreState.blocked = true
+          restoreState.busy = false
+          restoreState.message = '主密码修改后归档或残留清理未完成，已保持恢复锁定，可安全重试恢复。'
+          throw Object.assign(new Error('ROTATION_CLEANUP_FAILED'), {
+            code: 'ROTATION_CLEANUP_FAILED',
+            direction: nativeDir,
+            cleanupErrors,
+            finalized: true,
+            recovered: false,
+          })
         }
 
         txHandle.revoke()
@@ -849,7 +961,9 @@ export function createMasterPasswordRotationCoordinator({
 
       const authoritativeDirection = probed.direction === 'target' ? 'target' : 'previous'
       const needsReconcileDecision = probed.action === 'RECONCILE_TARGET_FROM_NATIVE'
-      const authRequired = needsReconcileDecision || probed.record.state !== ROTATION_TX_STATE.FINALIZED
+      const authRequired = needsReconcileDecision
+        || probed.record.state !== ROTATION_TX_STATE.FINALIZED
+        || Boolean(probed.record.cleanupPending)
       // Authenticate recovery password against the cross-layer authoritative direction BEFORE any transition:
       // when Native has already persisted DECISION(target), OLD_PWD MUST fail and NEW_PWD MUST be required!
       if (authRequired && typeof authStore?.unlockWithPassword === 'function') {

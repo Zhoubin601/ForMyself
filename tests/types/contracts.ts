@@ -78,8 +78,11 @@ void validRotationState
 const badRotationState: MasterPasswordRotationState = 'PARTIAL_COMMIT'
 void badRotationState
 // @ts-expect-error rotation protocolVersion is frozen to 1
-const badRotationRecord: MasterPasswordRotationRecord = { protocolVersion: 2, transactionId: 't1', ownerId: 'o1', epoch: 1, state: 'GATE', decisionDirection: '', participants: [], slots: {}, preparedDigest: '', updatedAtMs: 0 }
+const badRotationRecord: MasterPasswordRotationRecord = { protocolVersion: 2, scope: 'master-password-rotation-v1', transactionId: 't1', ownerId: 'o1', epoch: 1, state: 'GATE', decisionDirection: '', participants: [], slots: {}, preparedDigest: '', updatedAtMs: 0 }
 void badRotationRecord
+// @ts-expect-error rotation scope is strictly bound to master-password-rotation-v1
+const badRotationScope: MasterPasswordRotationRecord = { protocolVersion: 1, scope: 'master-password-rotation-v2', transactionId: 't1', ownerId: 'o1', epoch: 1, state: 'GATE', decisionDirection: '', participants: [], slots: {}, preparedDigest: '', updatedAtMs: 0 }
+void badRotationScope
 const validUnlockMode: CrossLayerUnlockMode = 'TARGET'
 void validUnlockMode
 // @ts-expect-error unknown cross-layer unlock mode must not bypass TARGET/BLOCKED enforcement

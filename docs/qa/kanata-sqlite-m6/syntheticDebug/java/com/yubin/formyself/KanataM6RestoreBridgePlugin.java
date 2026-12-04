@@ -1270,16 +1270,21 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         KanataDurableTxControl.FaultInjector fi = faults != null
                 ? faults : KanataDurableTxControl.FaultInjector.NONE;
 
-        if (!KanataM6GenerationStore.verifyRecoveryPassword(root, currentPassword)) {
-            throw new KanataDurableTxControl.TxControlException("AUTH_FAILED",
-                    "Current master password verification failed before rotation PREPARE");
-        }
         KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
                 context, root, kb, KanataDurableTxControl.FaultInjector.NONE);
-        if (!st.initialized || st.headRecord == null || !KanataDurableTxControl.STATE_GATE.equals(st.headRecord.state)
+        if (!st.initialized || st.headRecord == null
                 || !ROTATION_TX_KIND.equals(st.headRecord.kind)) {
             throw new KanataDurableTxControl.TxControlException("CAS_STATE_DRIFT",
                     "Expected rotation GATE state before PREPARE");
+        }
+        KanataDurableTxControl.requireValidTransactionScope(st.headRecord.kind, st.headRecord.scope);
+        if (!KanataDurableTxControl.STATE_GATE.equals(st.headRecord.state)) {
+            throw new KanataDurableTxControl.TxControlException("CAS_STATE_DRIFT",
+                    "Expected rotation GATE state before PREPARE");
+        }
+        if (!KanataM6GenerationStore.verifyRecoveryPassword(root, currentPassword)) {
+            throw new KanataDurableTxControl.TxControlException("AUTH_FAILED",
+                    "Current master password verification failed before rotation PREPARE");
         }
         // Reject stale owner / stale epoch / mismatched txnId / stale sequence BEFORE staging any target materials.
         if (!st.headRecord.txnId.equals(txnId)
@@ -1384,8 +1389,12 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
                 context, root, kb, KanataDurableTxControl.FaultInjector.NONE);
         if (!st.initialized || st.headRecord == null
-                || !KanataDurableTxControl.STATE_PREPARED.equals(st.headRecord.state)
                 || !ROTATION_TX_KIND.equals(st.headRecord.kind)) {
+            throw new KanataDurableTxControl.TxControlException("CAS_STATE_DRIFT",
+                    "Rotation DECISION requires STATE_PREPARED with rotation kind");
+        }
+        KanataDurableTxControl.requireValidTransactionScope(st.headRecord.kind, st.headRecord.scope);
+        if (!KanataDurableTxControl.STATE_PREPARED.equals(st.headRecord.state)) {
             throw new KanataDurableTxControl.TxControlException("CAS_STATE_DRIFT",
                     "Rotation DECISION requires STATE_PREPARED with rotation kind");
         }
@@ -1442,8 +1451,16 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                 ? faults : KanataDurableTxControl.FaultInjector.NONE;
         KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
                 context, root, kb, KanataDurableTxControl.FaultInjector.NONE);
-        if (!st.initialized || st.headRecord == null
-                || !KanataDurableTxControl.STATE_DECISION.equals(st.headRecord.state)
+        if (!st.initialized || st.headRecord == null) {
+            throw new KanataDurableTxControl.TxControlException("RECOVERY_CAPABILITY_STATE_INVALID",
+                    "applyRotationTarget requires initialized head");
+        }
+        if (!ROTATION_TX_KIND.equals(st.headRecord.kind)) {
+            throw new KanataDurableTxControl.TxControlException("RECOVERY_CAPABILITY_STATE_INVALID",
+                    "applyRotationTarget requires rotation transaction kind");
+        }
+        KanataDurableTxControl.requireValidTransactionScope(st.headRecord.kind, st.headRecord.scope);
+        if (!KanataDurableTxControl.STATE_DECISION.equals(st.headRecord.state)
                 || !KanataDurableTxControl.DIR_TARGET.equals(st.headRecord.decisionDirection)) {
             throw new KanataDurableTxControl.TxControlException("RECOVERY_CAPABILITY_STATE_INVALID",
                     "applyRotationTarget requires STATE_DECISION(target)");
@@ -1505,6 +1522,11 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         if (!st.initialized || st.headRecord == null) {
             throw new KanataDurableTxControl.TxControlException("TX_CONTROL_CORRUPT", "Control root unreadable");
         }
+        if (!ROTATION_TX_KIND.equals(st.headRecord.kind)) {
+            throw new KanataDurableTxControl.TxControlException("CAS_STATE_DRIFT",
+                    "Finalize rotation requires rotation transaction kind");
+        }
+        KanataDurableTxControl.requireValidTransactionScope(st.headRecord.kind, st.headRecord.scope);
         if (KanataDurableTxControl.STATE_FINALIZED.equals(st.headRecord.state)
                 && txnId != null && txnId.equals(st.headRecord.txnId)) {
             if (!KanataM6GenerationStore.verifyRecoveryPasswordForHead(root, st.headRecord, password)) {
@@ -1557,7 +1579,14 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                 ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
         KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
                 context, root, kb, KanataDurableTxControl.FaultInjector.NONE);
-        if (!st.initialized || st.headRecord == null || !KanataDurableTxControl.STATE_FINALIZED.equals(st.headRecord.state)) {
+        if (!st.initialized || st.headRecord == null) {
+            throw new KanataDurableTxControl.TxControlException("TX_CONTROL_CORRUPT",
+                    "Cannot retire rotation slots on unreadable control root");
+        }
+        if (ROTATION_TX_KIND.equals(st.headRecord.kind)) {
+            KanataDurableTxControl.requireValidTransactionScope(st.headRecord.kind, st.headRecord.scope);
+        }
+        if (!KanataDurableTxControl.STATE_FINALIZED.equals(st.headRecord.state)) {
             throw new KanataDurableTxControl.TxControlException("ROTATION_CLEANUP_BEFORE_FINALIZED",
                     "Refusing to retire rotation slots before STATE_FINALIZED");
         }
@@ -1638,6 +1667,11 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         KanataSqlitePlugin.closeAdmission();
         KanataDurableWriterCoordinator.closeAdmission();
         KanataDurableTxControl.ControlRecord cur = st.headRecord;
+        if (!ROTATION_TX_KIND.equals(cur.kind)) {
+            throw new KanataDurableTxControl.TxControlException("CAS_STATE_DRIFT",
+                    "Rotation authoritative recovery requires rotation kind");
+        }
+        KanataDurableTxControl.requireValidTransactionScope(cur.kind, cur.scope);
 
         if (KanataDurableTxControl.STATE_DECISION.equals(cur.state)
                 && KanataDurableTxControl.DIR_TARGET.equals(cur.decisionDirection)) {

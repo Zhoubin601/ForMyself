@@ -694,41 +694,92 @@ export function createKanataStore(repository, id = 'kanata', { userId = 'user-lo
     )
 
     /** Post-FINALIZED idempotent retirement of superseded slots and archive pages.
-     * @param {{ direction?: 'previous' | 'target', slot?: any, lease?: unknown }} [params]
+     * Always resolves the authoritative archive retention set from the verified Primary Header
+     * using the verified generation password and validates every retained archive page before
+     * calling retireExcept(activeKeys), even across cold-start Native-only recovery where slot = null.
+     * @param {{ direction?: 'previous' | 'target', slot?: any, password?: string, newPassword?: string, currentPassword?: string, lease?: unknown }} [params]
      */
-    const cleanupPasswordRotation = async ({ direction = 'target', slot = null, lease = null } = {}) => (
+    const cleanupPasswordRotation = async ({
+      direction = 'target',
+      slot = null,
+      password: verifiedPassword = '',
+      newPassword = '',
+      currentPassword = '',
+      lease = null,
+    } = {}) => (
       writerAdmission.withBatchLease(
         { scope: 'kanata', label: 'cleanupPasswordRotation', token: lease },
         async activeLease => {
+          if (typeof repository.readPrimaryStrict !== 'function') {
+            throw failure('KANATA_ROTATION_UNSUPPORTED')
+          }
+          const sessionPassword = isDataLoaded.value ? password : ''
+          const activePassword = direction === 'target'
+            ? (verifiedPassword || newPassword || sessionPassword)
+            : (verifiedPassword || currentPassword || sessionPassword)
+          if (typeof activePassword !== 'string' || !activePassword) {
+            throw failure('KANATA_CLEANUP_PASSWORD_REQUIRED')
+          }
+
+          const primary = await repository.readPrimaryStrict(activePassword)
+          if (!primary.exists || !primary.data) {
+            const hasCanonical = typeof repository.hasAnyCanonicalCopy === 'function'
+              ? await repository.hasAnyCanonicalCopy()
+              : false
+            const hasArchiveFiles = typeof archives.hasAnyFiles === 'function'
+              ? await archives.hasAnyFiles()
+              : false
+            if (hasCanonical || hasArchiveFiles) {
+              throw failure('KANATA_PRIMARY_HEADER_MISSING')
+            }
+            if (typeof repository.removeRotationTarget === 'function') {
+              await repository.removeRotationTarget(activeLease)
+            }
+            retiredArchives = []
+            stagedRotationArchiveKeys = []
+            return
+          }
+
+          const verifiedHeader = validateKanataData(primary.data)
+          const isPlaceholderSlot = Boolean(slot?.metadata?.nativeRecoveryPlaceholder)
+          const expectedDigest = isPlaceholderSlot
+            ? ''
+            : (direction === 'target' ? slot?.targetDigest : slot?.previousDigest)
+          if (expectedDigest && primary.digest !== expectedDigest) {
+            throw failure(direction === 'target' ? 'KANATA_ACTIVE_TARGET_DIGEST_MISMATCH' : 'KANATA_PREVIOUS_DIGEST_MISMATCH')
+          }
+          const actualIdentity = summarizeKanataIdentity(verifiedHeader)
+          if (slot?.metadata?.identityDigest && actualIdentity.identityDigest !== slot.metadata.identityDigest) {
+            throw failure(direction === 'target' ? 'KANATA_ACTIVE_TARGET_IDENTITY_MISMATCH' : 'KANATA_PREVIOUS_IDENTITY_MISMATCH')
+          }
+
+          const activeDescriptors = verifiedHeader.messageArchives ?? []
+          const activeKeys = activeDescriptors.map(page => page.key)
+          const expectedKeys = isPlaceholderSlot
+            ? null
+            : (direction === 'target' ? slot?.metadata?.targetArchiveKeys : slot?.metadata?.previousArchiveKeys)
+          if (Array.isArray(expectedKeys)) {
+            const activeSet = new Set(activeKeys)
+            const expectedSet = new Set(expectedKeys)
+            if (activeSet.size !== expectedSet.size || [...expectedSet].some(k => !activeSet.has(k))) {
+              throw failure('KANATA_ARCHIVE_KEYSET_MISMATCH')
+            }
+          }
+
+          // Inspect directory metadata and read/decrypt/verify every active archive page with activePassword
+          // BEFORE retiring any old or unreferenced archive files.
+          await archives.inspectAll(activeDescriptors)
+          await mapInBatches(
+            activeDescriptors,
+            page => archives.read(page, activePassword, page),
+            8,
+          )
+
+          await repository.retireArchives?.(activeKeys)
           if (typeof repository.removeRotationTarget === 'function') {
             await repository.removeRotationTarget(activeLease)
           }
-          const prevKeys = Array.isArray(slot?.metadata?.previousArchiveKeys) ? slot.metadata.previousArchiveKeys : []
-          const targetKeys = Array.from(new Set([
-            ...(Array.isArray(slot?.metadata?.targetArchiveKeys) ? slot.metadata.targetArchiveKeys : []),
-            ...stagedRotationArchiveKeys,
-          ]))
-          if (direction === 'target') {
-            const keep = new Set(targetKeys)
-            const obsolete = prevKeys
-              .filter((/** @type {string} */ key) => !keep.has(key))
-              .map((/** @type {string} */ key) => ({ key }))
-            if (obsolete.length > 0) {
-              await archives.retire(obsolete)
-            }
-            if (targetKeys.length > 0) {
-              await repository.retireArchives?.(targetKeys)
-            }
-            retiredArchives = []
-          } else {
-            const keep = new Set(prevKeys)
-            const obsolete = targetKeys
-              .filter((/** @type {string} */ key) => !keep.has(key))
-              .map((/** @type {string} */ key) => ({ key }))
-            if (obsolete.length > 0) {
-              await archives.retire(obsolete)
-            }
-          }
+          retiredArchives = []
           stagedRotationArchiveKeys = []
         },
       )

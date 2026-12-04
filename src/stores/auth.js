@@ -35,6 +35,10 @@ export const useAuthStore = defineStore('auth', () => {
   let legacyPassword = ''
   let biometricBinding = ''
   let biometricChangeAuthorizedUntil = 0
+  let biometricUnlockAttemptSeq = 0
+  let activeBiometricUnlockSeq = 0
+  let biometricChangeAttemptSeq = 0
+  let activeBiometricChangeSeq = 0
   let boundNativeRotationBridge = null
   let cachedNativeRotationBridge = null
 
@@ -305,13 +309,33 @@ export const useAuthStore = defineStore('auth', () => {
     return true
   }
 
+  const invalidateBiometricAttempts = () => {
+    biometricUnlockAttemptSeq += 1
+    activeBiometricUnlockSeq = 0
+    biometricChangeAttemptSeq += 1
+    activeBiometricChangeSeq = 0
+  }
+
   const unlockWithBiometric = async ({ unlockApp = true, nativeBridge = null } = {}) => {
+    if (activeBiometricUnlockSeq !== 0) return false
     const revision = sessionRevision.value
+    const attemptSeq = ++biometricUnlockAttemptSeq
+    activeBiometricUnlockSeq = attemptSeq
+    const isStillCurrent = () => (
+      attemptSeq === biometricUnlockAttemptSeq && revision === sessionRevision.value
+    )
+    const isActiveUnlockAllowed = recon => Boolean(
+      recon
+      && !recon.pending
+      && !recon.blocked
+      && !recon.rollbackFailed
+      && !recon.conflict
+      && recon.unlockMode === 'ACTIVE',
+    )
     try {
       const authority = await probeRotationAuthority({ nativeBridge, updateReactive: true })
-      if (revision !== sessionRevision.value) return false
-      const { recon } = authority
-      if (recon.pending || recon.blocked || recon.rollbackFailed || recon.conflict || recon.unlockMode !== 'ACTIVE') {
+      if (!isStillCurrent()) return false
+      if (!isActiveUnlockAllowed(authority.recon)) {
         return false
       }
       let password
@@ -319,25 +343,47 @@ export const useAuthStore = defineStore('auth', () => {
         password = await secureCredentials.getMasterPassword()
       } else if (isLegacyPasswordPending.value && legacyPassword) {
         if (!verifierRecord.value) await saveVerifier(legacyPassword)
+        if (!isStillCurrent()) return false
         if (!await provisionBiometricCredential(legacyPassword)) return false
         password = legacyPassword
       } else {
         return false
       }
+      if (!isStillCurrent() || typeof password !== 'string' || !password) return false
+
+      // Re-verify cross-layer rotation/blocking authority AFTER OS biometric prompt resolves
+      // so rotation/blocking/takeover mid-prompt can never be bypassed by a delayed biometric result.
+      const postAuthority = await probeRotationAuthority({ nativeBridge, updateReactive: true })
+      if (!isStillCurrent() || !isActiveUnlockAllowed(postAuthority.recon)) {
+        return false
+      }
+
       if (verifierRecord.value && !await verifyMasterPassword(password, verifierRecord.value)) {
+        if (!isStillCurrent()) return false
         biometricBinding = ''
-        await preferenceStorage.remove({ key: STORAGE_KEYS.masterPasswordBiometricBinding }).catch(() => {})
+        await writerAdmission.withBatchLease(
+          { scope: 'auth', label: 'unlockWithBiometricClearBinding' },
+          lease => preferenceStorage.remove({ key: STORAGE_KEYS.masterPasswordBiometricBinding }, lease),
+        ).catch(() => {})
         biometricCredentialReady.value = false
         return false
       }
-      if (revision !== sessionRevision.value) return false
+      if (!isStillCurrent()) return false
       savedMasterPwd.value = password
       if (unlockApp) isLocked.value = false
       return true
     } catch (error) {
-      const retryableCodes = new Set(['10', '11', '15', '16', '17'])
-      if (!retryableCodes.has(String(error?.code || ''))) biometricCredentialReady.value = false
+      if (!isStillCurrent()) return false
+      const errMsg = String(error?.message || '')
+      const retryableCodes = new Set(['10', '11', '13', '15', '16', '17', 'user_cancel', 'USER_CANCELED'])
+      if (!retryableCodes.has(String(error?.code || '')) && !/cancel/i.test(errMsg)) {
+        biometricCredentialReady.value = false
+      }
       return false
+    } finally {
+      if (activeBiometricUnlockSeq === attemptSeq) {
+        activeBiometricUnlockSeq = 0
+      }
     }
   }
 
@@ -371,25 +417,47 @@ export const useAuthStore = defineStore('auth', () => {
     return null
   }
 
-  const authorizeBiometricPasswordChange = async () => {
+  const authorizeBiometricPasswordChange = async ({ nativeBridge = null } = {}) => {
+    if (activeBiometricChangeSeq !== 0) return false
     const revision = sessionRevision.value
-    if (!biometricCredentialReady.value || hasPendingRotation.value) return false
+    const attemptSeq = ++biometricChangeAttemptSeq
+    activeBiometricChangeSeq = attemptSeq
+    const isStillCurrent = () => (
+      attemptSeq === biometricChangeAttemptSeq && revision === sessionRevision.value
+    )
+    if (!biometricCredentialReady.value || hasPendingRotation.value) {
+      activeBiometricChangeSeq = 0
+      return false
+    }
     try {
-      const authority = await probeRotationAuthority({ updateReactive: true })
-      if (authority.recon.pending || authority.recon.blocked || authority.recon.unlockMode !== 'ACTIVE') {
+      const authority = await probeRotationAuthority({ nativeBridge, updateReactive: true })
+      if (!isStillCurrent()) return false
+      if (authority.recon.pending || authority.recon.blocked || authority.recon.rollbackFailed
+        || authority.recon.conflict || authority.recon.unlockMode !== 'ACTIVE') {
         return false
       }
       const password = await secureCredentials.getMasterPassword({
         title: '安全认证',
         reason: '验证生物信息以重设主密码'
       })
+      if (!isStillCurrent() || typeof password !== 'string' || !password) return false
+      const postAuthority = await probeRotationAuthority({ nativeBridge, updateReactive: true })
+      if (!isStillCurrent() || postAuthority.recon.pending || postAuthority.recon.blocked
+        || postAuthority.recon.rollbackFailed || postAuthority.recon.conflict
+        || postAuthority.recon.unlockMode !== 'ACTIVE') {
+        return false
+      }
       const valid = verifierRecord.value && await verifyMasterPassword(password, verifierRecord.value)
-      if (!valid || revision !== sessionRevision.value) return false
+      if (!valid || !isStillCurrent()) return false
       savedMasterPwd.value = password
       biometricChangeAuthorizedUntil = Date.now() + 2 * 60 * 1000
       return true
     } catch {
       return false
+    } finally {
+      if (activeBiometricChangeSeq === attemptSeq) {
+        activeBiometricChangeSeq = 0
+      }
     }
   }
 
@@ -405,6 +473,7 @@ export const useAuthStore = defineStore('auth', () => {
     writerAdmission.withBatchLease(
       { scope: 'auth', label: 'commitPasswordChange' },
       async lease => {
+        invalidateBiometricAttempts()
         const shouldRefreshBiometric = biometricCredentialReady.value
         await saveVerifier(newPassword, lease)
         if (revision === sessionRevision.value) savedMasterPwd.value = newPassword
@@ -438,6 +507,7 @@ export const useAuthStore = defineStore('auth', () => {
     writerAdmission.withBatchLease(
       { scope: 'auth', label: 'preparePasswordRotation', token: lease },
       async activeLease => {
+        invalidateBiometricAttempts()
         const prevStored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifier })
         const prevNormalized = prevStored.value
           ? normalizeMasterPasswordVerifier(JSON.parse(prevStored.value))
@@ -512,6 +582,7 @@ export const useAuthStore = defineStore('auth', () => {
     writerAdmission.withBatchLease(
       { scope: 'auth', label: 'commitPasswordRotation', token: lease },
       async activeLease => {
+        invalidateBiometricAttempts()
         const shouldRefreshBiometric = biometricCredentialReady.value
         let targetNormalized = null
         const targetStored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifierTarget })
@@ -644,6 +715,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   const expireSession = ({ lockApp = true } = {}) => {
+    invalidateBiometricAttempts()
     sessionRevision.value += 1
     if (lockApp) isLocked.value = true
     savedMasterPwd.value = ''

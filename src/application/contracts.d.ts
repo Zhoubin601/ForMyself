@@ -165,6 +165,7 @@ export interface CrossLayerRotationProbe {
 
 export interface MasterPasswordRotationRecord {
   protocolVersion: 1
+  scope: 'master-password-rotation-v1'
   transactionId: string
   ownerId: string
   epoch: number
@@ -175,6 +176,8 @@ export interface MasterPasswordRotationRecord {
   preparedDigest: string
   updatedAtMs: number
   rollbackFailed?: boolean
+  cleanupPending?: boolean
+  cleanupErrors?: Array<{ participantId: string; message: string }>
 }
 
 export interface PreferenceDriver {

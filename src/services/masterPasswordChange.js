@@ -83,6 +83,7 @@ export function computeRotationPreparedDigest(binding) {
 }
 
 export const NATIVE_ROTATION_TX_KIND = 'kanata-master-password-rotation'
+export const NATIVE_ROTATION_TX_SCOPE = 'master-password-rotation-v1'
 
 const VALID_ROTATION_STATES = new Set(Object.values(ROTATION_TX_STATE))
 const VALID_NATIVE_STATES = new Set(['GATE', 'PREPARED', 'DECISION', 'FINALIZED'])
@@ -139,6 +140,9 @@ export function parseRotationControlRecord(raw) {
   }
   if (parsed.decisionDirection !== undefined && !VALID_DIRECTIONS.has(parsed.decisionDirection)) {
     throw rotationError('ROTATION_CONTROL_CORRUPT', 'Invalid rotation decisionDirection')
+  }
+  if (parsed.scope !== NATIVE_ROTATION_TX_SCOPE) {
+    throw rotationError('ROTATION_CONTROL_SCOPE_INVALID', 'Invalid or missing rotation control scope')
   }
   return parsed
 }
@@ -214,6 +218,12 @@ export function normalizeNativeRotationProbe(nativeProbe) {
   const dirRes = pickConsistentString('decisionDirection', '')
   const kindRes = pickConsistentString('kind', '')
   const scopeRes = pickConsistentString('scope', '')
+  const explicitScopeMismatch = Boolean(
+    head
+    && Object.prototype.hasOwnProperty.call(nativeProbe, 'scope')
+    && Object.prototype.hasOwnProperty.call(head, 'scope')
+    && nativeProbe.scope !== head.scope,
+  )
   const abortOnly = Boolean(
     Object.prototype.hasOwnProperty.call(nativeProbe, 'abortOnly')
       ? nativeProbe.abortOnly
@@ -230,6 +240,13 @@ export function normalizeNativeRotationProbe(nativeProbe) {
     || !prepDigestRes.ok
     || !dirRes.ok || !VALID_DIRECTIONS.has(dirRes.value)
     || !kindRes.ok) {
+    return { valid: false, uninitializedClean: false, reasonCode: 'NATIVE_CONTROL_HEADER_INVALID', header: null }
+  }
+  if (kindRes.value === NATIVE_ROTATION_TX_KIND) {
+    if (!scopeRes.ok || explicitScopeMismatch || scopeRes.value !== NATIVE_ROTATION_TX_SCOPE) {
+      return { valid: false, uninitializedClean: false, reasonCode: 'NATIVE_CONTROL_SCOPE_INVALID', header: null }
+    }
+  } else if (!scopeRes.ok || explicitScopeMismatch) {
     return { valid: false, uninitializedClean: false, reasonCode: 'NATIVE_CONTROL_HEADER_INVALID', header: null }
   }
 
@@ -479,7 +496,14 @@ export function reconcileCrossLayerRotationState({
     }
   }
 
-  // Active JS record exists: verify JS preparedDigest before anything else.
+  // Active JS record exists: verify JS scope & preparedDigest before anything else.
+  if (jsRecord.scope !== NATIVE_ROTATION_TX_SCOPE) {
+    return conflictResult(
+      jsRecord.scope === undefined || jsRecord.scope === '' ? 'ROTATION_CONTROL_SCOPE_INVALID' : 'CROSS_LAYER_SCOPE_MISMATCH',
+      jsRecord.state,
+      { nativeHeader },
+    )
+  }
   const digestCheck = verifyJsPreparedDigest(jsRecord)
   if (!digestCheck.ok) {
     return conflictResult(digestCheck.reasonCode, jsRecord.state, { nativeHeader })
@@ -515,6 +539,9 @@ export function reconcileCrossLayerRotationState({
   }
   if (nativeHeader.kind !== NATIVE_ROTATION_TX_KIND) {
     return conflictResult('CROSS_LAYER_KIND_MISMATCH', nativeHeader.state, { nativeHeader })
+  }
+  if (nativeHeader.scope !== NATIVE_ROTATION_TX_SCOPE || jsRecord.scope !== nativeHeader.scope) {
+    return conflictResult('CROSS_LAYER_SCOPE_MISMATCH', nativeHeader.state, { nativeHeader })
   }
   if (nativeHeader.txnId !== jsRecord.transactionId) {
     return conflictResult('CROSS_LAYER_TXN_ID_MISMATCH', nativeHeader.state, { nativeHeader })
@@ -725,7 +752,7 @@ async function runLegacyReencryptTransaction({
  *     commitTarget: (ctx: { transactionId: string, newPassword: string, slot: any, lease?: unknown }) => Promise<any>,
  *     verifyActiveTarget?: (ctx: { transactionId: string, newPassword: string, slot: any, lease?: unknown }) => Promise<void>,
  *     rollbackPrepared: (ctx: { transactionId: string, currentPassword: string, slot: any, lease?: unknown }) => Promise<void>,
- *     cleanupRetired?: (ctx: { transactionId: string, direction: 'previous' | 'target', slot: any, lease?: unknown }) => Promise<void>,
+ *     cleanupRetired?: (ctx: { transactionId: string, direction: 'previous' | 'target', slot: any, password?: string, newPassword?: string, currentPassword?: string, lease?: unknown }) => Promise<void>,
  *   }>,
  *   durableControl?: {
  *     enterGate: (ctx: { transactionId: string, ownerId: string, epoch: number, protocolVersion: number, participants: string[] }) => Promise<{ lease?: unknown, epoch?: number } | void>,
@@ -813,6 +840,7 @@ export async function changeMasterPasswordTransaction(options) {
   /** @param {string} state @param {string} decisionDirection @param {Record<string, unknown>} [extra] */
   const buildRecord = (state, decisionDirection, extra = {}) => ({
     protocolVersion,
+    scope: NATIVE_ROTATION_TX_SCOPE,
     transactionId,
     ownerId,
     epoch,
@@ -979,17 +1007,37 @@ export async function changeMasterPasswordTransaction(options) {
         await durableControl.persistDecision(prevDecisionRecord)
         const prevFinalizedRecord = buildRecord(ROTATION_TX_STATE.FINALIZED, 'previous', { abortOnly: true })
         await durableControl.persistFinalized(prevFinalizedRecord)
+        /** @type {Array<{ participantId: string, message: string }>} */
+        const abortCleanupErrors = []
         for (const participant of [...preparedOrder].reverse()) {
           if (typeof participant.cleanupRetired === 'function') {
-            await participant.cleanupRetired({
-              transactionId,
-              direction: 'previous',
-              slot: slots[participant.id] || null,
-              lease: gateLease,
-            }).catch(() => {})
+            try {
+              await participant.cleanupRetired({
+                transactionId,
+                direction: 'previous',
+                slot: slots[participant.id] || null,
+                password: currentPassword,
+                currentPassword,
+                lease: gateLease,
+              })
+            } catch (cleanupErr) {
+              abortCleanupErrors.push({
+                participantId: participant.id,
+                message: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
+              })
+            }
           }
         }
-        await durableControl.reopenAfterFinalized(prevFinalizedRecord)
+        if (abortCleanupErrors.length > 0) {
+          await durableControl.persistFinalized({
+            ...prevFinalizedRecord,
+            cleanupPending: true,
+            cleanupErrors: abortCleanupErrors,
+            updatedAtMs: Date.now(),
+          }).catch(() => {})
+        } else {
+          await durableControl.reopenAfterFinalized(prevFinalizedRecord)
+        }
       } catch (abortErr) {
         const failedRecord = buildRecord(ROTATION_TX_STATE.ROLLBACK_FAILED, 'previous', {
           rollbackFailed: true,
@@ -1040,7 +1088,8 @@ export async function changeMasterPasswordTransaction(options) {
   }
 
   // 6. CLEANUP: only allowed AFTER FINALIZED is persisted & readback-verified.
-  // Cleanup failures are recorded independently and never roll back FINALIZED.
+  // Cleanup failures never roll back FINALIZED, retain durable recovery-blocked FINALIZED state,
+  // and throw so callers never receive false clean completion.
   await faultInjector.beforeCleanup?.()
   emit(ROTATION_TX_STATE.CLEANUP, { transactionId })
   /** @type {Array<{ participantId: string, message: string }>} */
@@ -1052,6 +1101,8 @@ export async function changeMasterPasswordTransaction(options) {
           transactionId,
           direction: 'target',
           slot: slots[participant.id],
+          password: newPassword,
+          newPassword,
           lease: gateLease,
         })
       } catch (cleanupErr) {
@@ -1063,7 +1114,23 @@ export async function changeMasterPasswordTransaction(options) {
     }
   }
 
-  // 7. Reopen ordinary writer admission only after FINALIZED route verification.
+  if (cleanupErrors.length > 0) {
+    await durableControl.persistFinalized({
+      ...finalizedRecord,
+      cleanupPending: true,
+      cleanupErrors,
+      updatedAtMs: Date.now(),
+    })
+    throw rotationError('ROTATION_CLEANUP_FAILED', 'Rotation cleanup failed', {
+      transactionId,
+      direction: 'target',
+      finalized: true,
+      postDecision: true,
+      cleanupErrors,
+    })
+  }
+
+  // 7. Reopen ordinary writer admission only after FINALIZED route & cleanup verification.
   await durableControl.reopenAfterFinalized(finalizedRecord)
   emit(ROTATION_TX_STATE.OPEN, { transactionId })
 
@@ -1098,7 +1165,7 @@ export async function changeMasterPasswordTransaction(options) {
  *     commitTarget: (ctx: { transactionId: string, newPassword: string, slot: any, lease?: unknown }) => Promise<any>,
  *     verifyActiveTarget?: (ctx: { transactionId: string, newPassword: string, slot: any, lease?: unknown }) => Promise<void>,
  *     rollbackPrepared: (ctx: { transactionId: string, currentPassword: string, slot: any, lease?: unknown }) => Promise<void>,
- *     cleanupRetired?: (ctx: { transactionId: string, direction: 'previous' | 'target', slot: any, lease?: unknown }) => Promise<void>,
+ *     cleanupRetired?: (ctx: { transactionId: string, direction: 'previous' | 'target', slot: any, password?: string, newPassword?: string, currentPassword?: string, lease?: unknown }) => Promise<void>,
  *   }>,
  *   durableControl: {
  *     persistDecision: (record: any) => Promise<void>,
@@ -1153,6 +1220,8 @@ export async function recoverMasterPasswordRotation({
             transactionId: record.transactionId,
             direction,
             slot: record.slots?.[participant.id] || null,
+            password,
+            ...(direction === 'target' ? { newPassword: password } : { currentPassword: password }),
             lease,
           })
         } catch (err) {
@@ -1162,6 +1231,23 @@ export async function recoverMasterPasswordRotation({
           })
         }
       }
+    }
+    if (cleanupErrors.length > 0) {
+      await durableControl.persistFinalized({
+        ...record,
+        state: ROTATION_TX_STATE.FINALIZED,
+        decisionDirection: direction,
+        cleanupPending: true,
+        cleanupErrors,
+        updatedAtMs: Date.now(),
+      })
+      throw rotationError('ROTATION_CLEANUP_FAILED', 'Recovery cleanup failed', {
+        transactionId: record.transactionId,
+        direction,
+        finalized: true,
+        recovered: false,
+        cleanupErrors,
+      })
     }
     await durableControl.reopenAfterFinalized(record)
     return { recovered: true, direction, alreadyFinalized: true, cleanupErrors }
@@ -1219,6 +1305,8 @@ export async function recoverMasterPasswordRotation({
             transactionId: record.transactionId,
             direction: 'target',
             slot: record.slots?.[participant.id] || null,
+            password,
+            newPassword: password,
             lease,
           })
         } catch (err) {
@@ -1228,6 +1316,21 @@ export async function recoverMasterPasswordRotation({
           })
         }
       }
+    }
+    if (cleanupErrors.length > 0) {
+      await durableControl.persistFinalized({
+        ...finalizedRecord,
+        cleanupPending: true,
+        cleanupErrors,
+        updatedAtMs: Date.now(),
+      })
+      throw rotationError('ROTATION_CLEANUP_FAILED', 'Recovery cleanup failed', {
+        transactionId: record.transactionId,
+        direction: 'target',
+        finalized: true,
+        recovered: false,
+        cleanupErrors,
+      })
     }
     await durableControl.reopenAfterFinalized(finalizedRecord)
     return { recovered: true, direction: 'target', alreadyFinalized: false, cleanupErrors }
@@ -1300,6 +1403,8 @@ export async function recoverMasterPasswordRotation({
             transactionId: record.transactionId,
             direction: 'previous',
             slot: record.slots?.[participant.id] || null,
+            password,
+            currentPassword: password,
             lease,
           })
         } catch (err) {
@@ -1309,6 +1414,21 @@ export async function recoverMasterPasswordRotation({
           })
         }
       }
+    }
+    if (cleanupErrors.length > 0) {
+      await durableControl.persistFinalized({
+        ...finalizedRecord,
+        cleanupPending: true,
+        cleanupErrors,
+        updatedAtMs: Date.now(),
+      })
+      throw rotationError('ROTATION_CLEANUP_FAILED', 'Recovery cleanup failed', {
+        transactionId: record.transactionId,
+        direction: 'previous',
+        finalized: true,
+        recovered: false,
+        cleanupErrors,
+      })
     }
     await durableControl.reopenAfterFinalized(finalizedRecord)
     return { recovered: true, direction: 'previous', alreadyFinalized: false, cleanupErrors }

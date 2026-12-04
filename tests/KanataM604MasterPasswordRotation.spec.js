@@ -10,6 +10,7 @@ const env = vi.hoisted(() => ({
   alwaysFailPref: null,
   failFileOnce: null,
   alwaysFailFile: null,
+  failDeleteFile: null,
   failArchiveWriteAtCount: 0,
   archiveWriteCount: 0,
   isNative: false,
@@ -18,6 +19,8 @@ const env = vi.hoisted(() => ({
   failBiometricStore: false,
   biometricPassword: '',
   biometricDeleteCalls: 0,
+  biometricGetCalls: 0,
+  getSecureCredentialsOverride: null,
   alerts: [],
   toasts: [],
 }))
@@ -92,6 +95,9 @@ vi.mock('@capacitor/filesystem', () => ({
       env.files.set(path, data)
     },
     deleteFile: async ({ path }) => {
+      if (env.failDeleteFile && path.includes(env.failDeleteFile)) {
+        throw Object.assign(new Error(`INJECTED_DELETE_FAIL:${path}`), { code: 'EACCES' })
+      }
       env.files.delete(path)
     },
     rename: async ({ from, to }) => {
@@ -117,8 +123,20 @@ vi.mock('@capgo/capacitor-native-biometric', () => ({
       env.biometricPassword = ''
       env.biometricSaved = false
     },
-    getSecureCredentials: async () => ({ username: 'formyself', password: env.biometricPassword }),
-    getCredentials: async () => ({ username: 'formyself', password: env.biometricPassword }),
+    getSecureCredentials: async () => {
+      env.biometricGetCalls += 1
+      if (typeof env.getSecureCredentialsOverride === 'function') {
+        return env.getSecureCredentialsOverride()
+      }
+      return { username: 'formyself', password: env.biometricPassword }
+    },
+    getCredentials: async () => {
+      env.biometricGetCalls += 1
+      if (typeof env.getSecureCredentialsOverride === 'function') {
+        return env.getSecureCredentialsOverride()
+      }
+      return { username: 'formyself', password: env.biometricPassword }
+    },
   },
 }))
 
@@ -195,6 +213,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     env.alwaysFailPref = null
     env.failFileOnce = null
     env.alwaysFailFile = null
+    env.failDeleteFile = null
     env.isNative = false
     env.biometricAvailable = false
     env.biometricSaved = false
@@ -205,6 +224,8 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     env.failArchiveWriteAtCount = 0
     env.archiveWriteCount = 0
     env.biometricDeleteCalls = 0
+    env.biometricGetCalls = 0
+    env.getSecureCredentialsOverride = null
     Object.assign(restoreState, { blocked: false, busy: false, message: '', syncError: '' })
     await writerAdmission.reopenAfterVerifiedReady(() => ({ allowed: true, reason: 'TEST_RESET' }))
     await preferenceStorage.flush()
@@ -233,6 +254,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     let preparedDigest = ''
     let abortOnly = false
     const calls = []
+    const scopeOf = currentKind => (currentKind === 'kanata-master-password-rotation' ? 'master-password-rotation-v1' : 'kanata-portable-v1')
     const buildProbe = () => ({
       initialized: true,
       blocked: state !== 'FINALIZED',
@@ -240,6 +262,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
       reasonCode: state === 'FINALIZED' ? 'FINALIZED' : state,
       state,
       kind,
+      scope: scopeOf(kind),
       abortOnly,
       decisionDirection,
       txnId,
@@ -251,6 +274,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
       headRecord: {
         state,
         kind,
+        scope: scopeOf(kind),
         abortOnly,
         decisionDirection,
         txnId,
@@ -465,6 +489,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
         recoveryAction: t20State === 'FINALIZED' ? 'READY' : `BLOCKED_${t20State}`,
         state: t20State,
         kind: t20Kind,
+        scope: t20Kind === 'kanata-master-password-rotation' ? 'master-password-rotation-v1' : 'kanata-portable-v1',
         txnId: t20TxnId,
         ownerId: t20Owner,
         epoch: t20Epoch,
@@ -871,6 +896,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
         recoveryAction: nativePhase === 'FINALIZED' ? 'READY' : `BLOCKED_${nativePhase}`,
         state: nativePhase,
         kind: nativeKind,
+        scope: nativeKind === 'kanata-master-password-rotation' ? 'master-password-rotation-v1' : 'kanata-portable-v1',
         txnId,
         ownerId,
         epoch,
@@ -1346,6 +1372,11 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     expect(writerAdmission.isOpen()).toBe(false)
     expect(nativeStateMachine.getState()).toBe('DECISION')
 
+    // Seed an unreferenced orphan archive page alongside previous + target archives before Native-only recovery.
+    const orphanArchivePath = `${KANATA_ARCHIVE_DIRECTORY}/${'de'.repeat(32)}.enc`
+    env.files.set(orphanArchivePath, 'orphan-corrupt-payload')
+    expect([...env.files.keys()].filter(k => k.startsWith(KANATA_ARCHIVE_DIRECTORY))).toHaveLength(9)
+
     // Case C: Restore intact Vault target slot -> RECOVER_TARGET_NATIVE_ONLY converges ALL domains (Auth, Vault, Chat+Archives, Native SQLite)!
     env.preferences.set(STORAGE_KEYS.passwordVaultTarget, savedVaultTarget)
     const rec = await failCoord.recover(NEW_PWD)
@@ -1369,14 +1400,36 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     expect(usePasswordVaultStore().records.map(r => r.id)).toEqual(['vault-rec-1', 'vault-rec-2'])
     const finalKanata = useKanataStore()
     expect(finalKanata.snapshot.messageArchives).toHaveLength(4)
+    const targetArchivePaths = finalKanata.snapshot.messageArchives
+      .map(page => `${KANATA_ARCHIVE_DIRECTORY}/${page.key}.enc`)
+      .sort()
+    const afterRecoveryArchivePaths = [...env.files.keys()]
+      .filter(k => k.startsWith(KANATA_ARCHIVE_DIRECTORY))
+      .sort()
+    expect(afterRecoveryArchivePaths).toEqual(targetArchivePaths)
+    expect(env.files.has(orphanArchivePath)).toBe(false)
+    expect(env.files.has(KANATA_ROTATION_TARGET_PATH)).toBe(false)
     const hist = await finalKanata.readHistory({ worldId, conversationId, limit: 50 })
     expect(hist.messages).toHaveLength(50)
+
+    // Repeated cold-start / idempotent cleanup NEVER deletes any valid target archive!
+    await finalKanata.cleanupPasswordRotation({ direction: 'target', password: NEW_PWD, slot: null })
+    setActivePinia(createPinia())
+    const coldAuth2 = useAuthStore()
+    coldAuth2.setNativeRotationBridge(nativeStateMachine)
+    await coldAuth2.loadAuthData({ checkBiometric: false })
+    expect(await coldAuth2.unlockWithPassword(NEW_PWD)).toBe(true)
+    const coldAccess2 = useProtectedAccessStore()
+    expect(await coldAccess2.ensureModules()).toBe(true)
+    expect(useKanataStore().snapshot.messageArchives).toHaveLength(4)
+    expect([...env.files.keys()].filter(k => k.startsWith(KANATA_ARCHIVE_DIRECTORY)).sort()).toEqual(targetArchivePaths)
   })
 
   it('RV01-06: NATIVE_FINALIZED_BLOCKED、FINALIZED(target) 缺 preparedDigest 及跨层缺 nativePreparedDigest 均 Fail-Closed', async () => {
     const baseHeader = {
       initialized: true,
       kind: 'kanata-master-password-rotation',
+      scope: 'master-password-rotation-v1',
       txnId: 'rot-rv01-06',
       ownerId: 'owner-rv01-06',
       epoch: 3,
@@ -1438,6 +1491,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     })
     env.preferences.set(STORAGE_KEYS.masterPasswordRotationTx, JSON.stringify({
       protocolVersion: MASTER_PASSWORD_ROTATION_PROTOCOL_VERSION,
+      scope: 'master-password-rotation-v1',
       transactionId: 'rot-rv01-06',
       ownerId: 'owner-rv01-06',
       epoch: 3,
@@ -1461,5 +1515,520 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     })
     expect(p3.conflict).toBe(true)
     expect(p3.reasonCode).toBe('JS_NATIVE_PREPARED_DIGEST_MISSING')
+  })
+
+  it('RV01-05b: RECOVER_TARGET_NATIVE_ONLY 清理失败保持恢复阻塞、不吞错、保留可重试状态并在重试后收敛；Header/Archive 未核验绝不删除', { timeout: 30000 }, async () => {
+    const { auth, access, kanata, worldId, conversationId } = await seedFullProtectedWorld({ withArchives: true })
+    const prevArchivePaths = [...env.files.keys()].filter(k => k.startsWith(KANATA_ARCHIVE_DIRECTORY)).sort()
+    expect(prevArchivePaths).toHaveLength(4)
+
+    const nativeStateMachine = createStrictNativeBridgeMock()
+    const baseBridge = {
+      ...nativeStateMachine,
+      commitRotationDecision: async args => {
+        const res = await nativeStateMachine.commitRotationDecision(args)
+        env.failPrefOnce = STORAGE_KEYS.masterPasswordRotationTx
+        return res
+      },
+    }
+    await expect(buildCoordinator(auth, access, baseBridge).rotate({
+      currentPassword: OLD_PWD,
+      newPassword: NEW_PWD,
+    })).rejects.toMatchObject({ postDecision: true })
+
+    // Simulate loss of JS control record so Native-only recovery path runs with slot = null.
+    env.preferences.delete(STORAGE_KEYS.masterPasswordRotationTx)
+    const orphanPath = `${KANATA_ARCHIVE_DIRECTORY}/${'fe'.repeat(32)}.enc`
+    env.files.set(orphanPath, 'unreferenced-orphan')
+
+    // Fail-closed check: wrong password or unreadable Primary Header must NEVER delete ANY archive file!
+    const verifyToken = writerAdmission.issueExclusiveTxToken('test-cleanup-wrong-pwd')
+    try {
+      await expect(kanata.cleanupPasswordRotation({
+        direction: 'target',
+        password: 'WRONG-PASSWORD',
+        slot: null,
+        lease: verifyToken.token,
+      })).rejects.toMatchObject({ code: 'KANATA_DECRYPT_FAILED' })
+    } finally {
+      verifyToken.revoke()
+    }
+    expect(env.files.has(orphanPath)).toBe(true)
+    expect([...env.files.keys()].filter(k => k.startsWith(KANATA_ARCHIVE_DIRECTORY))).toHaveLength(9)
+
+    // Inject deletion failure on one old archive key during RECOVER_TARGET_NATIVE_ONLY.
+    const failKeySnippet = prevArchivePaths[0].slice(KANATA_ARCHIVE_DIRECTORY.length + 1, KANATA_ARCHIVE_DIRECTORY.length + 17)
+    env.failDeleteFile = failKeySnippet
+
+    setActivePinia(createPinia())
+    const blockedAuth = useAuthStore()
+    blockedAuth.setNativeRotationBridge(nativeStateMachine)
+    await blockedAuth.loadAuthData({ checkBiometric: false })
+    const blockedAccess = useProtectedAccessStore()
+    const coordFail = buildCoordinator(blockedAuth, blockedAccess, nativeStateMachine)
+
+    await expect(coordFail.recover(NEW_PWD)).rejects.toMatchObject({
+      code: 'ROTATION_CLEANUP_FAILED',
+      finalized: true,
+      recovered: false,
+    })
+    expect(restoreState.blocked).toBe(true)
+    expect(writerAdmission.isOpen()).toBe(false)
+    expect(nativeStateMachine.getState()).toBe('FINALIZED')
+
+    // Even after full cold start, persisted FINALIZED(cleanupPending) record keeps app blocked & retryable!
+    setActivePinia(createPinia())
+    const retryAuth = useAuthStore()
+    retryAuth.setNativeRotationBridge(nativeStateMachine)
+    await retryAuth.loadAuthData({ checkBiometric: false })
+    const retryAccess = useProtectedAccessStore()
+    const coordRetry = buildCoordinator(retryAuth, retryAccess, nativeStateMachine)
+    const probePending = await coordRetry.probe()
+    expect(probePending.pending).toBe(true)
+    expect(probePending.blocked).toBe(true)
+    expect(probePending.state).toBe(ROTATION_TX_STATE.FINALIZED)
+
+    // Wrong password on retry MUST reject cleanly without deleting any valid archives!
+    await expect(coordRetry.recover(OLD_PWD)).rejects.toMatchObject({ code: 'AUTH_FAILED' })
+
+    // Clear deletion fault -> retry converges cleanly, removes old + orphan, retains exact 4 target archives!
+    env.failDeleteFile = null
+    const retried = await coordRetry.recover(NEW_PWD)
+    expect(retried.recovered).toBe(true)
+    expect(retried.direction).toBe('target')
+    expect(retried.cleanupErrors).toEqual([])
+    expect(restoreState.blocked).toBe(false)
+    expect(writerAdmission.isOpen()).toBe(true)
+    expect(env.preferences.has(STORAGE_KEYS.masterPasswordRotationTx)).toBe(false)
+
+    setActivePinia(createPinia())
+    const verifyAuth = useAuthStore()
+    verifyAuth.setNativeRotationBridge(nativeStateMachine)
+    await verifyAuth.loadAuthData({ checkBiometric: false })
+    expect(await verifyAuth.unlockWithPassword(OLD_PWD)).toBe(false)
+    expect(await verifyAuth.unlockWithPassword(NEW_PWD)).toBe(true)
+    expect(await useProtectedAccessStore().ensureModules()).toBe(true)
+    const verifyKanata = useKanataStore()
+    const finalTargetPaths = verifyKanata.snapshot.messageArchives
+      .map(p => `${KANATA_ARCHIVE_DIRECTORY}/${p.key}.enc`)
+      .sort()
+    expect(finalTargetPaths).toHaveLength(4)
+    expect(finalTargetPaths.every(p => !prevArchivePaths.includes(p))).toBe(true)
+    expect([...env.files.keys()].filter(k => k.startsWith(KANATA_ARCHIVE_DIRECTORY)).sort()).toEqual(finalTargetPaths)
+    expect(env.files.has(orphanPath)).toBe(false)
+    const hist = await verifyKanata.readHistory({ worldId, conversationId, limit: 50 })
+    expect(hist.messages).toHaveLength(50)
+  })
+
+  it('RV01-05c: RECOVER_PREVIOUS_NATIVE_ONLY 对称清理目标归档与残留并完整保留旧世代归档', { timeout: 30000 }, async () => {
+    const { auth, access, worldId, conversationId } = await seedFullProtectedWorld({ withArchives: true })
+    const prevArchivePaths = [...env.files.keys()].filter(k => k.startsWith(KANATA_ARCHIVE_DIRECTORY)).sort()
+    expect(prevArchivePaths).toHaveLength(4)
+
+    const nativeStateMachine = createStrictNativeBridgeMock()
+    let snapFiles = null
+    let snapPrefs = null
+    let snapNative = null
+    await expect(buildCoordinator(auth, access, nativeStateMachine).rotate({
+      currentPassword: OLD_PWD,
+      newPassword: NEW_PWD,
+      faultInjector: {
+        beforeDecision: () => {
+          snapFiles = new Map(env.files)
+          snapPrefs = new Map(env.preferences)
+          snapNative = nativeStateMachine.getSnapshot()
+          throw new Error('SIGKILL_AT_NATIVE_PREPARED')
+        },
+      },
+    })).rejects.toThrow('SIGKILL_AT_NATIVE_PREPARED')
+
+    // Restore crash snapshot at Native PREPARED (previous intact + staged target archives + rotation-target.enc),
+    // and delete JS control record so RECOVER_PREVIOUS_NATIVE_ONLY executes with slot = null!
+    env.files.clear(); for (const [k, v] of snapFiles) env.files.set(k, v)
+    env.preferences.clear(); for (const [k, v] of snapPrefs) env.preferences.set(k, v)
+    env.preferences.delete(STORAGE_KEYS.masterPasswordRotationTx)
+    expect(env.files.has(KANATA_ROTATION_TARGET_PATH)).toBe(true)
+    let preparedNative = snapNative
+    const preparedBridge = {
+      probeState: async () => preparedNative,
+      recoverRotationAuthoritative: async () => {
+        const nextSeq = preparedNative.sequence + 1
+        const nextDigest = 'fin-prev-dig'
+        preparedNative = {
+          ...preparedNative,
+          blocked: false,
+          recoveryAction: 'READY',
+          reasonCode: 'FINALIZED',
+          state: 'FINALIZED',
+          decisionDirection: 'previous',
+          sequence: nextSeq,
+          recordDigest: nextDigest,
+          headRecord: {
+            ...(preparedNative.headRecord || {}),
+            state: 'FINALIZED',
+            decisionDirection: 'previous',
+            sequence: nextSeq,
+            recordDigest: nextDigest,
+          },
+        }
+        return { recovered: true, blocked: false, state: 'FINALIZED', convergedDirection: 'previous' }
+      },
+      cleanupRotationRetired: async () => ({ cleaned: true }),
+    }
+    const targetPaths = [...env.files.keys()]
+      .filter(k => k.startsWith(KANATA_ARCHIVE_DIRECTORY) && !prevArchivePaths.includes(k))
+      .sort()
+    expect(targetPaths).toHaveLength(4)
+    const orphanPath = `${KANATA_ARCHIVE_DIRECTORY}/${'ab'.repeat(32)}.enc`
+    env.files.set(orphanPath, 'orphan-previous-test')
+    expect([...env.files.keys()].filter(k => k.startsWith(KANATA_ARCHIVE_DIRECTORY))).toHaveLength(9)
+
+    // Inject deletion failure on one target archive first -> refuses fake success & remains blocked across cold start!
+    env.failDeleteFile = targetPaths[0].slice(KANATA_ARCHIVE_DIRECTORY.length + 1, KANATA_ARCHIVE_DIRECTORY.length + 17)
+    setActivePinia(createPinia())
+    const failPrevAuth = useAuthStore()
+    failPrevAuth.setNativeRotationBridge(preparedBridge)
+    await failPrevAuth.loadAuthData({ checkBiometric: false })
+    const coordPrevFail = buildCoordinator(failPrevAuth, useProtectedAccessStore(), preparedBridge)
+    expect((await coordPrevFail.probe()).action).toBe('RECOVER_PREVIOUS_NATIVE_ONLY')
+    await expect(coordPrevFail.recover(OLD_PWD)).rejects.toMatchObject({ code: 'ROTATION_CLEANUP_FAILED' })
+    expect(restoreState.blocked).toBe(true)
+    expect(writerAdmission.isOpen()).toBe(false)
+
+    // Retry on fresh cold start after fault clears -> retains EXACT 4 previous archives, retires 4 target + orphan + rotation-target!
+    env.failDeleteFile = null
+    setActivePinia(createPinia())
+    const coldPrevAuth = useAuthStore()
+    coldPrevAuth.setNativeRotationBridge(preparedBridge)
+    await coldPrevAuth.loadAuthData({ checkBiometric: false })
+    const coordPrevOk = buildCoordinator(coldPrevAuth, useProtectedAccessStore(), preparedBridge)
+    const rec = await coordPrevOk.recover(OLD_PWD)
+    expect(rec.recovered).toBe(true)
+    expect(rec.direction).toBe('previous')
+    expect(rec.cleanupErrors).toEqual([])
+    expect(restoreState.blocked).toBe(false)
+    expect(writerAdmission.isOpen()).toBe(true)
+    expect(env.files.has(KANATA_ROTATION_TARGET_PATH)).toBe(false)
+    expect([...env.files.keys()].filter(k => k.startsWith(KANATA_ARCHIVE_DIRECTORY)).sort()).toEqual(prevArchivePaths)
+    expect(env.files.has(orphanPath)).toBe(false)
+
+    // Repeated cold start confirms OLD_PWD still unlocks all 4 previous archive pages & NEW_PWD fails.
+    setActivePinia(createPinia())
+    const finalAuth = useAuthStore()
+    finalAuth.setNativeRotationBridge(preparedBridge)
+    await finalAuth.loadAuthData({ checkBiometric: false })
+    expect(await finalAuth.unlockWithPassword(NEW_PWD)).toBe(false)
+    expect(await finalAuth.unlockWithPassword(OLD_PWD)).toBe(true)
+    expect(await useProtectedAccessStore().ensureModules()).toBe(true)
+    const kanata = useKanataStore()
+    expect(kanata.snapshot.messageArchives).toHaveLength(4)
+    expect((await kanata.readHistory({ worldId, conversationId, limit: 50 })).messages).toHaveLength(50)
+  })
+
+  it('SC-01: Native Transaction Scope 对缺失/空/不匹配/未知版本/跨层不一致全部 Fail-Closed 且不改动控制面与数据', async () => {
+    const {
+      MASTER_PASSWORD_ROTATION_PROTOCOL_VERSION,
+      ROTATION_TX_STATE,
+      computeRotationPreparedDigest,
+      normalizeNativeRotationProbe,
+    } = await import('../src/services/masterPasswordChange.js')
+    const { auth, access } = await seedFullProtectedWorld({ withArchives: false })
+    env.isNative = true
+    env.biometricAvailable = true
+    env.biometricSaved = false
+    await auth.refreshBiometricAvailability()
+    expect(await auth.enableBiometricUnlock()).toBe(true)
+    const filesSnapshot = [...env.files.entries()]
+
+    const validHeader = {
+      initialized: true,
+      blocked: true,
+      recoveryAction: 'BLOCKED_REPLAY_TARGET',
+      state: 'DECISION',
+      kind: 'kanata-master-password-rotation',
+      scope: 'master-password-rotation-v1',
+      txnId: 'rot-scope-1',
+      ownerId: 'owner-scope-1',
+      epoch: 2,
+      sequence: 3,
+      recordDigest: 'r'.repeat(64),
+      preparedDigest: 'p'.repeat(64),
+      decisionDirection: 'target',
+      abortOnly: false,
+    }
+    expect(normalizeNativeRotationProbe(validHeader).valid).toBe(true)
+
+    const badNativeScenarios = [
+      { label: 'missing-scope', patch: () => { const c = { ...validHeader }; delete c.scope; return c } },
+      { label: 'empty-scope', patch: () => ({ ...validHeader, scope: '' }) },
+      { label: 'mismatch-scope', patch: () => ({ ...validHeader, scope: 'kanata-portable-v1' }) },
+      { label: 'unknown-version-scope', patch: () => ({ ...validHeader, scope: 'master-password-rotation-v2' }) },
+      { label: 'head-vs-top-scope-mismatch', patch: () => ({ ...validHeader, headRecord: { ...validHeader, scope: 'master-password-rotation-v2' } }) },
+      { label: 'null-top-vs-head-scope-mismatch', patch: () => ({ ...validHeader, scope: null, headRecord: { ...validHeader } }) },
+    ]
+
+    for (const sc of badNativeScenarios) {
+      const badPayload = sc.patch()
+      const norm = normalizeNativeRotationProbe(badPayload)
+      expect(norm.valid, sc.label).toBe(false)
+      expect(norm.reasonCode, sc.label).toBe('NATIVE_CONTROL_SCOPE_INVALID')
+
+      const badBridge = {
+        probeState: async () => badPayload,
+        recoverRotationAuthoritative: vi.fn(),
+        applyRotationTarget: vi.fn(),
+      }
+      const probe = await probeMasterPasswordRotation({
+        preferences: preferenceStorage,
+        nativeBridge: badBridge,
+        throwOnCorrupt: false,
+      })
+      expect(probe.status, sc.label).toBe('CONFLICT_BLOCKED')
+      expect(probe.conflict, sc.label).toBe(true)
+      expect(probe.unlockMode, sc.label).toBe('BLOCKED')
+      expect(probe.reasonCode, sc.label).toBe('NATIVE_CONTROL_SCOPE_INVALID')
+
+      auth.lockApp()
+      env.biometricGetCalls = 0
+      expect(await auth.unlockWithPassword(OLD_PWD, { nativeBridge: badBridge })).toBe(false)
+      expect(await auth.unlockWithPassword(NEW_PWD, { nativeBridge: badBridge })).toBe(false)
+      expect(await auth.unlockWithBiometric({ nativeBridge: badBridge })).toBe(false)
+      expect(env.biometricGetCalls).toBe(0)
+
+      const coord = buildCoordinator(auth, access, badBridge)
+      await expect(coord.recover(OLD_PWD)).rejects.toMatchObject({ conflict: true, code: 'NATIVE_CONTROL_SCOPE_INVALID' })
+      expect(badBridge.recoverRotationAuthoritative).not.toHaveBeenCalled()
+      expect(badBridge.applyRotationTarget).not.toHaveBeenCalled()
+    }
+
+    // Cross-layer scope mismatch (Native valid master-password-rotation-v1 vs JS wrong/missing scope).
+    const slots = { auth: { participantId: 'auth', previousSlot: 'a', targetSlot: 'b', targetDigest: 'd1' } }
+    const prepDigest = computeRotationPreparedDigest({
+      transactionId: 'rot-scope-1',
+      ownerId: 'owner-scope-1',
+      epoch: 2,
+      protocolVersion: MASTER_PASSWORD_ROTATION_PROTOCOL_VERSION,
+      participants: ['auth'],
+      slots,
+    })
+    for (const badJsScope of [undefined, '', 'master-password-rotation-v2', 'kanata-portable-v1']) {
+      const jsRec = {
+        protocolVersion: MASTER_PASSWORD_ROTATION_PROTOCOL_VERSION,
+        ...(badJsScope !== undefined ? { scope: badJsScope } : {}),
+        transactionId: 'rot-scope-1',
+        ownerId: 'owner-scope-1',
+        epoch: 2,
+        state: ROTATION_TX_STATE.PREPARED,
+        decisionDirection: '',
+        participants: ['auth'],
+        slots,
+        preparedDigest: prepDigest,
+        updatedAtMs: Date.now(),
+      }
+      env.preferences.set(STORAGE_KEYS.masterPasswordRotationTx, JSON.stringify(jsRec))
+      const crossProbe = await probeMasterPasswordRotation({
+        preferences: preferenceStorage,
+        nativeBridge: { probeState: async () => validHeader },
+        throwOnCorrupt: false,
+      })
+      expect(crossProbe.conflict).toBe(true)
+      expect(crossProbe.unlockMode).toBe('BLOCKED')
+      expect(crossProbe.reasonCode).toMatch(/SCOPE/)
+    }
+    env.preferences.delete(STORAGE_KEYS.masterPasswordRotationTx)
+
+    // Non-rotation kinds ("genesis", "kanata-portable-restore") keep normal handling.
+    expect(normalizeNativeRotationProbe({
+      initialized: true,
+      blocked: false,
+      recoveryAction: 'READY',
+      state: 'FINALIZED',
+      kind: 'genesis',
+      scope: '',
+      txnId: 'genesis-init',
+      ownerId: 'system-init',
+      epoch: 0,
+      sequence: 0,
+      recordDigest: 'g'.repeat(64),
+      preparedDigest: '',
+      decisionDirection: '',
+    }).valid).toBe(true)
+
+    expect(normalizeNativeRotationProbe({
+      initialized: true,
+      blocked: true,
+      recoveryAction: 'BLOCKED_REPLAY_TARGET',
+      state: 'DECISION',
+      kind: 'kanata-portable-restore',
+      scope: 'kanata-portable-v1',
+      txnId: 'restore-1',
+      ownerId: 'owner-r',
+      epoch: 1,
+      sequence: 2,
+      recordDigest: 'h'.repeat(64),
+      preparedDigest: 'j'.repeat(64),
+      decisionDirection: 'target',
+    }).valid).toBe(true)
+
+    // All on-disk files unchanged across rejected probes.
+    expect([...env.files.entries()]).toEqual(filesSnapshot)
+  })
+
+  it('BIO-01: 生物认证生命周期与历史合并竞态（正常解锁、Revision变化、期间轮换、Native阻塞、取消、延迟返回、重复触发）', async () => {
+    env.isNative = true
+    env.biometricAvailable = true
+    env.biometricSaved = false
+
+    const auth = useAuthStore()
+    await auth.refreshBiometricAvailability()
+    await auth.setMasterPassword(OLD_PWD)
+    expect(await auth.enableBiometricUnlock()).toBe(true)
+    expect(auth.biometricCredentialReady).toBe(true)
+    const savedBindingBefore = env.preferences.get(STORAGE_KEYS.masterPasswordBiometricBinding)
+    expect(Boolean(savedBindingBefore)).toBe(true)
+
+    // 1) Normal biometric unlock + biometric change authorization.
+    auth.lockApp()
+    expect(auth.isLocked).toBe(true)
+    expect(await auth.unlockWithBiometric()).toBe(true)
+    expect(auth.isLocked).toBe(false)
+    expect(auth.savedMasterPwd).toBe(OLD_PWD)
+    expect(await auth.authorizeBiometricPasswordChange()).toBe(true)
+    expect(auth.validateBiometricPasswordChange(NEW_PWD, NEW_PWD)).toBe(null)
+
+    // 2) Blocked Native state PRIOR to unlockWithBiometric -> NEVER invokes OS prompt!
+    auth.lockApp()
+    env.biometricGetCalls = 0
+    const blockedBridge = {
+      probeState: async () => ({
+        initialized: true,
+        blocked: true,
+        recoveryAction: 'BLOCKED_CORRUPT_OR_UNKNOWN',
+        reasonCode: 'TX_CONTROL_CORRUPT',
+      }),
+    }
+    expect(await auth.unlockWithBiometric({ nativeBridge: blockedBridge })).toBe(false)
+    expect(env.biometricGetCalls).toBe(0)
+    expect(auth.isLocked).toBe(true)
+
+    // 3) Biometric cancel (Android cancel codes 10 / 13) -> returns false WITHOUT wiping binding!
+    env.getSecureCredentialsOverride = async () => {
+      throw Object.assign(new Error('Biometric prompt canceled'), { code: '10' })
+    }
+    expect(await auth.unlockWithBiometric()).toBe(false)
+    expect(auth.biometricCredentialReady).toBe(true)
+    expect(env.preferences.get(STORAGE_KEYS.masterPasswordBiometricBinding)).toBe(savedBindingBefore)
+
+    env.getSecureCredentialsOverride = async () => {
+      throw Object.assign(new Error('Authentication canceled by user'), { code: '13' })
+    }
+    expect(await auth.unlockWithBiometric()).toBe(false)
+    expect(auth.biometricCredentialReady).toBe(true)
+    expect(env.preferences.get(STORAGE_KEYS.masterPasswordBiometricBinding)).toBe(savedBindingBefore)
+
+    // 4) sessionRevision changes while prompt is pending + delayed old promise resolves AFTER fresh password unlock!
+    let resolveDelayed
+    env.getSecureCredentialsOverride = () => new Promise(r => { resolveDelayed = r })
+    const oldPromptTask = auth.unlockWithBiometric()
+    await vi.waitFor(() => expect(typeof resolveDelayed).toBe('function'))
+    // Simulate app lock / session revision bump followed by unlocking with password!
+    auth.lockApp()
+    await auth.unlockWithPassword(OLD_PWD)
+    expect(auth.isLocked).toBe(false)
+    expect(auth.savedMasterPwd).toBe(OLD_PWD)
+    // Now delayed old prompt finally resolves with wrong/stale value -> MUST return false & NEVER wipe active session!
+    resolveDelayed({ username: 'formyself', password: 'STALE-WRONG-PASSWORD' })
+    expect(await oldPromptTask).toBe(false)
+    expect(auth.isLocked).toBe(false)
+    expect(auth.savedMasterPwd).toBe(OLD_PWD)
+    expect(auth.biometricCredentialReady).toBe(true)
+
+    // 5) Duplicate concurrent triggers -> OS prompt opened ONCE, second returns false immediately.
+    auth.lockApp()
+    env.biometricGetCalls = 0
+    let resolveDup
+    env.getSecureCredentialsOverride = () => new Promise(r => { resolveDup = r })
+    const p1 = auth.unlockWithBiometric()
+    await vi.waitFor(() => expect(typeof resolveDup).toBe('function'))
+    const p2 = auth.unlockWithBiometric()
+    expect(await p2).toBe(false)
+    expect(env.biometricGetCalls).toBe(1)
+    resolveDup({ username: 'formyself', password: OLD_PWD })
+    expect(await p1).toBe(true)
+    expect(auth.isLocked).toBe(false)
+
+    // 6) Native enters blocked recovery state WHILE OS biometric prompt is awaiting -> refuses unlock!
+    auth.lockApp()
+    let bridgeBlockedNow = false
+    const dynamicBridge = {
+      probeState: async () => (bridgeBlockedNow
+        ? {
+            initialized: true,
+            blocked: true,
+            recoveryAction: 'BLOCKED_REPLAY_PREVIOUS',
+            reasonCode: 'TX_PREPARED_UNDECIDED',
+            state: 'PREPARED',
+            kind: 'kanata-master-password-rotation',
+            scope: 'master-password-rotation-v1',
+            txnId: 'rot-mid-bio',
+            ownerId: 'o1',
+            epoch: 1,
+            sequence: 2,
+            recordDigest: 'r'.repeat(64),
+            preparedDigest: 'p'.repeat(64),
+            decisionDirection: '',
+          }
+        : {
+            initialized: true,
+            blocked: false,
+            recoveryAction: 'READY',
+            state: 'FINALIZED',
+            kind: 'genesis',
+            scope: '',
+            txnId: 'genesis-init',
+            ownerId: 'system-init',
+            epoch: 0,
+            sequence: 0,
+            recordDigest: 'g'.repeat(64),
+            preparedDigest: '',
+            decisionDirection: '',
+          }),
+    }
+    let resolveMidBlock
+    env.getSecureCredentialsOverride = () => new Promise(r => { resolveMidBlock = r })
+    const blockedMidTask = auth.unlockWithBiometric({ nativeBridge: dynamicBridge })
+    await vi.waitFor(() => expect(typeof resolveMidBlock).toBe('function'))
+    bridgeBlockedNow = true
+    resolveMidBlock({ username: 'formyself', password: OLD_PWD })
+    expect(await blockedMidTask).toBe(false)
+    expect(auth.isLocked).toBe(true)
+    expect(auth.savedMasterPwd).toBe('')
+
+    // 7) Master password rotation occurs WHILE biometric prompt is waiting -> delayed OLD_PWD never unlocks or wipes NEW_PWD binding!
+    env.getSecureCredentialsOverride = null
+    let resolveMidRot
+    env.getSecureCredentialsOverride = () => new Promise(r => { resolveMidRot = r })
+    const rotRaceTask = auth.unlockWithBiometric()
+    await vi.waitFor(() => expect(typeof resolveMidRot).toBe('function'))
+    const slot = await auth.preparePasswordRotation({
+      transactionId: 'rot-during-bio',
+      currentPassword: OLD_PWD,
+      newPassword: NEW_PWD,
+    })
+    await auth.commitPasswordRotation({ newPassword: NEW_PWD, slot })
+    expect(auth.biometricCredentialReady).toBe(true)
+    expect(env.biometricPassword).toBe(NEW_PWD)
+    // Delayed pre-rotation biometric resolves with OLD_PWD -> MUST return false & NOT wipe NEW_PWD biometric!
+    resolveMidRot({ username: 'formyself', password: OLD_PWD })
+    expect(await rotRaceTask).toBe(false)
+    expect(auth.biometricCredentialReady).toBe(true)
+    expect(env.biometricPassword).toBe(NEW_PWD)
+
+    // Subsequent unlock with NEW_PWD biometric succeeds cleanly!
+    auth.lockApp()
+    env.getSecureCredentialsOverride = null
+    expect(await auth.unlockWithBiometric()).toBe(true)
+    expect(auth.isLocked).toBe(false)
+    expect(auth.savedMasterPwd).toBe(NEW_PWD)
   })
 })

@@ -410,7 +410,14 @@ export function createKanataRepository({ filesystem = Filesystem, journal = pref
     }
   }
 
+  const hasAnyCanonicalCopy = async () => enqueue(async () => {
+    for (const path of PATHS) {
+      if (await exists(path)) return true
+    }
+    return false
+  })
+
   return { read, write, retry, flush, reencrypt, release, archives,
-    writeRotationTarget, readRotationTarget, readPrimaryStrict, commitRotationTarget, removeRotationTarget,
+    writeRotationTarget, readRotationTarget, readPrimaryStrict, hasAnyCanonicalCopy, commitRotationTarget, removeRotationTarget,
     retireArchives: (/** @type {string[]} */ keepKeys) => archives.retireExcept(keepKeys), wait: () => chain.catch(() => {}), getState: state }
 }
