@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Validate M7 round evidence, retaining failures. No historical evidence or cross-platform pooling."""
+import hashlib
 import json
+import re
 import math
 import statistics
 import sys
@@ -42,6 +44,89 @@ def stats(values):
                                     'min': values[0], 'max': values[-1]}
 
 
+# Android-only M7 transport. No fallback to the truncated M6 legacy marker.
+ROTATION_PREFIX = 'M7_ROTATION_V1='
+ROTATION_LEGACY = 'M604_100K_FULL_ROTATION_BENCH='
+ROTATION_CHUNK_BYTES = 1024
+ROTATION_MAX_BYTES = 1024 * 1024
+ROTATION_TOKEN = r'[0-9a-f]{40}:rotation-[1-5]:[0-9a-f]{32}'
+ROTATION_FRAME = re.compile(ROTATION_PREFIX + r'(' + ROTATION_TOKEN + r')\|([0-9]{1,4})\|([0-9]{1,4})\|([0-9]{1,7})\|([0-9a-f]{64})\|([0-9a-f]{2,2048})')
+ANDROID_APKS = ('android/app/build/outputs/apk/debug/app-debug.apk',
+                'android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk')
+ROTATION_TEST = ('com.yubin.formyself.KanataM604WebViewRotationE2ETest',
+                 'm604_02_100kFullMasterPasswordRotationBenchmark')
+
+
+def decode_rotation_frames(lines, expected_token):
+    """Accept exactly one ordered, length- and digest-verified UTF-8 JSON object."""
+    if not re.fullmatch(ROTATION_TOKEN, expected_token):
+        raise ValueError('invalid rotation token')
+    chunks = []
+    metadata = None
+    for line in lines:
+        if line.startswith(ROTATION_LEGACY):
+            raise ValueError('legacy/unframed rotation summary is not M7 evidence (possibly truncated)')
+        if not line.startswith('M7_ROTATION_V1'):
+            continue
+        match = ROTATION_FRAME.fullmatch(line)
+        if match is None:
+            raise ValueError('invalid/truncated rotation frame')
+        token, index, count, length, digest, payload = match.groups()
+        index, count, length = int(index), int(count), int(length)
+        if token != expected_token:
+            raise ValueError('foreign rotation token (cross-round evidence)')
+        if not 0 < length <= ROTATION_MAX_BYTES or count != (length + ROTATION_CHUNK_BYTES - 1) // ROTATION_CHUNK_BYTES:
+            raise ValueError('invalid rotation frame length/count')
+        current = (count, length, digest)
+        if metadata is None:
+            metadata = current
+        if metadata != current:
+            raise ValueError('inconsistent rotation frame metadata')
+        if index != len(chunks) or index >= count:
+            raise ValueError('missing, duplicate or out-of-order rotation frame')
+        expected_bytes = min(ROTATION_CHUNK_BYTES, length - index * ROTATION_CHUNK_BYTES)
+        if len(payload) != expected_bytes * 2:
+            raise ValueError('invalid/truncated rotation frame payload length')
+        chunks.append(bytes.fromhex(payload))
+    if metadata is None or len(chunks) != metadata[0]:
+        raise ValueError('missing rotation frames')
+    raw = b''.join(chunks)
+    if len(raw) != metadata[1] or hashlib.sha256(raw).hexdigest() != metadata[2]:
+        raise ValueError('rotation summary length/SHA-256 mismatch')
+
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError('duplicate rotation JSON key')
+            result[key] = value
+        return result
+
+    def invalid_constant(_):
+        raise ValueError('invalid rotation JSON constant')
+
+    try:
+        row = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_object, parse_constant=invalid_constant)
+    except (UnicodeError, ValueError) as exc:
+        raise ValueError('invalid rotation JSON: ' + str(exc)) from exc
+    if not isinstance(row, dict) or any(not isinstance(row.get(phase), dict) for phase in ('cold', 'warm')):
+        raise ValueError('invalid rotation summary object/cold/warm')
+    return row
+
+
+def read_apk_manifest(path):
+    lines = path.read_text(encoding='ascii').splitlines()
+    if len(lines) != len(ANDROID_APKS):
+        raise ValueError('expected exactly two APK digests')
+    values = {}
+    for line, apk in zip(lines, ANDROID_APKS):
+        digest, sep, name = line.partition('  ')
+        if not sep or name != apk or not sha256(digest):
+            raise ValueError('invalid APK digest manifest')
+        values[name] = digest
+    return values
+
+
 def aggregate(platform, out):
     errors, samples, fixtures, plans, packages = [], [], [], [], []
     def fail(message):
@@ -71,18 +156,46 @@ def aggregate(platform, out):
         try:
             if (directory / 'exit-code.txt').read_text().strip() != '0': fail(f'{directory.name}: nonzero test exit')
         except OSError as exc: fail(str(exc))
-    def junit_ok(directory, expected):
+    def junit_ok(directory, expected, identity=None):
         files = list((directory / 'junit').rglob('TEST-*.xml'))
         cases = []
+        valid = True
         for path in files:
             try:
                 root = ET.parse(path).getroot()
                 cases.extend(root.iter('testcase'))
-            except (OSError, ET.ParseError) as exc: fail(str(exc))
+            except (OSError, ET.ParseError) as exc:
+                fail(str(exc)); valid = False
         if len(cases) != expected or any(c.find('failure') is not None or c.find('error') is not None or c.find('skipped') is not None for c in cases):
-            fail(f'{directory.name}: JUnit expected {expected} executed PASS, got {len(cases)} cases')
+            fail(f'{directory.name}: JUnit expected {expected} executed PASS, got {len(cases)} cases'); valid = False
+        if identity is not None and [(c.get('classname'), c.get('name')) for c in cases] != [identity]:
+            fail(f'{directory.name}: unexpected rotation JUnit identity'); valid = False
+        return valid
+    def android_run_ok(directory, expected_apks):
+        try:
+            if (directory / 'gradle-exit-code.txt').read_text().strip() != '0' or (directory / 'exit-code.txt').read_text().strip() != '0':
+                raise ValueError('nonzero Gradle or test exit')
+            if expected_apks is None or read_apk_manifest(directory/'apk.sha256') != expected_apks:
+                raise ValueError('APK digest mismatch')
+            if (directory/'apk-check.txt').read_text().splitlines() != [f'{apk}: OK' for apk in ANDROID_APKS]:
+                raise ValueError('APK check did not confirm both files')
+            return True
+        except (OSError, ValueError) as exc:
+            fail(f'{directory.name}: {exc}'); return False
     if platform == 'android':
+        try:
+            expected_apks = read_apk_manifest(out/'apk.sha256')
+        except (OSError, ValueError) as exc:
+            fail(f'Android APK manifest: {exc}'); expected_apks = None
+        try:
+            candidate_lines = [line.removeprefix('candidate=') for line in (out/'environment.txt').read_text().splitlines() if line.startswith('candidate=')]
+            if len(candidate_lines) != 1 or not re.fullmatch(r'[0-9a-f]{40}', candidate_lines[0]):
+                raise ValueError('invalid candidate identity')
+            candidate = candidate_lines[0]
+        except (OSError, ValueError) as exc:
+            fail(f'Android candidate: {exc}'); candidate = None
         directory = out / 'native'; exit_ok(directory); junit_ok(directory, 3)
+        android_run_ok(directory, expected_apks)
         path = directory / 'metrics.log'
         samples = logs(path, 'SAMPLE='); fixtures = logs(path, 'FIXTURE='); plans = logs(path, 'PLAN='); packages = logs(path, 'PACKAGE=')
         for s in samples:
@@ -107,10 +220,17 @@ def aggregate(platform, out):
             found = [x for x in plans if x.get('scenario') == scenario]
             if len(found) != 3 or {x.get('scale') for x in found} != set(SCALES) or any('SEARCH' not in x.get('detail', '') or 'INDEX' not in x.get('detail', '') for x in found): fail(f'{scenario}: missing index plans')
         for round in sorted(ROUNDS):
-            directory = out / f'rotation-{round}'; exit_ok(directory); junit_ok(directory, 1)
-            found = logs(directory / 'metrics.log', 'M604_100K_FULL_ROTATION_BENCH=')
-            if len(found) != 1: fail(f'rotation-{round}: expected one complete full-rotation summary'); continue
-            summary = found[0]
+            directory = out / f'rotation-{round}'
+            run_ok = android_run_ok(directory, expected_apks)
+            junit_pass = junit_ok(directory, 1, ROTATION_TEST)
+            try:
+                token = (directory/'rotation-token.txt').read_text(encoding='ascii').strip()
+                if candidate is None or not token.startswith(f'{candidate}:rotation-{round}:'):
+                    raise ValueError('rotation token does not bind candidate and round')
+                summary = decode_rotation_frames((directory/'metrics.log').read_text(encoding='utf-8').splitlines(), token)
+            except (OSError, ValueError) as exc:
+                fail(f'rotation-{round}: {exc}'); continue
+            if not (run_ok and junit_pass): continue
             fixtures.append({'scenario':'fullRotation', 'round':round, **{k:v for k,v in summary.items() if k not in ('cold','warm')}})
             if summary.get('scaleMessages') != 100000 or summary.get('status') != 'PASS' or any(summary.get(k) is not True for k in ('datasetIdentityUnchanged','logicalChecksumUnchanged','dekFingerprintUnchanged','dbShaUnchanged')):
                 fail(f'rotation-{round}: original full-rotation checks failed')

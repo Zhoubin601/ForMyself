@@ -70,10 +70,17 @@ failed=0
 run_test() {
   local name=$1 classes=$2 dir="$OUT/$1" status=0
   mkdir "$dir"
+  local -a evidence_args=()
+  if [[ "$name" == rotation-* ]]; then
+    local token
+    token="$CANDIDATE:$name:$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+    printf '%s\n' "$token" > "$dir/rotation-token.txt"
+    evidence_args+=("-Pandroid.testInstrumentationRunnerArguments.m7RotationEvidenceToken=$token")
+  fi
   adb logcat -c
   (
     cd android
-    "${GRADLE[@]}" :app:connectedDebugAndroidTest --rerun "-Pandroid.testInstrumentationRunnerArguments.class=$classes"
+    "${GRADLE[@]}" :app:connectedDebugAndroidTest --rerun "-Pandroid.testInstrumentationRunnerArguments.class=$classes" "${evidence_args[@]}"
   ) 2>&1 | tee "$dir/gradle.log" || status=$?
   printf '%s\n' "$status" > "$dir/gradle-exit-code.txt"
   adb logcat -d -v raw -s KanataM7:I KanataM604Bench:I '*:S' > "$dir/metrics.log" || status=1
@@ -81,6 +88,7 @@ run_test() {
     cp -a android/app/build/outputs/androidTest-results/connected "$dir/junit"
   else status=1; fi
   if ! sha256sum --check "$OUT/apk.sha256" > "$dir/apk-check.txt"; then status=1; fi
+  if ! sha256sum "$APK" "$TEST_APK" > "$dir/apk.sha256" || ! cmp -s "$OUT/apk.sha256" "$dir/apk.sha256"; then status=1; fi
   printf '%s\n' "$status" > "$dir/exit-code.txt"
   if (( status != 0 )); then failed=1; fi
 }

@@ -1016,7 +1016,15 @@ public class KanataM604WebViewRotationE2ETest {
                             && warmTotalMs <= ROTATION_THRESHOLD_MS
                             && peakAndroidRssKiB > 0L && peakAndroidRssKiB <= ANDROID_RSS_THRESHOLD_KIB
                             && peakWebEffectiveKiB > 0L && peakWebEffectiveKiB <= WEB_RSS_THRESHOLD_KIB) ? "PASS" : "FAIL");
-            Log.i(BENCH_TAG, "M604_100K_FULL_ROTATION_BENCH=" + summary.toString());
+            String evidenceToken = InstrumentationRegistry.getArguments().getString("m7RotationEvidenceToken");
+            if (evidenceToken == null) {
+                // Preserve the original marker and behavior for the unchanged M6 entry point.
+                Log.i(BENCH_TAG, "M604_100K_FULL_ROTATION_BENCH=" + summary.toString());
+            } else {
+                for (String frame : KanataM7RotationEvidence.frames(evidenceToken, summary.toString())) {
+                    Log.i(BENCH_TAG, frame);
+                }
+            }
 
             assertTrue("Cold full 100k rotation exceeded 120s: " + coldTotalMs + "ms", coldTotalMs <= ROTATION_THRESHOLD_MS);
             assertTrue("Warm full 100k rotation exceeded 120s: " + warmTotalMs + "ms", warmTotalMs <= ROTATION_THRESHOLD_MS);
