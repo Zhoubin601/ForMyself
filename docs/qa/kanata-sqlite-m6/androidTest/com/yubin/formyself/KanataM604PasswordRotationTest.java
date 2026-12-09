@@ -10,6 +10,8 @@ import android.util.Log;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
+import com.yubin.formyself.KanataDurableTxControl.RotationHeadBinding;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.After;
@@ -156,7 +158,7 @@ public class KanataM604PasswordRotationTest {
 
         // Cleanup before FINALIZED MUST be strictly refused!
         try {
-            KanataM6RestoreBridgePlugin.executeCleanupRotationRetired(ctx, controlRoot, txnId, "target", kb);
+            KanataM6RestoreBridgePlugin.executeCleanupRotationRetired(ctx, controlRoot, currentRotationHead(controlRoot, kb), kb, KanataDurableTxControl.FaultInjector.NONE);
             fail("Expected cleanup before FINALIZED to be rejected");
         } catch (KanataDurableTxControl.TxControlException expected) {
             assertEquals("ROTATION_CLEANUP_BEFORE_FINALIZED", expected.code);
@@ -209,7 +211,7 @@ public class KanataM604PasswordRotationTest {
 
         // 6) CLEANUP + duplicate cleanup idempotency (old slot retired ONLY after FINALIZED; opens writers once complete)
         assertTrue(KanataDurableTxControl.generationDir(controlRoot, gen0Id).exists());
-        JSONObject cln1 = KanataM6RestoreBridgePlugin.executeCleanupRotationRetired(ctx, controlRoot, txnId, "target", kb);
+        JSONObject cln1 = KanataM6RestoreBridgePlugin.executeCleanupRotationRetired(ctx, controlRoot, currentRotationHead(controlRoot, kb), kb, KanataDurableTxControl.FaultInjector.NONE);
         assertTrue(cln1.getBoolean("cleaned"));
         assertTrue(cln1.getBoolean("retiredGenerationRemoved"));
         assertFalse(cln1.getBoolean("blocked"));
@@ -222,7 +224,7 @@ public class KanataM604PasswordRotationTest {
         assertNotNull(afterCleanupLease);
         afterCleanupLease.release();
 
-        JSONObject cln2 = KanataM6RestoreBridgePlugin.executeCleanupRotationRetired(ctx, controlRoot, txnId, "target", kb);
+        JSONObject cln2 = KanataM6RestoreBridgePlugin.executeCleanupRotationRetired(ctx, controlRoot, currentRotationHead(controlRoot, kb), kb, KanataDurableTxControl.FaultInjector.NONE);
         assertTrue(cln2.getBoolean("cleaned"));
         assertFalse(cln2.getBoolean("retiredGenerationRemoved"));
 
@@ -274,7 +276,7 @@ public class KanataM604PasswordRotationTest {
         }
 
         JSONObject recA = KanataM6RestoreBridgePlugin.executeRecoverRotationAuthoritative(
-                ctx, controlRoot, OLD_PW, "recover-wrong-pw", kb);
+                ctx, controlRoot, OLD_PW, currentRotationHead(controlRoot, kb), "recover-wrong-pw", kb);
         assertTrue(recA.getBoolean("recovered"));
         assertEquals("previous", recA.getString("convergedDirection"));
         assertEquals(gen0Id, recA.getString("activeGenerationId"));
@@ -304,7 +306,7 @@ public class KanataM604PasswordRotationTest {
             assertTrue(expected.getMessage() != null && expected.getMessage().contains("INJECTED_ROTATION_ENVELOPE_WRITE_FAILED"));
         }
         JSONObject recB = KanataM6RestoreBridgePlugin.executeRecoverRotationAuthoritative(
-                ctx, controlRoot, OLD_PW, "recover-env-fail", kb);
+                ctx, controlRoot, OLD_PW, currentRotationHead(controlRoot, kb), "recover-env-fail", kb);
         assertEquals("previous", recB.getString("convergedDirection"));
         assertEquals(gen0Id, recB.getString("activeGenerationId"));
 
@@ -334,7 +336,7 @@ public class KanataM604PasswordRotationTest {
             assertFalse(expected.code.isEmpty());
         }
         JSONObject recC = KanataM6RestoreBridgePlugin.executeRecoverRotationAuthoritative(
-                ctx, controlRoot, OLD_PW, "recover-rv-fail", kb);
+                ctx, controlRoot, OLD_PW, currentRotationHead(controlRoot, kb), "recover-rv-fail", kb);
         assertEquals("previous", recC.getString("convergedDirection"));
         assertEquals(gen0Id, recC.getString("activeGenerationId"));
         assertTrue(KanataM6GenerationStore.verifyRecoveryPassword(controlRoot, OLD_PW));
@@ -454,7 +456,7 @@ public class KanataM604PasswordRotationTest {
                 "rotation-control-cleanup", "M604ExclTestPrefs", false,
                 android.content.SharedPreferences.Editor::clear);
         JSONObject rec = KanataM6RestoreBridgePlugin.executeRecoverRotationAuthoritative(
-                ctx, controlRoot, OLD_PW, "recover-excl", kb);
+                ctx, controlRoot, OLD_PW, currentRotationHead(controlRoot, kb), "recover-excl", kb);
         assertTrue(rec.getBoolean("recovered"));
         assertEquals("previous", rec.getString("convergedDirection"));
     }
@@ -493,7 +495,7 @@ public class KanataM604PasswordRotationTest {
 
         try {
             KanataM6RestoreBridgePlugin.executeRecoverRotationAuthoritative(
-                    ctx, controlRoot, OLD_PW, "attacker-new-owner", kb);
+                    ctx, controlRoot, OLD_PW, currentRotationHead(controlRoot, kb), "attacker-new-owner", kb);
             fail("Expected RECOVERY_VERIFIER_TARGET_MISSING when target verifier is deleted under DECISION(target)");
         } catch (KanataDurableTxControl.TxControlException expected) {
             assertEquals("RECOVERY_VERIFIER_TARGET_MISSING", expected.code);
@@ -659,7 +661,7 @@ public class KanataM604PasswordRotationTest {
 
                 try {
                     KanataM6RestoreBridgePlugin.executeRecoverRotationAuthoritative(
-                            ctx, subRoot, OLD_PW, "attacker-takeover", kb);
+                            ctx, subRoot, OLD_PW, currentRotationHead(subRoot, kb), "attacker-takeover", kb);
                     fail("Expected TX_CONTROL_SCOPE_INVALID on recoverRotationAuthoritative mode=" + forgedModes[i]);
                 } catch (KanataDurableTxControl.TxControlException expected) {
                     assertEquals("TX_CONTROL_SCOPE_INVALID", expected.code);
@@ -685,7 +687,7 @@ public class KanataM604PasswordRotationTest {
 
                 try {
                     KanataM6RestoreBridgePlugin.executeCleanupRotationRetired(
-                            ctx, subRoot, forgedTxnId, "target", kb);
+                            ctx, subRoot, currentRotationHead(subRoot, kb), kb, KanataDurableTxControl.FaultInjector.NONE);
                     fail("Expected TX_CONTROL_SCOPE_INVALID on cleanupRotationRetired");
                 } catch (KanataDurableTxControl.TxControlException expected) {
                     assertEquals("TX_CONTROL_SCOPE_INVALID", expected.code);
@@ -900,7 +902,7 @@ public class KanataM604PasswordRotationTest {
                 prep.getString("preparedDigest"), KanataDurableTxControl.DIR_TARGET,
                 OLD_PW, kb, KanataDurableTxControl.FaultInjector.NONE);
         KanataM6RestoreBridgePlugin.executeRecoverRotationAuthoritative(
-                ctx, controlRoot, NEW_PW, "takeover-recovery-owner", kb);
+                ctx, controlRoot, NEW_PW, currentRotationHead(controlRoot, kb), "takeover-recovery-owner", kb);
 
         KanataDurableTxControl.AuthoritativeState takenOver = KanataDurableTxControl.probe(
                 ctx, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
@@ -948,8 +950,8 @@ public class KanataM604PasswordRotationTest {
 
         // Complete cleanup confirmation for remaining JS participants -> unlocks cleanly!
         KanataM6RestoreBridgePlugin.executeConfirmRotationCleanup(
-                ctx, controlRoot, txnId, "takeover-recovery-owner", takenOver.headRecord.epoch,
-                Arrays.asList("auth", "passwords", "chat"), false, kb, KanataDurableTxControl.FaultInjector.NONE);
+                ctx, controlRoot, new RotationHeadBinding(takenOver.headRecord),
+                Arrays.asList("auth", "passwords", "chat"), kb, KanataDurableTxControl.FaultInjector.NONE);
         assertEquals(KanataDurableWriterCoordinator.AdmissionState.OPEN,
                 KanataDurableWriterCoordinator.getAdmissionState());
         assertNotEquals(gen0Id, KanataM6GenerationStore.openAuthoritativeActiveGeneration(ctx, controlRoot, NEW_PW, kb).activeGenerationId);
@@ -975,6 +977,17 @@ public class KanataM604PasswordRotationTest {
     public void m604_08_r302_finalizedCleanupBarrierAndPersistentFaults() throws Exception {
         KanataDurableTxControl.KeyBackend kb = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
         KanataDurableTxControl.AuthoritativeState init = initSeededControlRoot(20);
+        assertFalse(init.blocked);
+        assertEquals(1, readStoredHead().getInt("protocolVersion"));
+        // An authenticated v2 tag must not turn a normal v1 genesis into a supported rotation head.
+        writeFixtureHeadVersion(kb, init.installation.installationId, 2);
+        KanataDurableTxControl.AuthoritativeState mismatched = KanataDurableTxControl.probe(
+                ctx, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+        assertTrue(mismatched.blocked);
+        assertEquals("TX_CONTROL_HEAD_RECORD_MISMATCH", mismatched.reasonCode);
+        assertNull(mismatched.headRecord);
+        writeFixtureHeadVersion(kb, init.installation.installationId, 1);
+
         String txnId = "rot-r302-01";
         String ownerId = "owner-r302-01";
         long epoch = init.headRecord.epoch + 1L;
@@ -1004,16 +1017,32 @@ public class KanataM604PasswordRotationTest {
                         .put("targetArchiveKeys", new JSONArray()))
                 .put("auth", new JSONObject().put("previousDigest", hex1).put("targetDigest", hex2));
 
+        KanataDurableWriterCoordinator.AdmissionState admissionBeforeRejection =
+                KanataDurableWriterCoordinator.getAdmissionState();
+        try {
+            KanataM6RestoreBridgePlugin.executeBeginRotationGateAndDrain(
+                    ctx, controlRoot, txnId, ownerId, epoch, init.headRecord.sequence, init.headRecord.recordDigest,
+                    Collections.singletonList("auth"), "{}", kb, KanataDurableTxControl.FaultInjector.NONE);
+            fail("A Native rotation cannot omit its Native cleanup participant");
+        } catch (KanataDurableTxControl.TxControlException expected) {
+            assertEquals("CAS_ROTATION_NATIVE_PARTICIPANT_REQUIRED", expected.code);
+        }
+        assertEquals(admissionBeforeRejection,
+                KanataDurableWriterCoordinator.getAdmissionState());
+
         KanataDurableTxControl.ControlRecord gated = KanataM6RestoreBridgePlugin.executeBeginRotationGateAndDrain(
                 ctx, controlRoot, txnId, ownerId, epoch, init.headRecord.sequence, init.headRecord.recordDigest,
                 fullParts, gatePayload.toString(), kb, KanataDurableTxControl.FaultInjector.NONE);
+        assertR1RejectsStoredHeadVersion();
         JSONObject prep = KanataM6RestoreBridgePlugin.executePrepareRotationTransaction(
                 ctx, controlRoot, txnId, ownerId, epoch, gated.sequence, gated.recordDigest,
                 OLD_PW, NEW_PW, prepPayload.toString(), kb, KanataDurableTxControl.FaultInjector.NONE);
+        assertR1RejectsStoredHeadVersion();
         KanataDurableTxControl.ControlRecord decided = KanataM6RestoreBridgePlugin.executeCommitRotationDecision(
                 ctx, controlRoot, txnId, ownerId, epoch, prep.getLong("sequence"), prep.getString("recordDigest"),
                 prep.getString("preparedDigest"), KanataDurableTxControl.DIR_TARGET,
                 OLD_PW, kb, KanataDurableTxControl.FaultInjector.NONE);
+        assertR1RejectsStoredHeadVersion();
         KanataM6RestoreBridgePlugin.executeApplyRotationTarget(
                 ctx, controlRoot, txnId, ownerId, epoch, NEW_PW, kb, KanataDurableTxControl.FaultInjector.NONE);
         JSONObject fin = KanataM6RestoreBridgePlugin.executeFinalizeRotationTransaction(
@@ -1021,6 +1050,49 @@ public class KanataM604PasswordRotationTest {
                 decided.preparedDigest, NEW_PW, kb, KanataDurableTxControl.FaultInjector.NONE);
         assertTrue(fin.getBoolean("blocked"));
         assertEquals("PENDING", fin.getString("cleanupStatus"));
+        assertR1RejectsStoredHeadVersion();
+
+        // Simulate the head produced by the previous candidate using the same authenticated immutable record.
+        writeFixtureHeadVersion(kb, init.installation.installationId, 1);
+        KanataDurableTxControl.FaultInjector beforeMigrationRename = new KanataDurableTxControl.FaultInjector() {
+            @Override
+            public void beforeRename(String label) throws IOException {
+                if ("head".equals(label)) throw new IOException("INJECTED_HEAD_ADOPTION_RENAME");
+            }
+        };
+        KanataDurableTxControl.AuthoritativeState beforeRename = KanataDurableTxControl.probe(
+                ctx, controlRoot, kb, beforeMigrationRename);
+        assertTrue(beforeRename.blocked);
+        assertEquals("DURABILITY_UNCONFIRMED", beforeRename.reasonCode);
+        assertNull(beforeRename.headRecord);
+        assertEquals(1, readStoredHead().getInt("protocolVersion"));
+
+        KanataDurableTxControl.FaultInjector afterMigrationRename = new KanataDurableTxControl.FaultInjector() {
+            @Override
+            public void beforeParentDirFsync(String label) throws IOException {
+                if ("head".equals(label)) throw new IOException("INJECTED_HEAD_ADOPTION_DIR_FSYNC");
+            }
+        };
+        KanataDurableTxControl.AuthoritativeState afterRename = KanataDurableTxControl.probe(
+                ctx, controlRoot, kb, afterMigrationRename);
+        assertTrue(afterRename.blocked);
+        assertEquals("DURABILITY_UNCONFIRMED", afterRename.reasonCode);
+        assertNull(afterRename.headRecord);
+        assertR1RejectsStoredHeadVersion();
+
+        KanataDurableWriterCoordinator.resetForSyntheticTest();
+        KanataDurableTxControl.AuthoritativeState adopted = KanataDurableTxControl.probe(
+                ctx, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+        assertTrue(adopted.blocked);
+        assertEquals("BLOCKED_FINALIZED_CLEANUP_PENDING", adopted.recoveryAction);
+        assertEquals(fin.getString("txnId"), adopted.headRecord.txnId);
+        assertEquals(fin.getString("ownerId"), adopted.headRecord.ownerId);
+        assertEquals(fin.getLong("epoch"), adopted.headRecord.epoch);
+        assertEquals(fin.getLong("sequence"), adopted.headRecord.sequence);
+        assertEquals(fin.getString("recordDigest"), adopted.headRecord.recordDigest);
+        assertEquals(KanataDurableTxControl.DIR_TARGET, adopted.headRecord.decisionDirection);
+        assertEquals(1, adopted.headRecord.protocolVersion);
+        assertEquals(1, adopted.installation.protocolVersion);
 
         // 1) During FINALIZED + CLEANUP_PENDING: ordinary writes MUST FAIL CLOSED while bound OP_EXCLUSIVE_TX_WRITE SUCCEEDS!
         assertNull(KanataDurableWriterCoordinator.tryAcquireLease(ctx, controlRoot, "blocked-during-cleanup"));
@@ -1039,22 +1111,85 @@ public class KanataM604PasswordRotationTest {
                 ctx, controlRoot, txnId, ownerId, epoch, "cleanup-clear", "M604R302Prefs", false,
                 android.content.SharedPreferences.Editor::clear);
 
+        RotationHeadBinding pending = currentRotationHead(controlRoot, kb);
+        for (String participant : Arrays.asList("kanata-sqlite", "not-registered")) {
+            try {
+                KanataM6RestoreBridgePlugin.executeConfirmRotationCleanup(
+                        ctx, controlRoot, pending, Arrays.asList("auth", participant), kb,
+                        KanataDurableTxControl.FaultInjector.NONE);
+                fail("Only registered JS participants may be acknowledged by the cross-layer endpoint");
+            } catch (KanataDurableTxControl.TxControlException expected) {
+                assertEquals("kanata-sqlite".equals(participant)
+                        ? "CAS_CLEANUP_NATIVE_PARTICIPANT" : "CAS_CLEANUP_PARTICIPANT_INVALID", expected.code);
+            }
+        }
+        RotationHeadBinding[] staleBindings = {
+                new RotationHeadBinding("another-rotation", ownerId, epoch, pending.sequence, pending.recordDigest),
+                new RotationHeadBinding(txnId, "stale-owner", epoch, pending.sequence, pending.recordDigest),
+                new RotationHeadBinding(txnId, ownerId, epoch - 1, pending.sequence, pending.recordDigest),
+                new RotationHeadBinding(txnId, ownerId, epoch, pending.sequence - 1, pending.recordDigest),
+                new RotationHeadBinding(txnId, ownerId, epoch, pending.sequence, "stale-digest"),
+        };
+        String[] errors = {"CAS_TXN_MISMATCH", "CAS_OWNER_OR_EPOCH_MISMATCH",
+                "CAS_OWNER_OR_EPOCH_MISMATCH", "CAS_SEQUENCE_MISMATCH", "CAS_DIGEST_MISMATCH"};
+        for (int i = 0; i < staleBindings.length; i++) {
+            try {
+                KanataM6RestoreBridgePlugin.executeConfirmRotationCleanup(
+                        ctx, controlRoot, staleBindings[i], Collections.singletonList("auth"), kb,
+                        KanataDurableTxControl.FaultInjector.NONE);
+                fail("Cleanup must reject stale binding " + i);
+            } catch (KanataDurableTxControl.TxControlException expected) {
+                assertEquals(errors[i], expected.code);
+            }
+            try {
+                KanataM6RestoreBridgePlugin.executeRecoverRotationAuthoritative(
+                        ctx, controlRoot, NEW_PW, staleBindings[i], "recovery-owner", kb);
+                fail("Recovery takeover must reject stale binding " + i);
+            } catch (KanataDurableTxControl.TxControlException expected) {
+                assertEquals(errors[i], expected.code);
+            }
+        }
+        assertEquals(pending.recordDigest, currentRotationHead(controlRoot, kb).recordDigest);
+        assertTrue(KanataM6GenerationStore.targetRecoveryVerifierFile(controlRoot, txnId).isFile());
+
+        // Losing durability during the Native deletion must not confirm the participant or reopen.
+        KanataDurableTxControl.FaultInjector nativeFault = new KanataDurableTxControl.FaultInjector() {
+            @Override
+            public void beforeParentDirFsync(String label) throws IOException {
+                if ("rotation-retired-verifier".equals(label)) throw new IOException("INJECTED_NATIVE_RETIRE_SYNC");
+            }
+        };
+        try {
+            KanataM6RestoreBridgePlugin.executeCleanupRotationRetired(ctx, controlRoot, pending, kb, nativeFault);
+            fail("Native cleanup must propagate failed verifier-directory fsync");
+        } catch (KanataDurableTxControl.TxControlException expected) {
+            assertEquals("TX_NATIVE_CLEANUP_FAILED", expected.code);
+        }
+        KanataDurableWriterCoordinator.resetForSyntheticTest();
+        KanataDurableTxControl.AuthoritativeState afterNativeFault = KanataDurableTxControl.probe(
+                ctx, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+        assertTrue(afterNativeFault.blocked);
+        assertTrue(afterNativeFault.headRecord.cleanupPendingParticipants.contains("kanata-sqlite"));
+        assertEquals(pending.recordDigest, afterNativeFault.headRecord.recordDigest);
+        assertNull(KanataDurableWriterCoordinator.tryAcquireLease(ctx, controlRoot, "blocked-after-native-fault"));
+
         // 2) Native cleanupRetired confirms ONLY 'kanata-sqlite'; partial JS confirm ('chat', 'auth') keeps 'passwords' PENDING!
-        JSONObject sqlCln = KanataM6RestoreBridgePlugin.executeCleanupRotationRetired(ctx, controlRoot, txnId, "target", kb);
+        JSONObject sqlCln = KanataM6RestoreBridgePlugin.executeCleanupRotationRetired(ctx, controlRoot, currentRotationHead(controlRoot, kb), kb, KanataDurableTxControl.FaultInjector.NONE);
         assertTrue(sqlCln.getBoolean("blocked"));
         assertEquals("PENDING", sqlCln.getString("cleanupStatus"));
 
         JSONObject partCln = KanataM6RestoreBridgePlugin.executeConfirmRotationCleanup(
-                ctx, controlRoot, txnId, ownerId, epoch, Arrays.asList("chat", "auth"), false,
+                ctx, controlRoot, currentRotationHead(controlRoot, kb), Arrays.asList("chat", "auth"),
                 kb, KanataDurableTxControl.FaultInjector.NONE);
         assertTrue(partCln.getBoolean("blocked"));
         assertFalse(partCln.getBoolean("ready"));
         assertEquals("PENDING", partCln.getString("cleanupStatus"));
+        assertR1RejectsStoredHeadVersion();
         assertEquals(KanataDurableWriterCoordinator.AdmissionState.CLOSED,
                 KanataDurableWriterCoordinator.getAdmissionState());
 
-        // 3) Real Native control write & fsync & rename fault injection during final confirmRotationCleanup(["passwords"]):
-        String[] faultPoints = new String[] { "write", "fsync", "rename" };
+        // 3) Native control fault injection during durable confirmation of the last JS participant:
+        String[] faultPoints = new String[] { "write", "fsync", "rename", "dir-fsync", "readback" };
         for (String fp : faultPoints) {
             KanataDurableTxControl.FaultInjector inj = new KanataDurableTxControl.FaultInjector() {
                 @Override
@@ -1075,10 +1210,23 @@ public class KanataM604PasswordRotationTest {
                         throw new IOException("INJECTED_CONFIRM_RENAME_" + fp);
                     }
                 }
+
+                @Override
+                public void beforeParentDirFsync(String targetLabel) throws IOException {
+                    if ("dir-fsync".equals(fp) && "head".equals(targetLabel)) {
+                        throw new IOException("INJECTED_CONFIRM_DIR_FSYNC");
+                    }
+                }
+                @Override
+                public void afterRenameBeforeReadback(String targetLabel) throws IOException {
+                    if ("readback".equals(fp) && "head".equals(targetLabel)) {
+                        throw new IOException("INJECTED_CONFIRM_READBACK");
+                    }
+                }
             };
             try {
                 KanataM6RestoreBridgePlugin.executeConfirmRotationCleanup(
-                        ctx, controlRoot, txnId, ownerId, epoch, Collections.singletonList("passwords"), false, kb, inj);
+                        ctx, controlRoot, currentRotationHead(controlRoot, kb), Collections.singletonList("passwords"), kb, inj);
                 fail("Expected injected fault during confirmRotationCleanup fp=" + fp);
             } catch (KanataDurableTxControl.TxControlException expected) {
                 assertFalse(expected.code.isEmpty());
@@ -1088,17 +1236,27 @@ public class KanataM604PasswordRotationTest {
             assertTrue(midProbe.blocked);
             assertEquals(KanataDurableTxControl.CLEANUP_PENDING, midProbe.headRecord.cleanupStatus);
             assertEquals("BLOCKED_FINALIZED_CLEANUP_PENDING", midProbe.recoveryAction);
+            assertR1RejectsStoredHeadVersion();
             assertEquals(KanataDurableWriterCoordinator.AdmissionState.CLOSED,
                     KanataDurableWriterCoordinator.getAdmissionState());
         }
 
+        try {
+            KanataM6RestoreBridgePlugin.executeRecoverRotationAuthoritative(
+                    ctx, controlRoot, NEW_PW, pending, "stale-recovery-owner", kb);
+            fail("A version from before partial cleanup must not take ownership");
+        } catch (KanataDurableTxControl.TxControlException expected) {
+            assertEquals("CAS_SEQUENCE_MISMATCH", expected.code);
+        }
+
         // 4) Once fault clears, idempotent retry confirms 'passwords' -> COMPLETE & OPEN & READY across repeated cold probes!
         JSONObject done = KanataM6RestoreBridgePlugin.executeConfirmRotationCleanup(
-                ctx, controlRoot, txnId, ownerId, epoch, Collections.singletonList("passwords"), false,
+                ctx, controlRoot, currentRotationHead(controlRoot, kb), Collections.singletonList("passwords"),
                 kb, KanataDurableTxControl.FaultInjector.NONE);
         assertFalse(done.getBoolean("blocked"));
         assertTrue(done.getBoolean("ready"));
         assertEquals("COMPLETE", done.getString("cleanupStatus"));
+        assertEquals("Completed rotations restore a v1 head", 1, readStoredHead().getInt("protocolVersion"));
         assertEquals(KanataDurableWriterCoordinator.AdmissionState.OPEN,
                 KanataDurableWriterCoordinator.getAdmissionState());
 
@@ -1110,6 +1268,28 @@ public class KanataM604PasswordRotationTest {
             assertEquals("READY", cold.recoveryAction);
             assertEquals(KanataDurableTxControl.CLEANUP_COMPLETE, cold.headRecord.cleanupStatus);
         }
+    }
+
+    private JSONObject readStoredHead() throws Exception {
+        File file = new File(controlRoot, "head.json");
+        byte[] raw = KanataM6SchemeCExporter.readSmallFileBounded(file, 4096);
+        JSONObject envelope = new JSONObject(new String(raw, StandardCharsets.UTF_8));
+        return new JSONObject(new String(Base64.decode(envelope.getString("canonical"), Base64.NO_WRAP),
+                StandardCharsets.UTF_8));
+    }
+
+    private void assertR1RejectsStoredHeadVersion() throws Exception {
+        // R1's authenticated head check at 8f2dfbe requires MIN_SUPPORTED_VERSION == MAX_SUPPORTED_VERSION == 1.
+        assertEquals("An unfinished rotation must publish a head outside R1's supported range",
+                2, readStoredHead().getInt("protocolVersion"));
+    }
+
+    private void writeFixtureHeadVersion(
+            KanataDurableTxControl.KeyBackend kb, String installationId, int version) throws Exception {
+        JSONObject head = readStoredHead().put("protocolVersion", version);
+        KanataDurableTxControl.writeAtomicDurableVerified(new File(controlRoot, "head.json"),
+                buildSignedTestEnvelope(kb, hmacAlias, installationId, "head", head), "test-head-fixture",
+                KanataDurableTxControl.FaultInjector.NONE);
     }
 
     private static String writeSignedTestRecordAndHead(
@@ -1213,7 +1393,7 @@ public class KanataM604PasswordRotationTest {
                 ctx, controlRoot, txnId, ownerId, decided.epoch,
                 decided.sequence, decided.recordDigest, decided.preparedDigest,
                 toPw, kb, KanataDurableTxControl.FaultInjector.NONE);
-        KanataM6RestoreBridgePlugin.executeCleanupRotationRetired(ctx, controlRoot, txnId, "target", kb);
+        KanataM6RestoreBridgePlugin.executeCleanupRotationRetired(ctx, controlRoot, currentRotationHead(controlRoot, kb), kb, KanataDurableTxControl.FaultInjector.NONE);
         long finalizeCleanupMs = SystemClock.elapsedRealtime() - tFinStart;
 
         long totalMs = SystemClock.elapsedRealtime() - t0;
@@ -1259,4 +1439,9 @@ public class KanataM604PasswordRotationTest {
         }
         f.delete();
     }
+    private RotationHeadBinding currentRotationHead(File root, KanataDurableTxControl.KeyBackend kb)
+            throws KanataDurableTxControl.TxControlException {
+        return new RotationHeadBinding(KanataDurableTxControl.probe(ctx, root, kb, KanataDurableTxControl.FaultInjector.NONE).headRecord);
+    }
+
 }

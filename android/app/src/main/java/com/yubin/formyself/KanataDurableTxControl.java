@@ -63,6 +63,8 @@ public final class KanataDurableTxControl {
     public static final int PROTOCOL_VERSION = 1;
     public static final int MIN_SUPPORTED_VERSION = 1;
     public static final int MAX_SUPPORTED_VERSION = 1;
+    // Head-only version. Installation, immutable records, and MAC domains stay at v1.
+    private static final int UNFINISHED_SYNTHETIC_ROTATION_HEAD_VERSION = 2;
 
     public static final String STATE_GATE = "GATE";
     public static final String STATE_PREPARED = "PREPARED";
@@ -79,6 +81,9 @@ public final class KanataDurableTxControl {
 
     public static final String ROTATION_TX_KIND = "kanata-master-password-rotation";
     public static final String ROTATION_TX_SCOPE = "master-password-rotation-v1";
+    public static final String NATIVE_ROTATION_PARTICIPANT = "kanata-sqlite";
+
+    private static final String LEGACY_TARGET_VERIFIER = "recovery-verifier-target.json";
 
     public static boolean isValidCleanupStatus(String status) {
         return CLEANUP_NONE.equals(status)
@@ -1300,8 +1305,7 @@ public final class KanataDurableTxControl {
                     "");
 
             String genesisDigest = persistImmutableRecordLocked(controlRoot, kb, fi, hmacAlias, installationId, genesis);
-            persistAuthoritativeHeadLocked(controlRoot, kb, fi, hmacAlias, installationId,
-                    0L, genesisDigest, activeGenId, nowMs);
+            persistAuthoritativeHeadLocked(controlRoot, kb, fi, hmacAlias, genesis, genesisDigest);
 
             return probeLocked(context, controlRoot, kb, fi);
         } catch (TxControlException e) {
@@ -1418,6 +1422,9 @@ public final class KanataDurableTxControl {
                     throw new TxControlException("CAS_TXN_MISMATCH", "Transaction ID mismatch");
                 }
                 if (allowOwnerTakeover) {
+                    if (ROTATION_TX_KIND.equals(cur.kind) && cur.epoch != expectedEpoch) {
+                        throw new TxControlException("CAS_OWNER_OR_EPOCH_MISMATCH", "Rotation takeover epoch changed");
+                    }
                     if (takeoverNewEpoch <= cur.epoch) {
                         throw new TxControlException("CAS_EPOCH_STALE",
                                 "Takeover epoch must strictly exceed current epoch " + cur.epoch);
@@ -1528,6 +1535,11 @@ public final class KanataDurableTxControl {
                         throw new TxControlException("CAS_ROTATION_PARTICIPANTS_REQUIRED",
                                 "Rotation transaction requires non-empty participants");
                     }
+                    if ((gateTransition || cur.participants.contains(NATIVE_ROTATION_PARTICIPANT))
+                            && !resolvedParticipants.contains(NATIVE_ROTATION_PARTICIPANT)) {
+                        throw new TxControlException("CAS_ROTATION_NATIVE_PARTICIPANT_REQUIRED",
+                                "Native cleanup must be bound to the rotation transaction");
+                    }
                 }
                 resolvedInputDigest = gateTransition
                         ? (inputDigest != null ? inputDigest : "")
@@ -1609,8 +1621,7 @@ public final class KanataDurableTxControl {
 
             // 3) Atomically install authoritative head (sole linearization point) + fsync + rename + dir fsync + readback.
             persistAuthoritativeHeadLocked(
-                    controlRoot, kb, fi, current.installation.hmacKeyAlias, current.installation.installationId,
-                    nextSeq, nextDigest, resolvedActiveGen, nowMs);
+                    controlRoot, kb, fi, current.installation.hmacKeyAlias, nextRecord, nextDigest);
 
             return new ControlRecord(
                     nextRecord.protocolVersion,
@@ -1646,189 +1657,232 @@ public final class KanataDurableTxControl {
         }
     }
 
-    /**
-     * Persist monotonic, HMAC-authenticated cross-layer cleanup progress for a FINALIZED rotation
-     * transaction under control.lock. Only clears CLEANUP_PENDING -> CLEANUP_COMPLETE when EVERY
-     * registered participant has been durably confirmed.
-     */
+    /** The exact authenticated head a rotation caller observed before doing any work. */
+    public static final class RotationHeadBinding {
+        public final String txnId;
+        public final String ownerId;
+        public final long epoch;
+        public final long sequence;
+        public final String recordDigest;
+
+        public RotationHeadBinding(String txnId, String ownerId, long epoch, long sequence, String recordDigest) {
+            this.txnId = txnId;
+            this.ownerId = ownerId;
+            this.epoch = epoch;
+            this.sequence = sequence;
+            this.recordDigest = recordDigest;
+        }
+
+        public RotationHeadBinding(ControlRecord record) {
+            this(record.txnId, record.ownerId, record.epoch, record.sequence, record.recordDigest);
+        }
+
+        public void requireMatch(ControlRecord current) throws TxControlException {
+            if (!current.txnId.equals(txnId)) {
+                throw new TxControlException("CAS_TXN_MISMATCH", "Rotation transaction identity changed");
+            }
+            if (!current.ownerId.equals(ownerId) || current.epoch != epoch) {
+                throw new TxControlException("CAS_OWNER_OR_EPOCH_MISMATCH", "Rotation owner or epoch changed");
+            }
+            if (current.sequence != sequence) {
+                throw new TxControlException("CAS_SEQUENCE_MISMATCH", "Rotation head sequence changed");
+            }
+            if (!current.recordDigest.equals(recordDigest)) {
+                throw new TxControlException("CAS_DIGEST_MISMATCH", "Rotation head digest changed");
+            }
+        }
+    }
+
+    private static ControlRecord requireRotationCleanupHead(
+            AuthoritativeState current, RotationHeadBinding expected) throws TxControlException {
+        if (!current.initialized || current.headRecord == null) {
+            throw new TxControlException("TX_CONTROL_CORRUPT", "Cannot clean an unreadable control root");
+        }
+        ControlRecord cur = current.headRecord;
+        requireValidTransactionScope(cur.kind, cur.scope);
+        if (!current.legacyInventory.clean) {
+            throw new TxControlException("LEGACY_NEW_CONFLICT", "Cannot clean while legacy restore artifacts exist");
+        }
+        if (!ROTATION_TX_KIND.equals(cur.kind) || !STATE_FINALIZED.equals(cur.state)) {
+            throw new TxControlException("ROTATION_CLEANUP_BEFORE_FINALIZED",
+                    "Cleanup requires a FINALIZED rotation");
+        }
+        if (!"BLOCKED_FINALIZED_CLEANUP_PENDING".equals(current.recoveryAction)
+                && !"READY".equals(current.recoveryAction)) {
+            throw new TxControlException(current.reasonCode, "Cannot clean an invalid rotation head");
+        }
+        expected.requireMatch(cur);
+        if (!DIR_PREVIOUS.equals(cur.decisionDirection) && !DIR_TARGET.equals(cur.decisionDirection)) {
+            throw new TxControlException("TX_CONTROL_CLEANUP_STATE_INVALID", "Rotation cleanup requires a persisted direction");
+        }
+        return cur;
+    }
+
+    /** JS may acknowledge only the cross-layer participants it owns, at the exact current head. */
     public static ControlRecord confirmCleanupParticipants(
-            Context context,
-            File controlRoot,
-            String expectedTxnId,
-            String ownerId,
-            long expectedEpoch,
-            long expectedSeq,
-            String expectedDigest,
-            List<String> newlyCompletedParticipants,
-            boolean allowOwnerTakeover,
-            long takeoverNewEpoch,
-            KeyBackend keyBackend,
-            FaultInjector faults) throws TxControlException {
-        FaultInjector fi = faults != null ? faults : FaultInjector.NONE;
+            Context context, File controlRoot, RotationHeadBinding expected,
+            List<String> newlyCompletedParticipants, KeyBackend keyBackend, FaultInjector faults) throws TxControlException {
         KeyBackend kb = keyBackend != null ? keyBackend : AndroidKeyStoreBackend.INSTANCE;
-
+        FaultInjector fi = faults != null ? faults : FaultInjector.NONE;
         try (StableControlLock ignored = acquireControlLock(controlRoot)) {
-            AuthoritativeState current = probeLocked(context, controlRoot, kb, fi);
-            if (!current.initialized || current.installation == null || current.headRecord == null) {
-                throw new TxControlException("TX_CONTROL_CORRUPT",
-                        "Cannot confirm cleanup on uninitialized or corrupt control root: " + current.reasonCode);
-            }
-            if (!current.legacyInventory.clean) {
-                throw new TxControlException("LEGACY_NEW_CONFLICT",
-                        "Cannot confirm cleanup while legacy restore artifacts exist: " + current.legacyInventory.status);
-            }
-            ControlRecord cur = current.headRecord;
-            if (!STATE_FINALIZED.equals(cur.state) || !ROTATION_TX_KIND.equals(cur.kind)) {
-                throw new TxControlException("CAS_STATE_DRIFT",
-                        "Cleanup confirmation requires FINALIZED rotation transaction, current=" + cur.state);
-            }
-            requireValidTransactionScope(cur.kind, cur.scope);
-            if (!isValidCleanupStatus(cur.cleanupStatus)
-                    || (!CLEANUP_PENDING.equals(cur.cleanupStatus) && !CLEANUP_COMPLETE.equals(cur.cleanupStatus))) {
-                throw new TxControlException("TX_CONTROL_CLEANUP_STATE_INVALID",
-                        "Invalid cleanup status on FINALIZED rotation head: " + cur.cleanupStatus);
-            }
-            if (!cur.txnId.equals(expectedTxnId)) {
-                throw new TxControlException("CAS_TXN_MISMATCH", "Transaction ID mismatch during cleanup confirmation");
-            }
-            if (cur.sequence != expectedSeq) {
-                throw new TxControlException("CAS_SEQUENCE_MISMATCH",
-                        "Expected seq " + expectedSeq + " but head is " + cur.sequence);
-            }
-            if (expectedDigest == null || !MessageDigest.isEqual(
-                    expectedDigest.getBytes(StandardCharsets.UTF_8),
-                    cur.recordDigest.getBytes(StandardCharsets.UTF_8))) {
-                throw new TxControlException("CAS_DIGEST_MISMATCH", "Expected head recordDigest mismatch");
-            }
-            if (newlyCompletedParticipants == null || newlyCompletedParticipants.isEmpty()) {
+            AuthoritativeState current = probeLocked(context, controlRoot, kb, FaultInjector.NONE);
+            ControlRecord cur = requireRotationCleanupHead(current, expected);
+            List<String> completed = deduplicateParticipants(newlyCompletedParticipants);
+            if (completed.isEmpty() || !cur.participants.containsAll(completed)) {
                 throw new TxControlException("CAS_CLEANUP_PARTICIPANT_INVALID",
-                        "At least one completed participant is required");
+                        "Cleanup confirmation requires registered participants");
             }
-            List<String> normalizedRequest = deduplicateParticipants(newlyCompletedParticipants);
-            if (normalizedRequest.isEmpty()) {
-                throw new TxControlException("CAS_CLEANUP_PARTICIPANT_INVALID",
-                        "Completed participants list cannot be blank");
+            if (completed.contains(NATIVE_ROTATION_PARTICIPANT)) {
+                throw new TxControlException("CAS_CLEANUP_NATIVE_PARTICIPANT",
+                        "Native rotation cleanup must be performed by Native");
             }
-            Set<String> allowedParticipants = new LinkedHashSet<>(cur.participants);
-            for (String participant : normalizedRequest) {
-                if (!allowedParticipants.contains(participant)) {
-                    throw new TxControlException("CAS_CLEANUP_PARTICIPANT_INVALID",
-                            "Unknown cleanup participant not bound to transaction: " + participant);
-                }
-            }
-            if (allowOwnerTakeover) {
-                if (takeoverNewEpoch <= cur.epoch) {
-                    throw new TxControlException("CAS_EPOCH_STALE",
-                            "Takeover epoch must strictly exceed current epoch " + cur.epoch);
-                }
-            } else if (!cur.ownerId.equals(ownerId) || cur.epoch != expectedEpoch) {
-                throw new TxControlException("CAS_OWNER_OR_EPOCH_MISMATCH",
-                        "Owner/epoch mismatch: expected " + ownerId + "@" + expectedEpoch
-                                + " vs current " + cur.ownerId + "@" + cur.epoch);
-            }
-
-            if (!cur.activeGenerationId.isEmpty()) {
-                GenerationRegistration chosenGen = DIR_TARGET.equals(cur.decisionDirection)
-                        ? cur.targetGeneration : cur.previousGeneration;
-                if (chosenGen != null && !chosenGen.absent) {
-                    verifyGenerationMaterialsOnDisk(controlRoot, chosenGen);
-                }
-            }
-
-            Set<String> mergedDoneSet = new LinkedHashSet<>(cur.cleanupCompletedParticipants);
-            mergedDoneSet.addAll(normalizedRequest);
-            List<String> nextCompleted = new ArrayList<>();
-            List<String> nextPending = new ArrayList<>();
-            for (String p : deduplicateParticipants(cur.participants)) {
-                if (mergedDoneSet.contains(p)) {
-                    nextCompleted.add(p);
-                } else {
-                    nextPending.add(p);
-                }
-            }
-            String nextCleanupStatus = nextPending.isEmpty() ? CLEANUP_COMPLETE : CLEANUP_PENDING;
-            if (CLEANUP_COMPLETE.equals(cur.cleanupStatus)
-                    && nextPending.isEmpty()
-                    && nextCompleted.equals(cur.cleanupCompletedParticipants)
-                    && !allowOwnerTakeover) {
-                return cur;
-            }
-            if (nextCompleted.equals(cur.cleanupCompletedParticipants)
-                    && cur.cleanupStatus.equals(nextCleanupStatus)
-                    && !allowOwnerTakeover) {
-                return cur;
-            }
-
-            String nextOwner = (ownerId != null && !ownerId.isEmpty()) ? ownerId : cur.ownerId;
-            long nextEpoch = allowOwnerTakeover ? takeoverNewEpoch : cur.epoch;
-            long nextSeq = cur.sequence + 1L;
-            long nowMs = System.currentTimeMillis();
-            ControlRecord nextRecord = new ControlRecord(
-                    PROTOCOL_VERSION,
-                    current.installation.installationId,
-                    nextSeq,
-                    cur.txnId,
-                    cur.kind,
-                    cur.scope,
-                    cur.participants,
-                    nextOwner,
-                    nextEpoch,
-                    STATE_FINALIZED,
-                    cur.decisionDirection,
-                    cur.abortOnly,
-                    cur.preparedDigest,
-                    cur.previousGeneration,
-                    cur.targetGeneration,
-                    cur.activeGenerationId,
-                    cur.inputDigest,
-                    cur.payloadId,
-                    cur.payloadOwnerId,
-                    cur.payloadEpoch,
-                    nextCleanupStatus,
-                    nextPending,
-                    nextCompleted,
-                    nextPending.isEmpty() ? "rotation-cleanup-complete" : "rotation-cleanup-partial",
-                    nowMs,
-                    "");
-
-            String nextDigest = persistImmutableRecordLocked(
-                    controlRoot, kb, fi, current.installation.hmacKeyAlias, current.installation.installationId, nextRecord);
-            persistAuthoritativeHeadLocked(
-                    controlRoot, kb, fi, current.installation.hmacKeyAlias, current.installation.installationId,
-                    nextSeq, nextDigest, cur.activeGenerationId, nowMs);
-
-            return new ControlRecord(
-                    nextRecord.protocolVersion,
-                    nextRecord.installationId,
-                    nextRecord.sequence,
-                    nextRecord.txnId,
-                    nextRecord.kind,
-                    nextRecord.scope,
-                    nextRecord.participants,
-                    nextRecord.ownerId,
-                    nextRecord.epoch,
-                    nextRecord.state,
-                    nextRecord.decisionDirection,
-                    nextRecord.abortOnly,
-                    nextRecord.preparedDigest,
-                    nextRecord.previousGeneration,
-                    nextRecord.targetGeneration,
-                    nextRecord.activeGenerationId,
-                    nextRecord.inputDigest,
-                    nextRecord.payloadId,
-                    nextRecord.payloadOwnerId,
-                    nextRecord.payloadEpoch,
-                    nextRecord.cleanupStatus,
-                    nextRecord.cleanupPendingParticipants,
-                    nextRecord.cleanupCompletedParticipants,
-                    nextRecord.progress,
-                    nextRecord.updatedAtMs,
-                    nextDigest);
+            return persistRotationCleanupLocked(controlRoot, current, completed, cur.ownerId, kb, fi);
         } catch (TxControlException e) {
             throw e;
         } catch (Exception e) {
             throw new TxControlException("TX_CLEANUP_CONFIRM_FAILED", "Durable cleanup confirmation failed", e);
         }
+    }
+
+    public static final class NativeRotationCleanupResult {
+        public final ControlRecord record;
+        public final boolean retiredGenerationRemoved;
+        public final boolean targetVerifierRemoved;
+
+        private NativeRotationCleanupResult(
+                ControlRecord record, boolean retiredGenerationRemoved, boolean targetVerifierRemoved) {
+            this.record = record;
+            this.retiredGenerationRemoved = retiredGenerationRemoved;
+            this.targetVerifierRemoved = targetVerifierRemoved;
+        }
+    }
+
+    /** Native recovery may pass a new owner only after authenticating against the bound head. */
+    public static NativeRotationCleanupResult cleanupNativeRotation(
+            Context context, File controlRoot, RotationHeadBinding expected,
+            String authenticatedRecoveryOwner, KeyBackend keyBackend, FaultInjector faults) throws TxControlException {
+        KeyBackend kb = keyBackend != null ? keyBackend : AndroidKeyStoreBackend.INSTANCE;
+        FaultInjector fi = faults != null ? faults : FaultInjector.NONE;
+        try (StableControlLock ignored = acquireControlLock(controlRoot)) {
+            AuthoritativeState current = probeLocked(context, controlRoot, kb, FaultInjector.NONE);
+            ControlRecord cur = requireRotationCleanupHead(current, expected);
+            if (CLEANUP_COMPLETE.equals(cur.cleanupStatus)) {
+                return new NativeRotationCleanupResult(cur, false, false);
+            }
+            GenerationRegistration retired = retiredRotationGeneration(cur);
+            boolean genRemoved = false;
+            if (retired != null && !retired.absent && !retired.generationId.equals(cur.activeGenerationId)) {
+                genRemoved = destroyUnreferencedGeneration(context, controlRoot, retired.generationId, null, kb);
+            }
+            boolean verifierRemoved = deleteRotationVerifier(targetRotationVerifierFile(controlRoot, cur.txnId));
+            verifierRemoved |= deleteRotationVerifier(targetRotationVerifierFile(controlRoot, ""));
+            // Also sync on idempotent retry after an earlier unlink or directory sync failure.
+            fi.beforeParentDirFsync("rotation-retired-verifier");
+            fsyncDirectoryStrict(controlRoot);
+            requireNativeRotationMaterialsRetired(controlRoot, cur);
+
+            List<String> completed = cur.participants.contains(NATIVE_ROTATION_PARTICIPANT)
+                    ? Collections.singletonList(NATIVE_ROTATION_PARTICIPANT) : Collections.emptyList();
+            String nextOwner = authenticatedRecoveryOwner == null || authenticatedRecoveryOwner.isEmpty()
+                    ? cur.ownerId : authenticatedRecoveryOwner;
+            ControlRecord updated = persistRotationCleanupLocked(controlRoot, current, completed, nextOwner, kb, fi);
+            return new NativeRotationCleanupResult(updated, genRemoved, verifierRemoved);
+        } catch (TxControlException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TxControlException("TX_NATIVE_CLEANUP_FAILED", "Native rotation cleanup did not complete", e);
+        }
+    }
+
+    public static File targetRotationVerifierFile(File controlRoot, String txnId) {
+        if (txnId == null || txnId.isEmpty()) {
+            return new File(controlRoot, LEGACY_TARGET_VERIFIER);
+        }
+        try {
+            String suffix = sha256Hex(txnId.getBytes(StandardCharsets.UTF_8)).substring(0, 24);
+            return new File(controlRoot, "recovery-verifier-target-" + suffix + ".json");
+        } catch (Exception e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    private static boolean deleteRotationVerifier(File file) throws ErrnoException, IOException {
+        int mode = lstatMode(file);
+        if (mode == 0) return false;
+        if (!OsConstants.S_ISREG(mode) || !file.delete()) {
+            throw new IOException("Failed to remove retired rotation verifier: " + file.getName());
+        }
+        return true;
+    }
+
+    private static GenerationRegistration retiredRotationGeneration(ControlRecord cur) {
+        return DIR_TARGET.equals(cur.decisionDirection) ? cur.previousGeneration : cur.targetGeneration;
+    }
+
+    private static void requireNativeRotationMaterialsRetired(File controlRoot, ControlRecord cur) throws Exception {
+        GenerationRegistration retired = retiredRotationGeneration(cur);
+        if ((retired != null && !retired.absent && !retired.generationId.equals(cur.activeGenerationId)
+                    && fileExists(generationDir(controlRoot, retired.generationId)))
+                || fileExists(targetRotationVerifierFile(controlRoot, cur.txnId))
+                || fileExists(targetRotationVerifierFile(controlRoot, ""))) {
+            throw new TxControlException("TX_NATIVE_CLEANUP_PENDING", "Retired Native rotation material remains");
+        }
+    }
+
+    private static ControlRecord persistRotationCleanupLocked(
+            File controlRoot, AuthoritativeState current, List<String> completed, String nextOwner,
+            KeyBackend kb, FaultInjector fi) throws Exception {
+        ControlRecord cur = current.headRecord;
+        Set<String> merged = new LinkedHashSet<>(cur.cleanupCompletedParticipants);
+        merged.addAll(completed);
+        List<String> nextCompleted = new ArrayList<>();
+        List<String> nextPending = new ArrayList<>();
+        for (String participant : cur.participants) {
+            (merged.contains(participant) ? nextCompleted : nextPending).add(participant);
+        }
+        boolean takeover = !cur.ownerId.equals(nextOwner);
+        if (nextCompleted.equals(cur.cleanupCompletedParticipants) && !takeover) {
+            return cur;
+        }
+
+        GenerationRegistration chosen = DIR_TARGET.equals(cur.decisionDirection)
+                ? cur.targetGeneration : cur.previousGeneration;
+        if (!cur.activeGenerationId.isEmpty() && chosen != null && !chosen.absent) {
+            verifyGenerationMaterialsOnDisk(controlRoot, chosen);
+        }
+        // Check prior Native acknowledgements as well when the barrier would open.
+        if (nextPending.isEmpty()) {
+            requireNativeRotationMaterialsRetired(controlRoot, cur);
+        }
+        String status = nextPending.isEmpty() ? CLEANUP_COMPLETE : CLEANUP_PENDING;
+        long nowMs = System.currentTimeMillis();
+        ControlRecord next = new ControlRecord(
+                cur.protocolVersion, cur.installationId, cur.sequence + 1L, cur.txnId, cur.kind, cur.scope,
+                cur.participants, nextOwner, takeover ? Math.addExact(cur.epoch, 1L) : cur.epoch,
+                cur.state, cur.decisionDirection, cur.abortOnly, cur.preparedDigest, cur.previousGeneration,
+                cur.targetGeneration, cur.activeGenerationId, cur.inputDigest, cur.payloadId,
+                cur.payloadOwnerId, cur.payloadEpoch, status, nextPending, nextCompleted,
+                nextPending.isEmpty() ? "rotation-cleanup-complete" : "rotation-cleanup-partial", nowMs, "");
+        String keyAlias = current.installation.hmacKeyAlias;
+        String digest = persistImmutableRecordLocked(controlRoot, kb, fi, keyAlias, cur.installationId, next);
+        try {
+            persistAuthoritativeHeadLocked(controlRoot, kb, fi, keyAlias, next, digest);
+        } catch (Exception commitError) {
+            // A failure after rename can expose the new head before its durability is confirmed.
+            // Restore the authenticated pending head before releasing the writer lock.
+            try {
+                JSONObject head = readAndVerifyAuthenticatedEnvelope(new File(controlRoot, HEAD_FILE_NAME),
+                        kb, FaultInjector.NONE, keyAlias, cur.installationId, "head");
+                if (digest.equals(head.getString("recordDigest"))) {
+                    persistAuthoritativeHeadLocked(
+                            controlRoot, kb, FaultInjector.NONE, keyAlias, cur, cur.recordDigest);
+                }
+            } catch (Exception restoreError) {
+                commitError.addSuppressed(restoreError);
+            }
+            throw commitError;
+        }
+        return ControlRecord.fromCanonicalJson(next.toCanonicalJson(), digest);
     }
 
     private static List<String> deduplicateParticipants(List<String> raw) {
@@ -2736,14 +2790,18 @@ public final class KanataDurableTxControl {
         }
 
         ControlRecord headRecord;
+        int headVersion;
         try {
             JSONObject headJson = readAndVerifyAuthenticatedEnvelope(
                     headFile, kb, fi, installation.hmacKeyAlias, installation.installationId, "head");
-            int headVer = headJson.getInt("protocolVersion");
-            if (headVer < MIN_SUPPORTED_VERSION || headVer > MAX_SUPPORTED_VERSION) {
+            Object rawVersion = headJson.get("protocolVersion");
+            double version = rawVersion instanceof Number ? ((Number) rawVersion).doubleValue() : -1;
+            if (version != PROTOCOL_VERSION && !(BuildConfig.KANATA_M2_SYNTHETIC
+                    && version == UNFINISHED_SYNTHETIC_ROTATION_HEAD_VERSION)) {
                 return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
                         "TX_CONTROL_UNSUPPORTED_VERSION", installation, null, legacy);
             }
+            headVersion = (int) version;
             if (!installation.installationId.equals(headJson.getString("installationId"))) {
                 return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
                         "TX_CONTROL_INSTALLATION_MISMATCH", installation, null, legacy);
@@ -2779,7 +2837,9 @@ public final class KanataDurableTxControl {
             headRecord = ControlRecord.fromCanonicalJson(recJson, actualDigest);
             if (!installation.installationId.equals(headRecord.installationId)
                     || headRecord.sequence != headSeq
-                    || !headActiveGen.equals(headRecord.activeGenerationId)) {
+                    || !headActiveGen.equals(headRecord.activeGenerationId)
+                    || (headVersion == UNFINISHED_SYNTHETIC_ROTATION_HEAD_VERSION
+                            && headVersion != authoritativeHeadVersion(headRecord))) {
                 return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
                         "TX_CONTROL_HEAD_RECORD_MISMATCH", installation, null, legacy);
             }
@@ -2835,13 +2895,25 @@ public final class KanataDurableTxControl {
                 }
             }
             if (CLEANUP_PENDING.equals(headRecord.cleanupStatus)) {
-                return new AuthoritativeState(true, true, "BLOCKED_FINALIZED_CLEANUP_PENDING",
-                        "ROTATION_CLEANUP_PENDING", installation, headRecord, legacy);
+                return protectUnfinishedRotationHeadLocked(controlRoot, kb, fi, headVersion,
+                        new AuthoritativeState(true, true, "BLOCKED_FINALIZED_CLEANUP_PENDING",
+                                "ROTATION_CLEANUP_PENDING", installation, headRecord, legacy));
+            }
+            if (ROTATION_TX_KIND.equals(headRecord.kind)) {
+                try {
+                    // A completed head observed after a crash or failed rollback may still need directory durability.
+                    fsyncDirectoryStrict(controlRoot);
+                } catch (IOException e) {
+                    return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
+                            "DURABILITY_UNCONFIRMED", installation, headRecord, legacy);
+                }
             }
             return new AuthoritativeState(true, false, "READY", "FINALIZED", installation, headRecord, legacy);
         }
         if (STATE_GATE.equals(headRecord.state)) {
-            return new AuthoritativeState(true, true, "BLOCKED_ABORT_GATE", "TX_IN_GATE", installation, headRecord, legacy);
+            return protectUnfinishedRotationHeadLocked(controlRoot, kb, fi, headVersion,
+                    new AuthoritativeState(true, true, "BLOCKED_ABORT_GATE", "TX_IN_GATE",
+                            installation, headRecord, legacy));
         }
         if (STATE_PREPARED.equals(headRecord.state)) {
             if (headRecord.preparedDigest.isEmpty()) {
@@ -2866,8 +2938,9 @@ public final class KanataDurableTxControl {
                 return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
                         "TX_CONTROL_RECORD_CORRUPT", installation, null, legacy);
             }
-            return new AuthoritativeState(true, true, "BLOCKED_ROLLBACK_PREPARED",
-                    "TX_PREPARED_UNDECIDED", installation, headRecord, legacy);
+            return protectUnfinishedRotationHeadLocked(controlRoot, kb, fi, headVersion,
+                    new AuthoritativeState(true, true, "BLOCKED_ROLLBACK_PREPARED",
+                            "TX_PREPARED_UNDECIDED", installation, headRecord, legacy));
         }
         if (STATE_DECISION.equals(headRecord.state)) {
             if (!headRecord.abortOnly && headRecord.preparedDigest.isEmpty()) {
@@ -2904,16 +2977,40 @@ public final class KanataDurableTxControl {
                         "TX_CONTROL_DECISION_GENERATION_MISMATCH", installation, null, legacy);
             }
             if (DIR_PREVIOUS.equals(headRecord.decisionDirection)) {
-                return new AuthoritativeState(true, true, "BLOCKED_REPLAY_PREVIOUS",
-                        "TX_DECIDED_PREVIOUS", installation, headRecord, legacy);
+                return protectUnfinishedRotationHeadLocked(controlRoot, kb, fi, headVersion,
+                        new AuthoritativeState(true, true, "BLOCKED_REPLAY_PREVIOUS",
+                                "TX_DECIDED_PREVIOUS", installation, headRecord, legacy));
             }
             if (DIR_TARGET.equals(headRecord.decisionDirection)) {
-                return new AuthoritativeState(true, true, "BLOCKED_REPLAY_TARGET",
-                        "TX_DECIDED_TARGET", installation, headRecord, legacy);
+                return protectUnfinishedRotationHeadLocked(controlRoot, kb, fi, headVersion,
+                        new AuthoritativeState(true, true, "BLOCKED_REPLAY_TARGET",
+                                "TX_DECIDED_TARGET", installation, headRecord, legacy));
             }
         }
         return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
                 "TX_CONTROL_UNKNOWN_STATE", installation, headRecord, legacy);
+    }
+
+    private static AuthoritativeState protectUnfinishedRotationHeadLocked(
+            File controlRoot, KeyBackend kb, FaultInjector fi, int observedVersion, AuthoritativeState state) {
+        ControlRecord record = state.headRecord;
+        if (authoritativeHeadVersion(record) != UNFINISHED_SYNTHETIC_ROTATION_HEAD_VERSION) {
+            return state;
+        }
+        try {
+            if (observedVersion == PROTOCOL_VERSION) {
+                // Adopt a previous candidate's authenticated v1 head without changing the record or CAS identity.
+                persistAuthoritativeHeadLocked(
+                        controlRoot, kb, fi, state.installation.hmacKeyAlias, record, record.recordDigest);
+            } else {
+                // A prior adoption may have renamed the head before its directory sync was confirmed.
+                fsyncDirectoryStrict(controlRoot);
+            }
+            return state;
+        } catch (Exception e) {
+            return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
+                    "DURABILITY_UNCONFIRMED", state.installation, null, state.legacyInventory);
+        }
     }
 
     private static void validateLegalEdge(
@@ -2997,25 +3094,31 @@ public final class KanataDurableTxControl {
         return digest;
     }
 
+    private static int authoritativeHeadVersion(ControlRecord record) {
+        boolean unfinishedRotation = BuildConfig.KANATA_M2_SYNTHETIC
+                && ROTATION_TX_KIND.equals(record.kind)
+                && (STATE_GATE.equals(record.state) || STATE_PREPARED.equals(record.state)
+                        || STATE_DECISION.equals(record.state)
+                        || (STATE_FINALIZED.equals(record.state) && CLEANUP_PENDING.equals(record.cleanupStatus)));
+        return unfinishedRotation ? UNFINISHED_SYNTHETIC_ROTATION_HEAD_VERSION : PROTOCOL_VERSION;
+    }
+
     private static void persistAuthoritativeHeadLocked(
             File controlRoot,
             KeyBackend kb,
             FaultInjector fi,
             String hmacAlias,
-            String installationId,
-            long sequence,
-            String recordDigest,
-            String activeGenerationId,
-            long updatedAtMs) throws Exception {
+            ControlRecord record,
+            String recordDigest) throws Exception {
         JSONObject headCanonical = new JSONObject();
-        headCanonical.put("activeGenerationId", activeGenerationId == null ? "" : activeGenerationId);
-        headCanonical.put("installationId", installationId);
-        headCanonical.put("protocolVersion", PROTOCOL_VERSION);
+        headCanonical.put("activeGenerationId", record.activeGenerationId);
+        headCanonical.put("installationId", record.installationId);
+        headCanonical.put("protocolVersion", authoritativeHeadVersion(record));
         headCanonical.put("recordDigest", recordDigest);
-        headCanonical.put("sequence", sequence);
-        headCanonical.put("updatedAtMs", updatedAtMs);
+        headCanonical.put("sequence", record.sequence);
+        headCanonical.put("updatedAtMs", record.updatedAtMs);
         byte[] headBytes = buildAuthenticatedEnvelope(
-                kb, fi, hmacAlias, installationId, "head", headCanonical);
+                kb, fi, hmacAlias, record.installationId, "head", headCanonical);
         File headFile = new File(controlRoot, HEAD_FILE_NAME);
         writeAtomicDurableVerified(headFile, headBytes, "head", fi);
     }

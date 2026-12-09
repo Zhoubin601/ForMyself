@@ -310,16 +310,7 @@ public final class KanataM6GenerationStore {
     }
 
     public static File targetRecoveryVerifierFile(File controlRoot, String txnId) {
-        if (txnId == null || txnId.isEmpty()) {
-            return new File(controlRoot, RECOVERY_VERIFIER_TARGET_FILE);
-        }
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            String suffix = KanataM6PortableCrypto.bytesToHex(md.digest(txnId.getBytes(StandardCharsets.UTF_8))).substring(0, 24);
-            return new File(controlRoot, "recovery-verifier-target-" + suffix + ".json");
-        } catch (Exception e) {
-            throw new IllegalStateException("SHA-256 unavailable", e);
-        }
+        return KanataDurableTxControl.targetRotationVerifierFile(controlRoot, txnId);
     }
 
     /**

@@ -262,6 +262,10 @@ void add
 - `applyFullBackupSnapshot` 是受控内部能力，产品 UI 完整恢复调用协调器 restore；禁止手写另一套 Promise.all 恢复替代它。
 - 不得直接删除日志、重置 blocked 或卸载/降级来“修复”失败。存在日志时先用支持它的版本完成恢复并确认一致，再回退旧代码。
 
+M6 合成 Native 轮换的 `cleanupRotationRetired`、`confirmRotationCleanup` 和 `recoverRotationAuthoritative` 需要调用方携带同一快照的 `txnId`、`expectedOwnerId`、`expectedEpoch`、`expectedSeq`、`expectedDigest`。清理进度从成功响应继续。发生版本冲突时，由下一次恢复重新探测和认证。`kanata-sqlite` 的退役操作和持久化确认由 Native 在控制锁内完成。轮换所有权接管只走密码验证后的恢复入口。
+
+M6 合成 Android 的轮换在 GATE、PREPARED、DECISION 和清理待完成时使用受认证的 v2 head。旧 R1 在打开写入或尝试恢复前拒绝该版本。新版核验已认证的 v1 候选轮换状态后，在控制锁下原子替换 head，保留记录及 CAS 身份。清理完成的不可变记录持久化后，才可原子发布 v1 head。安装登记、不可变记录与 MAC 域保持 v1。新版首次接管之前启动旧版，磁盘仍是候选版写入的 v1 head。
+
 这是多存储应用级协调与恢复协议，没有把 Preferences、文件、原生仓库变成同一个数据库 ACID 事务。参考 [RestoreCoordinator.spec.js](./tests/RestoreCoordinator.spec.js) 的中断点、失败和重启测试。
 
 ## 9. 认证与新增敏感模块

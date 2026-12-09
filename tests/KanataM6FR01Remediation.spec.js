@@ -391,6 +391,20 @@ function createDiskBackedNativeBridge(faultHooks = {}) {
     }
   }
 
+  const responseHead = st => ({
+    txnId: st.txnId, ownerId: st.ownerId, epoch: st.epoch,
+    sequence: st.sequence, recordDigest: 'ndig-' + st.sequence,
+  })
+  const requireBoundHead = (args, st) => {
+    const expected = responseHead(st)
+    let code = ''
+    if (args.txnId !== expected.txnId) code = 'CAS_TXN_MISMATCH'
+    else if (args.expectedOwnerId !== expected.ownerId || args.expectedEpoch !== expected.epoch) code = 'CAS_OWNER_OR_EPOCH_MISMATCH'
+    else if (args.expectedSeq !== expected.sequence) code = 'CAS_SEQUENCE_MISMATCH'
+    else if (args.expectedDigest !== expected.recordDigest) code = 'CAS_DIGEST_MISMATCH'
+    if (code) throw Object.assign(new Error(code), { code })
+  }
+
   return {
     mutateRawStateOnDisk: async mutator => {
       const cur = await readDiskState()
@@ -505,6 +519,7 @@ function createDiskBackedNativeBridge(faultHooks = {}) {
       }
       await writeDiskState(next, 'finalize')
       return {
+        ...responseHead(next),
         sequence: next.sequence,
         recordDigest: `ndig-${next.sequence}`,
         finalized: true,
@@ -515,8 +530,9 @@ function createDiskBackedNativeBridge(faultHooks = {}) {
         cleanupCompletedParticipants: [],
       }
     },
-    cleanupRotationRetired: async () => {
+    cleanupRotationRetired: async args => {
       const st = await readDiskState()
+      requireBoundHead(args, st)
       if (st.state !== 'FINALIZED') {
         throw Object.assign(new Error('ROTATION_CLEANUP_BEFORE_FINALIZED'), { code: 'ROTATION_CLEANUP_BEFORE_FINALIZED' })
       }
@@ -534,6 +550,7 @@ function createDiskBackedNativeBridge(faultHooks = {}) {
       }
       await writeDiskState(next, 'cleanup-sqlite')
       return {
+        ...responseHead(next),
         cleaned: true,
         blocked: next.cleanupStatus === 'PENDING',
         cleanupStatus: next.cleanupStatus,
@@ -546,11 +563,9 @@ function createDiskBackedNativeBridge(faultHooks = {}) {
       if (st.state !== 'FINALIZED') {
         throw Object.assign(new Error('CAS_STATE_DRIFT'), { code: 'CAS_STATE_DRIFT' })
       }
-      if (args.txnId !== st.txnId || args.ownerId !== st.ownerId || Number(args.epoch) !== st.epoch) {
-        throw Object.assign(new Error('CAS_OWNER_OR_EPOCH_MISMATCH'), { code: 'CAS_OWNER_OR_EPOCH_MISMATCH' })
-      }
+      requireBoundHead(args, st)
       const incoming = Array.isArray(args.completedParticipants) ? args.completedParticipants : []
-      if (incoming.length === 0 || incoming.some(p => !st.participants.includes(p))) {
+      if (incoming.length === 0 || incoming.some(p => p === 'kanata-sqlite' || !st.participants.includes(p))) {
         throw Object.assign(new Error('CAS_CLEANUP_PARTICIPANT_INVALID'), { code: 'CAS_CLEANUP_PARTICIPANT_INVALID' })
       }
       const completed = [...new Set([...st.cleanupCompletedParticipants, ...incoming])]
@@ -564,6 +579,7 @@ function createDiskBackedNativeBridge(faultHooks = {}) {
       }
       await writeDiskState(next, `confirmCleanup:${incoming.join(',')}`)
       return {
+        ...responseHead(next),
         confirmed: true,
         blocked: next.cleanupStatus === 'PENDING',
         ready: next.cleanupStatus === 'COMPLETE',
@@ -611,8 +627,9 @@ function createDiskBackedNativeBridge(faultHooks = {}) {
         passwords: payload.passwords || null,
       }
     },
-    recoverRotationAuthoritative: async (args = {}) => {
+    recoverRotationAuthoritative: async args => {
       const st = await readDiskState()
+      requireBoundHead(args, st)
       const dir = st.state === 'DECISION' && st.decisionDirection === 'target'
         ? 'target'
         : (st.state === 'FINALIZED' ? st.decisionDirection : 'previous')
@@ -638,6 +655,7 @@ function createDiskBackedNativeBridge(faultHooks = {}) {
       }
       await writeDiskState(next, `recover:${st.state}`)
       return {
+        ...responseHead(next),
         recovered: next.cleanupStatus === 'COMPLETE',
         blocked: next.cleanupStatus === 'PENDING',
         state: 'FINALIZED',

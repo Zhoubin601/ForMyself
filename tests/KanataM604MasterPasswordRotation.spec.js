@@ -232,6 +232,15 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     setActivePinia(createPinia())
   })
 
+  function requireMockHead(args, head) {
+    let code = ''
+    if (args.txnId !== head.txnId) code = 'CAS_TXN_MISMATCH'
+    else if (args.expectedOwnerId !== head.ownerId || args.expectedEpoch !== head.epoch) code = 'CAS_OWNER_OR_EPOCH_MISMATCH'
+    else if (args.expectedSeq !== head.sequence) code = 'CAS_SEQUENCE_MISMATCH'
+    else if (args.expectedDigest !== head.recordDigest) code = 'CAS_DIGEST_MISMATCH'
+    if (code) throw Object.assign(new Error(code), { code })
+  }
+
   /**
    * Strict state-machine Native Bridge mock enforcing real KanataDurableTxControl transition rules:
    * - finalizeRotationTransaction is STRICTLY REJECTED unless state === 'DECISION'!
@@ -243,6 +252,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     failCommitDecisionAfterPersistError = null,
     failCommitDecisionBeforePersistError = null,
     failProbeAfterCallError = null,
+    advanceAfterNativeCleanup = false,
   } = {}) {
     let state = 'FINALIZED'
     let kind = 'genesis'
@@ -360,6 +370,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
         payloadOwnerId = parsedPayload ? ownerId : payloadOwnerId
         payloadEpoch = parsedPayload ? epoch : payloadEpoch
         return {
+          ...buildProbe().headRecord,
           sequence,
           recordDigest: `dig-${sequence}`,
           preparedDigest,
@@ -399,6 +410,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
         cleanupCompletedParticipants = []
         sequence += 1
         return {
+          ...buildProbe().headRecord,
           sequence,
           recordDigest: `dig-${sequence}`,
           finalized: true,
@@ -409,7 +421,8 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
           cleanupCompletedParticipants: [],
         }
       },
-      cleanupRotationRetired: async () => {
+      cleanupRotationRetired: async args => {
+        requireMockHead(args, buildProbe().headRecord)
         if (state !== 'FINALIZED') {
           throw Object.assign(new Error('ROTATION_CLEANUP_BEFORE_FINALIZED'), { code: 'ROTATION_CLEANUP_BEFORE_FINALIZED' })
         }
@@ -420,23 +433,20 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
           cleanupStatus = cleanupPendingParticipants.length === 0 ? 'COMPLETE' : 'PENDING'
           sequence += 1
         }
-        return {
-          cleaned: true,
-          blocked: cleanupStatus === 'PENDING',
-          cleanupStatus,
-          cleanupPendingParticipants: [...cleanupPendingParticipants],
-          cleanupCompletedParticipants: [...cleanupCompletedParticipants],
+        const result = { ...buildProbe().headRecord, cleaned: true, blocked: cleanupStatus === 'PENDING' }
+        if (advanceAfterNativeCleanup) {
+          sequence += 1
+          advanceAfterNativeCleanup = false
         }
+        return result
       },
       confirmRotationCleanup: async args => {
         if (state !== 'FINALIZED') {
           throw Object.assign(new Error('CAS_STATE_DRIFT'), { code: 'CAS_STATE_DRIFT' })
         }
-        if (args.txnId !== txnId || args.ownerId !== ownerId || Number(args.epoch) !== epoch) {
-          throw Object.assign(new Error('CAS_OWNER_OR_EPOCH_MISMATCH'), { code: 'CAS_OWNER_OR_EPOCH_MISMATCH' })
-        }
+        requireMockHead(args, buildProbe().headRecord)
         const incoming = Array.isArray(args.completedParticipants) ? args.completedParticipants : []
-        if (incoming.length === 0 || incoming.some(p => !participants.includes(p))) {
+        if (incoming.length === 0 || incoming.some(p => p === 'kanata-sqlite' || !participants.includes(p))) {
           throw Object.assign(new Error('CAS_CLEANUP_PARTICIPANT_INVALID'), { code: 'CAS_CLEANUP_PARTICIPANT_INVALID' })
         }
         calls.push(`confirmCleanup:${incoming.join(',')}`)
@@ -447,6 +457,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
         cleanupStatus = cleanupPendingParticipants.length === 0 ? 'COMPLETE' : 'PENDING'
         sequence += 1
         return {
+          ...buildProbe().headRecord,
           confirmed: true,
           blocked: cleanupStatus === 'PENDING',
           ready: cleanupStatus === 'COMPLETE',
@@ -492,9 +503,10 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
           passwords: activePayload.passwords || null,
         }
       },
-      recoverRotationAuthoritative: async () => {
+      recoverRotationAuthoritative: async args => {
+        requireMockHead(args, buildProbe().headRecord)
         calls.push(`recover:${state}`)
-        if (state === 'FINALIZED' && cleanupStatus === 'PENDING') {
+        if (state === 'FINALIZED') {
           if (participants.includes('kanata-sqlite') && !cleanupCompletedParticipants.includes('kanata-sqlite')) {
             cleanupCompletedParticipants.push('kanata-sqlite')
             cleanupPendingParticipants = participants.filter(p => !cleanupCompletedParticipants.includes(p))
@@ -502,6 +514,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
             sequence += 1
           }
           return {
+            ...buildProbe(),
             recovered: cleanupStatus === 'COMPLETE',
             blocked: cleanupStatus === 'PENDING',
             state: 'FINALIZED',
@@ -525,6 +538,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
         }
         sequence += 1
         return {
+          ...buildProbe(),
           recovered: cleanupStatus === 'COMPLETE',
           blocked: cleanupStatus === 'PENDING',
           state: 'FINALIZED',
@@ -654,6 +668,9 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     let t20PendingCleanup = []
     let t20DoneCleanup = []
     let t20Payload = null
+    const t20Head = () => ({
+      txnId: t20TxnId, ownerId: t20Owner, epoch: t20Epoch, sequence: t20Seq, recordDigest: 'dig-' + t20Seq,
+    })
     const nativeBridge = {
       probeState: async () => ({
         initialized: true,
@@ -714,6 +731,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
         t20State = 'FINALIZED'; t20Seq += 1
         t20CleanupStatus = 'PENDING'; t20PendingCleanup = [...t20Participants]; t20DoneCleanup = []
         return {
+          ...t20Head(),
           sequence: t20Seq,
           recordDigest: `dig-${t20Seq}`,
           finalized: true,
@@ -722,14 +740,18 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
           cleanupStatus: t20CleanupStatus,
         }
       },
-      cleanupRotationRetired: async () => {
+      cleanupRotationRetired: async args => {
+        requireMockHead(args, t20Head())
         nativeCalls.push('cleanup')
         t20DoneCleanup.push('kanata-sqlite')
         t20PendingCleanup = t20Participants.filter(p => !t20DoneCleanup.includes(p))
         t20CleanupStatus = t20PendingCleanup.length === 0 ? 'COMPLETE' : 'PENDING'
-        return { cleaned: true, blocked: t20CleanupStatus === 'PENDING', cleanupStatus: t20CleanupStatus }
+        t20Seq += 1
+        return { ...t20Head(), cleaned: true, blocked: t20CleanupStatus === 'PENDING', cleanupStatus: t20CleanupStatus }
       },
       confirmRotationCleanup: async args => {
+        requireMockHead(args, t20Head())
+        expect(args.completedParticipants).not.toContain('kanata-sqlite')
         nativeCalls.push('confirmCleanup')
         for (const p of args.completedParticipants || []) {
           if (!t20DoneCleanup.includes(p)) t20DoneCleanup.push(p)
@@ -738,6 +760,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
         t20CleanupStatus = t20PendingCleanup.length === 0 ? 'COMPLETE' : 'PENDING'
         t20Seq += 1
         return {
+          ...t20Head(),
           confirmed: true,
           blocked: t20CleanupStatus === 'PENDING',
           ready: t20CleanupStatus === 'COMPLETE',
@@ -816,6 +839,28 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
       oldVaultThrew = true
     }
     expect(oldVaultThrew || oldVaultPlain === '').toBe(true)
+  })
+
+  it('FR-01: stale cleanup confirmation keeps the transaction blocked until an explicit recovery probe', async () => {
+    const { auth, access } = await seedFullProtectedWorld({ withArchives: false })
+    const bridge = createStrictNativeBridgeMock({ advanceAfterNativeCleanup: true })
+    const coordinator = buildCoordinator(auth, access, bridge)
+
+    await expect(coordinator.rotate({ currentPassword: OLD_PWD, newPassword: NEW_PWD }))
+      .rejects.toMatchObject({ code: 'CAS_SEQUENCE_MISMATCH' })
+    expect(bridge.getPendingCleanup()).toEqual(['auth', 'passwords', 'chat'])
+    expect(bridge.calls.some(call => call.startsWith('confirmCleanup:'))).toBe(false)
+    expect(env.preferences.has(STORAGE_KEYS.masterPasswordRotationTx)).toBe(true)
+    expect(writerAdmission.isOpen()).toBe(false)
+
+    setActivePinia(createPinia())
+    const recoveryAuth = useAuthStore()
+    recoveryAuth.setNativeRotationBridge(bridge)
+    await recoveryAuth.loadAuthData({ checkBiometric: false })
+    const recovery = buildCoordinator(recoveryAuth, useProtectedAccessStore(), bridge)
+    await expect(recovery.recover(NEW_PWD)).resolves.toMatchObject({ recovered: true, direction: 'target' })
+    expect(bridge.getCleanupStatus()).toBe('COMPLETE')
+    expect(writerAdmission.isOpen()).toBe(true)
   })
 
   it('T05/T06/T07/T08/T09/T11: 各参与者及第2页归档写入失败在严格状态机 Native Bridge 下无假性 ROLLBACK_FAILED 并完整保留旧密码', { timeout: 30000 }, async () => {
@@ -1902,7 +1947,8 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
           cleanupCompletedParticipants: [...prepDone],
         }
       },
-      recoverRotationAuthoritative: async () => {
+      recoverRotationAuthoritative: async args => {
+        requireMockHead(args, preparedNative)
         const nextSeq = preparedNative.sequence + 1
         const nextDigest = 'fin-prev-dig'
         if (prepPending.length === 0 && prepCleanupStatus === 'NONE') {
@@ -1934,6 +1980,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
           },
         }
         return {
+          ...preparedNative,
           recovered: prepCleanupStatus === 'COMPLETE',
           blocked: prepCleanupStatus === 'PENDING',
           state: 'FINALIZED',
@@ -1941,12 +1988,12 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
           cleanupStatus: prepCleanupStatus,
         }
       },
-      cleanupRotationRetired: async () => ({
-        cleaned: true,
-        blocked: prepCleanupStatus === 'PENDING',
-        cleanupStatus: prepCleanupStatus,
-      }),
+      cleanupRotationRetired: async args => {
+        requireMockHead(args, preparedNative)
+        return { ...preparedNative, cleaned: true }
+      },
       confirmRotationCleanup: async args => {
+        requireMockHead(args, preparedNative)
         for (const p of args.completedParticipants || []) {
           if (!prepDone.includes(p)) prepDone.push(p)
         }
@@ -1974,6 +2021,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
           },
         }
         return {
+          ...preparedNative,
           confirmed: true,
           blocked: prepCleanupStatus === 'PENDING',
           ready: prepCleanupStatus === 'COMPLETE',

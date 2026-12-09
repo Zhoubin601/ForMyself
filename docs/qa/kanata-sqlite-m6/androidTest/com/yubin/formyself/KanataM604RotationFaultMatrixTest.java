@@ -9,6 +9,8 @@ import android.util.Log;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
+import com.yubin.formyself.KanataDurableTxControl.RotationHeadBinding;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.After;
@@ -561,7 +563,7 @@ public class KanataM604RotationFaultMatrixTest {
             assertEquals("RECOVERY_CAPABILITY_TX_FINALIZED", expected.code);
         }
 
-        KanataM6RestoreBridgePlugin.executeCleanupRotationRetired(ctx, controlRoot, decided.txnId, "target", kb);
+        KanataM6RestoreBridgePlugin.executeCleanupRotationRetired(ctx, controlRoot, currentRotationHead(controlRoot, kb), kb, KanataDurableTxControl.FaultInjector.NONE);
 
         assertEquals(KanataDurableWriterCoordinator.AdmissionState.OPEN,
                 KanataDurableWriterCoordinator.getAdmissionState());
@@ -971,7 +973,7 @@ public class KanataM604RotationFaultMatrixTest {
             assertEquals(preCheckpointDbSha, KanataDurableTxControl.sha256FileHex(gen0Db));
             assertEquals(preCheckpointWalSha, KanataDurableTxControl.sha256FileHex(new File(gen0Db.getPath() + "-wal")));
             JSONObject recAfterSigkill = KanataM6RestoreBridgePlugin.executeRecoverRotationAuthoritative(
-                    ctx, walSubRoot, OLD_PW, "wal-cold-start-sigkill", kb);
+                    ctx, walSubRoot, OLD_PW, currentRotationHead(walSubRoot, kb), "wal-cold-start-sigkill", kb);
             assertEquals("previous", recAfterSigkill.getString("convergedDirection"));
             assertFalse(recAfterSigkill.getBoolean("blocked"));
             assertFalse(recAfterSigkill.toString().contains("GENERATION_DB_MISMATCH"));
@@ -1011,7 +1013,7 @@ public class KanataM604RotationFaultMatrixTest {
                     decided.sequence, decided.recordDigest, decided.preparedDigest, NEW_PW,
                     kb, KanataDurableTxControl.FaultInjector.NONE);
             String targetGenId = fin.getString("activeGenerationId");
-            KanataM6RestoreBridgePlugin.executeCleanupRotationRetired(ctx, walSubRoot, decided.txnId, "target", kb);
+            KanataM6RestoreBridgePlugin.executeCleanupRotationRetired(ctx, walSubRoot, currentRotationHead(walSubRoot, kb), kb, KanataDurableTxControl.FaultInjector.NONE);
 
             KanataM6GenerationStore.ActiveGenerationHealth finalTarget =
                     KanataM6GenerationStore.openAuthoritativeActiveGeneration(ctx, walSubRoot, NEW_PW, kb);
@@ -1236,7 +1238,7 @@ public class KanataM604RotationFaultMatrixTest {
 
         // Authoritative recovery to previous MUST succeed with ZERO GENERATION_DB_MISMATCH and ZERO data loss!
         JSONObject recovered = KanataM6RestoreBridgePlugin.executeRecoverRotationAuthoritative(
-                ctx, walSubRoot, OLD_PW, "wal-rec-" + faultLabel, kb);
+                ctx, walSubRoot, OLD_PW, currentRotationHead(walSubRoot, kb), "wal-rec-" + faultLabel, kb);
         assertEquals("previous", recovered.getString("convergedDirection"));
         assertFalse(recovered.getBoolean("blocked"));
         assertFalse("Recovered response must never contain GENERATION_DB_MISMATCH",
@@ -1355,7 +1357,7 @@ public class KanataM604RotationFaultMatrixTest {
             assertEquals(kTarget, mat.getJSONObject("chat").getJSONArray("targetArchiveKeys").getString(0));
 
             JSONObject rec1 = KanataM6RestoreBridgePlugin.executeRecoverRotationAuthoritative(
-                    ctx, subRoot, NEW_PW, "fr4p-cold-recover", kb);
+                    ctx, subRoot, NEW_PW, currentRotationHead(subRoot, kb), "fr4p-cold-recover", kb);
             assertTrue("Recovery must remain blocked until JS participants confirm", rec1.getBoolean("blocked"));
             assertFalse(rec1.getBoolean("recovered"));
             assertEquals("PENDING", rec1.getString("cleanupStatus"));
@@ -1367,14 +1369,14 @@ public class KanataM604RotationFaultMatrixTest {
             assertNull(KanataDurableWriterCoordinator.tryAcquireLease(ctx, subRoot, "still-blocked-pending-js"));
 
             JSONObject partRes = KanataM6RestoreBridgePlugin.executeConfirmRotationCleanup(
-                    ctx, subRoot, predictedTxnId, afterSqlOnly.headRecord.ownerId, afterSqlOnly.headRecord.epoch,
-                    Arrays.asList("chat", "auth"), false, kb, KanataDurableTxControl.FaultInjector.NONE);
+                    ctx, subRoot, currentRotationHead(subRoot, kb),
+                    Arrays.asList("chat", "auth"), kb, KanataDurableTxControl.FaultInjector.NONE);
             assertTrue(partRes.getBoolean("blocked"));
             assertEquals("PENDING", partRes.getString("cleanupStatus"));
 
             JSONObject finalRes = KanataM6RestoreBridgePlugin.executeConfirmRotationCleanup(
-                    ctx, subRoot, predictedTxnId, afterSqlOnly.headRecord.ownerId, afterSqlOnly.headRecord.epoch,
-                    Collections.singletonList("passwords"), false, kb, KanataDurableTxControl.FaultInjector.NONE);
+                    ctx, subRoot, currentRotationHead(subRoot, kb),
+                    Collections.singletonList("passwords"), kb, KanataDurableTxControl.FaultInjector.NONE);
             assertFalse(finalRes.getBoolean("blocked"));
             assertTrue(finalRes.getBoolean("ready"));
             assertEquals("COMPLETE", finalRes.getString("cleanupStatus"));
@@ -1422,4 +1424,9 @@ public class KanataM604RotationFaultMatrixTest {
         }
         f.delete();
     }
+    private RotationHeadBinding currentRotationHead(File root, KanataDurableTxControl.KeyBackend kb)
+            throws KanataDurableTxControl.TxControlException {
+        return new RotationHeadBinding(KanataDurableTxControl.probe(ctx, root, kb, KanataDurableTxControl.FaultInjector.NONE).headRecord);
+    }
+
 }
