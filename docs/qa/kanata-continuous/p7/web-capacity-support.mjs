@@ -5,6 +5,11 @@ import {tmpdir} from 'node:os'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 export async function connectCapacityWeb(count,build){
+  // M7 reuses the production-browser scenario; the historical Windows path is unchanged.
+  if(process.env.KANATA_M7_WEB_OUTPUT){
+    const {connectM7Web}=await import('../../kanata-sqlite-m7/web-linux-support.mjs')
+    return connectM7Web(count,build)
+  }
   const prefix=resolve(tmpdir(),'kanata-p7-web-capacity-synthetic-'),profile=await mkdtemp(prefix),marker=resolve(profile,'kanata-qa.json'),execute=promisify(execFile)
   await writeFile(marker,JSON.stringify({syntheticOnly:true,count,build}))
   let context,page,system,pageCdp

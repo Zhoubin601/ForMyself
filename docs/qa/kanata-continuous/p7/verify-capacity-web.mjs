@@ -3,8 +3,10 @@ import {preserveCapacityEvidence,assessCapacity} from './capacity-evidence.mjs'
 import {connectCapacityWeb} from './web-capacity-support.mjs'
 import {readFile,readdir,writeFile} from 'node:fs/promises'
 import {resolve} from 'node:path'
+import {pathToFileURL} from 'node:url'
 import {initializeApp,unlockApp,PASSWORD} from '../p3/management-scenarios.mjs'
 const count=Number(process.argv[2]),root=process.cwd()
+const m7Output=process.env.KANATA_M7_WEB_OUTPUT
 const diagnostic=process.argv.includes('--allocation-diagnostic')
 if(![1000,10000,100000].includes(count))throw Error('SYNTHETIC_CAPACITY_SIZE_REQUIRED')
 const tag=process.argv[3]||'p7-archive-optimized',port=Number(process.argv[4]||4175)
@@ -22,20 +24,21 @@ const observe=async()=>{
 }
 await observe()
 result.coldBrowserProcessRestart=true
-const destination=new URL(`web-capacity-${count}.json`,import.meta.url)
+const destination=m7Output?pathToFileURL(resolve(m7Output,`web-capacity-${count}.json`)):new URL(`web-capacity-${count}.json`,import.meta.url)
 await preserveCapacityEvidence(destination)
 const save=()=>writeFile(destination,JSON.stringify(result,null,2)+'\n')
 const memory=()=>web.memory()
 const measure=async(name,action)=>{
   result.activeOperation={name,at:new Date().toISOString()};await save()
+  const memoryBefore=m7Output?await memory():undefined
   const start=performance.now();let timer
   const profileThis=diagnostic&&name==='fullRestoreActualCoordinator'
   if(profileThis)await web.startAllocationProfile()
   try{
     const task=action();task.catch(()=>{})
     const value=await Promise.race([task,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('CAPACITY_OPERATION_TIMEOUT:'+name)),180000)})])
-    result.metrics[name]={ms:Math.round((performance.now()-start)*10)/10,value,memory:await memory()};delete result.activeOperation;console.log('MEASURED',count,name);await save();return value
-  }catch(error){result.metrics[name]={status:'FAIL',ms:Math.round((performance.now()-start)*10)/10,error:error.message};await save();throw error}
+    result.metrics[name]={ms:Math.round((performance.now()-start)*10)/10,value,memory:await memory(),...(m7Output?{memoryBefore}: {})};delete result.activeOperation;console.log('MEASURED',count,name);await save();return value
+  }catch(error){result.metrics[name]={status:'FAIL',ms:Math.round((performance.now()-start)*10)/10,error:error.message,...(m7Output?{memoryBefore}: {})};if(m7Output){try{result.metrics[name].memory=await memory()}catch(metricError){result.metrics[name].memoryError=metricError.message}}await save();throw error}
   finally{clearTimeout(timer);if(profileThis){result.metrics[name].allocationProfile=await web.stopAllocationProfile();await save()}}
 }
 try{
@@ -48,6 +51,26 @@ try{
     data.memories=Array.from({length:20},(_,n)=>({id:'web-capacity-memory-'+n,worldId:c.worldId,ownerType:'character',ownerId:actor.id,layer:'L3',key:'合成偏好'+n,content:'有来源的合成记忆'+n,sourceRefs:[{messageId:data.messages[n].id,revision:1}],status:'active',revision:1,visibility:'private'}))
     window.__kanataCapacity={runtime,backup,scope:{worldId:c.worldId,conversationId:c.id},proof:{actorId:actor.id,identityId:identity.id,now}}
   },{asset,count})
+  if(m7Output){
+    // Hash the actual generated message/memory rows in bounded chunks; normalize only app-generated scope IDs.
+    result.fixture=await page.evaluate(async()=>{
+      const {backup,scope,proof}=window.__kanataCapacity,chat=backup.data.chat,encoder=new TextEncoder()
+      const hash=async(rows,normalize)=>{
+        let chain=new Uint8Array(32)
+        for(let i=0;i<rows.length;i+=500){
+          const data=encoder.encode(JSON.stringify(rows.slice(i,i+500).map(normalize))),input=new Uint8Array(chain.length+data.length)
+          input.set(chain);input.set(data,chain.length);chain=new Uint8Array(await crypto.subtle.digest('SHA-256',input))
+        }
+        return Array.from(chain,x=>x.toString(16).padStart(2,'0')).join('')
+      }
+      return{generator:'verify-capacity-web.mjs deterministic rows',seed:'2026-10-29T00:00:00Z/no-prng',worlds:chat.worlds.length,conversations:chat.conversations.length,populatedConversations:1,messages:chat.messages.length,memories:chat.memories.length,bodyCharacters:128,
+        actualMessageChainSha256:await hash(chat.messages,row=>row),
+        normalizedMessageChainSha256:await hash(chat.messages,row=>({...row,worldId:'world',conversationId:'conversation',senderId:row.senderId===proof.actorId?'actor':'identity'})),
+        actualMemoryChainSha256:await hash(chat.memories,row=>row),
+        normalizedMemoryChainSha256:await hash(chat.memories,row=>({...row,worldId:'world',ownerId:'actor'})),scopeIdentityGenerated:!!scope.worldId}
+    })
+    await save()
+  }
   await page.evaluate(()=>{const access=document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get('protectedAccess');window.__kanataCapacity.run=action=>access.runOperation(access.moduleIds,action)})
   await measure('portableImportActualCoordinator',()=>page.evaluate(async password=>{
     const state=window.__kanataCapacity,expected=state.backup.data.chat.messages.length,outcome=await state.run(()=>state.runtime.restore(state.backup,password));state.backup=null
@@ -74,6 +97,11 @@ try{
     let cursor;for(let i=0;i<4;i++)cursor=(await store.readHistory({...scope,cursor})).cursor
     window.__kanataCapacity.cursor=cursor
   })
+  if(m7Output)await measure('recent50Warm',()=>page.evaluate(async()=>{
+    const store=document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get('kanata'),state=window.__kanataCapacity
+    const recent=await store.readHistory({...state.scope});if(recent.messages.length!==50)throw Error('RECENT_PAGE_COUNT_MISMATCH')
+    return{rows:recent.messages.length,pages:recent.pagesRead??null,bytes:recent.bytesRead??null}
+  }))
   await measure('diskPage50',()=>page.evaluate(async()=>{
     const store=document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get('kanata'),state=window.__kanataCapacity
     const page=await store.readHistory({...state.scope,cursor:state.cursor});if(!page.pagesRead||page.messages.length!==50)throw Error('NOT_TRUE_DISK_PAGE')
@@ -138,6 +166,7 @@ try{
   })
   if(result.pageErrors.length||result.aiRequests||result.rendererCrashed)throw Error('UNEXPECTED_PAGE_OR_MODEL_EVENT')
   assessCapacity(result,768)
+  if(m7Output&&result.status==='PASS'&&Object.values(result.metrics).some(m=>m.memory?.unobservedRendererExits?.length))result.status='MEASURED_INCOMPLETE_PROCESS_COVERAGE'
   if(diagnostic&&result.status==='PASS')result.status='MEASURED_DIAGNOSTIC_NOT_ACCEPTED'
   if(result.status!=='PASS')process.exitCode=1
 }catch(error){result.status='FAIL';result.error=error.message;process.exitCode=1;console.error(error)}

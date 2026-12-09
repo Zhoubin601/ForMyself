@@ -230,3 +230,82 @@ jobs:
             android/app/build/outputs/androidTest-results/connected/
             android/app/build/reports/androidTests/connected/
             docs/qa/kanata-sqlite-m6/ci-artifacts/api-${{ matrix.api-level }}/
+
+  m7-synthetic-android:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/m6/fr-01-remediation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - name: Enable KVM for isolated device tests
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+      - run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s docs/qa/kanata-sqlite-m7 -p test_aggregate.py
+      - run: npm ci
+      - run: npm run build
+      - run: npx cap sync android
+      - name: M7 synthetic evidence (same KVM settings as M6 API 34)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -memory 3072 -cores 2 -accel on -skin 720x1600
+          script: bash docs/qa/kanata-sqlite-m7/run-android-ci.sh
+      - name: Preserve M7 Android raw evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m7-android-api34-reports
+          path: ${{ runner.temp }}/m7-android/
+          if-no-files-found: error
+
+  m7-synthetic-web:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/m6/fr-01-remediation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s docs/qa/kanata-sqlite-m7 -p test_aggregate.py
+      - run: npm ci
+      - run: npm run build
+      - run: node node_modules/playwright-core/cli.js install --with-deps chromium
+      - name: M7 actual Web browser evidence
+        run: bash docs/qa/kanata-sqlite-m7/run-web-ci.sh
+      - name: Preserve M7 Web raw evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m7-web-chromium-reports
+          path: ${{ runner.temp }}/m7-web/
+          if-no-files-found: error
