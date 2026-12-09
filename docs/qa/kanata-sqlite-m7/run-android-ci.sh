@@ -5,15 +5,18 @@ set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || { echo 'M7 requires GitHub-hosted synthetic CI'; exit 1; }
 BASELINE=d3eba68af5ed184dcc3a082394af28b2a84f57d3
 R2_BASELINE=c7193247024744627fa29f436c5324d42b1f076e
+R3_BASELINE=09a1fcca98445a34a59d985c1ca8cc14b41a9034
 CANDIDATE=$(git rev-parse HEAD)
 git merge-base --is-ancestor "$BASELINE" "$CANDIDATE"
 git merge-base --is-ancestor "$R2_BASELINE" "$CANDIDATE"
+git merge-base --is-ancestor "$R3_BASELINE" "$CANDIDATE"
 [[ "$CANDIDATE" == "${GITHUB_SHA:?}" ]]
 OUT="${RUNNER_TEMP:?}/m7-android"
 mkdir "$OUT"
 ASSET=docs/qa/kanata-sqlite-m6/portable/m7-message-queries.json
-[[ ! -e "$ASSET" ]]
-trap 'rm -f -- "$ASSET"' EXIT
+WRITE_ASSET=docs/qa/kanata-sqlite-m6/portable/m7-write-queries.json
+[[ ! -e "$ASSET" && ! -e "$WRITE_ASSET" ]]
+trap 'rm -f -- "$ASSET" "$WRITE_ASSET"' EXIT
 
 mapfile -t devices < <(adb devices | awk '$2=="device" {print $1}')
 [[ ${#devices[@]} == 1 && "${devices[0]}" == emulator-* ]]
@@ -33,11 +36,27 @@ if(Object.values(out).some(v=>typeof v!=='string')||typeof messageWrites.insert!
 writeFileSync(process.argv[2],JSON.stringify({...out,insert:messageWrites.insert})+'\n',{flag:'wx'});
 JS
 cp "$ASSET" "$OUT/query-catalog.json"
+# Use the checked-out SQL exports, not hand-copied versions of candidate statements.
+node --input-type=module - "$WRITE_ASSET" <<'JS'
+import {writeFileSync} from 'node:fs';
+import {messageQueries,messageWrites} from './src/features/chat/storage/sqlite/kanataRepositorySql.js';
+import {messageSnapshotDdl,messageSnapshotQueries,messageSnapshotWrites} from './src/features/chat/storage/sqlite/kanataMessageSnapshot.js';
+const out={count:messageQueries.count,getTranscript:messageQueries.getTranscript,
+  insert:messageWrites.insert,revise:messageWrites.revise,redact:messageWrites.redact,
+  auditDdl:messageSnapshotDdl[0],auditSupport:messageSnapshotQueries[0],auditStage:messageSnapshotWrites[0],
+  revisionAudit:messageSnapshotWrites[1],auditClear:messageSnapshotWrites[3]};
+if(Object.values(out).some(v=>typeof v!=='string'||!v.length)||messageSnapshotWrites.length!==4||messageSnapshotDdl.length!==1)throw Error('M7_WRITE_CATALOG_CHANGED');
+writeFileSync(process.argv[2],JSON.stringify(out)+'\n',{flag:'wx'});
+JS
+cp "$WRITE_ASSET" "$OUT/write-query-catalog.json"
 {
-  printf 'baseline=%s\nr2Baseline=%s\ncandidate=%s\n' "$BASELINE" "$R2_BASELINE" "$CANDIDATE"
+  printf 'baseline=%s\nr2Baseline=%s\nr3Baseline=%s\ncandidate=%s\n' "$BASELINE" "$R2_BASELINE" "$R3_BASELINE" "$CANDIDATE"
   git rev-parse 'HEAD^{tree}'
   git status --short
-  sha256sum package-lock.json "$ASSET" \
+  sha256sum package-lock.json "$ASSET" "$WRITE_ASSET" \
+    src/features/chat/storage/sqlite/kanataRepositorySql.js \
+    src/features/chat/storage/sqlite/kanataMessageSnapshot.js \
+    docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM7WriteCapacityTest.java \
     docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM6SyntheticDataset.java \
     docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM604WebViewRotationE2ETest.java \
     docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM7RotationEvidence.java \
@@ -84,6 +103,13 @@ run_test() {
     printf '%s\n' "$token" > "$dir/rotation-token.txt"
     evidence_args+=("-Pandroid.testInstrumentationRunnerArguments.m7RotationEvidenceToken=$token"
       "-Pandroid.testInstrumentationRunnerArguments.m7RotationScale=$scale")
+  elif [[ "$name" == write-* ]]; then
+    local token scale=$3
+    [[ "$scale" == 1000 || "$scale" == 10000 || "$scale" == 100000 ]]
+    [[ "$name" == "write-$scale" ]]
+    token="$CANDIDATE:$name:$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+    printf '%s\n' "$token" > "$dir/write-token.txt"
+    evidence_args+=("-Pandroid.testInstrumentationRunnerArguments.m7WriteEvidenceToken=$token")
   fi
   adb logcat -c
   (
@@ -106,5 +132,9 @@ for scale in 1000 10000 100000; do
     run_test "rotation-$scale-$round" 'com.yubin.formyself.KanataM604WebViewRotationE2ETest#m604_02_100kFullMasterPasswordRotationBenchmark' "$scale"
   done
 done
+# New SQL-only cases run separately from the untouched Native and rotation entry points.
+run_test write-1000 'com.yubin.formyself.KanataM7WriteCapacityTest#m7_writes_1k' 1000
+run_test write-10000 'com.yubin.formyself.KanataM7WriteCapacityTest#m7_writes_10k' 10000
+run_test write-100000 'com.yubin.formyself.KanataM7WriteCapacityTest#m7_writes_100k' 100000
 python3 docs/qa/kanata-sqlite-m7/aggregate.py android "$OUT" || failed=1
 exit "$failed"

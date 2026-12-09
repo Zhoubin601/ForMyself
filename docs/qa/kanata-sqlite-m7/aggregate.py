@@ -18,6 +18,11 @@ ANDROID_CASES = {
     **{(name, 'warm-connection'): 5 for name in ('scopeCountAndIsolation', 'memorySourceRevisionSql', 'singleInsertSqlCommit')},
     **{(name, 'fresh-output'): 5 for name in ('schemeCExport', 'stagingRestoreAndVerifiedApply')},
 }
+WRITE_CASES = {'batch128SqlCommit': (128, 1), 'groupLinked3SqlCommit': (3, 1),
+               'isolatedEditDeleteAuditSqlCommit': (1, 2)}
+WRITE_PHASE = 'warm-connection-full-sync'
+WRITE_TESTS = {1000: 'm7_writes_1k', 10000: 'm7_writes_10k', 100000: 'm7_writes_100k'}
+WRITE_CLASS = 'com.yubin.formyself.KanataM7WriteCapacityTest'
 WEB_CASES = {
     'portableImportActualCoordinator': 'fresh-profile',
     'coldPageReloadAndProtectedLoad': 'browser-process-restart',
@@ -116,6 +121,30 @@ def decode_rotation_frames(lines, expected_token):
     return row
 
 
+def read_write_rows(path):
+    """Short log records: reject malformed, truncated or ambiguous JSON, including extra bad records."""
+    def unique(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value: raise ValueError('duplicate write JSON key')
+            value[key] = item
+        return value
+    def invalid(_):
+        raise ValueError('non-finite write JSON constant')
+    rows = []
+    for line in path.read_text(encoding='utf-8').splitlines():
+        if not line.startswith('WRITE_SAMPLE'): continue
+        if not line.startswith('WRITE_SAMPLE=') or len(line.encode('utf-8')) >= 3000:
+            raise ValueError('invalid/truncated WRITE_SAMPLE framing')
+        try:
+            row = json.loads(line[len('WRITE_SAMPLE='):], object_pairs_hook=unique, parse_constant=invalid)
+        except ValueError as exc:
+            raise ValueError('invalid/truncated WRITE_SAMPLE: ' + str(exc)) from exc
+        if not isinstance(row, dict): raise ValueError('invalid WRITE_SAMPLE object')
+        rows.append(row)
+    return rows
+
+
 def read_apk_manifest(path):
     lines = path.read_text(encoding='ascii').splitlines()
     if len(lines) != len(ANDROID_APKS):
@@ -171,7 +200,7 @@ def aggregate(platform, out):
         if len(cases) != expected or any(c.find('failure') is not None or c.find('error') is not None or c.find('skipped') is not None for c in cases):
             fail(f'{directory.name}: JUnit expected {expected} executed PASS, got {len(cases)} cases'); valid = False
         if identity is not None and [(c.get('classname'), c.get('name')) for c in cases] != [identity]:
-            fail(f'{directory.name}: unexpected rotation JUnit identity'); valid = False
+            fail(f'{directory.name}: unexpected {"rotation " if identity == ROTATION_TEST else "write "}JUnit identity'); valid = False
         return valid
     def android_run_ok(directory, expected_apks):
         try:
@@ -281,7 +310,72 @@ def aggregate(platform, out):
             if len(fingerprints) != 1: fail(f'rotation-{scale}: fixture drift or no complete fingerprint')
             elif fingerprints & rotation_fingerprints: fail(f'rotation-{scale}: fingerprint reused across scales')
             rotation_fingerprints.update(fingerprints)
-        if len(samples) != 195: fail(f'Android expected 195 raw samples, got {len(samples)}')
+        if len(samples) != 195: fail(f'Android expected 195 existing raw samples, got {len(samples)}')
+        # New SQL-only observations must match the old native fixture fingerprint for each scale.
+        # Never accept a failing/missing JUnit or foreign candidate's rows into the new series.
+        try:
+            query_hash = hashlib.sha256((out/'write-query-catalog.json').read_bytes()).hexdigest()
+        except OSError as exc:
+            fail(f'Android write query catalog: {exc}'); query_hash = None
+        for scale in SCALES:
+            directory = out / f'write-{scale}'
+            run_ok = android_run_ok(directory, expected_apks)
+            junit_pass = junit_ok(directory, 1, (WRITE_CLASS, WRITE_TESTS[scale]))
+            try:
+                token = (directory/'write-token.txt').read_text(encoding='ascii').strip()
+                if candidate is None or not re.fullmatch(re.escape(f'{candidate}:write-{scale}:') + r'[0-9a-f]{32}', token):
+                    raise ValueError('write token does not bind candidate and scale')
+            except (OSError, ValueError) as exc:
+                fail(f'write-{scale}: {exc}'); continue
+            try:
+                rows = read_write_rows(directory/'metrics.log')
+            except (OSError, ValueError) as exc:
+                fail(f'write-{scale}: {exc}'); continue
+            expected = {(name, r) for name in WRITE_CASES for r in ROUNDS}
+            valid = []
+            seen = set()
+            native_fixture = [f for f in fixtures if f.get('scale') == scale and 'physicalSha256' in f]
+            fingerprint = native_fixture[0].get('physicalSha256') if len(native_fixture) == 1 else None
+            for row in rows:
+                name, r = row.get('scenario'), row.get('round')
+                if not isinstance(name, str) or type(r) is not int or (name, r) not in expected:
+                    fail(f'write-{scale}: unexpected scenario or round'); continue
+                if (name, r) in seen:
+                    fail(f'write-{scale}/{name}/{r}: duplicate write sample'); continue
+                seen.add((name,r))
+                n, commits = WRITE_CASES[name]
+                if (row.get('runToken') != token or type(row.get('scale')) is not int or row['scale'] != scale
+                    or row.get('phase') != WRITE_PHASE or row.get('verified') is not True
+                    or not sha256(fingerprint) or row.get('fixtureFingerprint') != fingerprint
+                    or query_hash is None or row.get('queryCatalogSha256') != query_hash
+                    or type(row.get('rowsWritten')) is not int
+                    or row['rowsWritten'] != n or type(row.get('commits')) is not int or row['commits'] != commits
+                    or row.get('readback') != 'reopened-bounded-exact-and-final-integrity'
+                    or row.get('cpuScope') != 'instrumented-process-including-sampler'):
+                    fail(f'write-{scale}/{name}/{r}: identity, fixture or verification mismatch'); continue
+                if name == 'isolatedEditDeleteAuditSqlCommit':
+                    if ('restoredFingerprint' not in row or row['restoredFingerprint'] is not None
+                        or not sha256(row.get('postWriteFingerprint')) or row['postWriteFingerprint'] == fingerprint
+                        or row.get('fixtureDisposition') != 'discard-isolated-db-with-immutable-audits'):
+                        fail(f'write-{scale}/{name}/{r}: immutable audit disposition or post-write fingerprint mismatch'); continue
+                elif (row.get('restoredFingerprint') != fingerprint or 'postWriteFingerprint' not in row
+                      or row['postWriteFingerprint'] is not None or row.get('fixtureDisposition') != 'reset-to-baseline'):
+                    fail(f'write-{scale}/{name}/{r}: identity, fixture or verification mismatch'); continue
+                fields = ('totalMs','cpuMs','pid','rssBeforeKiB','rssAfterKiB','rssHwmKiB','sampledRssPeakKiB',
+                          'samplerObservations','dbBytes','walBytes','dbPeakBytes','walPeakBytes','verificationHwmKiB',
+                          'javaHeapBytes','nativeHeapBytes')
+                if (not all(finite(row.get(k)) for k in fields)
+                    or any(row[k] <= 0 for k in ('pid','rssBeforeKiB','rssAfterKiB','rssHwmKiB','sampledRssPeakKiB','dbBytes','verificationHwmKiB'))
+                    or row['samplerObservations'] < 2 or row['dbPeakBytes'] < row['dbBytes'] or row['walPeakBytes'] < row['walBytes']
+                    or max(row['rssHwmKiB'], row['verificationHwmKiB'], row['sampledRssPeakKiB']) > 512*1024
+                    or not all(k in row for k in ('gcCountBefore','gcCountAfter'))):
+                    fail(f'write-{scale}/{name}/{r}: missing/inconsistent metrics or Android RSS gate failed'); continue
+                valid.append({**row, 'platform':'android-native-sqlcipher-write-sql-only'})
+            if len(rows) != len(expected) or seen != expected or len(valid) != len(expected):
+                fail(f'write-{scale}: expected {len(expected)} unique verified SQL samples, got {len(valid)}')
+            elif run_ok and junit_pass:
+                samples.extend(valid)
+        if len(samples) != 240: fail(f'Android expected 240 raw samples, got {len(samples)}')
     elif platform == 'web':
         candidate=read(out/'candidate.json') or {}; marker=candidate.get('marker')
         for scale in SCALES:
@@ -331,7 +425,7 @@ def aggregate(platform, out):
     report={'status':'INCREMENT_EVIDENCE_COMPLETE' if not errors else 'INCREMENT_EVIDENCE_INCOMPLETE_OR_FAILED', 'platform':platform,
             'notM7Acceptance':True,'sampleCount':len(samples),'p95Method':'nearest rank ceil(0.95*n); P50 median; n=5 P95=max',
             'errors':errors,'fixtures':fixtures,'plans':plans,'packages':packages,'summaries':summaries,
-            'remainingCoverage':(['true cold boot, JS repository timings, complete write mix, full WebView CPU attribution, unsampled/transient DB/WAL peaks, per-PID lifetime renderer evidence'] if platform=='android' else ['complete write mix, world/ID isolation, full CPU across renderer replacement, continuous renderer discovery, exact frozen target comparison'])}
+            'remainingCoverage':(['true cold boot, JS Repository write timings, streaming persistence, full group turn orchestration, full batch import, dependent edit/delete propagation, event transactions, full WebView CPU attribution, unsampled/transient DB/WAL peaks, per-PID lifetime renderer evidence'] if platform=='android' else ['complete write mix, world/ID isolation, full CPU across renderer replacement, continuous renderer discovery, exact frozen target comparison'])}
     (out/'summary.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')
     print(json.dumps({'status':report['status'],'sampleCount':len(samples),'errors':errors},ensure_ascii=False))
     return bool(errors)
