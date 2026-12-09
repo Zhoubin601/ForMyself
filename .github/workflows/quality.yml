@@ -238,6 +238,12 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Initialize M7 Android environment evidence
+        run: |
+          mkdir "$RUNNER_TEMP/m7-android"
+          printf '%s\n' "candidate=$GITHUB_SHA" 'api=34' 'target=google_apis' 'abi=x86_64' 'acceleration=KVM' 'accel=on' 'ramMiB=2048' 'cores=2' > "$RUNNER_TEMP/m7-android/environment-expected.txt"
+          printf '%s\n' 'NOT_RUN: emulator script has not started; see Quality step logs' > "$RUNNER_TEMP/m7-android/environment-status.txt"
+          printf '%s\n' 'NOT_RUN: emulator script has not started' > "$RUNNER_TEMP/m7-android/runner-status.txt"
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -261,17 +267,18 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
       - run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s docs/qa/kanata-sqlite-m7 -p test_aggregate.py
+      - run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s docs/qa/kanata-sqlite-m7 -p test_android_environment.py
       - run: npm ci
       - run: npm run build
       - run: npx cap sync android
-      - name: M7 synthetic evidence (same KVM settings as M6 API 34)
+      - name: M7 synthetic evidence (API 34 KVM, 2048 MiB)
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
           target: google_apis
           arch: x86_64
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -memory 3072 -cores 2 -accel on -skin 720x1600
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -memory 2048 -cores 2 -accel on -skin 720x1600
           script: bash docs/qa/kanata-sqlite-m7/run-android-ci.sh
       - name: Preserve M7 Android raw evidence
         if: always()

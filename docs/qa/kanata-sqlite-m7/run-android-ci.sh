@@ -3,32 +3,73 @@ set -euo pipefail
 
 # Only a fresh, hosted QA emulator is authorized. Gradle connected tests may uninstall their APK.
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || { echo 'M7 requires GitHub-hosted synthetic CI'; exit 1; }
+# The workflow creates this directory before checkout/boot so early failures have an artifact.
+OUT="${RUNNER_TEMP:?}/m7-android"
+mkdir -p "$OUT"
+stage=identity
+cleanup_assets=0
+finish() {
+  local rc=$?
+  if (( cleanup_assets )); then
+    rm -f -- "$ASSET" "$WRITE_ASSET" "$REPO_ASSET" || rc=1
+  fi
+  printf 'exitCode=%s\nstage=%s\n' "$rc" "$stage" > "$OUT/runner-status.txt"
+  if (( rc != 0 )); then echo "M7 Android failed at $stage (exit $rc)" >&2; fi
+  exit "$rc"
+}
+trap finish EXIT
+printf '%s\n' 'IN_PROGRESS: emulator script entered' > "$OUT/runner-status.txt"
+printf '%s\n' 'FAILED_OR_INCOMPLETE: guest environment not yet validated; see runner-status and raw captures' > "$OUT/environment-status.txt"
 BASELINE=d3eba68af5ed184dcc3a082394af28b2a84f57d3
 R2_BASELINE=c7193247024744627fa29f436c5324d42b1f076e
 R3_BASELINE=09a1fcca98445a34a59d985c1ca8cc14b41a9034
 R4_BASELINE=88cc762f3fc6e5e902e9b02ba0a23804364c0450
+R6_BASELINE=68f58a7bb4e9adad95f97e53598ebffd2f726d60
 CANDIDATE=$(git rev-parse HEAD)
+printf 'candidate=%s\nr6Baseline=%s\n' "$CANDIDATE" "$R6_BASELINE" > "$OUT/environment-candidate.txt"
 git merge-base --is-ancestor "$BASELINE" "$CANDIDATE"
 git merge-base --is-ancestor "$R2_BASELINE" "$CANDIDATE"
 git merge-base --is-ancestor "$R3_BASELINE" "$CANDIDATE"
 git merge-base --is-ancestor "$R4_BASELINE" "$CANDIDATE"
+git merge-base --is-ancestor "$R6_BASELINE" "$CANDIDATE"
 [[ "$CANDIDATE" == "${GITHUB_SHA:?}" ]]
-OUT="${RUNNER_TEMP:?}/m7-android"
-mkdir "$OUT"
 ASSET=docs/qa/kanata-sqlite-m6/portable/m7-message-queries.json
 WRITE_ASSET=docs/qa/kanata-sqlite-m6/portable/m7-write-queries.json
 REPO_ASSET=tests/fixtures/m7-repository-probe.js
 [[ ! -e "$ASSET" && ! -e "$WRITE_ASSET" && ! -e "$REPO_ASSET" ]]
-trap 'rm -f -- "$ASSET" "$WRITE_ASSET" "$REPO_ASSET"' EXIT
+cleanup_assets=1
 
-mapfile -t devices < <(adb devices | awk '$2=="device" {print $1}')
-[[ ${#devices[@]} == 1 && "${devices[0]}" == emulator-* ]]
+stage=device-selection
+timeout 20s adb devices > "$OUT/adb-devices.txt" 2> "$OUT/adb-devices.stderr.txt"
+mapfile -t devices < <(awk '$2=="device" {print $1}' "$OUT/adb-devices.txt")
+[[ ${#devices[@]} == 1 && "${devices[0]}" =~ ^emulator-[0-9]+$ ]] || { echo 'M7 requires exactly one hosted emulator'; exit 1; }
 export ANDROID_SERIAL="${devices[0]}"
-[[ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" == 34 ]]
-if adb shell pm list packages | tr -d '\r' | grep -Eq '^package:com\.yubin\.formyself($|\.)'; then
+printf '%s\n' "$ANDROID_SERIAL" > "$OUT/guest-serial.txt"
+
+# Raw guest output is collected before asset generation or any benchmark. Keep
+# stderr and each command's exit status even if one capture fails or is partial.
+stage=guest-environment
+: > "$OUT/guest-command-exits.txt"
+capture_guest() {
+  local name=$1 rc=0
+  shift
+  timeout 20s adb -s "$ANDROID_SERIAL" shell "$@" > "$OUT/guest-$name.txt" 2> "$OUT/guest-$name.stderr.txt" || rc=$?
+  printf '%s=%s\n' "$name" "$rc" >> "$OUT/guest-command-exits.txt"
+}
+capture_guest meminfo cat /proc/meminfo
+capture_guest getprop getprop
+capture_guest uname uname -a
+capture_guest cpu-online cat /sys/devices/system/cpu/online
+python3 docs/qa/kanata-sqlite-m7/validate_android_environment.py "$OUT" "$CANDIDATE" 2>&1 | tee "$OUT/environment-validation.log"
+printf '%s\n' 'PASS: guest environment gate only; see environment-result.json and raw captures' > "$OUT/environment-status.txt"
+stage=empty-emulator-guard
+timeout 20s adb shell pm list packages > "$OUT/guest-packages.txt" 2> "$OUT/guest-packages.stderr.txt"
+packages=$(tr -d '\r' < "$OUT/guest-packages.txt")
+if grep -Eq '^package:com\.yubin\.formyself($|\.)' <<< "$packages"; then
   echo 'M7 requires an empty synthetic emulator; refusing existing app installation'; exit 1
 fi
 
+stage=asset-generation
 # Reuse the existing M6 source set, including the actual schema and portable assets.
 node --input-type=module - "$ASSET" <<'JS'
 import {writeFileSync} from 'node:fs';
@@ -57,10 +98,15 @@ cp "$WRITE_ASSET" "$OUT/write-query-catalog.json"
 node docs/qa/kanata-sqlite-m7/build-repository-probe.mjs "$CANDIDATE" "$REPO_ASSET" "$OUT/repository-manifest.json"
 cp "$REPO_ASSET" "$OUT/repository-probe.js"
 {
-  printf 'baseline=%s\nr2Baseline=%s\nr3Baseline=%s\nr4Baseline=%s\ncandidate=%s\n' "$BASELINE" "$R2_BASELINE" "$R3_BASELINE" "$R4_BASELINE" "$CANDIDATE"
+  printf 'baseline=%s\nr2Baseline=%s\nr3Baseline=%s\nr4Baseline=%s\nr6Baseline=%s\ncandidate=%s\n' "$BASELINE" "$R2_BASELINE" "$R3_BASELINE" "$R4_BASELINE" "$R6_BASELINE" "$CANDIDATE"
+  printf '%s\n' 'Guest environment proof (separate from host statistics):'
+  sed 's/^/expected: /' "$OUT/environment-expected.txt"
+  cat "$OUT/environment-result.json"
+  printf '%s\n' 'Host statistics follow later; free -m is host RAM, not guest MemTotal.'
   git rev-parse 'HEAD^{tree}'
   git status --short
-  sha256sum package-lock.json "$ASSET" "$WRITE_ASSET" "$REPO_ASSET" "$OUT/repository-manifest.json" \
+  sha256sum docs/qa/kanata-sqlite-m7/validate_android_environment.py \
+    package-lock.json "$ASSET" "$WRITE_ASSET" "$REPO_ASSET" "$OUT/repository-manifest.json" \
     docs/qa/kanata-sqlite-m7/build-repository-probe.mjs \
     docs/qa/kanata-sqlite-m7/repository-probe.mjs \
     docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM7RepositoryCapacityTest.java \
@@ -83,6 +129,7 @@ cp "$REPO_ASSET" "$OUT/repository-probe.js"
   adb shell dumpsys webviewupdate
 } > "$OUT/environment.txt" 2>&1
 
+stage=stabilization
 # Stabilization follows the existing M6 entry point rather than relying on boot-completed alone.
 deadline=$((SECONDS + 120)); stable=0; previous=''
 while (( SECONDS < deadline )); do
@@ -96,6 +143,7 @@ done
 (( stable >= 3 ))
 adb logcat -G 16M || true
 
+stage=build
 GRADLE=(bash ./gradlew --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx1536m -Pkotlin.compiler.execution.strategy=in-process -PkanataM2Synthetic=true -PkanataM6Synthetic=true)
 (
   cd android
@@ -175,6 +223,7 @@ run_test() {
   printf '%s\n' "$status" > "$dir/exit-code.txt"
   if (( status != 0 )); then failed=1; fi
 }
+stage=benchmarks
 run_test native com.yubin.formyself.KanataM7CapacityTest
 for scale in 1000 10000 100000; do
   for round in 1 2 3 4 5; do
@@ -191,5 +240,7 @@ for scale in 1000 10000 100000; do
     run_test "repository-$scale-$round" 'com.yubin.formyself.KanataM7RepositoryCapacityTest#m7_repository_batch128' "$scale" "$round"
   done
 done
+stage=aggregation
 python3 docs/qa/kanata-sqlite-m7/aggregate.py android "$OUT" || failed=1
+if (( failed == 0 )); then stage=complete; fi
 exit "$failed"
