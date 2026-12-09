@@ -4,8 +4,10 @@ set -euo pipefail
 # Only a fresh, hosted QA emulator is authorized. Gradle connected tests may uninstall their APK.
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || { echo 'M7 requires GitHub-hosted synthetic CI'; exit 1; }
 BASELINE=d3eba68af5ed184dcc3a082394af28b2a84f57d3
+R2_BASELINE=c7193247024744627fa29f436c5324d42b1f076e
 CANDIDATE=$(git rev-parse HEAD)
 git merge-base --is-ancestor "$BASELINE" "$CANDIDATE"
+git merge-base --is-ancestor "$R2_BASELINE" "$CANDIDATE"
 [[ "$CANDIDATE" == "${GITHUB_SHA:?}" ]]
 OUT="${RUNNER_TEMP:?}/m7-android"
 mkdir "$OUT"
@@ -32,10 +34,14 @@ writeFileSync(process.argv[2],JSON.stringify({...out,insert:messageWrites.insert
 JS
 cp "$ASSET" "$OUT/query-catalog.json"
 {
-  printf 'baseline=%s\ncandidate=%s\n' "$BASELINE" "$CANDIDATE"
+  printf 'baseline=%s\nr2Baseline=%s\ncandidate=%s\n' "$BASELINE" "$R2_BASELINE" "$CANDIDATE"
   git rev-parse 'HEAD^{tree}'
   git status --short
-  sha256sum package-lock.json "$ASSET" docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM6SyntheticDataset.java
+  sha256sum package-lock.json "$ASSET" \
+    docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM6SyntheticDataset.java \
+    docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM604WebViewRotationE2ETest.java \
+    docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM7RotationEvidence.java \
+    src/platform/storage/restoreStateQaProbe.js
   node --version; java -version; uname -a; lscpu; free -m; df -T .
   adb version; adb shell getprop; adb shell cat /proc/cpuinfo; adb shell cat /proc/meminfo
   adb shell df -k /data; adb shell dumpsys battery; adb shell dumpsys thermalservice || true
@@ -72,10 +78,12 @@ run_test() {
   mkdir "$dir"
   local -a evidence_args=()
   if [[ "$name" == rotation-* ]]; then
-    local token
+    local token scale=$3
+    [[ "$scale" == 1000 || "$scale" == 10000 || "$scale" == 100000 ]]
     token="$CANDIDATE:$name:$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
     printf '%s\n' "$token" > "$dir/rotation-token.txt"
-    evidence_args+=("-Pandroid.testInstrumentationRunnerArguments.m7RotationEvidenceToken=$token")
+    evidence_args+=("-Pandroid.testInstrumentationRunnerArguments.m7RotationEvidenceToken=$token"
+      "-Pandroid.testInstrumentationRunnerArguments.m7RotationScale=$scale")
   fi
   adb logcat -c
   (
@@ -93,8 +101,10 @@ run_test() {
   if (( status != 0 )); then failed=1; fi
 }
 run_test native com.yubin.formyself.KanataM7CapacityTest
-for round in 1 2 3 4 5; do
-  run_test "rotation-$round" 'com.yubin.formyself.KanataM604WebViewRotationE2ETest#m604_02_100kFullMasterPasswordRotationBenchmark'
+for scale in 1000 10000 100000; do
+  for round in 1 2 3 4 5; do
+    run_test "rotation-$scale-$round" 'com.yubin.formyself.KanataM604WebViewRotationE2ETest#m604_02_100kFullMasterPasswordRotationBenchmark' "$scale"
+  done
 done
 python3 docs/qa/kanata-sqlite-m7/aggregate.py android "$OUT" || failed=1
 exit "$failed"

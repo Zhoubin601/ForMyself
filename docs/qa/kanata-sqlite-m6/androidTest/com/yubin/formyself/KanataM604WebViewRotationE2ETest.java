@@ -428,7 +428,14 @@ public class KanataM604WebViewRotationE2ETest {
         volatile String lastRendererProcName = "";
         volatile int lastRendererPid = -1;
 
-        ProcessMemorySampler() {
+        private final File evidenceRoot;
+        private long[] lastSizes;
+        private long dbPeakBytes = -1L, walPeakBytes = -1L;
+        private int dbSizeSamples, dbSizeMissingSamples;
+        private String dbSizeMissingReason;
+
+        ProcessMemorySampler(File evidenceRoot) {
+            this.evidenceRoot = evidenceRoot;
             sampleOnce();
             this.thread = new Thread(() -> {
                 while (running.get()) {
@@ -451,6 +458,7 @@ public class KanataM604WebViewRotationE2ETest {
             Runtime rt = Runtime.getRuntime();
             long javaHeap = rt.totalMemory() - rt.freeMemory();
             if (javaHeap > peakJavaHeapBytes) peakJavaHeapBytes = javaHeap;
+            if (evidenceRoot != null) sampleGenerationSizes();
 
             // Query real Chromium WebView Renderer sandboxed process(es) via kernel /proc (ps + status).
             // Never invoke `dumpsys meminfo <sandboxed_pid>` because its Binder dumpMemInfo transaction
@@ -531,6 +539,33 @@ public class KanataM604WebViewRotationE2ETest {
                     peakWebRendererHwmKiB = currentRendererHwmSumKiB;
                 }
             }
+        }
+
+        private synchronized void sampleGenerationSizes() {
+            try {
+                lastSizes = KanataM7RotationEvidence.generationSizes(evidenceRoot);
+                dbPeakBytes = Math.max(dbPeakBytes, lastSizes[0]);
+                walPeakBytes = Math.max(walPeakBytes, lastSizes[1]);
+                dbSizeSamples++;
+            } catch (IOException | SecurityException unavailable) {
+                lastSizes = null;
+                dbSizeMissingSamples++;
+                dbSizeMissingReason = unavailable instanceof SecurityException ? "GENERATION_SIZE_ACCESS_DENIED" : unavailable.getMessage();
+            }
+        }
+
+        // Endpoint plus earlier observations, not a continuous filesystem high-water mark.
+        synchronized void appendGenerationSizes(JSONObject metrics) throws Exception {
+            sampleGenerationSizes();
+            metrics.put("sizeScope", "immediate-generation-db-and-wal-sampled-sum")
+                    .put("dbBytes", lastSizes == null ? JSONObject.NULL : lastSizes[0])
+                    .put("walBytes", lastSizes == null ? JSONObject.NULL : lastSizes[1])
+                    .put("dbFileCount", lastSizes == null ? JSONObject.NULL : lastSizes[2])
+                    .put("dbPeakBytes", dbPeakBytes < 0 ? JSONObject.NULL : dbPeakBytes)
+                    .put("walPeakBytes", walPeakBytes < 0 ? JSONObject.NULL : walPeakBytes)
+                    .put("dbSizeSamples", dbSizeSamples)
+                    .put("dbSizeMissingSamples", dbSizeMissingSamples)
+                    .put("dbSizeMissingReason", dbSizeMissingReason == null ? JSONObject.NULL : dbSizeMissingReason);
         }
 
         long peakAndroidRssKiB() {
@@ -883,6 +918,10 @@ public class KanataM604WebViewRotationE2ETest {
 
     @Test
     public void m604_02_100kFullMasterPasswordRotationBenchmark() throws Exception {
+        String evidenceToken = InstrumentationRegistry.getArguments().getString("m7RotationEvidenceToken");
+        int nativeScale = KanataM7RotationEvidence.scale(evidenceToken,
+                InstrumentationRegistry.getArguments().getString("m7RotationScale"));
+        boolean collectM7 = evidenceToken != null;
         com.getcapacitor.JSObject cap = KanataRuntimeCapabilityInspector.inspect(ctx, null);
         if (!cap.optBoolean("webviewSupportedForBridge", false)) {
             Log.i(BENCH_TAG, "M604_100K_FULL_ROTATION_BENCH_SKIPPED_OLD_WEBVIEW=" + new JSONObject()
@@ -892,16 +931,16 @@ public class KanataM604WebViewRotationE2ETest {
             Assume.assumeTrue("WebView >= 74 required for benchmark (" + cap.optString("webviewVersion", "") + ")", false);
         }
 
-        // Seed 100,000 synthetic messages in Native SQLite.
-        seedControlRoot("gen-m604-bench-init", 100_000);
+        // The unparameterized M6 path retains its original 100k fixture.
+        seedControlRoot("gen-m604-bench-init", nativeScale);
         KanataM6GenerationStore.ActiveGenerationHealth baselineNative =
                 KanataM6GenerationStore.openAuthoritativeActiveGeneration(
                         ctx, controlRoot, OLD_PW, KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE);
-        assertEquals(100_000L, baselineNative.messageCount);
+        assertEquals((long) nativeScale, baselineNative.messageCount);
 
-        final int jsArchivePages = 200;
+        final int jsArchivePages = KanataM7RotationEvidence.archivePages(nativeScale);
         final int jsPageSize = 50;
-        final int jsActiveMessages = 50; // 200 archive pages (10,000 archived) + 50 active = 10,050 JS msgs alongside 100,000 Native SQLite msgs
+        final int jsActiveMessages = 50; // 100k remains 10,050 JS messages, separately counted.
 
         String worldId;
         String conversationId;
@@ -909,7 +948,7 @@ public class KanataM604WebViewRotationE2ETest {
             try {
                 waitForVueAppMounted(scenario);
 
-            // Seed Auth + Vault + JS Chat/Archive (200 encrypted archive pages + 50 active) alongside 100,000 Native SQLite messages.
+            // Seed Auth + Vault + JS Chat/Archive alongside the independently sized Native SQLite dataset.
             String seedJs = "(async () => {"
                     + " const app = document.querySelector('#app').__vue_app__;"
                     + " const stores = app.config.globalProperties.$pinia._s;"
@@ -954,20 +993,21 @@ public class KanataM604WebViewRotationE2ETest {
             assertEquals(jsArchivePages * jsPageSize + jsActiveMessages, seedOut.getInt("totalJsMessages"));
             assertEquals(jsArchivePages, seedOut.getInt("archivePages"));
             assertEquals(20, seedOut.getInt("vaultCount"));
+            if (collectM7) assertEquals(jsActiveMessages, seedOut.getInt("activeMessages"));
 
             // Cold run: OLD_PW -> NEW_PW via full production coordinator + OS RSS & renderer sampler.
             JSONObject coldMetrics = runMeasuredFullRotation(
-                    scenario, "cold", OLD_PW, NEW_PW, worldId, conversationId, jsArchivePages);
+                    scenario, "cold", OLD_PW, NEW_PW, worldId, conversationId, jsArchivePages, collectM7);
 
             // Warm run: NEW_PW -> THIRD_PW via full production coordinator + OS RSS & renderer sampler.
             JSONObject warmMetrics = runMeasuredFullRotation(
-                    scenario, "warm", NEW_PW, THIRD_PW, worldId, conversationId, jsArchivePages);
+                    scenario, "warm", NEW_PW, THIRD_PW, worldId, conversationId, jsArchivePages, collectM7);
 
             // Verify final Native SQLite + JS Archive full readback & Same-DEK invariants.
             KanataM6GenerationStore.ActiveGenerationHealth finalNative =
                     KanataM6GenerationStore.openAuthoritativeActiveGeneration(
                             ctx, controlRoot, THIRD_PW, KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE);
-            assertEquals(100_000L, finalNative.messageCount);
+            assertEquals((long) nativeScale, finalNative.messageCount);
             assertTrue(finalNative.integrityOk && finalNative.cipherIntegrityOk && finalNative.foreignKeysOk);
             assertEquals("DEK fingerprint MUST remain invariant across Cold & Warm full rotation",
                     baselineNative.dekFingerprintHex, finalNative.dekFingerprintHex);
@@ -986,7 +1026,7 @@ public class KanataM604WebViewRotationE2ETest {
             long peakWebEffectiveKiB = Math.max(peakWebRssKiB, peakWebHwmKiB);
 
             JSONObject summary = new JSONObject()
-                    .put("scaleMessages", 100_000)
+                    .put("scaleMessages", nativeScale)
                     .put("jsMessages", jsArchivePages * jsPageSize + jsActiveMessages)
                     .put("jsArchivePages", jsArchivePages)
                     .put("jsActiveMessages", jsActiveMessages)
@@ -1016,11 +1056,18 @@ public class KanataM604WebViewRotationE2ETest {
                             && warmTotalMs <= ROTATION_THRESHOLD_MS
                             && peakAndroidRssKiB > 0L && peakAndroidRssKiB <= ANDROID_RSS_THRESHOLD_KIB
                             && peakWebEffectiveKiB > 0L && peakWebEffectiveKiB <= WEB_RSS_THRESHOLD_KIB) ? "PASS" : "FAIL");
-            String evidenceToken = InstrumentationRegistry.getArguments().getString("m7RotationEvidenceToken");
             if (evidenceToken == null) {
                 // Preserve the original marker and behavior for the unchanged M6 entry point.
                 Log.i(BENCH_TAG, "M604_100K_FULL_ROTATION_BENCH=" + summary.toString());
             } else {
+                summary.put("nativeMessageCountBefore", baselineNative.messageCount)
+                        .put("nativeMessageCountAfter", finalNative.messageCount)
+                        .put("nativeLogicalChecksumScope", baselineNative.logicalChecksumScope)
+                        .put("nativeCoveredTableCount", baselineNative.coveredTableCount)
+                        .put("nativeWorldCount", baselineNative.worldCount)
+                        .put("nativeGenerator", "KanataM6SyntheticDataset.populateUniformDataset")
+                        .put("jsSeedKey", "m604-bench-100k")
+                        .put("jsPageSize", jsPageSize);
                 for (String frame : KanataM7RotationEvidence.frames(evidenceToken, summary.toString())) {
                     Log.i(BENCH_TAG, frame);
                 }
@@ -1050,11 +1097,12 @@ public class KanataM604WebViewRotationE2ETest {
             String toPw,
             String worldId,
             String conversationId,
-            int expectedArchivePages) throws Exception {
+            int expectedArchivePages, boolean collectM7) throws Exception {
         KanataM6RestoreBridgePlugin.resetRotationTelemetryForTest();
         JSONObject jsResult;
         long wallTotalMs;
-        try (ProcessMemorySampler sampler = new ProcessMemorySampler()) {
+        try (ProcessMemorySampler sampler = new ProcessMemorySampler(collectM7 ? controlRoot : null)) {
+            long cpuStart = collectM7 ? Process.getElapsedCpuTime() : -1L;
             long tWall0 = SystemClock.elapsedRealtime();
             String rotateAndVerifyJs = "(async () => {"
                     + " const app = document.querySelector('#app').__vue_app__;"
@@ -1147,6 +1195,7 @@ public class KanataM604WebViewRotationE2ETest {
 
             jsResult = evalAsyncJs(scenario, rotateAndVerifyJs, 180_000L);
             wallTotalMs = SystemClock.elapsedRealtime() - tWall0;
+            long cpuEnd = collectM7 ? Process.getElapsedCpuTime() : -1L;
 
             assertTrue(label + " rotation JS failed: " + jsResult, jsResult.optBoolean("ok", false));
             assertTrue(label + " rotation finalized must be true: " + jsResult, jsResult.optBoolean("finalized", false));
@@ -1165,7 +1214,7 @@ public class KanataM604WebViewRotationE2ETest {
             long jsRotateMs = jsResult.getLong("jsRotateMs");
             long measuredTotalMs = Math.max(wallTotalMs, jsRotateMs);
 
-            return new JSONObject()
+            JSONObject metrics = new JSONObject()
                     .put("label", label)
                     .put("totalMs", jsRotateMs)
                     .put("wallWithPostVerifyMs", measuredTotalMs)
@@ -1186,6 +1235,17 @@ public class KanataM604WebViewRotationE2ETest {
                     .put("nativeHeapBytes", sampler.peakNativeHeapBytes)
                     .put("javaHeapBytes", sampler.peakJavaHeapBytes)
                     .put("jsHeap", jsResult.opt("jsMem"));
+            if (collectM7) {
+                boolean cpuAvailable = cpuStart > 0L && cpuEnd > cpuStart;
+                metrics.put("cpuScope", "instrumented-app-process-wall-with-readback")
+                        .put("cpuPid", Process.myPid())
+                        .put("cpuMs", cpuAvailable ? cpuEnd - cpuStart : JSONObject.NULL)
+                        .put("cpuMissingReason", cpuAvailable ? JSONObject.NULL : "PROCESS_CPU_CLOCK_UNAVAILABLE")
+                        .put("webViewCpuMs", JSONObject.NULL)
+                        .put("webViewCpuMissingReason", "RENDERER_PID_LIFETIME_NOT_ATTRIBUTABLE");
+                sampler.appendGenerationSizes(metrics);
+            }
+            return metrics;
         }
     }
 

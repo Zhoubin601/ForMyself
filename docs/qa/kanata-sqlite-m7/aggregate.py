@@ -49,7 +49,9 @@ ROTATION_PREFIX = 'M7_ROTATION_V1='
 ROTATION_LEGACY = 'M604_100K_FULL_ROTATION_BENCH='
 ROTATION_CHUNK_BYTES = 1024
 ROTATION_MAX_BYTES = 1024 * 1024
-ROTATION_TOKEN = r'[0-9a-f]{40}:rotation-[1-5]:[0-9a-f]{32}'
+ROTATION_TOKEN = r'[0-9a-f]{40}:rotation-(?:1000|10000|100000)-[1-5]:[0-9a-f]{32}'
+ROTATION_ARCHIVE_PAGES = {1000: 6, 10000: 20, 100000: 200}
+ROTATION_CHECKSUM_SCOPE = 'schema-005-full:45-business+5-derived+data_migrations(51-tables;excluding-schema-journal-timestamps)'
 ROTATION_FRAME = re.compile(ROTATION_PREFIX + r'(' + ROTATION_TOKEN + r')\|([0-9]{1,4})\|([0-9]{1,4})\|([0-9]{1,7})\|([0-9a-f]{64})\|([0-9a-f]{2,2048})')
 ANDROID_APKS = ('android/app/build/outputs/apk/debug/app-debug.apk',
                 'android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk')
@@ -219,33 +221,67 @@ def aggregate(platform, out):
         for scenario in ('recent50', 'older50', 'locate50', 'locateAnchor'):
             found = [x for x in plans if x.get('scenario') == scenario]
             if len(found) != 3 or {x.get('scale') for x in found} != set(SCALES) or any('SEARCH' not in x.get('detail', '') or 'INDEX' not in x.get('detail', '') for x in found): fail(f'{scenario}: missing index plans')
-        for round in sorted(ROUNDS):
-            directory = out / f'rotation-{round}'
-            run_ok = android_run_ok(directory, expected_apks)
-            junit_pass = junit_ok(directory, 1, ROTATION_TEST)
-            try:
-                token = (directory/'rotation-token.txt').read_text(encoding='ascii').strip()
-                if candidate is None or not token.startswith(f'{candidate}:rotation-{round}:'):
-                    raise ValueError('rotation token does not bind candidate and round')
-                summary = decode_rotation_frames((directory/'metrics.log').read_text(encoding='utf-8').splitlines(), token)
-            except (OSError, ValueError) as exc:
-                fail(f'rotation-{round}: {exc}'); continue
-            if not (run_ok and junit_pass): continue
-            fixtures.append({'scenario':'fullRotation', 'round':round, **{k:v for k,v in summary.items() if k not in ('cold','warm')}})
-            if summary.get('scaleMessages') != 100000 or summary.get('status') != 'PASS' or any(summary.get(k) is not True for k in ('datasetIdentityUnchanged','logicalChecksumUnchanged','dekFingerprintUnchanged','dbShaUnchanged')):
-                fail(f'rotation-{round}: original full-rotation checks failed')
-            for phase in ('cold','warm'):
-                m = summary.get(phase, {})
-                sample = {**m,'platform':'android-native-plus-webview','scale':100000,'round':round,'scenario':'fullMasterPasswordRotation','phase':'m6-first-rotation' if phase=='cold' else 'm6-subsequent-rotation',
-                          'fixtureFingerprint':summary.get('baselineLogicalChecksumHex'),'cpuMs':None,'dbBytes':None,'walBytes':None}
-                samples.append(sample)
-                if not finite(m.get('totalMs')) or m['totalMs'] > 120000: fail(f'rotation-{round}/{phase}: 120s gate failed')
-                if not finite(m.get('wallWithPostVerifyMs')): fail(f'rotation-{round}/{phase}: missing readback-inclusive wall time')
-                if not finite(m.get('androidPeakRssKiB')) or not 0 < m['androidPeakRssKiB'] <= 512*1024: fail(f'rotation-{round}/{phase}: Android app RSS gate failed')
-                # M6 reports aggregate renderer HWM, not per-PID lifetime HWM. Sum <=512 MiB is sufficient but
-                # sum >512 MiB is inconclusive for the per-process Android gate; retain original data and block evidence.
-                rss=m.get('webRendererPeakEffectiveKiB')
-                if not finite(rss) or not 0 < rss <= 512*1024: fail(f'rotation-{round}/{phase}: insufficient evidence for Android renderer per-process 512 MiB ceiling')
+        rotation_fingerprints = set()
+        for scale in SCALES:
+            fingerprints = set()
+            for round in sorted(ROUNDS):
+                directory = out / f'rotation-{scale}-{round}'
+                run_ok = android_run_ok(directory, expected_apks)
+                junit_pass = junit_ok(directory, 1, ROTATION_TEST)
+                try:
+                    token = (directory/'rotation-token.txt').read_text(encoding='ascii').strip()
+                    if candidate is None or not token.startswith(f'{candidate}:rotation-{scale}-{round}:'):
+                        raise ValueError('rotation token does not bind candidate, scale and round')
+                    summary = decode_rotation_frames((directory/'metrics.log').read_text(encoding='utf-8').splitlines(), token)
+                except (OSError, ValueError) as exc:
+                    fail(f'rotation-{scale}-{round}: {exc}'); continue
+                if not (run_ok and junit_pass): continue
+                fixtures.append({'scenario':'fullRotation', 'round':round, **{k:v for k,v in summary.items() if k not in ('cold','warm')}})
+                if summary.get('scaleMessages') != scale or summary.get('status') != 'PASS' or any(summary.get(k) is not True for k in ('datasetIdentityUnchanged','logicalChecksumUnchanged','dekFingerprintUnchanged','dbShaUnchanged')):
+                    fail(f'rotation-{scale}-{round}: original full-rotation checks failed'); continue
+                pages = ROTATION_ARCHIVE_PAGES[scale]
+                fingerprint = summary.get('baselineLogicalChecksumHex')
+                if (not sha256(fingerprint) or summary.get('finalLogicalChecksumHex') != fingerprint
+                    or summary.get('nativeMessageCountBefore') != scale or summary.get('nativeMessageCountAfter') != scale
+                    or summary.get('nativeLogicalChecksumScope') != ROTATION_CHECKSUM_SCOPE
+                    or summary.get('nativeCoveredTableCount') != 51
+                    or summary.get('nativeWorldCount') != 1
+                    or summary.get('nativeGenerator') != 'KanataM6SyntheticDataset.populateUniformDataset'
+                    or summary.get('jsSeedKey') != 'm604-bench-100k' or summary.get('jsPageSize') != 50
+                    or summary.get('jsArchivePages') != pages or summary.get('jsActiveMessages') != 50
+                    or summary.get('jsMessages') != pages * 50 + 50 or summary.get('vaultRecords') != 20):
+                    fail(f'rotation-{scale}-{round}: fixture fingerprint or scale/count mismatch'); continue
+                fingerprints.add(fingerprint)
+                for phase in ('cold','warm'):
+                    m = summary.get(phase, {})
+                    sample = {**m,'platform':'android-native-plus-webview','scale':scale,'round':round,'scenario':'fullMasterPasswordRotation','phase':'m6-first-rotation' if phase=='cold' else 'm6-subsequent-rotation',
+                              'fixtureFingerprint':fingerprint}
+                    samples.append(sample)
+                    if m.get('label') != phase: fail(f'rotation-{scale}-{round}/{phase}: rotation phase label mismatch')
+                    if (m.get('cpuScope') != 'instrumented-app-process-wall-with-readback'
+                        or not finite(m.get('cpuMs')) or m['cpuMs'] <= 0 or not finite(m.get('cpuPid')) or m['cpuPid'] <= 0
+                        or m.get('cpuMissingReason') is not None):
+                        fail(f'rotation-{scale}-{round}/{phase}: app CPU missing or unattributed ({m.get("cpuMissingReason")})')
+                    if ('webViewCpuMs' not in m or m['webViewCpuMs'] is not None
+                        or m.get('webViewCpuMissingReason') != 'RENDERER_PID_LIFETIME_NOT_ATTRIBUTABLE'):
+                        fail(f'rotation-{scale}-{round}/{phase}: renderer CPU attribution boundary missing')
+                    if (m.get('sizeScope') != 'immediate-generation-db-and-wal-sampled-sum'
+                        or not all(finite(m.get(k)) for k in ('dbBytes','walBytes','dbPeakBytes','walPeakBytes','dbFileCount','dbSizeSamples','dbSizeMissingSamples'))
+                        or m['dbBytes'] <= 0 or m['dbFileCount'] <= 0 or m['dbSizeSamples'] <= 0
+                        or m['dbPeakBytes'] < m['dbBytes'] or m['walPeakBytes'] < m['walBytes']
+                        or (m['dbSizeMissingSamples'] > 0) != bool(m.get('dbSizeMissingReason'))):
+                        fail(f'rotation-{scale}-{round}/{phase}: database/WAL size evidence missing or inconsistent ({m.get("dbSizeMissingReason")})')
+                    if not finite(m.get('totalMs')) or m['totalMs'] > 120000: fail(f'rotation-{scale}-{round}/{phase}: 120s gate failed')
+                    if not finite(m.get('wallWithPostVerifyMs')): fail(f'rotation-{scale}-{round}/{phase}: missing readback-inclusive wall time')
+                    if not finite(m.get('androidPeakRssKiB')) or not 0 < m['androidPeakRssKiB'] <= 512*1024: fail(f'rotation-{scale}-{round}/{phase}: Android app RSS gate failed')
+                    # M6 reports aggregate renderer HWM, not per-PID lifetime HWM. Sum <=512 MiB is sufficient but
+                    # sum >512 MiB is inconclusive for the per-process Android gate; retain original data and block evidence.
+                    rss=m.get('webRendererPeakEffectiveKiB')
+                    if not finite(rss) or not 0 < rss <= 512*1024: fail(f'rotation-{scale}-{round}/{phase}: insufficient evidence for Android renderer per-process 512 MiB ceiling')
+            if len(fingerprints) != 1: fail(f'rotation-{scale}: fixture drift or no complete fingerprint')
+            elif fingerprints & rotation_fingerprints: fail(f'rotation-{scale}: fingerprint reused across scales')
+            rotation_fingerprints.update(fingerprints)
+        if len(samples) != 195: fail(f'Android expected 195 raw samples, got {len(samples)}')
     elif platform == 'web':
         candidate=read(out/'candidate.json') or {}; marker=candidate.get('marker')
         for scale in SCALES:
@@ -295,7 +331,7 @@ def aggregate(platform, out):
     report={'status':'INCREMENT_EVIDENCE_COMPLETE' if not errors else 'INCREMENT_EVIDENCE_INCOMPLETE_OR_FAILED', 'platform':platform,
             'notM7Acceptance':True,'sampleCount':len(samples),'p95Method':'nearest rank ceil(0.95*n); P50 median; n=5 P95=max',
             'errors':errors,'fixtures':fixtures,'plans':plans,'packages':packages,'summaries':summaries,
-            'remainingCoverage':(['true cold boot, JS repository timings, complete write mix, 1k/10k full rotation, rotation CPU/db/WAL, per-PID lifetime renderer evidence'] if platform=='android' else ['complete write mix, world/ID isolation, full CPU across renderer replacement, continuous renderer discovery, exact frozen target comparison'])}
+            'remainingCoverage':(['true cold boot, JS repository timings, complete write mix, full WebView CPU attribution, unsampled/transient DB/WAL peaks, per-PID lifetime renderer evidence'] if platform=='android' else ['complete write mix, world/ID isolation, full CPU across renderer replacement, continuous renderer discovery, exact frozen target comparison'])}
     (out/'summary.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')
     print(json.dumps({'status':report['status'],'sampleCount':len(samples),'errors':errors},ensure_ascii=False))
     return bool(errors)
