@@ -6,17 +6,20 @@ set -euo pipefail
 BASELINE=d3eba68af5ed184dcc3a082394af28b2a84f57d3
 R2_BASELINE=c7193247024744627fa29f436c5324d42b1f076e
 R3_BASELINE=09a1fcca98445a34a59d985c1ca8cc14b41a9034
+R4_BASELINE=88cc762f3fc6e5e902e9b02ba0a23804364c0450
 CANDIDATE=$(git rev-parse HEAD)
 git merge-base --is-ancestor "$BASELINE" "$CANDIDATE"
 git merge-base --is-ancestor "$R2_BASELINE" "$CANDIDATE"
 git merge-base --is-ancestor "$R3_BASELINE" "$CANDIDATE"
+git merge-base --is-ancestor "$R4_BASELINE" "$CANDIDATE"
 [[ "$CANDIDATE" == "${GITHUB_SHA:?}" ]]
 OUT="${RUNNER_TEMP:?}/m7-android"
 mkdir "$OUT"
 ASSET=docs/qa/kanata-sqlite-m6/portable/m7-message-queries.json
 WRITE_ASSET=docs/qa/kanata-sqlite-m6/portable/m7-write-queries.json
-[[ ! -e "$ASSET" && ! -e "$WRITE_ASSET" ]]
-trap 'rm -f -- "$ASSET" "$WRITE_ASSET"' EXIT
+REPO_ASSET=tests/fixtures/m7-repository-probe.js
+[[ ! -e "$ASSET" && ! -e "$WRITE_ASSET" && ! -e "$REPO_ASSET" ]]
+trap 'rm -f -- "$ASSET" "$WRITE_ASSET" "$REPO_ASSET"' EXIT
 
 mapfile -t devices < <(adb devices | awk '$2=="device" {print $1}')
 [[ ${#devices[@]} == 1 && "${devices[0]}" == emulator-* ]]
@@ -49,11 +52,24 @@ if(Object.values(out).some(v=>typeof v!=='string'||!v.length)||messageSnapshotWr
 writeFileSync(process.argv[2],JSON.stringify(out)+'\n',{flag:'wx'});
 JS
 cp "$WRITE_ASSET" "$OUT/write-query-catalog.json"
+# Generate the probe in androidTest assets only (existing tests/fixtures source set).
+# All rounds use the very same APKs, bundle bytes and per-scale fixture recipe.
+node docs/qa/kanata-sqlite-m7/build-repository-probe.mjs "$CANDIDATE" "$REPO_ASSET" "$OUT/repository-manifest.json"
+cp "$REPO_ASSET" "$OUT/repository-probe.js"
 {
-  printf 'baseline=%s\nr2Baseline=%s\nr3Baseline=%s\ncandidate=%s\n' "$BASELINE" "$R2_BASELINE" "$R3_BASELINE" "$CANDIDATE"
+  printf 'baseline=%s\nr2Baseline=%s\nr3Baseline=%s\nr4Baseline=%s\ncandidate=%s\n' "$BASELINE" "$R2_BASELINE" "$R3_BASELINE" "$R4_BASELINE" "$CANDIDATE"
   git rev-parse 'HEAD^{tree}'
   git status --short
-  sha256sum package-lock.json "$ASSET" "$WRITE_ASSET" \
+  sha256sum package-lock.json "$ASSET" "$WRITE_ASSET" "$REPO_ASSET" "$OUT/repository-manifest.json" \
+    docs/qa/kanata-sqlite-m7/build-repository-probe.mjs \
+    docs/qa/kanata-sqlite-m7/repository-probe.mjs \
+    docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM7RepositoryCapacityTest.java \
+    tests/helpers/kanataSqliteM2Fixture.js tests/helpers/kanataSqliteFixture.js \
+    docs/qa/kanata-sqlite-m4/fixture.mjs \
+    src/application/kanataSqliteCandidate.js \
+    src/features/chat/storage/sqlite/kanataMessageRepository.js \
+    src/platform/storage/androidKanataSqliteDriver.js \
+    android/app/src/main/java/com/yubin/formyself/KanataSqlitePlugin.java \
     src/features/chat/storage/sqlite/kanataRepositorySql.js \
     src/features/chat/storage/sqlite/kanataMessageSnapshot.js \
     docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM7WriteCapacityTest.java \
@@ -92,6 +108,25 @@ sha256sum "$APK" "$TEST_APK" > "$OUT/apk.sha256"
 # Keep the existing Gradle connected test entry point; require actual raw rows on every run.
 # Separate invocations give independent rotation test processes; no pm clear on a user device.
 failed=0
+# Gradle normally uninstalls between invocations. If it leaves the isolated app
+# installed, only reset the exact synthetic package from this build. Initial
+# hosted/emulator/empty-package guards above are still mandatory.
+reset_repository_sandbox() {
+  local pkg=com.yubin.formyself.m2qa installed remote actual expected
+  installed=$(adb shell pm list packages "$pkg" | tr -d '\r') || return 1
+  if ! grep -Fxq "package:$pkg" <<< "$installed"; then
+    echo "Fresh synthetic package absent"
+    return 0
+  fi
+  remote=$(adb shell pm path "$pkg" | tr -d '\r') || return 1
+  [[ "$remote" =~ ^package:/data/app/[A-Za-z0-9_~./=+-]+/base\.apk$ ]] || return 1
+  remote=${remote#package:}
+  actual=$(adb shell sha256sum "$remote" | tr -d '\r') || return 1
+  expected=$(sha256sum "$APK") || return 1
+  [[ "${actual%% *}" == "${expected%% *}" ]] || return 1
+  [[ "$(adb shell pm clear "$pkg" | tr -d '\r')" == Success ]] || return 1
+  echo "Verified candidate synthetic package reset"
+}
 run_test() {
   local name=$1 classes=$2 dir="$OUT/$1" status=0
   mkdir "$dir"
@@ -110,6 +145,20 @@ run_test() {
     token="$CANDIDATE:$name:$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
     printf '%s\n' "$token" > "$dir/write-token.txt"
     evidence_args+=("-Pandroid.testInstrumentationRunnerArguments.m7WriteEvidenceToken=$token")
+  elif [[ "$name" == repository-* ]]; then
+    local token scale=$3 round=$4
+    [[ "$scale" == 1000 || "$scale" == 10000 || "$scale" == 100000 ]]
+    [[ "$round" =~ ^[1-5]$ && "$name" == "repository-$scale-$round" ]]
+    token="$CANDIDATE:$name:$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+    printf '%s\n' "$token" > "$dir/repository-token.txt"
+    evidence_args+=("-Pandroid.testInstrumentationRunnerArguments.m7RepositoryEvidenceToken=$token")
+    if ! reset_repository_sandbox > "$dir/reset.log" 2>&1; then
+      printf '%s\n' 'Synthetic reset refused or failed' >> "$dir/reset.log"
+      printf '1\n' > "$dir/exit-code.txt"
+      printf 'NOT_RUN\n' > "$dir/gradle-exit-code.txt"
+      failed=1
+      return 0
+    fi
   fi
   adb logcat -c
   (
@@ -136,5 +185,11 @@ done
 run_test write-1000 'com.yubin.formyself.KanataM7WriteCapacityTest#m7_writes_1k' 1000
 run_test write-10000 'com.yubin.formyself.KanataM7WriteCapacityTest#m7_writes_10k' 10000
 run_test write-100000 'com.yubin.formyself.KanataM7WriteCapacityTest#m7_writes_100k' 100000
+# R4: independent fresh candidate DB per scale/round. Never reuse R3 SQL results.
+for scale in 1000 10000 100000; do
+  for round in 1 2 3 4 5; do
+    run_test "repository-$scale-$round" 'com.yubin.formyself.KanataM7RepositoryCapacityTest#m7_repository_batch128' "$scale" "$round"
+  done
+done
 python3 docs/qa/kanata-sqlite-m7/aggregate.py android "$OUT" || failed=1
 exit "$failed"

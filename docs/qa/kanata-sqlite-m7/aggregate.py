@@ -23,6 +23,9 @@ WRITE_CASES = {'batch128SqlCommit': (128, 1), 'groupLinked3SqlCommit': (3, 1),
 WRITE_PHASE = 'warm-connection-full-sync'
 WRITE_TESTS = {1000: 'm7_writes_1k', 10000: 'm7_writes_10k', 100000: 'm7_writes_100k'}
 WRITE_CLASS = 'com.yubin.formyself.KanataM7WriteCapacityTest'
+REPOSITORY_TEST = ('com.yubin.formyself.KanataM7RepositoryCapacityTest', 'm7_repository_batch128')
+REPOSITORY_CASE = 'batch128RepositoryCommit'
+REPOSITORY_PHASE = 'warm-candidate-method-commit'
 WEB_CASES = {
     'portableImportActualCoordinator': 'fresh-profile',
     'coldPageReloadAndProtectedLoad': 'browser-process-restart',
@@ -121,26 +124,27 @@ def decode_rotation_frames(lines, expected_token):
     return row
 
 
-def read_write_rows(path):
+def read_write_rows(path, marker='WRITE_SAMPLE'):
     """Short log records: reject malformed, truncated or ambiguous JSON, including extra bad records."""
+    kind = 'write' if marker == 'WRITE_SAMPLE' else 'repository'
     def unique(pairs):
         value = {}
         for key, item in pairs:
-            if key in value: raise ValueError('duplicate write JSON key')
+            if key in value: raise ValueError(f'duplicate {kind} JSON key')
             value[key] = item
         return value
     def invalid(_):
-        raise ValueError('non-finite write JSON constant')
+        raise ValueError(f'non-finite {kind} JSON constant')
     rows = []
     for line in path.read_text(encoding='utf-8').splitlines():
-        if not line.startswith('WRITE_SAMPLE'): continue
-        if not line.startswith('WRITE_SAMPLE=') or len(line.encode('utf-8')) >= 3000:
-            raise ValueError('invalid/truncated WRITE_SAMPLE framing')
+        if not line.startswith(marker): continue
+        if not line.startswith(marker+'=') or len(line.encode('utf-8')) >= 3000:
+            raise ValueError(f'invalid/truncated {marker} framing')
         try:
-            row = json.loads(line[len('WRITE_SAMPLE='):], object_pairs_hook=unique, parse_constant=invalid)
+            row = json.loads(line[len(marker)+1:], object_pairs_hook=unique, parse_constant=invalid)
         except ValueError as exc:
-            raise ValueError('invalid/truncated WRITE_SAMPLE: ' + str(exc)) from exc
-        if not isinstance(row, dict): raise ValueError('invalid WRITE_SAMPLE object')
+            raise ValueError(f'invalid/truncated {marker}: ' + str(exc)) from exc
+        if not isinstance(row, dict): raise ValueError(f'invalid {marker} object')
         rows.append(row)
     return rows
 
@@ -200,7 +204,8 @@ def aggregate(platform, out):
         if len(cases) != expected or any(c.find('failure') is not None or c.find('error') is not None or c.find('skipped') is not None for c in cases):
             fail(f'{directory.name}: JUnit expected {expected} executed PASS, got {len(cases)} cases'); valid = False
         if identity is not None and [(c.get('classname'), c.get('name')) for c in cases] != [identity]:
-            fail(f'{directory.name}: unexpected {"rotation " if identity == ROTATION_TEST else "write "}JUnit identity'); valid = False
+            kind = 'rotation' if identity == ROTATION_TEST else 'repository' if identity == REPOSITORY_TEST else 'write'
+            fail(f'{directory.name}: unexpected {kind} JUnit identity'); valid = False
         return valid
     def android_run_ok(directory, expected_apks):
         try:
@@ -376,6 +381,88 @@ def aggregate(platform, out):
             elif run_ok and junit_pass:
                 samples.extend(valid)
         if len(samples) != 240: fail(f'Android expected 240 raw samples, got {len(samples)}')
+        # R4 uses the actual M2/M4 candidate fixture, not the R3 M6 Native uniform
+        # fingerprint. Method latency and app observation/verification windows are distinct.
+        repo_manifest = None
+        try:
+            def unique_manifest(pairs):
+                values = {}
+                for key, value in pairs:
+                    if key in values: raise ValueError('duplicate repository manifest key')
+                    values[key] = value
+                return values
+            def invalid_manifest_constant(_):
+                raise ValueError('non-finite repository manifest constant')
+            repo_manifest = json.loads((out/'repository-manifest.json').read_text(encoding='utf-8'),
+                                       object_pairs_hook=unique_manifest, parse_constant=invalid_manifest_constant)
+            if not isinstance(repo_manifest, dict) or candidate is None or repo_manifest.get('candidate') != candidate:
+                raise ValueError('repository manifest candidate mismatch')
+            bundle_hash = hashlib.sha256((out/'repository-probe.js').read_bytes()).hexdigest()
+            if repo_manifest.get('bundleSha256') != bundle_hash:
+                raise ValueError('repository bundle digest mismatch')
+            recipes = repo_manifest.get('fixtures')
+            if not isinstance(recipes, dict) or set(recipes) != {str(s) for s in SCALES}:
+                raise ValueError('repository fixture scales mismatch')
+            for field in ('fixtureFingerprint','batchFingerprint'):
+                if any(not isinstance(f, dict) or not sha256(f.get(field)) for f in recipes.values()) or len({f[field] for f in recipes.values()}) != 3:
+                    raise ValueError('repository fixture/batch fingerprint missing or reused')
+            for f in recipes.values():
+                if (type(f.get('worlds')) is not int or f['worlds'] != 2
+                    or type(f.get('conversations')) is not int or f['conversations'] < 3
+                    or type(f.get('fixtureMessages')) is not int or f['fixtureMessages'] != 2):
+                    raise ValueError('repository fixture counts mismatch')
+        except (OSError, ValueError, TypeError) as exc:
+            fail(f'Android repository manifest: {exc}'); repo_manifest = None
+        repository_count = 0
+        for scale in SCALES:
+            for r in sorted(ROUNDS):
+                directory = out / f'repository-{scale}-{r}'
+                run_ok = android_run_ok(directory, expected_apks)
+                junit_pass = junit_ok(directory, 1, REPOSITORY_TEST)
+                try:
+                    token = (directory/'repository-token.txt').read_text(encoding='ascii').strip()
+                    if candidate is None or not re.fullmatch(re.escape(f'{candidate}:repository-{scale}-{r}:') + r'[0-9a-f]{32}', token):
+                        raise ValueError('repository token does not bind candidate, scale and round')
+                    rows = read_write_rows(directory/'metrics.log', 'REPOSITORY_SAMPLE')
+                    if len(rows) != 1: raise ValueError('expected exactly one repository sample')
+                    row = rows[0]
+                    if repo_manifest is None or expected_apks is None: raise ValueError('repository manifest or APK receipts missing')
+                    recipe = repo_manifest['fixtures'][str(scale)]
+                    if (row.get('runToken') != token or type(row.get('scale')) is not int or row['scale'] != scale
+                        or type(row.get('round')) is not int or row['round'] != r
+                        or row.get('scenario') != REPOSITORY_CASE or row.get('phase') != REPOSITORY_PHASE
+                        or row.get('bundleSha256') != repo_manifest['bundleSha256']
+                        or row.get('appApkSha256') != expected_apks[ANDROID_APKS[0]]
+                        or row.get('testApkSha256') != expected_apks[ANDROID_APKS[1]]
+                        or any(row.get(k) != recipe[k] for k in ('fixtureFingerprint','batchFingerprint','worlds','conversations','fixtureMessages'))):
+                        raise ValueError('repository candidate, fixture, APK or round mismatch')
+                    expected = {'beforeCount':scale, 'afterCount':scale+128, 'rowsWritten':128, 'commits':1,
+                                'bridgeBegins':1, 'bridgeExecutes':128, 'verifiedRows':128, 'readbackPages':3}
+                    if (any(type(row.get(k)) is not int or row[k] != value for k,value in expected.items())
+                        or type(row.get('bridgeQueries')) is not int or row['bridgeQueries'] < 384
+                        or row.get('verified') is not True or row.get('reopenVerified') is not True):
+                        raise ValueError('repository native commit or reopened readback proof missing')
+                    fields = ('totalMs','readbackMs','appObservationMs','cpuMs','pid','rssBeforeKiB','rssAfterKiB','rssHwmKiB',
+                              'sampledRssPeakKiB','verificationHwmKiB','samplerObservations','dbBytesBefore','walBytesBefore',
+                              'dbBytes','walBytes','dbPeakBytes','walPeakBytes','javaHeapBytes','nativeHeapBytes')
+                    if (not all(finite(row.get(k)) for k in fields)
+                        or any(row[k] <= 0 for k in ('totalMs','readbackMs','appObservationMs','pid','rssBeforeKiB','rssAfterKiB',
+                                                    'rssHwmKiB','sampledRssPeakKiB','verificationHwmKiB','dbBytesBefore','dbBytes'))
+                        or row['appObservationMs'] < row['totalMs'] or row['samplerObservations'] < 2
+                        or row['dbPeakBytes'] < row['dbBytes'] or row['walPeakBytes'] < row['walBytes']
+                        or max(row['rssHwmKiB'],row['verificationHwmKiB'],row['sampledRssPeakKiB']) > 512*1024
+                        or row.get('cpuScope') != 'instrumented-app-process-eval-window-including-polling-sampler'
+                        or not all(k in row for k in ('gcCountBefore','gcCountAfter','webViewCpuMs','webViewRssKiB'))
+                        or row['webViewCpuMs'] is not None or row['webViewRssKiB'] is not None
+                        or row.get('rendererMissingReason') != 'RENDERER_PID_LIFETIME_NOT_ATTRIBUTABLE'):
+                        raise ValueError('repository missing/inconsistent metrics, RSS gate or attribution boundary')
+                    if run_ok and junit_pass:
+                        samples.append({**row,'platform':'android-repository-native-bridge'})
+                        repository_count += 1
+                except (OSError, ValueError, TypeError) as exc:
+                    fail(f'{directory.name}: {exc}')
+        if repository_count != 15: fail(f'Android expected 15 verified Repository samples, got {repository_count}')
+        if len(samples) != 255: fail(f'Android expected 255 raw samples, got {len(samples)}')
     elif platform == 'web':
         candidate=read(out/'candidate.json') or {}; marker=candidate.get('marker')
         for scale in SCALES:
@@ -419,13 +506,13 @@ def aggregate(platform, out):
     summaries=[]
     fields=('totalMs','protectedLoadMs','cpuMs','cpuMatchedMs','rssHwmKiB','sampledRssPeakKiB','rssPeakMiB','dbBytes','walBytes','dbPeakBytes','walPeakBytes','androidPeakRssKiB','webRendererPeakEffectiveKiB','wallWithPostVerifyMs')
     for key, rows in groups.items():
-        summaries.append(dict(zip(('platform','scale','scenario','phase'),key),rounds=[r.get('round') for r in rows],sampleCount=len(rows),completeCpuRoundCount=sum(r.get('cpuComplete') is True for r in rows) if key[0]=='web-linux-chromium' else None,metrics={f:stats([r.get(f) for r in rows]) for f in fields}))
+        summaries.append(dict(zip(('platform','scale','scenario','phase'),key),rounds=[r.get('round') for r in rows],sampleCount=len(rows),completeCpuRoundCount=sum(r.get('cpuComplete') is True for r in rows) if key[0]=='web-linux-chromium' else None,metrics={f:stats([r.get(f) for r in rows]) for f in (fields+('readbackMs','appObservationMs') if key[0]=='android-repository-native-bridge' else fields)}))
     with (out/'raw-samples.jsonl').open('w') as handle:
         for row in samples: handle.write(json.dumps(row,ensure_ascii=False)+'\n')
     report={'status':'INCREMENT_EVIDENCE_COMPLETE' if not errors else 'INCREMENT_EVIDENCE_INCOMPLETE_OR_FAILED', 'platform':platform,
             'notM7Acceptance':True,'sampleCount':len(samples),'p95Method':'nearest rank ceil(0.95*n); P50 median; n=5 P95=max',
             'errors':errors,'fixtures':fixtures,'plans':plans,'packages':packages,'summaries':summaries,
-            'remainingCoverage':(['true cold boot, JS Repository write timings, streaming persistence, full group turn orchestration, full batch import, dependent edit/delete propagation, event transactions, full WebView CPU attribution, unsampled/transient DB/WAL peaks, per-PID lifetime renderer evidence'] if platform=='android' else ['complete write mix, world/ID isolation, full CPU across renderer replacement, continuous renderer discovery, exact frozen target comparison'])}
+            'remainingCoverage':(['true cold boot, Repository write timings beyond batch128, streaming persistence, full group turn orchestration, full batch import, dependent edit/delete propagation, event transactions, full WebView CPU/RSS attribution (R4 renderer RSS not measured), unsampled/transient DB/WAL peaks, per-PID lifetime renderer evidence'] if platform=='android' else ['complete write mix, world/ID isolation, full CPU across renderer replacement, continuous renderer discovery, exact frozen target comparison'])}
     (out/'summary.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')
     print(json.dumps({'status':report['status'],'sampleCount':len(samples),'errors':errors},ensure_ascii=False))
     return bool(errors)
