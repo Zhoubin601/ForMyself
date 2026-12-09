@@ -15,19 +15,15 @@ import { preferenceStorage as defaultPreferenceStorage } from '../platform/stora
 import { restoreState as defaultRestoreState } from '../platform/storage/restoreState.js'
 import { writerAdmission as defaultWriterAdmission } from '../platform/storage/writerAdmission.js'
 import {
-  MASTER_PASSWORD_ROTATION_PROTOCOL_VERSION,
   NATIVE_ROTATION_TX_KIND,
   NATIVE_ROTATION_TX_SCOPE,
   ROTATION_TX_STATE,
   changeMasterPasswordTransaction,
-  computeRotationPreparedDigest,
   normalizeNativeRotationProbe,
   parseRotationControlRecord,
   reconcileCrossLayerRotationState,
   recoverMasterPasswordRotation,
 } from '../services/masterPasswordChange.js'
-import { normalizeMasterPasswordVerifier } from '../services/masterPasswordSecurity.js'
-import { sha256Text } from '../shared/crypto/sha256Text.js'
 
 /** @type {any} */
 let cachedBridge = null
@@ -112,6 +108,9 @@ export async function probeMasterPasswordRotation({
 export function createAuthRotationParticipant(authStore, sessionRevision) {
   return {
     id: 'auth',
+    capturePreGateBinding: typeof authStore.capturePreGateRotationBinding === 'function'
+      ? ctx => authStore.capturePreGateRotationBinding(ctx)
+      : undefined,
     prepare: ctx => authStore.preparePasswordRotation(ctx),
     verifyTarget: ctx => authStore.verifyPasswordRotationTarget(ctx),
     commitTarget: ctx => authStore.commitPasswordRotation({
@@ -188,6 +187,290 @@ export function createMasterPasswordRotationCoordinator({
     if (readBack.value !== null && readBack.value !== undefined && readBack.value !== '') {
       throw Object.assign(new Error('ROTATION_CONTROL_CLEAR_VERIFY_FAILED'), { code: 'ROTATION_CONTROL_CLEAR_VERIFY_FAILED' })
     }
+  }
+
+  /**
+   * Build the authoritative Native recovery binding JSON payload from participant slots.
+   * @param {{
+   *   txnId: string,
+   *   ownerId: string,
+   *   epoch: number,
+   *   slots?: Record<string, any>,
+   *   participants?: string[],
+   *   gateMode?: boolean,
+   * }} params
+   */
+  const buildNativeParticipantPayloadJson = ({
+    txnId,
+    ownerId: boundOwnerId,
+    epoch: boundEpoch,
+    slots = {},
+    participants = [],
+    gateMode = false,
+  }) => {
+    const needsChat = participants.includes('chat')
+    const chatSlot = slots?.chat || null
+    if (needsChat && !chatSlot) {
+      throw Object.assign(new Error('ROTATION_CHAT_BINDING_REQUIRED'), { code: 'ROTATION_CHAT_BINDING_REQUIRED' })
+    }
+    /** @type {Record<string, unknown>} */
+    const payload = {
+      version: 1,
+      kind: NATIVE_ROTATION_TX_KIND,
+      scope: NATIVE_ROTATION_TX_SCOPE,
+      txnId,
+      ownerId: boundOwnerId,
+      epoch: boundEpoch,
+    }
+    if (chatSlot) {
+      const meta = chatSlot.metadata || {}
+      const hasPrev = Boolean(typeof meta.hasPreviousHeader === 'boolean' ? meta.hasPreviousHeader : chatSlot.previousDigest)
+      const hasTarget = gateMode
+        ? false
+        : Boolean(typeof meta.hasTargetHeader === 'boolean' ? meta.hasTargetHeader : chatSlot.targetDigest)
+      payload.chat = {
+        hasPreviousHeader: hasPrev,
+        previousDigest: chatSlot.previousDigest || '',
+        previousIdentityDigest: meta.previousIdentityDigest || meta.identityDigest || '',
+        previousArchiveKeys: Array.isArray(meta.previousArchiveKeys) ? meta.previousArchiveKeys : [],
+        hasTargetHeader: hasTarget,
+        targetDigest: gateMode ? '' : (chatSlot.targetDigest || ''),
+        targetIdentityDigest: gateMode ? '' : (meta.targetIdentityDigest || meta.identityDigest || ''),
+        targetArchiveKeys: gateMode ? [] : (Array.isArray(meta.targetArchiveKeys) ? meta.targetArchiveKeys : []),
+      }
+    }
+    if (slots?.auth) {
+      payload.auth = {
+        previousDigest: slots.auth.previousDigest || '',
+        targetDigest: gateMode ? '' : (slots.auth.targetDigest || ''),
+      }
+    }
+    if (slots?.passwords) {
+      payload.passwords = {
+        previousDigest: slots.passwords.previousDigest || '',
+        targetDigest: gateMode ? '' : (slots.passwords.targetDigest || ''),
+        identityDigest: slots.passwords.metadata?.identityDigest || '',
+      }
+    }
+    return JSON.stringify(payload)
+  }
+
+  /**
+   * Keep an active exclusive transaction lease synchronized with Native authoritative txn/owner/epoch.
+   * @param {any} handle
+   * @param {any} bridge
+   * @param {any} [nativeResult]
+   */
+  const syncTxHandleWithNative = async (handle, bridge, nativeResult = null) => {
+    if (!handle || typeof handle.bindNativeTxContext !== 'function') return
+    const head = nativeResult?.headRecord || nativeResult || null
+    let txnId = head?.txnId || ''
+    let ownerIdVal = head?.ownerId || ''
+    let epochVal = Number(head?.epoch || 0)
+    if ((!txnId || !ownerIdVal || !(epochVal > 0)) && bridge && typeof bridge.probeState === 'function') {
+      const probedAfter = normalizeNativeRotationProbe(await bridge.probeState().catch(() => null))
+      if (probedAfter.valid && probedAfter.header) {
+        txnId = probedAfter.header.txnId || ''
+        ownerIdVal = probedAfter.header.ownerId || ''
+        epochVal = Number(probedAfter.header.epoch || 0)
+      }
+    }
+    if (txnId && ownerIdVal && epochVal > 0) {
+      handle.bindNativeTxContext({ txnId, ownerId: ownerIdVal, epoch: epochVal })
+    }
+  }
+
+  /**
+   * Read and strictly verify Native authoritative recovery material when JS slots are absent.
+   * @param {any} bridge
+   * @param {{ txnId: string, ownerId: string, epoch: number, direction: 'previous' | 'target', requireChat: boolean }} expected
+   */
+  const fetchVerifiedNativeRecoverySlots = async (bridge, { txnId, ownerId: expectedOwnerId, epoch: expectedEpoch, direction, requireChat }) => {
+    if (!bridge || typeof bridge.readRotationRecoveryMaterial !== 'function') {
+      throw Object.assign(new Error('ROTATION_RECOVERY_MATERIAL_UNSUPPORTED'), {
+        code: 'ROTATION_RECOVERY_MATERIAL_UNSUPPORTED',
+      })
+    }
+    const mat = await bridge.readRotationRecoveryMaterial({
+      txnId,
+      ownerId: expectedOwnerId,
+      epoch: expectedEpoch,
+    })
+    if (!mat || typeof mat !== 'object'
+      || mat.txnId !== txnId
+      || mat.ownerId !== expectedOwnerId
+      || Number(mat.epoch) !== Number(expectedEpoch)) {
+      throw Object.assign(new Error('ROTATION_RECOVERY_IDENTITY_MISMATCH'), {
+        code: 'ROTATION_RECOVERY_IDENTITY_MISMATCH',
+      })
+    }
+    /** @type {Record<string, any>} */
+    const slots = {}
+    if (requireChat) {
+      const chatMat = mat.chat
+      if (!chatMat || typeof chatMat !== 'object'
+        || typeof chatMat.hasPreviousHeader !== 'boolean'
+        || typeof chatMat.hasTargetHeader !== 'boolean') {
+        throw Object.assign(new Error('ROTATION_CHAT_BINDING_REQUIRED'), {
+          code: 'ROTATION_CHAT_BINDING_REQUIRED',
+        })
+      }
+      slots.chat = {
+        participantId: 'chat',
+        previousSlot: 'kanata',
+        targetSlot: chatMat.hasTargetHeader ? 'kanata-rot-target' : '',
+        previousDigest: chatMat.previousDigest || '',
+        targetDigest: chatMat.targetDigest || '',
+        metadata: {
+          authoritativeNativeBinding: true,
+          hasPreviousHeader: chatMat.hasPreviousHeader,
+          hasTargetHeader: chatMat.hasTargetHeader,
+          identityDigest: direction === 'target'
+            ? (chatMat.targetIdentityDigest || chatMat.previousIdentityDigest || '')
+            : (chatMat.previousIdentityDigest || chatMat.targetIdentityDigest || ''),
+          previousIdentityDigest: chatMat.previousIdentityDigest || '',
+          targetIdentityDigest: chatMat.targetIdentityDigest || '',
+          previousArchiveKeys: Array.isArray(chatMat.previousArchiveKeys) ? [...chatMat.previousArchiveKeys] : [],
+          targetArchiveKeys: Array.isArray(chatMat.targetArchiveKeys) ? [...chatMat.targetArchiveKeys] : [],
+        },
+      }
+    }
+    if (mat.auth && typeof mat.auth === 'object') {
+      slots.auth = {
+        participantId: 'auth',
+        previousSlot: STORAGE_KEYS.masterPasswordVerifier,
+        targetSlot: STORAGE_KEYS.masterPasswordVerifierTarget,
+        previousDigest: mat.auth.previousDigest || '',
+        targetDigest: mat.auth.targetDigest || '',
+        metadata: { authoritativeNativeBinding: true },
+      }
+    }
+    if (mat.passwords && typeof mat.passwords === 'object') {
+      slots.passwords = {
+        participantId: 'passwords',
+        previousSlot: STORAGE_KEYS.passwordVault,
+        targetSlot: STORAGE_KEYS.passwordVaultTarget,
+        previousDigest: mat.passwords.previousDigest || '',
+        targetDigest: mat.passwords.targetDigest || '',
+        metadata: {
+          authoritativeNativeBinding: true,
+          identityDigest: mat.passwords.identityDigest || '',
+        },
+      }
+    }
+    return { material: mat, slots }
+  }
+
+  /**
+   * Persist completed JS cleanup participants into Native Transaction Control.
+   * @param {any} bridge
+   * @param {{ txnId: string, participants: string[], completedIds?: string[], requireComplete: boolean }} params
+   */
+  const confirmNativeCleanupProgress = async (bridge, { txnId, participants, completedIds, requireComplete }) => {
+    if (!bridge || typeof bridge.probeState !== 'function') return null
+    const jsIdsToConfirm = Array.isArray(completedIds) && completedIds.length > 0
+      ? completedIds.filter(id => id && id !== 'kanata-sqlite')
+      : (participants || []).filter(id => id && id !== 'kanata-sqlite')
+
+    if (jsIdsToConfirm.length > 0) {
+      if (typeof bridge.confirmRotationCleanup !== 'function') {
+        const preProbe = normalizeNativeRotationProbe(await bridge.probeState())
+        if (requireComplete && preProbe.valid && preProbe.header?.cleanupStatus === 'PENDING') {
+          throw Object.assign(new Error('NATIVE_CLEANUP_CONFIRM_UNSUPPORTED'), {
+            code: 'NATIVE_CLEANUP_CONFIRM_UNSUPPORTED',
+          })
+        }
+        return null
+      }
+      const curRaw = await bridge.probeState()
+      const curNorm = normalizeNativeRotationProbe(curRaw)
+      const h = curNorm.valid ? curNorm.header : null
+      if (!h || h.kind !== NATIVE_ROTATION_TX_KIND || h.txnId !== txnId || h.state !== 'FINALIZED') {
+        throw Object.assign(new Error(curNorm.reasonCode || 'NATIVE_ROTATION_NOT_FINALIZED'), {
+          code: curNorm.reasonCode || 'NATIVE_ROTATION_NOT_FINALIZED',
+        })
+      }
+      const res = await bridge.confirmRotationCleanup({
+        txnId,
+        ownerId: h.ownerId,
+        epoch: h.epoch,
+        completedParticipants: jsIdsToConfirm,
+      })
+      if (requireComplete && (res?.blocked || res?.ready !== true || res?.cleanupStatus !== 'COMPLETE')) {
+        throw Object.assign(new Error('NATIVE_CLEANUP_INCOMPLETE'), {
+          code: 'NATIVE_CLEANUP_INCOMPLETE',
+        })
+      }
+      return res
+    }
+    return null
+  }
+
+  /**
+   * Verify Native FINALIZED + COMPLETE cleanup, clear JS control record, and reopen writerAdmission.
+   * @param {{ bridge: any, record: any, completedIds?: string[], txHandleToRelease: any, reasonLabel: string }} params
+   */
+  const confirmAndReopenAfterFinalized = async ({
+    bridge,
+    record,
+    completedIds,
+    txHandleToRelease,
+    reasonLabel,
+  }) => {
+    try {
+      if (record.state !== ROTATION_TX_STATE.FINALIZED) {
+        throw Object.assign(new Error('ROTATION_NOT_FINALIZED'), { code: 'ROTATION_NOT_FINALIZED' })
+      }
+      if (bridge && typeof bridge.probeState === 'function') {
+        await confirmNativeCleanupProgress(bridge, {
+          txnId: record.transactionId,
+          participants: record.participants,
+          completedIds,
+          requireComplete: true,
+        })
+        const preNative = await bridge.probeState()
+        const preNorm = normalizeNativeRotationProbe(preNative)
+        if (!preNorm.valid || !preNorm.header || preNorm.header.blocked || preNorm.header.state !== 'FINALIZED'
+          || preNorm.header.txnId !== record.transactionId
+          || (preNorm.header.kind === NATIVE_ROTATION_TX_KIND && preNorm.header.cleanupStatus !== 'COMPLETE')) {
+          throw Object.assign(new Error('NATIVE_ROTATION_NOT_FINALIZED'), {
+            code: preNorm.reasonCode || 'NATIVE_ROTATION_NOT_FINALIZED',
+          })
+        }
+      }
+      await clearControlRecordVerified(txHandleToRelease?.token)
+    } finally {
+      txHandleToRelease?.revoke?.()
+    }
+
+    const reopened = await writerAdmission.reopenAfterVerifiedReady(async () => {
+      const check = await probeMasterPasswordRotation({
+        preferences,
+        nativeBridge: bridge,
+        capacitor,
+        throwOnCorrupt: false,
+      })
+      if (check.status !== 'CLEAN') {
+        return { allowed: false, reason: check.reasonCode || 'ROTATION_CONTROL_STILL_PRESENT' }
+      }
+      if (bridge && typeof bridge.probeState === 'function') {
+        const postNative = await bridge.probeState()
+        const postNorm = normalizeNativeRotationProbe(postNative)
+        if (!postNorm.valid || !postNorm.header || postNorm.header.blocked || postNorm.header.state !== 'FINALIZED'
+          || postNorm.header.txnId !== record.transactionId
+          || (postNorm.header.kind === NATIVE_ROTATION_TX_KIND && postNorm.header.cleanupStatus !== 'COMPLETE')) {
+          return { allowed: false, reason: 'NATIVE_ROTATION_NOT_FINALIZED' }
+        }
+      }
+      return { allowed: true, reason: reasonLabel }
+    })
+    if (!reopened.reopened) {
+      throw Object.assign(new Error('ROTATION_REOPEN_REFUSED'), { code: 'WRITER_ADMISSION_REOPEN_REFUSED' })
+    }
+    restoreState.blocked = false
+    restoreState.busy = false
+    restoreState.message = ''
+    await authStore?.refreshRotationState?.({ nativeBridge: bridge }).catch(() => {})
   }
 
   /**
@@ -272,14 +555,23 @@ export function createMasterPasswordRotationCoordinator({
         participants.push({
           id: 'kanata-sqlite',
           async prepare(ctx) {
+            const participantPayloadJson = buildNativeParticipantPayloadJson({
+              txnId: ctx.transactionId,
+              ownerId: nativeState.ownerId || ctx.ownerId,
+              epoch: nativeState.epoch || ctx.epoch,
+              slots: ctx.slots || {},
+              participants: participants.map(p => p.id),
+              gateMode: false,
+            })
             const res = await bridge.prepareRotationTransaction({
               txnId: ctx.transactionId,
-              ownerId: ctx.ownerId,
-              epoch: ctx.epoch,
+              ownerId: nativeState.ownerId || ctx.ownerId,
+              epoch: nativeState.epoch || ctx.epoch,
               expectedSeq: nativeState.sequence,
               expectedDigest: nativeState.recordDigest,
               currentPassword: ctx.currentPassword,
               newPassword: ctx.newPassword,
+              participantPayloadJson,
             })
             nativeState = { ...nativeState, ...res }
             nativePrepared = true
@@ -341,30 +633,62 @@ export function createMasterPasswordRotationCoordinator({
           })
           exclusiveTxHandle = writerAdmission.issueExclusiveTxToken('master_password_rotation')
 
+          /** @type {Record<string, any>} */
+          const preGateSlots = {}
           let resolvedEpoch = ctx.epoch
-          if (bridge && typeof bridge.beginRotationGateAndDrain === 'function') {
-            const probed = await bridge.probeState()
-            if (!probed || !probed.initialized || probed.blocked) {
-              throw Object.assign(new Error('NATIVE_TX_CONTROL_BLOCKED'), { code: 'TX_CONTROL_BLOCKED' })
-            }
-            const gated = await bridge.beginRotationGateAndDrain({
-              txnId: ctx.transactionId,
-              ownerId: ctx.ownerId,
-              epoch: Math.max((probed.epoch || 0) + 1, ctx.epoch),
-              expectedSeq: probed.sequence,
-              expectedDigest: probed.recordDigest,
-              participants: ctx.participants,
-            })
-            nativeState = gated
-            resolvedEpoch = gated.epoch
-            exclusiveTxHandle.bindNativeTxContext({
-              txnId: gated.txnId || ctx.transactionId,
-              ownerId: gated.ownerId || ctx.ownerId,
-              epoch: gated.epoch,
-            })
-          }
-
+          let nativeGatePersisted = false
           try {
+            for (const participant of participants) {
+              if (typeof participant.capturePreGateBinding === 'function') {
+                preGateSlots[participant.id] = await participant.capturePreGateBinding({
+                  transactionId: ctx.transactionId,
+                  ownerId: ctx.ownerId,
+                  epoch: ctx.epoch,
+                  currentPassword,
+                })
+              }
+            }
+
+            if (bridge && typeof bridge.beginRotationGateAndDrain === 'function') {
+              const probed = await bridge.probeState()
+              if (!probed || !probed.initialized || probed.blocked) {
+                throw Object.assign(new Error('NATIVE_TX_CONTROL_BLOCKED'), { code: 'TX_CONTROL_BLOCKED' })
+              }
+              resolvedEpoch = Math.max((probed.epoch || 0) + 1, ctx.epoch)
+              if (ctx.participants.includes('chat') && !preGateSlots.chat) {
+                throw Object.assign(new Error('ROTATION_CHAT_BINDING_REQUIRED'), {
+                  code: 'ROTATION_CHAT_BINDING_REQUIRED',
+                })
+              }
+              const chatPreGatePayloadJson = preGateSlots.chat
+                ? buildNativeParticipantPayloadJson({
+                    txnId: ctx.transactionId,
+                    ownerId: ctx.ownerId,
+                    epoch: resolvedEpoch,
+                    slots: preGateSlots,
+                    participants: ctx.participants,
+                    gateMode: true,
+                  })
+                : ''
+              const gated = await bridge.beginRotationGateAndDrain({
+                txnId: ctx.transactionId,
+                ownerId: ctx.ownerId,
+                epoch: resolvedEpoch,
+                expectedSeq: probed.sequence,
+                expectedDigest: probed.recordDigest,
+                participants: ctx.participants,
+                ...(chatPreGatePayloadJson ? { chatPreGatePayloadJson } : {}),
+              })
+              nativeState = gated
+              nativeGatePersisted = true
+              resolvedEpoch = gated.epoch
+              exclusiveTxHandle.bindNativeTxContext({
+                txnId: gated.txnId || ctx.transactionId,
+                ownerId: gated.ownerId || ctx.ownerId,
+                epoch: gated.epoch,
+              })
+            }
+
             await persistControlRecordVerified({
               protocolVersion: ctx.protocolVersion,
               scope: NATIVE_ROTATION_TX_SCOPE,
@@ -374,22 +698,40 @@ export function createMasterPasswordRotationCoordinator({
               state: ROTATION_TX_STATE.GATE,
               decisionDirection: '',
               participants: ctx.participants,
-              slots: {},
+              slots: preGateSlots,
               preparedDigest: '',
               updatedAtMs: Date.now(),
             }, exclusiveTxHandle.token)
           } catch (persistGateErr) {
-            // Avoid leaving an orphaned Native STATE_GATE without a matching JS control record.
-            if (bridge && nativeState && typeof bridge.recoverRotationAuthoritative === 'function') {
+            if (nativeGatePersisted && bridge && nativeState && typeof bridge.recoverRotationAuthoritative === 'function') {
               await bridge.recoverRotationAuthoritative({
                 password: currentPassword,
                 ownerId: nativeState.ownerId || effectiveOwnerId,
               }).catch(() => {})
+            } else if (!nativeGatePersisted) {
+              exclusiveTxHandle?.revoke?.()
+              exclusiveTxHandle = null
+              const checkAfter = await probeMasterPasswordRotation({
+                preferences,
+                nativeBridge: bridge,
+                capacitor,
+                throwOnCorrupt: false,
+              }).catch(() => null)
+              if (checkAfter?.status === 'CLEAN') {
+                const reopenRes = await writerAdmission.reopenAfterVerifiedReady(() => ({
+                  allowed: true,
+                  reason: 'PRE_GATE_ABORT_CLEAN',
+                })).catch(() => ({ reopened: false }))
+                if (reopenRes?.reopened) {
+                  restoreState.blocked = false
+                  restoreState.message = ''
+                }
+              }
             }
             throw persistGateErr
           }
 
-          return { lease: exclusiveTxHandle.token, epoch: resolvedEpoch }
+          return { lease: exclusiveTxHandle.token, epoch: resolvedEpoch, slots: preGateSlots }
         },
         async persistPrepared(record) {
           await persistControlRecordVerified(record, exclusiveTxHandle?.token)
@@ -504,6 +846,7 @@ export function createMasterPasswordRotationCoordinator({
                 })
                 nativeState = { ...nativeState, ...rec }
                 nativeFinalized = true
+                await syncTxHandleWithNative(exclusiveTxHandle, bridge, rec)
               }
             } else if (typeof bridge.finalizeRotationTransaction === 'function') {
               const fin = await bridge.finalizeRotationTransaction({
@@ -527,51 +870,26 @@ export function createMasterPasswordRotationCoordinator({
           restoreState.busy = false
           restoreState.message = '主密码修改回滚未完成，已保护现有数据，请勿删除或强清应用数据。'
         },
-        async reopenAfterFinalized(record) {
-          if (record.state !== ROTATION_TX_STATE.FINALIZED) {
-            throw Object.assign(new Error('ROTATION_NOT_FINALIZED'), { code: 'ROTATION_NOT_FINALIZED' })
-          }
-          if (bridge && typeof bridge.probeState === 'function') {
-            const preNative = await bridge.probeState()
-            const preNorm = normalizeNativeRotationProbe(preNative)
-            if (!preNorm.valid || !preNorm.header || preNorm.header.blocked || preNorm.header.state !== 'FINALIZED'
-              || preNorm.header.txnId !== record.transactionId) {
-              throw Object.assign(new Error('NATIVE_ROTATION_NOT_FINALIZED'), {
-                code: preNorm.reasonCode || 'NATIVE_ROTATION_NOT_FINALIZED',
-              })
-            }
-          }
-          await clearControlRecordVerified(exclusiveTxHandle?.token)
-          exclusiveTxHandle?.revoke()
-          exclusiveTxHandle = null
-
-          const reopened = await writerAdmission.reopenAfterVerifiedReady(async () => {
-            const check = await probeMasterPasswordRotation({
-              preferences,
-              nativeBridge: bridge,
-              capacitor,
-              throwOnCorrupt: false,
+        async confirmCleanupParticipants(record, completedIds) {
+          if (bridge && nativeState && Array.isArray(completedIds) && completedIds.length > 0) {
+            await confirmNativeCleanupProgress(bridge, {
+              txnId: record.transactionId,
+              participants: record.participants,
+              completedIds,
+              requireComplete: false,
             })
-            if (check.status !== 'CLEAN') {
-              return { allowed: false, reason: check.reasonCode || 'ROTATION_CONTROL_STILL_PRESENT' }
-            }
-            if (bridge && typeof bridge.probeState === 'function') {
-              const nativeProbed = await bridge.probeState()
-              const postNorm = normalizeNativeRotationProbe(nativeProbed)
-              if (!postNorm.valid || !postNorm.header || postNorm.header.blocked || postNorm.header.state !== 'FINALIZED'
-                || postNorm.header.txnId !== record.transactionId) {
-                return { allowed: false, reason: 'NATIVE_ROTATION_NOT_FINALIZED' }
-              }
-            }
-            return { allowed: true, reason: 'ROTATION_FINALIZED_VERIFIED' }
-          })
-          if (!reopened.reopened) {
-            throw Object.assign(new Error('ROTATION_REOPEN_REFUSED'), { code: 'WRITER_ADMISSION_REOPEN_REFUSED' })
           }
-          restoreState.blocked = false
-          restoreState.busy = false
-          restoreState.message = ''
-          await authStore?.refreshRotationState?.({ nativeBridge: bridge }).catch(() => {})
+        },
+        async reopenAfterFinalized(record, completedIds) {
+          const handle = exclusiveTxHandle
+          exclusiveTxHandle = null
+          await confirmAndReopenAfterFinalized({
+            bridge,
+            record,
+            completedIds,
+            txHandleToRelease: handle,
+            reasonLabel: 'ROTATION_FINALIZED_VERIFIED',
+          })
         },
       }
 
@@ -678,8 +996,17 @@ export function createMasterPasswordRotationCoordinator({
           ? (await getProtectedParticipants()) || []
           : []
         const jsParticipants = rawProtectedList.filter(p => p && p.id !== 'kanata-sqlite' && p.id !== 'auth')
+        const { slots: authoritativeSlots } = await fetchVerifiedNativeRecoverySlots(bridge, {
+          txnId: probed.nativeHeader.txnId,
+          ownerId: effectiveNativeOwner,
+          epoch: probed.nativeHeader.epoch,
+          direction: nativeDir,
+          requireChat: jsParticipants.some(p => p.id === 'chat'),
+        })
         /** @type {Array<{ participantId: string, message: string }>} */
         const cleanupErrors = []
+        /** @type {string[]} */
+        const completedJsCleanupIds = []
         let rec = null
 
         if (nativeDir === 'target') {
@@ -688,23 +1015,24 @@ export function createMasterPasswordRotationCoordinator({
           if (typeof authStore?.commitPasswordRotation === 'function') {
             await authStore.commitPasswordRotation({
               newPassword: password,
-              slot: null,
+              slot: authoritativeSlots.auth || null,
               revision: authStore.sessionRevision,
               lease: txHandle.token,
             })
             if (typeof authStore.verifyActivePasswordRotationTarget === 'function') {
               await authStore.verifyActivePasswordRotationTarget({
                 newPassword: password,
-                slot: null,
+                slot: authoritativeSlots.auth || null,
               })
             }
           }
           for (const participant of jsParticipants) {
+            const pSlot = authoritativeSlots[participant.id] || null
             if (typeof participant.commitTarget === 'function') {
               await participant.commitTarget({
                 transactionId: probed.nativeHeader.txnId,
                 newPassword: password,
-                slot: null,
+                slot: pSlot,
                 lease: txHandle.token,
               })
             }
@@ -712,7 +1040,7 @@ export function createMasterPasswordRotationCoordinator({
               await participant.verifyActiveTarget({
                 transactionId: probed.nativeHeader.txnId,
                 newPassword: password,
-                slot: null,
+                slot: pSlot,
                 lease: txHandle.token,
               })
             }
@@ -742,28 +1070,36 @@ export function createMasterPasswordRotationCoordinator({
           } else {
             rec = await bridge.recoverRotationAuthoritative({ password, ownerId: effectiveNativeOwner })
           }
+          await syncTxHandleWithNative(txHandle, bridge, rec)
 
           if (typeof authStore?.cleanupPasswordRotation === 'function') {
             try {
               await authStore.cleanupPasswordRotation({ lease: txHandle.token })
+              completedJsCleanupIds.push('auth')
             } catch (err) {
               cleanupErrors.push({ participantId: 'auth', message: err instanceof Error ? err.message : String(err) })
             }
+          } else {
+            completedJsCleanupIds.push('auth')
           }
           for (const participant of jsParticipants) {
+            const pSlot = authoritativeSlots[participant.id] || null
             if (typeof participant.cleanupRetired === 'function') {
               try {
                 await participant.cleanupRetired({
                   transactionId: probed.nativeHeader.txnId,
                   direction: 'target',
-                  slot: null,
+                  slot: pSlot,
                   password,
                   newPassword: password,
                   lease: txHandle.token,
                 })
+                completedJsCleanupIds.push(participant.id)
               } catch (err) {
                 cleanupErrors.push({ participantId: participant.id || 'unknown', message: err instanceof Error ? err.message : String(err) })
               }
+            } else if (participant.id) {
+              completedJsCleanupIds.push(participant.id)
             }
           }
           if (typeof bridge.cleanupRotationRetired === 'function') {
@@ -775,11 +1111,12 @@ export function createMasterPasswordRotationCoordinator({
           }
         } else {
           for (const participant of [...jsParticipants].reverse()) {
+            const pSlot = authoritativeSlots[participant.id] || null
             if (typeof participant.rollbackPrepared === 'function') {
               await participant.rollbackPrepared({
                 transactionId: probed.nativeHeader.txnId,
                 currentPassword: password,
-                slot: null,
+                slot: pSlot,
                 lease: txHandle.token,
               })
             }
@@ -791,27 +1128,35 @@ export function createMasterPasswordRotationCoordinator({
             })
           }
           rec = await bridge.recoverRotationAuthoritative({ password, ownerId: effectiveNativeOwner })
+          await syncTxHandleWithNative(txHandle, bridge, rec)
           if (typeof authStore?.cleanupPasswordRotation === 'function') {
             try {
               await authStore.cleanupPasswordRotation({ lease: txHandle.token })
+              completedJsCleanupIds.push('auth')
             } catch (err) {
               cleanupErrors.push({ participantId: 'auth', message: err instanceof Error ? err.message : String(err) })
             }
+          } else {
+            completedJsCleanupIds.push('auth')
           }
           for (const participant of jsParticipants) {
+            const pSlot = authoritativeSlots[participant.id] || null
             if (typeof participant.cleanupRetired === 'function') {
               try {
                 await participant.cleanupRetired({
                   transactionId: probed.nativeHeader.txnId,
                   direction: 'previous',
-                  slot: null,
+                  slot: pSlot,
                   password,
                   currentPassword: password,
                   lease: txHandle.token,
                 })
+                completedJsCleanupIds.push(participant.id)
               } catch (err) {
                 cleanupErrors.push({ participantId: participant.id || 'unknown', message: err instanceof Error ? err.message : String(err) })
               }
+            } else if (participant.id) {
+              completedJsCleanupIds.push(participant.id)
             }
           }
           if (typeof bridge.cleanupRotationRetired === 'function') {
@@ -823,89 +1168,21 @@ export function createMasterPasswordRotationCoordinator({
           }
         }
 
+        const retryParticipants = Array.from(new Set([
+          'auth',
+          ...jsParticipants.map(p => p.id),
+          ...(probed.nativeHeader ? ['kanata-sqlite'] : []),
+        ]))
+
         if (cleanupErrors.length > 0) {
-          let activeAuthDigest = ''
-          try {
-            const storedAuth = await preferences.get({ key: STORAGE_KEYS.masterPasswordVerifier })
-            if (storedAuth?.value) {
-              const normAuth = normalizeMasterPasswordVerifier(JSON.parse(storedAuth.value))
-              if (normAuth) {
-                activeAuthDigest = sha256Text(JSON.stringify({
-                  version: normAuth.version,
-                  algorithm: normAuth.algorithm,
-                  iterations: normAuth.iterations,
-                  salt: normAuth.salt,
-                  verifier: normAuth.verifier,
-                }))
-              }
-            }
-          } catch {}
-
-          const retryParticipants = Array.from(new Set([
-            'auth',
-            ...jsParticipants.map(p => p.id),
-            ...(probed.nativeHeader ? ['kanata-sqlite'] : []),
-          ]))
-          /** @type {Record<string, any>} */
-          const retrySlots = Object.fromEntries(retryParticipants.map(id => {
-            if (id === 'auth') {
-              return [id, {
-                participantId: 'auth',
-                previousSlot: STORAGE_KEYS.masterPasswordVerifier,
-                targetSlot: STORAGE_KEYS.masterPasswordVerifier,
-                targetDigest: activeAuthDigest || 'recovered-active',
-                metadata: { nativeRecoveryPlaceholder: true },
-              }]
-            }
-            if (id === 'kanata-sqlite') {
-              return [id, {
-                participantId: 'kanata-sqlite',
-                previousSlot: '',
-                targetSlot: '',
-                targetDigest: 'recovered-active',
-                metadata: {
-                  nativeRecoveryPlaceholder: true,
-                  ...(probed.nativeHeader?.preparedDigest ? { nativePreparedDigest: probed.nativeHeader.preparedDigest } : {}),
-                },
-              }]
-            }
-            return [id, {
-              participantId: id,
-              previousSlot: '',
-              targetSlot: '',
-              targetDigest: 'recovered-active',
-              metadata: { nativeRecoveryPlaceholder: true },
-            }]
-          }))
-
-          const retryPreparedDigest = nativeDir === 'target'
-            ? computeRotationPreparedDigest({
-                protocolVersion: MASTER_PASSWORD_ROTATION_PROTOCOL_VERSION,
-                transactionId: probed.nativeHeader.txnId,
-                ownerId: effectiveNativeOwner,
-                epoch: probed.nativeHeader.epoch,
-                participants: retryParticipants,
-                slots: retrySlots,
-              })
-            : ''
-
-          await persistControlRecordVerified({
-            protocolVersion: MASTER_PASSWORD_ROTATION_PROTOCOL_VERSION,
-            scope: NATIVE_ROTATION_TX_SCOPE,
-            transactionId: probed.nativeHeader.txnId,
-            ownerId: effectiveNativeOwner,
-            epoch: probed.nativeHeader.epoch,
-            state: ROTATION_TX_STATE.FINALIZED,
-            decisionDirection: nativeDir,
-            abortOnly: nativeDir !== 'target',
-            cleanupPending: true,
-            cleanupErrors,
-            participants: retryParticipants,
-            slots: retrySlots,
-            preparedDigest: retryPreparedDigest,
-            updatedAtMs: Date.now(),
-          }, txHandle.token)
-
+          if (completedJsCleanupIds.length > 0) {
+            await confirmNativeCleanupProgress(bridge, {
+              txnId: probed.nativeHeader.txnId,
+              participants: retryParticipants,
+              completedIds: completedJsCleanupIds,
+              requireComplete: false,
+            }).catch(() => {})
+          }
           restoreState.blocked = true
           restoreState.busy = false
           restoreState.message = '主密码修改后归档或残留清理未完成，已保持恢复锁定，可安全重试恢复。'
@@ -918,6 +1195,12 @@ export function createMasterPasswordRotationCoordinator({
           })
         }
 
+        await confirmNativeCleanupProgress(bridge, {
+          txnId: probed.nativeHeader.txnId,
+          participants: retryParticipants,
+          completedIds: completedJsCleanupIds,
+          requireComplete: true,
+        })
         txHandle.revoke()
         txHandle = null
         const reopened = await writerAdmission.reopenAfterVerifiedReady(async () => {
@@ -934,7 +1217,8 @@ export function createMasterPasswordRotationCoordinator({
             const postNative = await bridge.probeState()
             const postNorm = normalizeNativeRotationProbe(postNative)
             if (!postNorm.valid || !postNorm.header || postNorm.header.blocked || postNorm.header.state !== 'FINALIZED'
-              || postNorm.header.txnId !== probed.nativeHeader.txnId) {
+              || postNorm.header.txnId !== probed.nativeHeader.txnId
+              || (postNorm.header.kind === NATIVE_ROTATION_TX_KIND && postNorm.header.cleanupStatus !== 'COMPLETE')) {
               return { allowed: false, reason: 'NATIVE_ROTATION_NOT_FINALIZED' }
             }
           }
@@ -961,12 +1245,9 @@ export function createMasterPasswordRotationCoordinator({
 
       const authoritativeDirection = probed.direction === 'target' ? 'target' : 'previous'
       const needsReconcileDecision = probed.action === 'RECONCILE_TARGET_FROM_NATIVE'
-      const authRequired = needsReconcileDecision
-        || probed.record.state !== ROTATION_TX_STATE.FINALIZED
-        || Boolean(probed.record.cleanupPending)
-      // Authenticate recovery password against the cross-layer authoritative direction BEFORE any transition:
-      // when Native has already persisted DECISION(target), OLD_PWD MUST fail and NEW_PWD MUST be required!
-      if (authRequired && typeof authStore?.unlockWithPassword === 'function') {
+      // Always authenticate recovery password against the cross-layer authoritative direction BEFORE
+      // any transition or cleanup (including FINALIZED states without cleanupPending set in JS).
+      if (typeof authStore?.unlockWithPassword === 'function') {
         const authOk = await authStore.unlockWithPassword(password, {
           unlockApp: false,
           nativeBridge: bridge,
@@ -1102,7 +1383,8 @@ export function createMasterPasswordRotationCoordinator({
               }
             } else if (record.decisionDirection === 'previous') {
               if (h.blocked && h.kind === NATIVE_ROTATION_TX_KIND) {
-                await bridge.recoverRotationAuthoritative({ password, ownerId: h.ownerId || effectiveNativeOwner })
+                const rec = await bridge.recoverRotationAuthoritative({ password, ownerId: h.ownerId || effectiveNativeOwner })
+                await syncTxHandleWithNative(txHandle, bridge, rec)
               } else if (!(h.state === 'FINALIZED' && h.txnId === record.transactionId && h.decisionDirection !== 'target')) {
                 throw Object.assign(new Error('NATIVE_FINALIZE_PREVIOUS_CONFLICT'), { code: 'NATIVE_FINALIZE_PREVIOUS_CONFLICT' })
               }
@@ -1115,50 +1397,26 @@ export function createMasterPasswordRotationCoordinator({
           restoreState.blocked = true
           restoreState.message = '主密码修改回滚未完成，已保护现有数据。'
         },
-        async reopenAfterFinalized(record) {
-          if (record.state !== ROTATION_TX_STATE.FINALIZED) {
-            throw Object.assign(new Error('ROTATION_NOT_FINALIZED'), { code: 'ROTATION_NOT_FINALIZED' })
-          }
-          if (bridge && typeof bridge.probeState === 'function') {
-            const preNative = await bridge.probeState()
-            const preNorm = normalizeNativeRotationProbe(preNative)
-            if (!preNorm.valid || !preNorm.header || preNorm.header.blocked || preNorm.header.state !== 'FINALIZED'
-              || preNorm.header.txnId !== record.transactionId) {
-              throw Object.assign(new Error('NATIVE_ROTATION_NOT_FINALIZED'), {
-                code: preNorm.reasonCode || 'NATIVE_ROTATION_NOT_FINALIZED',
-              })
-            }
-          }
-          await clearControlRecordVerified(txHandle?.token)
-          txHandle?.revoke()
-          txHandle = null
-          const reopened = await writerAdmission.reopenAfterVerifiedReady(async () => {
-            const check = await probeMasterPasswordRotation({
-              preferences,
-              nativeBridge: bridge,
-              capacitor,
-              throwOnCorrupt: false,
+        async confirmCleanupParticipants(record, completedIds) {
+          if (bridge && Array.isArray(completedIds) && completedIds.length > 0) {
+            await confirmNativeCleanupProgress(bridge, {
+              txnId: record.transactionId,
+              participants: record.participants,
+              completedIds,
+              requireComplete: false,
             })
-            if (check.status !== 'CLEAN') {
-              return { allowed: false, reason: check.reasonCode || 'ROTATION_CONTROL_STILL_PRESENT' }
-            }
-            if (bridge && typeof bridge.probeState === 'function') {
-              const postNative = await bridge.probeState()
-              const postNorm = normalizeNativeRotationProbe(postNative)
-              if (!postNorm.valid || !postNorm.header || postNorm.header.blocked || postNorm.header.state !== 'FINALIZED'
-                || postNorm.header.txnId !== record.transactionId) {
-                return { allowed: false, reason: 'NATIVE_ROTATION_NOT_FINALIZED' }
-              }
-            }
-            return { allowed: true, reason: 'ROTATION_RECOVERY_VERIFIED' }
-          })
-          if (!reopened.reopened) {
-            throw Object.assign(new Error('ROTATION_REOPEN_REFUSED'), { code: 'WRITER_ADMISSION_REOPEN_REFUSED' })
           }
-          restoreState.blocked = false
-          restoreState.busy = false
-          restoreState.message = ''
-          await authStore?.refreshRotationState?.({ nativeBridge: bridge }).catch(() => {})
+        },
+        async reopenAfterFinalized(record, completedIds) {
+          const handle = txHandle
+          txHandle = null
+          await confirmAndReopenAfterFinalized({
+            bridge,
+            record,
+            completedIds,
+            txHandleToRelease: handle,
+            reasonLabel: 'ROTATION_RECOVERY_VERIFIED',
+          })
         },
       }
 

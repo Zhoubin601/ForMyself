@@ -29,8 +29,10 @@ import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
@@ -71,8 +73,18 @@ public final class KanataDurableTxControl {
     public static final String DIR_PREVIOUS = "previous";
     public static final String DIR_TARGET = "target";
 
+    public static final String CLEANUP_NONE = "NONE";
+    public static final String CLEANUP_PENDING = "PENDING";
+    public static final String CLEANUP_COMPLETE = "COMPLETE";
+
     public static final String ROTATION_TX_KIND = "kanata-master-password-rotation";
     public static final String ROTATION_TX_SCOPE = "master-password-rotation-v1";
+
+    public static boolean isValidCleanupStatus(String status) {
+        return CLEANUP_NONE.equals(status)
+                || CLEANUP_PENDING.equals(status)
+                || CLEANUP_COMPLETE.equals(status);
+    }
 
     public static boolean isValidScopeForKind(String kind, String scope) {
         if (ROTATION_TX_KIND.equals(kind)) {
@@ -94,6 +106,7 @@ public final class KanataDurableTxControl {
     public static final String OP_COMMIT_DECISION = "COMMIT_DECISION";
     public static final String OP_FINALIZE = "FINALIZE";
     public static final String OP_RECOVERY_TODO_CAS = "RECOVERY_TODO_CAS";
+    public static final String OP_EXCLUSIVE_TX_WRITE = "EXCLUSIVE_TX_WRITE";
 
     public static final long DEFAULT_CAPABILITY_TTL_MS = 120_000L;
 
@@ -366,11 +379,15 @@ public final class KanataDurableTxControl {
             } catch (Exception ignored) {
             }
             try {
-                channel.close();
+                if (channel != null) {
+                    channel.close();
+                }
             } catch (Exception ignored) {
             }
             try {
-                raf.close();
+                if (raf != null) {
+                    raf.close();
+                }
             } catch (Exception ignored) {
             }
             // FIX-04 invariant: NEVER unlink lockFile on close.
@@ -519,6 +536,11 @@ public final class KanataDurableTxControl {
         public final String activeGenerationId;
         public final String inputDigest;
         public final String payloadId;
+        public final String payloadOwnerId;
+        public final long payloadEpoch;
+        public final String cleanupStatus;
+        public final List<String> cleanupPendingParticipants;
+        public final List<String> cleanupCompletedParticipants;
         public final String progress;
         public final long updatedAtMs;
         public final String recordDigest;
@@ -545,6 +567,62 @@ public final class KanataDurableTxControl {
                 String progress,
                 long updatedAtMs,
                 String recordDigest) {
+            this(
+                    protocolVersion,
+                    installationId,
+                    sequence,
+                    txnId,
+                    kind,
+                    scope,
+                    participants,
+                    ownerId,
+                    epoch,
+                    state,
+                    decisionDirection,
+                    abortOnly,
+                    preparedDigest,
+                    previousGeneration,
+                    targetGeneration,
+                    activeGenerationId,
+                    inputDigest,
+                    payloadId,
+                    "",
+                    0L,
+                    CLEANUP_NONE,
+                    Collections.emptyList(),
+                    Collections.emptyList(),
+                    progress,
+                    updatedAtMs,
+                    recordDigest);
+        }
+
+        public ControlRecord(
+                int protocolVersion,
+                String installationId,
+                long sequence,
+                String txnId,
+                String kind,
+                String scope,
+                List<String> participants,
+                String ownerId,
+                long epoch,
+                String state,
+                String decisionDirection,
+                boolean abortOnly,
+                String preparedDigest,
+                GenerationRegistration previousGeneration,
+                GenerationRegistration targetGeneration,
+                String activeGenerationId,
+                String inputDigest,
+                String payloadId,
+                String payloadOwnerId,
+                long payloadEpoch,
+                String cleanupStatus,
+                List<String> cleanupPendingParticipants,
+                List<String> cleanupCompletedParticipants,
+                String progress,
+                long updatedAtMs,
+                String recordDigest) {
             this.protocolVersion = protocolVersion;
             this.installationId = installationId;
             this.sequence = sequence;
@@ -563,6 +641,15 @@ public final class KanataDurableTxControl {
             this.activeGenerationId = activeGenerationId == null ? "" : activeGenerationId;
             this.inputDigest = inputDigest == null ? "" : inputDigest;
             this.payloadId = payloadId == null ? "" : payloadId;
+            this.payloadOwnerId = payloadOwnerId == null ? "" : payloadOwnerId;
+            this.payloadEpoch = payloadEpoch;
+            this.cleanupStatus = cleanupStatus == null ? CLEANUP_NONE : cleanupStatus;
+            this.cleanupPendingParticipants = cleanupPendingParticipants == null
+                    ? Collections.emptyList()
+                    : Collections.unmodifiableList(new ArrayList<>(cleanupPendingParticipants));
+            this.cleanupCompletedParticipants = cleanupCompletedParticipants == null
+                    ? Collections.emptyList()
+                    : Collections.unmodifiableList(new ArrayList<>(cleanupCompletedParticipants));
             this.progress = progress == null ? "" : progress;
             this.updatedAtMs = updatedAtMs;
             this.recordDigest = recordDigest == null ? "" : recordDigest;
@@ -571,9 +658,16 @@ public final class KanataDurableTxControl {
         public JSONObject toCanonicalJson() throws Exception {
             JSONArray pArr = new JSONArray();
             for (String p : participants) pArr.put(p);
+            JSONArray cpPendingArr = new JSONArray();
+            for (String p : cleanupPendingParticipants) cpPendingArr.put(p);
+            JSONArray cpDoneArr = new JSONArray();
+            for (String p : cleanupCompletedParticipants) cpDoneArr.put(p);
             JSONObject obj = new JSONObject();
             obj.put("abortOnly", abortOnly);
             obj.put("activeGenerationId", activeGenerationId);
+            obj.put("cleanupCompletedParticipants", cpDoneArr);
+            obj.put("cleanupPendingParticipants", cpPendingArr);
+            obj.put("cleanupStatus", cleanupStatus);
             obj.put("decisionDirection", decisionDirection);
             obj.put("epoch", epoch);
             obj.put("inputDigest", inputDigest);
@@ -581,7 +675,9 @@ public final class KanataDurableTxControl {
             obj.put("kind", kind);
             obj.put("ownerId", ownerId);
             obj.put("participants", pArr);
+            obj.put("payloadEpoch", payloadEpoch);
             obj.put("payloadId", payloadId);
+            obj.put("payloadOwnerId", payloadOwnerId);
             obj.put("preparedDigest", preparedDigest);
             obj.put("previousGeneration", previousGeneration != null ? previousGeneration.toJson() : JSONObject.NULL);
             obj.put("progress", progress);
@@ -605,6 +701,29 @@ public final class KanataDurableTxControl {
             for (int i = 0; i < pArr.length(); i++) {
                 parts.add(pArr.getString(i));
             }
+            List<String> cpPending = new ArrayList<>();
+            if (obj.has("cleanupPendingParticipants") && !obj.isNull("cleanupPendingParticipants")) {
+                JSONArray cpPendingArr = obj.getJSONArray("cleanupPendingParticipants");
+                for (int i = 0; i < cpPendingArr.length(); i++) {
+                    cpPending.add(cpPendingArr.getString(i));
+                }
+            }
+            List<String> cpDone = new ArrayList<>();
+            if (obj.has("cleanupCompletedParticipants") && !obj.isNull("cleanupCompletedParticipants")) {
+                JSONArray cpDoneArr = obj.getJSONArray("cleanupCompletedParticipants");
+                for (int i = 0; i < cpDoneArr.length(); i++) {
+                    cpDone.add(cpDoneArr.getString(i));
+                }
+            }
+            String parsedCleanupStatus = CLEANUP_NONE;
+            if (obj.has("cleanupStatus") && !obj.isNull("cleanupStatus")) {
+                Object rawStatus = obj.get("cleanupStatus");
+                if (!(rawStatus instanceof String)) {
+                    throw new TxControlException("TX_CONTROL_CLEANUP_STATE_INVALID",
+                            "cleanupStatus must be a string");
+                }
+                parsedCleanupStatus = (String) rawStatus;
+            }
             JSONObject prevObj = obj.isNull("previousGeneration") ? null : obj.getJSONObject("previousGeneration");
             JSONObject targObj = obj.isNull("targetGeneration") ? null : obj.getJSONObject("targetGeneration");
             return new ControlRecord(
@@ -626,6 +745,11 @@ public final class KanataDurableTxControl {
                     obj.optString("activeGenerationId", ""),
                     obj.optString("inputDigest", ""),
                     obj.optString("payloadId", ""),
+                    obj.isNull("payloadOwnerId") ? "" : obj.optString("payloadOwnerId", ""),
+                    obj.optLong("payloadEpoch", 0L),
+                    parsedCleanupStatus,
+                    cpPending,
+                    cpDone,
                     obj.optString("progress", ""),
                     obj.optLong("updatedAtMs", 0L),
                     recordDigest);
@@ -713,6 +837,15 @@ public final class KanataDurableTxControl {
                 out.put("preparedDigest", headRecord.preparedDigest);
                 out.put("ownerId", headRecord.ownerId);
                 out.put("epoch", headRecord.epoch);
+                out.put("payloadOwnerId", headRecord.payloadOwnerId);
+                out.put("payloadEpoch", headRecord.payloadEpoch);
+                out.put("cleanupStatus", headRecord.cleanupStatus);
+                JSONArray cpPending = new JSONArray();
+                for (String p : headRecord.cleanupPendingParticipants) cpPending.put(p);
+                out.put("cleanupPendingParticipants", cpPending);
+                JSONArray cpDone = new JSONArray();
+                for (String p : headRecord.cleanupCompletedParticipants) cpDone.put(p);
+                out.put("cleanupCompletedParticipants", cpDone);
             }
             return out;
         }
@@ -934,6 +1067,16 @@ public final class KanataDurableTxControl {
             File lockFile = new File(controlRoot, LOCK_FILE_NAME);
             String key = lockFile.getCanonicalPath();
             ReentrantLock procLock = PROCESS_LOCKS.computeIfAbsent(key, k -> new ReentrantLock(true));
+            if (procLock.isHeldByCurrentThread()) {
+                procLock.lock();
+                try {
+                    StructStat st = Os.lstat(lockFile.getPath());
+                    return new StableControlLock(lockFile, st.st_dev, st.st_ino, procLock, null, null, null);
+                } catch (Exception e) {
+                    procLock.unlock();
+                    throw new TxControlException("TX_LOCK_FAILED", "Failed to stat reentrant control.lock", e);
+                }
+            }
             procLock.lock();
             RandomAccessFile raf = null;
             FileChannel ch = null;
@@ -1370,14 +1513,28 @@ public final class KanataDurableTxControl {
                 resolvedPayloadId = cur.payloadId;
                 resolvedPreparedDigest = cur.preparedDigest;
             } else {
+                boolean gateTransition = STATE_GATE.equals(nextState);
                 resolvedPrev = previousGen != null ? previousGen : cur.previousGeneration;
-                resolvedTarget = abortOnly ? null : (targetGen != null ? targetGen : cur.targetGeneration);
+                resolvedTarget = (abortOnly || gateTransition)
+                        ? targetGen
+                        : (targetGen != null ? targetGen : cur.targetGeneration);
                 resolvedKind = (kind != null && !kind.isEmpty()) ? kind : cur.kind;
                 resolvedScope = (scope != null && !scope.isEmpty()) ? scope : cur.scope;
                 resolvedParticipants = (participants != null && !participants.isEmpty())
                         ? participants : cur.participants;
-                resolvedInputDigest = (inputDigest != null && !inputDigest.isEmpty()) ? inputDigest : cur.inputDigest;
-                resolvedPayloadId = (payloadId != null && !payloadId.isEmpty()) ? payloadId : cur.payloadId;
+                if (ROTATION_TX_KIND.equals(resolvedKind)) {
+                    resolvedParticipants = deduplicateParticipants(resolvedParticipants);
+                    if (resolvedParticipants.isEmpty()) {
+                        throw new TxControlException("CAS_ROTATION_PARTICIPANTS_REQUIRED",
+                                "Rotation transaction requires non-empty participants");
+                    }
+                }
+                resolvedInputDigest = gateTransition
+                        ? (inputDigest != null ? inputDigest : "")
+                        : ((inputDigest != null && !inputDigest.isEmpty()) ? inputDigest : cur.inputDigest);
+                resolvedPayloadId = gateTransition
+                        ? (payloadId != null ? payloadId : "")
+                        : ((payloadId != null && !payloadId.isEmpty()) ? payloadId : cur.payloadId);
                 requireValidTransactionScope(resolvedKind, resolvedScope);
                 if (STATE_GATE.equals(nextState)) {
                     resolvedPreparedDigest = "";
@@ -1435,6 +1592,11 @@ public final class KanataDurableTxControl {
                     resolvedActiveGen,
                     resolvedInputDigest,
                     resolvedPayloadId,
+                    resolvePayloadOwnerId(cur, nextState, resolvedPayloadId, nextOwner),
+                    resolvePayloadEpoch(cur, nextState, resolvedPayloadId, nextEpoch),
+                    resolveCleanupStatusForTransition(cur, nextState, resolvedKind, resolvedParticipants),
+                    resolveCleanupPendingForTransition(nextState, resolvedKind, resolvedParticipants),
+                    Collections.emptyList(),
                     progress == null ? "" : progress,
                     nowMs,
                     "");
@@ -1469,6 +1631,11 @@ public final class KanataDurableTxControl {
                     nextRecord.activeGenerationId,
                     nextRecord.inputDigest,
                     nextRecord.payloadId,
+                    nextRecord.payloadOwnerId,
+                    nextRecord.payloadEpoch,
+                    nextRecord.cleanupStatus,
+                    nextRecord.cleanupPendingParticipants,
+                    nextRecord.cleanupCompletedParticipants,
                     nextRecord.progress,
                     nextRecord.updatedAtMs,
                     nextDigest);
@@ -1477,6 +1644,299 @@ public final class KanataDurableTxControl {
         } catch (Exception e) {
             throw new TxControlException("TX_CAS_FAILED", "Durable CAS transition failed", e);
         }
+    }
+
+    /**
+     * Persist monotonic, HMAC-authenticated cross-layer cleanup progress for a FINALIZED rotation
+     * transaction under control.lock. Only clears CLEANUP_PENDING -> CLEANUP_COMPLETE when EVERY
+     * registered participant has been durably confirmed.
+     */
+    public static ControlRecord confirmCleanupParticipants(
+            Context context,
+            File controlRoot,
+            String expectedTxnId,
+            String ownerId,
+            long expectedEpoch,
+            long expectedSeq,
+            String expectedDigest,
+            List<String> newlyCompletedParticipants,
+            boolean allowOwnerTakeover,
+            long takeoverNewEpoch,
+            KeyBackend keyBackend,
+            FaultInjector faults) throws TxControlException {
+        FaultInjector fi = faults != null ? faults : FaultInjector.NONE;
+        KeyBackend kb = keyBackend != null ? keyBackend : AndroidKeyStoreBackend.INSTANCE;
+
+        try (StableControlLock ignored = acquireControlLock(controlRoot)) {
+            AuthoritativeState current = probeLocked(context, controlRoot, kb, fi);
+            if (!current.initialized || current.installation == null || current.headRecord == null) {
+                throw new TxControlException("TX_CONTROL_CORRUPT",
+                        "Cannot confirm cleanup on uninitialized or corrupt control root: " + current.reasonCode);
+            }
+            if (!current.legacyInventory.clean) {
+                throw new TxControlException("LEGACY_NEW_CONFLICT",
+                        "Cannot confirm cleanup while legacy restore artifacts exist: " + current.legacyInventory.status);
+            }
+            ControlRecord cur = current.headRecord;
+            if (!STATE_FINALIZED.equals(cur.state) || !ROTATION_TX_KIND.equals(cur.kind)) {
+                throw new TxControlException("CAS_STATE_DRIFT",
+                        "Cleanup confirmation requires FINALIZED rotation transaction, current=" + cur.state);
+            }
+            requireValidTransactionScope(cur.kind, cur.scope);
+            if (!isValidCleanupStatus(cur.cleanupStatus)
+                    || (!CLEANUP_PENDING.equals(cur.cleanupStatus) && !CLEANUP_COMPLETE.equals(cur.cleanupStatus))) {
+                throw new TxControlException("TX_CONTROL_CLEANUP_STATE_INVALID",
+                        "Invalid cleanup status on FINALIZED rotation head: " + cur.cleanupStatus);
+            }
+            if (!cur.txnId.equals(expectedTxnId)) {
+                throw new TxControlException("CAS_TXN_MISMATCH", "Transaction ID mismatch during cleanup confirmation");
+            }
+            if (cur.sequence != expectedSeq) {
+                throw new TxControlException("CAS_SEQUENCE_MISMATCH",
+                        "Expected seq " + expectedSeq + " but head is " + cur.sequence);
+            }
+            if (expectedDigest == null || !MessageDigest.isEqual(
+                    expectedDigest.getBytes(StandardCharsets.UTF_8),
+                    cur.recordDigest.getBytes(StandardCharsets.UTF_8))) {
+                throw new TxControlException("CAS_DIGEST_MISMATCH", "Expected head recordDigest mismatch");
+            }
+            if (newlyCompletedParticipants == null || newlyCompletedParticipants.isEmpty()) {
+                throw new TxControlException("CAS_CLEANUP_PARTICIPANT_INVALID",
+                        "At least one completed participant is required");
+            }
+            List<String> normalizedRequest = deduplicateParticipants(newlyCompletedParticipants);
+            if (normalizedRequest.isEmpty()) {
+                throw new TxControlException("CAS_CLEANUP_PARTICIPANT_INVALID",
+                        "Completed participants list cannot be blank");
+            }
+            Set<String> allowedParticipants = new LinkedHashSet<>(cur.participants);
+            for (String participant : normalizedRequest) {
+                if (!allowedParticipants.contains(participant)) {
+                    throw new TxControlException("CAS_CLEANUP_PARTICIPANT_INVALID",
+                            "Unknown cleanup participant not bound to transaction: " + participant);
+                }
+            }
+            if (allowOwnerTakeover) {
+                if (takeoverNewEpoch <= cur.epoch) {
+                    throw new TxControlException("CAS_EPOCH_STALE",
+                            "Takeover epoch must strictly exceed current epoch " + cur.epoch);
+                }
+            } else if (!cur.ownerId.equals(ownerId) || cur.epoch != expectedEpoch) {
+                throw new TxControlException("CAS_OWNER_OR_EPOCH_MISMATCH",
+                        "Owner/epoch mismatch: expected " + ownerId + "@" + expectedEpoch
+                                + " vs current " + cur.ownerId + "@" + cur.epoch);
+            }
+
+            if (!cur.activeGenerationId.isEmpty()) {
+                GenerationRegistration chosenGen = DIR_TARGET.equals(cur.decisionDirection)
+                        ? cur.targetGeneration : cur.previousGeneration;
+                if (chosenGen != null && !chosenGen.absent) {
+                    verifyGenerationMaterialsOnDisk(controlRoot, chosenGen);
+                }
+            }
+
+            Set<String> mergedDoneSet = new LinkedHashSet<>(cur.cleanupCompletedParticipants);
+            mergedDoneSet.addAll(normalizedRequest);
+            List<String> nextCompleted = new ArrayList<>();
+            List<String> nextPending = new ArrayList<>();
+            for (String p : deduplicateParticipants(cur.participants)) {
+                if (mergedDoneSet.contains(p)) {
+                    nextCompleted.add(p);
+                } else {
+                    nextPending.add(p);
+                }
+            }
+            String nextCleanupStatus = nextPending.isEmpty() ? CLEANUP_COMPLETE : CLEANUP_PENDING;
+            if (CLEANUP_COMPLETE.equals(cur.cleanupStatus)
+                    && nextPending.isEmpty()
+                    && nextCompleted.equals(cur.cleanupCompletedParticipants)
+                    && !allowOwnerTakeover) {
+                return cur;
+            }
+            if (nextCompleted.equals(cur.cleanupCompletedParticipants)
+                    && cur.cleanupStatus.equals(nextCleanupStatus)
+                    && !allowOwnerTakeover) {
+                return cur;
+            }
+
+            String nextOwner = (ownerId != null && !ownerId.isEmpty()) ? ownerId : cur.ownerId;
+            long nextEpoch = allowOwnerTakeover ? takeoverNewEpoch : cur.epoch;
+            long nextSeq = cur.sequence + 1L;
+            long nowMs = System.currentTimeMillis();
+            ControlRecord nextRecord = new ControlRecord(
+                    PROTOCOL_VERSION,
+                    current.installation.installationId,
+                    nextSeq,
+                    cur.txnId,
+                    cur.kind,
+                    cur.scope,
+                    cur.participants,
+                    nextOwner,
+                    nextEpoch,
+                    STATE_FINALIZED,
+                    cur.decisionDirection,
+                    cur.abortOnly,
+                    cur.preparedDigest,
+                    cur.previousGeneration,
+                    cur.targetGeneration,
+                    cur.activeGenerationId,
+                    cur.inputDigest,
+                    cur.payloadId,
+                    cur.payloadOwnerId,
+                    cur.payloadEpoch,
+                    nextCleanupStatus,
+                    nextPending,
+                    nextCompleted,
+                    nextPending.isEmpty() ? "rotation-cleanup-complete" : "rotation-cleanup-partial",
+                    nowMs,
+                    "");
+
+            String nextDigest = persistImmutableRecordLocked(
+                    controlRoot, kb, fi, current.installation.hmacKeyAlias, current.installation.installationId, nextRecord);
+            persistAuthoritativeHeadLocked(
+                    controlRoot, kb, fi, current.installation.hmacKeyAlias, current.installation.installationId,
+                    nextSeq, nextDigest, cur.activeGenerationId, nowMs);
+
+            return new ControlRecord(
+                    nextRecord.protocolVersion,
+                    nextRecord.installationId,
+                    nextRecord.sequence,
+                    nextRecord.txnId,
+                    nextRecord.kind,
+                    nextRecord.scope,
+                    nextRecord.participants,
+                    nextRecord.ownerId,
+                    nextRecord.epoch,
+                    nextRecord.state,
+                    nextRecord.decisionDirection,
+                    nextRecord.abortOnly,
+                    nextRecord.preparedDigest,
+                    nextRecord.previousGeneration,
+                    nextRecord.targetGeneration,
+                    nextRecord.activeGenerationId,
+                    nextRecord.inputDigest,
+                    nextRecord.payloadId,
+                    nextRecord.payloadOwnerId,
+                    nextRecord.payloadEpoch,
+                    nextRecord.cleanupStatus,
+                    nextRecord.cleanupPendingParticipants,
+                    nextRecord.cleanupCompletedParticipants,
+                    nextRecord.progress,
+                    nextRecord.updatedAtMs,
+                    nextDigest);
+        } catch (TxControlException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TxControlException("TX_CLEANUP_CONFIRM_FAILED", "Durable cleanup confirmation failed", e);
+        }
+    }
+
+    private static List<String> deduplicateParticipants(List<String> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Set<String> seen = new LinkedHashSet<>();
+        for (String item : raw) {
+            if (item != null) {
+                String trimmed = item.trim();
+                if (!trimmed.isEmpty()) {
+                    seen.add(trimmed);
+                }
+            }
+        }
+        return seen.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(seen));
+    }
+
+    private static String resolvePayloadOwnerId(
+            ControlRecord cur, String nextState, String resolvedPayloadId, String nextOwner) {
+        if (STATE_GATE.equals(nextState)) {
+            return (resolvedPayloadId != null && !resolvedPayloadId.isEmpty()) ? nextOwner : "";
+        }
+        if (STATE_PREPARED.equals(nextState)) {
+            boolean changedPayload = resolvedPayloadId != null && !resolvedPayloadId.isEmpty()
+                    && !resolvedPayloadId.equals(cur.payloadId);
+            if (changedPayload) {
+                return nextOwner;
+            }
+            if (cur.payloadOwnerId != null && !cur.payloadOwnerId.isEmpty()) {
+                return cur.payloadOwnerId;
+            }
+            return (resolvedPayloadId != null && !resolvedPayloadId.isEmpty()) ? cur.ownerId : "";
+        }
+        return cur.payloadOwnerId != null ? cur.payloadOwnerId : "";
+    }
+
+    private static long resolvePayloadEpoch(
+            ControlRecord cur, String nextState, String resolvedPayloadId, long nextEpoch) {
+        if (STATE_GATE.equals(nextState)) {
+            return (resolvedPayloadId != null && !resolvedPayloadId.isEmpty()) ? nextEpoch : 0L;
+        }
+        if (STATE_PREPARED.equals(nextState)) {
+            boolean changedPayload = resolvedPayloadId != null && !resolvedPayloadId.isEmpty()
+                    && !resolvedPayloadId.equals(cur.payloadId);
+            if (changedPayload) {
+                return nextEpoch;
+            }
+            if (cur.payloadEpoch > 0L) {
+                return cur.payloadEpoch;
+            }
+            return (resolvedPayloadId != null && !resolvedPayloadId.isEmpty()) ? cur.epoch : 0L;
+        }
+        return cur.payloadEpoch;
+    }
+
+    private static String resolveCleanupStatusForTransition(
+            ControlRecord cur, String nextState, String resolvedKind, List<String> resolvedParticipants) {
+        if (STATE_FINALIZED.equals(nextState) && ROTATION_TX_KIND.equals(resolvedKind)) {
+            return CLEANUP_PENDING;
+        }
+        return CLEANUP_NONE;
+    }
+
+    private static List<String> resolveCleanupPendingForTransition(
+            String nextState, String resolvedKind, List<String> resolvedParticipants) {
+        if (STATE_FINALIZED.equals(nextState) && ROTATION_TX_KIND.equals(resolvedKind)) {
+            return deduplicateParticipants(resolvedParticipants);
+        }
+        return Collections.emptyList();
+    }
+
+    private static boolean validateRotationCleanupInvariants(ControlRecord rec) {
+        if (rec == null || !isValidCleanupStatus(rec.cleanupStatus)) {
+            return false;
+        }
+        List<String> declared = deduplicateParticipants(rec.participants);
+        if (declared.isEmpty()) {
+            return false;
+        }
+        if (!STATE_FINALIZED.equals(rec.state)) {
+            return CLEANUP_NONE.equals(rec.cleanupStatus)
+                    && rec.cleanupPendingParticipants.isEmpty()
+                    && rec.cleanupCompletedParticipants.isEmpty();
+        }
+        if (!CLEANUP_PENDING.equals(rec.cleanupStatus) && !CLEANUP_COMPLETE.equals(rec.cleanupStatus)) {
+            return false;
+        }
+        Set<String> declaredSet = new LinkedHashSet<>(declared);
+        Set<String> pendingSet = new LinkedHashSet<>();
+        for (String p : rec.cleanupPendingParticipants) {
+            if (p == null || !declaredSet.contains(p) || !pendingSet.add(p)) {
+                return false;
+            }
+        }
+        Set<String> doneSet = new LinkedHashSet<>();
+        for (String p : rec.cleanupCompletedParticipants) {
+            if (p == null || !declaredSet.contains(p) || pendingSet.contains(p) || !doneSet.add(p)) {
+                return false;
+            }
+        }
+        if (pendingSet.size() + doneSet.size() != declaredSet.size()) {
+            return false;
+        }
+        if (CLEANUP_PENDING.equals(rec.cleanupStatus)) {
+            return !pendingSet.isEmpty();
+        }
+        return pendingSet.isEmpty();
     }
 
     /**
@@ -1596,7 +2056,10 @@ public final class KanataDurableTxControl {
                 throw new TxControlException("RECOVERY_CAPABILITY_BINDING_FAILED",
                         "Requested capability does not match current authoritative txn/owner/epoch");
             }
-            if (STATE_FINALIZED.equals(cur.state)) {
+            boolean cleanupExclusiveWrite = STATE_FINALIZED.equals(cur.state)
+                    && CLEANUP_PENDING.equals(cur.cleanupStatus)
+                    && OP_EXCLUSIVE_TX_WRITE.equals(operation);
+            if (STATE_FINALIZED.equals(cur.state) && !cleanupExclusiveWrite) {
                 throw new TxControlException("RECOVERY_CAPABILITY_NO_ACTIVE_TX",
                         "Cannot issue recovery capability when transaction is already FINALIZED");
             }
@@ -1645,7 +2108,10 @@ public final class KanataDurableTxControl {
             throw new TxControlException("RECOVERY_CAPABILITY_TXN_MISMATCH",
                     "Capability does not match current authoritative txn/owner/epoch");
         }
-        if (STATE_FINALIZED.equals(cur.state)) {
+        boolean cleanupExclusiveWrite = STATE_FINALIZED.equals(cur.state)
+                && CLEANUP_PENDING.equals(cur.cleanupStatus)
+                && OP_EXCLUSIVE_TX_WRITE.equals(requiredOperation);
+        if (STATE_FINALIZED.equals(cur.state) && !cleanupExclusiveWrite) {
             throw new TxControlException("RECOVERY_CAPABILITY_TX_FINALIZED",
                     "Transaction already finalized");
         }
@@ -2337,6 +2803,21 @@ public final class KanataDurableTxControl {
                     "TX_CONTROL_SCOPE_INVALID", installation, headRecord, legacy);
         }
 
+        if (!isValidCleanupStatus(headRecord.cleanupStatus)) {
+            return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
+                    "TX_CONTROL_CLEANUP_STATE_INVALID", installation, headRecord, legacy);
+        }
+        if (ROTATION_TX_KIND.equals(headRecord.kind)
+                && !validateRotationCleanupInvariants(headRecord)) {
+            return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
+                    "TX_CONTROL_CLEANUP_STATE_INVALID", installation, headRecord, legacy);
+        }
+        if (!ROTATION_TX_KIND.equals(headRecord.kind)
+                && CLEANUP_PENDING.equals(headRecord.cleanupStatus)) {
+            return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
+                    "TX_CONTROL_CLEANUP_STATE_INVALID", installation, headRecord, legacy);
+        }
+
         // Evaluate G-04 cold-start decision table.
         if (STATE_FINALIZED.equals(headRecord.state)) {
             // Verify active generation directory (db + envelope) exists when an active generation is registered.
@@ -2352,6 +2833,10 @@ public final class KanataDurableTxControl {
                     return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
                             e.code, installation, headRecord, legacy);
                 }
+            }
+            if (CLEANUP_PENDING.equals(headRecord.cleanupStatus)) {
+                return new AuthoritativeState(true, true, "BLOCKED_FINALIZED_CLEANUP_PENDING",
+                        "ROTATION_CLEANUP_PENDING", installation, headRecord, legacy);
             }
             return new AuthoritativeState(true, false, "READY", "FINALIZED", installation, headRecord, legacy);
         }
@@ -2442,6 +2927,10 @@ public final class KanataDurableTxControl {
         if (STATE_FINALIZED.equals(cur.state)) {
             if (!STATE_GATE.equals(nextState)) {
                 throw new TxControlException("CAS_ILLEGAL_EDGE", "FINALIZED may only transition to GATE");
+            }
+            if (CLEANUP_PENDING.equals(cur.cleanupStatus)) {
+                throw new TxControlException("CAS_CLEANUP_PENDING",
+                        "Cannot enter GATE while cross-layer rotation cleanup is still pending");
             }
             return;
         }

@@ -17,6 +17,7 @@ export function createProtectedModuleRegistry(modules) {
       rotationParticipant: typeof store.preparePasswordRotation === 'function' && typeof store.commitPasswordRotation === 'function'
         ? {
             id: module.id,
+            capturePreGateBinding: typeof store.capturePreGateRotationBinding === 'function' ? ctx => store.capturePreGateRotationBinding(ctx) : undefined,
             prepare: ctx => store.preparePasswordRotation(ctx),
             verifyTarget: typeof store.verifyPasswordRotationTarget === 'function' ? ctx => store.verifyPasswordRotationTarget(ctx) : undefined,
             commitTarget: ctx => store.commitPasswordRotation(ctx),

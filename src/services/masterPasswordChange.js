@@ -88,6 +88,7 @@ export const NATIVE_ROTATION_TX_SCOPE = 'master-password-rotation-v1'
 const VALID_ROTATION_STATES = new Set(Object.values(ROTATION_TX_STATE))
 const VALID_NATIVE_STATES = new Set(['GATE', 'PREPARED', 'DECISION', 'FINALIZED'])
 const VALID_DIRECTIONS = new Set(['', 'previous', 'target'])
+const VALID_CLEANUP_STATUSES = new Set(['NONE', 'PENDING', 'COMPLETE'])
 const BLOCKING_NATIVE_RECOVERY_ACTIONS = new Set([
   'BLOCKED_CORRUPT_OR_UNKNOWN',
   'BLOCKED_LEGACY_CONFLICT',
@@ -208,6 +209,27 @@ export function normalizeNativeRotationProbe(nativeProbe) {
     return { ok: false, value: -1 }
   }
 
+  /** @param {string} field */
+  const pickConsistentStringArray = field => {
+    const hasTop = Object.prototype.hasOwnProperty.call(nativeProbe, field)
+      && nativeProbe[field] !== undefined && nativeProbe[field] !== null
+    const hasHead = head
+      ? (Object.prototype.hasOwnProperty.call(head, field) && head[field] !== undefined && head[field] !== null)
+      : false
+    if (hasTop && !Array.isArray(nativeProbe[field])) return { ok: false, present: true, value: [] }
+    if (hasHead && !Array.isArray(head[field])) return { ok: false, present: true, value: [] }
+    /** @type {string[] | null} */
+    const topArr = hasTop ? nativeProbe[field] : null
+    /** @type {string[] | null} */
+    const headArr = hasHead ? head[field] : null
+    if (topArr && topArr.some(item => typeof item !== 'string' || !item)) return { ok: false, present: true, value: [] }
+    if (headArr && headArr.some(item => typeof item !== 'string' || !item)) return { ok: false, present: true, value: [] }
+    if (topArr && headArr && JSON.stringify(topArr) !== JSON.stringify(headArr)) {
+      return { ok: false, present: true, value: [] }
+    }
+    return { ok: true, present: hasTop || hasHead, value: topArr || headArr || [] }
+  }
+
   const stateRes = pickConsistentString('state')
   const txnIdRes = pickConsistentString('txnId')
   const ownerIdRes = pickConsistentString('ownerId')
@@ -218,6 +240,9 @@ export function normalizeNativeRotationProbe(nativeProbe) {
   const dirRes = pickConsistentString('decisionDirection', '')
   const kindRes = pickConsistentString('kind', '')
   const scopeRes = pickConsistentString('scope', '')
+  const cleanupStatusRes = pickConsistentString('cleanupStatus', '')
+  const cleanupPendingRes = pickConsistentStringArray('cleanupPendingParticipants')
+  const cleanupDoneRes = pickConsistentStringArray('cleanupCompletedParticipants')
   const explicitScopeMismatch = Boolean(
     head
     && Object.prototype.hasOwnProperty.call(nativeProbe, 'scope')
@@ -264,6 +289,36 @@ export function normalizeNativeRotationProbe(nativeProbe) {
     return { valid: false, uninitializedClean: false, reasonCode: 'NATIVE_PREPARED_DIGEST_MISSING', header: null }
   }
 
+  const normalizedCleanupStatus = cleanupStatusRes.ok
+    ? (cleanupStatusRes.value || 'NONE')
+    : ''
+  if (!cleanupStatusRes.ok || !VALID_CLEANUP_STATUSES.has(normalizedCleanupStatus)
+    || !cleanupPendingRes.ok || !cleanupDoneRes.ok) {
+    return { valid: false, uninitializedClean: false, reasonCode: 'NATIVE_CLEANUP_STATE_INVALID', header: null }
+  }
+  const cleanupPendingParticipants = cleanupPendingRes.value
+  const cleanupCompletedParticipants = cleanupDoneRes.value
+  if (kindRes.value === NATIVE_ROTATION_TX_KIND) {
+    if (state === 'FINALIZED') {
+      if (normalizedCleanupStatus !== 'PENDING' && normalizedCleanupStatus !== 'COMPLETE') {
+        return { valid: false, uninitializedClean: false, reasonCode: 'NATIVE_CLEANUP_STATE_INVALID', header: null }
+      }
+      if (normalizedCleanupStatus === 'PENDING') {
+        if (!nativeProbe.blocked || nativeProbe.recoveryAction === 'READY' || cleanupPendingParticipants.length === 0) {
+          return { valid: false, uninitializedClean: false, reasonCode: 'NATIVE_CLEANUP_STATE_INVALID', header: null }
+        }
+      } else if (cleanupPendingParticipants.length > 0) {
+        return { valid: false, uninitializedClean: false, reasonCode: 'NATIVE_CLEANUP_STATE_INVALID', header: null }
+      }
+    } else if (normalizedCleanupStatus !== 'NONE'
+      || cleanupPendingParticipants.length > 0
+      || cleanupCompletedParticipants.length > 0) {
+      return { valid: false, uninitializedClean: false, reasonCode: 'NATIVE_CLEANUP_STATE_INVALID', header: null }
+    }
+  } else if (normalizedCleanupStatus === 'PENDING') {
+    return { valid: false, uninitializedClean: false, reasonCode: 'NATIVE_CLEANUP_STATE_INVALID', header: null }
+  }
+
   return {
     valid: true,
     uninitializedClean: false,
@@ -280,6 +335,9 @@ export function normalizeNativeRotationProbe(nativeProbe) {
       kind: kindRes.value,
       scope: scopeRes.value,
       abortOnly,
+      cleanupStatus: /** @type {import('../application/contracts').RotationCleanupStatus} */ (normalizedCleanupStatus),
+      cleanupPendingParticipants,
+      cleanupCompletedParticipants,
       blocked: Boolean(nativeProbe.blocked),
       reasonCode: typeof nativeProbe.reasonCode === 'string' ? nativeProbe.reasonCode : state,
       recoveryAction: typeof nativeProbe.recoveryAction === 'string' ? nativeProbe.recoveryAction : '',
@@ -411,7 +469,13 @@ export function reconcileCrossLayerRotationState({
 
   // No active JS rotation record.
   if (!hasActiveJs) {
-    if (!nativeHeader || (!nativeHeader.blocked && nativeHeader.state === 'FINALIZED')) {
+    const isRotationCleanupPending = Boolean(
+      nativeHeader
+      && nativeHeader.kind === NATIVE_ROTATION_TX_KIND
+      && nativeHeader.state === 'FINALIZED'
+      && nativeHeader.cleanupStatus === 'PENDING',
+    )
+    if (!nativeHeader || (!nativeHeader.blocked && nativeHeader.state === 'FINALIZED' && !isRotationCleanupPending)) {
       return {
         status: /** @type {'CLEAN'} */ ('CLEAN'),
         pending: false,
@@ -426,6 +490,9 @@ export function reconcileCrossLayerRotationState({
         transactionId: '',
         ownerId: '',
         epoch: 0,
+        cleanupStatus: nativeHeader?.cleanupStatus || 'NONE',
+        cleanupPendingParticipants: nativeHeader?.cleanupPendingParticipants || [],
+        cleanupCompletedParticipants: nativeHeader?.cleanupCompletedParticipants || [],
         jsRecord: jsRecord || null,
         nativeHeader,
       }
@@ -445,11 +512,44 @@ export function reconcileCrossLayerRotationState({
         transactionId: nativeHeader.txnId,
         ownerId: nativeHeader.ownerId,
         epoch: nativeHeader.epoch,
+        cleanupStatus: nativeHeader.cleanupStatus,
+        cleanupPendingParticipants: nativeHeader.cleanupPendingParticipants,
+        cleanupCompletedParticipants: nativeHeader.cleanupCompletedParticipants,
         jsRecord: jsRecord || null,
         nativeHeader,
       }
     }
     if (nativeHeader.state === 'FINALIZED') {
+      if (nativeHeader.cleanupStatus === 'PENDING') {
+        if (nativeHeader.decisionDirection !== 'target' && nativeHeader.decisionDirection !== 'previous') {
+          return conflictResult('NATIVE_FINALIZED_DIRECTION_INVALID', 'FINALIZED', { nativeHeader })
+        }
+        const dir = nativeHeader.decisionDirection === 'target' ? 'target' : 'previous'
+        return {
+          status: /** @type {'PENDING_RECOVERY'} */ ('PENDING_RECOVERY'),
+          pending: true,
+          blocked: true,
+          rollbackFailed: false,
+          conflict: false,
+          direction: /** @type {'target' | 'previous'} */ (dir),
+          unlockMode: dir === 'target' ? /** @type {'TARGET'} */ ('TARGET') : /** @type {'PREVIOUS'} */ ('PREVIOUS'),
+          action: dir === 'target'
+            ? /** @type {'RECOVER_TARGET_NATIVE_ONLY'} */ ('RECOVER_TARGET_NATIVE_ONLY')
+            : /** @type {'RECOVER_PREVIOUS_NATIVE_ONLY'} */ ('RECOVER_PREVIOUS_NATIVE_ONLY'),
+          reasonCode: dir === 'target'
+            ? 'NATIVE_FINALIZED_TARGET_CLEANUP_PENDING'
+            : 'NATIVE_FINALIZED_PREVIOUS_CLEANUP_PENDING',
+          authoritativeState: 'FINALIZED',
+          transactionId: nativeHeader.txnId,
+          ownerId: nativeHeader.ownerId,
+          epoch: nativeHeader.epoch,
+          cleanupStatus: nativeHeader.cleanupStatus,
+          cleanupPendingParticipants: nativeHeader.cleanupPendingParticipants,
+          cleanupCompletedParticipants: nativeHeader.cleanupCompletedParticipants,
+          jsRecord: null,
+          nativeHeader,
+        }
+      }
       return conflictResult('NATIVE_FINALIZED_BLOCKED', 'FINALIZED', { nativeHeader })
     }
     if (nativeHeader.state === 'DECISION' && nativeHeader.decisionDirection === 'target') {
@@ -467,6 +567,9 @@ export function reconcileCrossLayerRotationState({
         transactionId: nativeHeader.txnId,
         ownerId: nativeHeader.ownerId,
         epoch: nativeHeader.epoch,
+        cleanupStatus: nativeHeader.cleanupStatus,
+        cleanupPendingParticipants: nativeHeader.cleanupPendingParticipants,
+        cleanupCompletedParticipants: nativeHeader.cleanupCompletedParticipants,
         jsRecord: null,
         nativeHeader,
       }
@@ -491,6 +594,9 @@ export function reconcileCrossLayerRotationState({
       transactionId: nativeHeader.txnId,
       ownerId: nativeHeader.ownerId,
       epoch: nativeHeader.epoch,
+      cleanupStatus: nativeHeader.cleanupStatus,
+      cleanupPendingParticipants: nativeHeader.cleanupPendingParticipants,
+      cleanupCompletedParticipants: nativeHeader.cleanupCompletedParticipants,
       jsRecord: null,
       nativeHeader,
     }
@@ -597,7 +703,9 @@ export function reconcileCrossLayerRotationState({
         nativeHeader,
       }
     }
-    if ((jsRecord.state === ROTATION_TX_STATE.DECISION || jsRecord.state === ROTATION_TX_STATE.FINALIZED)
+    if ((jsRecord.state === ROTATION_TX_STATE.DECISION
+      || jsRecord.state === ROTATION_TX_STATE.FINALIZED
+      || jsRecord.state === ROTATION_TX_STATE.CLEANUP)
       && jsRecord.decisionDirection === 'target') {
       return {
         status: /** @type {'PENDING_RECOVERY'} */ ('PENDING_RECOVERY'),
@@ -613,6 +721,9 @@ export function reconcileCrossLayerRotationState({
         transactionId: jsRecord.transactionId,
         ownerId: jsRecord.ownerId,
         epoch: jsRecord.epoch,
+        cleanupStatus: nativeHeader.cleanupStatus,
+        cleanupPendingParticipants: nativeHeader.cleanupPendingParticipants,
+        cleanupCompletedParticipants: nativeHeader.cleanupCompletedParticipants,
         jsRecord,
         nativeHeader,
       }
@@ -624,7 +735,9 @@ export function reconcileCrossLayerRotationState({
   if (nativeHeader.state === 'GATE' || nativeHeader.state === 'PREPARED') {
     const jsIsPreOrPrevious = jsRecord.state === ROTATION_TX_STATE.GATE
       || jsRecord.state === ROTATION_TX_STATE.PREPARED
-      || ((jsRecord.state === ROTATION_TX_STATE.DECISION || jsRecord.state === ROTATION_TX_STATE.FINALIZED)
+      || ((jsRecord.state === ROTATION_TX_STATE.DECISION
+        || jsRecord.state === ROTATION_TX_STATE.FINALIZED
+        || jsRecord.state === ROTATION_TX_STATE.CLEANUP)
         && jsRecord.decisionDirection === 'previous')
     if (jsIsPreOrPrevious) {
       return {
@@ -641,6 +754,9 @@ export function reconcileCrossLayerRotationState({
         transactionId: jsRecord.transactionId,
         ownerId: jsRecord.ownerId,
         epoch: jsRecord.epoch,
+        cleanupStatus: nativeHeader.cleanupStatus,
+        cleanupPendingParticipants: nativeHeader.cleanupPendingParticipants,
+        cleanupCompletedParticipants: nativeHeader.cleanupCompletedParticipants,
         jsRecord,
         nativeHeader,
       }
@@ -653,7 +769,9 @@ export function reconcileCrossLayerRotationState({
     && nativeHeader.decisionDirection === 'previous') {
     const jsIsPreOrPrevious = jsRecord.state === ROTATION_TX_STATE.GATE
       || jsRecord.state === ROTATION_TX_STATE.PREPARED
-      || ((jsRecord.state === ROTATION_TX_STATE.DECISION || jsRecord.state === ROTATION_TX_STATE.FINALIZED)
+      || ((jsRecord.state === ROTATION_TX_STATE.DECISION
+        || jsRecord.state === ROTATION_TX_STATE.FINALIZED
+        || jsRecord.state === ROTATION_TX_STATE.CLEANUP)
         && jsRecord.decisionDirection === 'previous')
     if (jsIsPreOrPrevious) {
       return {
@@ -670,6 +788,9 @@ export function reconcileCrossLayerRotationState({
         transactionId: jsRecord.transactionId,
         ownerId: jsRecord.ownerId,
         epoch: jsRecord.epoch,
+        cleanupStatus: nativeHeader.cleanupStatus,
+        cleanupPendingParticipants: nativeHeader.cleanupPendingParticipants,
+        cleanupCompletedParticipants: nativeHeader.cleanupCompletedParticipants,
         jsRecord,
         nativeHeader,
       }
@@ -740,7 +861,7 @@ async function runLegacyReencryptTransaction({
  *   protocolVersion?: number,
  *   participants?: Array<{
  *     id: string,
- *     prepare: (ctx: { transactionId: string, ownerId: string, epoch: number, currentPassword: string, newPassword: string, lease?: unknown }) => Promise<{
+ *     prepare: (ctx: { transactionId: string, ownerId: string, epoch: number, currentPassword: string, newPassword: string, lease?: unknown, slots?: Record<string, any> }) => Promise<{
  *       participantId: string,
  *       previousSlot: string,
  *       targetSlot: string,
@@ -755,12 +876,13 @@ async function runLegacyReencryptTransaction({
  *     cleanupRetired?: (ctx: { transactionId: string, direction: 'previous' | 'target', slot: any, password?: string, newPassword?: string, currentPassword?: string, lease?: unknown }) => Promise<void>,
  *   }>,
  *   durableControl?: {
- *     enterGate: (ctx: { transactionId: string, ownerId: string, epoch: number, protocolVersion: number, participants: string[] }) => Promise<{ lease?: unknown, epoch?: number } | void>,
+ *     enterGate: (ctx: { transactionId: string, ownerId: string, epoch: number, protocolVersion: number, participants: string[] }) => Promise<{ lease?: unknown, epoch?: number, slots?: Record<string, any> } | void>,
  *     persistPrepared: (record: any) => Promise<void>,
  *     persistDecision: (record: any) => Promise<void>,
  *     persistFinalized: (record: any) => Promise<void>,
  *     persistRollbackFailed: (record: any) => Promise<void>,
- *     reopenAfterFinalized: (record: any) => Promise<void>,
+ *     confirmCleanupParticipants?: (record: any, completedParticipants: string[]) => Promise<void>,
+ *     reopenAfterFinalized: (record: any, completedParticipants?: string[]) => Promise<void>,
  *     verifyPreGateBlocked?: () => void,
  *   },
  *   onPhase?: (phase: string, detail?: Record<string, unknown>) => void,
@@ -867,6 +989,9 @@ export async function changeMasterPasswordTransaction(options) {
     if (gateInfo && typeof gateInfo === 'object') {
       if ('lease' in gateInfo) gateLease = gateInfo.lease
       if (typeof gateInfo.epoch === 'number' && gateInfo.epoch > 0) epoch = gateInfo.epoch
+      if (gateInfo.slots && typeof gateInfo.slots === 'object') {
+        Object.assign(slots, gateInfo.slots)
+      }
     }
     await faultInjector.afterGate?.()
 
@@ -880,6 +1005,7 @@ export async function changeMasterPasswordTransaction(options) {
         currentPassword,
         newPassword,
         lease: gateLease,
+        slots: { ...slots },
       })
       if (!slot || slot.participantId !== participant.id || !slot.targetSlot || !slot.targetDigest) {
         throw rotationError('ROTATION_SLOT_INVALID', `Participant ${participant.id} returned invalid slot metadata`)
@@ -1009,6 +1135,8 @@ export async function changeMasterPasswordTransaction(options) {
         await durableControl.persistFinalized(prevFinalizedRecord)
         /** @type {Array<{ participantId: string, message: string }>} */
         const abortCleanupErrors = []
+        /** @type {string[]} */
+        const abortCompletedCleanupIds = []
         for (const participant of [...preparedOrder].reverse()) {
           if (typeof participant.cleanupRetired === 'function') {
             try {
@@ -1020,15 +1148,26 @@ export async function changeMasterPasswordTransaction(options) {
                 currentPassword,
                 lease: gateLease,
               })
+              abortCompletedCleanupIds.push(participant.id)
             } catch (cleanupErr) {
               abortCleanupErrors.push({
                 participantId: participant.id,
                 message: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
               })
             }
+          } else if (participant.id) {
+            abortCompletedCleanupIds.push(participant.id)
+          }
+        }
+        // Any participant that never entered prepare() had no staged target artifacts created;
+        // if pre-prepare invariants hold, include it in completed cleanup confirmation on abort.
+        for (const id of participantIds) {
+          if (!preparedOrder.some(p => p.id === id) && id !== 'kanata-sqlite' && !abortCompletedCleanupIds.includes(id)) {
+            abortCompletedCleanupIds.push(id)
           }
         }
         if (abortCleanupErrors.length > 0) {
+          await durableControl.confirmCleanupParticipants?.(prevFinalizedRecord, abortCompletedCleanupIds).catch(() => {})
           await durableControl.persistFinalized({
             ...prevFinalizedRecord,
             cleanupPending: true,
@@ -1036,7 +1175,7 @@ export async function changeMasterPasswordTransaction(options) {
             updatedAtMs: Date.now(),
           }).catch(() => {})
         } else {
-          await durableControl.reopenAfterFinalized(prevFinalizedRecord)
+          await durableControl.reopenAfterFinalized(prevFinalizedRecord, abortCompletedCleanupIds)
         }
       } catch (abortErr) {
         const failedRecord = buildRecord(ROTATION_TX_STATE.ROLLBACK_FAILED, 'previous', {
@@ -1094,6 +1233,8 @@ export async function changeMasterPasswordTransaction(options) {
   emit(ROTATION_TX_STATE.CLEANUP, { transactionId })
   /** @type {Array<{ participantId: string, message: string }>} */
   const cleanupErrors = []
+  /** @type {string[]} */
+  const completedCleanupIds = []
   for (const participant of participants) {
     if (typeof participant.cleanupRetired === 'function') {
       try {
@@ -1105,22 +1246,26 @@ export async function changeMasterPasswordTransaction(options) {
           newPassword,
           lease: gateLease,
         })
+        completedCleanupIds.push(participant.id)
       } catch (cleanupErr) {
         cleanupErrors.push({
           participantId: participant.id,
           message: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
         })
       }
+    } else if (participant.id) {
+      completedCleanupIds.push(participant.id)
     }
   }
 
   if (cleanupErrors.length > 0) {
+    await durableControl.confirmCleanupParticipants?.(finalizedRecord, completedCleanupIds).catch(() => {})
     await durableControl.persistFinalized({
       ...finalizedRecord,
       cleanupPending: true,
       cleanupErrors,
       updatedAtMs: Date.now(),
-    })
+    }).catch(() => {})
     throw rotationError('ROTATION_CLEANUP_FAILED', 'Rotation cleanup failed', {
       transactionId,
       direction: 'target',
@@ -1131,7 +1276,7 @@ export async function changeMasterPasswordTransaction(options) {
   }
 
   // 7. Reopen ordinary writer admission only after FINALIZED route & cleanup verification.
-  await durableControl.reopenAfterFinalized(finalizedRecord)
+  await durableControl.reopenAfterFinalized(finalizedRecord, completedCleanupIds)
   emit(ROTATION_TX_STATE.OPEN, { transactionId })
 
   const authResult = commitResults.auth && typeof commitResults.auth === 'object' ? commitResults.auth : {}
@@ -1171,7 +1316,8 @@ export async function changeMasterPasswordTransaction(options) {
  *     persistDecision: (record: any) => Promise<void>,
  *     persistFinalized: (record: any) => Promise<void>,
  *     persistRollbackFailed: (record: any) => Promise<void>,
- *     reopenAfterFinalized: (record: any) => Promise<void>,
+ *     confirmCleanupParticipants?: (record: any, completedParticipants: string[]) => Promise<void>,
+ *     reopenAfterFinalized: (record: any, completedParticipants?: string[]) => Promise<void>,
  *   },
  *   lease?: unknown,
  * }} options
@@ -1213,6 +1359,8 @@ export async function recoverMasterPasswordRotation({
     const direction = record.decisionDirection === 'target' ? 'target' : 'previous'
     /** @type {Array<{ participantId: string, message: string }>} */
     const cleanupErrors = []
+    /** @type {string[]} */
+    const completedCleanupIds = []
     for (const participant of orderedParticipants) {
       if (typeof participant.cleanupRetired === 'function') {
         try {
@@ -1224,15 +1372,19 @@ export async function recoverMasterPasswordRotation({
             ...(direction === 'target' ? { newPassword: password } : { currentPassword: password }),
             lease,
           })
+          completedCleanupIds.push(participant.id)
         } catch (err) {
           cleanupErrors.push({
             participantId: participant.id,
             message: err instanceof Error ? err.message : String(err),
           })
         }
+      } else if (participant.id) {
+        completedCleanupIds.push(participant.id)
       }
     }
     if (cleanupErrors.length > 0) {
+      await durableControl.confirmCleanupParticipants?.(record, completedCleanupIds).catch(() => {})
       await durableControl.persistFinalized({
         ...record,
         state: ROTATION_TX_STATE.FINALIZED,
@@ -1240,7 +1392,7 @@ export async function recoverMasterPasswordRotation({
         cleanupPending: true,
         cleanupErrors,
         updatedAtMs: Date.now(),
-      })
+      }).catch(() => {})
       throw rotationError('ROTATION_CLEANUP_FAILED', 'Recovery cleanup failed', {
         transactionId: record.transactionId,
         direction,
@@ -1249,7 +1401,7 @@ export async function recoverMasterPasswordRotation({
         cleanupErrors,
       })
     }
-    await durableControl.reopenAfterFinalized(record)
+    await durableControl.reopenAfterFinalized(record, completedCleanupIds)
     return { recovered: true, direction, alreadyFinalized: true, cleanupErrors }
   }
 
@@ -1298,6 +1450,8 @@ export async function recoverMasterPasswordRotation({
 
     /** @type {Array<{ participantId: string, message: string }>} */
     const cleanupErrors = []
+    /** @type {string[]} */
+    const completedCleanupIds = []
     for (const participant of orderedParticipants) {
       if (typeof participant.cleanupRetired === 'function') {
         try {
@@ -1309,21 +1463,25 @@ export async function recoverMasterPasswordRotation({
             newPassword: password,
             lease,
           })
+          completedCleanupIds.push(participant.id)
         } catch (err) {
           cleanupErrors.push({
             participantId: participant.id,
             message: err instanceof Error ? err.message : String(err),
           })
         }
+      } else if (participant.id) {
+        completedCleanupIds.push(participant.id)
       }
     }
     if (cleanupErrors.length > 0) {
+      await durableControl.confirmCleanupParticipants?.(finalizedRecord, completedCleanupIds).catch(() => {})
       await durableControl.persistFinalized({
         ...finalizedRecord,
         cleanupPending: true,
         cleanupErrors,
         updatedAtMs: Date.now(),
-      })
+      }).catch(() => {})
       throw rotationError('ROTATION_CLEANUP_FAILED', 'Recovery cleanup failed', {
         transactionId: record.transactionId,
         direction: 'target',
@@ -1332,7 +1490,7 @@ export async function recoverMasterPasswordRotation({
         cleanupErrors,
       })
     }
-    await durableControl.reopenAfterFinalized(finalizedRecord)
+    await durableControl.reopenAfterFinalized(finalizedRecord, completedCleanupIds)
     return { recovered: true, direction: 'target', alreadyFinalized: false, cleanupErrors }
   }
 
@@ -1396,6 +1554,8 @@ export async function recoverMasterPasswordRotation({
 
     /** @type {Array<{ participantId: string, message: string }>} */
     const cleanupErrors = []
+    /** @type {string[]} */
+    const completedCleanupIds = []
     for (const participant of [...orderedParticipants].reverse()) {
       if (typeof participant.cleanupRetired === 'function') {
         try {
@@ -1407,21 +1567,25 @@ export async function recoverMasterPasswordRotation({
             currentPassword: password,
             lease,
           })
+          completedCleanupIds.push(participant.id)
         } catch (err) {
           cleanupErrors.push({
             participantId: participant.id,
             message: err instanceof Error ? err.message : String(err),
           })
         }
+      } else if (participant.id) {
+        completedCleanupIds.push(participant.id)
       }
     }
     if (cleanupErrors.length > 0) {
+      await durableControl.confirmCleanupParticipants?.(finalizedRecord, completedCleanupIds).catch(() => {})
       await durableControl.persistFinalized({
         ...finalizedRecord,
         cleanupPending: true,
         cleanupErrors,
         updatedAtMs: Date.now(),
-      })
+      }).catch(() => {})
       throw rotationError('ROTATION_CLEANUP_FAILED', 'Recovery cleanup failed', {
         transactionId: record.transactionId,
         direction: 'previous',
@@ -1430,7 +1594,7 @@ export async function recoverMasterPasswordRotation({
         cleanupErrors,
       })
     }
-    await durableControl.reopenAfterFinalized(finalizedRecord)
+    await durableControl.reopenAfterFinalized(finalizedRecord, completedCleanupIds)
     return { recovered: true, direction: 'previous', alreadyFinalized: false, cleanupErrors }
   }
 

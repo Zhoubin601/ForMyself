@@ -140,6 +140,19 @@ export type CrossLayerRotationStatus =
   | 'CONFLICT_BLOCKED'
   | 'NATIVE_NON_ROTATION_BLOCKED'
 
+export type RotationCleanupStatus = 'NONE' | 'PENDING' | 'COMPLETE'
+
+export interface ChatRotationIdentityBinding {
+  hasPreviousHeader: boolean
+  previousDigest: string
+  previousIdentityDigest: string
+  previousArchiveKeys: string[]
+  hasTargetHeader: boolean
+  targetDigest: string
+  targetIdentityDigest: string
+  targetArchiveKeys: string[]
+}
+
 export interface CrossLayerRotationProbe {
   status: CrossLayerRotationStatus
   pending: boolean
@@ -161,6 +174,9 @@ export interface CrossLayerRotationProbe {
   transactionId: string
   ownerId: string
   epoch: number
+  cleanupStatus?: RotationCleanupStatus
+  cleanupPendingParticipants?: string[]
+  cleanupCompletedParticipants?: string[]
 }
 
 export interface MasterPasswordRotationRecord {

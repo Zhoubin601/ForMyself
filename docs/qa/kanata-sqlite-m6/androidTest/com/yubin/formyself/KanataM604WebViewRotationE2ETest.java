@@ -30,6 +30,7 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileReader;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
@@ -123,6 +124,7 @@ public class KanataM604WebViewRotationE2ETest {
         KanataM6RestoreBridgePlugin.resetRotationTelemetryForTest();
         KanataM6RestoreBridgePlugin.setTestAfterDrainBeforeGateHook(null);
         KanataM6RestoreBridgePlugin.setTestGateFaultInjector(KanataDurableTxControl.FaultInjector.NONE);
+        KanataM6RestoreBridgePlugin.setTestCleanupConfirmFaultInjector(KanataDurableTxControl.FaultInjector.NONE);
         KanataM6RestoreBridgePlugin.setTestFailNextVerifyApply(false);
         KanataM6RestoreBridgePlugin.clearCallTrace();
         KanataM6RestoreBridgePlugin.setTestControlRootOverride(controlRoot);
@@ -133,6 +135,7 @@ public class KanataM604WebViewRotationE2ETest {
         KanataM6RestoreBridgePlugin.resetRotationTelemetryForTest();
         KanataM6RestoreBridgePlugin.setTestAfterDrainBeforeGateHook(null);
         KanataM6RestoreBridgePlugin.setTestGateFaultInjector(KanataDurableTxControl.FaultInjector.NONE);
+        KanataM6RestoreBridgePlugin.setTestCleanupConfirmFaultInjector(KanataDurableTxControl.FaultInjector.NONE);
         KanataM6RestoreBridgePlugin.setTestFailNextVerifyApply(false);
         KanataM6RestoreBridgePlugin.clearCallTrace();
         KanataM6RestoreBridgePlugin.setTestControlRootOverride(null);
@@ -1176,5 +1179,774 @@ public class KanataM604WebViewRotationE2ETest {
                     .put("javaHeapBytes", sampler.peakJavaHeapBytes)
                     .put("jsHeap", jsResult.opt("jsMem"));
         }
+    }
+
+    private static byte[] readRawBytes(File file) throws Exception {
+        byte[] out = new byte[(int) file.length()];
+        try (FileInputStream in = new FileInputStream(file)) {
+            int off = 0;
+            while (off < out.length) {
+                int n = in.read(out, off, out.length - off);
+                if (n <= 0) break;
+                off += n;
+            }
+        }
+        return out;
+    }
+
+    private static void writeRawBytes(File file, byte[] bytes) throws Exception {
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(file, false)) {
+            out.write(bytes);
+            out.flush();
+            out.getFD().sync();
+        }
+    }
+
+    private static List<String> listSortedArchiveEncFiles(Context ctx) {
+        File dir = new File(ctx.getFilesDir(), "formyself/kanata-pages-v1");
+        String[] names = dir.list();
+        List<String> out = new ArrayList<>();
+        if (names != null) {
+            for (String n : names) {
+                if (n.endsWith(".enc")) out.add(n);
+            }
+        }
+        java.util.Collections.sort(out);
+        return out;
+    }
+
+    @Test
+    public void m604_03_fr01_r301_webviewNativeOnlyRecoveryAndTamperFailClosed() throws Exception {
+        com.getcapacitor.JSObject cap = KanataRuntimeCapabilityInspector.inspect(ctx, null);
+        if (!cap.optBoolean("webviewSupportedForBridge", false)) {
+            Assume.assumeTrue("WebView >= 74 required for FR-01 E2E", false);
+        }
+
+        seedControlRoot("gen-m604-fr01-e2e", 40);
+
+        String worldId;
+        String conversationId;
+        String rogueTargetCipher;
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
+            try {
+                waitForVueAppMounted(scenario);
+                String seedAndFinalizeJs = "(async () => {"
+                        + " const app = document.querySelector('#app').__vue_app__;"
+                        + " const stores = app.config.globalProperties.$pinia._s;"
+                        + " const auth = stores.get('auth');"
+                        + " const protectedAccess = stores.get('protectedAccess');"
+                        + " const qa = window.__kanataM6Qa;"
+                        + " const C = window.Capacitor;"
+                        + " const oldPw = " + JSONObject.quote(OLD_PW) + ";"
+                        + " const newPw = " + JSONObject.quote(NEW_PW) + ";"
+                        + " await qa.seedKanataWorldWithArchives({ password: newPw, activeMessages: 5, archivePages: 0, pageSize: 50, initKey: 'fr03-rogue-target-identity' });"
+                        + " const rogueRead = await C.Plugins.Filesystem.readFile({ path: 'formyself/kanata-v1.enc', directory: 'DATA', encoding: 'utf8' });"
+                        + " await C.Plugins.Filesystem.deleteFile({ path: 'formyself/kanata-v1.enc', directory: 'DATA' }).catch(() => {});"
+                        + " await C.Plugins.Filesystem.deleteFile({ path: 'formyself/kanata-v1.bak', directory: 'DATA' }).catch(() => {});"
+                        + " await auth.setMasterPassword(oldPw);"
+                        + " const ready = await protectedAccess.ensureModules();"
+                        + " if (!ready) return { ok: false, step: 'ensureModules' };"
+                        + " const vault = await protectedAccess.getRuntimeStore('passwords');"
+                        + " vault.addRecord({ id: 'fr01-v1', appName: 'SynthBank', account: 'a@synth.invalid', password: 'Secret-FR01-1', category: '金融' });"
+                        + " vault.addRecord({ id: 'fr01-v2', appName: 'SynthMail', account: 'b@synth.invalid', password: 'Secret-FR01-2', category: '工作' });"
+                        + " await vault.flush();"
+                        + " const seeded = await qa.seedKanataWorldWithArchives({ password: oldPw, activeMessages: 20, archivePages: 4, pageSize: 50, initKey: 'm604-fr01-e2e-real' });"
+                        + " const kanata = await protectedAccess.getRuntimeStore('chat');"
+                        + " const loaded = await kanata.load(oldPw);"
+                        + " if (!loaded || kanata.snapshot.messageArchives.length !== 4) return { ok: false, step: 'kanataLoad' };"
+                        + " const coord = qa.getSharedMasterPasswordRotationCoordinator({"
+                        + "   authStore: auth,"
+                        + "   getProtectedParticipants: () => protectedAccess.rotationParticipants(),"
+                        + "   drainApplicationStores: () => protectedAccess.flushPendingWrites?.() ?? Promise.resolve(),"
+                        + "   nativeBridge: C.Plugins.KanataM6RestoreBridge,"
+                        + " });"
+                        + " window.__fr01Paused = false;"
+                        + " window.__fr01Err = '';"
+                        + " coord.rotate({"
+                        + "   currentPassword: oldPw,"
+                        + "   newPassword: newPw,"
+                        + "   ownerId: 'fr01-e2e-owner',"
+                        + "   sessionRevision: auth.sessionRevision,"
+                        + "   faultInjector: {"
+                        + "     beforeCleanup: async () => { window.__fr01Paused = true; await new Promise(() => {}); }"
+                        + "   }"
+                        + " }).catch(e => { window.__fr01Err = String(e && (e.code || e.message || e)); });"
+                        + " return { ok: true, worldId: seeded.worldId, conversationId: seeded.conversationId, rogueTargetCipher: rogueRead.data };"
+                        + "})()";
+
+                JSONObject res = evalAsyncJs(scenario, seedAndFinalizeJs, 90_000L);
+                assertTrue("FR-01 seed failed: " + res, res.optBoolean("ok", false));
+                worldId = res.getString("worldId");
+                conversationId = res.getString("conversationId");
+                rogueTargetCipher = res.getString("rogueTargetCipher");
+
+                long deadline = SystemClock.uptimeMillis() + 60_000L;
+                boolean paused = false;
+                String err = "";
+                while (SystemClock.uptimeMillis() < deadline) {
+                    String raw = evalSyncJs(scenario, "JSON.stringify({p:!!window.__fr01Paused,e:window.__fr01Err||''})");
+                    JSONObject st = new JSONObject(new JSONArray("[" + raw + "]").getString(0));
+                    if (!st.optString("e", "").isEmpty()) { err = st.getString("e"); break; }
+                    if (st.optBoolean("p", false)) { paused = true; break; }
+                    SystemClock.sleep(100);
+                }
+                assertTrue("Coordinator did not pause beforeCleanup; err=" + err, paused);
+            } finally {
+                quiesceWebViewBeforeClose(scenario);
+            }
+        }
+        SystemClock.sleep(250);
+
+        // Delete JS control record (`JS = absent`), keep Native in FINALIZED + CLEANUP_PENDING,
+        // and swap kanata-v1.rotation-target.enc with same-password different-identity rogue header (FR-03)!
+        ctx.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE)
+                .edit().remove("my_master_password_rotation_tx_v1").commit();
+
+        File targetHeaderFile = new File(ctx.getFilesDir(), "formyself/kanata-v1.rotation-target.enc");
+        assertTrue(targetHeaderFile.isFile());
+        byte[] authenticTargetHeader = readRawBytes(targetHeaderFile);
+        writeRawBytes(targetHeaderFile, rogueTargetCipher.getBytes(StandardCharsets.UTF_8));
+        List<String> archiveFilesBeforeTamperRecover = listSortedArchiveEncFiles(ctx);
+        assertEquals(8, archiveFilesBeforeTamperRecover.size()); // 4 prev + 4 target pages on disk
+
+        // FR-03: Cold-start Native-only recovery MUST FAIL CLOSED on swapped target header & preserve all 8 archives!
+        KanataSqlitePlugin.resetAdmissionForSyntheticTest();
+        KanataDurableWriterCoordinator.resetForSyntheticTest();
+        try (ActivityScenario<MainActivity> tamperScenario = ActivityScenario.launch(MainActivity.class)) {
+            try {
+                waitForVueAppMounted(tamperScenario);
+                String tamperJs = "(async () => {"
+                        + " const app = document.querySelector('#app').__vue_app__;"
+                        + " const stores = app.config.globalProperties.$pinia._s;"
+                        + " const auth = stores.get('auth');"
+                        + " const protectedAccess = stores.get('protectedAccess');"
+                        + " const qa = window.__kanataM6Qa;"
+                        + " const C = window.Capacitor;"
+                        + " const preProbe = await qa.probeMasterPasswordRotation({ nativeBridge: C.Plugins.KanataM6RestoreBridge, throwOnCorrupt: false });"
+                        + " const coord = qa.getSharedMasterPasswordRotationCoordinator({"
+                        + "   authStore: auth,"
+                        + "   getProtectedParticipants: () => protectedAccess.rotationParticipants(),"
+                        + "   drainApplicationStores: () => protectedAccess.flushPendingWrites?.() ?? Promise.resolve(),"
+                        + "   nativeBridge: C.Plugins.KanataM6RestoreBridge,"
+                        + " });"
+                        + " let errCode = '';"
+                        + " try { await coord.recover(" + JSONObject.quote(NEW_PW) + "); } catch (e) { errCode = String((e && (e.code || e.message)) || ''); }"
+                        + " return { ok: true, preAction: preProbe.action, preCleanupStatus: preProbe.cleanupStatus, errCode, blocked: qa.restoreState.blocked, adm: qa.writerAdmission.getState() };"
+                        + "})()";
+                JSONObject tamperRes = evalAsyncJs(tamperScenario, tamperJs, 60_000L);
+                assertEquals("RECOVER_TARGET_NATIVE_ONLY", tamperRes.getString("preAction"));
+                assertEquals("PENDING", tamperRes.getString("preCleanupStatus"));
+                assertTrue("Expected digest/identity mismatch rejection, got: " + tamperRes.getString("errCode"),
+                        tamperRes.getString("errCode").contains("DIGEST_MISMATCH")
+                                || tamperRes.getString("errCode").contains("IDENTITY_MISMATCH"));
+                assertTrue(tamperRes.getBoolean("blocked"));
+                assertEquals("CLOSED", tamperRes.getString("adm"));
+            } finally {
+                quiesceWebViewBeforeClose(tamperScenario);
+            }
+        }
+        SystemClock.sleep(200);
+        assertEquals("Fail-Closed tamper rejection must delete ZERO archives",
+                archiveFilesBeforeTamperRecover, listSortedArchiveEncFiles(ctx));
+
+        // Restore authentic target header (with JS control record STILL absent -> FR-01 & FR-10) -> converges cleanly!
+        writeRawBytes(targetHeaderFile, authenticTargetHeader);
+        KanataSqlitePlugin.resetAdmissionForSyntheticTest();
+        KanataDurableWriterCoordinator.resetForSyntheticTest();
+        try (ActivityScenario<MainActivity> recScenario = ActivityScenario.launch(MainActivity.class)) {
+            try {
+                waitForVueAppMounted(recScenario);
+                String recoverOkJs = "(async () => {"
+                        + " const app = document.querySelector('#app').__vue_app__;"
+                        + " const stores = app.config.globalProperties.$pinia._s;"
+                        + " const auth = stores.get('auth');"
+                        + " const protectedAccess = stores.get('protectedAccess');"
+                        + " const qa = window.__kanataM6Qa;"
+                        + " const C = window.Capacitor;"
+                        + " const coord = qa.getSharedMasterPasswordRotationCoordinator({"
+                        + "   authStore: auth,"
+                        + "   getProtectedParticipants: () => protectedAccess.rotationParticipants(),"
+                        + "   drainApplicationStores: () => protectedAccess.flushPendingWrites?.() ?? Promise.resolve(),"
+                        + "   nativeBridge: C.Plugins.KanataM6RestoreBridge,"
+                        + " });"
+                        + " const rec = await coord.recover(" + JSONObject.quote(NEW_PW) + ");"
+                        + " const postProbe = await qa.probeMasterPasswordRotation({ nativeBridge: C.Plugins.KanataM6RestoreBridge, throwOnCorrupt: false });"
+                        + " return { ok: true, rec, postStatus: postProbe.status, postCleanupStatus: postProbe.cleanupStatus, blocked: qa.restoreState.blocked, adm: qa.writerAdmission.getState() };"
+                        + "})()";
+                JSONObject okRes = evalAsyncJs(recScenario, recoverOkJs, 90_000L);
+                assertTrue(okRes.getJSONObject("rec").getBoolean("recovered"));
+                assertEquals("target", okRes.getJSONObject("rec").getString("direction"));
+                assertEquals("CLEAN", okRes.getString("postStatus"));
+                assertEquals("COMPLETE", okRes.getString("postCleanupStatus"));
+                assertFalse(okRes.getBoolean("blocked"));
+                assertEquals("OPEN", okRes.getString("adm"));
+            } finally {
+                quiesceWebViewBeforeClose(recScenario);
+            }
+        }
+        SystemClock.sleep(200);
+        assertEquals(4, listSortedArchiveEncFiles(ctx).size());
+
+        // FR-14: Repeated cold start identifies CLEAN and preserves all 220 JS + 40 Native messages!
+        KanataSqlitePlugin.resetAdmissionForSyntheticTest();
+        KanataDurableWriterCoordinator.resetForSyntheticTest();
+        try (ActivityScenario<MainActivity> coldClean = ActivityScenario.launch(MainActivity.class)) {
+            try {
+                waitForVueAppMounted(coldClean);
+                String verifyJs = "(async () => {"
+                        + " const app = document.querySelector('#app').__vue_app__;"
+                        + " const stores = app.config.globalProperties.$pinia._s;"
+                        + " const auth = stores.get('auth');"
+                        + " const protectedAccess = stores.get('protectedAccess');"
+                        + " const qa = window.__kanataM6Qa;"
+                        + " const C = window.Capacitor;"
+                        + " const probe = await qa.probeMasterPasswordRotation({ nativeBridge: C.Plugins.KanataM6RestoreBridge, throwOnCorrupt: false });"
+                        + " const oldRejected = !(await auth.unlockWithPassword(" + JSONObject.quote(OLD_PW) + ", { unlockApp: false, nativeBridge: C.Plugins.KanataM6RestoreBridge }));"
+                        + " const newAccepted = await auth.unlockWithPassword(" + JSONObject.quote(NEW_PW) + ", { unlockApp: true, nativeBridge: C.Plugins.KanataM6RestoreBridge });"
+                        + " const modsOk = await protectedAccess.ensureModules();"
+                        + " const kanata = await protectedAccess.getRuntimeStore('chat');"
+                        + " const readIds = new Set();"
+                        + " let cur = null;"
+                        + " for (let i = 0; i < 8; i += 1) {"
+                        + "   const p = await kanata.readHistory({ worldId: " + JSONObject.quote(worldId) + ", conversationId: " + JSONObject.quote(conversationId) + ", cursor: cur, limit: 50 });"
+                        + "   for (const m of (p?.messages || [])) readIds.add(m.id);"
+                        + "   if (!p?.hasMore || !p?.cursor) break;"
+                        + "   cur = p.cursor;"
+                        + " }"
+                        + " return { ok: true, status: probe.status, blocked: qa.restoreState.blocked, adm: qa.writerAdmission.getState(), oldRejected, newAccepted, modsOk, totalRead: readIds.size };"
+                        + "})()";
+                JSONObject vRes = evalAsyncJs(coldClean, verifyJs, 60_000L);
+                assertEquals("CLEAN", vRes.getString("status"));
+                assertFalse(vRes.getBoolean("blocked"));
+                assertEquals("OPEN", vRes.getString("adm"));
+                assertTrue(vRes.getBoolean("oldRejected"));
+                assertTrue(vRes.getBoolean("newAccepted"));
+                assertTrue(vRes.getBoolean("modsOk"));
+                assertEquals(220, vRes.getInt("totalRead"));
+            } finally {
+                quiesceWebViewBeforeClose(coldClean);
+            }
+        }
+        KanataM6GenerationStore.ActiveGenerationHealth sqlHealth =
+                KanataM6GenerationStore.openAuthoritativeActiveGeneration(
+                        ctx, controlRoot, NEW_PW, KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE);
+        assertEquals(40L, sqlHealth.messageCount);
+    }
+
+    @Test
+    public void m604_04_fr02_r302_webviewCleanupBarrierPartialAndPreviousE2E() throws Exception {
+        com.getcapacitor.JSObject cap = KanataRuntimeCapabilityInspector.inspect(ctx, null);
+        if (!cap.optBoolean("webviewSupportedForBridge", false)) {
+            Assume.assumeTrue("WebView >= 74 required for FR-02/R3-02 E2E", false);
+        }
+
+        seedControlRoot("gen-m604-fr02-e2e", 40);
+
+        String worldId;
+        String conversationId;
+        String roguePrevCipher;
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
+            try {
+                waitForVueAppMounted(scenario);
+                String seedPreparedJs = "(async () => {"
+                        + " const app = document.querySelector('#app').__vue_app__;"
+                        + " const stores = app.config.globalProperties.$pinia._s;"
+                        + " const auth = stores.get('auth');"
+                        + " const protectedAccess = stores.get('protectedAccess');"
+                        + " const qa = window.__kanataM6Qa;"
+                        + " const C = window.Capacitor;"
+                        + " const oldPw = " + JSONObject.quote(OLD_PW) + ";"
+                        + " const newPw = " + JSONObject.quote(NEW_PW) + ";"
+                        + " await qa.seedKanataWorldWithArchives({ password: oldPw, activeMessages: 5, archivePages: 0, pageSize: 50, initKey: 'fr04-rogue-prev-identity' });"
+                        + " const rogueRead = await C.Plugins.Filesystem.readFile({ path: 'formyself/kanata-v1.enc', directory: 'DATA', encoding: 'utf8' });"
+                        + " await C.Plugins.Filesystem.deleteFile({ path: 'formyself/kanata-v1.enc', directory: 'DATA' }).catch(() => {});"
+                        + " await C.Plugins.Filesystem.deleteFile({ path: 'formyself/kanata-v1.bak', directory: 'DATA' }).catch(() => {});"
+                        + " await auth.setMasterPassword(oldPw);"
+                        + " await protectedAccess.ensureModules();"
+                        + " const vault = await protectedAccess.getRuntimeStore('passwords');"
+                        + " vault.addRecord({ id: 'fr02-v1', appName: 'SynthBankPrev', account: 'p@synth.invalid', password: 'Secret-FR02-1', category: '金融' });"
+                        + " await vault.flush();"
+                        + " const seeded = await qa.seedKanataWorldWithArchives({ password: oldPw, activeMessages: 20, archivePages: 4, pageSize: 50, initKey: 'm604-fr02-e2e-real' });"
+                        + " const kanata = await protectedAccess.getRuntimeStore('chat');"
+                        + " await kanata.load(oldPw);"
+                        + " const coord = qa.getSharedMasterPasswordRotationCoordinator({"
+                        + "   authStore: auth,"
+                        + "   getProtectedParticipants: () => protectedAccess.rotationParticipants(),"
+                        + "   drainApplicationStores: () => protectedAccess.flushPendingWrites?.() ?? Promise.resolve(),"
+                        + "   nativeBridge: C.Plugins.KanataM6RestoreBridge,"
+                        + " });"
+                        + " window.__fr02Paused = false;"
+                        + " window.__fr02Err = '';"
+                        + " coord.rotate({"
+                        + "   currentPassword: oldPw,"
+                        + "   newPassword: newPw,"
+                        + "   ownerId: 'fr02-e2e-owner',"
+                        + "   sessionRevision: auth.sessionRevision,"
+                        + "   faultInjector: { beforeDecision: async () => { window.__fr02Paused = true; await new Promise(() => {}); } }"
+                        + " }).catch(e => { window.__fr02Err = String(e && (e.code || e.message || e)); });"
+                        + " return { ok: true, worldId: seeded.worldId, conversationId: seeded.conversationId, roguePrevCipher: rogueRead.data };"
+                        + "})()";
+
+                JSONObject res = evalAsyncJs(scenario, seedPreparedJs, 90_000L);
+                assertTrue("FR-02 seed failed: " + res, res.optBoolean("ok", false));
+                worldId = res.getString("worldId");
+                conversationId = res.getString("conversationId");
+                roguePrevCipher = res.getString("roguePrevCipher");
+
+                long deadline = SystemClock.uptimeMillis() + 60_000L;
+                boolean paused = false;
+                String rotErr = "";
+                while (SystemClock.uptimeMillis() < deadline) {
+                    String raw = evalSyncJs(scenario, "JSON.stringify({p:!!window.__fr02Paused,e:window.__fr02Err||''})");
+                    JSONObject st = new JSONObject(new JSONArray("[" + raw + "]").getString(0));
+                    if (!st.optString("e", "").isEmpty()) { rotErr = st.getString("e"); break; }
+                    if (st.optBoolean("p", false)) { paused = true; break; }
+                    SystemClock.sleep(100);
+                }
+                assertTrue("Did not pause at PREPARED; err=" + rotErr, paused);
+            } finally {
+                quiesceWebViewBeforeClose(scenario);
+            }
+        }
+        SystemClock.sleep(250);
+
+        // Delete JS control record & inject Previous header identity swap (FR-04)!
+        ctx.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE)
+                .edit().remove("my_master_password_rotation_tx_v1").commit();
+        File prevPrimaryFile = new File(ctx.getFilesDir(), "formyself/kanata-v1.enc");
+        File prevBackupFile = new File(ctx.getFilesDir(), "formyself/kanata-v1.bak");
+        byte[] authPrevPrimary = readRawBytes(prevPrimaryFile);
+        byte[] authPrevBackup = prevBackupFile.isFile() ? readRawBytes(prevBackupFile) : null;
+        writeRawBytes(prevPrimaryFile, roguePrevCipher.getBytes(StandardCharsets.UTF_8));
+        writeRawBytes(prevBackupFile, roguePrevCipher.getBytes(StandardCharsets.UTF_8));
+        List<String> filesBeforePrevTamper = listSortedArchiveEncFiles(ctx);
+        assertEquals(8, filesBeforePrevTamper.size());
+
+        // FR-04: Previous Header swapped with wrong-identity valid header -> FAIL CLOSED, zero archives deleted!
+        KanataSqlitePlugin.resetAdmissionForSyntheticTest();
+        KanataDurableWriterCoordinator.resetForSyntheticTest();
+        try (ActivityScenario<MainActivity> prevTamperScenario = ActivityScenario.launch(MainActivity.class)) {
+            try {
+                waitForVueAppMounted(prevTamperScenario);
+                String prevTamperJs = "(async () => {"
+                        + " const app = document.querySelector('#app').__vue_app__;"
+                        + " const stores = app.config.globalProperties.$pinia._s;"
+                        + " const auth = stores.get('auth');"
+                        + " const protectedAccess = stores.get('protectedAccess');"
+                        + " const qa = window.__kanataM6Qa;"
+                        + " const C = window.Capacitor;"
+                        + " const coord = qa.getSharedMasterPasswordRotationCoordinator({"
+                        + "   authStore: auth,"
+                        + "   getProtectedParticipants: () => protectedAccess.rotationParticipants(),"
+                        + "   drainApplicationStores: () => protectedAccess.flushPendingWrites?.() ?? Promise.resolve(),"
+                        + "   nativeBridge: C.Plugins.KanataM6RestoreBridge,"
+                        + " });"
+                        + " let errCode = '';"
+                        + " try { await coord.recover(" + JSONObject.quote(OLD_PW) + "); } catch (e) { errCode = String((e && (e.code || e.message)) || ''); }"
+                        + " return { ok: true, errCode, adm: qa.writerAdmission.getState() };"
+                        + "})()";
+                JSONObject res = evalAsyncJs(prevTamperScenario, prevTamperJs, 60_000L);
+                assertTrue("Expected previous digest/identity mismatch, got: " + res.getString("errCode"),
+                        res.getString("errCode").contains("DIGEST_MISMATCH")
+                                || res.getString("errCode").contains("IDENTITY_MISMATCH"));
+                assertEquals("CLOSED", res.getString("adm"));
+            } finally {
+                quiesceWebViewBeforeClose(prevTamperScenario);
+            }
+        }
+        assertEquals(filesBeforePrevTamper, listSortedArchiveEncFiles(ctx));
+
+        // Restore authentic previous header, still keeping JS absent (FR-02), AND inject Native confirm fsync failure (FR-12)!
+        writeRawBytes(prevPrimaryFile, authPrevPrimary);
+        if (authPrevBackup != null) {
+            writeRawBytes(prevBackupFile, authPrevBackup);
+        } else if (prevBackupFile.exists()) {
+            assertTrue(prevBackupFile.delete());
+        }
+        KanataM6RestoreBridgePlugin.setTestCleanupConfirmFaultInjector(new KanataDurableTxControl.FaultInjector() {
+            @Override
+            public void beforeFileFsync(String targetLabel) throws IOException {
+                if ("head".equals(targetLabel) || "record".equals(targetLabel)) {
+                    throw new IOException("INJECTED_E2E_CONFIRM_FSYNC_FAIL");
+                }
+            }
+        });
+
+        KanataSqlitePlugin.resetAdmissionForSyntheticTest();
+        KanataDurableWriterCoordinator.resetForSyntheticTest();
+        try (ActivityScenario<MainActivity> prevConfirmFailScenario = ActivityScenario.launch(MainActivity.class)) {
+            try {
+                waitForVueAppMounted(prevConfirmFailScenario);
+                String failConfirmJs = "(async () => {"
+                        + " const app = document.querySelector('#app').__vue_app__;"
+                        + " const stores = app.config.globalProperties.$pinia._s;"
+                        + " const auth = stores.get('auth');"
+                        + " const protectedAccess = stores.get('protectedAccess');"
+                        + " const qa = window.__kanataM6Qa;"
+                        + " const C = window.Capacitor;"
+                        + " const coord = qa.getSharedMasterPasswordRotationCoordinator({"
+                        + "   authStore: auth,"
+                        + "   getProtectedParticipants: () => protectedAccess.rotationParticipants(),"
+                        + "   drainApplicationStores: () => protectedAccess.flushPendingWrites?.() ?? Promise.resolve(),"
+                        + "   nativeBridge: C.Plugins.KanataM6RestoreBridge,"
+                        + " });"
+                        + " let threw = false;"
+                        + " try { await coord.recover(" + JSONObject.quote(OLD_PW) + "); } catch (e) { threw = true; }"
+                        + " const post = await qa.probeMasterPasswordRotation({ nativeBridge: C.Plugins.KanataM6RestoreBridge, throwOnCorrupt: false });"
+                        + " return { ok: true, threw, postStatus: post.status, postCleanup: post.cleanupStatus, blocked: post.blocked, adm: qa.writerAdmission.getState() };"
+                        + "})()";
+                JSONObject res = evalAsyncJs(prevConfirmFailScenario, failConfirmJs, 90_000L);
+                assertTrue(res.getBoolean("threw"));
+                assertEquals("PENDING_RECOVERY", res.getString("postStatus"));
+                assertEquals("PENDING", res.getString("postCleanup"));
+                assertTrue(res.getBoolean("blocked"));
+                assertEquals("CLOSED", res.getString("adm"));
+            } finally {
+                KanataM6RestoreBridgePlugin.setTestCleanupConfirmFaultInjector(KanataDurableTxControl.FaultInjector.NONE);
+                quiesceWebViewBeforeClose(prevConfirmFailScenario);
+            }
+        }
+        assertEquals(4, listSortedArchiveEncFiles(ctx).size());
+
+        // Clear fault, launch fresh MainActivity cold start -> idempotent retry completes PREVIOUS recovery cleanly (FR-02/FR-13/FR-14)!
+        KanataSqlitePlugin.resetAdmissionForSyntheticTest();
+        KanataDurableWriterCoordinator.resetForSyntheticTest();
+        try (ActivityScenario<MainActivity> retryCleanScenario = ActivityScenario.launch(MainActivity.class)) {
+            try {
+                waitForVueAppMounted(retryCleanScenario);
+                String retryJs = "(async () => {"
+                        + " const app = document.querySelector('#app').__vue_app__;"
+                        + " const stores = app.config.globalProperties.$pinia._s;"
+                        + " const auth = stores.get('auth');"
+                        + " const protectedAccess = stores.get('protectedAccess');"
+                        + " const qa = window.__kanataM6Qa;"
+                        + " const C = window.Capacitor;"
+                        + " const coord = qa.getSharedMasterPasswordRotationCoordinator({"
+                        + "   authStore: auth,"
+                        + "   getProtectedParticipants: () => protectedAccess.rotationParticipants(),"
+                        + "   drainApplicationStores: () => protectedAccess.flushPendingWrites?.() ?? Promise.resolve(),"
+                        + "   nativeBridge: C.Plugins.KanataM6RestoreBridge,"
+                        + " });"
+                        + " const rec = await coord.recover(" + JSONObject.quote(OLD_PW) + ");"
+                        + " const post = await qa.probeMasterPasswordRotation({ nativeBridge: C.Plugins.KanataM6RestoreBridge, throwOnCorrupt: false });"
+                        + " const unlocked = await auth.unlockWithPassword(" + JSONObject.quote(OLD_PW) + ", { unlockApp: true, nativeBridge: C.Plugins.KanataM6RestoreBridge });"
+                        + " const modsOk = await protectedAccess.ensureModules();"
+                        + " const kanata = await protectedAccess.getRuntimeStore('chat');"
+                        + " const readIds = new Set();"
+                        + " let cur = null;"
+                        + " for (let i = 0; i < 8; i += 1) {"
+                        + "   const p = await kanata.readHistory({ worldId: " + JSONObject.quote(worldId) + ", conversationId: " + JSONObject.quote(conversationId) + ", cursor: cur, limit: 50 });"
+                        + "   for (const m of (p?.messages || [])) readIds.add(m.id);"
+                        + "   if (!p?.hasMore || !p?.cursor) break;"
+                        + "   cur = p.cursor;"
+                        + " }"
+                        + " return { ok: true, rec, status: post.status, blocked: qa.restoreState.blocked, adm: qa.writerAdmission.getState(), unlocked, modsOk, count: readIds.size };"
+                        + "})()";
+                JSONObject res = evalAsyncJs(retryCleanScenario, retryJs, 90_000L);
+                assertTrue(res.getJSONObject("rec").getBoolean("recovered"));
+                assertEquals("previous", res.getJSONObject("rec").getString("direction"));
+                assertEquals("CLEAN", res.getString("status"));
+                assertFalse(res.getBoolean("blocked"));
+                assertEquals("OPEN", res.getString("adm"));
+                assertTrue(res.getBoolean("unlocked"));
+                assertTrue(res.getBoolean("modsOk"));
+                assertEquals(220, res.getInt("count"));
+            } finally {
+                quiesceWebViewBeforeClose(retryCleanScenario);
+            }
+        }
+        assertEquals(4, listSortedArchiveEncFiles(ctx).size());
+    }
+
+    @Test
+    public void m604_05_fr01_r302_webviewGateCrash4ParticipantAndFinalizedAuthE2E() throws Exception {
+        com.getcapacitor.JSObject cap = KanataRuntimeCapabilityInspector.inspect(ctx, null);
+        if (!cap.optBoolean("webviewSupportedForBridge", false)) {
+            Assume.assumeTrue("WebView >= 74 required for Finding 1/2 E2E", false);
+        }
+
+        seedControlRoot("gen-m604-fr01-gate-e2e", 40);
+
+        String worldId;
+        String conversationId;
+
+        // Part A (Finding 1): Pause at afterGate (STATE_GATE) with 4 participants & preserve JS GATE record.
+        try (ActivityScenario<MainActivity> gateScenario = ActivityScenario.launch(MainActivity.class)) {
+            try {
+                waitForVueAppMounted(gateScenario);
+                String seedGateJs = "(async () => {"
+                        + " const app = document.querySelector('#app').__vue_app__;"
+                        + " const stores = app.config.globalProperties.$pinia._s;"
+                        + " const auth = stores.get('auth');"
+                        + " const protectedAccess = stores.get('protectedAccess');"
+                        + " const qa = window.__kanataM6Qa;"
+                        + " const C = window.Capacitor;"
+                        + " const oldPw = " + JSONObject.quote(OLD_PW) + ";"
+                        + " const newPw = " + JSONObject.quote(NEW_PW) + ";"
+                        + " await auth.setMasterPassword(oldPw);"
+                        + " await protectedAccess.ensureModules();"
+                        + " const vault = await protectedAccess.getRuntimeStore('passwords');"
+                        + " vault.addRecord({ id: 'fr05-v1', appName: 'SynthGateBank', account: 'g@synth.invalid', password: 'Secret-FR05-1', category: '金融' });"
+                        + " await vault.flush();"
+                        + " const seeded = await qa.seedKanataWorldWithArchives({ password: oldPw, activeMessages: 20, archivePages: 4, pageSize: 50, initKey: 'm604-fr05-gate-e2e' });"
+                        + " const kanata = await protectedAccess.getRuntimeStore('chat');"
+                        + " await kanata.load(oldPw);"
+                        + " const coord = qa.getSharedMasterPasswordRotationCoordinator({"
+                        + "   authStore: auth,"
+                        + "   getProtectedParticipants: () => protectedAccess.rotationParticipants(),"
+                        + "   drainApplicationStores: () => protectedAccess.flushPendingWrites?.() ?? Promise.resolve(),"
+                        + "   nativeBridge: C.Plugins.KanataM6RestoreBridge,"
+                        + " });"
+                        + " window.__fr05GatePaused = false;"
+                        + " window.__fr05GateErr = '';"
+                        + " coord.rotate({"
+                        + "   currentPassword: oldPw,"
+                        + "   newPassword: newPw,"
+                        + "   ownerId: 'fr05-gate-owner',"
+                        + "   sessionRevision: auth.sessionRevision,"
+                        + "   faultInjector: { afterGate: async () => { window.__fr05GatePaused = true; await new Promise(() => {}); } }"
+                        + " }).catch(e => { window.__fr05GateErr = String(e && (e.code || e.message || e)); });"
+                        + " return { ok: true, worldId: seeded.worldId, conversationId: seeded.conversationId };"
+                        + "})()";
+                JSONObject res = evalAsyncJs(gateScenario, seedGateJs, 90_000L);
+                assertTrue("FR-05 Gate seed failed: " + res, res.optBoolean("ok", false));
+                worldId = res.getString("worldId");
+                conversationId = res.getString("conversationId");
+
+                long deadline = SystemClock.uptimeMillis() + 60_000L;
+                boolean paused = false;
+                String gateErr = "";
+                while (SystemClock.uptimeMillis() < deadline) {
+                    String raw = evalSyncJs(gateScenario, "JSON.stringify({p:!!window.__fr05GatePaused,e:window.__fr05GateErr||''})");
+                    JSONObject st = new JSONObject(new JSONArray("[" + raw + "]").getString(0));
+                    if (!st.optString("e", "").isEmpty()) { gateErr = st.getString("e"); break; }
+                    if (st.optBoolean("p", false)) { paused = true; break; }
+                    SystemClock.sleep(100);
+                }
+                assertTrue("Did not pause at STATE_GATE; err=" + gateErr, paused);
+            } finally {
+                quiesceWebViewBeforeClose(gateScenario);
+            }
+        }
+        SystemClock.sleep(250);
+
+        KanataDurableTxControl.AuthoritativeState gateProbe = KanataDurableTxControl.probe(
+                ctx, controlRoot, KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
+                KanataDurableTxControl.FaultInjector.NONE);
+        assertEquals(KanataDurableTxControl.STATE_GATE, gateProbe.headRecord.state);
+        long gateEpoch = gateProbe.headRecord.epoch;
+
+        // Cold-start recovery with JS GATE record present: must NOT bump epoch / hit CROSS_LAYER_EPOCH_MISMATCH or RECOVERY_CAPABILITY_BINDING_FAILED!
+        KanataSqlitePlugin.resetAdmissionForSyntheticTest();
+        KanataDurableWriterCoordinator.resetForSyntheticTest();
+        try (ActivityScenario<MainActivity> gateRecoverScenario = ActivityScenario.launch(MainActivity.class)) {
+            try {
+                waitForVueAppMounted(gateRecoverScenario);
+                String gateRecJs = "(async () => {"
+                        + " const app = document.querySelector('#app').__vue_app__;"
+                        + " const stores = app.config.globalProperties.$pinia._s;"
+                        + " const auth = stores.get('auth');"
+                        + " const protectedAccess = stores.get('protectedAccess');"
+                        + " const qa = window.__kanataM6Qa;"
+                        + " const C = window.Capacitor;"
+                        + " const preProbe = await qa.probeMasterPasswordRotation({ nativeBridge: C.Plugins.KanataM6RestoreBridge, throwOnCorrupt: false });"
+                        + " const coord = qa.getSharedMasterPasswordRotationCoordinator({"
+                        + "   authStore: auth,"
+                        + "   getProtectedParticipants: () => protectedAccess.rotationParticipants(),"
+                        + "   drainApplicationStores: () => protectedAccess.flushPendingWrites?.() ?? Promise.resolve(),"
+                        + "   nativeBridge: C.Plugins.KanataM6RestoreBridge,"
+                        + " });"
+                        + " const rec = await coord.recover(" + JSONObject.quote(OLD_PW) + ");"
+                        + " const postProbe = await qa.probeMasterPasswordRotation({ nativeBridge: C.Plugins.KanataM6RestoreBridge, throwOnCorrupt: false });"
+                        + " const unlocked = await auth.unlockWithPassword(" + JSONObject.quote(OLD_PW) + ", { unlockApp: true, nativeBridge: C.Plugins.KanataM6RestoreBridge });"
+                        + " const modsOk = await protectedAccess.ensureModules();"
+                        + " const vault = await protectedAccess.getRuntimeStore('passwords');"
+                        + " const kanata = await protectedAccess.getRuntimeStore('chat');"
+                        + " const readIds = new Set();"
+                        + " let cur = null;"
+                        + " for (let i = 0; i < 8; i += 1) {"
+                        + "   const p = await kanata.readHistory({ worldId: " + JSONObject.quote(worldId) + ", conversationId: " + JSONObject.quote(conversationId) + ", cursor: cur, limit: 50 });"
+                        + "   for (const m of (p?.messages || [])) readIds.add(m.id);"
+                        + "   if (!p?.hasMore || !p?.cursor) break;"
+                        + "   cur = p.cursor;"
+                        + " }"
+                        + " return { ok: true, preAction: preProbe.action, rec, status: postProbe.status, blocked: qa.restoreState.blocked, adm: qa.writerAdmission.getState(), unlocked, modsOk, vaultCount: vault.records.length, count: readIds.size };"
+                        + "})()";
+                JSONObject res = evalAsyncJs(gateRecoverScenario, gateRecJs, 90_000L);
+                assertEquals("RECOVER_PREVIOUS", res.getString("preAction"));
+                assertTrue(res.getJSONObject("rec").getBoolean("recovered"));
+                assertEquals("previous", res.getJSONObject("rec").getString("direction"));
+                assertEquals("CLEAN", res.getString("status"));
+                assertFalse(res.getBoolean("blocked"));
+                assertEquals("OPEN", res.getString("adm"));
+                assertTrue(res.getBoolean("unlocked"));
+                assertTrue(res.getBoolean("modsOk"));
+                assertEquals(1, res.getInt("vaultCount"));
+                assertEquals(220, res.getInt("count"));
+            } finally {
+                quiesceWebViewBeforeClose(gateRecoverScenario);
+            }
+        }
+        KanataDurableTxControl.AuthoritativeState postGateRec = KanataDurableTxControl.probe(
+                ctx, controlRoot, KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
+                KanataDurableTxControl.FaultInjector.NONE);
+        assertEquals(gateEpoch, postGateRec.headRecord.epoch);
+        assertEquals(4, listSortedArchiveEncFiles(ctx).size());
+
+        // Part B (Finding 2): Pause at beforeCleanup (JS has FINALIZED WITHOUT cleanupPending=true, Native has FINALIZED+CLEANUP_PENDING).
+        KanataSqlitePlugin.resetAdmissionForSyntheticTest();
+        KanataDurableWriterCoordinator.resetForSyntheticTest();
+        try (ActivityScenario<MainActivity> beforeCleanupScenario = ActivityScenario.launch(MainActivity.class)) {
+            try {
+                waitForVueAppMounted(beforeCleanupScenario);
+                String beforeCleanupJs = "(async () => {"
+                        + " const app = document.querySelector('#app').__vue_app__;"
+                        + " const stores = app.config.globalProperties.$pinia._s;"
+                        + " const auth = stores.get('auth');"
+                        + " const protectedAccess = stores.get('protectedAccess');"
+                        + " const qa = window.__kanataM6Qa;"
+                        + " const C = window.Capacitor;"
+                        + " await auth.unlockWithPassword(" + JSONObject.quote(OLD_PW) + ", { unlockApp: true, nativeBridge: C.Plugins.KanataM6RestoreBridge });"
+                        + " await protectedAccess.ensureModules();"
+                        + " const coord = qa.getSharedMasterPasswordRotationCoordinator({"
+                        + "   authStore: auth,"
+                        + "   getProtectedParticipants: () => protectedAccess.rotationParticipants(),"
+                        + "   drainApplicationStores: () => protectedAccess.flushPendingWrites?.() ?? Promise.resolve(),"
+                        + "   nativeBridge: C.Plugins.KanataM6RestoreBridge,"
+                        + " });"
+                        + " window.__fr05CleanPaused = false;"
+                        + " window.__fr05CleanErr = '';"
+                        + " coord.rotate({"
+                        + "   currentPassword: " + JSONObject.quote(OLD_PW) + ","
+                        + "   newPassword: " + JSONObject.quote(NEW_PW) + ","
+                        + "   ownerId: 'fr05-fin-owner',"
+                        + "   sessionRevision: auth.sessionRevision,"
+                        + "   faultInjector: { beforeCleanup: async () => { window.__fr05CleanPaused = true; await new Promise(() => {}); } }"
+                        + " }).catch(e => { window.__fr05CleanErr = String(e && (e.code || e.message || e)); });"
+                        + " return { ok: true };"
+                        + "})()";
+                JSONObject res = evalAsyncJs(beforeCleanupScenario, beforeCleanupJs, 90_000L);
+                assertTrue("FR-05 beforeCleanup seed failed: " + res, res.optBoolean("ok", false));
+
+                long deadline = SystemClock.uptimeMillis() + 60_000L;
+                boolean paused = false;
+                String cleanErr = "";
+                while (SystemClock.uptimeMillis() < deadline) {
+                    String raw = evalSyncJs(beforeCleanupScenario, "JSON.stringify({p:!!window.__fr05CleanPaused,e:window.__fr05CleanErr||''})");
+                    JSONObject st = new JSONObject(new JSONArray("[" + raw + "]").getString(0));
+                    if (!st.optString("e", "").isEmpty()) { cleanErr = st.getString("e"); break; }
+                    if (st.optBoolean("p", false)) { paused = true; break; }
+                    SystemClock.sleep(100);
+                }
+                assertTrue("Did not pause at beforeCleanup; err=" + cleanErr, paused);
+            } finally {
+                quiesceWebViewBeforeClose(beforeCleanupScenario);
+            }
+        }
+        SystemClock.sleep(250);
+
+        String authTargetBeforeWrong = ctx.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE)
+                .getString("my_master_password_verifier_target_v1", null);
+        String vaultTargetBeforeWrong = ctx.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE)
+                .getString("my_password_vault_encrypted_target_v1", null);
+        assertNotNull(authTargetBeforeWrong);
+        assertNotNull(vaultTargetBeforeWrong);
+        assertEquals(8, listSortedArchiveEncFiles(ctx).size());
+
+        // Cold-start WRONG_PW when JS keeps FINALIZED (without cleanupPending) MUST reject AUTH_FAILED and preserve ALL target slots!
+        KanataSqlitePlugin.resetAdmissionForSyntheticTest();
+        KanataDurableWriterCoordinator.resetForSyntheticTest();
+        try (ActivityScenario<MainActivity> wrongAuthScenario = ActivityScenario.launch(MainActivity.class)) {
+            try {
+                waitForVueAppMounted(wrongAuthScenario);
+                String wrongJs = "(async () => {"
+                        + " const app = document.querySelector('#app').__vue_app__;"
+                        + " const stores = app.config.globalProperties.$pinia._s;"
+                        + " const auth = stores.get('auth');"
+                        + " const protectedAccess = stores.get('protectedAccess');"
+                        + " const qa = window.__kanataM6Qa;"
+                        + " const C = window.Capacitor;"
+                        + " const coord = qa.getSharedMasterPasswordRotationCoordinator({"
+                        + "   authStore: auth,"
+                        + "   getProtectedParticipants: () => protectedAccess.rotationParticipants(),"
+                        + "   drainApplicationStores: () => protectedAccess.flushPendingWrites?.() ?? Promise.resolve(),"
+                        + "   nativeBridge: C.Plugins.KanataM6RestoreBridge,"
+                        + " });"
+                        + " let errCode = '';"
+                        + " try { await coord.recover('WRONG-FINDING2-PW'); } catch (e) { errCode = String((e && (e.code || e.message)) || ''); }"
+                        + " const post = await qa.probeMasterPasswordRotation({ nativeBridge: C.Plugins.KanataM6RestoreBridge, throwOnCorrupt: false });"
+                        + " return { ok: true, errCode, postStatus: post.status, postCleanup: post.cleanupStatus, blocked: post.blocked, adm: qa.writerAdmission.getState() };"
+                        + "})()";
+                JSONObject res = evalAsyncJs(wrongAuthScenario, wrongJs, 60_000L);
+                assertTrue("Expected AUTH_FAILED, got: " + res.getString("errCode"),
+                        res.getString("errCode").contains("AUTH_FAILED"));
+                assertEquals("PENDING_RECOVERY", res.getString("postStatus"));
+                assertEquals("PENDING", res.getString("postCleanup"));
+                assertTrue(res.getBoolean("blocked"));
+                assertEquals("CLOSED", res.getString("adm"));
+            } finally {
+                quiesceWebViewBeforeClose(wrongAuthScenario);
+            }
+        }
+        assertEquals(authTargetBeforeWrong,
+                ctx.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE)
+                        .getString("my_master_password_verifier_target_v1", null));
+        assertEquals(vaultTargetBeforeWrong,
+                ctx.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE)
+                        .getString("my_password_vault_encrypted_target_v1", null));
+        assertEquals(8, listSortedArchiveEncFiles(ctx).size());
+
+        // Valid NEW_PW recovery finishes cleanup cleanly!
+        KanataSqlitePlugin.resetAdmissionForSyntheticTest();
+        KanataDurableWriterCoordinator.resetForSyntheticTest();
+        try (ActivityScenario<MainActivity> validFinalScenario = ActivityScenario.launch(MainActivity.class)) {
+            try {
+                waitForVueAppMounted(validFinalScenario);
+                String okJs = "(async () => {"
+                        + " const app = document.querySelector('#app').__vue_app__;"
+                        + " const stores = app.config.globalProperties.$pinia._s;"
+                        + " const auth = stores.get('auth');"
+                        + " const protectedAccess = stores.get('protectedAccess');"
+                        + " const qa = window.__kanataM6Qa;"
+                        + " const C = window.Capacitor;"
+                        + " const coord = qa.getSharedMasterPasswordRotationCoordinator({"
+                        + "   authStore: auth,"
+                        + "   getProtectedParticipants: () => protectedAccess.rotationParticipants(),"
+                        + "   drainApplicationStores: () => protectedAccess.flushPendingWrites?.() ?? Promise.resolve(),"
+                        + "   nativeBridge: C.Plugins.KanataM6RestoreBridge,"
+                        + " });"
+                        + " const rec = await coord.recover(" + JSONObject.quote(NEW_PW) + ");"
+                        + " const post = await qa.probeMasterPasswordRotation({ nativeBridge: C.Plugins.KanataM6RestoreBridge, throwOnCorrupt: false });"
+                        + " const wrongUnlock = await auth.unlockWithPassword(" + JSONObject.quote(OLD_PW) + ", { unlockApp: false, nativeBridge: C.Plugins.KanataM6RestoreBridge });"
+                        + " const unlocked = await auth.unlockWithPassword(" + JSONObject.quote(NEW_PW) + ", { unlockApp: true, nativeBridge: C.Plugins.KanataM6RestoreBridge });"
+                        + " const modsOk = await protectedAccess.ensureModules();"
+                        + " const vault = await protectedAccess.getRuntimeStore('passwords');"
+                        + " const kanata = await protectedAccess.getRuntimeStore('chat');"
+                        + " const readIds = new Set();"
+                        + " let cur = null;"
+                        + " for (let i = 0; i < 8; i += 1) {"
+                        + "   const p = await kanata.readHistory({ worldId: " + JSONObject.quote(worldId) + ", conversationId: " + JSONObject.quote(conversationId) + ", cursor: cur, limit: 50 });"
+                        + "   for (const m of (p?.messages || [])) readIds.add(m.id);"
+                        + "   if (!p?.hasMore || !p?.cursor) break;"
+                        + "   cur = p.cursor;"
+                        + " }"
+                        + " return { ok: true, rec, status: post.status, blocked: qa.restoreState.blocked, adm: qa.writerAdmission.getState(), wrongUnlock, unlocked, modsOk, vaultCount: vault.records.length, count: readIds.size };"
+                        + "})()";
+                JSONObject res = evalAsyncJs(validFinalScenario, okJs, 90_000L);
+                assertTrue(res.getJSONObject("rec").getBoolean("recovered"));
+                assertEquals("target", res.getJSONObject("rec").getString("direction"));
+                assertEquals("CLEAN", res.getString("status"));
+                assertFalse(res.getBoolean("blocked"));
+                assertEquals("OPEN", res.getString("adm"));
+                assertFalse(res.getBoolean("wrongUnlock"));
+                assertTrue(res.getBoolean("unlocked"));
+                assertTrue(res.getBoolean("modsOk"));
+                assertEquals(1, res.getInt("vaultCount"));
+                assertEquals(220, res.getInt("count"));
+            } finally {
+                quiesceWebViewBeforeClose(validFinalScenario);
+            }
+        }
+        assertEquals(4, listSortedArchiveEncFiles(ctx).size());
     }
 }

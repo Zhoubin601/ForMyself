@@ -230,12 +230,31 @@ export const useAuthStore = defineStore('auth', () => {
     if (recon.unlockMode === 'BLOCKED') {
       return false
     }
+    const activeBridge = resolveNativeRotationBridge(nativeBridge)
 
     if (recon.unlockMode === 'TARGET') {
       try {
         let matchesTarget = false
         let targetRaw = null
         let targetNorm = null
+        let expectedTargetDigest = jsRecord?.slots?.auth?.targetDigest || ''
+        if (!expectedTargetDigest && activeBridge && typeof activeBridge.readRotationRecoveryMaterial === 'function') {
+          try {
+            const mat = await activeBridge.readRotationRecoveryMaterial({
+              txnId: recon.transactionId,
+              ownerId: recon.ownerId,
+              epoch: recon.epoch,
+            })
+            if (!mat || mat.txnId !== recon.transactionId
+              || mat.ownerId !== recon.ownerId
+              || Number(mat.epoch) !== Number(recon.epoch)) {
+              return false
+            }
+            expectedTargetDigest = typeof mat.auth?.targetDigest === 'string' ? mat.auth.targetDigest : ''
+          } catch {
+            return false
+          }
+        }
         const targetStored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifierTarget })
         if (targetStored?.value) {
           targetRaw = JSON.parse(targetStored.value)
@@ -245,15 +264,16 @@ export const useAuthStore = defineStore('auth', () => {
           if (expectedTxnId && targetRaw?.transactionId !== expectedTxnId) {
             return false
           }
-          const expectedTargetDigest = jsRecord?.slots?.auth?.targetDigest || ''
+          if (!expectedTargetDigest && !jsRecord && activeBridge && typeof activeBridge.readRotationRecoveryMaterial === 'function') {
+            return false
+          }
           if (expectedTargetDigest && verifierDigestOf(targetNorm) !== expectedTargetDigest) {
             return false
           }
           matchesTarget = await verifyMasterPassword(password, targetNorm)
         } else {
           // Target verifier already promoted onto active slot before final cleanup:
-          // refuse unless jsRecord explicitly binds targetDigest to the active verifier.
-          const expectedTargetDigest = jsRecord?.slots?.auth?.targetDigest || ''
+          // refuse unless jsRecord or Native recovery material explicitly binds targetDigest to the active verifier.
           if (!expectedTargetDigest) return false
           const activeStored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifier })
           const activeNorm = activeStored?.value
@@ -280,7 +300,27 @@ export const useAuthStore = defineStore('auth', () => {
         const activeNorm = activeStored?.value
           ? normalizeMasterPasswordVerifier(JSON.parse(activeStored.value))
           : verifierRecord.value
-        const expectedPrevDigest = jsRecord?.slots?.auth?.previousDigest || ''
+        let expectedPrevDigest = jsRecord?.slots?.auth?.previousDigest || ''
+        if (!expectedPrevDigest && !jsRecord && activeBridge && typeof activeBridge.readRotationRecoveryMaterial === 'function') {
+          try {
+            const mat = await activeBridge.readRotationRecoveryMaterial({
+              txnId: recon.transactionId,
+              ownerId: recon.ownerId,
+              epoch: recon.epoch,
+            })
+            if (!mat || mat.txnId !== recon.transactionId
+              || mat.ownerId !== recon.ownerId
+              || Number(mat.epoch) !== Number(recon.epoch)) {
+              return false
+            }
+            expectedPrevDigest = typeof mat.auth?.previousDigest === 'string' ? mat.auth.previousDigest : ''
+          } catch {
+            return false
+          }
+        }
+        if (activeNorm && !expectedPrevDigest && !jsRecord && activeBridge && typeof activeBridge.readRotationRecoveryMaterial === 'function') {
+          return false
+        }
         if (expectedPrevDigest && (!activeNorm || verifierDigestOf(activeNorm) !== expectedPrevDigest)) {
           return false
         }
@@ -503,6 +543,26 @@ export const useAuthStore = defineStore('auth', () => {
    * - Creates target verifier for newPassword, writes to masterPasswordVerifierTarget,
    *   and independently reads back & verifies it WITHOUT touching the previous slot.
    */
+  const capturePreGateRotationBinding = async ({ currentPassword } = {}) => {
+    const prevStored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifier })
+    const prevNormalized = prevStored.value
+      ? normalizeMasterPasswordVerifier(JSON.parse(prevStored.value))
+      : verifierRecord.value
+    const validCurrent = prevNormalized
+      ? await verifyMasterPassword(currentPassword, prevNormalized)
+      : Boolean(legacyPassword) && currentPassword === legacyPassword
+    if (!validCurrent) {
+      throw Object.assign(new Error('AUTH_CURRENT_PASSWORD_INVALID'), { code: 'AUTH_FAILED' })
+    }
+    return {
+      participantId: 'auth',
+      previousSlot: STORAGE_KEYS.masterPasswordVerifier,
+      targetSlot: '',
+      previousDigest: prevNormalized ? verifierDigestOf(prevNormalized) : '',
+      targetDigest: '',
+    }
+  }
+
   const preparePasswordRotation = async ({ transactionId, currentPassword, newPassword, lease = null }) => (
     writerAdmission.withBatchLease(
       { scope: 'auth', label: 'preparePasswordRotation', token: lease },
@@ -755,6 +815,7 @@ export const useAuthStore = defineStore('auth', () => {
     authorizeBiometricPasswordChange,
     validateBiometricPasswordChange,
     commitPasswordChange,
+    capturePreGateRotationBinding,
     preparePasswordRotation,
     verifyPasswordRotationTarget,
     commitPasswordRotation,

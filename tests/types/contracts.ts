@@ -13,6 +13,8 @@ import type {
   MasterPasswordRotationRecord,
   CrossLayerUnlockMode,
   CrossLayerRotationProbe,
+  RotationCleanupStatus,
+  ChatRotationIdentityBinding,
 } from '../../src/application/contracts'
 import type {CompressedRestorePayload,RestoreCipherEnvelope} from '../../src/application/contracts'
 // @ts-expect-error data wrapping must not silently change the cryptographic envelope version
@@ -91,3 +93,25 @@ void badUnlockMode
 // @ts-expect-error unknown cross-layer reconciliation action must not typecheck
 const badReconcileAction: CrossLayerRotationProbe['action'] = 'SKIP_AND_REOPEN'
 void badReconcileAction
+const validCleanupStatus: RotationCleanupStatus = 'PENDING'
+void validCleanupStatus
+// @ts-expect-error unknown rotation cleanup status must not typecheck
+const badCleanupStatus: RotationCleanupStatus = 'SKIPPED'
+void badCleanupStatus
+const validChatBinding: ChatRotationIdentityBinding = {
+  hasPreviousHeader: true,
+  previousDigest: 'a'.repeat(64),
+  previousIdentityDigest: 'b'.repeat(64),
+  previousArchiveKeys: ['c'.repeat(64)],
+  hasTargetHeader: false,
+  targetDigest: '',
+  targetIdentityDigest: '',
+  targetArchiveKeys: [],
+}
+void validChatBinding
+// @ts-expect-error ChatRotationIdentityBinding must not omit target/previous header flags or keys
+const badChatBinding: ChatRotationIdentityBinding = {
+  hasPreviousHeader: true,
+  previousDigest: 'a'.repeat(64),
+}
+void badChatBinding

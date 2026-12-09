@@ -253,13 +253,25 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     let ownerId = 'system-init'
     let preparedDigest = ''
     let abortOnly = false
+    let cleanupStatus = 'NONE'
+    let participants = []
+    let cleanupPendingParticipants = []
+    let cleanupCompletedParticipants = []
+    let storedGatePayload = null
+    let storedStatePayload = null
+    let payloadOwnerId = ''
+    let payloadEpoch = 0
     const calls = []
     const scopeOf = currentKind => (currentKind === 'kanata-master-password-rotation' ? 'master-password-rotation-v1' : 'kanata-portable-v1')
     const buildProbe = () => ({
       initialized: true,
-      blocked: state !== 'FINALIZED',
-      recoveryAction: state === 'FINALIZED' ? 'READY' : `BLOCKED_${state}`,
-      reasonCode: state === 'FINALIZED' ? 'FINALIZED' : state,
+      blocked: state !== 'FINALIZED' || cleanupStatus === 'PENDING',
+      recoveryAction: state === 'FINALIZED'
+        ? (cleanupStatus === 'PENDING' ? 'BLOCKED_FINALIZED_CLEANUP_PENDING' : 'READY')
+        : `BLOCKED_${state}`,
+      reasonCode: state === 'FINALIZED'
+        ? (cleanupStatus === 'PENDING' ? 'ROTATION_CLEANUP_PENDING' : 'FINALIZED')
+        : state,
       state,
       kind,
       scope: scopeOf(kind),
@@ -271,6 +283,11 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
       epoch,
       preparedDigest,
       recordDigest: `dig-${sequence}`,
+      cleanupStatus,
+      cleanupPendingParticipants: [...cleanupPendingParticipants],
+      cleanupCompletedParticipants: [...cleanupCompletedParticipants],
+      payloadOwnerId,
+      payloadEpoch,
       headRecord: {
         state,
         kind,
@@ -283,37 +300,65 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
         epoch,
         preparedDigest,
         recordDigest: `dig-${sequence}`,
+        cleanupStatus,
+        cleanupPendingParticipants: [...cleanupPendingParticipants],
+        cleanupCompletedParticipants: [...cleanupCompletedParticipants],
+        payloadOwnerId,
+        payloadEpoch,
       },
     })
     return {
       calls,
       getState: () => state,
+      getCleanupStatus: () => cleanupStatus,
+      getPendingCleanup: () => [...cleanupPendingParticipants],
       getSnapshot: () => buildProbe(),
       probeState: async () => {
         if (failProbeAfterCallError) throw failProbeAfterCallError
         return buildProbe()
       },
       beginRotationGateAndDrain: async args => {
-        if (state !== 'FINALIZED') throw Object.assign(new Error('TX_CONTROL_BLOCKED'), { code: 'TX_CONTROL_BLOCKED' })
+        if (state !== 'FINALIZED' || cleanupStatus === 'PENDING') {
+          throw Object.assign(new Error('TX_CONTROL_BLOCKED'), { code: 'TX_CONTROL_BLOCKED' })
+        }
         calls.push('gate')
         state = 'GATE'
         kind = 'kanata-master-password-rotation'
         decisionDirection = ''
         abortOnly = false
         preparedDigest = ''
+        cleanupStatus = 'NONE'
+        participants = Array.isArray(args.participants) && args.participants.length > 0
+          ? [...new Set(args.participants)]
+          : ['auth', 'passwords', 'chat', 'kanata-sqlite']
+        cleanupPendingParticipants = []
+        cleanupCompletedParticipants = []
         txnId = args.txnId
         ownerId = args.ownerId
         epoch = args.epoch
         sequence += 1
+        storedGatePayload = args.chatPreGatePayloadJson ? JSON.parse(args.chatPreGatePayloadJson) : null
+        storedStatePayload = null
+        payloadOwnerId = storedGatePayload ? ownerId : ''
+        payloadEpoch = storedGatePayload ? epoch : 0
         return { txnId, ownerId, epoch, sequence, recordDigest: `dig-${sequence}` }
       },
-      prepareRotationTransaction: async () => {
+      prepareRotationTransaction: async args => {
         if (state !== 'GATE') throw Object.assign(new Error('CAS_STATE_DRIFT'), { code: 'CAS_STATE_DRIFT' })
         calls.push('prepare')
         if (failPrepareError) throw failPrepareError
+        const parsedPayload = args?.participantPayloadJson && args.participantPayloadJson !== '{}'
+          ? JSON.parse(args.participantPayloadJson)
+          : null
+        if (participants.includes('chat') && !parsedPayload?.chat) {
+          throw Object.assign(new Error('ROTATION_CHAT_BINDING_REQUIRED'), { code: 'ROTATION_CHAT_BINDING_REQUIRED' })
+        }
         state = 'PREPARED'
         sequence += 1
         preparedDigest = `prep-${sequence}`
+        storedStatePayload = parsedPayload
+        payloadOwnerId = parsedPayload ? ownerId : payloadOwnerId
+        payloadEpoch = parsedPayload ? epoch : payloadEpoch
         return {
           sequence,
           recordDigest: `dig-${sequence}`,
@@ -349,23 +394,145 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
         }
         calls.push('finalize')
         state = 'FINALIZED'
+        cleanupStatus = 'PENDING'
+        cleanupPendingParticipants = [...participants]
+        cleanupCompletedParticipants = []
         sequence += 1
-        return { sequence, recordDigest: `dig-${sequence}`, finalized: true, decisionDirection }
+        return {
+          sequence,
+          recordDigest: `dig-${sequence}`,
+          finalized: true,
+          blocked: true,
+          decisionDirection,
+          cleanupStatus,
+          cleanupPendingParticipants: [...cleanupPendingParticipants],
+          cleanupCompletedParticipants: [],
+        }
       },
       cleanupRotationRetired: async () => {
         if (state !== 'FINALIZED') {
           throw Object.assign(new Error('ROTATION_CLEANUP_BEFORE_FINALIZED'), { code: 'ROTATION_CLEANUP_BEFORE_FINALIZED' })
         }
         calls.push('cleanup')
-        return { cleaned: true }
+        if (participants.includes('kanata-sqlite') && !cleanupCompletedParticipants.includes('kanata-sqlite')) {
+          cleanupCompletedParticipants.push('kanata-sqlite')
+          cleanupPendingParticipants = participants.filter(p => !cleanupCompletedParticipants.includes(p))
+          cleanupStatus = cleanupPendingParticipants.length === 0 ? 'COMPLETE' : 'PENDING'
+          sequence += 1
+        }
+        return {
+          cleaned: true,
+          blocked: cleanupStatus === 'PENDING',
+          cleanupStatus,
+          cleanupPendingParticipants: [...cleanupPendingParticipants],
+          cleanupCompletedParticipants: [...cleanupCompletedParticipants],
+        }
+      },
+      confirmRotationCleanup: async args => {
+        if (state !== 'FINALIZED') {
+          throw Object.assign(new Error('CAS_STATE_DRIFT'), { code: 'CAS_STATE_DRIFT' })
+        }
+        if (args.txnId !== txnId || args.ownerId !== ownerId || Number(args.epoch) !== epoch) {
+          throw Object.assign(new Error('CAS_OWNER_OR_EPOCH_MISMATCH'), { code: 'CAS_OWNER_OR_EPOCH_MISMATCH' })
+        }
+        const incoming = Array.isArray(args.completedParticipants) ? args.completedParticipants : []
+        if (incoming.length === 0 || incoming.some(p => !participants.includes(p))) {
+          throw Object.assign(new Error('CAS_CLEANUP_PARTICIPANT_INVALID'), { code: 'CAS_CLEANUP_PARTICIPANT_INVALID' })
+        }
+        calls.push(`confirmCleanup:${incoming.join(',')}`)
+        for (const p of incoming) {
+          if (!cleanupCompletedParticipants.includes(p)) cleanupCompletedParticipants.push(p)
+        }
+        cleanupPendingParticipants = participants.filter(p => !cleanupCompletedParticipants.includes(p))
+        cleanupStatus = cleanupPendingParticipants.length === 0 ? 'COMPLETE' : 'PENDING'
+        sequence += 1
+        return {
+          confirmed: true,
+          blocked: cleanupStatus === 'PENDING',
+          ready: cleanupStatus === 'COMPLETE',
+          cleanupStatus,
+          cleanupPendingParticipants: [...cleanupPendingParticipants],
+          cleanupCompletedParticipants: [...cleanupCompletedParticipants],
+          sequence,
+          recordDigest: `dig-${sequence}`,
+        }
+      },
+      readRotationRecoveryMaterial: async args => {
+        if (args?.txnId && args.txnId !== txnId) {
+          throw Object.assign(new Error('ROTATION_RECOVERY_TXN_MISMATCH'), { code: 'ROTATION_RECOVERY_TXN_MISMATCH' })
+        }
+        if (args?.ownerId && args.ownerId !== ownerId) {
+          throw Object.assign(new Error('ROTATION_RECOVERY_OWNER_MISMATCH'), { code: 'ROTATION_RECOVERY_OWNER_MISMATCH' })
+        }
+        if (args?.epoch && Number(args.epoch) !== epoch) {
+          throw Object.assign(new Error('ROTATION_RECOVERY_EPOCH_MISMATCH'), { code: 'ROTATION_RECOVERY_EPOCH_MISMATCH' })
+        }
+        const activePayload = (state === 'GATE' || abortOnly) ? storedGatePayload : storedStatePayload
+        if (!activePayload) {
+          throw Object.assign(new Error('ROTATION_RECOVERY_MATERIAL_MISSING'), { code: 'ROTATION_RECOVERY_MATERIAL_MISSING' })
+        }
+        return {
+          version: 1,
+          kind,
+          scope: scopeOf(kind),
+          txnId,
+          ownerId,
+          epoch,
+          payloadOwnerId,
+          payloadEpoch,
+          state,
+          direction: decisionDirection,
+          abortOnly,
+          cleanupStatus,
+          participants: [...participants],
+          cleanupPendingParticipants: [...cleanupPendingParticipants],
+          cleanupCompletedParticipants: [...cleanupCompletedParticipants],
+          chat: activePayload.chat || null,
+          auth: activePayload.auth || null,
+          passwords: activePayload.passwords || null,
+        }
       },
       recoverRotationAuthoritative: async () => {
         calls.push(`recover:${state}`)
+        if (state === 'FINALIZED' && cleanupStatus === 'PENDING') {
+          if (participants.includes('kanata-sqlite') && !cleanupCompletedParticipants.includes('kanata-sqlite')) {
+            cleanupCompletedParticipants.push('kanata-sqlite')
+            cleanupPendingParticipants = participants.filter(p => !cleanupCompletedParticipants.includes(p))
+            cleanupStatus = cleanupPendingParticipants.length === 0 ? 'COMPLETE' : 'PENDING'
+            sequence += 1
+          }
+          return {
+            recovered: cleanupStatus === 'COMPLETE',
+            blocked: cleanupStatus === 'PENDING',
+            state: 'FINALIZED',
+            convergedDirection: decisionDirection,
+            cleanupStatus,
+            cleanupPendingParticipants: [...cleanupPendingParticipants],
+            cleanupCompletedParticipants: [...cleanupCompletedParticipants],
+          }
+        }
         const dir = state === 'DECISION' && decisionDirection === 'target' ? 'target' : 'previous'
+        if (state === 'GATE') abortOnly = true
         state = 'FINALIZED'
         decisionDirection = dir
+        cleanupStatus = 'PENDING'
+        cleanupPendingParticipants = [...participants]
+        cleanupCompletedParticipants = []
+        if (participants.includes('kanata-sqlite')) {
+          cleanupCompletedParticipants.push('kanata-sqlite')
+          cleanupPendingParticipants = participants.filter(p => !cleanupCompletedParticipants.includes(p))
+          cleanupStatus = cleanupPendingParticipants.length === 0 ? 'COMPLETE' : 'PENDING'
+        }
         sequence += 1
-        return { recovered: true, blocked: false, state: 'FINALIZED', convergedDirection: dir }
+        return {
+          recovered: cleanupStatus === 'COMPLETE',
+          blocked: cleanupStatus === 'PENDING',
+          state: 'FINALIZED',
+          convergedDirection: dir,
+          cleanupStatus,
+          cleanupPendingParticipants: [...cleanupPendingParticipants],
+          cleanupCompletedParticipants: [...cleanupCompletedParticipants],
+        }
       },
     }
   }
@@ -482,11 +649,21 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     let t20Seq = 0
     let t20Dir = ''
     let t20Prep = ''
+    let t20CleanupStatus = 'NONE'
+    let t20Participants = []
+    let t20PendingCleanup = []
+    let t20DoneCleanup = []
+    let t20Payload = null
     const nativeBridge = {
       probeState: async () => ({
         initialized: true,
-        blocked: t20State !== 'FINALIZED',
-        recoveryAction: t20State === 'FINALIZED' ? 'READY' : `BLOCKED_${t20State}`,
+        blocked: t20State !== 'FINALIZED' || t20CleanupStatus === 'PENDING',
+        recoveryAction: t20State === 'FINALIZED'
+          ? (t20CleanupStatus === 'PENDING' ? 'BLOCKED_FINALIZED_CLEANUP_PENDING' : 'READY')
+          : `BLOCKED_${t20State}`,
+        reasonCode: t20State === 'FINALIZED'
+          ? (t20CleanupStatus === 'PENDING' ? 'ROTATION_CLEANUP_PENDING' : 'FINALIZED')
+          : t20State,
         state: t20State,
         kind: t20Kind,
         scope: t20Kind === 'kanata-master-password-rotation' ? 'master-password-rotation-v1' : 'kanata-portable-v1',
@@ -497,16 +674,27 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
         decisionDirection: t20Dir,
         preparedDigest: t20Prep,
         recordDigest: `dig-${t20Seq}`,
+        cleanupStatus: t20CleanupStatus,
+        cleanupPendingParticipants: [...t20PendingCleanup],
+        cleanupCompletedParticipants: [...t20DoneCleanup],
       }),
       beginRotationGateAndDrain: async args => {
         nativeCalls.push('gate')
         t20State = 'GATE'; t20Kind = 'kanata-master-password-rotation'
         t20TxnId = args.txnId; t20Owner = args.ownerId; t20Epoch = args.epoch
         t20Seq += 1; t20Dir = ''; t20Prep = ''
+        t20CleanupStatus = 'NONE'
+        t20Participants = [...new Set(args.participants || ['auth', 'passwords', 'chat', 'kanata-sqlite'])]
+        t20PendingCleanup = []; t20DoneCleanup = []
         return { ...args, sequence: t20Seq, recordDigest: `dig-${t20Seq}` }
       },
-      prepareRotationTransaction: async () => {
+      prepareRotationTransaction: async args => {
         nativeCalls.push('prepare')
+        t20Payload = JSON.parse(args.participantPayloadJson)
+        expect(t20Payload.chat.hasPreviousHeader).toBe(true)
+        expect(t20Payload.chat.hasTargetHeader).toBe(true)
+        expect(t20Payload.chat.previousArchiveKeys).toHaveLength(4)
+        expect(t20Payload.chat.targetArchiveKeys).toHaveLength(4)
         t20State = 'PREPARED'; t20Seq += 1; t20Prep = 'prep-4'
         return {
           sequence: t20Seq, recordDigest: `dig-${t20Seq}`, preparedDigest: t20Prep,
@@ -524,13 +712,51 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
       finalizeRotationTransaction: async () => {
         nativeCalls.push('finalize')
         t20State = 'FINALIZED'; t20Seq += 1
-        return { sequence: t20Seq, recordDigest: `dig-${t20Seq}`, finalized: true, decisionDirection: t20Dir }
+        t20CleanupStatus = 'PENDING'; t20PendingCleanup = [...t20Participants]; t20DoneCleanup = []
+        return {
+          sequence: t20Seq,
+          recordDigest: `dig-${t20Seq}`,
+          finalized: true,
+          blocked: true,
+          decisionDirection: t20Dir,
+          cleanupStatus: t20CleanupStatus,
+        }
       },
-      cleanupRotationRetired: async () => { nativeCalls.push('cleanup'); return { cleaned: true } },
+      cleanupRotationRetired: async () => {
+        nativeCalls.push('cleanup')
+        t20DoneCleanup.push('kanata-sqlite')
+        t20PendingCleanup = t20Participants.filter(p => !t20DoneCleanup.includes(p))
+        t20CleanupStatus = t20PendingCleanup.length === 0 ? 'COMPLETE' : 'PENDING'
+        return { cleaned: true, blocked: t20CleanupStatus === 'PENDING', cleanupStatus: t20CleanupStatus }
+      },
+      confirmRotationCleanup: async args => {
+        nativeCalls.push('confirmCleanup')
+        for (const p of args.completedParticipants || []) {
+          if (!t20DoneCleanup.includes(p)) t20DoneCleanup.push(p)
+        }
+        t20PendingCleanup = t20Participants.filter(p => !t20DoneCleanup.includes(p))
+        t20CleanupStatus = t20PendingCleanup.length === 0 ? 'COMPLETE' : 'PENDING'
+        t20Seq += 1
+        return {
+          confirmed: true,
+          blocked: t20CleanupStatus === 'PENDING',
+          ready: t20CleanupStatus === 'COMPLETE',
+          cleanupStatus: t20CleanupStatus,
+        }
+      },
+      readRotationRecoveryMaterial: async () => ({
+        version: 1,
+        txnId: t20TxnId,
+        ownerId: t20Owner,
+        epoch: t20Epoch,
+        chat: t20Payload?.chat || null,
+        auth: t20Payload?.auth || null,
+        passwords: t20Payload?.passwords || null,
+      }),
       recoverRotationAuthoritative: async () => {
         nativeCalls.push('recover')
         t20State = 'FINALIZED'; t20Seq += 1
-        return { recovered: true, decisionDirection: t20Dir || 'previous' }
+        return { recovered: t20CleanupStatus === 'COMPLETE', blocked: t20CleanupStatus === 'PENDING', decisionDirection: t20Dir || 'previous' }
       },
     }
 
@@ -545,7 +771,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     expect(res.finalized).toBe(true)
     expect(res.cleanupErrors).toEqual([])
     expect(phases).toEqual(['GATE', 'PREPARED', 'DECISION', 'FINALIZED', 'CLEANUP', 'OPEN'])
-    expect(nativeCalls).toEqual(['gate', 'prepare', 'decision', 'apply', 'finalize', 'cleanup'])
+    expect(nativeCalls).toEqual(['gate', 'prepare', 'decision', 'apply', 'finalize', 'cleanup', 'confirmCleanup'])
     expect(res.slots['kanata-sqlite'].metadata.dekFingerprintBefore).toBe(res.slots['kanata-sqlite'].metadata.dekFingerprintAfter)
 
     // Temporary target slots & tx record must be cleaned up after FINALIZED.
@@ -880,78 +1106,16 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
 
   it('T16: Bridge 回调丢失（无回应/抛错）后可通过幂等冷启动恢复收敛', async () => {
     const { auth, access } = await seedFullProtectedWorld({ withArchives: false })
-    let nativePhase = 'FINALIZED'
-    let nativeKind = 'genesis'
-    let txnId = 'genesis-init'
-    let ownerId = 'system-init'
-    let epoch = 0
-    let sequence = 0
-    let decisionDirection = ''
-    let preparedDigest = ''
+    const flakyBridge = createStrictNativeBridgeMock()
     let applyDropOnce = true
-    const flakyBridge = {
-      probeState: async () => ({
-        initialized: true,
-        blocked: nativePhase !== 'FINALIZED',
-        recoveryAction: nativePhase === 'FINALIZED' ? 'READY' : `BLOCKED_${nativePhase}`,
-        state: nativePhase,
-        kind: nativeKind,
-        scope: nativeKind === 'kanata-master-password-rotation' ? 'master-password-rotation-v1' : 'kanata-portable-v1',
-        txnId,
-        ownerId,
-        epoch,
-        sequence,
-        decisionDirection,
-        preparedDigest,
-        recordDigest: `d${sequence}`,
-      }),
-      beginRotationGateAndDrain: async args => {
-        nativePhase = 'GATE'
-        nativeKind = 'kanata-master-password-rotation'
-        txnId = args.txnId
-        ownerId = args.ownerId
-        epoch = args.epoch
-        sequence += 1
-        decisionDirection = ''
-        preparedDigest = ''
-        return { ...args, sequence, recordDigest: `d${sequence}` }
-      },
-      prepareRotationTransaction: async () => {
-        nativePhase = 'PREPARED'
-        sequence += 1
-        preparedDigest = 'p4'
-        return {
-          sequence, recordDigest: `d${sequence}`, preparedDigest,
-          previousGenerationId: 'g1', targetGenerationId: 'g2',
-          dekFingerprintBefore: '11'.repeat(32), dekFingerprintAfter: '11'.repeat(32),
-          targetEnvelopeSha256Hex: '22'.repeat(32),
-        }
-      },
-      commitRotationDecision: async args => {
-        nativePhase = 'DECISION'
-        decisionDirection = args.direction || 'target'
-        sequence += 1
-        return { sequence, recordDigest: `d${sequence}`, decisionDirection }
-      },
-      applyRotationTarget: async () => {
-        if (applyDropOnce) {
-          applyDropOnce = false
-          // Native applied, but Bridge callback dropped before returning to JS!
-          throw Object.assign(new Error('BRIDGE_CALLBACK_LOST'), { code: 'BRIDGE_CALLBACK_LOST' })
-        }
-        return { applied: true }
-      },
-      finalizeRotationTransaction: async () => {
-        nativePhase = 'FINALIZED'
-        sequence += 1
-        return { sequence, recordDigest: `d${sequence}`, finalized: true, decisionDirection }
-      },
-      recoverRotationAuthoritative: async () => {
-        nativePhase = 'FINALIZED'
-        sequence += 1
-        return { recovered: true, direction: decisionDirection || 'target', convergedDirection: decisionDirection || 'target' }
-      },
-      cleanupRotationRetired: async () => ({ cleaned: true }),
+    const origApply = flakyBridge.applyRotationTarget
+    flakyBridge.applyRotationTarget = async args => {
+      await origApply(args)
+      if (applyDropOnce) {
+        applyDropOnce = false
+        throw Object.assign(new Error('BRIDGE_CALLBACK_LOST'), { code: 'BRIDGE_CALLBACK_LOST' })
+      }
+      return { applied: true }
     }
 
     const coord = buildCoordinator(auth, access, flakyBridge)
@@ -1217,15 +1381,22 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
         ...baseNative,
         state: 'FINALIZED',
         blocked: false,
+        recoveryAction: 'READY',
         txnId: 'newer-txn-999',
         epoch: baseNative.epoch + 1,
         decisionDirection: 'target',
+        cleanupStatus: 'COMPLETE',
+        cleanupPendingParticipants: [],
+        cleanupCompletedParticipants: ['auth', 'passwords', 'chat', 'kanata-sqlite'],
         headRecord: {
           ...baseNative.headRecord,
           state: 'FINALIZED',
           txnId: 'newer-txn-999',
           epoch: baseNative.epoch + 1,
           decisionDirection: 'target',
+          cleanupStatus: 'COMPLETE',
+          cleanupPendingParticipants: [],
+          cleanupCompletedParticipants: ['auth', 'passwords', 'chat', 'kanata-sqlite'],
         },
       },
       expectedReason: 'CROSS_LAYER_TXN_ID_MISMATCH',
@@ -1412,8 +1583,30 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     const hist = await finalKanata.readHistory({ worldId, conversationId, limit: 50 })
     expect(hist.messages).toHaveLength(50)
 
-    // Repeated cold-start / idempotent cleanup NEVER deletes any valid target archive!
-    await finalKanata.cleanupPasswordRotation({ direction: 'target', password: NEW_PWD, slot: null })
+    // Calling cleanupPasswordRotation without an authoritative slot/binding MUST fail closed (R3-01).
+    await expect(finalKanata.cleanupPasswordRotation({ direction: 'target', password: NEW_PWD, slot: null }))
+      .rejects.toMatchObject({ code: 'KANATA_ROTATION_BINDING_MISSING' })
+    expect([...env.files.keys()].filter(k => k.startsWith(KANATA_ARCHIVE_DIRECTORY)).sort()).toEqual(targetArchivePaths)
+
+    // Repeated cold-start / idempotent recovery & cleanup with authoritative Native binding NEVER deletes valid target archives!
+    const mat = await nativeStateMachine.readRotationRecoveryMaterial({
+      txnId: (await nativeStateMachine.probeState()).txnId,
+      ownerId: (await nativeStateMachine.probeState()).ownerId,
+      epoch: (await nativeStateMachine.probeState()).epoch,
+    })
+    await finalKanata.cleanupPasswordRotation({
+      direction: 'target',
+      password: NEW_PWD,
+      slot: {
+        participantId: 'chat',
+        targetDigest: mat.chat.targetDigest,
+        metadata: {
+          hasTargetHeader: mat.chat.hasTargetHeader,
+          targetIdentityDigest: mat.chat.targetIdentityDigest,
+          targetArchiveKeys: mat.chat.targetArchiveKeys,
+        },
+      },
+    })
     setActivePinia(createPinia())
     const coldAuth2 = useAuthStore()
     coldAuth2.setNativeRotationBridge(nativeStateMachine)
@@ -1439,7 +1632,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
       abortOnly: false,
     }
 
-    // 1. JS absent + Native FINALIZED + blocked: true -> CONFLICT_BLOCKED (never RECOVER_PREVIOUS_NATIVE_ONLY).
+    // 1. JS absent + Native FINALIZED + cleanupStatus COMPLETE + blocked: true -> CONFLICT_BLOCKED.
     const p1 = await probeMasterPasswordRotation({
       throwOnCorrupt: false,
       nativeBridge: {
@@ -1447,12 +1640,30 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
           ...baseHeader,
           state: 'FINALIZED',
           decisionDirection: 'previous',
+          cleanupStatus: 'COMPLETE',
+          cleanupPendingParticipants: [],
+          cleanupCompletedParticipants: ['auth', 'passwords', 'chat', 'kanata-sqlite'],
           blocked: true,
         }),
       },
     })
     expect(p1.conflict).toBe(true)
     expect(p1.reasonCode).toBe('NATIVE_FINALIZED_BLOCKED')
+
+    // 1b. Native FINALIZED missing cleanupStatus -> fail closed with NATIVE_CLEANUP_STATE_INVALID.
+    const p1b = await probeMasterPasswordRotation({
+      throwOnCorrupt: false,
+      nativeBridge: {
+        probeState: async () => ({
+          ...baseHeader,
+          state: 'FINALIZED',
+          decisionDirection: 'previous',
+          blocked: false,
+        }),
+      },
+    })
+    expect(p1b.conflict).toBe(true)
+    expect(p1b.reasonCode).toBe('NATIVE_CLEANUP_STATE_INVALID')
 
     // 2. Native FINALIZED(target) missing preparedDigest -> fail closed.
     const p2 = await probeMasterPasswordRotation({
@@ -1541,13 +1752,33 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     const orphanPath = `${KANATA_ARCHIVE_DIRECTORY}/${'fe'.repeat(32)}.enc`
     env.files.set(orphanPath, 'unreferenced-orphan')
 
-    // Fail-closed check: wrong password or unreadable Primary Header must NEVER delete ANY archive file!
+    // Fail-closed check: bare slot = null or unreadable Primary Header must NEVER delete ANY archive file!
     const verifyToken = writerAdmission.issueExclusiveTxToken('test-cleanup-wrong-pwd')
     try {
       await expect(kanata.cleanupPasswordRotation({
         direction: 'target',
-        password: 'WRONG-PASSWORD',
+        password: NEW_PWD,
         slot: null,
+        lease: verifyToken.token,
+      })).rejects.toMatchObject({ code: 'KANATA_ROTATION_BINDING_MISSING' })
+
+      const matSnap = await nativeStateMachine.readRotationRecoveryMaterial({
+        txnId: (await nativeStateMachine.probeState()).txnId,
+        ownerId: (await nativeStateMachine.probeState()).ownerId,
+        epoch: (await nativeStateMachine.probeState()).epoch,
+      })
+      await expect(kanata.cleanupPasswordRotation({
+        direction: 'target',
+        password: 'WRONG-PASSWORD',
+        slot: {
+          participantId: 'chat',
+          targetDigest: matSnap.chat.targetDigest,
+          metadata: {
+            hasTargetHeader: matSnap.chat.hasTargetHeader,
+            targetIdentityDigest: matSnap.chat.targetIdentityDigest,
+            targetArchiveKeys: matSnap.chat.targetArchiveKeys,
+          },
+        },
         lease: verifyToken.token,
       })).rejects.toMatchObject({ code: 'KANATA_DECRYPT_FAILED' })
     } finally {
@@ -1642,38 +1873,113 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
       },
     })).rejects.toThrow('SIGKILL_AT_NATIVE_PREPARED')
 
-    // Restore crash snapshot at Native PREPARED (previous intact + staged target archives + rotation-target.enc),
-    // and delete JS control record so RECOVER_PREVIOUS_NATIVE_ONLY executes with slot = null!
+    // Snapshot crash state at Native PREPARED -> update bridge snapshot so preparedBridge reflects strict Native-only contract.
     env.files.clear(); for (const [k, v] of snapFiles) env.files.set(k, v)
     env.preferences.clear(); for (const [k, v] of snapPrefs) env.preferences.set(k, v)
     env.preferences.delete(STORAGE_KEYS.masterPasswordRotationTx)
     expect(env.files.has(KANATA_ROTATION_TARGET_PATH)).toBe(true)
+    const snapMat = await nativeStateMachine.readRotationRecoveryMaterial({
+      txnId: snapNative.txnId,
+      ownerId: snapNative.ownerId,
+      epoch: snapNative.epoch,
+    })
     let preparedNative = snapNative
+    let prepCleanupStatus = 'NONE'
+    const prepParticipants = ['auth', 'passwords', 'chat', 'kanata-sqlite']
+    let prepPending = []
+    let prepDone = []
     const preparedBridge = {
       probeState: async () => preparedNative,
+      readRotationRecoveryMaterial: async args => {
+        if (args?.txnId && args.txnId !== preparedNative.txnId) {
+          throw Object.assign(new Error('ROTATION_RECOVERY_TXN_MISMATCH'), { code: 'ROTATION_RECOVERY_TXN_MISMATCH' })
+        }
+        return {
+          ...snapMat,
+          state: preparedNative.state,
+          cleanupStatus: prepCleanupStatus,
+          cleanupPendingParticipants: [...prepPending],
+          cleanupCompletedParticipants: [...prepDone],
+        }
+      },
       recoverRotationAuthoritative: async () => {
         const nextSeq = preparedNative.sequence + 1
         const nextDigest = 'fin-prev-dig'
+        if (prepPending.length === 0 && prepCleanupStatus === 'NONE') {
+          prepDone = ['kanata-sqlite']
+          prepPending = prepParticipants.filter(p => !prepDone.includes(p))
+          prepCleanupStatus = 'PENDING'
+        }
         preparedNative = {
           ...preparedNative,
-          blocked: false,
-          recoveryAction: 'READY',
-          reasonCode: 'FINALIZED',
+          blocked: prepCleanupStatus === 'PENDING',
+          recoveryAction: prepCleanupStatus === 'PENDING' ? 'BLOCKED_FINALIZED_CLEANUP_PENDING' : 'READY',
+          reasonCode: prepCleanupStatus === 'PENDING' ? 'ROTATION_CLEANUP_PENDING' : 'FINALIZED',
           state: 'FINALIZED',
           decisionDirection: 'previous',
           sequence: nextSeq,
           recordDigest: nextDigest,
+          cleanupStatus: prepCleanupStatus,
+          cleanupPendingParticipants: [...prepPending],
+          cleanupCompletedParticipants: [...prepDone],
           headRecord: {
             ...(preparedNative.headRecord || {}),
             state: 'FINALIZED',
             decisionDirection: 'previous',
             sequence: nextSeq,
             recordDigest: nextDigest,
+            cleanupStatus: prepCleanupStatus,
+            cleanupPendingParticipants: [...prepPending],
+            cleanupCompletedParticipants: [...prepDone],
           },
         }
-        return { recovered: true, blocked: false, state: 'FINALIZED', convergedDirection: 'previous' }
+        return {
+          recovered: prepCleanupStatus === 'COMPLETE',
+          blocked: prepCleanupStatus === 'PENDING',
+          state: 'FINALIZED',
+          convergedDirection: 'previous',
+          cleanupStatus: prepCleanupStatus,
+        }
       },
-      cleanupRotationRetired: async () => ({ cleaned: true }),
+      cleanupRotationRetired: async () => ({
+        cleaned: true,
+        blocked: prepCleanupStatus === 'PENDING',
+        cleanupStatus: prepCleanupStatus,
+      }),
+      confirmRotationCleanup: async args => {
+        for (const p of args.completedParticipants || []) {
+          if (!prepDone.includes(p)) prepDone.push(p)
+        }
+        prepPending = prepParticipants.filter(p => !prepDone.includes(p))
+        prepCleanupStatus = prepPending.length === 0 ? 'COMPLETE' : 'PENDING'
+        const nextSeq = preparedNative.sequence + 1
+        const nextDigest = 'fin-prev-dig-done'
+        preparedNative = {
+          ...preparedNative,
+          blocked: prepCleanupStatus === 'PENDING',
+          recoveryAction: prepCleanupStatus === 'COMPLETE' ? 'READY' : 'BLOCKED_FINALIZED_CLEANUP_PENDING',
+          reasonCode: prepCleanupStatus === 'COMPLETE' ? 'FINALIZED' : 'ROTATION_CLEANUP_PENDING',
+          sequence: nextSeq,
+          recordDigest: nextDigest,
+          cleanupStatus: prepCleanupStatus,
+          cleanupPendingParticipants: [...prepPending],
+          cleanupCompletedParticipants: [...prepDone],
+          headRecord: {
+            ...(preparedNative.headRecord || {}),
+            sequence: nextSeq,
+            recordDigest: nextDigest,
+            cleanupStatus: prepCleanupStatus,
+            cleanupPendingParticipants: [...prepPending],
+            cleanupCompletedParticipants: [...prepDone],
+          },
+        }
+        return {
+          confirmed: true,
+          blocked: prepCleanupStatus === 'PENDING',
+          ready: prepCleanupStatus === 'COMPLETE',
+          cleanupStatus: prepCleanupStatus,
+        }
+      },
     }
     const targetPaths = [...env.files.keys()]
       .filter(k => k.startsWith(KANATA_ARCHIVE_DIRECTORY) && !prevArchivePaths.includes(k))

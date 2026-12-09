@@ -49,6 +49,9 @@ public final class KanataM6KillableWorkerService extends Service {
     public static final String STAGE_E2E_AFTER_FINALIZED_BEFORE_GC = "E2E_AFTER_FINALIZED_BEFORE_GC";
     public static final String ACTION_M604_ROTATION_SIGKILL = "com.yubin.formyself.M604_ROTATION_SIGKILL";
     public static final String EXTRA_NEW_MASTER_PASSWORD = "newMasterPassword";
+    public static final String EXTRA_PARTICIPANTS = "participants";
+    public static final String EXTRA_CHAT_PREGATE_JSON = "chatPreGateJson";
+    public static final String EXTRA_PARTICIPANT_PAYLOAD_JSON = "participantPayloadJson";
     public static final String STAGE_M604_AFTER_GATE = "M604_AFTER_GATE";
     public static final String STAGE_M604_AFTER_WAL_CHECKPOINT_BEFORE_PREPARED = "M604_AFTER_WAL_CHECKPOINT_BEFORE_PREPARED";
     public static final String STAGE_M604_AFTER_PREPARED = "M604_AFTER_PREPARED";
@@ -976,6 +979,15 @@ public final class KanataM6KillableWorkerService extends Service {
             final String newMasterPassword = intent.getStringExtra(EXTRA_NEW_MASTER_PASSWORD);
             final String pauseStage = intent.getStringExtra(EXTRA_PAUSE_STAGE);
             final String ownerId = intent.getStringExtra(EXTRA_OWNER_ID);
+            final String[] rawParticipants = intent.getStringArrayExtra(EXTRA_PARTICIPANTS);
+            final String chatPreGateJson = intent.getStringExtra(EXTRA_CHAT_PREGATE_JSON);
+            final String rawParticipantPayload = intent.getStringExtra(EXTRA_PARTICIPANT_PAYLOAD_JSON);
+            final java.util.List<String> participants = (rawParticipants != null && rawParticipants.length > 0)
+                    ? java.util.Arrays.asList(rawParticipants)
+                    : java.util.Collections.singletonList("kanata-sqlite");
+            final String participantPayloadJson = (rawParticipantPayload != null && !rawParticipantPayload.trim().isEmpty())
+                    ? rawParticipantPayload
+                    : "{}";
             new Thread(() -> {
                 File controlRoot = new File(controlRootPath);
                 try {
@@ -1007,7 +1019,8 @@ public final class KanataM6KillableWorkerService extends Service {
                     KanataDurableTxControl.ControlRecord gated = KanataM6RestoreBridgePlugin.executeBeginRotationGateAndDrain(
                             getApplicationContext(), controlRoot, txnId, ownerId, cur.epoch + 1L,
                             cur.sequence, cur.recordDigest,
-                            java.util.Arrays.asList("passwords", "chat", "auth", "kanata-sqlite"),
+                            participants,
+                            chatPreGateJson,
                             kb, KanataDurableTxControl.FaultInjector.NONE);
                     if (STAGE_M604_AFTER_GATE.equals(pauseStage)) {
                         signalReadyAndHoldForSigkill(workDir, taskId, pauseStage, null,
@@ -1030,7 +1043,7 @@ public final class KanataM6KillableWorkerService extends Service {
                         JSONObject prep = KanataM6RestoreBridgePlugin.executePrepareRotationTransaction(
                                 getApplicationContext(), controlRoot, gated.txnId, gated.ownerId, gated.epoch,
                                 gated.sequence, gated.recordDigest, oldMasterPassword, newMasterPassword,
-                                "{}", kb, KanataDurableTxControl.FaultInjector.NONE);
+                                participantPayloadJson, kb, KanataDurableTxControl.FaultInjector.NONE);
                         if (STAGE_M604_AFTER_PREPARED.equals(pauseStage)) {
                             signalReadyAndHoldForSigkill(workDir, taskId, pauseStage, null,
                                     new JSONObject().put("txnId", gated.txnId)

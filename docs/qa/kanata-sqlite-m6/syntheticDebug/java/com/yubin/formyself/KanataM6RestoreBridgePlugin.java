@@ -22,7 +22,11 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -46,6 +50,8 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
     private static final AtomicBoolean TEST_FAIL_NEXT_VERIFY_APPLY = new AtomicBoolean(false);
     private static volatile Runnable TEST_AFTER_DRAIN_BEFORE_GATE_HOOK = null;
     private static volatile KanataDurableTxControl.FaultInjector TEST_GATE_FAULT_INJECTOR =
+            KanataDurableTxControl.FaultInjector.NONE;
+    private static volatile KanataDurableTxControl.FaultInjector TEST_CLEANUP_CONFIRM_FAULT_INJECTOR =
             KanataDurableTxControl.FaultInjector.NONE;
     private static final java.util.concurrent.CopyOnWriteArrayList<String> NATIVE_CALL_TRACE =
             new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -91,6 +97,10 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
 
     public static void setTestGateFaultInjector(KanataDurableTxControl.FaultInjector injector) {
         TEST_GATE_FAULT_INJECTOR = injector != null ? injector : KanataDurableTxControl.FaultInjector.NONE;
+    }
+
+    public static void setTestCleanupConfirmFaultInjector(KanataDurableTxControl.FaultInjector injector) {
+        TEST_CLEANUP_CONFIRM_FAULT_INJECTOR = injector != null ? injector : KanataDurableTxControl.FaultInjector.NONE;
     }
 
     public static void clearCallTrace() {
@@ -1151,6 +1161,23 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
             List<String> participants,
             KanataDurableTxControl.KeyBackend keyBackend,
             KanataDurableTxControl.FaultInjector gateFaults) throws Exception {
+        return executeBeginRotationGateAndDrain(
+                context, root, txnId, ownerId, epoch, expectedSeq, expectedDigest,
+                participants, null, keyBackend, gateFaults);
+    }
+
+    public static KanataDurableTxControl.ControlRecord executeBeginRotationGateAndDrain(
+            Context context,
+            File root,
+            String txnId,
+            String ownerId,
+            long epoch,
+            long expectedSeq,
+            String expectedDigest,
+            List<String> participants,
+            String chatPreGatePayloadJson,
+            KanataDurableTxControl.KeyBackend keyBackend,
+            KanataDurableTxControl.FaultInjector gateFaults) throws Exception {
         KanataDurableTxControl.KeyBackend kb = keyBackend != null
                 ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
         KanataDurableTxControl.FaultInjector fi = gateFaults != null
@@ -1210,11 +1237,42 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                 curPrev = KanataDurableTxControl.GenerationRegistration.absentGeneration("gen-prev-absent");
             }
 
+            String gateInputDigest = "";
+            String gatePayloadId = "";
+            boolean hasGatePayload = chatPreGatePayloadJson != null
+                    && !chatPreGatePayloadJson.trim().isEmpty()
+                    && !"{}".equals(chatPreGatePayloadJson.trim())
+                    && !"null".equalsIgnoreCase(chatPreGatePayloadJson.trim());
+            if (safeParticipants.contains("chat") && !hasGatePayload) {
+                throw new KanataDurableTxControl.TxControlException("ROTATION_CHAT_BINDING_REQUIRED",
+                        "Rotation transaction with chat participant requires pre-gate chat binding");
+            }
+            if (hasGatePayload) {
+                CanonicalParticipantPayload parsedGate = canonicalizeAndValidateRotationPayload(
+                        chatPreGatePayloadJson, txnId, ownerId, epoch, safeParticipants.contains("chat"), true);
+                JSONObject gateEnvelope = new JSONObject();
+                gateEnvelope.put("auth", parsedGate.auth != null ? parsedGate.auth : JSONObject.NULL);
+                gateEnvelope.put("chat", parsedGate.chat != null ? parsedGate.chat : JSONObject.NULL);
+                gateEnvelope.put("epoch", epoch);
+                gateEnvelope.put("kind", ROTATION_TX_KIND);
+                gateEnvelope.put("ownerId", ownerId);
+                gateEnvelope.put("participantBindingDigest", parsedGate.bindingDigest);
+                gateEnvelope.put("passwords", parsedGate.passwords != null ? parsedGate.passwords : JSONObject.NULL);
+                gateEnvelope.put("scope", ROTATION_TX_SCOPE);
+                gateEnvelope.put("txnId", txnId);
+                gateEnvelope.put("version", 1);
+                gateInputDigest = computeRotationGateChatDigest(txnId, parsedGate.bindingDigest);
+                persistenceAttempted = true;
+                gatePayloadId = KanataDurableTxControl.writeEncryptedPayload(
+                        context, root, txnId, "rotation-gate-chat", "",
+                        gateEnvelope.toString().getBytes(StandardCharsets.UTF_8), kb, fi);
+            }
+
             persistenceAttempted = true;
             return KanataDurableTxControl.compareAndSetTransition(
                     context, root, txnId, ownerId, epoch, expectedSeq, expectedDigest,
                     KanataDurableTxControl.STATE_GATE, KanataDurableTxControl.DIR_NONE,
-                    false, "", curPrev, null, activeGenId, "", "", "rotation-gate-drained",
+                    false, "", curPrev, null, activeGenId, gateInputDigest, gatePayloadId, "rotation-gate-drained",
                     ROTATION_TX_KIND, ROTATION_TX_SCOPE, safeParticipants,
                     false, 0L, kb, fi);
         } catch (Exception e) {
@@ -1229,23 +1287,411 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         }
     }
 
+    private static final class CanonicalParticipantPayload {
+        final JSONObject canonicalBinding;
+        final JSONObject chat;
+        final JSONObject auth;
+        final JSONObject passwords;
+        final String bindingDigest;
+
+        CanonicalParticipantPayload(
+                JSONObject canonicalBinding,
+                JSONObject chat,
+                JSONObject auth,
+                JSONObject passwords,
+                String bindingDigest) {
+            this.canonicalBinding = canonicalBinding;
+            this.chat = chat;
+            this.auth = auth;
+            this.passwords = passwords;
+            this.bindingDigest = bindingDigest;
+        }
+    }
+
+    private static boolean isHexSha256(String value) {
+        return value != null && value.matches("[a-f0-9]{64}");
+    }
+
+    private static JSONArray canonicalizeSortedHexArray(JSONArray raw, String errorCode) throws Exception {
+        if (raw == null) {
+            return new JSONArray();
+        }
+        TreeSet<String> sorted = new TreeSet<>();
+        for (int i = 0; i < raw.length(); i++) {
+            Object item = raw.get(i);
+            if (!(item instanceof String) || !isHexSha256((String) item)) {
+                throw new KanataDurableTxControl.TxControlException(errorCode,
+                        "Invalid SHA-256 hex entry in rotation participant binding");
+            }
+            if (!sorted.add((String) item)) {
+                throw new KanataDurableTxControl.TxControlException(errorCode,
+                        "Duplicate SHA-256 hex entry in rotation participant binding");
+            }
+        }
+        JSONArray out = new JSONArray();
+        for (String key : sorted) {
+            out.put(key);
+        }
+        return out;
+    }
+
+    private static JSONObject canonicalizeChatBinding(Object rawObj, boolean gateMode) throws Exception {
+        if (!(rawObj instanceof JSONObject)) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_CHAT_BINDING_INVALID",
+                    "Missing or malformed chat binding object");
+        }
+        JSONObject raw = (JSONObject) rawObj;
+        Object rawHasPrev = raw.opt("hasPreviousHeader");
+        Object rawHasTarget = raw.opt("hasTargetHeader");
+        if (!(rawHasPrev instanceof Boolean) || !(rawHasTarget instanceof Boolean)) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_CHAT_BINDING_INVALID",
+                    "Chat binding requires boolean hasPreviousHeader and hasTargetHeader");
+        }
+        boolean hasPrev = (Boolean) rawHasPrev;
+        boolean hasTarget = (Boolean) rawHasTarget;
+        String prevDigest = raw.isNull("previousDigest") ? "" : raw.optString("previousDigest", "");
+        String prevIdentityDigest = raw.isNull("previousIdentityDigest") ? "" : raw.optString("previousIdentityDigest", "");
+        JSONArray prevKeys = canonicalizeSortedHexArray(
+                raw.has("previousArchiveKeys") && !raw.isNull("previousArchiveKeys")
+                        ? raw.getJSONArray("previousArchiveKeys") : null,
+                "ROTATION_CHAT_ARCHIVE_KEY_INVALID");
+
+        if (hasPrev) {
+            if (!isHexSha256(prevDigest) || !isHexSha256(prevIdentityDigest)) {
+                throw new KanataDurableTxControl.TxControlException("ROTATION_CHAT_BINDING_INVALID",
+                        "Previous chat header digest and identityDigest must be valid SHA-256 hex");
+            }
+        } else {
+            if (!prevDigest.isEmpty() || !prevIdentityDigest.isEmpty() || prevKeys.length() > 0) {
+                throw new KanataDurableTxControl.TxControlException("ROTATION_CHAT_BINDING_INVALID",
+                        "Absent previous chat header must not carry digests or archive keys");
+            }
+        }
+
+        String targetDigest = raw.isNull("targetDigest") ? "" : raw.optString("targetDigest", "");
+        String targetIdentityDigest = raw.isNull("targetIdentityDigest") ? "" : raw.optString("targetIdentityDigest", "");
+        JSONArray targetKeys = canonicalizeSortedHexArray(
+                raw.has("targetArchiveKeys") && !raw.isNull("targetArchiveKeys")
+                        ? raw.getJSONArray("targetArchiveKeys") : null,
+                "ROTATION_CHAT_ARCHIVE_KEY_INVALID");
+
+        if (gateMode) {
+            if (hasTarget || !targetDigest.isEmpty() || !targetIdentityDigest.isEmpty() || targetKeys.length() > 0) {
+                throw new KanataDurableTxControl.TxControlException("ROTATION_CHAT_BINDING_INVALID",
+                        "Pre-gate chat binding must not claim target header state");
+            }
+        } else if (hasTarget) {
+            if (!isHexSha256(targetDigest) || !isHexSha256(targetIdentityDigest)) {
+                throw new KanataDurableTxControl.TxControlException("ROTATION_CHAT_BINDING_INVALID",
+                        "Target chat header digest and identityDigest must be valid SHA-256 hex");
+            }
+            if (hasPrev) {
+                if (!prevIdentityDigest.equals(targetIdentityDigest)) {
+                    throw new KanataDurableTxControl.TxControlException("ROTATION_CHAT_IDENTITY_MISMATCH",
+                            "Target chat identityDigest does not match previous chat identityDigest");
+                }
+                if (prevKeys.length() != targetKeys.length()) {
+                    throw new KanataDurableTxControl.TxControlException("ROTATION_CHAT_ARCHIVE_COUNT_MISMATCH",
+                            "Target chat archive page count does not match previous archive page count");
+                }
+            }
+        } else {
+            if (hasPrev || !targetDigest.isEmpty() || !targetIdentityDigest.isEmpty() || targetKeys.length() > 0) {
+                throw new KanataDurableTxControl.TxControlException("ROTATION_CHAT_BINDING_INVALID",
+                        "Absent target chat header cannot pair with active previous header");
+            }
+        }
+
+        JSONObject canonical = new JSONObject();
+        canonical.put("hasPreviousHeader", hasPrev);
+        canonical.put("hasTargetHeader", hasTarget);
+        canonical.put("previousArchiveKeys", prevKeys);
+        canonical.put("previousDigest", prevDigest);
+        canonical.put("previousIdentityDigest", prevIdentityDigest);
+        canonical.put("targetArchiveKeys", targetKeys);
+        canonical.put("targetDigest", targetDigest);
+        canonical.put("targetIdentityDigest", targetIdentityDigest);
+        return canonical;
+    }
+
+    private static JSONObject canonicalizeAuthBinding(Object rawObj, boolean gateMode) throws Exception {
+        if (!(rawObj instanceof JSONObject)) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_PARTICIPANT_BINDING_INVALID",
+                    "Malformed auth binding object");
+        }
+        JSONObject raw = (JSONObject) rawObj;
+        String prevDigest = raw.isNull("previousDigest") ? "" : raw.optString("previousDigest", "");
+        String targetDigest = raw.isNull("targetDigest") ? "" : raw.optString("targetDigest", "");
+        if (!prevDigest.isEmpty() && !isHexSha256(prevDigest)) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_PARTICIPANT_BINDING_INVALID",
+                    "Invalid auth previousDigest");
+        }
+        if (gateMode) {
+            if (!targetDigest.isEmpty()) {
+                throw new KanataDurableTxControl.TxControlException("ROTATION_PARTICIPANT_BINDING_INVALID",
+                        "Pre-gate auth binding must not set targetDigest");
+            }
+        } else if (!isHexSha256(targetDigest)) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_PARTICIPANT_BINDING_INVALID",
+                    "Prepared auth binding requires valid SHA-256 targetDigest");
+        }
+        JSONObject canonical = new JSONObject();
+        canonical.put("previousDigest", prevDigest);
+        canonical.put("targetDigest", targetDigest);
+        return canonical;
+    }
+
+    private static JSONObject canonicalizePasswordsBinding(Object rawObj, boolean gateMode) throws Exception {
+        if (!(rawObj instanceof JSONObject)) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_PARTICIPANT_BINDING_INVALID",
+                    "Malformed passwords binding object");
+        }
+        JSONObject raw = (JSONObject) rawObj;
+        String prevDigest = raw.isNull("previousDigest") ? "" : raw.optString("previousDigest", "");
+        String targetDigest = raw.isNull("targetDigest") ? "" : raw.optString("targetDigest", "");
+        String identityDigest = raw.isNull("identityDigest") ? "" : raw.optString("identityDigest", "");
+        if (!prevDigest.isEmpty() && !isHexSha256(prevDigest)) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_PARTICIPANT_BINDING_INVALID",
+                    "Invalid passwords previousDigest");
+        }
+        if (!identityDigest.isEmpty() && !isHexSha256(identityDigest)) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_PARTICIPANT_BINDING_INVALID",
+                    "Invalid passwords identityDigest");
+        }
+        if (gateMode) {
+            if (!targetDigest.isEmpty()) {
+                throw new KanataDurableTxControl.TxControlException("ROTATION_PARTICIPANT_BINDING_INVALID",
+                        "Pre-gate passwords binding must not set targetDigest");
+            }
+        } else if (!targetDigest.isEmpty() && !isHexSha256(targetDigest)) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_PARTICIPANT_BINDING_INVALID",
+                    "Invalid passwords targetDigest");
+        }
+        JSONObject canonical = new JSONObject();
+        canonical.put("identityDigest", identityDigest);
+        canonical.put("previousDigest", prevDigest);
+        canonical.put("targetDigest", targetDigest);
+        return canonical;
+    }
+
+    private static CanonicalParticipantPayload canonicalizeAndValidateRotationPayload(
+            String rawJson,
+            String expectedTxnId,
+            String expectedOwnerId,
+            long expectedEpoch,
+            boolean requireChat,
+            boolean gateMode) throws Exception {
+        JSONObject obj;
+        try {
+            obj = new JSONObject(rawJson);
+        } catch (Exception e) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_PARTICIPANT_BINDING_INVALID",
+                    "Malformed rotation participant binding JSON", e);
+        }
+        if (obj.optInt("version", -1) != 1) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_PARTICIPANT_BINDING_VERSION_UNSUPPORTED",
+                    "Unsupported participant binding version");
+        }
+        if (obj.has("kind") && !ROTATION_TX_KIND.equals(obj.optString("kind", ""))) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_PARTICIPANT_BINDING_INVALID",
+                    "Participant binding kind mismatch");
+        }
+        if (obj.has("scope") && !ROTATION_TX_SCOPE.equals(obj.optString("scope", ""))) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_PARTICIPANT_BINDING_INVALID",
+                    "Participant binding scope mismatch");
+        }
+        if (!expectedTxnId.equals(obj.optString("txnId", ""))
+                || !expectedOwnerId.equals(obj.optString("ownerId", ""))
+                || obj.optLong("epoch", -1L) != expectedEpoch) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_PARTICIPANT_IDENTITY_MISMATCH",
+                    "Participant binding txnId/ownerId/epoch mismatch");
+        }
+        JSONObject canonicalChat = null;
+        if (obj.has("chat") && !obj.isNull("chat")) {
+            canonicalChat = canonicalizeChatBinding(obj.get("chat"), gateMode);
+        } else if (requireChat) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_CHAT_BINDING_REQUIRED",
+                    "Rotation transaction with chat participant requires authoritative chat binding");
+        }
+        JSONObject canonicalAuth = null;
+        if (obj.has("auth") && !obj.isNull("auth")) {
+            canonicalAuth = canonicalizeAuthBinding(obj.get("auth"), gateMode);
+        }
+        JSONObject canonicalPasswords = null;
+        if (obj.has("passwords") && !obj.isNull("passwords")) {
+            canonicalPasswords = canonicalizePasswordsBinding(obj.get("passwords"), gateMode);
+        }
+        JSONObject canonical = buildCanonicalBindingObject(
+                expectedTxnId, expectedOwnerId, expectedEpoch, canonicalChat, canonicalAuth, canonicalPasswords);
+        String digest = KanataDurableTxControl.sha256Hex(canonical.toString().getBytes(StandardCharsets.UTF_8));
+        return new CanonicalParticipantPayload(canonical, canonicalChat, canonicalAuth, canonicalPasswords, digest);
+    }
+
+    private static JSONObject buildCanonicalBindingObject(
+            String txnId,
+            String ownerId,
+            long epoch,
+            JSONObject canonicalChat,
+            JSONObject canonicalAuth,
+            JSONObject canonicalPasswords) throws Exception {
+        JSONObject canonical = new JSONObject();
+        if (canonicalAuth != null) {
+            canonical.put("auth", canonicalAuth);
+        }
+        if (canonicalChat != null) {
+            canonical.put("chat", canonicalChat);
+        }
+        canonical.put("epoch", epoch);
+        canonical.put("ownerId", ownerId);
+        if (canonicalPasswords != null) {
+            canonical.put("passwords", canonicalPasswords);
+        }
+        canonical.put("txnId", txnId);
+        canonical.put("version", 1);
+        return canonical;
+    }
+
+    private static String computeRotationGateChatDigest(String txnId, String bindingDigest) throws Exception {
+        return KanataDurableTxControl.sha256Hex(
+                ("ForMyself/RotationGateChat/v1\0" + txnId + "\0" + bindingDigest).getBytes(StandardCharsets.UTF_8));
+    }
+
     private static String computeRotationInputDigest(
             String txnId,
             String prevGenId,
             String targetGenId,
-            String recoveryVerifierDigest) throws Exception {
-        return KanataDurableTxControl.sha256Hex(
-                ("ForMyself/RotationPrepared/v1\0" + txnId + "\0" + prevGenId + "\0"
-                        + targetGenId + "\0" + recoveryVerifierDigest).getBytes(StandardCharsets.UTF_8));
+            String recoveryVerifierDigest,
+            String participantBindingDigest) throws Exception {
+        String raw = "ForMyself/RotationPrepared/v1\0" + txnId + "\0" + prevGenId + "\0"
+                + targetGenId + "\0" + recoveryVerifierDigest;
+        if (participantBindingDigest != null && !participantBindingDigest.isEmpty()) {
+            raw = raw + "\0" + participantBindingDigest;
+        }
+        return KanataDurableTxControl.sha256Hex(raw.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static JSONObject readAndVerifyRotationPayloadLocked(
+            Context context,
+            File root,
+            KanataDurableTxControl.ControlRecord rec,
+            KanataDurableTxControl.KeyBackend kb) throws Exception {
+        if (rec == null) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_RECOVERY_MATERIAL_MISSING",
+                    "Missing rotation control record");
+        }
+        boolean requireChat = rec.participants.contains("chat");
+        boolean gatePayloadMode = KanataDurableTxControl.STATE_GATE.equals(rec.state) || rec.abortOnly;
+        String expectedRole = gatePayloadMode ? "rotation-gate-chat" : "rotation-state";
+        if (rec.payloadId == null || rec.payloadId.isEmpty() || rec.inputDigest == null || rec.inputDigest.isEmpty()) {
+            if (!requireChat && rec.payloadId.isEmpty()) {
+                return null;
+            }
+            throw new KanataDurableTxControl.TxControlException("ROTATION_RECOVERY_MATERIAL_MISSING",
+                    "Authoritative rotation recovery payload missing");
+        }
+        if (rec.payloadOwnerId == null || rec.payloadOwnerId.isEmpty() || rec.payloadEpoch <= 0L) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_RECOVERY_BINDING_CORRUPT",
+                    "Missing authoritative payloadOwnerId/payloadEpoch on rotation control record");
+        }
+        String expectedGenId = gatePayloadMode
+                ? ""
+                : (rec.targetGeneration != null ? rec.targetGeneration.generationId : "");
+        byte[] plain = KanataDurableTxControl.readEncryptedPayload(
+                context, root, rec.payloadId, rec.txnId, expectedRole, expectedGenId, kb,
+                KanataDurableTxControl.FaultInjector.NONE);
+        JSONObject payloadObj;
+        try {
+            payloadObj = new JSONObject(new String(plain, StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_RECOVERY_MATERIAL_CORRUPT",
+                    "Malformed decrypted rotation payload JSON", e);
+        }
+        if (payloadObj.optInt("version", -1) != 1
+                || !ROTATION_TX_KIND.equals(payloadObj.optString("kind", ""))
+                || !ROTATION_TX_SCOPE.equals(payloadObj.optString("scope", ""))
+                || !rec.txnId.equals(payloadObj.optString("txnId", ""))
+                || !rec.payloadOwnerId.equals(payloadObj.optString("ownerId", ""))
+                || payloadObj.optLong("epoch", -1L) != rec.payloadEpoch) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_RECOVERY_IDENTITY_MISMATCH",
+                    "Decrypted rotation payload failed txnId/ownerId/epoch/scope verification");
+        }
+        JSONObject chat = payloadObj.has("chat") && !payloadObj.isNull("chat")
+                ? canonicalizeChatBinding(payloadObj.get("chat"), gatePayloadMode) : null;
+        if (requireChat && chat == null) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_CHAT_BINDING_REQUIRED",
+                    "Decrypted rotation payload missing required chat binding");
+        }
+        JSONObject auth = payloadObj.has("auth") && !payloadObj.isNull("auth")
+                ? canonicalizeAuthBinding(payloadObj.get("auth"), gatePayloadMode) : null;
+        JSONObject passwords = payloadObj.has("passwords") && !payloadObj.isNull("passwords")
+                ? canonicalizePasswordsBinding(payloadObj.get("passwords"), gatePayloadMode) : null;
+
+        JSONObject canonicalBinding = buildCanonicalBindingObject(
+                rec.txnId, rec.payloadOwnerId, rec.payloadEpoch, chat, auth, passwords);
+        String recomputedBindingDigest = KanataDurableTxControl.sha256Hex(
+                canonicalBinding.toString().getBytes(StandardCharsets.UTF_8));
+        String storedBindingDigest = payloadObj.optString("participantBindingDigest", "");
+        if (!storedBindingDigest.isEmpty() && !recomputedBindingDigest.equals(storedBindingDigest)) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_RECOVERY_DIGEST_MISMATCH",
+                    "Decrypted participantBindingDigest mismatch");
+        }
+        String effectiveBindingDigest = storedBindingDigest.isEmpty()
+                ? (chat == null && auth == null && passwords == null ? "" : recomputedBindingDigest)
+                : storedBindingDigest;
+        if (gatePayloadMode) {
+            if (!recomputedBindingDigest.equals(storedBindingDigest)) {
+                throw new KanataDurableTxControl.TxControlException("ROTATION_RECOVERY_DIGEST_MISMATCH",
+                        "Gate chat binding digest mismatch");
+            }
+            String expectedInput = computeRotationGateChatDigest(rec.txnId, recomputedBindingDigest);
+            if (!expectedInput.equals(rec.inputDigest)) {
+                throw new KanataDurableTxControl.TxControlException("ROTATION_RECOVERY_INPUT_DIGEST_MISMATCH",
+                        "Gate inputDigest drifted from encrypted chat binding");
+            }
+        } else {
+            String prevGenId = rec.previousGeneration != null ? rec.previousGeneration.generationId : "";
+            String targetGenId = rec.targetGeneration != null ? rec.targetGeneration.generationId : "";
+            if (!prevGenId.equals(payloadObj.optString("previousGenerationId", ""))
+                    || !targetGenId.equals(payloadObj.optString("targetGenerationId", ""))) {
+                throw new KanataDurableTxControl.TxControlException("ROTATION_RECOVERY_GENERATION_MISMATCH",
+                        "Payload generation IDs do not match authoritative ControlRecord");
+            }
+            String storedVerifierDigest = payloadObj.optString("recoveryVerifierDigest", "");
+            if (!isHexSha256(storedVerifierDigest)) {
+                throw new KanataDurableTxControl.TxControlException("ROTATION_RECOVERY_MATERIAL_CORRUPT",
+                        "Missing recoveryVerifierDigest in rotation payload");
+            }
+            String expectedInput = computeRotationInputDigest(
+                    rec.txnId, prevGenId, targetGenId, storedVerifierDigest, effectiveBindingDigest);
+            if (!expectedInput.equals(rec.inputDigest)) {
+                throw new KanataDurableTxControl.TxControlException("ROTATION_RECOVERY_INPUT_DIGEST_MISMATCH",
+                        "Rotation inputDigest drifted from decrypted payload binding");
+            }
+        }
+        JSONObject verified = new JSONObject();
+        verified.put("participantBindingDigest", effectiveBindingDigest);
+        verified.put("recoveryVerifierDigest", payloadObj.optString("recoveryVerifierDigest", ""));
+        verified.put("chat", chat != null ? chat : JSONObject.NULL);
+        verified.put("auth", auth != null ? auth : JSONObject.NULL);
+        verified.put("passwords", passwords != null ? passwords : JSONObject.NULL);
+        return verified;
     }
 
     private static void verifyTargetRecoveryVerifierBinding(
+            Context context,
             File root,
-            KanataDurableTxControl.ControlRecord rec) throws Exception {
+            KanataDurableTxControl.ControlRecord rec,
+            KanataDurableTxControl.KeyBackend kb) throws Exception {
         String prevGenId = rec.previousGeneration != null ? rec.previousGeneration.generationId : "";
         String targetGenId = rec.targetGeneration != null ? rec.targetGeneration.generationId : "";
         String actualDigest = KanataM6GenerationStore.targetRecoveryVerifierDigestHex(root, rec.txnId);
-        String expectedInput = computeRotationInputDigest(rec.txnId, prevGenId, targetGenId, actualDigest);
+        String bindingDigest = "";
+        JSONObject payloadVerified = readAndVerifyRotationPayloadLocked(context, root, rec, kb);
+        if (payloadVerified != null) {
+            bindingDigest = payloadVerified.optString("participantBindingDigest", "");
+        }
+        String expectedInput = computeRotationInputDigest(
+                rec.txnId, prevGenId, targetGenId, actualDigest, bindingDigest);
         if (!expectedInput.equals(rec.inputDigest)) {
             throw new KanataDurableTxControl.TxControlException("RECOVERY_VERIFIER_DIGEST_MISMATCH",
                     "Target recovery verifier digest drifted from PREPARED inputDigest binding");
@@ -1295,6 +1741,39 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
             throw new KanataDurableTxControl.TxControlException("CAS_OWNER_EPOCH_MISMATCH",
                     "Competing owner, stale epoch, or mismatched CAS cursor rejected before rotation PREPARE");
         }
+        boolean requireChatBinding = st.headRecord.participants.contains("chat");
+        boolean hasParticipantPayload = participantPayloadJson != null
+                && !participantPayloadJson.trim().isEmpty()
+                && !"{}".equals(participantPayloadJson.trim())
+                && !"null".equalsIgnoreCase(participantPayloadJson.trim());
+        CanonicalParticipantPayload parsedBinding = null;
+        if (requireChatBinding || hasParticipantPayload) {
+            if (!hasParticipantPayload) {
+                throw new KanataDurableTxControl.TxControlException("ROTATION_CHAT_BINDING_REQUIRED",
+                        "Prepared rotation with chat participant requires participantPayloadJson");
+            }
+            parsedBinding = canonicalizeAndValidateRotationPayload(
+                    participantPayloadJson, txnId, ownerId, epoch, requireChatBinding, false);
+        }
+        if (st.headRecord.payloadId != null && !st.headRecord.payloadId.isEmpty()) {
+            JSONObject gateVerified = readAndVerifyRotationPayloadLocked(context, root, st.headRecord, kb);
+            JSONObject gateChat = gateVerified != null ? gateVerified.optJSONObject("chat") : null;
+            if (requireChatBinding && gateChat == null) {
+                throw new KanataDurableTxControl.TxControlException("ROTATION_CHAT_BINDING_REQUIRED",
+                        "GATE rotation record lacks authoritative chat binding");
+            }
+            if (gateChat != null && parsedBinding != null && parsedBinding.chat != null) {
+                boolean prevMatch = gateChat.optBoolean("hasPreviousHeader") == parsedBinding.chat.optBoolean("hasPreviousHeader")
+                        && gateChat.optString("previousDigest", "").equals(parsedBinding.chat.optString("previousDigest", ""))
+                        && gateChat.optString("previousIdentityDigest", "").equals(parsedBinding.chat.optString("previousIdentityDigest", ""))
+                        && gateChat.getJSONArray("previousArchiveKeys").toString()
+                                .equals(parsedBinding.chat.getJSONArray("previousArchiveKeys").toString());
+                if (!prevMatch) {
+                    throw new KanataDurableTxControl.TxControlException("ROTATION_CHAT_PREGATE_MISMATCH",
+                            "Prepared chat previous binding does not match GATE authoritative snapshot");
+                }
+            }
+        }
         KanataDurableTxControl.GenerationRegistration prevGen = st.headRecord.previousGeneration != null
                 ? st.headRecord.previousGeneration
                 : KanataDurableTxControl.GenerationRegistration.absentGeneration("gen-prev-absent");
@@ -1315,12 +1794,36 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
             String recoveryVerifierDigest = KanataM6GenerationStore.stageTargetRecoveryVerifier(root, txnId, newPassword, fi);
             verifierStaged = true;
 
-            String safePayload = participantPayloadJson != null ? participantPayloadJson : "{}";
+            String bindingDigest = parsedBinding != null ? parsedBinding.bindingDigest : "";
+            JSONObject statePayload = new JSONObject();
+            statePayload.put("version", 1);
+            statePayload.put("kind", ROTATION_TX_KIND);
+            statePayload.put("scope", ROTATION_TX_SCOPE);
+            statePayload.put("txnId", txnId);
+            statePayload.put("ownerId", ownerId);
+            statePayload.put("epoch", epoch);
+            statePayload.put("previousGenerationId", prevGen.generationId);
+            statePayload.put("targetGenerationId", targetGen.generationId);
+            statePayload.put("recoveryVerifierDigest", recoveryVerifierDigest);
+            statePayload.put("participantBindingDigest", bindingDigest);
+            JSONArray pArr = new JSONArray();
+            for (String p : st.headRecord.participants) pArr.put(p);
+            statePayload.put("participants", pArr);
+            if (parsedBinding != null && parsedBinding.chat != null) {
+                statePayload.put("chat", parsedBinding.chat);
+            }
+            if (parsedBinding != null && parsedBinding.auth != null) {
+                statePayload.put("auth", parsedBinding.auth);
+            }
+            if (parsedBinding != null && parsedBinding.passwords != null) {
+                statePayload.put("passwords", parsedBinding.passwords);
+            }
             String payloadId = KanataDurableTxControl.writeEncryptedPayload(
                     context, root, txnId, "rotation-state", targetGen.generationId,
-                    safePayload.getBytes(StandardCharsets.UTF_8), kb, fi);
+                    statePayload.toString().getBytes(StandardCharsets.UTF_8), kb, fi);
 
-            String inputDigest = computeRotationInputDigest(txnId, prevGen.generationId, targetGen.generationId, recoveryVerifierDigest);
+            String inputDigest = computeRotationInputDigest(
+                    txnId, prevGen.generationId, targetGen.generationId, recoveryVerifierDigest, bindingDigest);
 
             KanataDurableTxControl.ControlRecord prepared = KanataDurableTxControl.compareAndSetTransition(
                     context, root, txnId, ownerId, epoch, expectedSeq, expectedDigest,
@@ -1415,7 +1918,7 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         }
         if (KanataDurableTxControl.DIR_TARGET.equals(direction)) {
             // Re-verify txn-scoped target recovery verifier digest matches PREPARED HMAC-authenticated binding before DECISION(target).
-            verifyTargetRecoveryVerifierBinding(root, st.headRecord);
+            verifyTargetRecoveryVerifierBinding(context, root, st.headRecord, kb);
         }
         KanataDurableTxControl.GenerationRegistration chosen = KanataDurableTxControl.DIR_TARGET.equals(direction)
                 ? st.headRecord.targetGeneration : st.headRecord.previousGeneration;
@@ -1484,7 +1987,7 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         KanataDurableTxControl.executeRecoveryWriteWithCapability(
                 context, root, cap, "kanata", KanataDurableTxControl.OP_APPLY_GENERATION, kb,
                 () -> {
-                    verifyTargetRecoveryVerifierBinding(root, cur);
+                    verifyTargetRecoveryVerifierBinding(context, root, cur, kb);
                     KanataM6GenerationStore.commitTargetRecoveryVerifier(root, cur.txnId, null, newPassword, fi);
                     return null;
                 });
@@ -1533,13 +2036,18 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                 throw new KanataDurableTxControl.TxControlException("AUTH_FAILED",
                         "Duplicate finalize rotation password verification failed");
             }
-            // Idempotent duplicate finalize call!
-            KanataSqlitePlugin.reopenAfterVerifiedFinalized(context, root, st.headRecord.activeGenerationId, kb);
-            if (!KanataDurableWriterCoordinator.reopenAfterVerifiedFinalized(context, root, st.headRecord.activeGenerationId, kb)) {
-                throw new KanataDurableTxControl.TxControlException("WRITER_ADMISSION_REOPEN_FAILED",
-                        "Failed to reopen Native writer admission on duplicate rotation FINALIZED");
+            boolean stillBlocked = KanataDurableTxControl.CLEANUP_PENDING.equals(st.headRecord.cleanupStatus);
+            if (!stillBlocked) {
+                KanataSqlitePlugin.reopenAfterVerifiedFinalized(context, root, st.headRecord.activeGenerationId, kb);
+                if (!KanataDurableWriterCoordinator.reopenAfterVerifiedFinalized(context, root, st.headRecord.activeGenerationId, kb)) {
+                    throw new KanataDurableTxControl.TxControlException("WRITER_ADMISSION_REOPEN_FAILED",
+                            "Failed to reopen Native writer admission on duplicate rotation FINALIZED");
+                }
             }
-            return st.headRecord.toSummaryJson().put("finalized", true).put("alreadyFinalized", true);
+            return st.headRecord.toSummaryJson()
+                    .put("finalized", true)
+                    .put("alreadyFinalized", true)
+                    .put("blocked", stillBlocked);
         }
         KanataDurableTxControl.ControlRecord cur = st.headRecord;
         if (!KanataM6GenerationStore.verifyRecoveryPasswordForHead(root, cur, password)) {
@@ -1558,15 +2066,21 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                 context, root, txnId, ownerId, epoch, expectedSeq, expectedDigest,
                 KanataDurableTxControl.STATE_FINALIZED, cur.decisionDirection,
                 cur.abortOnly, preparedDigest, cur.previousGeneration, cur.targetGeneration,
-                cur.activeGenerationId, cur.inputDigest, cur.payloadId, "rotation-finalized",
+                cur.activeGenerationId, cur.inputDigest, cur.payloadId, "rotation-finalized-cleanup-pending",
                 cur.kind, cur.scope, cur.participants, false, 0L, kb, fi);
 
-        KanataSqlitePlugin.reopenAfterVerifiedFinalized(context, root, fin.activeGenerationId, kb);
-        if (!KanataDurableWriterCoordinator.reopenAfterVerifiedFinalized(context, root, fin.activeGenerationId, kb)) {
-            throw new KanataDurableTxControl.TxControlException("WRITER_ADMISSION_REOPEN_FAILED",
-                    "Failed to reopen Native writer admission after rotation FINALIZED");
+        boolean stillBlocked = KanataDurableTxControl.CLEANUP_PENDING.equals(fin.cleanupStatus);
+        if (!stillBlocked) {
+            KanataSqlitePlugin.reopenAfterVerifiedFinalized(context, root, fin.activeGenerationId, kb);
+            if (!KanataDurableWriterCoordinator.reopenAfterVerifiedFinalized(context, root, fin.activeGenerationId, kb)) {
+                throw new KanataDurableTxControl.TxControlException("WRITER_ADMISSION_REOPEN_FAILED",
+                        "Failed to reopen Native writer admission after rotation FINALIZED");
+            }
         }
-        return fin.toSummaryJson().put("finalized", true).put("alreadyFinalized", false);
+        return fin.toSummaryJson()
+                .put("finalized", true)
+                .put("alreadyFinalized", false)
+                .put("blocked", stillBlocked);
     }
 
     public static JSONObject executeCleanupRotationRetired(
@@ -1575,8 +2089,22 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
             String txnId,
             String direction,
             KanataDurableTxControl.KeyBackend keyBackend) throws Exception {
+        return executeCleanupRotationRetiredInternal(
+                context, root, txnId, direction, null, keyBackend, TEST_CLEANUP_CONFIRM_FAULT_INJECTOR);
+    }
+
+    public static JSONObject executeCleanupRotationRetiredInternal(
+            Context context,
+            File root,
+            String txnId,
+            String direction,
+            String takeoverOwnerId,
+            KanataDurableTxControl.KeyBackend keyBackend,
+            KanataDurableTxControl.FaultInjector faults) throws Exception {
         KanataDurableTxControl.KeyBackend kb = keyBackend != null
                 ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        KanataDurableTxControl.FaultInjector fi = faults != null
+                ? faults : KanataDurableTxControl.FaultInjector.NONE;
         KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
                 context, root, kb, KanataDurableTxControl.FaultInjector.NONE);
         if (!st.initialized || st.headRecord == null) {
@@ -1608,11 +2136,171 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         try (KanataDurableTxControl.StableControlLock ignored = KanataDurableTxControl.acquireControlLock(root)) {
             targetVerifierRemoved = KanataM6GenerationStore.retireTargetRecoveryVerifier(root, fin.txnId);
         }
-        return new JSONObject()
-                .put("cleaned", true)
-                .put("txnId", fin.txnId)
-                .put("retiredGenerationRemoved", genRemoved)
-                .put("targetVerifierRemoved", targetVerifierRemoved);
+
+        KanataDurableTxControl.ControlRecord updated = fin;
+        if (ROTATION_TX_KIND.equals(fin.kind) && fin.participants.contains("kanata-sqlite")) {
+            String effectiveOwner = (takeoverOwnerId != null && !takeoverOwnerId.isEmpty())
+                    ? takeoverOwnerId : fin.ownerId;
+            boolean needTakeover = !effectiveOwner.equals(fin.ownerId);
+            updated = KanataDurableTxControl.confirmCleanupParticipants(
+                    context, root, fin.txnId, effectiveOwner, fin.epoch,
+                    fin.sequence, fin.recordDigest,
+                    Collections.singletonList("kanata-sqlite"),
+                    needTakeover, needTakeover ? fin.epoch + 1L : 0L, kb, fi);
+        }
+
+        boolean stillBlocked = KanataDurableTxControl.CLEANUP_PENDING.equals(updated.cleanupStatus);
+        if (!stillBlocked) {
+            KanataSqlitePlugin.reopenAfterVerifiedFinalized(context, root, updated.activeGenerationId, kb);
+            if (!KanataDurableWriterCoordinator.reopenAfterVerifiedFinalized(context, root, updated.activeGenerationId, kb)) {
+                throw new KanataDurableTxControl.TxControlException("WRITER_ADMISSION_REOPEN_FAILED",
+                        "Failed to reopen Native writer admission after rotation cleanup completion");
+            }
+        }
+        JSONObject out = updated.toSummaryJson();
+        out.put("cleaned", true);
+        out.put("retiredGenerationRemoved", genRemoved);
+        out.put("targetVerifierRemoved", targetVerifierRemoved);
+        out.put("blocked", stillBlocked);
+        return out;
+    }
+
+    public static JSONObject executeReadRotationRecoveryMaterial(
+            Context context,
+            File root,
+            String expectedTxnId,
+            String expectedOwnerId,
+            long expectedEpoch,
+            KanataDurableTxControl.KeyBackend keyBackend) throws Exception {
+        KanataDurableTxControl.KeyBackend kb = keyBackend != null
+                ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
+                context, root, kb, KanataDurableTxControl.FaultInjector.NONE);
+        if (!st.initialized || st.headRecord == null) {
+            throw new KanataDurableTxControl.TxControlException(
+                    st.reasonCode != null && !st.reasonCode.isEmpty() ? st.reasonCode : "TX_CONTROL_CORRUPT",
+                    "Rotation recovery material unavailable on unreadable or uninitialized head");
+        }
+        KanataDurableTxControl.ControlRecord cur = st.headRecord;
+        if (!ROTATION_TX_KIND.equals(cur.kind)) {
+            throw new KanataDurableTxControl.TxControlException("CAS_STATE_DRIFT",
+                    "Authoritative head is not a rotation transaction");
+        }
+        KanataDurableTxControl.requireValidTransactionScope(cur.kind, cur.scope);
+        if ("BLOCKED_CORRUPT_OR_UNKNOWN".equals(st.recoveryAction)
+                || "BLOCKED_LEGACY_CONFLICT".equals(st.recoveryAction)
+                || "BLOCKED_LEGACY_PENDING".equals(st.recoveryAction)) {
+            throw new KanataDurableTxControl.TxControlException(
+                    st.reasonCode != null && !st.reasonCode.isEmpty() ? st.reasonCode : "TX_CONTROL_CORRUPT",
+                    "Refusing rotation material read in corrupt or conflicted state: " + st.recoveryAction);
+        }
+        if (expectedTxnId == null || expectedTxnId.trim().isEmpty() || !cur.txnId.equals(expectedTxnId)) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_RECOVERY_TXN_MISMATCH",
+                    "Requested recovery material txnId does not match authoritative head");
+        }
+        if (expectedOwnerId == null || expectedOwnerId.trim().isEmpty() || !cur.ownerId.equals(expectedOwnerId)) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_RECOVERY_OWNER_MISMATCH",
+                    "Requested recovery material ownerId does not match authoritative head");
+        }
+        if (expectedEpoch <= 0L || cur.epoch != expectedEpoch) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_RECOVERY_EPOCH_MISMATCH",
+                    "Requested recovery material epoch does not match authoritative head");
+        }
+
+        JSONObject verifiedPayload = readAndVerifyRotationPayloadLocked(context, root, cur, kb);
+        if (verifiedPayload == null) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_RECOVERY_MATERIAL_MISSING",
+                    "No encrypted rotation recovery material registered for transaction");
+        }
+        if (cur.participants.contains("chat")
+                && (verifiedPayload.isNull("chat") || verifiedPayload.optJSONObject("chat") == null)) {
+            throw new KanataDurableTxControl.TxControlException("ROTATION_CHAT_BINDING_REQUIRED",
+                    "Authoritative recovery material lacks verified chat participant binding");
+        }
+
+        JSONObject out = new JSONObject();
+        out.put("version", 1);
+        out.put("kind", cur.kind);
+        out.put("scope", cur.scope);
+        out.put("txnId", cur.txnId);
+        out.put("ownerId", cur.ownerId);
+        out.put("epoch", cur.epoch);
+        out.put("payloadOwnerId", cur.payloadOwnerId);
+        out.put("payloadEpoch", cur.payloadEpoch);
+        out.put("state", cur.state);
+        out.put("direction", cur.decisionDirection);
+        out.put("abortOnly", cur.abortOnly);
+        out.put("blocked", st.blocked);
+        out.put("recoveryAction", st.recoveryAction);
+        out.put("cleanupStatus", cur.cleanupStatus);
+        JSONArray participantsArr = new JSONArray();
+        for (String p : cur.participants) participantsArr.put(p);
+        out.put("participants", participantsArr);
+        JSONArray pendingArr = new JSONArray();
+        for (String p : cur.cleanupPendingParticipants) pendingArr.put(p);
+        out.put("cleanupPendingParticipants", pendingArr);
+        JSONArray doneArr = new JSONArray();
+        for (String p : cur.cleanupCompletedParticipants) doneArr.put(p);
+        out.put("cleanupCompletedParticipants", doneArr);
+        out.put("participantBindingDigest", verifiedPayload.optString("participantBindingDigest", ""));
+        out.put("chat", verifiedPayload.isNull("chat") ? JSONObject.NULL : verifiedPayload.optJSONObject("chat"));
+        out.put("auth", verifiedPayload.isNull("auth") ? JSONObject.NULL : verifiedPayload.optJSONObject("auth"));
+        out.put("passwords", verifiedPayload.isNull("passwords") ? JSONObject.NULL : verifiedPayload.optJSONObject("passwords"));
+        return out;
+    }
+
+    public static JSONObject executeConfirmRotationCleanup(
+            Context context,
+            File root,
+            String txnId,
+            String ownerId,
+            long epoch,
+            List<String> completedParticipants,
+            boolean allowOwnerTakeover,
+            KanataDurableTxControl.KeyBackend keyBackend,
+            KanataDurableTxControl.FaultInjector faults) throws Exception {
+        KanataDurableTxControl.KeyBackend kb = keyBackend != null
+                ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        KanataDurableTxControl.FaultInjector fi = faults != null
+                ? faults : KanataDurableTxControl.FaultInjector.NONE;
+        KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
+                context, root, kb, KanataDurableTxControl.FaultInjector.NONE);
+        if (!st.initialized || st.headRecord == null) {
+            throw new KanataDurableTxControl.TxControlException("TX_CONTROL_CORRUPT",
+                    "Cannot confirm rotation cleanup on unreadable control root");
+        }
+        KanataDurableTxControl.ControlRecord cur = st.headRecord;
+        if (!ROTATION_TX_KIND.equals(cur.kind)) {
+            throw new KanataDurableTxControl.TxControlException("CAS_STATE_DRIFT",
+                    "Cleanup confirmation requires rotation transaction kind");
+        }
+        KanataDurableTxControl.requireValidTransactionScope(cur.kind, cur.scope);
+        boolean needTakeover = allowOwnerTakeover && !cur.ownerId.equals(ownerId);
+        KanataDurableTxControl.ControlRecord updated = KanataDurableTxControl.confirmCleanupParticipants(
+                context, root, txnId, ownerId, epoch,
+                cur.sequence, cur.recordDigest,
+                completedParticipants, needTakeover, needTakeover ? cur.epoch + 1L : 0L,
+                kb, fi);
+        KanataDurableTxControl.AuthoritativeState after = KanataDurableTxControl.probe(
+                context, root, kb, KanataDurableTxControl.FaultInjector.NONE);
+        if (!after.initialized || after.headRecord == null) {
+            throw new KanataDurableTxControl.TxControlException("TX_CONTROL_CORRUPT",
+                    "Control root unreadable after cleanup confirmation");
+        }
+        boolean stillBlocked = after.blocked || KanataDurableTxControl.CLEANUP_PENDING.equals(updated.cleanupStatus);
+        if (!stillBlocked && "READY".equals(after.recoveryAction)) {
+            KanataSqlitePlugin.reopenAfterVerifiedFinalized(context, root, updated.activeGenerationId, kb);
+            if (!KanataDurableWriterCoordinator.reopenAfterVerifiedFinalized(context, root, updated.activeGenerationId, kb)) {
+                throw new KanataDurableTxControl.TxControlException("WRITER_ADMISSION_REOPEN_FAILED",
+                        "Failed to reopen Native writer admission after full rotation cleanup");
+            }
+        }
+        JSONObject out = updated.toSummaryJson();
+        out.put("confirmed", true);
+        out.put("blocked", stillBlocked);
+        out.put("ready", !stillBlocked && "READY".equals(after.recoveryAction));
+        out.put("recoveryAction", after.recoveryAction);
+        return out;
     }
 
     /**
@@ -1620,7 +2308,8 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
      * - GATE / PREPARED -> converges strictly to previous (old password), preserves original DB & verifier, cleans target.
      * - DECISION(target) -> converges strictly forward to target (new password), NEVER rolls back to previous!
      * - DECISION(previous) -> converges strictly to previous (old password).
-     * - FINALIZED -> idempotent cleanup (including retired generation) + admission reopen.
+     * - FINALIZED(CLEANUP_PENDING) -> finishes Native retired cleanup & keeps writers CLOSED until JS confirms!
+     * - FINALIZED(CLEANUP_COMPLETE) -> idempotent READY convergence + admission reopen.
      */
     public static JSONObject executeRecoverRotationAuthoritative(
             Context context,
@@ -1673,9 +2362,64 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         }
         KanataDurableTxControl.requireValidTransactionScope(cur.kind, cur.scope);
 
+        if ("BLOCKED_FINALIZED_CLEANUP_PENDING".equals(st.recoveryAction)
+                && KanataDurableTxControl.STATE_FINALIZED.equals(cur.state)) {
+            if (!KanataM6GenerationStore.verifyRecoveryPasswordForHead(controlRoot, cur, password)) {
+                throw new KanataDurableTxControl.TxControlException("AUTH_FAILED",
+                        "Rotation recovery password rejected for FINALIZED cleanup pending state");
+            }
+            KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+            KanataSqlitePlugin.awaitInFlightOperationsDrained();
+            KanataSqlitePlugin.drainAndRevokeAllInstances();
+
+            boolean retiredGenRemoved = false;
+            String cleanupError = "";
+            String effectiveOwner = (recoveryOwnerId != null && !recoveryOwnerId.isEmpty())
+                    ? recoveryOwnerId : cur.ownerId;
+            try {
+                JSONObject cleanOut = executeCleanupRotationRetiredInternal(
+                        context, controlRoot, cur.txnId, cur.decisionDirection, effectiveOwner, kb,
+                        TEST_CLEANUP_CONFIRM_FAULT_INJECTOR);
+                retiredGenRemoved = cleanOut.optBoolean("retiredGenerationRemoved", false);
+            } catch (Exception gcErr) {
+                cleanupError = extractErrorCode(gcErr);
+            }
+            if (!effectiveOwner.equals(cur.ownerId) && !cur.participants.contains("kanata-sqlite")
+                    && !cur.participants.isEmpty()) {
+                String anchor = !cur.cleanupCompletedParticipants.isEmpty()
+                        ? cur.cleanupCompletedParticipants.get(0) : "";
+                if (!anchor.isEmpty()) {
+                    try {
+                        KanataDurableTxControl.confirmCleanupParticipants(
+                                context, controlRoot, cur.txnId, effectiveOwner, cur.epoch,
+                                cur.sequence, cur.recordDigest, Collections.singletonList(anchor),
+                                true, cur.epoch + 1L, kb, TEST_CLEANUP_CONFIRM_FAULT_INJECTOR);
+                    } catch (Exception ignoredTakeover) {}
+                }
+            }
+            KanataDurableTxControl.AuthoritativeState after = KanataDurableTxControl.probe(
+                    context, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+            boolean stillBlocked = after.blocked || !"READY".equals(after.recoveryAction);
+            if (!stillBlocked) {
+                KanataSqlitePlugin.reopenAfterVerifiedFinalized(context, controlRoot, after.headRecord.activeGenerationId, kb);
+                if (!KanataDurableWriterCoordinator.reopenAfterVerifiedFinalized(context, controlRoot, after.headRecord.activeGenerationId, kb)) {
+                    throw new KanataDurableTxControl.TxControlException("WRITER_ADMISSION_REOPEN_FAILED",
+                            "Failed to reopen Native writer admission after FINALIZED cleanup completion");
+                }
+            }
+            JSONObject out = after.toJson();
+            out.put("recovered", !stillBlocked);
+            out.put("nativeConverged", cleanupError.isEmpty());
+            out.put("blocked", stillBlocked);
+            out.put("retiredGenerationRemoved", retiredGenRemoved);
+            out.put("cleanupError", cleanupError);
+            out.put("convergedDirection", cur.decisionDirection.isEmpty() ? "none" : cur.decisionDirection);
+            return out;
+        }
+
         if (KanataDurableTxControl.STATE_DECISION.equals(cur.state)
                 && KanataDurableTxControl.DIR_TARGET.equals(cur.decisionDirection)) {
-            verifyTargetRecoveryVerifierBinding(controlRoot, cur);
+            verifyTargetRecoveryVerifierBinding(context, controlRoot, cur, kb);
         }
         if (!KanataM6GenerationStore.verifyRecoveryPasswordForHead(controlRoot, cur, password)) {
             throw new KanataDurableTxControl.TxControlException("AUTH_FAILED",
@@ -1687,6 +2431,8 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         KanataSqlitePlugin.drainAndRevokeAllInstances();
 
         if (KanataDurableTxControl.STATE_GATE.equals(cur.state)) {
+            boolean needTakeover = !recoveryOwnerId.equals(cur.ownerId);
+            long nextEpoch = needTakeover ? cur.epoch + 1L : cur.epoch;
             KanataDurableTxControl.GenerationRegistration prevGen = cur.previousGeneration != null
                     ? cur.previousGeneration
                     : KanataDurableTxControl.GenerationRegistration.absentGeneration("gen-prev-absent");
@@ -1696,7 +2442,7 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                     KanataDurableTxControl.STATE_PREPARED, KanataDurableTxControl.DIR_NONE,
                     true, "", prevGen, null, cur.activeGenerationId,
                     cur.inputDigest, cur.payloadId, "rotation-recovery-abort-gate",
-                    cur.kind, cur.scope, cur.participants, true, cur.epoch + 1L,
+                    cur.kind, cur.scope, cur.participants, needTakeover, nextEpoch,
                     kb, KanataDurableTxControl.FaultInjector.NONE);
         }
         if (KanataDurableTxControl.STATE_PREPARED.equals(cur.state)) {
@@ -1738,7 +2484,7 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                     context, controlRoot, applyCap, "kanata", KanataDurableTxControl.OP_APPLY_GENERATION, kb,
                     () -> {
                         if (toTarget) {
-                            verifyTargetRecoveryVerifierBinding(controlRoot, decisionCur);
+                            verifyTargetRecoveryVerifierBinding(context, controlRoot, decisionCur, kb);
                             KanataM6GenerationStore.commitTargetRecoveryVerifier(
                                     controlRoot, decisionCur.txnId, null, password, KanataDurableTxControl.FaultInjector.NONE);
                         }
@@ -1752,26 +2498,37 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                 KanataDurableTxControl.recordDecisionGenerationVerified(context, controlRoot, decisionCur, chosen, kb);
             }
 
-            JSONObject finOut = executeFinalizeRotationTransaction(
+            executeFinalizeRotationTransaction(
                     context, controlRoot, decisionCur.txnId, decisionCur.ownerId, decisionCur.epoch,
                     decisionCur.sequence, decisionCur.recordDigest, decisionCur.preparedDigest, password,
                     kb, KanataDurableTxControl.FaultInjector.NONE);
 
             String cleanupError = "";
+            boolean retiredGenRemoved = false;
             try {
-                executeCleanupRotationRetired(context, controlRoot, decisionCur.txnId, decisionCur.decisionDirection, kb);
+                JSONObject cleanOut = executeCleanupRotationRetiredInternal(
+                        context, controlRoot, decisionCur.txnId, decisionCur.decisionDirection,
+                        decisionCur.ownerId, kb, TEST_CLEANUP_CONFIRM_FAULT_INJECTOR);
+                retiredGenRemoved = cleanOut.optBoolean("retiredGenerationRemoved", false);
             } catch (Exception gcErr) {
                 cleanupError = extractErrorCode(gcErr);
             }
 
-            finOut.put("recovered", true);
-            finOut.put("blocked", false);
-            finOut.put("convergedDirection", decisionCur.decisionDirection);
-            finOut.put("cleanupError", cleanupError);
+            KanataDurableTxControl.AuthoritativeState after = KanataDurableTxControl.probe(
+                    context, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+            boolean stillBlocked = after.blocked || !"READY".equals(after.recoveryAction);
+            JSONObject out = after.toJson();
+            out.put("recovered", !stillBlocked);
+            out.put("nativeConverged", cleanupError.isEmpty());
+            out.put("blocked", stillBlocked);
+            out.put("finalized", true);
+            out.put("retiredGenerationRemoved", retiredGenRemoved);
+            out.put("convergedDirection", decisionCur.decisionDirection);
+            out.put("cleanupError", cleanupError);
             if (health != null) {
-                finOut.put("activeHealth", health.toJson());
+                out.put("activeHealth", health.toJson());
             }
-            return finOut;
+            return out;
         }
         throw new KanataDurableTxControl.TxControlException("TX_CONTROL_UNKNOWN_STATE",
                 "Unexpected rotation recovery state: " + cur.state);
@@ -1786,6 +2543,7 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
         final long epoch = call.getData().optLong("epoch", 1L);
         final long expectedSeq = call.getData().optLong("expectedSeq", 0L);
         final String expectedDigest = call.getString("expectedDigest", "");
+        final String chatPreGatePayloadJson = call.getString("chatPreGatePayloadJson", "");
         final JSArray participantsArr = call.getArray("participants");
         final List<String> participants = new ArrayList<>();
         if (participantsArr != null) {
@@ -1799,7 +2557,8 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                 long t0 = android.os.SystemClock.elapsedRealtime();
                 KanataDurableTxControl.ControlRecord gated = executeBeginRotationGateAndDrain(
                         getContext(), controlRoot(), txnId, ownerId, epoch, expectedSeq, expectedDigest,
-                        participants, KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
+                        participants, chatPreGatePayloadJson,
+                        KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
                         TEST_GATE_FAULT_INJECTOR);
                 updateRotationTelemetry("nativeGateMs", android.os.SystemClock.elapsedRealtime() - t0);
                 call.resolve(JSObject.fromJSONObject(gated.toSummaryJson()));
@@ -1942,6 +2701,55 @@ public final class KanataM6RestoreBridgePlugin extends Plugin {
                         KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE);
                 updateRotationTelemetry("nativeCleanupMs", android.os.SystemClock.elapsedRealtime() - t0);
                 call.resolve(JSObject.fromJSONObject(cleaned));
+            } catch (Exception e) {
+                call.reject(e.getMessage(), extractErrorCode(e));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void readRotationRecoveryMaterial(PluginCall call) {
+        if (!requireActivated(call)) return;
+        recordCall("readRotationRecoveryMaterial");
+        final String txnId = call.getString("txnId", "");
+        final String ownerId = call.getString("ownerId", "");
+        final long epoch = call.getData().optLong("epoch", 0L);
+        WORKER.execute(() -> {
+            try {
+                JSONObject res = executeReadRotationRecoveryMaterial(
+                        getContext(), controlRoot(), txnId, ownerId, epoch,
+                        KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE);
+                call.resolve(JSObject.fromJSONObject(res));
+            } catch (Exception e) {
+                call.reject(e.getMessage(), extractErrorCode(e));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void confirmRotationCleanup(PluginCall call) {
+        if (!requireActivated(call)) return;
+        recordCall("confirmRotationCleanup");
+        final String txnId = call.getString("txnId", "");
+        final String ownerId = call.getString("ownerId", "");
+        final long epoch = call.getData().optLong("epoch", 0L);
+        final boolean allowOwnerTakeover = Boolean.TRUE.equals(call.getBoolean("allowOwnerTakeover", false));
+        final JSArray completedArr = call.getArray("completedParticipants");
+        final List<String> completed = new ArrayList<>();
+        if (completedArr != null) {
+            for (int i = 0; i < completedArr.length(); i++) {
+                String p = completedArr.optString(i, "");
+                if (!p.isEmpty()) completed.add(p);
+            }
+        }
+        WORKER.execute(() -> {
+            try {
+                JSONObject res = executeConfirmRotationCleanup(
+                        getContext(), controlRoot(), txnId, ownerId, epoch,
+                        completed, allowOwnerTakeover,
+                        KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
+                        TEST_CLEANUP_CONFIRM_FAULT_INJECTOR);
+                call.resolve(JSObject.fromJSONObject(res));
             } catch (Exception e) {
                 call.reject(e.getMessage(), extractErrorCode(e));
             }

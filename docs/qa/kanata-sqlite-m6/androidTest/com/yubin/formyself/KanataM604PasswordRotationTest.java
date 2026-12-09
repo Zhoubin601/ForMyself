@@ -27,6 +27,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.UUID;
 
 import static org.junit.Assert.*;
@@ -122,7 +123,7 @@ public class KanataM604PasswordRotationTest {
         KanataDurableTxControl.ControlRecord gated = KanataM6RestoreBridgePlugin.executeBeginRotationGateAndDrain(
                 ctx, controlRoot, txnId, ownerId, init.headRecord.epoch + 1L,
                 init.headRecord.sequence, init.headRecord.recordDigest,
-                Arrays.asList("passwords", "chat", "auth", "kanata-sqlite"),
+                Collections.singletonList("kanata-sqlite"),
                 kb, KanataDurableTxControl.FaultInjector.NONE);
         assertEquals(KanataDurableTxControl.STATE_GATE, gated.state);
         assertEquals(KanataDurableWriterCoordinator.AdmissionState.CLOSED,
@@ -132,7 +133,7 @@ public class KanataM604PasswordRotationTest {
         JSONObject prep = KanataM6RestoreBridgePlugin.executePrepareRotationTransaction(
                 ctx, controlRoot, gated.txnId, ownerId, gated.epoch,
                 gated.sequence, gated.recordDigest, OLD_PW, NEW_PW,
-                "{\"participants\":[\"passwords\",\"chat\",\"auth\",\"kanata-sqlite\"]}",
+                "{}",
                 kb, KanataDurableTxControl.FaultInjector.NONE);
         String targetGenId = prep.getString("targetGenerationId");
         assertNotEquals(gen0Id, targetGenId);
@@ -179,15 +180,23 @@ public class KanataM604PasswordRotationTest {
         assertTrue(KanataM6GenerationStore.verifyRecoveryPassword(controlRoot, NEW_PW));
         assertFalse(KanataM6GenerationStore.verifyRecoveryPassword(controlRoot, OLD_PW));
 
-        // 5) FINALIZED + duplicate finalize idempotency
+        // 5) FINALIZED + duplicate finalize idempotency:
+        //    R3-02: Native FINALIZED must keep cleanupStatus=PENDING & AdmissionState.CLOSED until cleanup confirmation!
         JSONObject fin1 = KanataM6RestoreBridgePlugin.executeFinalizeRotationTransaction(
                 ctx, controlRoot, txnId, ownerId, decided.epoch,
                 decided.sequence, decided.recordDigest, decided.preparedDigest,
                 NEW_PW, kb, KanataDurableTxControl.FaultInjector.NONE);
         assertTrue(fin1.getBoolean("finalized"));
         assertFalse(fin1.getBoolean("alreadyFinalized"));
-        assertEquals(KanataDurableWriterCoordinator.AdmissionState.OPEN,
+        assertTrue(fin1.getBoolean("blocked"));
+        assertEquals("PENDING", fin1.getString("cleanupStatus"));
+        KanataDurableTxControl.AuthoritativeState probeAfterFin = KanataDurableTxControl.probe(
+                ctx, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+        assertTrue(probeAfterFin.blocked);
+        assertEquals("BLOCKED_FINALIZED_CLEANUP_PENDING", probeAfterFin.recoveryAction);
+        assertEquals(KanataDurableWriterCoordinator.AdmissionState.CLOSED,
                 KanataDurableWriterCoordinator.getAdmissionState());
+        assertNull(KanataDurableWriterCoordinator.tryAcquireLease(ctx, controlRoot, "blocked-until-cleanup"));
 
         JSONObject fin2 = KanataM6RestoreBridgePlugin.executeFinalizeRotationTransaction(
                 ctx, controlRoot, txnId, ownerId, decided.epoch,
@@ -195,13 +204,23 @@ public class KanataM604PasswordRotationTest {
                 NEW_PW, kb, KanataDurableTxControl.FaultInjector.NONE);
         assertTrue(fin2.getBoolean("finalized"));
         assertTrue(fin2.getBoolean("alreadyFinalized"));
+        assertEquals(KanataDurableWriterCoordinator.AdmissionState.CLOSED,
+                KanataDurableWriterCoordinator.getAdmissionState());
 
-        // 6) CLEANUP + duplicate cleanup idempotency (old slot retired ONLY after FINALIZED)
+        // 6) CLEANUP + duplicate cleanup idempotency (old slot retired ONLY after FINALIZED; opens writers once complete)
         assertTrue(KanataDurableTxControl.generationDir(controlRoot, gen0Id).exists());
         JSONObject cln1 = KanataM6RestoreBridgePlugin.executeCleanupRotationRetired(ctx, controlRoot, txnId, "target", kb);
         assertTrue(cln1.getBoolean("cleaned"));
         assertTrue(cln1.getBoolean("retiredGenerationRemoved"));
+        assertFalse(cln1.getBoolean("blocked"));
+        assertEquals("COMPLETE", cln1.getString("cleanupStatus"));
         assertFalse(KanataDurableTxControl.generationDir(controlRoot, gen0Id).exists());
+        assertEquals(KanataDurableWriterCoordinator.AdmissionState.OPEN,
+                KanataDurableWriterCoordinator.getAdmissionState());
+        KanataDurableWriterCoordinator.WriterLease afterCleanupLease =
+                KanataDurableWriterCoordinator.tryAcquireLease(ctx, controlRoot, "post-cleanup-open");
+        assertNotNull(afterCleanupLease);
+        afterCleanupLease.release();
 
         JSONObject cln2 = KanataM6RestoreBridgePlugin.executeCleanupRotationRetired(ctx, controlRoot, txnId, "target", kb);
         assertTrue(cln2.getBoolean("cleaned"));
@@ -242,7 +261,7 @@ public class KanataM604PasswordRotationTest {
         KanataDurableTxControl.ControlRecord gated = KanataM6RestoreBridgePlugin.executeBeginRotationGateAndDrain(
                 ctx, controlRoot, "rot-wrong-pw", "owner-wrong-pw", init.headRecord.epoch + 1L,
                 init.headRecord.sequence, init.headRecord.recordDigest,
-                Arrays.asList("passwords", "chat", "auth", "kanata-sqlite"),
+                Collections.singletonList("kanata-sqlite"),
                 kb, KanataDurableTxControl.FaultInjector.NONE);
         try {
             KanataM6RestoreBridgePlugin.executePrepareRotationTransaction(
@@ -266,7 +285,7 @@ public class KanataM604PasswordRotationTest {
         KanataDurableTxControl.ControlRecord gatedB = KanataM6RestoreBridgePlugin.executeBeginRotationGateAndDrain(
                 ctx, controlRoot, "rot-env-fail", "owner-env-fail", afterA.headRecord.epoch + 1L,
                 afterA.headRecord.sequence, afterA.headRecord.recordDigest,
-                Arrays.asList("passwords", "chat", "auth", "kanata-sqlite"),
+                Collections.singletonList("kanata-sqlite"),
                 kb, KanataDurableTxControl.FaultInjector.NONE);
         try {
             KanataM6RestoreBridgePlugin.executePrepareRotationTransaction(
@@ -295,7 +314,7 @@ public class KanataM604PasswordRotationTest {
         KanataDurableTxControl.ControlRecord gatedC = KanataM6RestoreBridgePlugin.executeBeginRotationGateAndDrain(
                 ctx, controlRoot, "rot-rv-fail", "owner-rv-fail", afterB.headRecord.epoch + 1L,
                 afterB.headRecord.sequence, afterB.headRecord.recordDigest,
-                Arrays.asList("auth", "passwords", "chat", "kanata-sqlite"),
+                Collections.singletonList("kanata-sqlite"),
                 kb, KanataDurableTxControl.FaultInjector.NONE);
         try {
             KanataM6RestoreBridgePlugin.executePrepareRotationTransaction(
@@ -379,7 +398,7 @@ public class KanataM604PasswordRotationTest {
         KanataDurableTxControl.ControlRecord gated = KanataM6RestoreBridgePlugin.executeBeginRotationGateAndDrain(
                 ctx, controlRoot, "rot-excl-1", "owner-excl-1", init.headRecord.epoch + 1L,
                 init.headRecord.sequence, init.headRecord.recordDigest,
-                Arrays.asList("auth", "passwords", "chat", "kanata-sqlite"),
+                Collections.singletonList("kanata-sqlite"),
                 kb, KanataDurableTxControl.FaultInjector.NONE);
 
         // 1) Ordinary fenced SharedPreferences write MUST be rejected while Native admission is CLOSED.
@@ -694,6 +713,405 @@ public class KanataM604PasswordRotationTest {
                 .toString());
     }
 
+    @Test
+    public void m604_07_r301_nativeAuthorityChatIdentityBindingAndFailClosed() throws Exception {
+        KanataDurableTxControl.KeyBackend kb = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        KanataDurableTxControl.AuthoritativeState init = initSeededControlRoot(24);
+        String gen0Id = init.headRecord.activeGenerationId;
+
+        final String prevDigest = KanataDurableTxControl.sha256Hex("chat-prev-header-v1".getBytes(StandardCharsets.UTF_8));
+        final String targetDigest = KanataDurableTxControl.sha256Hex("chat-target-header-v1".getBytes(StandardCharsets.UTF_8));
+        final String identityDigest = KanataDurableTxControl.sha256Hex("chat-identity-world-v1".getBytes(StandardCharsets.UTF_8));
+        final String prevKeyA = KanataDurableTxControl.sha256Hex("prev-arch-a".getBytes(StandardCharsets.UTF_8));
+        final String prevKeyB = KanataDurableTxControl.sha256Hex("prev-arch-b".getBytes(StandardCharsets.UTF_8));
+        final String targetKeyA = KanataDurableTxControl.sha256Hex("target-arch-a".getBytes(StandardCharsets.UTF_8));
+        final String targetKeyB = KanataDurableTxControl.sha256Hex("target-arch-b".getBytes(StandardCharsets.UTF_8));
+        final String authPrevDigest = KanataDurableTxControl.sha256Hex("auth-prev".getBytes(StandardCharsets.UTF_8));
+        final String authTargetDigest = KanataDurableTxControl.sha256Hex("auth-target".getBytes(StandardCharsets.UTF_8));
+
+        String txnId = "rot-r301-01";
+        String ownerId = "owner-r301-01";
+        long epoch = init.headRecord.epoch + 1L;
+        java.util.List<String> fullParts = Arrays.asList("auth", "passwords", "chat", "kanata-sqlite");
+
+        // 1) Pre-gate GATE without chat binding when 'chat' is a participant MUST FAIL CLOSED in PREPARE!
+        // And providing target digests in GATE mode MUST be rejected cleanly!
+        JSONObject invalidGateWithTarget = new JSONObject()
+                .put("version", 1)
+                .put("kind", KanataM6RestoreBridgePlugin.ROTATION_TX_KIND)
+                .put("scope", KanataM6RestoreBridgePlugin.ROTATION_TX_SCOPE)
+                .put("txnId", txnId)
+                .put("ownerId", ownerId)
+                .put("epoch", epoch)
+                .put("chat", new JSONObject()
+                        .put("hasPreviousHeader", true)
+                        .put("previousDigest", prevDigest)
+                        .put("previousIdentityDigest", identityDigest)
+                        .put("previousArchiveKeys", new JSONArray(Arrays.asList(prevKeyA, prevKeyB)))
+                        .put("hasTargetHeader", true)
+                        .put("targetDigest", targetDigest));
+        try {
+            KanataM6RestoreBridgePlugin.executeBeginRotationGateAndDrain(
+                    ctx, controlRoot, txnId, ownerId, epoch,
+                    init.headRecord.sequence, init.headRecord.recordDigest,
+                    fullParts, invalidGateWithTarget.toString(), kb, KanataDurableTxControl.FaultInjector.NONE);
+            fail("GATE payload with hasTargetHeader=true must fail closed");
+        } catch (KanataDurableTxControl.TxControlException expected) {
+            assertEquals("ROTATION_CHAT_BINDING_INVALID", expected.code);
+        }
+
+        // 2) Valid pre-gate Chat binding enters STATE_GATE and stores encrypted payload recoverable even if GATE aborts!
+        JSONObject validGatePayload = new JSONObject()
+                .put("version", 1)
+                .put("kind", KanataM6RestoreBridgePlugin.ROTATION_TX_KIND)
+                .put("scope", KanataM6RestoreBridgePlugin.ROTATION_TX_SCOPE)
+                .put("txnId", txnId)
+                .put("ownerId", ownerId)
+                .put("epoch", epoch)
+                .put("chat", new JSONObject()
+                        .put("hasPreviousHeader", true)
+                        .put("previousDigest", prevDigest)
+                        .put("previousIdentityDigest", identityDigest)
+                        .put("previousArchiveKeys", new JSONArray(Arrays.asList(prevKeyB, prevKeyA)))
+                        .put("hasTargetHeader", false)
+                        .put("targetDigest", "")
+                        .put("targetIdentityDigest", "")
+                        .put("targetArchiveKeys", new JSONArray()))
+                .put("auth", new JSONObject().put("previousDigest", authPrevDigest).put("targetDigest", ""));
+        KanataDurableTxControl.ControlRecord gated = KanataM6RestoreBridgePlugin.executeBeginRotationGateAndDrain(
+                ctx, controlRoot, txnId, ownerId, epoch,
+                init.headRecord.sequence, init.headRecord.recordDigest,
+                fullParts, validGatePayload.toString(), kb, KanataDurableTxControl.FaultInjector.NONE);
+        assertEquals(ownerId, gated.payloadOwnerId);
+        assertEquals(epoch, gated.payloadEpoch);
+
+        JSONObject gateMat = KanataM6RestoreBridgePlugin.executeReadRotationRecoveryMaterial(
+                ctx, controlRoot, txnId, ownerId, epoch, kb);
+        assertEquals(prevDigest, gateMat.getJSONObject("chat").getString("previousDigest"));
+        assertEquals(identityDigest, gateMat.getJSONObject("chat").getString("previousIdentityDigest"));
+        assertEquals(2, gateMat.getJSONObject("chat").getJSONArray("previousArchiveKeys").length());
+
+        // Finding 4 negative checks: empty txnId / ownerId / epoch <= 0 MUST Fail-Closed!
+        try {
+            KanataM6RestoreBridgePlugin.executeReadRotationRecoveryMaterial(ctx, controlRoot, "", ownerId, epoch, kb);
+            fail("Empty txnId must fail closed");
+        } catch (KanataDurableTxControl.TxControlException expected) {
+            assertEquals("ROTATION_RECOVERY_TXN_MISMATCH", expected.code);
+        }
+        try {
+            KanataM6RestoreBridgePlugin.executeReadRotationRecoveryMaterial(ctx, controlRoot, txnId, "", epoch, kb);
+            fail("Empty ownerId must fail closed");
+        } catch (KanataDurableTxControl.TxControlException expected) {
+            assertEquals("ROTATION_RECOVERY_OWNER_MISMATCH", expected.code);
+        }
+        try {
+            KanataM6RestoreBridgePlugin.executeReadRotationRecoveryMaterial(ctx, controlRoot, txnId, ownerId, 0L, kb);
+            fail("Zero epoch must fail closed");
+        } catch (KanataDurableTxControl.TxControlException expected) {
+            assertEquals("ROTATION_RECOVERY_EPOCH_MISMATCH", expected.code);
+        }
+
+        // 3) PREPARE without 'chat' binding in participantPayloadJson MUST be refused!
+        try {
+            KanataM6RestoreBridgePlugin.executePrepareRotationTransaction(
+                    ctx, controlRoot, gated.txnId, ownerId, gated.epoch,
+                    gated.sequence, gated.recordDigest, OLD_PW, NEW_PW,
+                    "{}", kb, KanataDurableTxControl.FaultInjector.NONE);
+            fail("PREPARE without chat binding must be refused");
+        } catch (KanataDurableTxControl.TxControlException expected) {
+            assertEquals("ROTATION_CHAT_BINDING_REQUIRED", expected.code);
+        }
+
+        // Finding 4 pre-gate consistency check: PREPARE whose chat.previousDigest drifted from GATE MUST Fail-Closed!
+        String driftedPrevDigest = KanataDurableTxControl.sha256Hex("drifted-prev-digest".getBytes(StandardCharsets.UTF_8));
+        JSONObject driftedPreparedPayload = new JSONObject()
+                .put("version", 1)
+                .put("kind", KanataM6RestoreBridgePlugin.ROTATION_TX_KIND)
+                .put("scope", KanataM6RestoreBridgePlugin.ROTATION_TX_SCOPE)
+                .put("txnId", txnId)
+                .put("ownerId", ownerId)
+                .put("epoch", epoch)
+                .put("chat", new JSONObject()
+                        .put("hasPreviousHeader", true)
+                        .put("previousDigest", driftedPrevDigest)
+                        .put("previousIdentityDigest", identityDigest)
+                        .put("previousArchiveKeys", new JSONArray(Arrays.asList(prevKeyA, prevKeyB)))
+                        .put("hasTargetHeader", true)
+                        .put("targetDigest", targetDigest)
+                        .put("targetIdentityDigest", identityDigest)
+                        .put("targetArchiveKeys", new JSONArray(Arrays.asList(targetKeyB, targetKeyA))))
+                .put("auth", new JSONObject().put("previousDigest", authPrevDigest).put("targetDigest", authTargetDigest));
+        try {
+            KanataM6RestoreBridgePlugin.executePrepareRotationTransaction(
+                    ctx, controlRoot, gated.txnId, ownerId, gated.epoch,
+                    gated.sequence, gated.recordDigest, OLD_PW, NEW_PW,
+                    driftedPreparedPayload.toString(), kb, KanataDurableTxControl.FaultInjector.NONE);
+            fail("PREPARE with drifted pre-gate previousDigest must be refused");
+        } catch (KanataDurableTxControl.TxControlException expected) {
+            assertEquals("ROTATION_CHAT_PREGATE_MISMATCH", expected.code);
+        }
+
+        // 4) PREPARE with full symmetric chat + auth + passwords payload binds payloadOwnerId/Epoch & HMAC inputDigest!
+        JSONObject fullPreparedPayload = new JSONObject()
+                .put("version", 1)
+                .put("kind", KanataM6RestoreBridgePlugin.ROTATION_TX_KIND)
+                .put("scope", KanataM6RestoreBridgePlugin.ROTATION_TX_SCOPE)
+                .put("txnId", txnId)
+                .put("ownerId", ownerId)
+                .put("epoch", epoch)
+                .put("chat", new JSONObject()
+                        .put("hasPreviousHeader", true)
+                        .put("previousDigest", prevDigest)
+                        .put("previousIdentityDigest", identityDigest)
+                        .put("previousArchiveKeys", new JSONArray(Arrays.asList(prevKeyA, prevKeyB)))
+                        .put("hasTargetHeader", true)
+                        .put("targetDigest", targetDigest)
+                        .put("targetIdentityDigest", identityDigest)
+                        .put("targetArchiveKeys", new JSONArray(Arrays.asList(targetKeyB, targetKeyA))))
+                .put("auth", new JSONObject().put("previousDigest", authPrevDigest).put("targetDigest", authTargetDigest))
+                .put("passwords", new JSONObject()
+                        .put("previousDigest", KanataDurableTxControl.sha256Hex("vault-prev".getBytes(StandardCharsets.UTF_8)))
+                        .put("targetDigest", KanataDurableTxControl.sha256Hex("vault-target".getBytes(StandardCharsets.UTF_8)))
+                        .put("identityDigest", KanataDurableTxControl.sha256Hex("vault-id".getBytes(StandardCharsets.UTF_8))));
+
+        JSONObject prep = KanataM6RestoreBridgePlugin.executePrepareRotationTransaction(
+                ctx, controlRoot, gated.txnId, ownerId, gated.epoch,
+                gated.sequence, gated.recordDigest, OLD_PW, NEW_PW,
+                fullPreparedPayload.toString(), kb, KanataDurableTxControl.FaultInjector.NONE);
+
+        // Requesting material with wrong txnId / ownerId / epoch MUST FAIL CLOSED!
+        try {
+            KanataM6RestoreBridgePlugin.executeReadRotationRecoveryMaterial(ctx, controlRoot, "wrong-txn", ownerId, epoch, kb);
+            fail("Wrong txnId must fail closed");
+        } catch (KanataDurableTxControl.TxControlException expected) {
+            assertEquals("ROTATION_RECOVERY_TXN_MISMATCH", expected.code);
+        }
+        try {
+            KanataM6RestoreBridgePlugin.executeReadRotationRecoveryMaterial(ctx, controlRoot, txnId, "wrong-owner", epoch, kb);
+            fail("Wrong ownerId must fail closed");
+        } catch (KanataDurableTxControl.TxControlException expected) {
+            assertEquals("ROTATION_RECOVERY_OWNER_MISMATCH", expected.code);
+        }
+
+        // Authentic read recovers full canonical Chat + Auth + Vault identity material even after owner takeover!
+        KanataDurableTxControl.ControlRecord decided = KanataM6RestoreBridgePlugin.executeCommitRotationDecision(
+                ctx, controlRoot, txnId, ownerId, epoch,
+                prep.getLong("sequence"), prep.getString("recordDigest"),
+                prep.getString("preparedDigest"), KanataDurableTxControl.DIR_TARGET,
+                OLD_PW, kb, KanataDurableTxControl.FaultInjector.NONE);
+        KanataM6RestoreBridgePlugin.executeRecoverRotationAuthoritative(
+                ctx, controlRoot, NEW_PW, "takeover-recovery-owner", kb);
+
+        KanataDurableTxControl.AuthoritativeState takenOver = KanataDurableTxControl.probe(
+                ctx, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+        assertEquals("takeover-recovery-owner", takenOver.headRecord.ownerId);
+        assertEquals(ownerId, takenOver.headRecord.payloadOwnerId);
+        assertEquals(epoch, takenOver.headRecord.payloadEpoch);
+
+        JSONObject postTakeoverMat = KanataM6RestoreBridgePlugin.executeReadRotationRecoveryMaterial(
+                ctx, controlRoot, txnId, "takeover-recovery-owner", takenOver.headRecord.epoch, kb);
+        assertEquals(prevDigest, postTakeoverMat.getJSONObject("chat").getString("previousDigest"));
+        assertEquals(targetDigest, postTakeoverMat.getJSONObject("chat").getString("targetDigest"));
+        assertEquals(authTargetDigest, postTakeoverMat.getJSONObject("auth").getString("targetDigest"));
+
+        // Corrupting AEAD encrypted payload on disk MUST cause readRotationRecoveryMaterial to Fail-Closed!
+        File encPayload = new File(new File(controlRoot, "payloads"),
+                takenOver.headRecord.payloadId + ".aead.json");
+        assertTrue("Expected encrypted payload file at " + encPayload.getAbsolutePath(), encPayload.isFile());
+        byte[] origBytes = new byte[(int) encPayload.length()];
+        try (java.io.FileInputStream fis = new java.io.FileInputStream(encPayload)) {
+            assertEquals(origBytes.length, fis.read(origBytes));
+        }
+        JSONObject payloadObj = new JSONObject(new String(origBytes, StandardCharsets.UTF_8));
+        String origCipherB64 = payloadObj.getString("ciphertextBase64");
+        char flippedChar = origCipherB64.charAt(0) == 'A' ? 'B' : 'A';
+        payloadObj.put("ciphertextBase64", flippedChar + origCipherB64.substring(1));
+        byte[] corrupted = payloadObj.toString().getBytes(StandardCharsets.UTF_8);
+        try (FileOutputStream fos = new FileOutputStream(encPayload, false)) {
+            fos.write(corrupted);
+            fos.flush();
+            fos.getFD().sync();
+        }
+        try {
+            KanataM6RestoreBridgePlugin.executeReadRotationRecoveryMaterial(
+                    ctx, controlRoot, txnId, "takeover-recovery-owner", takenOver.headRecord.epoch, kb);
+            fail("Corrupted encrypted recovery material must fail closed");
+        } catch (Exception expected) {
+            // AEAD auth/tamper failure
+        } finally {
+            try (FileOutputStream fos = new FileOutputStream(encPayload, false)) {
+                fos.write(origBytes);
+                fos.flush();
+                fos.getFD().sync();
+            }
+        }
+
+        // Complete cleanup confirmation for remaining JS participants -> unlocks cleanly!
+        KanataM6RestoreBridgePlugin.executeConfirmRotationCleanup(
+                ctx, controlRoot, txnId, "takeover-recovery-owner", takenOver.headRecord.epoch,
+                Arrays.asList("auth", "passwords", "chat"), false, kb, KanataDurableTxControl.FaultInjector.NONE);
+        assertEquals(KanataDurableWriterCoordinator.AdmissionState.OPEN,
+                KanataDurableWriterCoordinator.getAdmissionState());
+        assertNotEquals(gen0Id, KanataM6GenerationStore.openAuthoritativeActiveGeneration(ctx, controlRoot, NEW_PW, kb).activeGenerationId);
+
+        // Finding 3 negative check: GATE with 'chat' participant and empty chatPreGatePayloadJson MUST Fail-Closed!
+        KanataDurableTxControl.AuthoritativeState postReady = KanataDurableTxControl.probe(
+                ctx, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+        try {
+            KanataM6RestoreBridgePlugin.executeBeginRotationGateAndDrain(
+                    ctx, controlRoot, "rot-missing-chat-gate", "owner-missing-chat",
+                    postReady.headRecord.epoch + 1L,
+                    postReady.headRecord.sequence, postReady.headRecord.recordDigest,
+                    fullParts, "{}", kb, KanataDurableTxControl.FaultInjector.NONE);
+            fail("GATE with chat participant missing chatPreGatePayloadJson must fail closed");
+        } catch (KanataDurableTxControl.TxControlException expected) {
+            assertEquals("ROTATION_CHAT_BINDING_REQUIRED", expected.code);
+        }
+        assertEquals(KanataDurableWriterCoordinator.AdmissionState.OPEN,
+                KanataDurableWriterCoordinator.getAdmissionState());
+    }
+
+    @Test
+    public void m604_08_r302_finalizedCleanupBarrierAndPersistentFaults() throws Exception {
+        KanataDurableTxControl.KeyBackend kb = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        KanataDurableTxControl.AuthoritativeState init = initSeededControlRoot(20);
+        String txnId = "rot-r302-01";
+        String ownerId = "owner-r302-01";
+        long epoch = init.headRecord.epoch + 1L;
+        java.util.List<String> fullParts = Arrays.asList("auth", "passwords", "chat", "kanata-sqlite");
+
+        String hex1 = KanataDurableTxControl.sha256Hex("r302-1".getBytes(StandardCharsets.UTF_8));
+        String hex2 = KanataDurableTxControl.sha256Hex("r302-2".getBytes(StandardCharsets.UTF_8));
+        JSONObject gatePayload = new JSONObject()
+                .put("version", 1)
+                .put("kind", KanataM6RestoreBridgePlugin.ROTATION_TX_KIND)
+                .put("scope", KanataM6RestoreBridgePlugin.ROTATION_TX_SCOPE)
+                .put("txnId", txnId).put("ownerId", ownerId).put("epoch", epoch)
+                .put("chat", new JSONObject()
+                        .put("hasPreviousHeader", true).put("previousDigest", hex1).put("previousIdentityDigest", hex2)
+                        .put("previousArchiveKeys", new JSONArray())
+                        .put("hasTargetHeader", false).put("targetDigest", "").put("targetIdentityDigest", "")
+                        .put("targetArchiveKeys", new JSONArray()));
+        JSONObject prepPayload = new JSONObject()
+                .put("version", 1)
+                .put("kind", KanataM6RestoreBridgePlugin.ROTATION_TX_KIND)
+                .put("scope", KanataM6RestoreBridgePlugin.ROTATION_TX_SCOPE)
+                .put("txnId", txnId).put("ownerId", ownerId).put("epoch", epoch)
+                .put("chat", new JSONObject()
+                        .put("hasPreviousHeader", true).put("previousDigest", hex1).put("previousIdentityDigest", hex2)
+                        .put("previousArchiveKeys", new JSONArray())
+                        .put("hasTargetHeader", true).put("targetDigest", hex2).put("targetIdentityDigest", hex2)
+                        .put("targetArchiveKeys", new JSONArray()))
+                .put("auth", new JSONObject().put("previousDigest", hex1).put("targetDigest", hex2));
+
+        KanataDurableTxControl.ControlRecord gated = KanataM6RestoreBridgePlugin.executeBeginRotationGateAndDrain(
+                ctx, controlRoot, txnId, ownerId, epoch, init.headRecord.sequence, init.headRecord.recordDigest,
+                fullParts, gatePayload.toString(), kb, KanataDurableTxControl.FaultInjector.NONE);
+        JSONObject prep = KanataM6RestoreBridgePlugin.executePrepareRotationTransaction(
+                ctx, controlRoot, txnId, ownerId, epoch, gated.sequence, gated.recordDigest,
+                OLD_PW, NEW_PW, prepPayload.toString(), kb, KanataDurableTxControl.FaultInjector.NONE);
+        KanataDurableTxControl.ControlRecord decided = KanataM6RestoreBridgePlugin.executeCommitRotationDecision(
+                ctx, controlRoot, txnId, ownerId, epoch, prep.getLong("sequence"), prep.getString("recordDigest"),
+                prep.getString("preparedDigest"), KanataDurableTxControl.DIR_TARGET,
+                OLD_PW, kb, KanataDurableTxControl.FaultInjector.NONE);
+        KanataM6RestoreBridgePlugin.executeApplyRotationTarget(
+                ctx, controlRoot, txnId, ownerId, epoch, NEW_PW, kb, KanataDurableTxControl.FaultInjector.NONE);
+        JSONObject fin = KanataM6RestoreBridgePlugin.executeFinalizeRotationTransaction(
+                ctx, controlRoot, txnId, ownerId, epoch, decided.sequence, decided.recordDigest,
+                decided.preparedDigest, NEW_PW, kb, KanataDurableTxControl.FaultInjector.NONE);
+        assertTrue(fin.getBoolean("blocked"));
+        assertEquals("PENDING", fin.getString("cleanupStatus"));
+
+        // 1) During FINALIZED + CLEANUP_PENDING: ordinary writes MUST FAIL CLOSED while bound OP_EXCLUSIVE_TX_WRITE SUCCEEDS!
+        assertNull(KanataDurableWriterCoordinator.tryAcquireLease(ctx, controlRoot, "blocked-during-cleanup"));
+        try {
+            KanataDurableWriterCoordinator.commitSharedPreferencesUnderFence(
+                    ctx, controlRoot, "ordinary-cleanup-blocked", "M604R302Prefs", false,
+                    editor -> editor.putString("k", "fail"));
+            fail("Ordinary fenced write must remain blocked during CLEANUP_PENDING");
+        } catch (KanataDurableTxControl.TxControlException expected) {
+            assertEquals("RESTORE_RECOVERY_REQUIRED", expected.code);
+        }
+        KanataDurableWriterCoordinator.commitSharedPreferencesForExclusiveTx(
+                ctx, controlRoot, txnId, ownerId, epoch, "cleanup-progress-lease", "M604R302Prefs", false,
+                editor -> editor.putString("k", "controlled-cleanup-ok"));
+        KanataDurableWriterCoordinator.commitSharedPreferencesForExclusiveTx(
+                ctx, controlRoot, txnId, ownerId, epoch, "cleanup-clear", "M604R302Prefs", false,
+                android.content.SharedPreferences.Editor::clear);
+
+        // 2) Native cleanupRetired confirms ONLY 'kanata-sqlite'; partial JS confirm ('chat', 'auth') keeps 'passwords' PENDING!
+        JSONObject sqlCln = KanataM6RestoreBridgePlugin.executeCleanupRotationRetired(ctx, controlRoot, txnId, "target", kb);
+        assertTrue(sqlCln.getBoolean("blocked"));
+        assertEquals("PENDING", sqlCln.getString("cleanupStatus"));
+
+        JSONObject partCln = KanataM6RestoreBridgePlugin.executeConfirmRotationCleanup(
+                ctx, controlRoot, txnId, ownerId, epoch, Arrays.asList("chat", "auth"), false,
+                kb, KanataDurableTxControl.FaultInjector.NONE);
+        assertTrue(partCln.getBoolean("blocked"));
+        assertFalse(partCln.getBoolean("ready"));
+        assertEquals("PENDING", partCln.getString("cleanupStatus"));
+        assertEquals(KanataDurableWriterCoordinator.AdmissionState.CLOSED,
+                KanataDurableWriterCoordinator.getAdmissionState());
+
+        // 3) Real Native control write & fsync & rename fault injection during final confirmRotationCleanup(["passwords"]):
+        String[] faultPoints = new String[] { "write", "fsync", "rename" };
+        for (String fp : faultPoints) {
+            KanataDurableTxControl.FaultInjector inj = new KanataDurableTxControl.FaultInjector() {
+                @Override
+                public void beforeFileWrite(String targetLabel) throws IOException {
+                    if ("write".equals(fp) && ("head".equals(targetLabel) || "record".equals(targetLabel))) {
+                        throw new IOException("INJECTED_CONFIRM_WRITE_" + fp);
+                    }
+                }
+                @Override
+                public void beforeFileFsync(String targetLabel) throws IOException {
+                    if ("fsync".equals(fp) && ("head".equals(targetLabel) || "record".equals(targetLabel))) {
+                        throw new IOException("INJECTED_CONFIRM_FSYNC_" + fp);
+                    }
+                }
+                @Override
+                public void beforeRename(String targetLabel) throws IOException {
+                    if ("rename".equals(fp) && ("head".equals(targetLabel) || "record".equals(targetLabel))) {
+                        throw new IOException("INJECTED_CONFIRM_RENAME_" + fp);
+                    }
+                }
+            };
+            try {
+                KanataM6RestoreBridgePlugin.executeConfirmRotationCleanup(
+                        ctx, controlRoot, txnId, ownerId, epoch, Collections.singletonList("passwords"), false, kb, inj);
+                fail("Expected injected fault during confirmRotationCleanup fp=" + fp);
+            } catch (KanataDurableTxControl.TxControlException expected) {
+                assertFalse(expected.code.isEmpty());
+            }
+            KanataDurableTxControl.AuthoritativeState midProbe = KanataDurableTxControl.probe(
+                    ctx, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+            assertTrue(midProbe.blocked);
+            assertEquals(KanataDurableTxControl.CLEANUP_PENDING, midProbe.headRecord.cleanupStatus);
+            assertEquals("BLOCKED_FINALIZED_CLEANUP_PENDING", midProbe.recoveryAction);
+            assertEquals(KanataDurableWriterCoordinator.AdmissionState.CLOSED,
+                    KanataDurableWriterCoordinator.getAdmissionState());
+        }
+
+        // 4) Once fault clears, idempotent retry confirms 'passwords' -> COMPLETE & OPEN & READY across repeated cold probes!
+        JSONObject done = KanataM6RestoreBridgePlugin.executeConfirmRotationCleanup(
+                ctx, controlRoot, txnId, ownerId, epoch, Collections.singletonList("passwords"), false,
+                kb, KanataDurableTxControl.FaultInjector.NONE);
+        assertFalse(done.getBoolean("blocked"));
+        assertTrue(done.getBoolean("ready"));
+        assertEquals("COMPLETE", done.getString("cleanupStatus"));
+        assertEquals(KanataDurableWriterCoordinator.AdmissionState.OPEN,
+                KanataDurableWriterCoordinator.getAdmissionState());
+
+        for (int i = 0; i < 3; i++) {
+            KanataDurableWriterCoordinator.resetForSyntheticTest();
+            KanataDurableTxControl.AuthoritativeState cold = KanataDurableTxControl.probe(
+                    ctx, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+            assertFalse(cold.blocked);
+            assertEquals("READY", cold.recoveryAction);
+            assertEquals(KanataDurableTxControl.CLEANUP_COMPLETE, cold.headRecord.cleanupStatus);
+        }
+    }
+
     private static String writeSignedTestRecordAndHead(
             File controlRoot,
             KanataDurableTxControl.KeyBackend kb,
@@ -765,7 +1183,7 @@ public class KanataM604PasswordRotationTest {
         KanataDurableTxControl.ControlRecord gated = KanataM6RestoreBridgePlugin.executeBeginRotationGateAndDrain(
                 ctx, controlRoot, txnId, ownerId, startState.headRecord.epoch + 1L,
                 startState.headRecord.sequence, startState.headRecord.recordDigest,
-                Arrays.asList("passwords", "chat", "auth", "kanata-sqlite"),
+                Collections.singletonList("kanata-sqlite"),
                 kb, KanataDurableTxControl.FaultInjector.NONE);
         long gateMs = SystemClock.elapsedRealtime() - tGateStart;
 
