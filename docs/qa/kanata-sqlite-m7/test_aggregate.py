@@ -7,7 +7,7 @@ from pathlib import Path
 from aggregate import (aggregate, stats, ANDROID_CASES, WEB_CASES, SCALES,
                        ANDROID_APKS, ROTATION_TEST, ROTATION_ARCHIVE_PAGES, ROTATION_CHECKSUM_SCOPE, decode_rotation_frames,
                        WRITE_CASES, WRITE_CLASS, WRITE_TESTS, WRITE_PHASE,
-                       REPOSITORY_TEST, REPOSITORY_CASE, REPOSITORY_PHASE)
+                       REPOSITORY_TEST, REPOSITORY_CASE, REPOSITORY_PHASE, EVENT_CASE)
 
 SHA='a'*64
 CANDIDATE='b'*40
@@ -100,7 +100,11 @@ class EvidenceTests(unittest.TestCase):
         bundle_hash=hashlib.sha256((self.out/'repository-probe.js').read_bytes()).hexdigest()
         recipes={str(scale):dict(fixtureFingerprint=hashlib.sha256(f'fixture-{scale}'.encode()).hexdigest(),
              batchFingerprint=hashlib.sha256(f'batch-{scale}'.encode()).hexdigest(),worlds=2,conversations=3,fixtureMessages=2) for scale in SCALES}
-        self.dump(self.out/'repository-manifest.json',dict(candidate=CANDIDATE,bundleSha256=bundle_hash,fixtures=recipes))
+        event_recipes={str(scale):dict(eventFingerprint=hashlib.sha256(f'move-{scale}'.encode()).hexdigest(),
+            eventWorldId='world-a',eventInstanceId='actor-a',alternateWorldId='world-b',alternateInstanceId='actor-b',
+            eventLocation=f'M7 R5 synthetic location {scale}') for scale in SCALES}
+        self.dump(self.out/'repository-manifest.json',dict(candidate=CANDIDATE,bundleSha256=bundle_hash,
+            fixtures={k:{**v,**event_recipes[k]} for k,v in recipes.items()}))
         for scale in SCALES:
             for r in range(1,6):
                 d=self.out/f'repository-{scale}-{r}';self.junit(d,1);self.android_receipts(d)
@@ -118,11 +122,30 @@ class EvidenceTests(unittest.TestCase):
                     javaHeapBytes=500,nativeHeapBytes=500,gcCountBefore='0',gcCountAfter='0',
                     cpuScope='instrumented-app-process-eval-window-including-polling-sampler',
                     webViewCpuMs=None,webViewRssKiB=None,rendererMissingReason='RENDERER_PID_LIFETIME_NOT_ATTRIBUTABLE')
-                (d/'metrics.log').write_text('REPOSITORY_SAMPLE='+json.dumps(row)+'\n')
+                # Fabricated only for evidence-accounting tests, never a device measurement.
+                event={k:v for k,v in row.items() if k not in ('beforeCount','afterCount','rowsWritten','verifiedRows','readbackPages')}
+                event.update({k:v for k,v in event_recipes[str(scale)].items() if k != 'eventLocation'})
+                ids=[f'00000000-0000-4000-8000-{scale*100+r*10+i:012x}' for i in range(3)]
+                event.update(scenario=EVENT_CASE,eventKind='move',eventId=ids[0],acknowledgedEventId=ids[0],readbackEventId=ids[0],
+                    auditId=ids[1],effectId=ids[2],historyCount=scale+128,beforeStatus='candidate',afterStatus='committed',
+                    beforeRevision=1,afterRevision=2,beforeActorRevision=3,afterActorRevision=4,
+                    effectCount=1,auditCount=1,auditSnapshotsVerified=2,effectPath='state.location',effectOperation='set',
+                    effectRuleVersion=1,beforeLocation='synthetic original',effectLocation=event_recipes[str(scale)]['eventLocation'],
+                    afterLocation=event_recipes[str(scale)]['eventLocation'],otherWorldVerified=True,bridgeQueries=7,bridgeExecutes=8,
+                    totalMs=r/2,readbackMs=r+30,appObservationMs=r+40,cpuMs=r+1)
+                (d/'metrics.log').write_text('REPOSITORY_SAMPLE='+json.dumps(row)+'\nEVENT_SAMPLE='+json.dumps(event)+'\n')
     def rewrite_repository(self,scale,round,modify):
         path=self.out/f'repository-{scale}-{round}'/'metrics.log'
-        row=json.loads(path.read_text().removeprefix('REPOSITORY_SAMPLE='));modify(row)
-        path.write_text('REPOSITORY_SAMPLE='+json.dumps(row)+'\n')
+        lines=path.read_text().splitlines()
+        row=json.loads(lines[0].removeprefix('REPOSITORY_SAMPLE='));modify(row)
+        lines[0]='REPOSITORY_SAMPLE='+json.dumps(row)
+        path.write_text('\n'.join(lines)+'\n')
+    def rewrite_event(self,scale,round,modify):
+        path=self.out/f'repository-{scale}-{round}'/'metrics.log'
+        lines=path.read_text().splitlines()
+        row=json.loads(lines[1].removeprefix('EVENT_SAMPLE='));modify(row)
+        lines[1]='EVENT_SAMPLE='+json.dumps(row)
+        path.write_text('\n'.join(lines)+'\n')
     def read_write_rows(self,scale):
         return [json.loads(line.removeprefix('WRITE_SAMPLE=')) for line in (self.out/f'write-{scale}'/'metrics.log').read_text().splitlines()]
     def write_rows(self,scale,rows):
@@ -142,7 +165,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(stats([5,1,3,4,2]),dict(n=5,p50=3,p95=5,min=1,max=5))
         self.assertIsNone(stats([None,-1,float('nan')]))
     def test_android_complete_then_duplicate(self):
-        self.android();self.assertFalse(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],255)
+        self.android();self.assertFalse(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],270)
         path=self.out/'native'/'metrics.log';text=path.read_text();row=next(x for x in text.splitlines() if x.startswith('SAMPLE='))
         path.write_text(text+'\n'+row+'\n');self.assertTrue(aggregate('android',self.out));self.assertTrue(any('duplicate' in e for e in self.status()['errors']))
     def test_android_skipped_rotation_and_truncated(self):
@@ -178,7 +201,7 @@ class EvidenceTests(unittest.TestCase):
         d=self.out/'rotation-100000-4';(d/'junit'/'TEST-unit.xml').write_text('<testsuite><testcase classname="Other" name="other"/></testsuite>')
         d=self.out/'rotation-100000-5';(d/'gradle-exit-code.txt').write_text('1\n')
         self.assertTrue(aggregate('android',self.out));status=self.status()
-        self.assertEqual(status['sampleCount'],247)
+        self.assertEqual(status['sampleCount'],262)
         for message in ('cross-round','APK digest mismatch','JUnit identity','nonzero Gradle'):
             self.assertTrue(any(message in error for error in status['errors']),message)
     def test_android_token_and_missing_frame_rejected(self):
@@ -188,7 +211,7 @@ class EvidenceTests(unittest.TestCase):
             (d/name).write_bytes((self.out/'rotation-100000-1'/name).read_bytes())
         d=self.out/'rotation-100000-3';path=d/'metrics.log';path.write_text('\n'.join(path.read_text().splitlines()[:-1]))
         self.assertTrue(aggregate('android',self.out));status=self.status()
-        self.assertEqual(status['sampleCount'],251)
+        self.assertEqual(status['sampleCount'],266)
         self.assertTrue(any('bind candidate, scale and round' in e for e in status['errors']))
         self.assertTrue(any('missing rotation frames' in e for e in status['errors']))
     def rewrite_rotation(self, scale, round, modify):
@@ -205,7 +228,7 @@ class EvidenceTests(unittest.TestCase):
         self.rewrite_rotation(10000,2,lambda row:row.update(scaleMessages=100000))
         self.rewrite_rotation(100000,3,lambda row:row.update(jsMessages=350))
         self.assertTrue(aggregate('android',self.out))
-        self.assertEqual(self.status()['sampleCount'],249)
+        self.assertEqual(self.status()['sampleCount'],264)
         for message in ('bind candidate, scale and round','original full-rotation checks failed','fixture fingerprint or scale/count mismatch'):
             self.assertTrue(any(message in e for e in self.status()['errors']),message)
     def test_android_missing_scale_and_drift(self):
@@ -213,7 +236,7 @@ class EvidenceTests(unittest.TestCase):
         import shutil
         for r in range(1,6): shutil.rmtree(self.out/f'rotation-1000-{r}')
         self.rewrite_rotation(10000,2,lambda row:row.update(baselineLogicalChecksumHex=SHA,finalLogicalChecksumHex=SHA))
-        self.assertTrue(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],245)
+        self.assertTrue(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],260)
         self.assertTrue(any('rotation-1000: fixture drift or no complete fingerprint' in e for e in self.status()['errors']))
         self.assertTrue(any('rotation-10000: fixture drift or no complete fingerprint' in e for e in self.status()['errors']))
     def test_android_missing_cpu_or_db_size_is_not_zero(self):
@@ -244,7 +267,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(row['dbSizeMissingReason'],'GENERATION_WAL_CHANGED_DURING_SAMPLE')
     def test_write_unique_three_scales_and_quantiles(self):
         self.android();self.assertFalse(aggregate('android',self.out));result=self.status()
-        self.assertEqual(result['sampleCount'],255)
+        self.assertEqual(result['sampleCount'],270)
         groups=[s for s in result['summaries'] if s['platform']=='android-native-sqlcipher-write-sql-only']
         self.assertEqual(len(groups),9)
         self.assertTrue(all(s['sampleCount']==5 and s['metrics']['totalMs']['p50']==3 and s['metrics']['totalMs']['p95']==5 for s in groups))
@@ -259,13 +282,13 @@ class EvidenceTests(unittest.TestCase):
         self.android();rows=self.read_write_rows(1000);rows[0]['runToken']=self.read_write_rows(10000)[0]['runToken'];self.write_rows(1000,rows)
         rows=self.read_write_rows(10000);rows[0]['restoredFingerprint']='c'*64;rows[1]['rowsWritten']=999;self.write_rows(10000,rows)
         rows=self.read_write_rows(100000);rows[0]['verified']=False;rows[1]['readback']='count-only';self.write_rows(100000,rows)
-        self.assertTrue(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],210)
+        self.assertTrue(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],225)
         self.assertTrue(any('identity, fixture or verification mismatch' in e for e in self.status()['errors']))
     def test_write_catalog_digest_and_duplicate_json_rejected(self):
         self.android();path=self.out/'write-1000'/'metrics.log';lines=path.read_text().splitlines()
         lines[0]=lines[0].replace('"verified": true', '"verified": false, "verified": true');path.write_text('\n'.join(lines))
         (self.out/'write-query-catalog.json').write_text('{"changed":true}')
-        self.assertTrue(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],210)
+        self.assertTrue(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],225)
         self.assertTrue(any('duplicate write JSON key' in e for e in self.status()['errors']))
         self.assertTrue(any('identity, fixture or verification mismatch' in e for e in self.status()['errors']))
     def test_write_edit_audit_fingerprint_and_disposition(self):
@@ -278,12 +301,12 @@ class EvidenceTests(unittest.TestCase):
         self.android();rows=self.read_write_rows(1000);rows[0]['cpuMs']=None;rows[1]['rssHwmKiB']=512*1024+1;rows[2]['walPeakBytes']=-1;self.write_rows(1000,rows)
         d=self.out/'write-10000';(d/'apk.sha256').write_text(''.join(f'{"c"*64}  {apk}\n' for apk in ANDROID_APKS))
         d=self.out/'write-100000';(d/'junit'/'TEST-unit.xml').write_text('<testsuite><testcase><skipped/></testcase></testsuite>')
-        self.assertTrue(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],210)
+        self.assertTrue(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],225)
         for message in ('metrics or Android RSS gate failed','APK digest mismatch','JUnit expected'):
             self.assertTrue(any(message in e for e in self.status()['errors']),message)
     def test_repository_independent_groups_and_readback_quantiles(self):
         self.android();self.assertFalse(aggregate('android',self.out));status=self.status()
-        self.assertEqual(status['sampleCount'],255)
+        self.assertEqual(status['sampleCount'],270)
         groups=[s for s in status['summaries'] if s['platform']=='android-repository-native-bridge']
         self.assertEqual(len(groups),3)
         self.assertTrue(all(s['sampleCount']==5 and s['metrics']['totalMs']['p50']==3 and
@@ -294,7 +317,7 @@ class EvidenceTests(unittest.TestCase):
         (self.out/'repository-1000-1'/'metrics.log').unlink()
         p=self.out/'repository-10000-2'/'metrics.log';p.write_text(p.read_text()*2)
         (self.out/'repository-100000-3'/'metrics.log').write_text('REPOSITORY_SAMPLE={')
-        self.assertTrue(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],252)
+        self.assertTrue(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],264)
         self.assertTrue(any('exactly one repository sample' in e for e in self.status()['errors']))
         self.assertTrue(any('invalid/truncated REPOSITORY_SAMPLE' in e for e in self.status()['errors']))
     def test_repository_cross_scale_round_fixture_and_apk(self):
@@ -304,7 +327,7 @@ class EvidenceTests(unittest.TestCase):
         self.rewrite_repository(10000,2,lambda row:row.update(fixtureFingerprint='c'*64))
         self.rewrite_repository(100000,3,lambda row:row.update(testApkSha256='c'*64))
         self.rewrite_repository(100000,4,lambda row:row.update(round=5))
-        self.assertTrue(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],251)
+        self.assertTrue(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],262)
         self.assertTrue(any('bind candidate, scale and round' in e for e in self.status()['errors']))
         self.assertTrue(any('candidate, fixture, APK or round mismatch' in e for e in self.status()['errors']))
     def test_repository_commit_readback_and_metrics_rejected(self):
@@ -315,7 +338,7 @@ class EvidenceTests(unittest.TestCase):
         self.rewrite_repository(10000,2,lambda row:row.update(verificationHwmKiB=512*1024+1))
         self.rewrite_repository(100000,1,lambda row:row.update(webViewCpuMs=0))
         self.rewrite_repository(100000,2,lambda row:row.update(walPeakBytes=-1))
-        self.assertTrue(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],249)
+        self.assertTrue(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],258)
         self.assertTrue(any('native commit or reopened readback proof missing' in e for e in self.status()['errors']))
         self.assertTrue(any('RSS gate or attribution boundary' in e for e in self.status()['errors']))
     def test_repository_bundle_and_manifest_identity(self):
@@ -332,9 +355,70 @@ class EvidenceTests(unittest.TestCase):
         d=self.out/'repository-1000-1';(d/'junit'/'TEST-unit.xml').write_text('<testsuite><testcase><skipped/></testcase></testsuite>')
         d=self.out/'repository-10000-1';(d/'gradle-exit-code.txt').write_text('1\n')
         d=self.out/'repository-100000-1';p=d/'metrics.log';p.write_text(p.read_text().replace('"verified": true','"verified": true, "verified": true'))
-        self.assertTrue(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],252)
+        self.assertTrue(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],264)
         for message in ('JUnit expected','nonzero Gradle','duplicate repository JSON key'):
             self.assertTrue(any(message in e for e in self.status()['errors']),message)
+    def test_event_independent_quantiles_and_old_counts(self):
+        self.android();self.assertFalse(aggregate('android',self.out));status=self.status()
+        self.assertEqual(status['sampleCount'],270)
+        groups=[s for s in status['summaries'] if s['platform']=='android-event-repository-native-bridge']
+        self.assertEqual(len(groups),3)
+        self.assertTrue(all(s['sampleCount']==5 and s['metrics']['totalMs']['p50']==1.5 and
+            s['metrics']['totalMs']['p95']==2.5 and s['metrics']['readbackMs']['p95']==35 for s in groups))
+        raw=[json.loads(line) for line in (self.out/'raw-samples.jsonl').read_text().splitlines()]
+        self.assertEqual(sum(r['platform']!='android-event-repository-native-bridge' for r in raw),255)
+    def test_event_missing_duplicate_and_truncated(self):
+        self.android()
+        path=self.out/'repository-1000-1'/'metrics.log';path.write_text(path.read_text().splitlines()[0]+'\n')
+        path=self.out/'repository-10000-2'/'metrics.log';path.write_text(path.read_text()+path.read_text().splitlines()[1]+'\n')
+        path=self.out/'repository-100000-3'/'metrics.log';path.write_text(path.read_text().splitlines()[0]+'\nEVENT_SAMPLE={\n')
+        self.assertTrue(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],267)
+        for msg in ('exactly one event sample','invalid/truncated EVENT_SAMPLE'):
+            self.assertTrue(any(msg in e for e in self.status()['errors']),msg)
+    def test_event_rejects_cross_round_fixture_apk_and_process(self):
+        self.android()
+        source=self.out/'repository-10000-1'/'metrics.log';dest=self.out/'repository-1000-1'/'metrics.log'
+        dest.write_text(dest.read_text().splitlines()[0]+'\n'+source.read_text().splitlines()[1]+'\n')
+        self.rewrite_event(10000,2,lambda row:row.update(eventFingerprint='c'*64))
+        self.rewrite_event(100000,3,lambda row:row.update(testApkSha256='c'*64))
+        self.rewrite_event(100000,4,lambda row:row.update(pid=999))
+        self.assertTrue(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],266)
+        self.assertTrue(any('event candidate, fixture, APK, paired process or round mismatch' in e for e in self.status()['errors']))
+    def test_event_rejects_ack_effect_audit_and_isolation(self):
+        self.android()
+        self.rewrite_event(1000,1,lambda row:row.update(commits=0))
+        self.rewrite_event(1000,2,lambda row:row.update(afterRevision=3))
+        self.rewrite_event(1000,3,lambda row:row.update(acknowledgedEventId=row['auditId']))
+        self.rewrite_event(10000,1,lambda row:row.update(effectLocation='wrong'))
+        self.rewrite_event(10000,2,lambda row:row.update(auditSnapshotsVerified=1))
+        self.rewrite_event(100000,1,lambda row:row.update(otherWorldVerified=False))
+        self.rewrite_event(100000,2,lambda row:row.update(afterActorRevision=row['beforeActorRevision']))
+        self.assertTrue(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],263)
+        self.assertTrue(any('event native commit or effect/audit/isolated reopened readback proof missing' in e for e in self.status()['errors']))
+        self.assertTrue(any('event acknowledgement/readback identity' in e for e in self.status()['errors']))
+    def test_event_rejects_metrics_gaps_reuse_and_manifest(self):
+        self.android()
+        self.rewrite_event(1000,1,lambda row:row.update(cpuMs=None))
+        self.rewrite_event(1000,2,lambda row:row.update(verificationHwmKiB=512*1024+1))
+        self.rewrite_event(1000,3,lambda row:row.update(webViewCpuMs=0))
+        self.rewrite_event(1000,4,lambda row:row.update(walPeakBytes=-1))
+        path=self.out/'repository-10000-1'/'metrics.log'
+        first=json.loads(path.read_text().splitlines()[1].removeprefix('EVENT_SAMPLE='))
+        self.rewrite_event(10000,2,lambda row:row.update(eventId=first['eventId'],acknowledgedEventId=first['eventId'],readbackEventId=first['eventId']))
+        self.assertTrue(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],265)
+        self.assertTrue(any('event missing/inconsistent metrics' in e for e in self.status()['errors']))
+        self.assertTrue(any('identity missing or reused' in e for e in self.status()['errors']))
+        manifest=self.out/'repository-manifest.json';data=json.loads(manifest.read_text());del data['fixtures']['1000']['eventFingerprint'];self.dump(manifest,data)
+        self.assertTrue(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],255)
+        self.assertTrue(any('Android event manifest' in e for e in self.status()['errors']))
+    def test_event_duplicate_key_and_failed_shared_junit(self):
+        self.android()
+        path=self.out/'repository-1000-1'/'metrics.log';lines=path.read_text().splitlines()
+        lines[1]=lines[1].replace('"verified": true','"verified": true, "verified": true');path.write_text('\n'.join(lines)+'\n')
+        d=self.out/'repository-10000-1';(d/'junit'/'TEST-unit.xml').write_text('<testsuite><testcase><failure/></testcase></testsuite>')
+        self.assertTrue(aggregate('android',self.out));self.assertEqual(self.status()['sampleCount'],267)
+        for msg in ('duplicate event JSON key','no verified paired Repository/JUnit/APK run'):
+            self.assertTrue(any(msg in e for e in self.status()['errors']),msg)
     def test_web_complete_then_bad_fingerprint_and_memory(self):
         self.web();self.assertFalse(aggregate('web',self.out));self.assertEqual(self.status()['sampleCount'],150)
         path=self.out/'100000'/'round-5'/'web-capacity-100000.json';r=json.loads(path.read_text());r['fixture']['normalizedMessageChainSha256']='b'*64;r['metrics']['diskPage50']['memory']['peakResidentMiB']=769;self.dump(path,r)

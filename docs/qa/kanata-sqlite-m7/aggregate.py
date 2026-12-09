@@ -26,6 +26,7 @@ WRITE_CLASS = 'com.yubin.formyself.KanataM7WriteCapacityTest'
 REPOSITORY_TEST = ('com.yubin.formyself.KanataM7RepositoryCapacityTest', 'm7_repository_batch128')
 REPOSITORY_CASE = 'batch128RepositoryCommit'
 REPOSITORY_PHASE = 'warm-candidate-method-commit'
+EVENT_CASE = 'ordinaryMoveEventRepositoryCommit'
 WEB_CASES = {
     'portableImportActualCoordinator': 'fresh-profile',
     'coldPageReloadAndProtectedLoad': 'browser-process-restart',
@@ -126,7 +127,7 @@ def decode_rotation_frames(lines, expected_token):
 
 def read_write_rows(path, marker='WRITE_SAMPLE'):
     """Short log records: reject malformed, truncated or ambiguous JSON, including extra bad records."""
-    kind = 'write' if marker == 'WRITE_SAMPLE' else 'repository'
+    kind = {'WRITE_SAMPLE':'write','REPOSITORY_SAMPLE':'repository','EVENT_SAMPLE':'event'}[marker]
     def unique(pairs):
         value = {}
         for key, item in pairs:
@@ -160,6 +161,93 @@ def read_apk_manifest(path):
             raise ValueError('invalid APK digest manifest')
         values[name] = digest
     return values
+
+
+def append_event_samples(out, samples, repo_manifest, fail):
+    """R5 records are separate, and can only accompany an accepted R4 run.
+
+    The R4 validator already establishes candidate/token/APK/bundle/fixture and
+    the single JUnit receipt for the actual instrumentation containing both.
+    Event identity and all measurements must be present independently.
+    """
+    paired = {(row['scale'], row['round']):row for row in samples
+              if row.get('platform') == 'android-repository-native-bridge'
+              and row.get('scenario') == REPOSITORY_CASE}
+    event_recipes = {}
+    try:
+        if repo_manifest is None: raise ValueError('repository manifest missing')
+        event_recipes = repo_manifest['fixtures']
+        fingerprints = set()
+        for scale in SCALES:
+            recipe = event_recipes[str(scale)]
+            digest = recipe.get('eventFingerprint')
+            ids = [recipe.get(k) for k in ('eventWorldId','eventInstanceId','alternateWorldId','alternateInstanceId')]
+            if (not sha256(digest) or digest in fingerprints
+                or any(not isinstance(v,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,199}',v) for v in ids)
+                or len(set(ids)) != 4 or recipe.get('eventLocation') != f'M7 R5 synthetic location {scale}'):
+                raise ValueError('event recipe fingerprint or scope mismatch')
+            fingerprints.add(digest)
+    except (KeyError, TypeError, ValueError) as exc:
+        fail(f'Android event manifest: {exc}'); event_recipes = {}
+    seen_ids = set()
+    accepted = 0
+    for scale in SCALES:
+        for r in sorted(ROUNDS):
+            directory = out / f'repository-{scale}-{r}'
+            try:
+                rows = read_write_rows(directory/'metrics.log', 'EVENT_SAMPLE')
+                if len(rows) != 1: raise ValueError('expected exactly one event sample')
+                row = rows[0]
+                batch = paired.get((scale,r))
+                if batch is None: raise ValueError('event has no verified paired Repository/JUnit/APK run')
+                recipe = event_recipes.get(str(scale))
+                if recipe is None: raise ValueError('event manifest missing')
+                common = ('runToken','scale','round','bundleSha256','appApkSha256','testApkSha256',
+                          'fixtureFingerprint','batchFingerprint','worlds','conversations','fixtureMessages','pid')
+                if (any(row.get(k) != batch[k] or type(row.get(k)) is not type(batch[k]) for k in common)
+                    or row.get('scenario') != EVENT_CASE or row.get('phase') != REPOSITORY_PHASE
+                    or any(row.get(k) != recipe[k] for k in ('eventFingerprint','eventWorldId','eventInstanceId',
+                                                            'alternateWorldId','alternateInstanceId'))
+                    or row.get('eventKind') != 'move'):
+                    raise ValueError('event candidate, fixture, APK, paired process or round mismatch')
+                event_id = row.get('eventId')
+                ids = (event_id,row.get('effectId'),row.get('auditId'))
+                if (any(not isinstance(v,str) or not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}',v) for v in ids)
+                    or len(set(ids)) != 3 or any(v in seen_ids for v in ids)
+                    or row.get('acknowledgedEventId') != event_id or row.get('readbackEventId') != event_id):
+                    raise ValueError('event acknowledgement/readback identity missing or reused')
+                expected = {'historyCount':scale+128,'beforeRevision':1,'afterRevision':2,'commits':1,
+                            'bridgeBegins':1,'effectCount':1,'auditCount':1,'auditSnapshotsVerified':2,'effectRuleVersion':1}
+                if (any(type(row.get(k)) is not int or row[k] != value for k,value in expected.items())
+                    or any(type(row.get(k)) is not int or row[k] <= 0 for k in ('bridgeQueries','bridgeExecutes','beforeActorRevision'))
+                    or type(row.get('afterActorRevision')) is not int or row['afterActorRevision'] != row['beforeActorRevision']+1
+                    or row.get('beforeStatus') != 'candidate' or row.get('afterStatus') != 'committed'
+                    or row.get('effectPath') != 'state.location' or row.get('effectOperation') != 'set'
+                    or not isinstance(row.get('beforeLocation'),str) or row['beforeLocation'] == recipe['eventLocation']
+                    or row.get('effectLocation') != recipe['eventLocation'] or row.get('afterLocation') != recipe['eventLocation']
+                    or any(row.get(k) is not True for k in ('verified','reopenVerified','otherWorldVerified'))):
+                    raise ValueError('event native commit or effect/audit/isolated reopened readback proof missing')
+                fields = ('totalMs','readbackMs','appObservationMs','cpuMs','pid','rssBeforeKiB','rssAfterKiB','rssHwmKiB',
+                          'sampledRssPeakKiB','verificationHwmKiB','samplerObservations','dbBytesBefore','walBytesBefore',
+                          'dbBytes','walBytes','dbPeakBytes','walPeakBytes','javaHeapBytes','nativeHeapBytes')
+                if (not all(finite(row.get(k)) for k in fields)
+                    or any(row[k] <= 0 for k in ('totalMs','readbackMs','appObservationMs','pid','rssBeforeKiB','rssAfterKiB',
+                                                'rssHwmKiB','sampledRssPeakKiB','verificationHwmKiB','dbBytesBefore','dbBytes'))
+                    or row['appObservationMs'] < row['totalMs'] or type(row['samplerObservations']) is not int or row['samplerObservations'] < 2
+                    or row['dbPeakBytes'] < row['dbBytes'] or row['walPeakBytes'] < row['walBytes']
+                    or max(row['rssHwmKiB'],row['verificationHwmKiB'],row['sampledRssPeakKiB']) > 512*1024
+                    or row.get('cpuScope') != 'instrumented-app-process-eval-window-including-polling-sampler'
+                    or not all(k in row for k in ('gcCountBefore','gcCountAfter','webViewCpuMs','webViewRssKiB'))
+                    or row['webViewCpuMs'] is not None or row['webViewRssKiB'] is not None
+                    or row.get('rendererMissingReason') != 'RENDERER_PID_LIFETIME_NOT_ATTRIBUTABLE'):
+                    raise ValueError('event missing/inconsistent metrics, RSS gate or attribution boundary')
+                seen_ids.update(ids)
+                samples.append({**row,'platform':'android-event-repository-native-bridge'})
+                accepted += 1
+            except (OSError, ValueError, TypeError) as exc:
+                fail(f'{directory.name}: {exc}')
+    if accepted != 15: fail(f'Android expected 15 verified ordinary event samples, got {accepted}')
+    if len(samples) != 270: fail(f'Android expected 270 raw samples, got {len(samples)}')
 
 
 def aggregate(platform, out):
@@ -463,6 +551,7 @@ def aggregate(platform, out):
                     fail(f'{directory.name}: {exc}')
         if repository_count != 15: fail(f'Android expected 15 verified Repository samples, got {repository_count}')
         if len(samples) != 255: fail(f'Android expected 255 raw samples, got {len(samples)}')
+        append_event_samples(out, samples, repo_manifest, fail)
     elif platform == 'web':
         candidate=read(out/'candidate.json') or {}; marker=candidate.get('marker')
         for scale in SCALES:
@@ -506,13 +595,13 @@ def aggregate(platform, out):
     summaries=[]
     fields=('totalMs','protectedLoadMs','cpuMs','cpuMatchedMs','rssHwmKiB','sampledRssPeakKiB','rssPeakMiB','dbBytes','walBytes','dbPeakBytes','walPeakBytes','androidPeakRssKiB','webRendererPeakEffectiveKiB','wallWithPostVerifyMs')
     for key, rows in groups.items():
-        summaries.append(dict(zip(('platform','scale','scenario','phase'),key),rounds=[r.get('round') for r in rows],sampleCount=len(rows),completeCpuRoundCount=sum(r.get('cpuComplete') is True for r in rows) if key[0]=='web-linux-chromium' else None,metrics={f:stats([r.get(f) for r in rows]) for f in (fields+('readbackMs','appObservationMs') if key[0]=='android-repository-native-bridge' else fields)}))
+        summaries.append(dict(zip(('platform','scale','scenario','phase'),key),rounds=[r.get('round') for r in rows],sampleCount=len(rows),completeCpuRoundCount=sum(r.get('cpuComplete') is True for r in rows) if key[0]=='web-linux-chromium' else None,metrics={f:stats([r.get(f) for r in rows]) for f in (fields+('readbackMs','appObservationMs') if key[0] in ('android-repository-native-bridge','android-event-repository-native-bridge') else fields)}))
     with (out/'raw-samples.jsonl').open('w') as handle:
         for row in samples: handle.write(json.dumps(row,ensure_ascii=False)+'\n')
     report={'status':'INCREMENT_EVIDENCE_COMPLETE' if not errors else 'INCREMENT_EVIDENCE_INCOMPLETE_OR_FAILED', 'platform':platform,
             'notM7Acceptance':True,'sampleCount':len(samples),'p95Method':'nearest rank ceil(0.95*n); P50 median; n=5 P95=max',
             'errors':errors,'fixtures':fixtures,'plans':plans,'packages':packages,'summaries':summaries,
-            'remainingCoverage':(['true cold boot, Repository write timings beyond batch128, streaming persistence, full group turn orchestration, full batch import, dependent edit/delete propagation, event transactions, full WebView CPU/RSS attribution (R4 renderer RSS not measured), unsampled/transient DB/WAL peaks, per-PID lifetime renderer evidence'] if platform=='android' else ['complete write mix, world/ID isolation, full CPU across renderer replacement, continuous renderer discovery, exact frozen target comparison'])}
+            'remainingCoverage':(['true cold boot, Repository write timings beyond batch128 and ordinary move commit, streaming persistence, full group turn orchestration, full batch import, dependent edit/delete propagation, other event transaction types, full WebView CPU/RSS attribution (R4/R5 renderer RSS not measured), unsampled/transient DB/WAL peaks, per-PID lifetime renderer evidence'] if platform=='android' else ['complete write mix, world/ID isolation, full CPU across renderer replacement, continuous renderer discovery, exact frozen target comparison'])}
     (out/'summary.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')
     print(json.dumps({'status':report['status'],'sampleCount':len(samples),'errors':errors},ensure_ascii=False))
     return bool(errors)

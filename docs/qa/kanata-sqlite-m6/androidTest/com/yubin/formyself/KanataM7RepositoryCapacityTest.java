@@ -185,6 +185,68 @@ public class KanataM7RepositoryCapacityTest {
         }
     }
 
+    private static void emit(String marker, JSONObject evidence) {
+        String record = marker + "=" + evidence;
+        assertTrue("QA record exceeds short-log budget", record.getBytes(StandardCharsets.UTF_8).length < 3000);
+        Log.i(TAG, record);
+    }
+
+    /** R5: the same candidate and independent round, AFTER all R4 measurements/readback. */
+    private static JSONObject measureOrdinaryEvent(ActivityScenario<MainActivity> scenario, File db,
+                                                    JSONObject batchEvidence, int round) throws Exception {
+        JSONObject prepared = evalAsync(scenario, "window.__m7r4Probe.prepareEvent(" + round + ")", 30_000L);
+        long rssBefore = proc("VmRSS"), dbBefore = fileSize(db,false), walBefore = fileSize(new File(db.getPath()+"-wal"),true);
+        String gcBefore = Debug.getRuntimeStat("art.gc.gc-count");
+        Sampler sampler = new Sampler(db);
+        JSONObject committed;
+        long cpu, elapsed;
+        try {
+            long cpuStart = Process.getElapsedCpuTime(), t0 = SystemClock.elapsedRealtimeNanos();
+            committed = evalAsync(scenario, "window.__m7r4Probe.commitEvent()", 30_000L);
+            elapsed = SystemClock.elapsedRealtimeNanos() - t0;
+            cpu = Process.getElapsedCpuTime() - cpuStart;
+            assertTrue("Event app CPU clock unavailable", cpu >= 0);
+        } finally { sampler.close(); }
+        long hwm = proc("VmHWM"), rssAfter = proc("VmRSS");
+        String gcAfter = Debug.getRuntimeStat("art.gc.gc-count");
+        long javaHeap = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
+        long nativeHeap = Debug.getNativeHeapAllocatedSize();
+        assertTrue("Event app RSS exceeds 512 MiB", hwm > 0 && hwm <= RSS_LIMIT && sampler.rssPeak <= RSS_LIMIT);
+        JSONObject verified = evalAsync(scenario, "window.__m7r4Probe.verifyEvent()", 60_000L);
+        long verifyHwm = proc("VmHWM");
+        assertTrue("Event verification RSS exceeds 512 MiB", verifyHwm > 0 && verifyHwm <= RSS_LIMIT);
+        assertTrue(verified.getBoolean("verified"));
+        assertEquals(prepared.getString("eventId"), committed.getString("acknowledgedEventId"));
+        assertEquals(prepared.getString("eventId"), verified.getString("readbackEventId"));
+        // Copy only the common run identity, never the old measurement values.
+        JSONObject evidence = new JSONObject();
+        for (String key : new String[]{"runToken","scale","round","bundleSha256","appApkSha256","testApkSha256",
+                "fixtureFingerprint","batchFingerprint","worlds","conversations","fixtureMessages","pid"}) {
+            evidence.put(key,batchEvidence.get(key));
+        }
+        assertEquals(Process.myPid(), evidence.getInt("pid"));
+        for (String key : new String[]{"eventFingerprint","eventId","eventWorldId","eventInstanceId","alternateWorldId",
+                "alternateInstanceId","beforeStatus","beforeRevision","beforeLocation","beforeActorRevision"}) evidence.put(key,prepared.get(key));
+        for (String key : new String[]{"acknowledgedEventId","totalMs","commits","bridgeBegins","bridgeExecutes","bridgeQueries"})
+            evidence.put(key,committed.get(key));
+        for (String key : new String[]{"readbackEventId","afterStatus","afterRevision","effectId","auditId","effectCount",
+                "auditCount","effectPath","effectOperation","effectRuleVersion","effectLocation","afterLocation",
+                "afterActorRevision","historyCount","auditSnapshotsVerified","otherWorldVerified","reopenVerified","verified","readbackMs"}) evidence.put(key,verified.get(key));
+        return evidence.put("scenario","ordinaryMoveEventRepositoryCommit").put("phase","warm-candidate-method-commit")
+                .put("eventKind","move")
+                .put("appObservationMs",elapsed / 1_000_000.0).put("cpuMs",cpu)
+                .put("cpuScope","instrumented-app-process-eval-window-including-polling-sampler")
+                .put("webViewCpuMs",JSONObject.NULL).put("webViewRssKiB",JSONObject.NULL)
+                .put("rendererMissingReason","RENDERER_PID_LIFETIME_NOT_ATTRIBUTABLE")
+                .put("rssBeforeKiB",rssBefore).put("rssAfterKiB",rssAfter).put("rssHwmKiB",hwm)
+                .put("sampledRssPeakKiB",sampler.rssPeak).put("verificationHwmKiB",verifyHwm)
+                .put("samplerObservations",sampler.observations).put("dbBytesBefore",dbBefore).put("walBytesBefore",walBefore)
+                .put("dbBytes",sampler.dbBytes).put("walBytes",sampler.walBytes)
+                .put("dbPeakBytes",sampler.dbPeak).put("walPeakBytes",sampler.walPeak)
+                .put("javaHeapBytes",javaHeap).put("nativeHeapBytes",nativeHeap)
+                .put("gcCountBefore",gcBefore==null?JSONObject.NULL:gcBefore).put("gcCountAfter",gcAfter==null?JSONObject.NULL:gcAfter);
+    }
+
     @Test public void m7_repository_batch128() throws Exception {
         Context instr = InstrumentationRegistry.getInstrumentation().getContext();
         Context target = InstrumentationRegistry.getInstrumentation().getTargetContext();
@@ -204,7 +266,7 @@ public class KanataM7RepositoryCapacityTest {
         String testSha = sha256File(instr.getApplicationInfo().sourceDir);
         byte[] bytes = bundle(instr);
         String bundleSha = hex(MessageDigest.getInstance("SHA-256").digest(bytes));
-        JSONObject evidence;
+        JSONObject evidence, eventEvidence;
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
             loadProbe(scenario, bytes, bundleSha);
             Throwable primary = null;
@@ -260,6 +322,9 @@ public class KanataM7RepositoryCapacityTest {
                         .put("bridgeQueries",written.getInt("bridgeQueries")).put("verifiedRows",verified.getInt("verifiedRows"))
                         .put("readbackPages",verified.getInt("readbackPages")).put("reopenVerified",verified.getBoolean("reopenVerified"))
                         .put("verified",true);
+                // Retain the R4 raw record even if the later event fails; JUnit still gates both.
+                emit("REPOSITORY_SAMPLE", evidence);
+                eventEvidence = measureOrdinaryEvent(scenario, db, evidence, round);
             } catch (Exception | AssertionError error) {
                 primary = error;
                 throw error;
@@ -273,8 +338,6 @@ public class KanataM7RepositoryCapacityTest {
                 }
             }
         }
-        String record = "REPOSITORY_SAMPLE=" + evidence;
-        assertTrue("Repository record exceeds short-log budget", record.getBytes(StandardCharsets.UTF_8).length < 3000);
-        Log.i(TAG, record);
+        emit("EVENT_SAMPLE", eventEvidence);
     }
 }

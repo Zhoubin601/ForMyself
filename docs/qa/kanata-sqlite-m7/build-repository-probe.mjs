@@ -20,6 +20,10 @@ assert(original && sender && original.participantIds.includes(sender.id))
 assert(original.type !== 'character')
 const alternate = fixture.conversations.find(c => c.worldId !== sample.worldId)
 assert(alternate)
+// Same synthetic worlds/instances as the R4 fixture. No new fixture commands.
+const actor = fixture.instances.find(i => i.worldId === original.worldId)
+const otherActor = fixture.instances.find(i => i.worldId === alternate.worldId)
+assert(actor && otherActor && actor.id !== otherActor.id)
 const recipes = {}, fingerprints = {}
 for (const scale of [1000, 10000, 100000]) {
   const conversation = { ...original, id: `m7-repository-${scale}`, revision: 1, lastReadAt: 0 }
@@ -40,9 +44,19 @@ for (const scale of [1000, 10000, 100000]) {
     worlds: fixture.worlds.length, conversations: fixture.conversations.length + 1, fixtureMessages: fixture.messages.length }
   // String form embedded in bundle so host and device hash the same bytes, not a reserialized object.
   const recipeJson = JSON.stringify(recipe), batchJson = JSON.stringify(batch)
-  recipes[scale] = { recipeJson, batchJson }
+  // Separate recipe: R4 fixture and batch fingerprints remain byte-for-byte unchanged.
+  const eventLocation = `M7 R5 synthetic location ${scale}`
+  assert.notEqual(actor.state.location, eventLocation)
+  const eventJson = JSON.stringify({ fields: { worldId: scope.worldId, participantIds: [actor.id],
+    sourceRefs: [], causedByEventIds: [], visibility: 'private', summary: 'M7 R5 synthetic move',
+    effectiveAt: 1500, kind: 'move', causality: 'explicit',
+    action: { instanceId: actor.id, location: eventLocation } },
+    alternateWorldId: alternate.worldId, alternateInstanceId: otherActor.id })
+  recipes[scale] = { recipeJson, batchJson, eventJson }
   fingerprints[scale] = { fixtureFingerprint: hash(recipeJson), batchFingerprint: hash(batchJson),
-    worlds: recipe.worlds, conversations: recipe.conversations, fixtureMessages: recipe.fixtureMessages }
+    worlds: recipe.worlds, conversations: recipe.conversations, fixtureMessages: recipe.fixtureMessages,
+    eventFingerprint: hash(eventJson), eventWorldId: scope.worldId, eventInstanceId: actor.id,
+    alternateWorldId: alternate.worldId, alternateInstanceId: otherActor.id, eventLocation }
 }
 const result = await build({
   entryPoints: ['docs/qa/kanata-sqlite-m7/repository-probe.mjs'], bundle: true, write: false,
