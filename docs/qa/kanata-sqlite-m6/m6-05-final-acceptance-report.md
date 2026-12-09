@@ -1,5 +1,12 @@
 # Kanata M6-05 最终验收报告（故障矩阵、真实历史 Fixture 兼容、KDF Profile 0x0001 与系统隔离 · 终审整改 R1 版）
 
+## 正式终审更新（2026-12-09）
+
+**M6-05 PASS / M6 CLOSED**。GPT-6.2 High 第五轮签核：[最终统一验收报告](m6-final-acceptance-report.md)。最终实现 [`5b02562a3936de0791ed94dfab6176ea8315ed3c`](https://github.com/Zhoubin601/ForMyself/commit/5b02562a3936de0791ed94dfab6176ea8315ed3c)，[同 SHA Quality `48256081511`](https://github.com/Zhoubin601/ForMyself/actions/runs/48256081511) 六项通过。旧版隔离复验通过，KDF/OS Backup/兼容性在同 SHA 回归通过。下方保留先前快照，其 SHA、数值和待签状态均为历史。
+
+<details>
+<summary>历史证据快照</summary>
+
 - **任务编号**：`M6-FINAL-REMEDIATION-R1`（承接 `KANATA-M6-RV-02` 与 `KANATA-M6-MASTER-EXECUTION-2026-11-30`）
 - **阶段范围**：M6-05（G-07 最终故障矩阵、真实历史版本 Fixture 兼容、KDF Profile `0x0001`、Android API 24/25/33/34 + Web 全矩阵、Android OS Backup 隔离）
 - **最终实现 Commit SHA**：`8f2dfbe156b2667fe7c2bbcb92c4a36f3db1df5e`（R0/RV-02 实现基线：`363743b9c83c52bea06552b96d1cb35fd57e1f07`）
@@ -56,3 +63,5 @@
 2. `AndroidManifest.xml` 已引用 `backup_rules.xml` 与 `data_extraction_rules.xml`，覆盖排除 `file:formyself`、`file:kanata-tx-control-v1`、`file:spool`、`sharedpref:CapacitorStorage.xml`、`sharedpref:NativeBiometricSharedPreferences.xml`、`sharedpref:.`、`database:.`。
 3. **API 24/25 平台限制**：自带 WebView `52.0.2743.100` 低于 Capacitor 8 Bridge 最低版本要求，执行 `native-only`（12 类 **52/52 PASS**，显式排除 WebView Bridge 类与 `Fix02#p1_03`）；WebView Bridge 全量端到端（含 RV-01/RV-03 真机 `KanataM604WebViewRotationE2ETest`）在 API 33/34（WebView `109+`/`113+`）完整通过（各 **92/92 PASS**）。
 4. **物理断电与独立终审边界**：物理拔电池掉电不在模拟器 CI 自动化范围内；当前状态为 **`READY_FOR_GPT62_FINAL_REVIEW`**，仅由 GPT-6.2 作出最终关闭决定。
+
+</details>

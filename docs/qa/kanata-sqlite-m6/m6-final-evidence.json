@@ -3,27 +3,26 @@
   "taskId": "M6-FR-01",
   "executorAgent": "Antigravity",
   "designatedIndependentAuditor": "GPT-6.2",
-  "generatedAt": "2026-12-09T14:35:00+08:00",
+  "generatedAt": "2026-12-09T08:44:36.713Z",
   "repository": "Zhoubin601/ForMyself",
   "branch": "m6/fr-01-remediation",
-  "worktreePath": ".worktrees/kanata-m6-fr-01",
   "baselineCommitSha": "b633a7d74c9b9b725c57a3396d548a9282dd4455",
   "m603AcceptedImplementationSha": "8954dd4a29cc1dcd848221c428915dca832fcda6",
   "r1ImplementationCommitSha": "8f2dfbe156b2667fe7c2bbcb92c4a36f3db1df5e",
   "r1DocsArchiveCommitSha": "0ce713419a4fc1d231fb68ec3241a648d0118bbf",
-  "finalImplementationCommitSha": "732e70ff1eab01b72f5e4208fb48714ce17bfd11",
-  "finalStatus": "READY_FOR_GPT62_FINAL_REVIEW",
-  "m6ClosedSignedByGpt62": false,
+  "finalImplementationCommitSha": "5b02562a3936de0791ed94dfab6176ea8315ed3c",
+  "finalStatus": "M6 CLOSED",
+  "m6ClosedSignedByGpt62": true,
   "milestones": {
-    "M6-00": "ACCEPTED_FROZEN",
-    "M6-01": "ACCEPTED_REGRESSION_PASS",
-    "M6-02": "ACCEPTED_REGRESSION_PASS",
-    "M6-03": "ACCEPTED_REGRESSION_PASS",
-    "M6-04": "READY_FOR_GPT62_FINAL_REVIEW",
-    "M6-05": "READY_FOR_GPT62_FINAL_REVIEW",
-    "M6-FR-01": "READY_FOR_GPT62_FINAL_REVIEW"
+    "M6-00": "PASS",
+    "M6-01": "PASS",
+    "M6-02": "PASS",
+    "M6-03": "PASS",
+    "M6-04": "PASS",
+    "M6-05": "PASS",
+    "M6-FR-01": "PASS"
   },
-  "m605BoundaryNote": "M6-FR-01 did not alter M6-05 acceptance boundaries (backup v1-v13 compatibility, KDF 0x0001, OS Backup exclusion, old-binary fail-closed isolation); m6-05-final-* files remain unchanged at 8f2dfbe / Run 47281014197, while all M6-05 suites (KanataM605ComplianceAndIsolationTest 3/3 on API 24/25/33/34 and tests/kanataM605CompatAndKdf.test.js 7/7 in Node 827/827) re-passed in Run 48235311649.",
+  "m605BoundaryNote": "M6-05 final regression on this SHA includes older-reader fail-closed isolation, KDF and OS Backup isolation. Earlier run remains historical.",
   "frozenBoundaries": {
     "ordinaryApkKanataM2Synthetic": false,
     "kanataCanonicalStorage": "legacy",
@@ -41,27 +40,111 @@
     "noApkReleasedOrBranchMerged": true
   },
   "sameShaRemoteCi": {
-    "runId": 48235311649,
-    "url": "https://github.com/Zhoubin601/ForMyself/actions/runs/48235311649",
-    "headSha": "732e70ff1eab01b72f5e4208fb48714ce17bfd11",
+    "runId": 48256081511,
+    "url": "https://github.com/Zhoubin601/ForMyself/actions/runs/48256081511",
+    "headSha": "5b02562a3936de0791ed94dfab6176ea8315ed3c",
     "conclusion": "success",
-    "startedAt": "2026-12-09T05:20:51Z",
-    "completedAt": "2026-12-09T06:07:05Z",
-    "historicalBaselineRunIds": [47028402948, 47281014197],
+    "startedAt": "2026-12-09T07:55:01Z",
+    "completedAt": "2026-12-09T08:35:45Z",
     "jobs": [
-      { "name": "web", "jobId": 148068815251, "conclusion": "success", "startedAt": "2026-12-09T05:20:54Z", "completedAt": "2026-12-09T05:24:33Z", "webUnit": { "nodeTests": 827, "nodeFailed": 0, "vitestFiles": 51, "vitestTests": 499, "vitestFailed": 0, "eslintErrors": 0, "eslintPreExistingWarnings": 60, "typecheckErrors": 0 } },
-      { "name": "android", "jobId": 148068814889, "conclusion": "success", "startedAt": "2026-12-09T05:20:53Z", "completedAt": "2026-12-09T05:27:26Z", "junit": { "classes": 7, "tests": 15, "failures": 0, "errors": 0, "skipped": 1, "skippedNote": "TodoWidgetHarness#launcherFixture" }, "playwrightApi34E2ePassed": true },
-      { "name": "m6-native-legacy-android (24)", "jobId": 148068815209, "conclusion": "success", "startedAt": "2026-12-09T05:20:53Z", "completedAt": "2026-12-09T05:30:06Z", "junit": { "classes": 12, "tests": 55, "failures": 0, "errors": 0, "skipped": 0 } },
-      { "name": "m6-native-legacy-android (25)", "jobId": 148068815405, "conclusion": "success", "startedAt": "2026-12-09T05:20:54Z", "completedAt": "2026-12-09T05:33:05Z", "junit": { "classes": 12, "tests": 55, "failures": 0, "errors": 0, "skipped": 0 } },
-      { "name": "m6-synthetic-android (33)", "jobId": 148068815299, "conclusion": "success", "startedAt": "2026-12-09T05:20:54Z", "completedAt": "2026-12-09T05:48:24Z", "junit": { "classes": 23, "tests": 98, "failures": 0, "errors": 0, "skipped": 0 }, "syntheticReleaseBlocked": true },
-      { "name": "m6-synthetic-android (34)", "jobId": 148068815063, "conclusion": "success", "startedAt": "2026-12-09T05:20:54Z", "completedAt": "2026-12-09T06:07:05Z", "junit": { "classes": 23, "tests": 98, "failures": 0, "errors": 0, "skipped": 0 }, "syntheticReleaseBlocked": true }
+      {
+        "name": "web",
+        "jobId": 148138018998,
+        "conclusion": "success",
+        "nodePassed": 827,
+        "vitestPassed": 500,
+        "fr01Passed": 13
+      },
+      {
+        "name": "m6-native-legacy-android (25)",
+        "jobId": 148138019313,
+        "conclusion": "success",
+        "tests": 55,
+        "passed": 55,
+        "skipped": 0
+      },
+      {
+        "name": "android",
+        "jobId": 148138019337,
+        "conclusion": "success",
+        "tests": 15,
+        "passed": 14,
+        "skipped": 1,
+        "skip": "TodoWidgetHarness#launcherFixture"
+      },
+      {
+        "name": "m6-synthetic-android (34)",
+        "jobId": 148138019397,
+        "conclusion": "success",
+        "tests": 98,
+        "passed": 98,
+        "skipped": 0,
+        "syntheticReleaseBlocked": true
+      },
+      {
+        "name": "m6-native-legacy-android (24)",
+        "jobId": 148138019415,
+        "conclusion": "success",
+        "tests": 55,
+        "passed": 55,
+        "skipped": 0
+      },
+      {
+        "name": "m6-synthetic-android (33)",
+        "jobId": 148138019451,
+        "conclusion": "success",
+        "tests": 98,
+        "passed": 98,
+        "skipped": 0,
+        "syntheticReleaseBlocked": true
+      }
     ],
     "artifacts": [
-      { "name": "android-test-reports", "artifactId": 16251503272, "sizeBytes": 15353002, "expiresAt": "2027-03-09T05:20:51Z", "digest": "sha256:f225270851125c983a143187181ae4602f370edb02d18b93222aa02cf111dd38" },
-      { "name": "m6-native-api24-reports", "artifactId": 16251418961, "sizeBytes": 166244, "expiresAt": "2027-03-09T05:20:51Z", "digest": "sha256:f08aff9dc641803038784cab7b8e57becd68dc92ae8e402cf7fd49c4b734b1b8" },
-      { "name": "m6-native-api25-reports", "artifactId": 16251524133, "sizeBytes": 169770, "expiresAt": "2027-03-09T05:20:51Z", "digest": "sha256:49a422ced7f2ff464b20ef022a2476ff5495dfb8c7c895965aa8ed495bbb46f4" },
-      { "name": "m6-synthetic-api33-reports", "artifactId": 16254200192, "sizeBytes": 1348671, "expiresAt": "2027-03-09T05:20:51Z", "digest": "sha256:caf59560e6da6af3eb1f671ec55e22dfc706c5bda4cfb6f7d34ae5763786d9e7" },
-      { "name": "m6-synthetic-api34-reports", "artifactId": 16253818987, "sizeBytes": 1698244, "expiresAt": "2027-03-09T05:20:51Z", "digest": "sha256:8867d3cfecfa0d76003151cae5f68841113ec7ed5547b59f55ac84c43a4b9e50" }
+      {
+        "name": "m6-synthetic-api34-reports",
+        "artifactId": 16263267673,
+        "sizeBytes": 1807044,
+        "expiresAt": "2027-03-09T07:55:01Z",
+        "digest": "sha256:0b76e5d6840d2902397a544d83bc8f0dbb71533af09eb0d5c4a395b2180c67ba",
+        "zipIntegrityAndDigestVerified": true,
+        "junitParsed": true
+      },
+      {
+        "name": "m6-synthetic-api33-reports",
+        "artifactId": 16261593464,
+        "sizeBytes": 1398095,
+        "expiresAt": "2027-03-09T07:55:01Z",
+        "digest": "sha256:bf86fa23fdbae88dafbf0624a2ed7c68fd0d1d07e0806fecdba4400785f3620f",
+        "zipIntegrityAndDigestVerified": true,
+        "junitParsed": true
+      },
+      {
+        "name": "android-test-reports",
+        "artifactId": 16260894650,
+        "sizeBytes": 15353633,
+        "expiresAt": "2027-03-09T07:55:01Z",
+        "digest": "sha256:efa0bf2bc61af14bcb46cc6c59d93c4b3ee87f8ac0fa32a576f96e9d693da512",
+        "zipIntegrityAndDigestVerified": true,
+        "junitParsed": true
+      },
+      {
+        "name": "m6-native-api24-reports",
+        "artifactId": 16260703664,
+        "sizeBytes": 169453,
+        "expiresAt": "2027-03-09T07:55:01Z",
+        "digest": "sha256:6c1178a332ec887d1af436ef9de7ad317ebd895243fbd5a637169d37bf0e0d14",
+        "zipIntegrityAndDigestVerified": true,
+        "junitParsed": true
+      },
+      {
+        "name": "m6-native-api25-reports",
+        "artifactId": 16260344245,
+        "sizeBytes": 171029,
+        "expiresAt": "2027-03-09T07:55:01Z",
+        "digest": "sha256:9a04d5752a8bbb7cfbf6e77019ee941505dd7ed34dc6a020f1487bee896154a4",
+        "zipIntegrityAndDigestVerified": true,
+        "junitParsed": true
+      }
     ]
   },
   "acceptanceArtifacts": [
@@ -72,5 +155,93 @@
     "docs/qa/kanata-sqlite-m6/m6-05-final-evidence.json",
     "docs/qa/kanata-sqlite-m6/m6-final-acceptance-report.md",
     "docs/qa/kanata-sqlite-m6/m6-final-evidence.json"
-  ]
+  ],
+  "finalImplementationTreeSha": "5e14641dda7c5257e698da7b7f25b538f47178da",
+  "validatedLocalCommitSha": "80c67adf7336e4b3e99c85fe3b7f55f8749026d2",
+  "performance100k": {
+    "scaleMessages": 100000,
+    "thresholds": {
+      "rotationMs": 120000,
+      "androidRssKiB": 524288,
+      "webRendererRssKiB": 786432
+    },
+    "native": [
+      {
+        "api": 24,
+        "coldMs": 43442,
+        "warmMs": 43605,
+        "peakRssKiB": 162512
+      },
+      {
+        "api": 25,
+        "coldMs": 42568,
+        "warmMs": 41890,
+        "peakRssKiB": 168304
+      },
+      {
+        "api": 33,
+        "coldMs": 32945,
+        "warmMs": 32904,
+        "peakRssKiB": 324452
+      },
+      {
+        "api": 34,
+        "coldMs": 46089,
+        "warmMs": 46091,
+        "peakRssKiB": 326632
+      }
+    ],
+    "webViewAndNative": [
+      {
+        "api": 33,
+        "coldMs": 39400,
+        "warmMs": 39200,
+        "coldWallWithPostVerifyMs": 39673,
+        "warmWallWithPostVerifyMs": 39485,
+        "androidPeakRssKiB": 295460,
+        "webRendererPeakEffectiveKiB": 217264
+      },
+      {
+        "api": 34,
+        "coldMs": 53017,
+        "warmMs": 52627,
+        "coldWallWithPostVerifyMs": 53274,
+        "warmWallWithPostVerifyMs": 52944,
+        "androidPeakRssKiB": 322584,
+        "webRendererPeakEffectiveKiB": 221512
+      }
+    ]
+  },
+  "independentSignoff": {
+    "auditor": "GPT-6.2 (High)",
+    "date": "2026-12-09",
+    "round": 5,
+    "verdict": "GO",
+    "record": "KANATA M6 CLOSED",
+    "blockers": 0,
+    "conversationUrl": "https://chatgpt.com/g/g-p-6afffbb538a081918b58e6365cca1377-kanatashen-he-yu-kai-fa/c/6b0d0ab2-797c-83ec-aee9-7a7691a1101d",
+    "responseId": "617b119c-38b3-4bd3-9db4-0cd1e1e887d1",
+    "implementationSha": "5b02562a3936de0791ed94dfab6176ea8315ed3c",
+    "runId": 48256081511,
+    "p1": {
+      "oldNativeIsolation": "PASS",
+      "nativeCleanupConfirmation": "PASS"
+    },
+    "r301": "PASS_RETAINED"
+  },
+  "limitations": [
+    "API 24/25 are native-only; full WebView/Bridge runs on API 33/34.",
+    "Ordinary Android has the pre-existing TodoWidgetHarness#launcherFixture skip.",
+    "Physical power loss was not tested; CI includes process termination and I/O fault injection.",
+    "Historical FULL_BACKUP_VERSION=4 fixture does not exist in the audited history.",
+    "Early synthetic candidate v1 records cannot be retroactively fenced before their first successful takeover by the hardened version. Do not downgrade an unfinished such candidate before takeover.",
+    "No actual installation of a legacy R1 APK in this independent review: relied on original R1 parser source and on-disk test coverage from the new build. No independent rebuild by the reviewer; original CI was verified.",
+    "No production SQLite activation, real data migration, release, or merge is authorized by this closeout."
+  ],
+  "previousArchiveEvidence": {
+    "finalImplementationCommitSha": "732e70ff1eab01b72f5e4208fb48714ce17bfd11",
+    "sameShaCiRunId": 48235311649,
+    "archiveParent": "53287be6e5ee5e2165cd8719114aa1690e3c4417",
+    "status": "historical; not used as final CI evidence"
+  }
 }

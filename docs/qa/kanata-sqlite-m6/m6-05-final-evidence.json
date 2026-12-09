@@ -2,79 +2,283 @@
   "schemaVersion": "m6-05-final-evidence-v3",
   "taskId": "M6-FINAL-REMEDIATION-R1",
   "stage": "M6-05",
-  "generatedAt": "2026-12-04T15:20:00+08:00",
   "repository": "Zhoubin601/ForMyself",
-  "branch": "m6/04-05-completion",
-  "rv02VerifiedImplementationSha": "363743b9c83c52bea06552b96d1cb35fd57e1f07",
-  "finalImplementationCommitSha": "8f2dfbe156b2667fe7c2bbcb92c4a36f3db1df5e",
-  "finalState": "READY_FOR_GPT62_FINAL_REVIEW",
-  "remoteCiRunId": 47281014197,
-  "historicalBaselineRunId": 47028402948,
-  "compatibilityMatrix": {
-    "jsSuite": "tests/kanataM605CompatAndKdf.test.js",
-    "testsPassed": 7,
-    "testsFailed": 0,
-    "historicalFixtureManifest": "docs/qa/kanata-sqlite-m6/fixtures/manifest.json",
-    "historicalFixtureCount": 13,
-    "historicalFullBackupVersionsExtractedFromGit": [1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13],
-    "fullBackupV4Status": "NOT_PRESENT_IN_GIT_HISTORY_TESTED_VIA_EXTERNAL_INLINE_V4",
-    "historicalKanataChatBackupVersionsExtractedFromGit": [1],
-    "fullBackupV1ToV12": "PASS",
-    "fullBackupV13ReplaceOnly": "PASS",
-    "fullBackupMergeModeRejected": "PASS",
-    "kanataChatBackupV1": "PASS",
-    "legacyChatBackupRejected": "PASS",
-    "kpb1V1FrozenWireContract": "PASS",
-    "schema001To005And53TablesFrozen": true,
-    "schema005Fingerprint": "8d4ede29039ca2958146250e618ee78e76163490e47eeaaab74b02dde852f39a"
-  },
-  "kdfProfile0001Matrix": {
-    "productionProfile": "0x0001",
-    "syntheticProfile": "0xff01",
-    "profileIsolated": true,
-    "iterations": 600000,
-    "webStrictUtf8AndKatMatch": true,
-    "crossApiEdgeDigestsIdentical": true,
-    "edgeDigests": {
-      "asciiHex": "05b2faa5462667bf94fd6825c0136119f8b162c140a3bc9d369c4bfa134da921",
-      "chineseHex": "fd83db5d32c1d74390036c91ebbe01e823fced7f7dd7ea04f2e404139f34350a",
-      "astralHex": "9b2ed4eff89593731aa88cee470ac1c6d02bfcc423035e3757021ce22fd2ddf7",
-      "nfcHex": "62a1ffb614603d0944366b77b24aa5a7fd4d4cf985cb077f175967bc0b8eacc5",
-      "nfdHex": "d31cbf43c56a5d0f5d3a8e8b0b8d4194ede77d3a1e422a14f1b16da50ae917ac",
-      "bomHex": "64662d24327016a6e4d88f55d395c2d34be3d7a4b59f720e61595ef9265cfa03"
-    },
-    "androidResults": {
-      "24": { "provider": "AndroidOpenSSL", "katMatch": true, "cold600kMs": 388, "warm600kMs": 395, "cancelLatencyMs": 0, "boundary1024Pass1025Reject": true, "status": "PASS" },
-      "25": { "provider": "AndroidOpenSSL", "katMatch": true, "cold600kMs": 757, "warm600kMs": 769, "cancelLatencyMs": 0, "boundary1024Pass1025Reject": true, "status": "PASS" },
-      "33": { "provider": "AndroidOpenSSL", "katMatch": true, "cold600kMs": 511, "warm600kMs": 465, "cancelLatencyMs": 0, "boundary1024Pass1025Reject": true, "status": "PASS" },
-      "34": { "provider": "AndroidOpenSSL", "katMatch": true, "cold600kMs": 1549, "warm600kMs": 1334, "cancelLatencyMs": 0, "boundary1024Pass1025Reject": true, "status": "PASS" }
-    }
-  },
-  "androidOsBackupAndFailClosedIsolation": {
-    "controlRootInNoBackupFilesDir": true,
-    "fullBackupContentXml": "android/app/src/main/res/xml/backup_rules.xml",
-    "dataExtractionRulesXml": "android/app/src/main/res/xml/data_extraction_rules.xml",
-    "excludedPathsVerified": [
-      "file:formyself",
-      "file:kanata-tx-control-v1",
-      "file:spool",
-      "sharedpref:CapacitorStorage.xml",
-      "sharedpref:NativeBiometricSharedPreferences.xml",
-      "sharedpref:.",
-      "database:."
+  "branch": "m6/fr-01-remediation",
+  "finalImplementationCommitSha": "5b02562a3936de0791ed94dfab6176ea8315ed3c",
+  "finalState": "PASS",
+  "remoteCiRunId": 48256081511,
+  "remoteCi": {
+    "runId": 48256081511,
+    "url": "https://github.com/Zhoubin601/ForMyself/actions/runs/48256081511",
+    "headSha": "5b02562a3936de0791ed94dfab6176ea8315ed3c",
+    "conclusion": "success",
+    "startedAt": "2026-12-09T07:55:01Z",
+    "completedAt": "2026-12-09T08:35:45Z",
+    "jobs": [
+      {
+        "name": "web",
+        "jobId": 148138018998,
+        "conclusion": "success",
+        "nodePassed": 827,
+        "vitestPassed": 500,
+        "fr01Passed": 13
+      },
+      {
+        "name": "m6-native-legacy-android (25)",
+        "jobId": 148138019313,
+        "conclusion": "success",
+        "tests": 55,
+        "passed": 55,
+        "skipped": 0
+      },
+      {
+        "name": "android",
+        "jobId": 148138019337,
+        "conclusion": "success",
+        "tests": 15,
+        "passed": 14,
+        "skipped": 1,
+        "skip": "TodoWidgetHarness#launcherFixture"
+      },
+      {
+        "name": "m6-synthetic-android (34)",
+        "jobId": 148138019397,
+        "conclusion": "success",
+        "tests": 98,
+        "passed": 98,
+        "skipped": 0,
+        "syntheticReleaseBlocked": true
+      },
+      {
+        "name": "m6-native-legacy-android (24)",
+        "jobId": 148138019415,
+        "conclusion": "success",
+        "tests": 55,
+        "passed": 55,
+        "skipped": 0
+      },
+      {
+        "name": "m6-synthetic-android (33)",
+        "jobId": 148138019451,
+        "conclusion": "success",
+        "tests": 98,
+        "passed": 98,
+        "skipped": 0,
+        "syntheticReleaseBlocked": true
+      }
     ],
-    "tamperedHeadBlocked": true,
-    "signedUnknownProtocolVersion999Blocked": true,
-    "signedUnknownStateBlocked": true,
-    "signedMissingActiveGenerationBlocked": true,
-    "missingKeystoreKeyReasonCode": "TX_CONTROL_KEY_UNAVAILABLE",
-    "realKpb1EngineRejectedUnknownVersionProfileScopeReserved": true,
-    "invalidRotationTransactionScopeBlocked": true
+    "artifacts": [
+      {
+        "name": "m6-synthetic-api34-reports",
+        "artifactId": 16263267673,
+        "sizeBytes": 1807044,
+        "expiresAt": "2027-03-09T07:55:01Z",
+        "digest": "sha256:0b76e5d6840d2902397a544d83bc8f0dbb71533af09eb0d5c4a395b2180c67ba",
+        "zipIntegrityAndDigestVerified": true,
+        "junitParsed": true
+      },
+      {
+        "name": "m6-synthetic-api33-reports",
+        "artifactId": 16261593464,
+        "sizeBytes": 1398095,
+        "expiresAt": "2027-03-09T07:55:01Z",
+        "digest": "sha256:bf86fa23fdbae88dafbf0624a2ed7c68fd0d1d07e0806fecdba4400785f3620f",
+        "zipIntegrityAndDigestVerified": true,
+        "junitParsed": true
+      },
+      {
+        "name": "android-test-reports",
+        "artifactId": 16260894650,
+        "sizeBytes": 15353633,
+        "expiresAt": "2027-03-09T07:55:01Z",
+        "digest": "sha256:efa0bf2bc61af14bcb46cc6c59d93c4b3ee87f8ac0fa32a576f96e9d693da512",
+        "zipIntegrityAndDigestVerified": true,
+        "junitParsed": true
+      },
+      {
+        "name": "m6-native-api24-reports",
+        "artifactId": 16260703664,
+        "sizeBytes": 169453,
+        "expiresAt": "2027-03-09T07:55:01Z",
+        "digest": "sha256:6c1178a332ec887d1af436ef9de7ad317ebd895243fbd5a637169d37bf0e0d14",
+        "zipIntegrityAndDigestVerified": true,
+        "junitParsed": true
+      },
+      {
+        "name": "m6-native-api25-reports",
+        "artifactId": 16260344245,
+        "sizeBytes": 171029,
+        "expiresAt": "2027-03-09T07:55:01Z",
+        "digest": "sha256:9a04d5752a8bbb7cfbf6e77019ee941505dd7ed34dc6a020f1487bee896154a4",
+        "zipIntegrityAndDigestVerified": true,
+        "junitParsed": true
+      }
+    ]
   },
-  "platformRestrictionsAndDisclosures": {
-    "api24And25WebView52": "Stock AOSP WebView 52.0.2743.100 on Android API 24/25 is below Capacitor 8 Bridge floor; API 24/25 execute 12 Native classes (52/52 PASS, excluding WebView bridge classes and Fix02#p1_03), while API 33/34 execute all 23 classes (92/92 PASS) including full WebView Bridge E2E.",
-    "fullBackupV4GitHistoryAbsence": "FULL_BACKUP_VERSION = 4 never existed in repository Git history (skipped cleanly between 97728383 v3 and fca39e9b v5); therefore fixtures include authentic v01-v03 and v05-v13 plus kanata-chat-backup v01 extracted verbatim from Git history, while legacy v4 compatibility is verified separately as an inline external format check.",
-    "logicalChecksum51Plus2Separation": "KanataM6GenerationStore computes canonical row-by-row SHA-256 across 51 content tables (45 business + 5 derived + data_migrations) while verifying sqlite_schema (53 tables, triggers, indexes, views) and migration journals (schema_migrations, schema_migration_applications versions 1..5 containing applied_at timestamps) separately.",
-    "physicalPowerLoss": "Not automated in emulator CI; separate OS process SIGKILL and real SQLite lock + synthetic write/fsync/rename/dirFsync/readback fault injections are verified."
+  "independentSignoff": {
+    "auditor": "GPT-6.2 (High)",
+    "date": "2026-12-09",
+    "round": 5,
+    "verdict": "GO",
+    "record": "KANATA M6 CLOSED",
+    "blockers": 0,
+    "conversationUrl": "https://chatgpt.com/g/g-p-6afffbb538a081918b58e6365cca1377-kanatashen-he-yu-kai-fa/c/6b0d0ab2-797c-83ec-aee9-7a7691a1101d",
+    "responseId": "617b119c-38b3-4bd3-9db4-0cd1e1e887d1",
+    "implementationSha": "5b02562a3936de0791ed94dfab6176ea8315ed3c",
+    "runId": 48256081511,
+    "p1": {
+      "oldNativeIsolation": "PASS",
+      "nativeCleanupConfirmation": "PASS"
+    },
+    "r301": "PASS_RETAINED"
+  },
+  "currentEvidence": {
+    "legacyBinaryIsolation": "PASS",
+    "latestWebCompatibilityTestsPassed": 7,
+    "androidKdfOsBackupAndIsolationRegression": "PASS",
+    "syntheticReleaseBlockedApi": [
+      33,
+      34
+    ]
+  },
+  "limitations": [
+    "API 24/25 are native-only; full WebView/Bridge runs on API 33/34.",
+    "Ordinary Android has the pre-existing TodoWidgetHarness#launcherFixture skip.",
+    "Physical power loss was not tested; CI includes process termination and I/O fault injection.",
+    "Historical FULL_BACKUP_VERSION=4 fixture does not exist in the audited history.",
+    "Early synthetic candidate v1 records cannot be retroactively fenced before their first successful takeover by the hardened version. Do not downgrade an unfinished such candidate before takeover.",
+    "No actual installation of a legacy R1 APK in this independent review: relied on original R1 parser source and on-disk test coverage from the new build. No independent rebuild by the reviewer; original CI was verified.",
+    "No production SQLite activation, real data migration, release, or merge is authorized by this closeout."
+  ],
+  "historicalSnapshot": {
+    "purpose": "Superseded evidence retained without relabeling historical numbers as current",
+    "archiveCommit": "53287be6e5ee5e2165cd8719114aa1690e3c4417",
+    "evidence": {
+      "schemaVersion": "m6-05-final-evidence-v3",
+      "taskId": "M6-FINAL-REMEDIATION-R1",
+      "stage": "M6-05",
+      "generatedAt": "2026-12-04T15:20:00+08:00",
+      "repository": "Zhoubin601/ForMyself",
+      "branch": "m6/04-05-completion",
+      "rv02VerifiedImplementationSha": "363743b9c83c52bea06552b96d1cb35fd57e1f07",
+      "finalImplementationCommitSha": "8f2dfbe156b2667fe7c2bbcb92c4a36f3db1df5e",
+      "finalState": "READY_FOR_GPT62_FINAL_REVIEW",
+      "remoteCiRunId": 47281014197,
+      "historicalBaselineRunId": 47028402948,
+      "compatibilityMatrix": {
+        "jsSuite": "tests/kanataM605CompatAndKdf.test.js",
+        "testsPassed": 7,
+        "testsFailed": 0,
+        "historicalFixtureManifest": "docs/qa/kanata-sqlite-m6/fixtures/manifest.json",
+        "historicalFixtureCount": 13,
+        "historicalFullBackupVersionsExtractedFromGit": [
+          1,
+          2,
+          3,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13
+        ],
+        "fullBackupV4Status": "NOT_PRESENT_IN_GIT_HISTORY_TESTED_VIA_EXTERNAL_INLINE_V4",
+        "historicalKanataChatBackupVersionsExtractedFromGit": [
+          1
+        ],
+        "fullBackupV1ToV12": "PASS",
+        "fullBackupV13ReplaceOnly": "PASS",
+        "fullBackupMergeModeRejected": "PASS",
+        "kanataChatBackupV1": "PASS",
+        "legacyChatBackupRejected": "PASS",
+        "kpb1V1FrozenWireContract": "PASS",
+        "schema001To005And53TablesFrozen": true,
+        "schema005Fingerprint": "8d4ede29039ca2958146250e618ee78e76163490e47eeaaab74b02dde852f39a"
+      },
+      "kdfProfile0001Matrix": {
+        "productionProfile": "0x0001",
+        "syntheticProfile": "0xff01",
+        "profileIsolated": true,
+        "iterations": 600000,
+        "webStrictUtf8AndKatMatch": true,
+        "crossApiEdgeDigestsIdentical": true,
+        "edgeDigests": {
+          "asciiHex": "05b2faa5462667bf94fd6825c0136119f8b162c140a3bc9d369c4bfa134da921",
+          "chineseHex": "fd83db5d32c1d74390036c91ebbe01e823fced7f7dd7ea04f2e404139f34350a",
+          "astralHex": "9b2ed4eff89593731aa88cee470ac1c6d02bfcc423035e3757021ce22fd2ddf7",
+          "nfcHex": "62a1ffb614603d0944366b77b24aa5a7fd4d4cf985cb077f175967bc0b8eacc5",
+          "nfdHex": "d31cbf43c56a5d0f5d3a8e8b0b8d4194ede77d3a1e422a14f1b16da50ae917ac",
+          "bomHex": "64662d24327016a6e4d88f55d395c2d34be3d7a4b59f720e61595ef9265cfa03"
+        },
+        "androidResults": {
+          "24": {
+            "provider": "AndroidOpenSSL",
+            "katMatch": true,
+            "cold600kMs": 388,
+            "warm600kMs": 395,
+            "cancelLatencyMs": 0,
+            "boundary1024Pass1025Reject": true,
+            "status": "PASS"
+          },
+          "25": {
+            "provider": "AndroidOpenSSL",
+            "katMatch": true,
+            "cold600kMs": 757,
+            "warm600kMs": 769,
+            "cancelLatencyMs": 0,
+            "boundary1024Pass1025Reject": true,
+            "status": "PASS"
+          },
+          "33": {
+            "provider": "AndroidOpenSSL",
+            "katMatch": true,
+            "cold600kMs": 511,
+            "warm600kMs": 465,
+            "cancelLatencyMs": 0,
+            "boundary1024Pass1025Reject": true,
+            "status": "PASS"
+          },
+          "34": {
+            "provider": "AndroidOpenSSL",
+            "katMatch": true,
+            "cold600kMs": 1549,
+            "warm600kMs": 1334,
+            "cancelLatencyMs": 0,
+            "boundary1024Pass1025Reject": true,
+            "status": "PASS"
+          }
+        }
+      },
+      "androidOsBackupAndFailClosedIsolation": {
+        "controlRootInNoBackupFilesDir": true,
+        "fullBackupContentXml": "android/app/src/main/res/xml/backup_rules.xml",
+        "dataExtractionRulesXml": "android/app/src/main/res/xml/data_extraction_rules.xml",
+        "excludedPathsVerified": [
+          "file:formyself",
+          "file:kanata-tx-control-v1",
+          "file:spool",
+          "sharedpref:CapacitorStorage.xml",
+          "sharedpref:NativeBiometricSharedPreferences.xml",
+          "sharedpref:.",
+          "database:."
+        ],
+        "tamperedHeadBlocked": true,
+        "signedUnknownProtocolVersion999Blocked": true,
+        "signedUnknownStateBlocked": true,
+        "signedMissingActiveGenerationBlocked": true,
+        "missingKeystoreKeyReasonCode": "TX_CONTROL_KEY_UNAVAILABLE",
+        "realKpb1EngineRejectedUnknownVersionProfileScopeReserved": true,
+        "invalidRotationTransactionScopeBlocked": true
+      },
+      "platformRestrictionsAndDisclosures": {
+        "api24And25WebView52": "Stock AOSP WebView 52.0.2743.100 on Android API 24/25 is below Capacitor 8 Bridge floor; API 24/25 execute 12 Native classes (52/52 PASS, excluding WebView bridge classes and Fix02#p1_03), while API 33/34 execute all 23 classes (92/92 PASS) including full WebView Bridge E2E.",
+        "fullBackupV4GitHistoryAbsence": "FULL_BACKUP_VERSION = 4 never existed in repository Git history (skipped cleanly between 97728383 v3 and fca39e9b v5); therefore fixtures include authentic v01-v03 and v05-v13 plus kanata-chat-backup v01 extracted verbatim from Git history, while legacy v4 compatibility is verified separately as an inline external format check.",
+        "logicalChecksum51Plus2Separation": "KanataM6GenerationStore computes canonical row-by-row SHA-256 across 51 content tables (45 business + 5 derived + data_migrations) while verifying sqlite_schema (53 tables, triggers, indexes, views) and migration journals (schema_migrations, schema_migration_applications versions 1..5 containing applied_at timestamps) separately.",
+        "physicalPowerLoss": "Not automated in emulator CI; separate OS process SIGKILL and real SQLite lock + synthetic write/fsync/rename/dirFsync/readback fault injections are verified."
+      }
+    }
   }
 }

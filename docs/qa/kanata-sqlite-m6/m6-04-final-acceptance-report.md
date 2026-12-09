@@ -1,5 +1,12 @@
 # Kanata M6-04 最终验收报告（M6-04 / RV-01～RV-04 / R1 / M6-FR-01 终审收尾版）
 
+## 正式终审更新（2026-12-09）
+
+**M6-04 PASS / M6 CLOSED**。GPT-6.2 High 第五轮签核：[最终统一验收报告](m6-final-acceptance-report.md)。最终实现 [`5b02562a3936de0791ed94dfab6176ea8315ed3c`](https://github.com/Zhoubin601/ForMyself/commit/5b02562a3936de0791ed94dfab6176ea8315ed3c)，[同 SHA Quality `48256081511`](https://github.com/Zhoubin601/ForMyself/actions/runs/48256081511) 六项通过。R3-01 维持通过，Native 清理确认复验通过。下方保留先前快照，其 SHA、数值和待签状态均为历史。
+
+<details>
+<summary>历史证据快照</summary>
+
 - **任务编号**：`M6-FR-01`（承接 `M6-FINAL-REMEDIATION-R1`、`KANATA-M6-RV-02` 与 `KANATA-M6-MASTER-EXECUTION-2026-11-30`）
 - **阶段范围**：M6-04（主密码与本地 KEK 封装轮换、Same-DEK 不变式、Native-only Recovery Chat 权威身份绑定 `R3-01`、Native `FINALIZED` 与跨层清理完成状态解耦 `R3-02`、WAL 真实故障与 51+2 表逻辑校验和、Native Transaction Scope Fail-Closed、生物认证竞态防护、端到端 100k 全链路基准）
 - **最终实现 Commit SHA**：`732e70ff1eab01b72f5e4208fb48714ce17bfd11`（前置 R1 归档基线：`0ce713419a4fc1d231fb68ec3241a648d0118bbf` / 实现基线 `8f2dfbe156b2667fe7c2bbcb92c4a36f3db1df5e`）
@@ -122,3 +129,5 @@
    - 常规 `android` Instrumentation 跳过 `TodoWidgetHarness#launcherFixture`（`15 tests: 0 fail, 1 skipped`）；
    - 仓库 Git 历史从未存在 `FULL_BACKUP_VERSION = 4`；物理拔电池掉电不在模拟器 CI 自动化范围内；
    - 本次状态为 **`READY_FOR_GPT62_FINAL_REVIEW`**，仅由 GPT-6.2 裁决是否签署 `M6 CLOSED`。
+
+</details>
