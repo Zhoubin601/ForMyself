@@ -25,13 +25,15 @@ R2_BASELINE=c7193247024744627fa29f436c5324d42b1f076e
 R3_BASELINE=09a1fcca98445a34a59d985c1ca8cc14b41a9034
 R4_BASELINE=88cc762f3fc6e5e902e9b02ba0a23804364c0450
 R6_BASELINE=68f58a7bb4e9adad95f97e53598ebffd2f726d60
+R7_BASELINE=1c288dfb99203e14d18fdc561dce91fc6bcc9293
 CANDIDATE=$(git rev-parse HEAD)
-printf 'candidate=%s\nr6Baseline=%s\n' "$CANDIDATE" "$R6_BASELINE" > "$OUT/environment-candidate.txt"
+printf 'candidate=%s\nr6Baseline=%s\nr7Baseline=%s\n' "$CANDIDATE" "$R6_BASELINE" "$R7_BASELINE" > "$OUT/environment-candidate.txt"
 git merge-base --is-ancestor "$BASELINE" "$CANDIDATE"
 git merge-base --is-ancestor "$R2_BASELINE" "$CANDIDATE"
 git merge-base --is-ancestor "$R3_BASELINE" "$CANDIDATE"
 git merge-base --is-ancestor "$R4_BASELINE" "$CANDIDATE"
 git merge-base --is-ancestor "$R6_BASELINE" "$CANDIDATE"
+git merge-base --is-ancestor "$R7_BASELINE" "$CANDIDATE"
 [[ "$CANDIDATE" == "${GITHUB_SHA:?}" ]]
 ASSET=docs/qa/kanata-sqlite-m6/portable/m7-message-queries.json
 WRITE_ASSET=docs/qa/kanata-sqlite-m6/portable/m7-write-queries.json
@@ -60,14 +62,35 @@ capture_guest meminfo cat /proc/meminfo
 capture_guest getprop getprop
 capture_guest uname uname -a
 capture_guest cpu-online cat /sys/devices/system/cpu/online
-python3 docs/qa/kanata-sqlite-m7/validate_android_environment.py "$OUT" "$CANDIDATE" 2>&1 | tee "$OUT/environment-validation.log"
-printf '%s\n' 'PASS: guest environment gate only; see environment-result.json and raw captures' > "$OUT/environment-status.txt"
+# Keep both independent receipts even when the unchanged R6 memory gate fails.
+environment_rc=0
+python3 docs/qa/kanata-sqlite-m7/validate_android_environment.py "$OUT" "$CANDIDATE" 2>&1 | tee "$OUT/environment-validation.log" || environment_rc=$?
+stage=emulator-launch-proof
+launch_rc=0
+PYTHONDONTWRITEBYTECODE=1 python3 docs/qa/kanata-sqlite-m7/emulator_launch_evidence.py postboot "$OUT" "$CANDIDATE" 2>&1 | tee "$OUT/emulator-launch-validation.log" || launch_rc=$?
 stage=empty-emulator-guard
 timeout 20s adb shell pm list packages > "$OUT/guest-packages.txt" 2> "$OUT/guest-packages.stderr.txt"
 packages=$(tr -d '\r' < "$OUT/guest-packages.txt")
 if grep -Eq '^package:com\.yubin\.formyself($|\.)' <<< "$packages"; then
   echo 'M7 requires an empty synthetic emulator; refusing existing app installation'; exit 1
 fi
+
+# Read boot diagnostics only after the existing empty-emulator guard. These are
+# diagnostic captures, not substitutions for the required guest/launch gates.
+stage=boot-diagnostics
+: > "$OUT/guest-boot-diagnostic-exits.txt"
+capture_boot_diagnostic() {
+  local name=$1 rc=0
+  shift
+  timeout 20s adb -s "$ANDROID_SERIAL" shell "$@" > "$OUT/guest-$name.txt" 2> "$OUT/guest-$name.stderr.txt" || rc=$?
+  printf '%s=%s\n' "$name" "$rc" >> "$OUT/guest-boot-diagnostic-exits.txt"
+}
+capture_boot_diagnostic boot-logcat logcat -d -b all -v threadtime
+capture_boot_diagnostic activity-settings dumpsys activity settings
+capture_boot_diagnostic swaps cat /proc/swaps
+stage=environment-gates
+(( environment_rc == 0 && launch_rc == 0 ))
+printf '%s\n' 'PASS: R6 guest and R7 official lowram launch gates; supplemental hosted evidence only' > "$OUT/environment-status.txt"
 
 stage=asset-generation
 # Reuse the existing M6 source set, including the actual schema and portable assets.
@@ -98,14 +121,17 @@ cp "$WRITE_ASSET" "$OUT/write-query-catalog.json"
 node docs/qa/kanata-sqlite-m7/build-repository-probe.mjs "$CANDIDATE" "$REPO_ASSET" "$OUT/repository-manifest.json"
 cp "$REPO_ASSET" "$OUT/repository-probe.js"
 {
-  printf 'baseline=%s\nr2Baseline=%s\nr3Baseline=%s\nr4Baseline=%s\nr6Baseline=%s\ncandidate=%s\n' "$BASELINE" "$R2_BASELINE" "$R3_BASELINE" "$R4_BASELINE" "$R6_BASELINE" "$CANDIDATE"
+  printf 'baseline=%s\nr2Baseline=%s\nr3Baseline=%s\nr4Baseline=%s\nr6Baseline=%s\nr7Baseline=%s\ncandidate=%s\n' "$BASELINE" "$R2_BASELINE" "$R3_BASELINE" "$R4_BASELINE" "$R6_BASELINE" "$R7_BASELINE" "$CANDIDATE"
   printf '%s\n' 'Guest environment proof (separate from host statistics):'
   sed 's/^/expected: /' "$OUT/environment-expected.txt"
   cat "$OUT/environment-result.json"
+  cat "$OUT/emulator-launch-postboot.json"
+  cat "$OUT/guest-boot-diagnostic-exits.txt"
   printf '%s\n' 'Host statistics follow later; free -m is host RAM, not guest MemTotal.'
   git rev-parse 'HEAD^{tree}'
   git status --short
   sha256sum docs/qa/kanata-sqlite-m7/validate_android_environment.py \
+    docs/qa/kanata-sqlite-m7/emulator_launch_evidence.py \
     package-lock.json "$ASSET" "$WRITE_ASSET" "$REPO_ASSET" "$OUT/repository-manifest.json" \
     docs/qa/kanata-sqlite-m7/build-repository-probe.mjs \
     docs/qa/kanata-sqlite-m7/repository-probe.mjs \
