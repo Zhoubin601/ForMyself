@@ -1,101 +1,124 @@
-# Kanata M6-04 最终验收报告（M6-04 / RV-01～RV-03 / 终审整改 R1 版）
+# Kanata M6-04 最终验收报告（M6-04 / RV-01～RV-04 / R1 / M6-FR-01 终审收尾版）
 
-- **任务编号**：`M6-FINAL-REMEDIATION-R1`（承接 `KANATA-M6-RV-02` 与 `KANATA-M6-MASTER-EXECUTION-2026-11-30`）
-- **阶段范围**：M6-04（主密码与本地 KEK 封装轮换、Same-DEK 不变式、Native-only 归档安全清理、WAL 真实故障与全表逻辑校验和、Native Transaction Scope Fail-Closed、生物认证竞态防护、端到端 100k 全链路基准）
-- **最终实现 Commit SHA**：`8f2dfbe156b2667fe7c2bbcb92c4a36f3db1df5e`（R0/RV-02 实现基线：`363743b9c83c52bea06552b96d1cb35fd57e1f07`，R0 文档基线：`089f99c40840579a59a72cee31e1c0f52c5ce3e3`）
-- **权威同 SHA CI Run ID**：[`47281014197`](https://github.com/Zhoubin601/ForMyself/actions/runs/47281014197)（**6/6 Jobs `success`**；历史 RV-02 Run：[`47028402948`](https://github.com/Zhoubin601/ForMyself/actions/runs/47028402948)）
-- **开发分支 / 工作树**：`m6/04-05-completion` / `.worktrees/kanata-m6-04-05`
-- **执行 Agent**：Neon
-- **最终审查人**：GPT-6.2
-- **当前状态**：`READY_FOR_GPT62_FINAL_REVIEW`（全部 R1 整改项、回归测试与同 SHA 6/6 CI 已闭环；M6 CLOSED 仅由 GPT-6.2 最终裁决）
+- **任务编号**：`M6-FR-01`（承接 `M6-FINAL-REMEDIATION-R1`、`KANATA-M6-RV-02` 与 `KANATA-M6-MASTER-EXECUTION-2026-11-30`）
+- **阶段范围**：M6-04（主密码与本地 KEK 封装轮换、Same-DEK 不变式、Native-only Recovery Chat 权威身份绑定 `R3-01`、Native `FINALIZED` 与跨层清理完成状态解耦 `R3-02`、WAL 真实故障与 51+2 表逻辑校验和、Native Transaction Scope Fail-Closed、生物认证竞态防护、端到端 100k 全链路基准）
+- **最终实现 Commit SHA**：`732e70ff1eab01b72f5e4208fb48714ce17bfd11`（前置 R1 归档基线：`0ce713419a4fc1d231fb68ec3241a648d0118bbf` / 实现基线 `8f2dfbe156b2667fe7c2bbcb92c4a36f3db1df5e`）
+- **权威同 SHA CI Run ID**：[`48235311649`](https://github.com/Zhoubin601/ForMyself/actions/runs/48235311649)（**6/6 Jobs `success`**；前置历史 Run：[`47281014197`](https://github.com/Zhoubin601/ForMyself/actions/runs/47281014197)、[`47028402948`](https://github.com/Zhoubin601/ForMyself/actions/runs/47028402948)）
+- **开发分支 / 隔离工作树**：`m6/fr-01-remediation` / `.worktrees/kanata-m6-fr-01`
+- **当前状态**：`READY_FOR_GPT62_FINAL_REVIEW`（`R3-01`、`R3-02`、`FR-01`～`FR-16`、两轮独立代码审查、全量本地回归及同 SHA 6/6 CI 已全面闭环；`M6 CLOSED` 仅由 GPT-6.2 最终裁决）
 
 ---
 
-## 一、核心不变式与 R1 整改闭环总览
+## 一、`M6-FR-01`（R3-01 & R3-02）终审收尾整改闭环
 
-| 验收维度 | 合同 / 整改要求 | 实际实现与 Run `47281014197` 实测证据 | 结论 |
-|---|---|---|---|
-| **Same-DEK 不变式** | 仅轮换本地 KEK 封装，禁止 SQLCipher `rekey`、禁止更换 DEK、禁止修改 Schema 001～005 | `KanataKeyEnvelope.rewrap()` + `KanataM6GenerationStore.stageSameDekRewrapGeneration()`：先解封原 32B DEK、隔离 `.wal-stage` 检查点生成干净 target DB、用新 KEK 封装同一 DEK，校验 `DEK_before == DEK_after` 与目标 `dbSha256` / 逻辑校验和一致，负向校验旧密码无法解封新 envelope（API 24/25/33/34 `m604_01` 全通过）。 | **PASS** |
-| **Native-only Recovery 归档安全清理（R1 Item 1）** | `slot = null`（或 `nativeRecoveryPlaceholder`）下 `cleanupRetired()` 禁止依赖内存 `stagedRotationArchiveKeys` 或空数组删文件；须独立读验权威 Primary/Previous Header 与全部归档页后再按 `retireExcept` 严格清理并重新枚举目录，清理失败不得吞错 | 1) `kanataStore.js#cleanupPasswordRotation()` 使用已验证方向密码经 `kanataRepository.readPrimaryStrict(activePassword)` 读取 Primary/Previous Header（缺失且 `hasAnyCanonicalCopy()` 或 `archives.hasAnyFiles()` 为真时抛 `KANATA_PRIMARY_HEADER_MISSING`），校验 `validateKanataData()`、`digest` 与 `identityDigest`；2) 先调用 `archives.inspectAll(activeDescriptors)` 与分批 `archives.read(page, activePassword, page)` 逐页解密验证保留集，全部成功后再调用 `repository.retireArchives(activeKeys)` -> `messageArchiveRepository.retireExcept(activeKeys)` 清理旧世代与无引用残留并二次 `readdir` 复核目录精确等于保留集；3) `masterPasswordRotationCoordinator.js#recover()` 清理失败时不吞错，写入 `FINALIZED + cleanupPending=true + scope='master-password-rotation-v1'` 控制记录并保持 `restoreState.blocked=true`，抛 `ROTATION_CLEANUP_FAILED` 以支持安全重试；4) Vitest `RV01-05` / `RV01-05b` / `RV01-05c` 真加密文件实测全 PASS。 | **PASS** |
-| **RV-02 WAL Checkpoint 与全表逻辑校验和（R1 Item 2）** | 区分真实 SQLite WAL 故障与 Hook 合成注入；覆盖 Schema 005 业务表确定性全表校验并精确披露边界；不原位修改 Previous DB/WAL | 1) `KanataM6GenerationStore` 实现 `computeFullTableLogicalChecksum()`（`LOGICAL_CHECKSUM_SCOPE = "schema-005-full:45-business+5-derived+data_migrations(51-tables;excluding-schema-journal-timestamps)"`），按主键确定性排序与 `0x00..0x04` 无歧义类型前缀对 **51 张内容表**逐行计算 SHA-256；另设 `verifySchema005StructureAndJournal()` 独立验证 `sqlite_schema` 全部 **53 张表**、索引/触发器/视图及 `schema_migrations` (`1..5`) / `schema_migration_applications` (`1..5`)；2) 故障测试拆分 Group A 真实 SQLite 锁竞争故障（`m604_wal_real_sqlite_checkpoint_faults`：真实 `busy=[1,12,12]` 与 `incomplete=[1,14,12]`，禁用 `filterCheckpointResult` 伪造）与 Group B 合成故障（`m604_wal_checkpoint_crash_consistency`：`WalCheckpointTestHook` 严格断言命中阶段/异常码/Prev DB & WAL SHA-256 不变/`sameDekPreserved=true`），API 24/25/33/34 全通过。 | **PASS** |
-| **Native Transaction Scope Fail-Closed（R1 Item 3）** | 对 `kind = kanata-master-password-rotation` 严格校验 `scope = master-password-rotation-v1`，缺失/空/不匹配/未知版本/跨层不一致全 Fail-Closed | 1) JS `masterPasswordChange.js`（`NATIVE_ROTATION_TX_SCOPE = 'master-password-rotation-v1'`）、`contracts.d.ts` 与 `tests/types/contracts.ts`（含 `badRotationScope` 负向样例）；2) Native `KanataDurableTxControl.java`（`isValidScopeForKind`、`requireValidTransactionScope`、`probe()` 置为 `BLOCKED_CORRUPT_OR_UNKNOWN / TX_CONTROL_SCOPE_INVALID`、`compareAndSetTransition` 入口守卫）及 `KanataM6RestoreBridgePlugin.java` 全轮换方法入口严格校验；3) Vitest `SC-01` + API 24/25/33/34 `KanataM604PasswordRotationTest#m604_06_transaction_scope_fail_closed` 实测 `["OMIT_SCOPE","EMPTY_SCOPE","MISMATCH_SCOPE","UNKNOWN_VERSION_SCOPE"]` 全部拒绝且 Head/Generation/DB/Archive 零修改。 | **PASS** |
-| **生物认证历史合并审查与回归（R1 Item 4）** | 对比 `2344cccb`、`d9c779cd`、`363743b9`，分析调用顺序变更并补齐 7 场景回归 | 审查确认 `2344cccb` 曾提前并发调用 `secureCredentials.getMasterPassword()` 导致阻塞/轮换态仍可能弹生物窗；`d9c779cd`/`363743b9` 已正确改回弹窗前 `probeRotationAuthority()` 门禁。R1 在 `src/stores/auth.js` 进一步保留该门禁并新增 `biometricUnlockAttemptSeq` / `biometricChangeAttemptSeq` 单调序号、`activeBiometricUnlockSeq` / `activeBiometricChangeSeq` 单飞互斥、`invalidateBiometricAttempts()`、弹窗后二次 `postAuthority = await probeRotationAuthority()` 复核及取消可重试码保护；Vitest `BIO-01`（7 场景）+ `ProtectedAccess.spec.js`（12/12）全 PASS。 | **PASS** |
-| **跨层 DECISION 脑裂修复与统一门禁** | Native `DECISION(target)` 不可逆且无认证/范围前门禁绕过；独立写入通道 + API Key 保护 | RV-01 全链路在 Run `47281014197` 复验 PASS（API 33/34 `m604_01`、Android Job `144866333966` Playwright E2E `passwordChangeColdStartPreservesChat=true`、`apiKeyAfterPasswordChange=true`、`passwordChangeColdStartPreservesVault=true`）。 | **PASS** |
-
----
-
-## 二、R1 核心整改细节与实测证据（Run `47281014197` · `8f2dfbe`）
-
-### 2.1 WAL 真实故障 vs 合成注入与 51+2 表逻辑校验和（API 24/25/33/34 全 PASS）
-
-1. **全表逻辑校验和精确覆盖口径**：
-   - **内容数据校验和（`computeFullTableLogicalChecksum()`）**：覆盖 Schema 005 全部 **51 张内容表**（45 张业务表 + 5 张派生表 `archived_message_marks` / `world_events` / `world_snapshots` / `entity_vectors` / `effect_array_order` + `data_migrations`），使用 `LOGICAL_CHECKSUM_SCOPE = "schema-005-full:45-business+5-derived+data_migrations(51-tables;excluding-schema-journal-timestamps)"`。
-   - **Schema DDL 与迁移日志独立校验（`verifySchema005StructureAndJournal()`）**：`schema_migrations` 与 `schema_migration_applications` 包含非确定性迁移安装时间（`applied_at`），故不直接混入内容 SHA-256，而是通过 `sqlite_schema` 验证全部 **53 张表**、索引/触发器/视图集合生成 `schemaDigestHex`，并校验迁移版本 `1..5` 记录完整存在。
-   - **Schema 005 约束真实变体验证**：`m604_full_table_logical_checksum_and_schema_verification` 验证消息修改遵守 `messages_edit_revision` 触发器（`revision = revision + 1`）、`memories.content`、`data_migrations.imported_count`、`relationships.trust/revision` 与 `world_effects` 触发链（`effect_array_order` / `entity_ids`）每项变更均必然翻转摘要，在 API 24 / 25 / 33 / 34 全通过。
-2. **WAL Fault 分组对比（Run `47281014197` 结构化 logcat 一致通过）**：
-   - **Group A — 真实 SQLite 故障（`m604_wal_real_sqlite_checkpoint_faults`，零 `filterCheckpointResult` 拦截）**：
-     - 真实 WAL Busy：独立连接开启写锁使 `PRAGMA wal_checkpoint(TRUNCATE)` 返回 `busy=1, logFrames=12, checkpointedFrames=12`（`realBusyTuple=[1,12,12]`），系统抛出 `WAL_CHECKPOINT_BUSY`；
-     - 真实 WAL Incomplete：独立只读事务持老快照阻止尾部页截断，返回 `busy=1, logFrames=14, checkpointedFrames=12`（`realIncompleteTuple=[1,14,12]`），系统抛出 `WAL_CHECKPOINT_INCOMPLETE`；
-     - 两条均有 `sameDekPreserved=true` 且 Previous Generation 原始 DB / WAL SHA-256 完全不变。
-   - **Group B — 合成故障注入（`m604_wal_checkpoint_crash_consistency`）**：
-     - 通过 `KanataM6GenerationStore.WalCheckpointTestHook` 注入 `SYNTHETIC_WAL_CHECKPOINT_BUSY`、`SYNTHETIC_WAL_CHECKPOINT_INCOMPLETE`、`WAL_POST_CKPT_CRASH`、`BEFORE_PREPARED_RECORD` 及 `:m6worker` 真实 `SIGKILL`，每条明确断言触发 Hook、预期阶段、抛出异常码与 `prevDb` / `prevWal` SHA-256 零篡改；恢复与目标收敛后 `committedMessagesPreserved=40`、`coveredTableCount=51`、`fullLogicalChecksumMatched=true`、`preCheckpointPrevShaPreserved=true`、`sameDekPreserved=true`，无任何 `GENERATION_DB_MISMATCH`。
-
-### 2.2 JS 全矩阵与跨层对抗回归（`tests/KanataM604MasterPasswordRotation.spec.js`，19/19 PASS）
-
-- **T01～T20（核心状态机与回滚）**：错密拒改、单飞锁与 `sessionRevision` 竞争、全参与者双槽提交与失败回滚、GATE/PREPARED/DECISION/FINALIZED 强杀收敛、Bridge 回调丢失幂等恢复、T19 生物凭据清理降级。
-- **RV01-01 / RV01-02 / RV01-03 / RV01-05 / RV01-06**：跨层 `DECISION` 脑裂封堵、冲突与重放 Fail-Closed、`RECOVER_TARGET_NATIVE_ONLY` 全域收敛与缺目标槽拒绝。
-- **RV01-05b / RV01-05c（R1 新增，真实文件/AES-GCM 路径）**：`RECOVER_TARGET_NATIVE_ONLY` 清理失败保留 `FINALIZED + cleanupPending` 恢复锁且不吞错、Header/Archive 未验真绝不删除、重试清理成功收敛；`RECOVER_PREVIOUS_NATIVE_ONLY` 对称清理目标归档与无引用残留并保留旧世代归档、多次冷启动幂等。
-- **SC-01（R1 新增）**：Native Transaction Scope 缺失/空/不匹配/未知版本/跨层不一致全部 Fail-Closed 且不改动控制面与数据。
-- **BIO-01（R1 新增）**：覆盖生物认证正常解锁、期间 `sessionRevision` 变化、期间主密码轮换、期间 Native 进入阻塞态、取消可重试、旧认证 Promise 延迟返回防覆盖、重复触发防重入 7 项生命周期回归。
-
-### 2.3 真机 `MainActivity` WebView E2E 与 `API 33` WebView 109 Teardown 修复
-
-- **API 33 Teardown SIGSEGV 根因与修复**：中间 Run [`47275035118`](https://github.com/Zhoubin601/ForMyself/actions/runs/47275035118)（`fd965300`）中 API 33 `m604_01` 在连续关闭 `MainActivity` `ActivityScenario` 时偶发 Chromium WebView `109.0.5414.123` `SIGSEGV`（`libmonochrome_64.so!Java_J_N_MayS5i9E` 及 Capacitor `Handler on a dead thread`）。提交 `8f2dfbe` 在 `KanataM604WebViewRotationE2ETest.java` 新增 `quiesceWebViewBeforeClose(scenario)`（先 `stopLoading()` 并导航 `about:blank` 触发 `Bridge.reset()` 清理插件监听，等待就绪后 `onPause()`、`waitForIdleSync()` 与 250ms 缓冲），并在随后 Run `47281014197` 中验证 API 33 全套件 **92/92 PASS（0 SIGSEGV）**。
-- **RV-01 WebView `SIGKILL_AFTER_NATIVE_DECISION_BEFORE_JS_DECISION` E2E（Run `47281014197`）**：
-  - API 33（Job `144866334133`）：`PASS`（`txnId=rot-1796366820993-8ef64484`, `convergedGenerationId=gen-rot-rot-1796366820993-8ef64484`, `sqliteMessages=40`, `jsMessages=220`, `idempotentSecondColdStart=true`）。
-  - API 34（Job `144866333873`）：`PASS`（`txnId=rot-1796367557554-5536c604`, `convergedGenerationId=gen-rot-rot-1796367557554-5536c604`, `sqliteMessages=40`, `jsMessages=220`, `idempotentSecondColdStart=true`）。
-
-### 2.4 Android 跨进程 SIGKILL / I/O / Scope / CAS 矩阵（Run `47281014197`，API 24/25/33/34 全 PASS）
-
-以下为 API 34（Artifact `15816553683`）实测摘要（API 24/25/33 同理全部 PASS；API 24 PIDs `3411..3477`，API 25 PIDs `3424..3488`，API 33 PIDs `9609..9678`）：
-
-| 类别 / ID | 注入点 / 验证内容 | 实测强杀或异常表现 | 恢复方向 / 状态 | 结论 |
+| 整改编号 | 第三轮终审发现与根因 | 核心整改架构与实现细节 | 权威验证锚点（Run `48235311649` + 本地真机） | 状态 |
 |---|---|---|---|---|
-| `G07-ROT-SIGKILL-M604_AFTER_GATE` | `:m6worker` (PID `8625`) 真实 SIGKILL | `GATE` | `previous` (`dekUnchanged=true`) | **PASS** |
-| `G07-ROT-SIGKILL-M604_AFTER_PREPARED` | `:m6worker` (PID `8643`) 真实 SIGKILL | `PREPARED` | `previous` (`dekUnchanged=true`) | **PASS** |
-| `G07-ROT-SIGKILL-M604_AFTER_DECISION_TARGET` | `:m6worker` (PID `8662`) 真实 SIGKILL | `DECISION` | `target`（拒绝旧密码） | **PASS** |
-| `G07-ROT-SIGKILL-M604_AFTER_APPLY_BEFORE_FINALIZED` | `:m6worker` (PID `8682`) 真实 SIGKILL | `DECISION` | `target`（拒绝旧密码） | **PASS** |
-| `G07-ROT-SIGKILL-M604_AFTER_FINALIZED_BEFORE_CLEANUP` | `:m6worker` (PID `8701`) 真实 SIGKILL | `FINALIZED` | `target`（清理旧世代） | **PASS** |
-| PREPARE 5 项 I/O 故障 | `write_enospc / fsync / rename / dirFsync / readback` | `ENOSPC / IO_FAILED / DURABILITY_UNCONFIRMED` | 全收敛回 `previous` | **PASS** |
-| DECISION(target) 5 项 I/O 故障 | `decision_write_enospc / fsync / rename / dirFsync / readback` | 同上 | rename 前 `previous`；rename 后 `target` | **PASS** |
-| `M604_WAL_REAL_SQLITE_FAULTS` | 真实 SQLite 锁竞争制造 `BUSY` 与 `INCOMPLETE` | `realBusyTuple=[1,12,12]`, `realIncompleteTuple=[1,14,12]` | `previous` / `sameDekPreserved=true` | **PASS** |
-| `M604_WAL_CHECKPOINT_CONSISTENCY` | 合成 Hook（`BUSY`/`INCOMPLETE`/`POST_CKPT_CRASH`/`BEFORE_PREPARED`）+ 40 条 WAL 迁移 | `coveredTableCount=51`, `fullLogicalChecksumMatched=true` | `preCheckpointPrevShaPreserved=true` | **PASS** |
-| `m604_full_table_logical_checksum_and_schema_verification` | 53 表 DDL/触发器/迁移日志 + 51 表 Schema 005 合规变更 | 每类数据表变更均翻转摘要 | `PASS`（4 API） | **PASS** |
-| `m604_06_transaction_scope_fail_closed` | 缺失/空/不匹配/未知版本 `scope` Fail-Closed | `rejectedModes=["OMIT_SCOPE","EMPTY_SCOPE","MISMATCH_SCOPE","UNKNOWN_VERSION_SCOPE"]` | Head/Generation/DB/Archive 零篡改 | **PASS** |
-| `m604_05` / `m604_f03` / `m604_04` | 缺目标 verifier、并发 owner、stale epoch、篡改 digest、capability 重放 | 全部拒绝并保护 `head.json` | `previousGenRetired=true` | **PASS** |
+| **R3-01：Native-only Recovery Chat 事务身份绑定** | `cleanupPasswordRotation()` 在 JS 控制记录（`slot`）缺失时无法独立从 Native 权威记录取得预绑定目标/历史 Header 摘要、Chat 身份摘要及归档密钥集合，无法排除同密码跨身份 Header 替换或篡改归档集风险。 | 1) **Native 权威身份绑定结构**：在 `KanataDurableTxControl.ControlRecord` 新增受 HMAC-SHA256 `recordDigest` 保护的 `payloadOwnerId` / `payloadEpoch`；在 `KanataM6RestoreBridgePlugin` 规范化绑定对象（`version=1`, `kind`, `scope`, `txnId`, `ownerId`, `epoch`, `chat`, `auth`, `passwords`），其中 `chat` 绑定 `hasPreviousHeader`、`previousDigest`、`previousIdentityDigest`、`previousArchiveKeys`、`hasTargetHeader`、`targetDigest`、`targetIdentityDigest`、`targetArchiveKeys`。<br>2) **双阶段 AEAD + `inputDigest` 绑定**：`GATE` 写入角色 `"rotation-gate-chat"` AEAD 负载并将 `participantBindingDigest` 通过 `computeRotationGateChatDigest(txnId, bindingDigest)` 绑定 `ControlRecord.inputDigest`（禁止空 `chat` 绑定或夹带 target 状态）；`PREPARE` 校验 `chat.previous*` 与 `GATE` 快照一致（否则 `ROTATION_CHAT_PREGATE_MISMATCH`），写入角色 `"rotation-state"` AEAD 负载并通过 `computeRotationInputDigest(txnId, prevGenId, targetGenId, recoveryVerifierDigest, participantBindingDigest)` 绑定 `inputDigest`。<br>3) **Fail-Closed 对称恢复**：`executeReadRotationRecoveryMaterial()` 强制校验非空 `txnId`/`ownerId`/`epoch > 0` 与 AEAD/Digest；`masterPasswordRotationCoordinator.js#fetchVerifiedNativeRecoverySlots()` 构建权威绑定槽位；`kanataStore.js#cleanupPasswordRotation()` 与 `auth.js#unlockWithPassword()` 对 `target`/`previous` 双向对称核验摘要、身份与归档集，缺失或失配直接 Fail-Closed 且零删档。 | Vitest `FR-01`～`FR-06`、`FR-15` + Android `m604_07_r301_nativeAuthorityChatIdentityBindingAndFailClosed`（API 24/25/33/34）+ WebView E2E `m604_03` / `m604_04` / `m604_05`（API 33/34） | **PASS** |
+| **R3-02：Native `FINALIZED` 与跨层清理完成状态解耦** | 原先 Native 进入 `FINALIZED` 后直接视为 `READY`，若 JS Chat/Vault/Auth 清理失败且 `cleanupPending` 控制记录落盘同时失败，冷启动会出现 `JS=absent + Native=FINALIZED + blocked=false` 被误判为 `CLEAN`。 | 1) **Native 持久化跨层清理状态机**：`KanataDurableTxControl.ControlRecord` 新增 `cleanupStatus`（`NONE` / `PENDING` / `COMPLETE`）、`cleanupPendingParticipants`、`cleanupCompletedParticipants` 与 `confirmCleanupParticipants()`；轮换进入 `STATE_FINALIZED` 时初始化 `CLEANUP_PENDING`（含 `auth`、`passwords`、`chat`、`kanata-sqlite`），`probe()` 返回 `blocked=true`、`recoveryAction="BLOCKED_FINALIZED_CLEANUP_PENDING"`、`reasonCode="ROTATION_CLEANUP_PENDING"`。<br>2) **门禁保持关闭与受控恢复通道**：`CLEANUP_PENDING` 期间普通 Writer（Native `tryAcquireLease` / `commitSharedPreferencesUnderFence` 与 JS `writerAdmission`）保持 `CLOSED`；仅允许绑定 `txnId/ownerId/epoch` 的 `OP_EXCLUSIVE_TX_WRITE` 执行受控清理；`executeCleanupRotationRetired()` 仅确认 `kanata-sqlite`，需由 Coordinator 经 `confirmNativeCleanupProgress()` -> `executeConfirmRotationCleanup()` 持久化确认全部 JS 参与者并满足 `nextPending.isEmpty()`，方由 `CLEANUP_PENDING -> COMPLETE` 迁移并通过 `reopenAfterVerifiedFinalized()` 开放 Writer。<br>3) **跨层对账与状态隔离**：`reconcileCrossLayerRotationState()` 在 JS 缺失而 Native 为 `FINALIZED + PENDING` 时返回 `PENDING_RECOVERY`（`NATIVE_FINALIZED_TARGET_CLEANUP_PENDING` / `NATIVE_FINALIZED_PREVIOUS_CLEANUP_PENDING`），新 `STATE_GATE` 若上笔仍为 `PENDING` 则拒绝（`CAS_CLEANUP_PENDING`）且进入新 `STATE_GATE` 重置 `targetGeneration`/`inputDigest`/`payloadId`；`coordinator.recover()` 在 JS `FINALIZED` 无 `cleanupPending` 时仍无条件先调用 `authStore.unlockWithPassword()` 验证密码。 | Vitest `FR-07`～`FR-16` + Android `m604_08_r302_finalizedCleanupBarrierAndPersistentFaults` + 跨进程 SIGKILL `m604_f07`（API 24/25/33/34）+ WebView E2E `m604_03` / `m604_04` / `m604_05`（API 33/34） | **PASS** |
 
 ---
 
-## 三、100k 性能基准实测（Run `47281014197` · `8f2dfbe`）
+## 二、既有核心不变式与 R1 复验总览（Run `48235311649` 全通过）
 
-**合同阈值**：总耗时 `<= 120,000 ms`，Android 峰值 RSS `<= 524,288 KiB (512 MiB)`，WebView Renderer OS 峰值 RSS/HWM `<= 786,432 KiB (768 MiB)`，`DEK_before == DEK_after` 且 SQLite DB SHA-256 / 51 表逻辑校验和不变。
+| 验收维度 | 核心验证点与 Run `48235311649` 复验结果 | 结论 |
+|---|---|---|
+| **Same-DEK 不变式** | 仅轮换本地 KEK 封装，禁止 SQLCipher `rekey` 与修改 Schema 001～005；API 24/25/33/34 `m604_01` 全通过。 | **PASS** |
+| **WAL Checkpoint 真实故障 vs 合成注入与 51+2 表逻辑校验和** | Group A 真实 SQLite 锁竞争 `m604_wal_real_sqlite_checkpoint_faults`（`realBusyTuple=[1,12,12]`、`realIncompleteTuple=[1,14,12]`、`sameDekPreserved=true`）与 Group B `m604_wal_checkpoint_crash_consistency` + 51 内容表 / 53 表结构与迁移日志独立核验在 API 24/25/33/34 全通过。 | **PASS** |
+| **Native Transaction Scope Fail-Closed** | `kind="kanata-master-password-rotation"` 强制校验 `scope="master-password-rotation-v1"`，缺失/空/不匹配/未知版本全 Fail-Closed；Vitest `SC-01` + API 24/25/33/34 `m604_06_transaction_scope_fail_closed` PASS。 | **PASS** |
+| **生物认证竞态与常规 E2E** | Vitest `BIO-01`（7 场景）+ `ProtectedAccess.spec.js`（12/12）+ `KanataM604MasterPasswordRotation.spec.js`（19/19）全 PASS；Android Job `148068814889` Playwright API 34 E2E（`passwordChangeColdStartPreservesChat=true`、`apiKeyAfterPasswordChange=true`、`passwordChangeColdStartPreservesVault=true`）PASS。 | **PASS** |
 
-### 3.1 真实 `MainActivity` WebView + Coordinator + Native 100k 全链路改密基准（`m604_02`）
+---
 
-> **规模说明**：在真机 `MainActivity` WebView 与 SQLCipher 上通过生产 `getSharedMasterPasswordRotationCoordinator().rotate()` 串联 `Auth` + `Vault`（20 条记录）+ `Chat + Archive`（**200 页历史归档共 10,000 条 + 50 条活跃 = 10,050 条 JS 加密消息**）+ **Native SQLite 100,000 条合成消息**。WebView Renderer 峰值通过内核 `/proc/<pid>/status` `VmRSS`/`VmHWM` 采样，并核验 `51` 表全表逻辑校验和 `9db88129f6d400a5c35bcc69bc5afbf3a30ae3a40589553887e19b4da4e0479d` 轮换前后零偏差。
+## 三、`FR-01`～`FR-16` 与真实持久化/故障注入证据矩阵
 
-| Android API | Cold / Warm Coordinator (ms) | Cold / Warm Wall+Readback (ms) | Android 峰值 RSS (`VmHWM`) | WebView Renderer RSS / `VmHWM` | DEK / DB SHA / 逻辑校验和守恒 | 结论 |
+### 3.1 JS 真实磁盘 I/O 与故障注入矩阵（`tests/KanataM6FR01Remediation.spec.js` · 13/13 PASS）
+
+所有测试均在隔离临时目录通过真实 `node:fs/promises` + `fd.sync()` +原子临时文件 `fs.rename()` 执行读写与故障注入（未以内存 mock 替代磁盘持久化边界）：
+
+| 用例编号 | 验证场景与注入故障 | 实测结果与断言重点 |
+|---|---|---|
+| `FR-01` | JS `slot` 丢失下 Target Native-only Recovery | 从 `readRotationRecoveryMaterial` 验证完整 `txnId/ownerId/epoch`、Chat Header/Identity/Archive Keys 与 Auth/Vault 绑定，完成磁盘恢复并收敛 CLEAN |
+| `FR-02` | JS `slot` 丢失下 Previous Native-only Recovery | 对称检验 Previous 权威 Header/Identity/Archive Keys，安全退役目标残留并零误删全部历史归档 |
+| `FR-03` | Target Header 替换为同密码（`NEW_PWD`）但不同身份的有效 Header | `KANATA_ACTIVE_TARGET_IDENTITY_MISMATCH` / `DIGEST_MISMATCH` Fail-Closed，目标与历史归档零删除 |
+| `FR-04` | Previous Header 替换为同密码（`OLD_PWD`）但错误身份的有效 Header | Fail-Closed 拒绝恢复且零误删历史归档 |
+| `FR-05` | Native 身份摘要缺失、损坏、`owner`/`epoch` 不匹配与 `nativeRecoveryPlaceholder` | 全部 Fail-Closed 拒绝并保持阻塞 |
+| `FR-06` | Archive Keys 被篡改或出现未授权归档引用 | `archive` 校验拒绝并 Fail-Closed，磁盘归档零误删 |
+| `FR-07 & FR-08` | JS Chat 清理失败（写/删盘故障）且 JS `cleanupPending` 控制记录写入失败（`ENOSPC`） | Native 仍保留 `CLEANUP_PENDING` 与 `blocked=true`，冷启动不可误判为 `CLEAN` |
+| `FR-09 & FR-10` | `CLEANUP_PENDING` 后模拟 JS 进程失活，并同时删除 JS `slot` 与 `cleanupPending` 控制记录 | 仅凭 Native 权威状态与加密恢复材料仍完成冷启动驱动恢复 |
+| `FR-11` | `chat` 清理完成但 `passwords`（Vault）清理失败 | Native 持久化记录 `chat` 已完成而 `passwords` 仍待清理，不得解除最终阻塞 |
+| `FR-12` | 全部参与者清理完成但在最终 `confirmRotationCleanup`（`write`/`fsync`/`readback` 故障）确认前退出 | Native 保持 `PENDING` 与关闭状态；重开冷启动幂等再次收敛后放行 |
+| `FR-13 & FR-14` | 部分清理删掉半数旧归档后触发写/删盘故障，解除故障后对 `Target` 与 `Previous` 双向重复恢复 | 不重复误删仍有效归档，恢复收敛后多次重复冷启动均识别为 `CLEAN` |
+| `FR-15`（审查 Regression） | `STATE_GATE` 崩溃（保留与丢失 JS 记录）及缺参 / 无 `chat` preGate 绑定 | 零 `epoch` 漂移恢复 `previous`；空参数或缺失 `chat` 绑定 Fail-Closed |
+| `FR-16`（审查 Regression） | JS 保留无 `cleanupPending` 的 `FINALIZED` 记录时使用错密调用 `recover()` | 无条件触发 `authStore.unlockWithPassword()` 返回 `AUTH_FAILED`，零破坏目标槽位 |
+
+### 3.2 Android Native、跨进程 SIGKILL 与真机 WebView E2E 专项实测（Run `48235311649`）
+
+1. **`KanataM604PasswordRotationTest`（API 24/25/33/34 全 PASS，8/8）**：
+   - `m604_07_r301_nativeAuthorityChatIdentityBindingAndFailClosed`：验证 `GATE` 拒绝夹带 target（`ROTATION_CHAT_BINDING_INVALID`）、缺失 chat 绑定（`ROTATION_CHAT_BINDING_REQUIRED`）；`PREPARE` 校验 `chat.previous*` 漂移（`ROTATION_CHAT_PREGATE_MISMATCH`）；`executeReadRotationRecoveryMaterial` 拒绝空或错误的 `txnId`/`ownerId`/`epoch <= 0`；owner takeover 后仍保留原 `payloadOwnerId`/`payloadEpoch` 且可读取完整材料；磁盘 `.aead.json` 密文篡改后 Fail-Closed。
+   - `m604_08_r302_finalizedCleanupBarrierAndPersistentFaults`：验证 `FINALIZED` 后 `cleanupStatus="PENDING"`、`tryAcquireLease == null`、普通 `SharedPreferences` 写入报 `RESTORE_RECOVERY_REQUIRED` 而绑定 `OP_EXCLUSIVE_TX_WRITE` 成功；`executeCleanupRotationRetired` 仅确认 `kanata-sqlite`；部分确认 `chat`/`auth` 保持 `AdmissionState.CLOSED`；对最终 `confirmRotationCleanup(["passwords"])` 真实注入 Native `write` / `fsync` / `rename` 故障均保持 `BLOCKED_FINALIZED_CLEANUP_PENDING`；故障解除后重试收敛为 `COMPLETE` 与 `OPEN`。
+2. **`KanataM604RotationFaultMatrixTest`（API 24/25/33/34 全 PASS，7/7）**：
+   - `m604_f07_crossProcessSigkillFinalizedCleanupPendingFourParticipants`：在独立 `:m6worker` 进程（`KanataM6KillableWorkerService`）进入 `AFTER_FINALIZED_BEFORE_CLEANUP` 后执行真实 `Process.killProcess(workerPid)` SIGKILL；新进程冷启动 `probe()` 保持 `STATE_FINALIZED` + `CLEANUP_PENDING` + `BLOCKED_FINALIZED_CLEANUP_PENDING` 且普通写入关闭；`executeRecoverRotationAuthoritative` 仅完成 `kanata-sqlite` 仍保持 `blocked=true`；分步确认 `["chat","auth"]` 与 `["passwords"]` 后方进入 `COMPLETE` 与 `OPEN`。
+   - 既有 `m604_f01`（5 阶段跨进程 SIGKILL：API 24 PIDs `3385..3451`、API 25 PIDs `3446..3514`、API 33 PIDs `9478..9548`、API 34 PIDs `8998..9073`）、`m604_f02`（10 项 PREPARE/DECISION I/O 故障）、`m604_f03`、`m604_full_table_logical_checksum_and_schema_verification`、`m604_wal_real_sqlite_checkpoint_faults` 与 `m604_wal_checkpoint_crash_consistency` 在 4 个 API 全通过。
+3. **`KanataM604WebViewRotationE2ETest`（API 33/34 全 PASS，5/5）**：
+   - `m604_01_e2e_sigkillAfterNativeDecisionBeforeJsDecision`：API 33（`txnId=rot-1796795104639-623875ed`）与 API 34（`txnId=rot-1796796134378-af0314bc`）均实现 `sqliteMessages=40`、`jsMessages=220`、`idempotentSecondColdStart=true` PASS。
+   - `m604_03_fr01_r301_webviewNativeOnlyRecoveryAndTamperFailClosed`：真机 `MainActivity` + SQLCipher + 4 页加密归档在 `beforeCleanup` 暂停后清除 JS 控制键、用同密码 rogue Header 替换 `kanata-v1.rotation-target.enc` 后冷启动 Fail-Closed 保留 8 份归档文件；恢复合法 target header 后（JS 仍缺失）通过 `RECOVER_TARGET_NATIVE_ONLY` 收敛并在重复冷启动识别 `CLEAN`（220 JS + 40 Native 消息全完整）。
+   - `m604_04_fr02_r302_webviewCleanupBarrierPartialAndPreviousE2E`：真机 `beforeDecision` 暂停后清除 JS 控制键并替换 `kanata-v1.enc` / `.bak` 验证 Previous 身份校验 Fail-Closed；恢复合法文件并注入 `confirmRotationCleanup` `fsync` 故障后保持 `PENDING_RECOVERY` + `CLOSED`；清除故障再次冷启动幂等收敛为 `CLEAN` & `OPEN`（4 份归档、220 条消息）。
+   - `m604_05_fr01_r302_webviewGateCrash4ParticipantAndFinalizedAuthE2E`：Part A 验证 `afterGate` 4 参与者崩溃冷启动以原 `gateEpoch` 恢复至 `CLEAN`；Part B 验证 `beforeCleanup`（JS 存无 `cleanupPending` 的 `FINALIZED`）下错密 `recover` 严格拒为 `AUTH_FAILED` 且不破坏任何 target 槽位与 8 份归档，随后正确 `NEW_PW` 收敛至 `CLEAN` & `OPEN`。
+
+---
+
+## 四、同 SHA 全量 CI 证据矩阵（Commit `732e70ff1eab01b72f5e4208fb48714ce17bfd11` · Run `48235311649`）
+
+### 4.1 全部 6 个 Jobs 执行记录（6/6 `success` · `2026-12-09T05:20:51Z → 06:07:05Z`）
+
+| Job 名称 | Job ID | 结果 | 时间窗口 (UTC) | 实测结果摘要 |
+|---|---|---|---|---|
+| `web` | `148068815251` | **success** | `05:20:54Z → 05:24:33Z` | `eslint` 0 errors（60 既有警告）、`npm test` **827/827**（0 fail, 0 skip）、`vitest` **51 files / 499/499**（`42.38s`）、`typecheck` 0 errors、`vite build`（`2027 modules`, `1.09s`）PASS |
+| `android` | `148068814889` | **success** | `05:20:53Z → 05:27:26Z` | `:app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest`（`2m 17s`）+ API 34 Connected Instrumentation（`7` 类、`15 tests: 0 fail, 1 skipped TodoWidgetHarness#launcherFixture`）+ Playwright API 34 WebView `113.0.5672.136` E2E PASS |
+| `m6-native-legacy-android (24)` | `148068815209` | **success** | `05:20:53Z → 05:30:06Z` | API 24 `native-only`：12 类 **55/55 PASS**（`328.077s`）；100k Native cold `34,213 ms` / warm `34,677 ms` / peak RSS `161,776 KiB`；R3-01/R3-02 (`m604_07`/`m604_08`/`m604_f07`) + WAL + 51+2 校验和 + Scope + KDF `0x0001`（cold `383 ms`）PASS |
+| `m6-native-legacy-android (25)` | `148068815405` | **success** | `05:20:54Z → 05:33:05Z` | API 25 `native-only`：12 类 **55/55 PASS**（`456.807s`）；100k Native cold `51,190 ms` / warm `51,476 ms` / peak RSS `177,064 KiB`；R3-01/R3-02 (`m604_07`/`m604_08`/`m604_f07`) + WAL + 51+2 校验和 + Scope + KDF `0x0001`（cold `590 ms`）PASS |
+| `m6-synthetic-android (33)` | `148068815299` | **success** | `05:20:54Z → 05:48:24Z` | API 33 `full`：23 类 **98/98 PASS**（`1,291.788s`）+ Synthetic Release Block PASS；WebView+Native 100k cold `39,266 ms` / warm `39,163 ms`（Android `305,168 KiB`, WebView Renderer `217,716 KiB`）；R3-01/R3-02 Native & WebView E2E (`m604_03`～`m604_05`) PASS |
+| `m6-synthetic-android (34)` | `148068815063` | **success** | `05:20:54Z → 06:07:05Z` | API 34 `full`：23 类 **98/98 PASS**（`2,432.430s`）+ Synthetic Release Block（`BUILD FAILED in 42s`）PASS；WebView+Native 100k cold `51,827 ms` / warm `51,748 ms`（Android `321,328 KiB`, WebView Renderer `231,280 KiB`）；R3-01/R3-02 Native & WebView E2E (`m604_03`～`m604_05`) PASS |
+
+### 4.2 全部 5 份 CI Artifacts 清单（Run `48235311649` · 到期时间：`2027-03-09T05:20:51Z`）
+
+| Artifact 名称 | Artifact ID | 大小 (Bytes) | SHA-256 Digest |
+|---|---|---|---|
+| `android-test-reports` | `16251503272` | `15,353,002` | `sha256:f225270851125c983a143187181ae4602f370edb02d18b93222aa02cf111dd38` |
+| `m6-native-api24-reports` | `16251418961` | `166,244` | `sha256:f08aff9dc641803038784cab7b8e57becd68dc92ae8e402cf7fd49c4b734b1b8` |
+| `m6-native-api25-reports` | `16251524133` | `169,770` | `sha256:49a422ced7f2ff464b20ef022a2476ff5495dfb8c7c895965aa8ed495bbb46f4` |
+| `m6-synthetic-api33-reports` | `16254200192` | `1,348,671` | `sha256:caf59560e6da6af3eb1f671ec55e22dfc706c5bda4cfb6f7d34ae5763786d9e7` |
+| `m6-synthetic-api34-reports` | `16253818987` | `1,698,244` | `sha256:8867d3cfecfa0d76003151cae5f68841113ec7ed5547b59f55ac84c43a4b9e50` |
+
+### 4.3 100k 性能基准实测（Run `48235311649` · `732e70f`）
+
+**合同阈值**：总耗时 `<= 120,000 ms`，Android 峰值 RSS `<= 524,288 KiB (512 MiB)`，WebView Renderer 峰值 RSS/HWM `<= 786,432 KiB (768 MiB)`。
+
+#### （1）真机 `MainActivity` WebView + Coordinator + Native 100k 全链路（`m604_02`）
+
+| Android API | Cold / Warm Coordinator (ms) | Cold / Warm Wall+Verify (ms) | Android 峰值 RSS (`VmHWM`) | WebView Renderer RSS / `VmHWM` | 51 表逻辑校验和 / DEK / DB SHA | 结论 |
 |---|---|---|---|---|---|---|
-| **API 33 (13 x86_64)** | **39,255** / **38,815** | **39,607** / **39,195** | **293,756 KiB (286.9 MiB)** | 207,744 / **218,404 KiB (213.3 MiB)** (`pid=10108`, 75/74 samples) | `true / true / true` | **PASS** |
-| **API 34 (14 x86_64)** | **52,045** / **52,256** | **52,401** / **52,556** | **326,060 KiB (318.4 MiB)** | 206,536 / **238,532 KiB (232.9 MiB)** (`pid=8935`, 94/95 samples) | `true / true / true` | **PASS** |
+| **API 33 (13 x86_64)** | **39,266** / **39,163** | **39,534** / **39,379** | **305,168 KiB** | 209,912 / **217,716 KiB** (`pid=9918`, 75/75 samples) | `9db88129...0479d` / `true / true / true` | **PASS** |
+| **API 34 (14 x86_64)** | **51,827** / **51,748** | **52,150** / **52,097** | **321,328 KiB** | 204,272 / **231,280 KiB** (`pid=9350`, 97/96 samples) | `9db88129...0479d` / `true / true / true` | **PASS** |
 
-### 3.2 Native SQLite 100k 专项轮换基准（`m604_03` · 4 API 全矩阵）
-
-*(注：Run `47281014197` 全表逻辑校验和扩展至 51 表并执行冷/热两次只读核验后，Verify 阶段约 `15–20s`，总耗时仍稳定在 `32.8s–45.8s`，远低于 `120s` 上限。)*
+#### （2）Native SQLite 100k 专项轮换基准（`m604_03` · 4 API 全矩阵）
 
 | Android API 级别 | Cold 总耗时 (ms) | Warm 总耗时 (ms) | KEK Rewrap Cold/Warm (ms) | DB 拷贝 Cold/Warm (ms) | Verify Cold/Warm (ms) | 峰值 RSS (`VmHWM`) | DEK / DB SHA 守恒 | 结论 |
 |---|---|---|---|---|---|---|---|---|
-| **API 24 (7.0 x86_64)** | **33,873** | **32,842** | 2 / 2 | 196 / 195 | 15,660 / 15,949 | **161,956 KiB (158.2 MiB)** | `true / true` | **PASS** |
-| **API 25 (7.1.1 x86_64)** | **42,173** | **40,806** | 3 / 2 | 277 / 272 | 18,899 / 18,242 | **176,404 KiB (172.3 MiB)** | `true / true` | **PASS** |
-| **API 33 (13 x86_64)** | **33,116** | **33,170** | 2 / 1 | 279 / 275 | 15,056 / 15,109 | **320,804 KiB (313.3 MiB)** | `true / true` | **PASS** |
-| **API 34 (14 x86_64)** | **45,651** | **45,793** | 2 / 2 | 305 / 308 | 19,584 / 19,543 | **308,164 KiB (300.9 MiB)** | `true / true` | **PASS** |
+| **API 24 (7.0 x86_64)** | **34,213** | **34,677** | 2 / 2 | 199 / 201 | 15,356 / 16,145 | **161,776 KiB** | `true / true` | **PASS** |
+| **API 25 (7.1.1 x86_64)** | **51,190** | **51,476** | 2 / 3 | 326 / 324 | 23,675 / 23,836 | **177,064 KiB** | `true / true` | **PASS** |
+| **API 33 (13 x86_64)** | **33,248** | **33,264** | 1 / 1 | 265 / 280 | 15,068 / 15,108 | **305,168 KiB** | `true / true` | **PASS** |
+| **API 34 (14 x86_64)** | **45,090** | **45,191** | 2 / 2 | 290 / 280 | 18,247 / 18,269 | **337,984 KiB** | `true / true` | **PASS** |
+
+---
+
+## 五、两轮代码审查与已知限制 / 剩余风险披露
+
+1. **两轮代码审查闭环**：第一轮实现者自查 + 第二轮独立对抗审查子代理（会话 `1ec66598-e689-4430-a18c-23a30ebd40a7`）检出 `Finding 1`～`Finding 6`（含 `STATE_GATE` 崩溃恢复 `needTakeover`/状态继承隔离、`FINALIZED` 无 `cleanupPending` 时 `recover()` 错密未先校验、空参数或 `GATE` 缺 `chat` 绑定边界、`StableControlLock` 重入异常解锁保护及 `KanataM6FR01Remediation.spec.js` `FR-15`/`FR-16` 回归）；修复合入 `732e70f` 后二轮独立复审明确给出 **`GO`**（0 遗留 P0/P1/P2；仅在 `KanataDurableTxControl.java#L1588` 留有 1 条关于 `abortOnly` 重置的非阻塞代码卫生提示，已核查所有读取路径安全）。
+2. **本地 vs CI 环境差异透明披露**：本地 Android SDK 缺少 `android-33` 系统镜像，API 33 未能本地运行但已在权威 CI Run `48235311649` 完整通过 **98/98 PASS**；本地 API 25 模拟器在并发运行宿主 `MuMuVMMHeadless` 且配置为 2 vCPU 时（`task-1238`）曾出现 1 例 `m604_03` warm 耗时 `122,339 ms` 超限失败，分配 4 vCPU / 3072 MB 后（`task-1256`）及 GitHub CI 2 vCPU 干净 KVM 环境（Run `48235311649`：cold `51,190 ms` / warm `51,476 ms`）均在零调整断言下全量 PASS。
+3. **既有平台与校验边界保持不变**：
+   - 全表逻辑校验和覆盖 `51` 张内容表，含时间戳的 `schema_migrations` / `schema_migration_applications` 与全 `53` 表结构/触发器/视图由 `verifySchema005StructureAndJournal()` 独立验证；
+   - API 24/25 自带 WebView `52.0.2743.100` 执行 12 类 `native-only`（**55/55 PASS**, `0 skipped`），WebView Bridge 端到端由 API 33/34 全量覆盖（**98/98 PASS**, `0 skipped`）；
+   - 常规 `android` Instrumentation 跳过 `TodoWidgetHarness#launcherFixture`（`15 tests: 0 fail, 1 skipped`）；
+   - 仓库 Git 历史从未存在 `FULL_BACKUP_VERSION = 4`；物理拔电池掉电不在模拟器 CI 自动化范围内；
+   - 本次状态为 **`READY_FOR_GPT62_FINAL_REVIEW`**，仅由 GPT-6.2 裁决是否签署 `M6 CLOSED`。
