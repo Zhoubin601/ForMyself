@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""R7 hosted-only emulator option receipt, separate from R6 guest and performance gates."""
+"""R7/R8 hosted-only emulator option receipt, separate from R6 guest and performance gates."""
 import hashlib
 import json
 import os
@@ -12,6 +12,7 @@ from validate_android_environment import MIN_KIB, MAX_KIB, parse_memtotal
 
 VERSION = '37.3.10.0'
 BUILD = '16970787'
+HEADLESS_ENGINE = 'qemu/linux-x86_64/qemu-system-x86_64-headless'
 PROFILE = 'api34-google_apis-x86_64-kvm-2048mib-2cores-lowram'
 HELP_PATTERN = r'(?im)^[ \t]*-lowram[ \t]+[^\r\n]*low[ -]+ram[^\r\n]*$'
 VERSION_PATTERN = r'(?i)\bAndroid emulator version ([0-9.]+)\s+\(build_id ([0-9]+)\)'
@@ -77,8 +78,17 @@ def preflight_receipt(directory, candidate):
         raise ValueError('launch profile or candidate mismatch')
     if output(directory, 'emulator-git-head').strip() != candidate:
         raise ValueError('checked-out candidate mismatch before emulator launch')
-    versions = re.findall(VERSION_PATTERN, output(directory, 'emulator-version'))
-    if versions != [(VERSION, BUILD)]:
+    # The launcher can log its own INFO banner before exec, then the engine's
+    # -version prints an unprefixed line on stdout. Require the engine response
+    # and reject any conflicting/additional version or nonzero command exit.
+    version_output = output(directory, 'emulator-version')
+    versions = re.findall(VERSION_PATTERN, version_output)
+    engine_versions = re.findall(r'(?m)^' + VERSION_PATTERN.removeprefix('(?i)') + r'[^\r\n]*$',
+                                 read(directory, 'emulator-version.stdout.txt'))
+    launcher_versions = re.findall(r'(?m)^INFO[ \t]*\|[ \t]*' + VERSION_PATTERN.removeprefix('(?i)') + r'[^\r\n]*$',
+                                   version_output)
+    if (engine_versions != [(VERSION, BUILD)] or launcher_versions not in ([], [(VERSION, BUILD)])
+            or versions != [(VERSION, BUILD)] * (1 + len(launcher_versions))):
         raise ValueError(f'expected exactly official emulator {VERSION} build {BUILD}; observed {versions!r}')
     if len(re.findall(HELP_PATTERN, output(directory, 'emulator-help'))) != 1:
         raise ValueError('official binary does not uniquely advertise -lowram in top-level help')
@@ -93,6 +103,8 @@ def preflight_receipt(directory, candidate):
     for key in ('launcherPath', 'enginePath'):
         if not isinstance(identity.get(key), str) or not identity[key].startswith('/'):
             raise ValueError(f'missing absolute {key}')
+    if Path(identity['enginePath']).name != Path(HEADLESS_ENGINE).name:
+        raise ValueError('preflight engine is not the official headless SDK path')
     for key in ('launcherSha256', 'engineSha256'):
         if not isinstance(identity.get(key), str) or not re.fullmatch(r'[0-9a-f]{64}', identity[key]):
             raise ValueError(f'missing {key}')
@@ -152,6 +164,13 @@ def observed_properties(raw):
 
 def validate_postboot(directory, candidate, observed):
     proof = preflight_receipt(directory, candidate)
+    # The external action has continued to launch even after a failed hook.
+    # A valid-looking subset of captures cannot override that failure.
+    preflight = json_object(directory, 'emulator-launch-preflight.json')
+    if (preflight.get('status') != 'PASS' or preflight.get('phase') != 'preflight'
+            or preflight.get('candidate') != candidate or preflight.get('profile') != PROFILE
+            or preflight.get('errors') != [] or preflight.get('proof') != proof):
+        raise ValueError('preflight did not complete successfully for this candidate and engine')
     if json_object(directory, 'emulator-binaries-postboot.json') != proof['binaries']:
         raise ValueError('SDK emulator binary identity changed between preflight and boot')
     # Preserve parsed actual RAM even if a later condition fails.
@@ -162,6 +181,10 @@ def validate_postboot(directory, candidate, observed):
             or process.get('enginePath') != proof['binaries']['enginePath']):
         raise ValueError('running emulator process is not the preflight SDK engine')
     serial = read(directory, 'guest-serial.txt').strip()
+    # The launcher execs the engine with the original Android flags. The
+    # engine's printed translated QEMU options are NOT /proc argv evidence.
+    # If a future build exposes only the translated form, fail closed until
+    # an independently bound same-run launch receipt is available.
     verify_argv(process.get('argv'), serial)
     if observed['effectiveRamMiB'] != 2048:
         raise ValueError(f"effective emulator RAM is {observed['effectiveRamMiB']} MiB, not 2048")
@@ -182,25 +205,27 @@ def validate_postboot(directory, candidate, observed):
 def sdk_binaries():
     root = Path(os.environ['ANDROID_HOME']) / 'emulator'
     launcher = (root / 'emulator').resolve(strict=True)
-    engine = (root / 'qemu/linux-x86_64/qemu-system-x86_64').resolve(strict=True)
+    engine = (root / HEADLESS_ENGINE).resolve(strict=True)
     return {'launcherPath': str(launcher), 'launcherSha256': digest(launcher),
             'enginePath': str(engine), 'engineSha256': digest(engine)}
 
 
-def running_engine(identity):
+def running_engine(identity, proc_root=Path('/proc')):
     matches = []
-    for proc in Path('/proc').iterdir():
+    for proc in proc_root.iterdir():
         if not proc.name.isdecimal():
             continue
         try:
             if os.readlink(proc / 'exe') != identity['enginePath']:
                 continue
-            raw = (proc / 'cmdline').read_bytes()
-            argv = [a.decode('utf-8') for a in raw.rstrip(b'\0').split(b'\0')]
-            matches.append({'pid': int(proc.name), 'enginePath': identity['enginePath'],
-                            'engineSha256': digest(proc / 'exe'), 'argv': argv})
-        except (OSError, UnicodeError):
+        except OSError:
             continue
+        # Once the executable is identified, missing argv/hash must not hide a
+        # second matching process or turn a failed observation into a pass.
+        raw = (proc / 'cmdline').read_bytes()
+        argv = [a.decode('utf-8') for a in raw.rstrip(b'\0').split(b'\0')]
+        matches.append({'pid': int(proc.name), 'enginePath': identity['enginePath'],
+                        'engineSha256': digest(proc / 'exe'), 'argv': argv})
     if len(matches) != 1:
         raise ValueError(f'expected one running official SDK engine, found {len(matches)}')
     return matches[0]
@@ -230,8 +255,12 @@ def main():
             # These official commands do not launch a guest or alter configuration.
             capture(directory, 'emulator-git-head', ['git', 'rev-parse', 'HEAD'])
             launcher = str(Path(os.environ['ANDROID_HOME']) / 'emulator/emulator')
-            for name, flag in (('emulator-version', '-version'), ('emulator-help', '-help'),
-                               ('emulator-help-lowram', '-help-lowram'), ('emulator-accel-check', '-accel-check')):
+            # R7 plain -version selected the GUI engine (missing libpulse).
+            # Use the same launcher's official no-window version-only query;
+            # no AVD name or guest launch, and exit 127 remains a hard failure.
+            capture(directory, 'emulator-version', [launcher, '-no-window', '-version'])
+            for name, flag in (('emulator-help', '-help'), ('emulator-help-lowram', '-help-lowram'),
+                               ('emulator-accel-check', '-accel-check')):
                 capture(directory, name, [launcher, flag])
             write_json(directory, 'emulator-binaries-preflight.json', sdk_binaries())
             report['proof'] = preflight_receipt(directory, candidate)
