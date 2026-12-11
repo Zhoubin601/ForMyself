@@ -61,7 +61,16 @@ public final class KanataM6SyntheticDataset {
             byte[] rawKey,
             KanataM6PortableCatalog catalog,
             int messageCount) throws Exception {
-        try (SQLiteDatabase db = populateWithActiveWal(dbFile, rawKey, catalog, messageCount)) {
+        populateUniformDataset(dbFile, rawKey, catalog, messageCount, null);
+    }
+
+    public static void populateUniformDataset(
+            File dbFile,
+            byte[] rawKey,
+            KanataM6PortableCatalog catalog,
+            int messageCount,
+            java.util.Map<Integer, String> checksumOverrides) throws Exception {
+        try (SQLiteDatabase db = populateWithActiveWal(dbFile, rawKey, catalog, messageCount, checksumOverrides)) {
             // Closes DB cleanly when no live uncheckpointed WAL retention is needed
         }
     }
@@ -76,13 +85,22 @@ public final class KanataM6SyntheticDataset {
             byte[] rawKey,
             KanataM6PortableCatalog catalog,
             int messageCount) throws Exception {
+        return populateWithActiveWal(dbFile, rawKey, catalog, messageCount, null);
+    }
+
+    public static SQLiteDatabase populateWithActiveWal(
+            File dbFile,
+            byte[] rawKey,
+            KanataM6PortableCatalog catalog,
+            int messageCount,
+            java.util.Map<Integer, String> checksumOverrides) throws Exception {
         SQLiteDatabase.deleteDatabase(dbFile);
         SQLiteDatabase db = SQLiteDatabase.openDatabase(
                 dbFile.getAbsolutePath(), rawKey, null,
                 FLAGS_RW | SQLiteDatabase.CREATE_IF_NECESSARY, (d, e) -> {}, null);
         boolean handedOff = false;
         try {
-            catalog.initSchema(db, 5, true);
+            catalog.initSchema(db, 5, true, checksumOverrides);
 
             // Transaction 1: seed core entities covering all 45 business tables + 5 derived + 3 runtime
             db.beginTransactionNonExclusive();

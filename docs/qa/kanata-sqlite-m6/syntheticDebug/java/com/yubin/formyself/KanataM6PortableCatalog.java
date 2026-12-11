@@ -226,6 +226,14 @@ public final class KanataM6PortableCatalog {
     }
 
     public void initSchema(SQLiteDatabase db, int targetVersion, boolean recordMigrationRows) throws Exception {
+        initSchema(db, targetVersion, recordMigrationRows, null);
+    }
+
+    public void initSchema(
+            SQLiteDatabase db,
+            int targetVersion,
+            boolean recordMigrationRows,
+            Map<Integer, String> checksumOverrides) throws Exception {
         db.setForeignKeyConstraintsEnabled(true);
         db.enableWriteAheadLogging();
         db.rawExecSQL("PRAGMA temp_store=MEMORY");
@@ -243,10 +251,11 @@ public final class KanataM6PortableCatalog {
                     db.execSQL(stmt);
                 }
                 if (recordMigrationRows) {
-                    String syntheticChecksum = KanataM6PortableCrypto.bytesToHex(
+                    String override = checksumOverrides != null ? checksumOverrides.get(mig.version) : null;
+                    String checksum = override != null ? override : KanataM6PortableCrypto.bytesToHex(
                             sha.digest((mig.version + ":" + mig.name).getBytes(StandardCharsets.UTF_8)));
                     db.execSQL("INSERT INTO schema_migrations(version, name, checksum) VALUES(?, ?, ?)",
-                            new Object[] { mig.version, mig.name, syntheticChecksum });
+                            new Object[] { mig.version, mig.name, checksum });
                     if (mig.version >= 3) {
                         if (mig.version == 3) {
                             db.execSQL("INSERT INTO schema_migration_applications(version, applied_at, time_source) VALUES(1, NULL, 'legacy-unrecorded')");
