@@ -703,15 +703,22 @@ def main() -> int:
     repo = args.repo.resolve()
     run_root = args.out.resolve()
     meta_dir = run_root / "meta"
-    meta_dir.mkdir(parents=True, exist_ok=True)
+    if run_root.exists() and (not run_root.is_dir() or any(run_root.iterdir())):
+        print("Output path must be new or empty; original run artifacts were not changed.", file=sys.stderr)
+        return 2
 
     candidate_sha = run_cmd(["git", "rev-parse", "HEAD"], cwd=repo, timeout=20).stdout.strip()
     if not re.fullmatch(r"[0-9a-f]{40}", candidate_sha):
         raise RuntimeError(f"Invalid git HEAD SHA: {candidate_sha}")
 
-    (meta_dir / "git-status-start.txt").write_text(
-        run_cmd(["git", "status", "--short"], cwd=repo, timeout=20).stdout, encoding="utf-8"
-    )
+    git_status = run_cmd(["git", "status", "--porcelain=v1", "--untracked-files=all"],
+                         cwd=repo, timeout=30)
+    if git_status.returncode != 0 or (args.phase == "full" and git_status.stdout.strip()):
+        print("Cannot start from an unverified Git status; full requires a clean candidate.",
+              file=sys.stderr)
+        return 2
+    meta_dir.mkdir(parents=True, exist_ok=True)
+    (meta_dir / "git-status-start.txt").write_text(git_status.stdout, encoding="utf-8")
 
     preflight_ok, preflight_errs = ensure_device_preflight(repo, meta_dir, args.emulator_log)
     if not preflight_ok:
@@ -723,7 +730,8 @@ def main() -> int:
     (meta_dir / "npm-check.log").write_text(npm_res.stdout + npm_res.stderr, encoding="utf-8")
     npm_ok = npm_res.returncode == 0
     if not npm_ok:
-        print("WARNING: npm run check failed!", file=sys.stderr)
+        print("npm run check failed before device testing; see meta/npm-check.log.", file=sys.stderr)
+        return 1
 
     generate_transient_assets(repo, candidate_sha, meta_dir)
     gradle_build_and_install(repo, candidate_sha, meta_dir)
@@ -747,7 +755,8 @@ def main() -> int:
 
     if smoke_failures:
         print(f"SMOKE FAILED BEFORE FULL RUN: {smoke_failures}", file=sys.stderr)
-        # Preserve failure ledger cleanly, do not skip reporting!
+        clean_transient_assets(repo)
+        return 1
 
     for rnd in M7_ROUNDS:
         for scale in M7_SCALES:

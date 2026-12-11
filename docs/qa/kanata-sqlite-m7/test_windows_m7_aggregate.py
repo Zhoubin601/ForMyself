@@ -2,12 +2,15 @@
 import hashlib
 import json
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import windows_m7_aggregate as agg
+import run_windows_full_m7 as runner
 
 
 def make_chunked_log(payload: dict) -> str:
@@ -195,6 +198,71 @@ class WindowsM7AggregateTests(unittest.TestCase):
         tampered = log.replace("68656c6c6f", "4141414141", 1)
         with self.assertRaises(ValueError):
             agg.parse_frames_from_lines(tampered.splitlines(), "tampered")
+
+
+class WindowsM7RunnerGatesTests(unittest.TestCase):
+    def main_args(self, root):
+        return patch.object(sys, "argv", ["runner", "--repo", str(root / "repo"),
+                                         "--out", str(root / "out"), "--phase", "full"])
+
+    def cmd(self, dirty=False, npm_rc=0):
+        def stub(args, **_kwargs):
+            if args[0] == "npm.cmd":
+                return subprocess.CompletedProcess(args, npm_rc, "npm log", "")
+            stdout = "a" * 40 if args[:2] == ["git", "rev-parse"] else (" M changed.py" if dirty else "")
+            return subprocess.CompletedProcess(args, 0, stdout, "")
+        return stub
+
+    def test_refuses_to_overwrite_existing_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            original = root / "out" / "original.log"
+            original.parent.mkdir()
+            original.write_text("old evidence")
+            with self.main_args(root), patch.object(runner, "run_cmd") as command:
+                self.assertEqual(runner.main(), 2)
+                command.assert_not_called()
+            self.assertEqual(original.read_text(), "old evidence")
+
+    def test_dirty_full_candidate_never_contacts_device(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            with self.main_args(root), patch.object(runner, "run_cmd", side_effect=self.cmd(dirty=True)), \
+                 patch.object(runner, "ensure_device_preflight") as preflight:
+                self.assertEqual(runner.main(), 2)
+                preflight.assert_not_called()
+            self.assertFalse((root / "out").exists())
+
+    def test_failed_npm_check_keeps_log_without_building(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            with self.main_args(root), patch.object(runner, "run_cmd", side_effect=self.cmd(npm_rc=1)), \
+                 patch.object(runner, "ensure_device_preflight", return_value=(True, [])), \
+                 patch.object(runner, "clean_transient_assets"), \
+                 patch.object(runner, "gradle_build_and_install") as build:
+                self.assertEqual(runner.main(), 1)
+                build.assert_not_called()
+            self.assertEqual((root / "out/meta/npm-check.log").read_text(), "npm log")
+
+    def test_failed_smoke_keeps_ledger_without_starting_tiers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            def smoke(_repo, _root, _sha, phase, scale, rnd, ledger):
+                ledger.append({"phase": phase, "scale": scale, "round": rnd})
+                return ["synthetic failure"]
+            with self.main_args(root), patch.object(runner, "run_cmd", side_effect=self.cmd()), \
+                 patch.object(runner, "ensure_device_preflight", return_value=(True, [])), \
+                 patch.object(runner, "clean_transient_assets") as cleanup, \
+                 patch.object(runner, "generate_transient_assets"), \
+                 patch.object(runner, "gradle_build_and_install"), \
+                 patch.object(runner, "run_m7_tier_round", side_effect=smoke) as run_round, \
+                 patch.object(runner, "run_regressions") as regressions:
+                self.assertEqual(runner.main(), 1)
+                self.assertEqual(run_round.call_count, 1)
+                self.assertEqual(cleanup.call_count, 2)
+                regressions.assert_not_called()
+            ledger = json.loads((root / "out/meta/run-ledger.json").read_text())
+            self.assertEqual(ledger, [{"phase": "smoke", "scale": 1000, "round": 0}])
 
 
 if __name__ == "__main__":
