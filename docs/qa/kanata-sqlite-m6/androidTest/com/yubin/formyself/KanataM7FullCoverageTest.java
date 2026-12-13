@@ -322,6 +322,11 @@ public class KanataM7FullCoverageTest {
     }
 
     private static void quiesceWebViewBeforeClose(ActivityScenario<MainActivity> scenario) {
+        quiesceWebViewBeforeClose(scenario, false);
+    }
+
+    private static void quiesceWebViewBeforeClose(ActivityScenario<MainActivity> scenario, boolean diagnoseRestore) {
+        if (diagnoseRestore) restoreLog("webview:quiesce-begin");
         try {
             scenario.onActivity(act -> {
                 if (act != null && act.getBridge() != null && act.getBridge().getWebView() != null) {
@@ -329,7 +334,11 @@ public class KanataM7FullCoverageTest {
                 }
             });
             SystemClock.sleep(150);
-        } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {
+            if (diagnoseRestore) restoreLog("webview:quiesce-exception " + ignored.getClass().getSimpleName());
+        } finally {
+            if (diagnoseRestore) restoreLog("webview:quiesce-end");
+        }
     }
 
     private JSONObject verifyQueryPlansAndRelations(SQLiteDatabase roDb, boolean isUniformDataset) throws Exception {
@@ -797,6 +806,155 @@ public class KanataM7FullCoverageTest {
         }
     }
 
+    // Only the 10k nonformal restore uses this wrapper. Keep a queue, since all three
+    // click markers can occur in the same JS turn, between two Java polls.
+    private static final String RESTORE_DIAGNOSTICS_JS = """
+            const events = [], start = performance.now();
+            let result = null, last = '', terminal = null, step = 'start', failure = 'JS_EXCEPTION';
+            function emit(event) {
+              if (events.length >= 64) events.shift();
+              events.push({ms:Math.round(performance.now()-start), event});
+            }
+            function qaStage(name) { step = name; emit(name); }
+            function stop(reason) { failure = reason; throw new Error(reason); }
+            function clickConfirm(button, name) {
+              qaStage(name + ':selected');
+              let seen = false;
+              const received = event => {
+                seen = true;
+                emit({name:name + ':click-event', isTrusted:event.isTrusted});
+              };
+              button.addEventListener('click', received, {capture:true, once:true});
+              try {
+                button.click();
+                qaStage(name + ':click-return');
+              } finally {
+                button.removeEventListener('click', received, true);
+              }
+              if (!seen) stop('CLICK_NOT_DELIVERED');
+            }
+            // SettingsBackup exposes test IDs but no phase/code attributes.
+            const phases = new Map([
+              ['就绪','idle'], ['正在检测运行环境与桥接能力…','capability_check'],
+              ['正在流式读取加密备份容器…','reading_kpb1'], ['正在校验密码与容器认证标签…','authenticating'],
+              ['正在隔离 SQLCipher 临时库分批恢复…','staging_import'],
+              ['正在核验 50 项表摘要、外键与完整性…','verifying_staging'],
+              ['临时库校验已通过，等待确认切换','awaiting_confirmation'],
+              ['正在排空写入并捕获原数据快照…','coordinator_prepare'],
+              ['正在持久化加密恢复记录与两代登记…','journal_persisting'],
+              ['正在执行世代原子切换与校验…','applying'], ['切换异常，正在回滚至原世代…','rolling_back'],
+              ['正在写入持久决定标记…','committing'], ['正在完成 FINALIZED 并解除写入保护…','clearing_journal'],
+              ['正在同步派生提醒与桌面组件…','synchronizing'], ['恢复成功（已完成协调器持久提交）','succeeded'],
+              ['恢复失败（原数据已保全）','failed'], ['回滚失败（已保持写入保护）','rollback_failed'],
+              ['已取消恢复（原数据未变更）','cancelled'], ['提交持久性待确认（需要人工核验）','unconfirmed'],
+              ['需要人工核验未确认记录','manual_verification_required']
+            ]);
+            const failed = new Set(['failed','rollback_failed','cancelled','unconfirmed','manual_verification_required']);
+            const find = id => document.querySelector('[data-testid="'+id+'"]');
+            const observer = new MutationObserver(sample);
+            let card;
+            function sample() {
+              const current = find('portable-restore-card');
+              if (current !== card) {
+                observer.disconnect();
+                card = current;
+                if (card) observer.observe(card,{subtree:true,childList:true,characterData:true});
+              }
+              const label = find('restore-phase-label')?.textContent.trim();
+              const phase = label ? phases.get(label.replace(/^当前恢复阶段：\\s*/,'')) || 'unknown' : 'absent';
+              const box = find('restore-error-box');
+              const code = box ? (/^错误码：\\s*([A-Z][A-Z0-9_]{2,63})$/.exec(box.firstElementChild?.textContent.trim())?.[1] || 'REDACTED') : '';
+              const qa = window.__kanataM6Qa, gate = qa?.restoreState;
+              const writer = qa?.writerAdmission?.getState?.();
+              const state = {phase, code, completionBox:!!find('restore-completion-box'),
+                busy:gate ? !!gate.busy : null, blocked:gate ? !!gate.blocked : null,
+                writer:['OPEN','CLOSING','CLOSED'].includes(writer) ? writer : 'unavailable'};
+              const key = JSON.stringify(state);
+              if (key !== last) { last = key; emit(state); }
+              if (failed.has(phase)) terminal = state;
+            }
+            async function waitFor(fn, label, ms=180000) {
+              step = label;
+              const deadline = Date.now()+ms;
+              while (Date.now()<deadline) {
+                sample();
+                if (terminal) stop('RESTORE_TERMINAL');
+                const value = fn();
+                if (value) return value;
+                await new Promise(resolve=>setTimeout(resolve,50));
+              }
+              stop('WAIT_TIMEOUT');
+            }
+            """;
+
+    private static void restoreLog(String event) {
+        Log.i(TAG, "M7_NONFORMAL_RESTORE " + event);
+    }
+
+    // The synthetic plugin records entry before dispatch to its worker. This trace
+    // cannot establish worker completion, rejection or delivery of a JS response.
+    private static int logRestoreEntries(int cursor) {
+        List<String> calls = KanataM6RestoreBridgePlugin.snapshotCallTrace();
+        for (; cursor < calls.size(); cursor++) {
+            String method = calls.get(cursor).split(":", 2)[0];
+            switch (method) {
+                case "probeState": case "stageBackup": case "beginGateAndDrain":
+                case "prepareTransaction": case "authenticateAndIssueCapability":
+                case "commitDecision": case "verifyAndApplyGeneration": case "finalizeTransaction":
+                case "recoverAuthoritative": case "cancelOrDestroyStaging":
+                    restoreLog("native-entry #" + cursor + " " + method);
+            }
+        }
+        return cursor;
+    }
+
+    private static JSONObject evalRestoreDiagnostic(ActivityScenario<MainActivity> scenario, String expr,
+                                                     long timeoutMs) throws Exception {
+        String slot = "window[" + JSONObject.quote("__m7Restore_" + UUID.randomUUID()) + "]";
+        // Drain progress and the result atomically. No extra WebView evaluation
+        // (including deletion) may block Java between receiving and logging failure.
+        String wrapper = "(()=>{" + RESTORE_DIAGNOSTICS_JS
+                + slot + "=()=>{if(result)delete " + slot + ";return events.length||result?[events.splice(0),result]:null;};"
+                + "(async()=>{try{result=await (" + expr + ");}"
+                + "catch{result={ok:false,error:failure,step,state:terminal||JSON.parse(last||'null')};}"
+                + "finally{observer.disconnect();}})();return true;})()";
+        int cursor = KanataM6RestoreBridgePlugin.snapshotCallTrace().size();
+        restoreLog("eval:begin");
+        try {
+            assertEquals("true", evalSyncJs(scenario, wrapper));
+            restoreLog("eval:wrapper-return");
+            long start = SystemClock.uptimeMillis(), nextReport = start;
+            while (SystemClock.uptimeMillis() - start < timeoutMs) {
+                String raw = evalSyncJs(scenario, slot + "()");
+                if (raw != null && !"null".equals(raw)) {
+                    JSONArray batch = new JSONArray(raw);
+                    JSONArray events = batch.getJSONArray(0);
+                    for (int i = 0; i < events.length(); i++) restoreLog("js " + events.getJSONObject(i));
+                    JSONObject result = batch.optJSONObject(1);
+                    if (result != null) {
+                        restoreLog(result.optBoolean("ok") ? "eval:return ok" : "eval:return failure " + result);
+                        return result;
+                    }
+                }
+                long now = SystemClock.uptimeMillis();
+                if (now >= nextReport) {
+                    restoreLog("eval:poll-return elapsedMs=" + (now - start));
+                    nextReport = now + 15_000L;
+                }
+                cursor = logRestoreEntries(cursor);
+                SystemClock.sleep(25);
+            }
+            restoreLog("eval:deadline");
+            throw new AssertionError("Timed out waiting for restore JS");
+        } catch (Exception | AssertionError e) {
+            restoreLog("eval:exception " + ("evalSyncJs timeout".equals(e.getMessage())
+                    ? "webview-callback-timeout" : e.getClass().getSimpleName()));
+            throw e;
+        } finally {
+            logRestoreEntries(cursor);
+        }
+    }
+
     // ---------- Group 3: App Coordinator Full Restore (SettingsBackup -> RestoreCoordinator) ----------
     @Test
     public void group3Restore() throws Exception {
@@ -849,19 +1007,21 @@ public class KanataM7FullCoverageTest {
             }
             SystemClock.sleep(300);
 
+            boolean diagnoseRestore = nonformal && scale == 10_000;
             JSONObject uiRes, profJson;
             try (KanataM7ProcessProfiler profiler = new KanataM7ProcessProfiler(
                     new KanataM7ProcessProfiler.ControlRootTarget(controlRoot), true)) {
+                boolean closingScenario = false;
                 try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
                     try {
                         waitForVueAppMounted(scenario);
                         long restoreWaitMs = nonformal ? 450_000L : 180_000L;
                         String restoreJs = "(async()=>{"
-                                + "const qaStage=(name)=>{if(window.__m7QaStage!==undefined)window.__m7QaStage=name;};"
+                                + (diagnoseRestore ? "" : "const qaStage=(name)=>{if(window.__m7QaStage!==undefined)window.__m7QaStage=name;};")
                                 + "qaStage('restore:open-settings');"
                                 + "const stores=document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s;"
                                 + "const auth=stores.get('auth'), settings=stores.get('settings');"
-                                + "const waitFor=async(fn,lbl,ms=180000)=>{const d=Date.now()+ms;while(Date.now()<d){const v=fn();if(v)return v;await new Promise(r=>setTimeout(r,50));}throw new Error('TIMEOUT:'+lbl+' phase='+(document.querySelector('[data-testid=\"restore-phase-label\"]')?.textContent||'')+' err='+(document.querySelector('[data-testid=\"restore-error-box\"]')?.textContent||''));};"
+                                + (diagnoseRestore ? "" : "const waitFor=async(fn,lbl,ms=180000)=>{const d=Date.now()+ms;while(Date.now()<d){const v=fn();if(v)return v;await new Promise(r=>setTimeout(r,50));}throw new Error('TIMEOUT:'+lbl+' phase='+(document.querySelector('[data-testid=\"restore-phase-label\"]')?.textContent||'')+' err='+(document.querySelector('[data-testid=\"restore-error-box\"]')?.textContent||''));};")
                                 + "if(auth.isLocked) await auth.unlockWithPassword(" + JSONObject.quote(MASTER_PW) + ");"
                                 + "settings.switchView('settings');settings.openGeneralSettingsSection('data');"
                                 + "const pickBtn=await waitFor(()=>document.querySelector('[data-testid=\"select-portable-file-btn\"]'),'pickBtn',20000);"
@@ -874,9 +1034,10 @@ public class KanataM7FullCoverageTest {
                                 + "qaStage('restore:inspect-and-stage');startBtn.click();"
                                 + "const confirmBtn=await waitFor(()=>document.querySelector('[data-testid=\"confirm-portable-restore-btn\"]'),'confirmBtn'," + restoreWaitMs + ");"
                                 + "const tStaged=performance.now();"
-                                + "confirmBtn.click();"
+                                + (diagnoseRestore ? "clickConfirm(confirmBtn,'restore:confirm');" : "confirmBtn.click();")
                                 + "const modalBtn=await waitFor(()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='确认切换'),'modalBtn',20000);"
-                                + "qaStage('restore:commit-switch');modalBtn.click();"
+                                + (diagnoseRestore ? "clickConfirm(modalBtn,'restore:modal');"
+                                                   : "qaStage('restore:commit-switch');modalBtn.click();")
                                 + "const phaseLbl=await waitFor(()=>{const t=document.querySelector('[data-testid=\"restore-phase-label\"]')?.textContent||'';return t.includes('恢复成功')?t:null;},'succeeded'," + restoreWaitMs + ");"
                                 + "const tFinal=performance.now();"
                                 // Reopen restored DB via KanataSqlitePlugin and verify readable counts!
@@ -901,10 +1062,21 @@ public class KanataM7FullCoverageTest {
                                 + "return {ok:true,stagingMs:tStaged-tStart,switchMs:tFinal-tStaged,restoreMs:tFinal-tStart,reopenReadbackMs:tReadEnd-tRead0,totalMs:tReadEnd-tStart,"
                                 + "activeGen:unl.activeGenerationId,c1Count:c1.rows?.[0]?.count??-1,c2Count:c2.rows?.[0]?.count??-1,worldTitle:ws.rows?.[0]?.title||'',phaseLbl};"
                                 + "})()";
-                        uiRes = evalDiagnosticStep(scenario, restoreJs, 240_000L, 1_050_000L);
+                        if (diagnoseRestore) {
+                            uiRes = evalRestoreDiagnostic(scenario, restoreJs, 1_050_000L);
+                            if (!uiRes.optBoolean("ok")) fail("Restore diagnostic failed: " + uiRes);
+                        } else {
+                            uiRes = evalDiagnosticStep(scenario, restoreJs, 240_000L, 1_050_000L);
+                        }
                     } finally {
-                        quiesceWebViewBeforeClose(scenario);
+                        quiesceWebViewBeforeClose(scenario, diagnoseRestore);
+                        if (diagnoseRestore) {
+                            closingScenario = true;
+                            restoreLog("scenario:close-begin");
+                        }
                     }
+                } finally {
+                    if (closingScenario) restoreLog("scenario:close-end");
                 }
                 profJson = profiler.toJson();
             }
