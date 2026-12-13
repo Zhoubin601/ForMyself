@@ -82,6 +82,7 @@ public class KanataM7FullCoverageTest {
     private int scale;
     private int round;
     private String token;
+    private boolean nonformal;
 
     @Before
     public void setUp() throws Exception {
@@ -99,6 +100,7 @@ public class KanataM7FullCoverageTest {
         round = Integer.parseInt(roundStr);
         assertTrue("Scale must be 1000/10000/100000", scale == 1000 || scale == 10000 || scale == 100000);
         assertTrue("Round must be 0 (smoke) or 1..5", round >= 0 && round <= 5);
+        nonformal = "true".equals(args.getString("m7Nonformal", "false"));
         token = args.getString("m7Token", "");
         assertTrue("Valid m7Token required: " + token,
                 token.matches("[0-9a-f]{40}:[a-z0-9_]+-(1000|10000|100000)-[0-5]:[0-9a-f]{32}"));
@@ -149,9 +151,16 @@ public class KanataM7FullCoverageTest {
         for (int i = 0; i < count; i++) {
             int off = i * FRAME_CHUNK_BYTES;
             int len = Math.min(FRAME_CHUNK_BYTES, bytes.length - off);
-            Log.i(TAG, FRAME_PREFIX + token + "|" + i + "|" + count + "|" + bytes.length
+            Log.i(TAG, (nonformal ? "M7_NONFORMAL_V1=" : FRAME_PREFIX) + token + "|" + i + "|" + count + "|" + bytes.length
                     + "|" + digest + "|" + toHex(bytes, off, len));
         }
+    }
+
+    private JSONObject evalDiagnosticStep(ActivityScenario<MainActivity> scenario, String expr,
+                                              long formalTimeoutMs, long nonformalTimeoutMs) throws Exception {
+        if (!nonformal) return evalAsyncJs(scenario, expr, formalTimeoutMs);
+        String start = "(window.__m7QaStage='started', " + expr + ")";
+        return evalAsyncJs(scenario, start, nonformalTimeoutMs, true);
     }
 
     private static void deleteRecursive(File f) {
@@ -203,15 +212,31 @@ public class KanataM7FullCoverageTest {
     }
 
     private static JSONObject evalAsyncJs(ActivityScenario<MainActivity> scenario, String expr, long timeoutMs) throws Exception {
+        return evalAsyncJs(scenario, expr, timeoutMs, false);
+    }
+
+    private static JSONObject evalAsyncJs(ActivityScenario<MainActivity> scenario, String expr, long timeoutMs,
+                                           boolean traceProgress) throws Exception {
         String key = "__m7f_" + UUID.randomUUID().toString().replace("-", "");
         String wrapper = "(function(){window[" + JSONObject.quote(key) + "]=null;"
                 + "(async()=>{try{const v=await (" + expr + ");window[" + JSONObject.quote(key) + "]=JSON.stringify(v);}"
                 + "catch(e){window[" + JSONObject.quote(key) + "]=JSON.stringify({ok:false,error:String(e&&(e.stack||e.code||e.message||e))});}})();"
                 + "return true;})()";
         assertEquals("true", evalSyncJs(scenario, wrapper));
-        long deadline = SystemClock.uptimeMillis() + timeoutMs;
+        long start = SystemClock.uptimeMillis();
+        long deadline = start + timeoutMs;
+        long nextStageLog = start;
+        String lastStage = "unknown";
         while (SystemClock.uptimeMillis() < deadline) {
             String raw = evalSyncJs(scenario, "window[" + JSONObject.quote(key) + "]");
+            if (traceProgress && SystemClock.uptimeMillis() >= nextStageLog) {
+                String stage = evalSyncJs(scenario, "window.__m7QaStage");
+                if (!lastStage.equals(stage)) {
+                    lastStage = String.valueOf(stage);
+                    Log.i(TAG, "M7_NONFORMAL_STAGE " + (SystemClock.uptimeMillis() - start) + "ms " + lastStage);
+                }
+                nextStageLog = SystemClock.uptimeMillis() + 1000;
+            }
             if (raw != null && !"null".equals(raw) && !"undefined".equals(raw)) {
                 String unquoted = new JSONArray("[" + raw + "]").getString(0);
                 JSONObject obj = new JSONObject(unquoted);
@@ -221,7 +246,8 @@ public class KanataM7FullCoverageTest {
             }
             SystemClock.sleep(25);
         }
-        fail("Timed out waiting for async JS step");
+        fail("Timed out waiting for async JS step"
+                + (traceProgress ? "; last nonformal stage=" + lastStage : ""));
         return new JSONObject();
     }
 
@@ -357,9 +383,11 @@ public class KanataM7FullCoverageTest {
     }
 
     private void assertProfilerThresholds(JSONObject profJson, boolean expectRenderer) throws Exception {
-        assertFalse("Single PID exceeded 512 MiB: " + profJson, profJson.getBoolean("anySinglePidOver512MiB"));
+        if (!nonformal) {
+            assertFalse("Single PID exceeded 512 MiB: " + profJson, profJson.getBoolean("anySinglePidOver512MiB"));
+        }
         long mainMax = profJson.optLong("mainMaxEffectiveKiB", -1L);
-        assertTrue("Main PID peak invalid: " + mainMax, mainMax > 0L && mainMax <= KanataM7ProcessProfiler.LIMIT_512_MIB_KIB);
+        assertTrue("Main PID peak invalid: " + mainMax, mainMax > 0L && (nonformal || mainMax <= KanataM7ProcessProfiler.LIMIT_512_MIB_KIB));
         if (expectRenderer) {
             JSONArray renderers = profJson.getJSONArray("rendererProcesses");
             assertTrue("Expected >= 1 WebView renderer PID, got " + renderers.length(), renderers.length() >= 1);
@@ -369,7 +397,7 @@ public class KanataM7FullCoverageTest {
                 JSONObject r = renderers.getJSONObject(i);
                 long rPeak = r.optLong("effectivePeakKiB", -1L);
                 assertTrue("Renderer PID " + r.optInt("pid") + " peak invalid/over 512 MiB: " + rPeak,
-                        rPeak > 0L && rPeak <= KanataM7ProcessProfiler.LIMIT_512_MIB_KIB);
+                        rPeak > 0L && (nonformal || rPeak <= KanataM7ProcessProfiler.LIMIT_512_MIB_KIB));
             }
         }
     }
@@ -591,9 +619,9 @@ public class KanataM7FullCoverageTest {
                     try {
                         waitForSyntheticPageReady(scenario);
                         bundleSha = loadFullProbeBundle(scenario);
-                        migOut = evalAsyncJs(scenario,
+                        migOut = evalDiagnosticStep(scenario,
                                 "window.__m7FullProbe.group2BatchImportMigrator(" + scale + "," + round + ")",
-                                360_000L);
+                                360_000L, 900_000L);
                     } finally {
                         quiesceWebViewBeforeClose(scenario);
                     }
@@ -626,9 +654,9 @@ public class KanataM7FullCoverageTest {
                     try {
                         waitForSyntheticPageReady(scenario);
                         bundleSha = loadFullProbeBundle(scenario);
-                        twoOut = evalAsyncJs(scenario,
+                        twoOut = evalDiagnosticStep(scenario,
                                 "window.__m7FullProbe.group2TwoPopulatedWorldsIsolation(" + scale + "," + round + ")",
-                                180_000L);
+                                180_000L, 900_000L);
                     } finally {
                         quiesceWebViewBeforeClose(scenario);
                     }
@@ -827,7 +855,10 @@ public class KanataM7FullCoverageTest {
                 try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
                     try {
                         waitForVueAppMounted(scenario);
+                        long restoreWaitMs = nonformal ? 450_000L : 180_000L;
                         String restoreJs = "(async()=>{"
+                                + "const qaStage=(name)=>{if(window.__m7QaStage!==undefined)window.__m7QaStage=name;};"
+                                + "qaStage('restore:open-settings');"
                                 + "const stores=document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s;"
                                 + "const auth=stores.get('auth'), settings=stores.get('settings');"
                                 + "const waitFor=async(fn,lbl,ms=180000)=>{const d=Date.now()+ms;while(Date.now()<d){const v=fn();if(v)return v;await new Promise(r=>setTimeout(r,50));}throw new Error('TIMEOUT:'+lbl+' phase='+(document.querySelector('[data-testid=\"restore-phase-label\"]')?.textContent||'')+' err='+(document.querySelector('[data-testid=\"restore-error-box\"]')?.textContent||''));};"
@@ -840,17 +871,17 @@ public class KanataM7FullCoverageTest {
                                 + "const pw=document.querySelector('[data-testid=\"portable-password-input\"]');pw.value=" + JSONObject.quote(BACKUP_PW) + ";pw.dispatchEvent(new Event('input',{bubbles:true}));"
                                 + "const startBtn=await waitFor(()=>{const b=document.querySelector('[data-testid=\"start-portable-restore-btn\"]');return b&&!b.disabled?b:null;},'startBtn',20000);"
                                 + "const tStart=performance.now();"
-                                + "startBtn.click();"
-                                + "const confirmBtn=await waitFor(()=>document.querySelector('[data-testid=\"confirm-portable-restore-btn\"]'),'confirmBtn',180000);"
+                                + "qaStage('restore:inspect-and-stage');startBtn.click();"
+                                + "const confirmBtn=await waitFor(()=>document.querySelector('[data-testid=\"confirm-portable-restore-btn\"]'),'confirmBtn'," + restoreWaitMs + ");"
                                 + "const tStaged=performance.now();"
                                 + "confirmBtn.click();"
                                 + "const modalBtn=await waitFor(()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='确认切换'),'modalBtn',20000);"
-                                + "modalBtn.click();"
-                                + "const phaseLbl=await waitFor(()=>{const t=document.querySelector('[data-testid=\"restore-phase-label\"]')?.textContent||'';return t.includes('恢复成功')?t:null;},'succeeded',180000);"
+                                + "qaStage('restore:commit-switch');modalBtn.click();"
+                                + "const phaseLbl=await waitFor(()=>{const t=document.querySelector('[data-testid=\"restore-phase-label\"]')?.textContent||'';return t.includes('恢复成功')?t:null;},'succeeded'," + restoreWaitMs + ");"
                                 + "const tFinal=performance.now();"
                                 // Reopen restored DB via KanataSqlitePlugin and verify readable counts!
                                 + "const SQL=window.Capacitor.Plugins.KanataSqlite;"
-                                + "const tRead0=performance.now();"
+                                + "qaStage('restore:reopen-readback');const tRead0=performance.now();"
                                 + "const prep=await SQL.prepare({create:false,sessionRevision:auth.sessionRevision,ownerGeneration:1});"
                                 + "const saltRaw=Uint8Array.from(atob(prep.salt),c=>c.charCodeAt(0));"
                                 + "const domain=new TextEncoder().encode('ForMyself/Kanata/KEK/v1\\0');"
@@ -870,7 +901,7 @@ public class KanataM7FullCoverageTest {
                                 + "return {ok:true,stagingMs:tStaged-tStart,switchMs:tFinal-tStaged,restoreMs:tFinal-tStart,reopenReadbackMs:tReadEnd-tRead0,totalMs:tReadEnd-tStart,"
                                 + "activeGen:unl.activeGenerationId,c1Count:c1.rows?.[0]?.count??-1,c2Count:c2.rows?.[0]?.count??-1,worldTitle:ws.rows?.[0]?.title||'',phaseLbl};"
                                 + "})()";
-                        uiRes = evalAsyncJs(scenario, restoreJs, 240_000L);
+                        uiRes = evalDiagnosticStep(scenario, restoreJs, 240_000L, 1_050_000L);
                     } finally {
                         quiesceWebViewBeforeClose(scenario);
                     }

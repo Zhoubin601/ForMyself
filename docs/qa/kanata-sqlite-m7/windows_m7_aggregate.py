@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import math
+import math
 import pathlib
 import re
 import statistics
@@ -270,6 +271,9 @@ def aggregate_evidence(run_root: pathlib.Path) -> dict[str, Any]:
         scale = entry.get("scale")
         rnd = entry.get("round")
         label = f"{phase}/{mode}/s={scale}/r={rnd}"
+        if phase not in ("smoke", "full"):
+            errors.append(f"{label}: nonformal phase in formal ledger")
+            continue
 
         if entry.get("exitCode") != 0 or not entry.get("instrumentationOk", False):
             if phase == "full":
@@ -446,7 +450,12 @@ def aggregate_evidence(run_root: pathlib.Path) -> dict[str, Any]:
                 if not (rot_obj.get("ok") and rtp.get("oldNativeRejected") and rtp.get("dekFingerprintUnchanged")
                         and rtp.get("logicalChecksumUnchanged") and rtp.get("dbShaUnchanged")):
                     invariant_failures.append(f"s={scale}/r={rnd} rotation integrity invariant failed")
-                tier_metrics[scale]["fullRotation_totalMs"].append(float(rot_obj["totalMs"]))
+                door_to_door = rtp.get("wallWithMountAndReadbackMs")
+                if (type(door_to_door) not in (int, float) or not math.isfinite(door_to_door)
+                        or door_to_door <= 0):
+                    errors.append(f"s={scale}/r={rnd} invalid or missing rotation wallWithMountAndReadbackMs")
+                else:
+                    tier_metrics[scale]["fullRotation_totalMs"].append(float(door_to_door))
                 tier_metrics[scale]["fullRotation_rotateOnlyMs"].append(float(rot_obj["rotateMs"]))
                 prof, p_errs = validate_profiler(rtp.get("profiler"), True, f"group3_rotation/s={scale}/r={rnd}")
                 errors.extend(p_errs)

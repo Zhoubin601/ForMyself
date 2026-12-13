@@ -842,7 +842,13 @@ function wrapMigratorOperation(operation) {
   }
 }
 
+// Only the nonformal instrumentation wrapper opts in to this stage signal.
+function reportM7QaStage(name) {
+  if (globalThis.__m7QaStage !== undefined) globalThis.__m7QaStage = name
+}
+
 export async function group2BatchImportMigrator(scale, round) {
+  reportM7QaStage('migration:fixture-and-auth')
   check([1000, 10000, 100000].includes(scale), 'MIGRATOR_SCALE')
   const baseData = JSON.parse(recipes.migratorBaseJson)
   const w0 = baseData.worlds[0].id
@@ -888,10 +894,12 @@ export async function group2BatchImportMigrator(scale, round) {
   let counts
   const t0 = performance.now()
   try {
+    reportM7QaStage('migration:mount-and-import')
     await candidate.run({ create: true }, async operation => {
       const stopTrace = resetTrace()
       try {
         const migrator = createKanataDataMigrator({ operation: wrapMigratorOperation(operation), source, syntheticOnly: true, batchSize: 50 })
+        reportM7QaStage('migration:import-batches-and-verify')
         migResult = await migrator.migrate(password)
       } finally {
         counts = stopTrace()
@@ -900,6 +908,7 @@ export async function group2BatchImportMigrator(scale, round) {
     const totalMs = performance.now() - t0
     check(migResult?.status === 'complete' && migResult.counts.messages === scale, 'MIG_COMPLETE_COUNT')
 
+    reportM7QaStage('migration:reopen-readback')
     const tRead0 = performance.now()
     await candidate.release()
     await candidate.withRepositories({}, async mRepo => {
@@ -921,12 +930,14 @@ export async function group2BatchImportMigrator(scale, round) {
       sourceFingerprint: migResult.sourceFingerprint,
     }
   } finally {
+    reportM7QaStage('migration:dispose')
     await candidate.dispose()
     auth.lockApp()
   }
 }
 
 export async function group2TwoPopulatedWorldsIsolation(perWorldCount, round) {
+  reportM7QaStage('isolation:fixture-and-auth')
   const recipe = JSON.parse(recipes[perWorldCount].recipeJson)
   const pinia = createPinia()
   setActivePinia(pinia)
@@ -944,12 +955,15 @@ export async function group2TwoPopulatedWorldsIsolation(perWorldCount, round) {
   const w1Id = w1Scope.worldId
   const w2Id = w2Scope.worldId
   try {
+    reportM7QaStage('isolation:prepare-schema')
     await candidate.run({ create: true }, op => op.transaction(async tx => {
       for (const { sql, parameters } of recipe.commands) await tx.execute(sql, parameters)
     }))
     // Populate BOTH World 1 and World 2 equally without altering the frozen Capacity recipe!
     await candidate.run({}, async op => {
+      reportM7QaStage('isolation:seed-world-1')
       const s1 = await op.transaction(tx => tx.execute(recipe.growthSeedSql, recipe.seedArgs))
+      reportM7QaStage('isolation:seed-world-2')
       const s2 = await op.transaction(tx => tx.execute(recipe.growthSeedSql, [
         perWorldCount, w2Scope.conversationId, w2Scope.worldId, w2Scope.conversationId, recipe.otherWorldSenderId,
       ]))
@@ -964,11 +978,13 @@ export async function group2TwoPopulatedWorldsIsolation(perWorldCount, round) {
         status: 'complete', turnId: 'w2-turn', batchId: 'w2-batch',
       })
     })
+    reportM7QaStage('isolation:check-world-2-before')
     const w2CountBefore = await candidate.withRepositories({}, m => m.count(w2Scope))
     const w2RecentBefore = await candidate.withRepositories({}, m => m.recent(w2Scope, 50))
     const w2SearchBefore = await candidate.withRepositories({}, m => m.searchHistory(w2Scope, `M7跨世界隔离探针 #${round}`))
     check(w2CountBefore === perWorldCount + 1 && w2SearchBefore.messages.length === 1, '2W_W2_BEFORE')
 
+    reportM7QaStage('isolation:mutate-world-1')
     // Perform mixed mutations on World 1 ONLY
     const t0 = performance.now()
     await candidate.withRepositories({}, async m => {
@@ -994,6 +1010,7 @@ export async function group2TwoPopulatedWorldsIsolation(perWorldCount, round) {
     })
     const totalMs = performance.now() - t0
 
+    reportM7QaStage('isolation:reopen-and-verify')
     await candidate.release()
     await candidate.withRepositories({}, async m => {
       const w2CountAfter = await m.count(w2Scope)
@@ -1014,6 +1031,7 @@ export async function group2TwoPopulatedWorldsIsolation(perWorldCount, round) {
       isolationVerified: true,
     }
   } finally {
+    reportM7QaStage('isolation:dispose')
     await candidate.dispose()
     auth.lockApp()
   }

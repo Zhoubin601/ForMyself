@@ -52,7 +52,8 @@ def sample_profiler(main_kib: int = 120000, renderer_kibs: list[int] | None = No
     }
 
 
-def populate_valid_run_root(root: pathlib.Path, renderer_kibs_fn=None, fail_100k_search: bool = False) -> None:
+def populate_valid_run_root(root: pathlib.Path, renderer_kibs_fn=None, fail_100k_search: bool = False,
+                            rotation_wall=lambda _scale, rnd: 1600 + rnd) -> None:
     meta = root / "meta"
     logs = root / "logs"
     meta.mkdir(parents=True, exist_ok=True)
@@ -151,6 +152,7 @@ def populate_valid_run_root(root: pathlib.Path, renderer_kibs_fn=None, fail_100k
                 "oldNativeRejected": True, "dekFingerprintUnchanged": True,
                 "logicalChecksumUnchanged": True, "dbShaUnchanged": True,
                 "rotation": {"ok": True, "totalMs": 1500 + rnd, "rotateMs": 1000 + rnd},
+                "wallWithMountAndReadbackMs": rotation_wall(scale, rnd),
                 "profiler": prof,
             })
 
@@ -193,6 +195,24 @@ class WindowsM7AggregateTests(unittest.TestCase):
             self.assertEqual(rep["verdict"], "NO-GO")
             self.assertTrue(any("indexedSearchDeep_ms" in f for f in rep["failures"]))
 
+    def test_door_to_door_rotation_above_cap_cannot_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            populate_valid_run_root(root, rotation_wall=lambda scale, rnd: 120059
+                                    if scale == 100000 and rnd == 1 else 2000)
+            rep = agg.aggregate_evidence(root)
+            self.assertEqual(rep["verdict"], "NO-GO")
+            self.assertEqual(rep["metricsByScale"]["100000"]["fullRotation_totalMs"]["max"], 120059)
+
+    def test_missing_door_to_door_rotation_is_not_substituted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            populate_valid_run_root(root, rotation_wall=lambda scale, rnd: None
+                                    if scale == 100000 and rnd == 1 else 2000)
+            rep = agg.aggregate_evidence(root)
+            self.assertEqual(rep["verdict"], "NO-GO")
+            self.assertTrue(any("wallWithMountAndReadbackMs" in f for f in rep["failures"]))
+
     def test_corrupt_chunk_sha_rejected(self):
         log = make_chunked_log({"runToken": "tok1", "x": "hello world" * 100})
         tampered = log.replace("68656c6c6f", "4141414141", 1)
@@ -201,9 +221,9 @@ class WindowsM7AggregateTests(unittest.TestCase):
 
 
 class WindowsM7RunnerGatesTests(unittest.TestCase):
-    def main_args(self, root):
+    def main_args(self, root, phase="full", extra=()):
         return patch.object(sys, "argv", ["runner", "--repo", str(root / "repo"),
-                                         "--out", str(root / "out"), "--phase", "full"])
+                                         "--out", str(root / "out"), "--phase", phase, *extra])
 
     def cmd(self, dirty=False, npm_rc=0):
         def stub(args, **_kwargs):
@@ -263,6 +283,72 @@ class WindowsM7RunnerGatesTests(unittest.TestCase):
                 regressions.assert_not_called()
             ledger = json.loads((root / "out/meta/run-ledger.json").read_text())
             self.assertEqual(ledger, [{"phase": "smoke", "scale": 1000, "round": 0}])
+
+
+    def test_full_requires_three_qualifying_tiers_without_counting_them(self):
+        for fail_qualification in (True, False):
+            with self.subTest(fail_qualification=fail_qualification), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                calls = []
+
+                def tier(_repo, _root, _sha, phase, scale, rnd, ledger):
+                    calls.append((phase, scale, rnd))
+                    ledger.extend({"phase": phase} for _ in range(8))
+                    return ["blocked"] if (fail_qualification and phase == "qualify" and scale == 100000) else []
+
+                with self.main_args(root), patch.object(runner, "run_cmd", side_effect=self.cmd()), \
+                     patch.object(runner, "ensure_device_preflight", return_value=(True, [])), \
+                     patch.object(runner, "clean_transient_assets"), \
+                     patch.object(runner, "generate_transient_assets"), \
+                     patch.object(runner, "gradle_build_and_install"), \
+                     patch.object(runner, "run_m7_tier_round", side_effect=tier), \
+                     patch.object(runner, "run_regressions") as regressions:
+                    self.assertEqual(runner.main(), int(fail_qualification))
+                    self.assertEqual(regressions.call_count, int(not fail_qualification))
+                self.assertEqual(calls[:4], [("smoke", 1000, 0)] +
+                                 [("qualify", scale, 1) for scale in runner.M7_SCALES])
+                self.assertEqual(sum(phase == "full" for phase, _, _ in calls), 0 if fail_qualification else 15)
+                meta = root / "out/meta"
+                self.assertEqual(len(json.loads((meta / "qualification-ledger.json").read_text())), 24)
+                formal = json.loads((meta / "run-ledger.json").read_text())
+                self.assertEqual(len(formal), 8 if fail_qualification else 128)
+                self.assertFalse(any(entry["phase"] == "qualify" for entry in formal))
+
+    def test_failed_formal_tier_does_not_start_another_round(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            calls = []
+            def tier(_repo, _root, _sha, phase, scale, rnd, ledger):
+                calls.append((phase, scale, rnd))
+                ledger.extend({"phase": phase} for _ in range(8))
+                return ["blocked"] if phase == "full" else []
+            with self.main_args(root), patch.object(runner, "run_cmd", side_effect=self.cmd()), \
+                 patch.object(runner, "ensure_device_preflight", return_value=(True, [])), \
+                 patch.object(runner, "clean_transient_assets"), \
+                 patch.object(runner, "generate_transient_assets"), \
+                 patch.object(runner, "gradle_build_and_install"), \
+                 patch.object(runner, "run_m7_tier_round", side_effect=tier), \
+                 patch.object(runner, "run_regressions") as regressions:
+                self.assertEqual(runner.main(), 1)
+                regressions.assert_not_called()
+            self.assertEqual([c for c in calls if c[0] == "full"], [("full", 1000, 1)])
+
+    def test_nonformal_diagnostic_never_writes_a_formal_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            with self.main_args(root, "diagnose", ("--diagnostic-mode", "group2_migrator")), \
+                 patch.object(runner, "run_cmd", side_effect=self.cmd()), \
+                 patch.object(runner, "ensure_device_preflight", return_value=(True, [])), \
+                 patch.object(runner, "clean_transient_assets"), \
+                 patch.object(runner, "generate_transient_assets"), \
+                 patch.object(runner, "gradle_build_and_install"), \
+                 patch.object(runner, "run_single_instrument", return_value={"instrumentationOk": True, "elapsedSeconds": 1}) as instrument:
+                self.assertEqual(runner.main(), 0)
+                instrument.assert_called_once()
+                self.assertEqual(instrument.call_args.kwargs["args"]["m7Nonformal"], "true")
+                self.assertEqual(instrument.call_args.kwargs["timeout"], 1800)
+            self.assertFalse((root / "out/meta/run-ledger.json").exists())
+            self.assertTrue((root / "out/meta/diagnostic-ledger.json").exists())
 
 
 if __name__ == "__main__":

@@ -39,6 +39,8 @@ TRANSIENT_ASSET_FILES = (
 
 M7_SCALES = (1000, 10000, 100000)
 M7_ROUNDS = (1, 2, 3, 4, 5)
+DIAGNOSTIC_MODES = ("group2_migrator", "group2_two_worlds", "group3_restore")
+NONFORMAL_PHASES = ("qualify", "diagnose")
 
 REGRESSION_CLASSES = [
     ("app_ArchitectureContractTest", "com.yubin.formyself.ArchitectureContractTest", {}),
@@ -580,6 +582,7 @@ def run_m7_tier_round(
     scale: int,
     rnd: int,
     ledger: list[dict[str, Any]],
+    only_mode: str | None = None,
 ) -> list[str]:
     failures: list[str] = []
     specs = [
@@ -593,7 +596,16 @@ def run_m7_tier_round(
         ("group3Rotation", "group3_rotation", True, 1200),
     ]
     for method, mode, clear_before, tmo in specs:
+        if only_mode is not None and mode != only_mode:
+            continue
         tok = make_token(candidate_sha, mode, scale, rnd)
+        extra_args = {
+            "m7Scale": str(scale), "m7Round": str(rnd), "m7Token": tok,
+        }
+        if phase in NONFORMAL_PHASES:
+            extra_args["m7Nonformal"] = "true"
+            if mode in DIAGNOSTIC_MODES:
+                tmo = 1800
         rel_log = f"logs/{phase}/{mode}_s{scale}_r{rnd}.log"
         junit_p = run_root / "junit" / phase / f"{mode}_s{scale}_r{rnd}.xml"
         res = run_single_instrument(
@@ -603,7 +615,7 @@ def run_m7_tier_round(
             junit_path=junit_p,
             suite_name=f"KanataM7FullCoverageTest.{method}[{scale}-r{rnd}]",
             target_class=f"com.yubin.formyself.KanataM7FullCoverageTest#{method}",
-            args={"m7Scale": str(scale), "m7Round": str(rnd), "m7Token": tok},
+            args=extra_args,
             clear_data_before=clear_before,
             timeout=tmo,
         )
@@ -696,9 +708,12 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", type=pathlib.Path, required=True)
     parser.add_argument("--out", type=pathlib.Path, required=True)
-    parser.add_argument("--phase", choices=("smoke", "full"), required=True)
+    parser.add_argument("--phase", choices=("smoke", "qualify", "diagnose", "full"), required=True)
+    parser.add_argument("--diagnostic-mode", choices=DIAGNOSTIC_MODES)
     parser.add_argument("--emulator-log", type=pathlib.Path, default=None)
     args = parser.parse_args()
+    if (args.phase == "diagnose") != (args.diagnostic_mode is not None):
+        parser.error("--phase diagnose requires --diagnostic-mode, which is not allowed for other phases")
 
     repo = args.repo.resolve()
     run_root = args.out.resolve()
@@ -713,8 +728,8 @@ def main() -> int:
 
     git_status = run_cmd(["git", "status", "--porcelain=v1", "--untracked-files=all"],
                          cwd=repo, timeout=30)
-    if git_status.returncode != 0 or (args.phase == "full" and git_status.stdout.strip()):
-        print("Cannot start from an unverified Git status; full requires a clean candidate.",
+    if git_status.returncode != 0 or (args.phase != "smoke" and git_status.stdout.strip()):
+        print("Cannot start from an unverified Git status; non-smoke phases require a clean candidate.",
               file=sys.stderr)
         return 2
     meta_dir.mkdir(parents=True, exist_ok=True)
@@ -726,8 +741,16 @@ def main() -> int:
         return 2
 
     clean_transient_assets(repo)
-    npm_res = run_cmd(["npm.cmd", "run", "check"], cwd=repo, timeout=600)
-    (meta_dir / "npm-check.log").write_text(npm_res.stdout + npm_res.stderr, encoding="utf-8")
+    npm_path = meta_dir / "npm-check.log"
+    try:
+        npm_res = run_cmd(["npm.cmd", "run", "check"], cwd=repo, timeout=1800)
+    except subprocess.TimeoutExpired as exc:
+        def as_text(value):
+            return value.decode("utf-8", errors="replace") if isinstance(value, bytes) else (value or "")
+        npm_path.write_text(as_text(exc.stdout) + as_text(exc.stderr) + "\nHost check timed out.\n", encoding="utf-8")
+        print("npm run check timed out before device testing; see meta/npm-check.log.", file=sys.stderr)
+        return 1
+    npm_path.write_text(npm_res.stdout + npm_res.stderr, encoding="utf-8")
     npm_ok = npm_res.returncode == 0
     if not npm_ok:
         print("npm run check failed before device testing; see meta/npm-check.log.", file=sys.stderr)
@@ -735,6 +758,16 @@ def main() -> int:
 
     generate_transient_assets(repo, candidate_sha, meta_dir)
     gradle_build_and_install(repo, candidate_sha, meta_dir)
+
+    if args.phase == "diagnose":
+        diag: list[dict[str, Any]] = []
+        try:
+            failures = run_m7_tier_round(repo, run_root, candidate_sha, "diagnose",
+                                         100000, 1, diag, only_mode=args.diagnostic_mode)
+            return 1 if failures or len(diag) != 1 else 0
+        finally:
+            (meta_dir / "diagnostic-ledger.json").write_text(json.dumps(diag, indent=2) + "\n", encoding="utf-8")
+            clean_transient_assets(repo)
 
     ledger: list[dict[str, Any]] = []
     # Always run 1k smoke FIRST in isolated logs/smoke/ (never counted as a valid round!)
@@ -758,10 +791,31 @@ def main() -> int:
         clean_transient_assets(repo)
         return 1
 
+    qualification: list[dict[str, Any]] = []
+    qualification_path = meta_dir / "qualification-ledger.json"
+    qualified = False
+    try:
+        for scale in M7_SCALES:
+            failures = run_m7_tier_round(repo, run_root, candidate_sha, "qualify", scale, 1, qualification)
+            if failures:
+                print(f"QUALIFICATION FAILED BEFORE FULL RUN: {failures}", file=sys.stderr)
+                return 1
+        qualified = len(qualification) == 8 * len(M7_SCALES)
+        if not qualified or args.phase == "qualify":
+            return 0 if qualified else 1
+    finally:
+        qualification_path.write_text(json.dumps(qualification, indent=2) + "\n", encoding="utf-8")
+        if args.phase == "qualify" or not qualified:
+            clean_transient_assets(repo)
+
     for rnd in M7_ROUNDS:
         for scale in M7_SCALES:
-            run_m7_tier_round(repo, run_root, candidate_sha, "full", scale, rnd, ledger)
+            failures = run_m7_tier_round(repo, run_root, candidate_sha, "full", scale, rnd, ledger)
             (meta_dir / "run-ledger.json").write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
+            if failures:
+                print(f"FULL RUN STOPPED AFTER FAILED TIER: {failures}", file=sys.stderr)
+                clean_transient_assets(repo)
+                return 1
 
     run_regressions(repo, run_root, candidate_sha, meta_dir, npm_ok)
     clean_transient_assets(repo)
