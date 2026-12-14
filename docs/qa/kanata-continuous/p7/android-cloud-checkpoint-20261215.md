@@ -38,3 +38,8 @@
 - [API 34 synthetic SAF output](https://github.com/Zhoubin601/ForMyself/actions/runs/49361089428)，`f61b6bb`：12 项通过。普通界面发送时，已固定的只读事务仍看到 0 条，新只读连接看到提交后的 1 条；退后台后容量仍拒绝返回。使用的是独立测试连接，不证明生产备份能取用活跃会话授权。
 - 同版 [API 34 scoped smoke](https://github.com/Zhoubin601/ForMyself/actions/runs/49361089576)：21 项 Android 原生断言通过；第二次登录后、发送前原进程和 WebView 消失，ADB 在线，未执行发送，不能据此判定写入失败。上版已有两次发送和重开通过记录。
 - 下一项诊断只通过 Android 系统文件选择器打开专用公开头部夹具；无完整备份、数据或密码。原生输入路径应拒绝启用尚未批准的生产参数，并拒绝同一次选择的重复回调。
+
+## 03:08（北京时间）复验
+
+- [API 34 scoped smoke](https://github.com/Zhoubin601/ForMyself/actions/runs/49365623516)，`e5353ee`：21 项原生断言与 UI 发送、重开读回通过。
+- 同版 [SAF](https://github.com/Zhoubin601/ForMyself/actions/runs/49365624169) 确认系统选择器已显示专用目录和公开头夹具，但测试没有发出打开动作，也没有执行原生头部读取。保留该结果。后续只改测试：从系统节点确认的夹具范围内轻触一次，不改应用的文件入口或拒绝规则。

@@ -9,12 +9,15 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Process;
 import android.os.SystemClock;
 import android.provider.DocumentsContract;
+import android.view.InputDevice;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 import androidx.test.core.app.ActivityScenario;
@@ -191,7 +194,7 @@ public class KanataP7SyntheticSafDocumentsUiTest {
 
     private static void selectExactHeaderOnce(UiAutomation ui, String pkg) throws InterruptedException {
         long deadline = SystemClock.elapsedRealtime() + 20_000;
-        boolean exactRoot = false, exactFile = false;
+        boolean exactRoot = false, exactFile = false, unobscured = false, titleBounds = false;
         while (SystemClock.elapsedRealtime() < deadline) {
             var root = ui.getRootInActiveWindow();
             if (root != null && pkg.equals(String.valueOf(root.getPackageName()))) {
@@ -203,19 +206,43 @@ public class KanataP7SyntheticSafDocumentsUiTest {
                     && KanataP7SyntheticSafProvider.PUBLIC_HEADER_FIXTURE.equals(text(node)));
                 exactRoot |= directory != null;
                 exactFile |= title != null;
-                if (drawer == null && directory != null && title != null) {
-                    for (int i = 0; i < 5 && title != null && ownedNode(title, pkg); i++, title = title.getParent()) {
-                        if (title.isEnabled() && title.isClickable()) {
-                            assertTrue("DocumentsUI did not accept the one Open action",
-                                title.performAction(AccessibilityNodeInfo.ACTION_CLICK));
-                            return;
-                        }
+                if (drawer == null && directory != null && title != null && title.isEnabled()) {
+                    unobscured = true;
+                    var fixture = new Rect();
+                    title.getBoundsInScreen(fixture);
+                    var window = new Rect();
+                    root.getBoundsInScreen(window);
+                    // DocumentsUI's list can expose a semantic title but handle its
+                    // touch through the row's RecyclerView rather than ACTION_CLICK.
+                    // Derive coordinates only from this in-window, exact fixture;
+                    // never guess a position or repeat a possibly accepted action.
+                    if (!fixture.isEmpty() && !window.isEmpty() && window.contains(fixture)
+                            && root.getWindowId() == title.getWindowId()) {
+                        titleBounds = true;
+                        tapOnce(ui, fixture.centerX(), fixture.centerY());
+                        return;
                     }
                 }
             }
             Thread.sleep(200);
         }
-        fail("P7 SAF no Open issued; exactRoot=" + exactRoot + ", exactFixture=" + exactFile);
+        fail("P7 SAF no Open issued; exactRoot=" + exactRoot + ", exactFixture=" + exactFile
+            + ", unobscured=" + unobscured + ", titleBounds=" + titleBounds);
+    }
+
+    private static void tapOnce(UiAutomation ui, int x, int y) {
+        long down = SystemClock.uptimeMillis();
+        var begin = MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, x, y, 0);
+        var end = MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y, 0);
+        try {
+            begin.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            end.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            assertTrue("DocumentsUI did not accept touch down", ui.injectInputEvent(begin, true));
+            assertTrue("DocumentsUI did not accept touch up", ui.injectInputEvent(end, true));
+        } finally {
+            begin.recycle();
+            end.recycle();
+        }
     }
 
     private static void saveExactOnce(UiAutomation ui, String pkg, String title) throws InterruptedException {
