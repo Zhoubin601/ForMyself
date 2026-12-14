@@ -53,6 +53,7 @@ jobs:
           bash ./gradlew --no-daemon --max-workers=2 -PkanataP7Synthetic=true
           :app:testDebugUnitTest --tests com.yubin.formyself.KanataSqliteActivationPolicyTest
           --tests com.yubin.formyself.KanataP7BoundedDocumentInputTest
+          --tests com.yubin.formyself.KanataKpb1PublicHeaderAdmissionTest
           :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Allow KVM on the ephemeral GitHub runner
         run: |
@@ -76,4 +77,4 @@ jobs:
           path: |
             p7-smoke-artifacts/*.txt
             p7-smoke-artifacts/*.json
-            android/app/build/test-results/testDebugUnitTest/TEST-com.yubin.formyself.KanataSqliteActivationPolicyTest.xml
+            android/app/build/test-results/testDebugUnitTest/TEST-com.yubin.formyself.Kanata*.xml
