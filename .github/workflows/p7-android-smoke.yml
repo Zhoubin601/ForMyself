@@ -14,12 +14,18 @@ on:
       - 'src/**'
       - 'package*.json'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      read_query_100k:
+        description: Observe one 100k Android UI read without an acceptance threshold
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: p7-android-smoke
+  group: ${{ inputs.read_query_100k && 'p7-android-read-query-100k' || 'p7-android-smoke' }}
   cancel-in-progress: false
 
 jobs:
@@ -69,12 +75,12 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -memory 3072 -cores 2 -accel on
-          script: bash docs/qa/kanata-continuous/p7/run-android-smoke-ci.sh
+          script: bash docs/qa/kanata-continuous/p7/run-android-smoke-ci.sh ${{ inputs.read_query_100k && '--read-query-100k' || '' }}
       - name: Preserve scoped smoke output, not a P7 acceptance certificate
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: p7-android-api34-smoke
+          name: ${{ inputs.read_query_100k && 'p7-android-api34-read-query-100k' || 'p7-android-api34-smoke' }}
           path: |
             p7-smoke-artifacts/*.txt
             p7-smoke-artifacts/*.json
