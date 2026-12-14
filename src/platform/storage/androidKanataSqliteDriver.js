@@ -1,6 +1,8 @@
 // @ts-check
 import { registerPlugin } from '@capacitor/core'
 import { sha256Text } from '../../shared/crypto/sha256Text.js'
+import { resolveKanataChatEntryIdentity } from '../runtime/kanataEntryIdentity.js'
+import { createP7OwnerCredentialProof } from './p7OwnerCredentialProof.js'
 
 /** @typedef {import('./kanataSqliteTypes').KanataSqliteBridge} Bridge */
 /** @typedef {import('./kanataSqliteTypes').KanataSqliteOperation} Operation */
@@ -35,9 +37,14 @@ async function native(request) {
 }
 
 /** No password or database handle is retained across protected operations.
- * @param {{ initialize(operation: Operation): Promise<void>, bridge?: Bridge }} options
+ * @param {{ initialize(operation: Operation): Promise<void>, bridge?: Bridge,
+ * p7CredentialTransport?: import('./kanataSqliteTypes').P7OwnerCredentialTransport,
+ * resolveP7Identity?: () => Promise<unknown> }} options
  * @returns {import('./kanataSqliteTypes').KanataSqliteDriver} */
-export function createAndroidKanataSqliteDriver({ initialize, bridge = /** @type {Bridge} */ (plugin) }) {
+export function createAndroidKanataSqliteDriver({
+  initialize, bridge = /** @type {Bridge} */ (plugin),
+  p7CredentialTransport, resolveP7Identity = resolveKanataChatEntryIdentity,
+}) {
   let generation = 0
   let occupied = false
   let poisoned = false
@@ -56,8 +63,9 @@ export function createAndroidKanataSqliteDriver({ initialize, bridge = /** @type
     return close
   }
 
-  /** @param {Context['assertCurrent']} assertCurrent @param {number} opened @param {Owner} owner @returns {Operation} */
-  function operation(assertCurrent, opened, owner) {
+  /** @param {Context['assertCurrent']} assertCurrent @param {number} opened @param {Owner} owner
+   * @param {()=>boolean} isReady @returns {Operation} */
+  function operation(assertCurrent, opened, owner, isReady) {
     let busy = false
     const current = () => {
       if (opened !== generation || poisoned) throw sqliteError('KANATA_SQLITE_LEASE_REVOKED')
@@ -152,8 +160,16 @@ export function createAndroidKanataSqliteDriver({ initialize, bridge = /** @type
         throw error
       } finally { busy = false }
     }
+    const p7CredentialProof = p7CredentialTransport ? createP7OwnerCredentialProof({
+      owner, resolveIdentity: resolveP7Identity, transport: p7CredentialTransport,
+      guard() {
+        current()
+        if (!isReady() || busy) throw sqliteError('P7_OWNER_CREDENTIAL_REFUSED')
+      },
+    }) : undefined
     return {
       transaction,
+      ...(p7CredentialProof ? { p7CredentialProof } : {}),
       async health() {
         current()
         if (busy) throw sqliteError('KANATA_SQLITE_TRANSACTION_BUSY')
@@ -190,11 +206,13 @@ export function createAndroidKanataSqliteDriver({ initialize, bridge = /** @type
           ;({ lease } = await native(bridge.unlock({ ...owner, token, kek })))
         } finally { bytes.fill(0) }
         current()
-        const bound = operation(context.assertCurrent, opened, { ...owner, lease })
+        let ready = false
+        const bound = operation(context.assertCurrent, opened, { ...owner, lease }, () => ready)
         await initialize(bound)
         current()
         await native(bridge.completeOpen({ ...owner, lease }))
         current()
+        ready = true
         return bound
       } catch (error) {
         if (opened === generation) await release()

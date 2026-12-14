@@ -28,6 +28,7 @@ export interface KanataSqliteHealth {
 }
 
 export interface KanataSqliteOperation {
+  readonly p7CredentialProof?: P7OwnerCredentialProof
   transaction<T>(action: (tx: KanataSqliteTransaction) => Promise<T>): Promise<T>
   health(): Promise<KanataSqliteHealth>
 }
@@ -73,4 +74,35 @@ export interface KanataSqliteBridge {
   health(owner: KanataSqliteOwner): Promise<KanataSqliteHealth>
   completeOpen(owner: KanataSqliteOwner): Promise<void>
   close(): Promise<void>
+}
+
+export type P7ProofPurpose = 'backup-export' | 'restore-prepare' | 'rotation-prepare'
+export interface P7ProofBinding {
+  readonly purpose: P7ProofPurpose
+  readonly ownerId: string
+  readonly sessionRevision: number
+  readonly authoritativeEpoch: number
+  readonly generationId: string
+  readonly sequence: number
+  readonly recordDigest: string
+}
+export interface P7ProofRequest {
+  readonly protocol: 'kanata-p7-active-credential-v1'
+  readonly nonce: string
+  readonly binding: P7ProofBinding
+}
+export interface P7ProofTicket extends P7ProofRequest { readonly challengeId: string }
+export interface P7OwnerCredentialProof {
+  captureCurrentCredentialBinding(purpose: P7ProofPurpose): Promise<P7ProofBinding>
+  beginCurrentCredentialProof(request: P7ProofRequest): Promise<P7ProofTicket & { readonly salt: string }>
+  verifyCurrentCredentialProof(request: P7ProofTicket & { readonly kek: string }): Promise<P7ProofTicket & { readonly verified: true }>
+  cancelCurrentCredentialProof(request: P7ProofTicket): Promise<void>
+}
+
+/** Future exact-P7 native adapter; never installed by the normal registered SQLite bridge. */
+export interface P7OwnerCredentialTransport {
+  captureCurrentCredentialBinding(input: KanataSqliteOwner & { readonly purpose: P7ProofPurpose }): Promise<unknown>
+  beginCurrentCredentialProof(input: KanataSqliteOwner & P7ProofRequest): Promise<unknown>
+  verifyCurrentCredentialProof(input: KanataSqliteOwner & P7ProofTicket & { readonly kek: string }): Promise<unknown>
+  cancelCurrentCredentialProof(input: KanataSqliteOwner & P7ProofTicket): Promise<unknown>
 }
