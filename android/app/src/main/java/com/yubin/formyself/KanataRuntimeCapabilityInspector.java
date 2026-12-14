@@ -86,8 +86,21 @@ public final class KanataRuntimeCapabilityInspector {
         boolean capabilityRegistered = bridgePresent && bridge.getPlugin("KanataRuntimeCapability") != null;
         boolean sqliteRegistered = bridgePresent && bridge.getPlugin("KanataSqlite") != null;
         boolean portableRegistered = bridgePresent && bridge.getPlugin("KanataM6SyntheticPortable") != null;
-        boolean sqliteActivated = BuildConfig.KANATA_M2_SYNTHETIC
-                && "com.yubin.formyself.m2qa".equals(context.getPackageName());
+        String packageName = context != null ? context.getPackageName() : null;
+        boolean sqliteActivated = KanataSqliteActivationPolicy.isM2Activated(
+                BuildConfig.KANATA_M2_SYNTHETIC, packageName);
+        boolean sqlcipherAvailable = isSqlCipherClassAvailable();
+        boolean p7IdentityAllowed = KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(
+                BuildConfig.DEBUG,
+                BuildConfig.KANATA_P7_SYNTHETIC,
+                BuildConfig.KANATA_M2_SYNTHETIC,
+                packageName);
+        boolean p7IdentityActive = KanataSqliteActivationPolicy.isP7CapabilityIdentityObserved(
+                p7IdentityAllowed, sqliteRegistered, sqlcipherAvailable);
+        boolean p7AuthoritativeReady = p7IdentityActive
+                && KanataSqlitePlugin.isP7AuthoritativeBridgeReady(context);
+        boolean p7BridgeActivated = KanataSqliteActivationPolicy.isP7BridgeActivated(
+                p7IdentityAllowed, sqliteRegistered, sqlcipherAvailable, p7AuthoritativeReady);
 
         boolean safOpen = isSafIntentResolvable(context, Intent.ACTION_OPEN_DOCUMENT, "*/*");
         boolean safCreate = isSafIntentResolvable(context, Intent.ACTION_CREATE_DOCUMENT, "application/octet-stream");
@@ -111,11 +124,13 @@ public final class KanataRuntimeCapabilityInspector {
         out.put("capabilityPluginRegistered", capabilityRegistered);
         out.put("sqlitePluginRegistered", sqliteRegistered);
         out.put("sqlitePluginActivated", sqliteActivated);
+        out.put("p7SyntheticIdentityActive", p7IdentityActive);
+        out.put("p7SqliteBridgeActivated", p7BridgeActivated);
         out.put("portablePluginRegistered", portableRegistered);
         out.put("safOpenDocumentSupported", safOpen);
         out.put("safCreateDocumentSupported", safCreate);
         out.put("safAvailable", safAvailable);
-        out.put("sqlcipherNativeAvailable", isSqlCipherClassAvailable());
+        out.put("sqlcipherNativeAvailable", sqlcipherAvailable);
         return out;
     }
 }

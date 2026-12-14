@@ -6,6 +6,7 @@ import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
+import android.system.StructStat;
 import android.util.AtomicFile;
 import android.util.Log;
 import android.util.Xml;
@@ -247,9 +248,12 @@ public final class KanataSqlitePlugin extends Plugin {
          * If currently UNINITIALIZED, initializes from authoritative disk state first.
          */
         public OperationLease tryAcquireOperationLease(Context context, String operationName) {
+            if (!BuildConfig.KANATA_M2_SYNTHETIC && !isP7IdentityAllowedForContext(context)) {
+                return null;
+            }
             AdmissionState current = getState();
             if (current == AdmissionState.UNINITIALIZED) {
-                File ctrlRoot = KanataDurableTxControl.effectiveControlRoot(context);
+                File ctrlRoot = context != null ? KanataDurableTxControl.effectiveControlRoot(context) : null;
                 initializeFromAuthoritativeState(context, ctrlRoot, KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE);
             }
             stateLock.lock();
@@ -448,28 +452,54 @@ public final class KanataSqlitePlugin extends Plugin {
                 stateLock.unlock();
             }
 
-            try {
-                KanataDurableTxControl.KeyBackend kb = keyBackend != null
-                        ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
-                KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
-                        context, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
-                if (st.blocked || !st.initialized || !"READY".equals(st.recoveryAction) || st.headRecord == null) {
+            if (!BuildConfig.KANATA_M2_SYNTHETIC) {
+                if (!isP7IdentityAllowedForContext(context) || controlRoot == null) {
                     return false;
                 }
-                if (!KanataDurableTxControl.STATE_FINALIZED.equals(st.headRecord.state)) {
+                try {
+                    if (!isP7LegacyAndRecoveryInventoryClean(context)) {
+                        return false;
+                    }
+                    KanataDurableTxControl.KeyBackend kb = keyBackend != null
+                            ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+                    KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
+                            context, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+                    if (!evaluateP7AdmissionDecision(controlRoot, st, null).open) {
+                        return false;
+                    }
+                    if (st.headRecord.sequence != expectedSeq) {
+                        return false;
+                    }
+                    if (expectedDigest == null || !expectedDigest.equals(st.headRecord.recordDigest)) {
+                        return false;
+                    }
+                } catch (Exception ignored) {
                     return false;
                 }
-                if (st.headRecord.sequence != expectedSeq) {
+            } else {
+                try {
+                    KanataDurableTxControl.KeyBackend kb = keyBackend != null
+                            ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+                    KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
+                            context, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+                    if (st.blocked || !st.initialized || !"READY".equals(st.recoveryAction) || st.headRecord == null) {
+                        return false;
+                    }
+                    if (!KanataDurableTxControl.STATE_FINALIZED.equals(st.headRecord.state)) {
+                        return false;
+                    }
+                    if (st.headRecord.sequence != expectedSeq) {
+                        return false;
+                    }
+                    if (expectedDigest == null || !expectedDigest.equals(st.headRecord.recordDigest)) {
+                        return false;
+                    }
+                    if (!verifyActiveGenerationRouteOnDisk(controlRoot, st.headRecord.activeGenerationId)) {
+                        return false;
+                    }
+                } catch (Exception ignored) {
                     return false;
                 }
-                if (expectedDigest == null || !expectedDigest.equals(st.headRecord.recordDigest)) {
-                    return false;
-                }
-                if (!verifyActiveGenerationRouteOnDisk(controlRoot, st.headRecord.activeGenerationId)) {
-                    return false;
-                }
-            } catch (Exception ignored) {
-                return false;
             }
 
             stateLock.lock();
@@ -548,6 +578,10 @@ public final class KanataSqlitePlugin extends Plugin {
             File controlRoot,
             KanataDurableTxControl.KeyBackend keyBackend,
             String expectedActiveGenerationId) {
+        if (!BuildConfig.KANATA_M2_SYNTHETIC) {
+            return evaluateP7AuthoritativeAdmissionState(
+                    context, controlRoot, keyBackend, expectedActiveGenerationId);
+        }
         try {
             KanataDurableTxControl.KeyBackend kb = keyBackend != null
                     ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
@@ -584,6 +618,92 @@ public final class KanataSqlitePlugin extends Plugin {
         }
     }
 
+    private static KanataSqliteActivationPolicy.AdmissionDecision evaluateP7AdmissionDecision(
+            File controlRoot,
+            KanataDurableTxControl.AuthoritativeState st,
+            String expectedActiveGenerationId) {
+        boolean hasHeadRecord = st != null && st.headRecord != null;
+        String headState = hasHeadRecord ? st.headRecord.state : null;
+        String cleanupStatus = hasHeadRecord ? st.headRecord.cleanupStatus : null;
+        boolean hasPendingCleanup = hasHeadRecord
+                && st.headRecord.cleanupPendingParticipants != null
+                && !st.headRecord.cleanupPendingParticipants.isEmpty();
+        String activeGenId = (hasHeadRecord && st.headRecord.activeGenerationId != null)
+                ? st.headRecord.activeGenerationId
+                : "";
+        String installPkg = (st != null && st.installation != null) ? st.installation.packageName : null;
+        boolean legacyClean = st != null
+                && st.legacyInventory != null
+                && st.legacyInventory.clean
+                && !st.legacyInventory.orphanOrConflict;
+        boolean routeVerified = st != null
+                && st.initialized
+                && !st.blocked
+                && "READY".equals(st.recoveryAction)
+                && hasHeadRecord
+                && KanataDurableTxControl.STATE_FINALIZED.equals(headState)
+                && !activeGenId.trim().isEmpty()
+                && verifyP7AuthoritativeGenerationRouteOnDisk(controlRoot, activeGenId);
+        return KanataSqliteActivationPolicy.evaluateP7Admission(
+                true,
+                KanataSqliteActivationPolicy.P7_PACKAGE_NAME.equals(installPkg),
+                st != null && st.initialized,
+                st != null && st.blocked,
+                st != null ? st.recoveryAction : null,
+                hasHeadRecord,
+                headState,
+                cleanupStatus,
+                hasPendingCleanup,
+                activeGenId,
+                expectedActiveGenerationId,
+                routeVerified,
+                legacyClean);
+    }
+
+    private static AdmissionState evaluateP7AuthoritativeAdmissionState(
+            Context context,
+            File controlRoot,
+            KanataDurableTxControl.KeyBackend keyBackend,
+            String expectedActiveGenerationId) {
+        if (!isP7IdentityAllowedForContext(context) || controlRoot == null) {
+            return AdmissionState.CLOSED;
+        }
+        try {
+            if (!isP7LegacyAndRecoveryInventoryClean(context)) {
+                return AdmissionState.CLOSED;
+            }
+            KanataDurableTxControl.KeyBackend kb = keyBackend != null
+                    ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+            KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
+                    context, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
+            return evaluateP7AdmissionDecision(controlRoot, st, expectedActiveGenerationId).open
+                    ? AdmissionState.OPEN
+                    : AdmissionState.CLOSED;
+        } catch (Exception failure) {
+            return AdmissionState.CLOSED;
+        }
+    }
+
+    static boolean isP7AuthoritativeBridgeReady(Context context) {
+        if (!isP7IdentityAllowedForContext(context)) {
+            return false;
+        }
+        AdmissionState current = ADMISSION.getState();
+        if (current == AdmissionState.CLOSING || current == AdmissionState.CLOSED) {
+            return false;
+        }
+        try {
+            File ctrlRoot = KanataDurableTxControl.effectiveControlRoot(context);
+            return evaluateP7AuthoritativeAdmissionState(
+                    context,
+                    ctrlRoot,
+                    KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
+                    null) == AdmissionState.OPEN;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static boolean verifyActiveGenerationRouteOnDisk(File controlRoot, String activeGenId) {
         if (activeGenId == null || activeGenId.isEmpty()) {
             return true;
@@ -604,6 +724,49 @@ public final class KanataSqlitePlugin extends Plugin {
             }
             if (exists(new File(genDir, "envelope.json.bak")) || exists(new File(genDir, "envelope.json.new"))) {
                 return false;
+            }
+            return true;
+        } catch (Exception failure) {
+            return false;
+        }
+    }
+
+    private static boolean verifyP7AuthoritativeGenerationRouteOnDisk(File controlRoot, String activeGenId) {
+        if (controlRoot == null || activeGenId == null || activeGenId.isEmpty() || !activeGenId.equals(activeGenId.trim())) {
+            return false;
+        }
+        try {
+            int rootMode = mode(controlRoot);
+            if (rootMode == 0 || !OsConstants.S_ISDIR(rootMode)) {
+                return false;
+            }
+            int gensMode = mode(new File(controlRoot, "generations"));
+            if (gensMode == 0 || !OsConstants.S_ISDIR(gensMode)) {
+                return false;
+            }
+            File genDir = KanataDurableTxControl.generationDir(controlRoot, activeGenId);
+            int dirMode = mode(genDir);
+            if (dirMode == 0 || !OsConstants.S_ISDIR(dirMode)) {
+                return false;
+            }
+            StructStat dbStat = stat(new File(genDir, "kanata.db"));
+            StructStat envStat = stat(new File(genDir, "envelope.json"));
+            if (dbStat == null || !OsConstants.S_ISREG(dbStat.st_mode) || dbStat.st_size <= 0L) {
+                return false;
+            }
+            if (envStat == null || !OsConstants.S_ISREG(envStat.st_mode) || envStat.st_size <= 0L) {
+                return false;
+            }
+            if (exists(new File(genDir, "envelope.json.bak")) || exists(new File(genDir, "envelope.json.new"))) {
+                return false;
+            }
+            for (String optionalRegularFile : new String[] {
+                    "kanata.db-wal", "kanata.db-shm", "kanata.db-journal", "generation-manifest.json"
+            }) {
+                int optMode = mode(new File(genDir, optionalRegularFile));
+                if (optMode != 0 && !OsConstants.S_ISREG(optMode)) {
+                    return false;
+                }
             }
             return true;
         } catch (Exception failure) {
@@ -701,8 +864,27 @@ public final class KanataSqlitePlugin extends Plugin {
         TEST_DRAIN_TIMEOUT_MS = timeoutMs > 0L ? timeoutMs : DEFAULT_DRAIN_TIMEOUT_MS;
     }
 
+    private static boolean isP7IdentityAllowedForContext(Context context) {
+        String packageName = context != null ? context.getPackageName() : null;
+        return KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(
+                BuildConfig.DEBUG,
+                BuildConfig.KANATA_P7_SYNTHETIC,
+                BuildConfig.KANATA_M2_SYNTHETIC,
+                packageName);
+    }
+
+    private boolean isP7ExactIsolatedIdentity() {
+        return isP7IdentityAllowedForContext(getContext());
+    }
+
     private boolean activated() {
-        return BuildConfig.KANATA_M2_SYNTHETIC && "com.yubin.formyself.m2qa".equals(getContext().getPackageName());
+        Context context = getContext();
+        String packageName = context != null ? context.getPackageName() : null;
+        return KanataSqliteActivationPolicy.isSqliteBridgeDispatchActivated(
+                BuildConfig.DEBUG,
+                BuildConfig.KANATA_P7_SYNTHETIC,
+                BuildConfig.KANATA_M2_SYNTHETIC,
+                packageName);
     }
 
     private void dispatch(PluginCall call, String operationName, String failureCode, Runnable beforeEnqueue, Work work) {
@@ -903,8 +1085,30 @@ public final class KanataSqlitePlugin extends Plugin {
     }
 
     private File root() { return new File(getContext().getNoBackupFilesDir(), "kanata-sqlite-v1"); }
-    private File dbFile() { return activeTarget != null ? activeTarget.db() : new File(root(), "kanata.db"); }
-    private AtomicFile envelope() { return activeTarget != null ? activeTarget.env() : new AtomicFile(new File(root(), "envelope.json")); }
+    private File dbFile() {
+        if (activeTarget != null) {
+            if (isP7ExactIsolatedIdentity() && !activeTarget.authoritative()) {
+                throw new Refusal("STATE_UNKNOWN");
+            }
+            return activeTarget.db();
+        }
+        if (isP7ExactIsolatedIdentity()) {
+            throw new Refusal("STATE_UNKNOWN");
+        }
+        return new File(root(), "kanata.db");
+    }
+    private AtomicFile envelope() {
+        if (activeTarget != null) {
+            if (isP7ExactIsolatedIdentity() && !activeTarget.authoritative()) {
+                throw new Refusal("STATE_UNKNOWN");
+            }
+            return activeTarget.env();
+        }
+        if (isP7ExactIsolatedIdentity()) {
+            throw new Refusal("STATE_UNKNOWN");
+        }
+        return new AtomicFile(new File(root(), "envelope.json"));
+    }
     private AtomicFile marker() { return new AtomicFile(new File(root(), "creation.pending")); }
 
     /**
@@ -912,28 +1116,78 @@ public final class KanataSqlitePlugin extends Plugin {
      * - When KanataDurableTxControl is initialized in the isolated candidate build, obeys
      *   `head.activeGenerationId` strictly (`controlRoot/generations/<activeGenerationId>/{kanata.db,envelope.json}`).
      * - Blocks immediately if the durable transaction fence is active or control root is corrupt.
-     * - Falls back to legacy candidate `no_backup/kanata-sqlite-v1` only when control root is uninitialized.
+     * - In P7 exact isolated identity, rejects any non-authoritative fallback and requires an
+     *   initialized, non-blocked, READY, FINALIZED head with non-empty activeGenerationId and
+     *   on-disk verification via {@link #verifyP7AuthoritativeGenerationRouteOnDisk(File, String)}.
+     * - Falls back to legacy candidate `no_backup/kanata-sqlite-v1` only in non-P7 builds when
+     *   control root is uninitialized.
      */
     private StorageTarget resolveStorageTarget(boolean create) throws Exception {
+        return resolveStorageTarget(create, null);
+    }
+
+    private StorageTarget resolveStorageTarget(
+            boolean create,
+            KanataDurableTxControl.AuthoritativeState preProbed) throws Exception {
+        boolean p7ExactIdentity = isP7ExactIsolatedIdentity();
         File ctrlRoot = KanataDurableTxControl.effectiveControlRoot(getContext());
-        KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
-                getContext(), ctrlRoot,
-                KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
-                KanataDurableTxControl.FaultInjector.NONE);
-        if (st.blocked) {
-            throw new Refusal("STATE_UNKNOWN");
+        KanataDurableTxControl.AuthoritativeState st = preProbed != null
+                ? preProbed
+                : KanataDurableTxControl.probe(
+                        getContext(), ctrlRoot,
+                        KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
+                        KanataDurableTxControl.FaultInjector.NONE);
+        boolean hasHeadRecord = st.headRecord != null;
+        String headState = hasHeadRecord ? st.headRecord.state : null;
+        String activeGenId = (hasHeadRecord && st.headRecord.activeGenerationId != null)
+                ? st.headRecord.activeGenerationId
+                : "";
+        boolean routeVerifiedOnDisk = false;
+        if (p7ExactIdentity) {
+            boolean installOk = st.installation != null
+                    && KanataSqliteActivationPolicy.P7_PACKAGE_NAME.equals(st.installation.packageName);
+            boolean cleanupOk = hasHeadRecord
+                    && st.headRecord.cleanupPendingParticipants != null
+                    && st.headRecord.cleanupPendingParticipants.isEmpty()
+                    && (KanataDurableTxControl.CLEANUP_NONE.equals(st.headRecord.cleanupStatus)
+                            || KanataDurableTxControl.CLEANUP_COMPLETE.equals(st.headRecord.cleanupStatus));
+            if (st.initialized
+                    && !st.blocked
+                    && installOk
+                    && "READY".equals(st.recoveryAction)
+                    && hasHeadRecord
+                    && KanataDurableTxControl.STATE_FINALIZED.equals(headState)
+                    && cleanupOk
+                    && !activeGenId.trim().isEmpty()) {
+                routeVerifiedOnDisk = verifyP7AuthoritativeGenerationRouteOnDisk(ctrlRoot, activeGenId);
+            }
         }
-        if (st.initialized && st.headRecord != null && !st.headRecord.activeGenerationId.isEmpty()) {
-            require(!create, "INCOMPLETE_CREATION");
-            String genId = st.headRecord.activeGenerationId;
-            File genDir = KanataDurableTxControl.generationDir(ctrlRoot, genId);
+        KanataSqliteActivationPolicy.StorageTargetDecision decision =
+                KanataSqliteActivationPolicy.evaluateStorageTarget(
+                        p7ExactIdentity,
+                        create,
+                        st.initialized,
+                        st.blocked,
+                        st.recoveryAction,
+                        hasHeadRecord,
+                        headState,
+                        activeGenId,
+                        routeVerifiedOnDisk);
+        if (decision.kind == KanataSqliteActivationPolicy.StorageTargetKind.REFUSE) {
+            throw new Refusal(decision.refusalCode);
+        }
+        if (decision.kind == KanataSqliteActivationPolicy.StorageTargetKind.AUTHORITATIVE) {
+            File genDir = KanataDurableTxControl.generationDir(ctrlRoot, activeGenId);
             return new StorageTarget(
                     genDir,
                     new File(genDir, "kanata.db"),
                     new AtomicFile(new File(genDir, "envelope.json")),
-                    genId,
+                    activeGenId,
                     st.headRecord.sequence,
                     true);
+        }
+        if (p7ExactIdentity) {
+            throw new Refusal("STATE_UNKNOWN");
         }
         File fallbackRoot = root();
         return new StorageTarget(
@@ -947,31 +1201,53 @@ public final class KanataSqlitePlugin extends Plugin {
 
     private void verifyPinnedAuthoritativeRoute() throws Exception {
         File ctrlRoot = KanataDurableTxControl.effectiveControlRoot(getContext());
+        KanataDurableTxControl.AuthoritativeState st;
         try {
-            KanataDurableTxControl.assertOrdinaryWriteAllowed(
+            st = KanataDurableTxControl.probe(
                     getContext(), ctrlRoot,
                     KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
                     KanataDurableTxControl.FaultInjector.NONE);
         } catch (KanataDurableTxControl.TxControlException blocked) {
             throw new Refusal("STATE_UNKNOWN");
         }
+        if (st.blocked || st.legacyInventory == null || !st.legacyInventory.clean) {
+            throw new Refusal("STATE_UNKNOWN");
+        }
+        if (isP7ExactIsolatedIdentity()) {
+            require(activeTarget != null && activeTarget.authoritative(), "STATE_UNKNOWN");
+            require(st.initialized && "READY".equals(st.recoveryAction) && st.headRecord != null
+                    && KanataDurableTxControl.STATE_FINALIZED.equals(st.headRecord.state)
+                    && st.installation != null
+                    && KanataSqliteActivationPolicy.P7_PACKAGE_NAME.equals(st.installation.packageName)
+                    && st.headRecord.cleanupPendingParticipants.isEmpty()
+                    && (KanataDurableTxControl.CLEANUP_NONE.equals(st.headRecord.cleanupStatus)
+                            || KanataDurableTxControl.CLEANUP_COMPLETE.equals(st.headRecord.cleanupStatus)),
+                    "STATE_UNKNOWN");
+            String activeGenId = st.headRecord.activeGenerationId != null ? st.headRecord.activeGenerationId : "";
+            require(!activeGenId.trim().isEmpty() && activeGenId.equals(activeGenId.trim()), "STATE_UNKNOWN");
+            require(activeTarget.activeGenerationId().equals(activeGenId)
+                    && activeTarget.headSequence() == st.headRecord.sequence, "LEASE_REVOKED");
+            require(verifyP7AuthoritativeGenerationRouteOnDisk(ctrlRoot, activeGenId), "STATE_UNKNOWN");
+            return;
+        }
         if (activeTarget != null && activeTarget.authoritative()) {
-            KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
-                    getContext(), ctrlRoot,
-                    KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
-                    KanataDurableTxControl.FaultInjector.NONE);
             require(!st.blocked && st.initialized && st.headRecord != null
                     && activeTarget.activeGenerationId().equals(st.headRecord.activeGenerationId)
                     && activeTarget.headSequence() == st.headRecord.sequence, "LEASE_REVOKED");
         }
     }
 
-    private static int mode(File file) throws ErrnoException {
-        try { return Os.lstat(file.getPath()).st_mode; }
+    private static StructStat stat(File file) throws ErrnoException {
+        try { return Os.lstat(file.getPath()); }
         catch (ErrnoException error) {
-            if (error.errno == OsConstants.ENOENT) return 0;
+            if (error.errno == OsConstants.ENOENT) return null;
             throw error;
         }
+    }
+
+    private static int mode(File file) throws ErrnoException {
+        StructStat st = stat(file);
+        return st != null ? st.st_mode : 0;
     }
 
     private static boolean exists(File file) throws ErrnoException { return mode(file) != 0; }
@@ -981,25 +1257,60 @@ public final class KanataSqlitePlugin extends Plugin {
         return exists(base) || exists(new File(base.getPath() + ".bak")) || exists(new File(base.getPath() + ".new"));
     }
 
+    static boolean isP7LegacyAndRecoveryInventoryClean(Context context) {
+        if (context == null) {
+            return false;
+        }
+        try {
+            File files = context.getFilesDir();
+            if (files == null) {
+                return false;
+            }
+            int parentMode = mode(new File(files, "formyself"));
+            if (parentMode != 0) {
+                if (!OsConstants.S_ISDIR(parentMode)) {
+                    return false;
+                }
+                for (String path : new String[] {
+                    "kanata-v1.enc", "kanata-v1.enc.bak", "kanata-v1.enc.tmp", "kanata-pages-v1",
+                    "restore-v1.enc", "restore-v1.commit", "restore-v1.tmp",
+                    "restore-v1.enc.commit", "restore-v1.enc.tmp",
+                }) {
+                    if (exists(new File(files, "formyself/" + path))) {
+                        return false;
+                    }
+                }
+            }
+            verifyRecoveryPreferences(context);
+            return true;
+        } catch (Exception failure) {
+            return false;
+        }
+    }
+
     private StorageTarget verifyInventory(boolean create) throws Exception {
         File files = getContext().getFilesDir();
         int parentMode = mode(new File(files, "formyself"));
         require(parentMode == 0 || OsConstants.S_ISDIR(parentMode), "STATE_UNKNOWN");
-        for (String path : new String[] {
-            "kanata-v1.enc", "kanata-v1.enc.bak", "kanata-v1.enc.tmp", "kanata-pages-v1",
-            "restore-v1.enc", "restore-v1.commit", "restore-v1.tmp",
-            "restore-v1.enc.commit", "restore-v1.enc.tmp",
-        }) require(!exists(new File(files, "formyself/" + path)), "LEGACY_PRESENT");
+        if (parentMode != 0) {
+            for (String path : new String[] {
+                "kanata-v1.enc", "kanata-v1.enc.bak", "kanata-v1.enc.tmp", "kanata-pages-v1",
+                "restore-v1.enc", "restore-v1.commit", "restore-v1.tmp",
+                "restore-v1.enc.commit", "restore-v1.enc.tmp",
+            }) require(!exists(new File(files, "formyself/" + path)), "LEGACY_PRESENT");
+        }
+        KanataDurableTxControl.AuthoritativeState st;
         try {
-            KanataDurableTxControl.assertOrdinaryWriteAllowed(
+            st = KanataDurableTxControl.probe(
                     getContext(), KanataDurableTxControl.effectiveControlRoot(getContext()),
                     KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
                     KanataDurableTxControl.FaultInjector.NONE);
         } catch (KanataDurableTxControl.TxControlException blocked) {
             throw new Refusal("STATE_UNKNOWN");
         }
-        verifyRecoveryPreferences();
-        StorageTarget target = resolveStorageTarget(create);
+        require(!st.blocked && st.legacyInventory != null && st.legacyInventory.clean, "STATE_UNKNOWN");
+        verifyRecoveryPreferences(getContext());
+        StorageTarget target = resolveStorageTarget(create, st);
         if (!target.authoritative()) {
             require(!atomicExists(marker()), "INCOMPLETE_CREATION");
         }
@@ -1025,10 +1336,13 @@ public final class KanataSqlitePlugin extends Plugin {
         return target;
     }
 
-    private void verifyRecoveryPreferences() throws Exception {
+    private static void verifyRecoveryPreferences(Context context) throws Exception {
+        if (context == null || context.getApplicationInfo() == null || context.getApplicationInfo().dataDir == null) {
+            throw new Refusal("STATE_UNKNOWN");
+        }
         // SharedPreferences may turn malformed XML into an empty map. Check the
         // stored inventory without triggering its backup recovery or reading any value.
-        File preferences = new File(getContext().getApplicationInfo().dataDir, "shared_prefs/CapacitorStorage.xml");
+        File preferences = new File(context.getApplicationInfo().dataDir, "shared_prefs/CapacitorStorage.xml");
         require(!exists(new File(preferences.getPath() + ".bak")), "STATE_UNKNOWN");
         int fileMode = mode(preferences);
         if (fileMode == 0) return;
@@ -1104,6 +1418,9 @@ public final class KanataSqlitePlugin extends Plugin {
             catch (Exception failure) { throw new Refusal("STATE_UNKNOWN"); }
             require(verifiedTarget.activeGenerationId().equals(pending.target().activeGenerationId())
                 && verifiedTarget.headSequence() == pending.target().headSequence(), "CHALLENGE_INVALID");
+            if (isP7ExactIsolatedIdentity()) {
+                require(!pending.create() && verifiedTarget.authoritative(), "STATE_UNKNOWN");
+            }
             byte[] kek = new byte[32];
             byte[] dek = null;
             try {
@@ -1361,6 +1678,21 @@ public final class KanataSqlitePlugin extends Plugin {
                 endRollback();
                 throw new Refusal("TRANSACTION_FAILED");
             }
+            if (isP7ExactIsolatedIdentity()) {
+                if (!ADMISSION.isStillOpenForEpoch(opLease.acquiredBarrierEpoch)) {
+                    endRollback();
+                    throw new Refusal("ADMISSION_CLOSED");
+                }
+                try {
+                    verifyPinnedAuthoritativeRoute();
+                } catch (Refusal failure) {
+                    endRollback();
+                    throw failure;
+                } catch (Exception failure) {
+                    endRollback();
+                    throw new Refusal("STATE_UNKNOWN");
+                }
+            }
             database.setTransactionSuccessful();
             transaction = null;
             AdmissionManager.TransactionLease activeTxLease = transactionLease;
@@ -1464,6 +1796,9 @@ public final class KanataSqlitePlugin extends Plugin {
     @PluginMethod public void query(PluginCall call) {
         dispatch(call, "query", "TRANSACTION_FAILED", (requestedEpoch, opLease) -> {
             authorizeTransaction(call, requestedEpoch);
+            if (isP7ExactIsolatedIdentity()) {
+                require(activeTarget != null && activeTarget.authoritative(), "STATE_UNKNOWN");
+            }
             boolean successful = false;
             try {
                 JSONObject entry = statement(call, true);
@@ -1499,6 +1834,9 @@ public final class KanataSqlitePlugin extends Plugin {
     @PluginMethod public void execute(PluginCall call) {
         dispatch(call, "execute", "TRANSACTION_FAILED", (requestedEpoch, opLease) -> {
             authorizeTransaction(call, requestedEpoch);
+            if (isP7ExactIsolatedIdentity()) {
+                require(ADMISSION.isStillOpenForEpoch(opLease.acquiredBarrierEpoch), "ADMISSION_CLOSED");
+            }
             verifyPinnedAuthoritativeRoute();
             boolean successful = false;
             try {
@@ -1534,6 +1872,9 @@ public final class KanataSqlitePlugin extends Plugin {
             Map<String, SQLiteStatement> compiled = new LinkedHashMap<>();
             try {
                 require(activated() && ready, "STATEMENT_DENIED");
+                if (isP7ExactIsolatedIdentity()) {
+                    require(ADMISSION.isStillOpenForEpoch(opLease.acquiredBarrierEpoch), "ADMISSION_CLOSED");
+                }
                 verifyPinnedAuthoritativeRoute();
                 JSONArray statements = call.getArray("statements");
                 require(statements != null && statements.length() > 0 && statements.length() <= maxWrites,
@@ -1632,6 +1973,10 @@ public final class KanataSqlitePlugin extends Plugin {
     @PluginMethod public void health(PluginCall call) {
         dispatch(call, "health", "INTEGRITY_FAILED", (requestedEpoch, opLease) -> {
             authorize(call, requestedEpoch);
+            if (isP7ExactIsolatedIdentity()) {
+                require(ADMISSION.isStillOpenForEpoch(opLease.acquiredBarrierEpoch), "ADMISSION_CLOSED");
+                require(activeTarget != null && activeTarget.authoritative(), "STATE_UNKNOWN");
+            }
             JSObject health = inspect();
             front(requestedEpoch, "LEASE_REVOKED");
             return health;
@@ -1643,6 +1988,10 @@ public final class KanataSqlitePlugin extends Plugin {
             authorize(call, requestedEpoch);
             require(ADMISSION.isStillOpenForEpoch(opLease.acquiredBarrierEpoch), "ADMISSION_CLOSED");
             require(!ready && transaction == null, "TRANSACTION_BUSY");
+            if (isP7ExactIsolatedIdentity()) {
+                require(!creating, "INCOMPLETE_CREATION");
+                verifyPinnedAuthoritativeRoute();
+            }
             inspect();
             require(catalog().getString("applicationId").equals(scalar("PRAGMA application_id"))
                 && catalog().getString("version").equals(scalar("PRAGMA user_version")), "INTEGRITY_FAILED");

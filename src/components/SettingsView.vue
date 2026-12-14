@@ -1,70 +1,33 @@
 <script setup>
-import SettingsOverview from './settings/SettingsOverview.vue'
-import SettingsChat from './settings/SettingsChat.vue'
-import SettingsAppearance from './settings/SettingsAppearance.vue'
-import SettingsWidgets from './settings/SettingsWidgets.vue'
-import SettingsSecurity from './settings/SettingsSecurity.vue'
-import SettingsCatalogs from './settings/SettingsCatalogs.vue'
-import SettingsHealth from './settings/SettingsHealth.vue'
-import SettingsNotifications from './settings/SettingsNotifications.vue'
-import SettingsBackup from './settings/SettingsBackup.vue'
-import SettingsAi from './settings/SettingsAi.vue'
-import SettingsPickers from './settings/SettingsPickers.vue'
-import { onBeforeUnmount, reactive } from 'vue'
-import { projectSettingsModel, SETTINGS_SECTION_FIELDS } from '../application/settingsModels.js'
-import { registerBackHandler } from '../services/backNavigation'
-import { useSettingsNavigation } from '../composables/settings/useSettingsNavigation.js'
-import { useHealthSettings } from '../composables/settings/useHealthSettings.js'
-import { useAppearanceSettings } from '../composables/settings/useAppearanceSettings.js'
-import { useCatalogSettings } from '../composables/settings/useCatalogSettings.js'
-import { useChatSettings } from '../composables/settings/useChatSettings.js'
-import { useSecuritySettings } from '../composables/settings/useSecuritySettings.js'
-import { useBackupSettings } from '../composables/settings/useBackupSettings.js'
-import { useReminderSettings } from '../composables/settings/useReminderSettings.js'
+import { onBeforeUnmount, onMounted, shallowRef } from 'vue'
+import { isConfirmedLegacyKanataIdentity } from '../application/kanataP7ProtectedChatRuntime.js'
+import { resolveKanataChatEntryIdentity } from '../platform/runtime/kanataEntryIdentity.js'
 
-const navigation = useSettingsNavigation()
-const appearance = useAppearanceSettings()
-const health = useHealthSettings(navigation)
-const catalog = useCatalogSettings(appearance)
-const chat = useChatSettings()
-const security = useSecuritySettings()
-const backup = useBackupSettings()
-const reminders = useReminderSettings()
-const providers = [navigation, appearance, health, catalog, chat, security, backup, reminders]
-const models = Object.fromEntries(Object.entries(SETTINGS_SECTION_FIELDS).map(([section, keys]) =>
-  [section, reactive(projectSettingsModel(providers, keys))]
-))
+defineOptions({ name: 'SettingsView' })
 
-const unregisterBackHandler = registerBackHandler(() => {
-  if (backup.backupPickerOpen.value) { backup.backupPickerOpen.value = false; return true }
-  if (navigation.autoLockPickerOpen.value) { navigation.autoLockPickerOpen.value = false; return true }
-  if (security.isChangingPwd.value || security.isChangingPwdBio.value) {
-    security.isChangingPwd.value = false
-    security.isChangingPwdBio.value = false
-    return true
+/** @type {import('vue').ShallowRef<any>} */
+const LegacySettings = shallowRef(null)
+const waiting = shallowRef(true)
+let disposed = false
+
+onMounted(async () => {
+  try {
+    const identity = await resolveKanataChatEntryIdentity()
+    if (disposed || !isConfirmedLegacyKanataIdentity(identity)) return
+    const { default: component } = await import('./SettingsLegacyView.vue')
+    if (!disposed) LegacySettings.value = component
+  } catch {
+    // Never mount old backup/password/chat adapters for unverified identities.
+  } finally {
+    if (!disposed) waiting.value = false
   }
-  return false
-}, {
-  priority: 600,
-  isActive: () => backup.backupPickerOpen.value || navigation.autoLockPickerOpen.value || security.isChangingPwd.value || security.isChangingPwdBio.value
 })
-onBeforeUnmount(unregisterBackHandler)
+onBeforeUnmount(() => { disposed = true })
 </script>
 
 <template>
-  <div class="fade-in settings-container">
-    <SettingsOverview :model="models.SettingsOverview" />
-    <SettingsChat :model="models.SettingsChat" />
-    <SettingsAppearance :model="models.SettingsAppearance" />
-    <SettingsWidgets :model="models.SettingsWidgets" />
-    <SettingsSecurity :model="models.SettingsSecurity" />
-    <SettingsCatalogs :model="models.SettingsCatalogs" />
-    <SettingsHealth :model="models.SettingsHealth" />
-    <SettingsNotifications :model="models.SettingsNotifications" />
-    <SettingsBackup :model="models.SettingsBackup" />
-    <SettingsAi :model="models.SettingsAi" />
-    <SettingsPickers :model="models.SettingsPickers" />
-  </div>
+  <component :is="LegacySettings" v-if="LegacySettings" />
+  <section v-else class="fade-in settings-container" :aria-busy="waiting" data-test="settings-storage-boundary">
+    <p role="status">{{ waiting ? '正在核验设置入口…' : '当前环境未启用旧存储设置。P7 的备份、恢复和改密入口尚未接入。' }}</p>
+  </section>
 </template>
-
-<style src="../styles/settings.css"></style>

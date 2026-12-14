@@ -27,6 +27,7 @@ export function readSourceContract(path) {
   if (path === 'components/SettingsView.vue') {
     return [
       source,
+      readFileSync(join(sourceRoot, 'components', 'SettingsLegacyView.vue'), 'utf8'),
       readDirectory(join(sourceRoot, 'components', 'settings')),
       readDirectory(join(sourceRoot, 'composables', 'settings')),
       readFileSync(join(sourceRoot, 'styles', 'settings.css'), 'utf8')

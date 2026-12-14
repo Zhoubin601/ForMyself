@@ -1,0 +1,40 @@
+import { fileURLToPath } from 'node:url'
+import { resolve, join } from 'node:path'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { kanataSqliteFixture, kanataFixtureCommands } from '../tests/helpers/kanataSqliteFixture.js'
+
+export function createP7SendFixture() {
+  const data = kanataSqliteFixture()
+  const conversation = data.conversations.find(item => item.type === 'private')
+  if (!conversation) throw new Error('A deterministic private fixture conversation is required')
+  const world = data.worlds.find(item => item.id === conversation.worldId)
+  const tables = new Set(['worlds','character_cards','card_versions','world_identities','character_instances','conversations','conversation_participants'])
+  const commands = []
+  for (const command of kanataFixtureCommands(data)) {
+    const match = /^INSERT INTO ([a-z_]+)\(([a-z_,]+)\)/.exec(command.sql)
+    if (!match || !tables.has(match[1])) continue
+    const [, table, rawCols] = match
+    const cols = rawCols.split(',')
+    const index = col => cols.indexOf(col)
+    const params = [...command.parameters]
+    if (index('world_id') >= 0 && params[index('world_id')] !== world.id) continue
+    if (table === 'worlds') {
+      if (params[index('id')] !== world.id) continue
+      params[index('name')] = 'P7 Send QA World'
+    }
+    if (table === 'conversations') {
+      if (params[index('id')] !== conversation.id) continue
+      params[index('title')] = 'P7 Send QA Conversation'
+    }
+    if (table === 'conversation_participants' && params[index('conversation_id')] !== conversation.id) continue
+    if (table === 'world_identities') params[index('user_id')] = '__P7_ACTIVE_DATASET_OWNER__'
+    commands.push({ sql: command.sql, params })
+  }
+  return { worldId: world.id, conversationId: conversation.id, commands }
+}
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const output = process.argv[2]
+  if (!output) throw new Error('Test APK asset directory required')
+  await mkdir(output, { recursive: true })
+  await writeFile(join(output, 'kanata-p7-send-fixture.json'), JSON.stringify(createP7SendFixture()) + '\n', 'utf8')
+}

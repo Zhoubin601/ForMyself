@@ -162,7 +162,7 @@ describe('P3 world/card/lore management user interactions',()=>{
     expect(mocked.store.snapshot.events).toEqual([]);wrapper.unmount()
   })
   it('route scroll is restored/saved via navigation and hidden protected content is unmounted',async()=>{
-    const wrapper=mount(KanataView);await flushPromises()
+    const wrapper=mount(KanataView);await vi.dynamicImportSettled();await flushPromises()
     expect(wrapper.get('.kanata-frame').element.scrollTop).toBe(123)
     wrapper.get('.kanata-frame').element.scrollTop=42;await wrapper.get('.kanata-frame').trigger('scroll')
     expect(mocked.settings.updateCurrentRouteScroll).toHaveBeenCalledWith(42)
@@ -172,7 +172,7 @@ describe('P3 world/card/lore management user interactions',()=>{
   })
   it('first unsaved seed stays in setup; later save failure keeps the entered manager and its recovery action',async()=>{
     mocked.store.saveError='KANATA_SAVE_FAILED';mocked.store.hasPendingSave=true
-    const wrapper=mount(KanataView);await flushPromises()
+    const wrapper=mount(KanataView);await vi.dynamicImportSettled();await flushPromises()
     expect(wrapper.find('.kanata-manager').exists()).toBe(false)
     mocked.store.saveError='';mocked.store.hasPendingSave=false;await flushPromises()
     expect(wrapper.find('.kanata-manager').exists()).toBe(true)

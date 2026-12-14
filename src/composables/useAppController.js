@@ -2,6 +2,8 @@ import { moduleRegistry } from '../application/moduleRegistry.js'
 import { createModuleLifecycle, createListenerScope } from '../application/moduleLifecycle.js'
 import { ordinaryModuleRuntimes } from '../application/ordinaryModules.js'
 import { createKanataActivityLifecycle } from '../application/kanataActivityLifecycle.js'
+import { isConfirmedLegacyKanataIdentity } from '../application/kanataP7ProtectedChatRuntime.js'
+import { resolveKanataChatEntryIdentity } from '../platform/runtime/kanataEntryIdentity.js'
 import { restoreState } from '../platform/storage/restoreState.js'
 import { computed, nextTick, onBeforeUnmount, ref, onMounted, watch, watchEffect } from 'vue'
 import { StatusBar } from '@capacitor/status-bar'
@@ -540,6 +542,12 @@ export function useAppController() {
   const retryFullRecovery = async () => {
     if (restoreState.busy) return
     try {
+      const identity = await resolveKanataChatEntryIdentity()
+      if (!isConfirmedLegacyKanataIdentity(identity)) {
+        appToast('当前运行环境未启用旧存储恢复，已保留写入保护。', { tone: 'warning' })
+        return
+      }
+      if (restoreState.busy) return
       // M6-04: Prioritize pending/interrupted master-password rotation recovery on cold start
       // BEFORE loading Vault/Kanata/legacy full backup recovery so interrupted rotations never deadlock.
       const {
@@ -626,6 +634,7 @@ export function useAppController() {
     } catch { appToast(restoreState.message || '恢复失败，请保留应用数据并重试', { tone: 'danger' }) }
   }
   const retryRestoreSync = async () => {
+    if (!isConfirmedLegacyKanataIdentity(await resolveKanataChatEntryIdentity())) return
     const { createFullBackupRuntime } = await import('../application/fullBackupRuntime.js')
     await createFullBackupRuntime().retrySynchronization()
   }

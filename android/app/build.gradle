@@ -3,6 +3,10 @@ apply plugin: 'com.android.application'
 def kanataM2Synthetic = providers.gradleProperty('kanataM2Synthetic').map { it == 'true' }.orElse(false)
 def kanataM5Synthetic = providers.gradleProperty('kanataM5Synthetic').map { it == 'true' }.orElse(false)
 def kanataM6Synthetic = providers.gradleProperty('kanataM6Synthetic').map { it == 'true' }.orElse(false)
+def kanataP7Synthetic = providers.gradleProperty('kanataP7Synthetic').map { it == 'true' }.orElse(false)
+if (kanataP7Synthetic.get() && (kanataM2Synthetic.get() || kanataM5Synthetic.get() || kanataM6Synthetic.get())) {
+    throw new GradleException('P7 isolated QA build cannot be combined with M2/M5/M6 QA switches')
+}
 if (kanataM5Synthetic.get() && !kanataM2Synthetic.get()) {
     throw new GradleException('M5 catalog is only allowed in the isolated QA build')
 }
@@ -11,6 +15,39 @@ if (kanataM6Synthetic.get() && !kanataM2Synthetic.get()) {
 }
 def kanataCatalog = layout.buildDirectory.dir('generated/kanataSqlite/assets')
 def kanataRepository = rootProject.projectDir.parentFile
+def kanataP7BootstrapAssets = layout.buildDirectory.dir('generated/kanataP7Bootstrap/assets')
+def kanataP7PortableCatalogAssets = layout.buildDirectory.dir('generated/kanataP7PortableCatalog/assets')
+if (kanataP7Synthetic.get()) {
+    tasks.register('packageKanataP7PortableCatalog', Exec) {
+        workingDir kanataRepository
+        inputs.files new File(kanataRepository, 'scripts/package-kanata-p7-portable-catalog.mjs'),
+            new File(kanataRepository, 'docs/qa/kanata-sqlite-m6/portable/kanata-portable-catalog-v1.json')
+        inputs.dir new File(kanataRepository, 'src/features/chat/backup/portable')
+        inputs.dir new File(kanataRepository, 'src/features/chat/storage/sqlite')
+        outputs.dir kanataP7PortableCatalogAssets
+        commandLine 'node', 'scripts/package-kanata-p7-portable-catalog.mjs', kanataP7PortableCatalogAssets.get().asFile.absolutePath
+    }
+}
+def kanataP7SendFixtureAssets = layout.buildDirectory.dir('generated/kanataP7SendFixture/androidTestAssets')
+if (kanataP7Synthetic.get()) {
+    tasks.register('generateKanataP7SendFixture', Exec) {
+        workingDir kanataRepository
+        inputs.files new File(kanataRepository, 'scripts/build-kanata-p7-send-fixture.mjs'),
+            new File(kanataRepository, 'tests/helpers/kanataSqliteFixture.js')
+        inputs.dir new File(kanataRepository, 'src/features/chat')
+        outputs.dir kanataP7SendFixtureAssets
+        commandLine 'node', 'scripts/build-kanata-p7-send-fixture.mjs', kanataP7SendFixtureAssets.get().asFile.absolutePath
+    }
+}
+if (kanataP7Synthetic.get()) {
+    tasks.register('generateKanataP7Bootstrap', Exec) {
+        workingDir kanataRepository
+        inputs.file new File(kanataRepository, 'scripts/build-kanata-p7-bootstrap.mjs')
+        inputs.dir new File(kanataRepository, 'src/features/chat/storage/sqlite')
+        outputs.dir kanataP7BootstrapAssets
+        commandLine 'node', 'scripts/build-kanata-p7-bootstrap.mjs', kanataP7BootstrapAssets.get().asFile.absolutePath
+    }
+}
 def generateKanataSqliteCatalog = tasks.register('generateKanataSqliteCatalog', Exec) {
     workingDir kanataRepository
     inputs.file new File(kanataRepository, 'scripts/build-kanata-sqlite-catalog.mjs')
@@ -49,6 +86,7 @@ android {
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField 'boolean', 'KANATA_M2_SYNTHETIC', 'false'
+        buildConfigField 'boolean', 'KANATA_P7_SYNTHETIC', 'false'
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
@@ -74,6 +112,15 @@ android {
             androidTest.java.srcDir new File(kanataRepository, 'docs/qa/kanata-sqlite-m6/androidTest')
             androidTest.assets.srcDirs += [new File(kanataRepository, 'docs/qa/kanata-sqlite-m6/portable')]
         }
+        if (kanataP7Synthetic.get()) {
+            debug.manifest.srcFile new File(kanataRepository, 'docs/qa/kanata-continuous/p7/androidDebug/AndroidManifest.xml')
+            debug.res.srcDirs += [new File(kanataRepository, 'docs/qa/kanata-continuous/p7/androidDebug/res')]
+            debug.assets.srcDir kanataP7BootstrapAssets
+            debug.assets.srcDir kanataP7PortableCatalogAssets
+            debug.java.srcDir new File(kanataRepository, 'docs/qa/kanata-continuous/p7/androidDebug/java')
+            androidTest.java.srcDir new File(kanataRepository, 'docs/qa/kanata-continuous/p7/androidTest')
+            androidTest.assets.srcDir kanataP7SendFixtureAssets
+        }
     }
 
     buildTypes {
@@ -81,6 +128,10 @@ android {
             if (kanataM2Synthetic.get()) {
                 applicationIdSuffix '.m2qa'
                 buildConfigField 'boolean', 'KANATA_M2_SYNTHETIC', 'true'
+            }
+            if (kanataP7Synthetic.get()) {
+                applicationIdSuffix '.p7qa'
+                buildConfigField 'boolean', 'KANATA_P7_SYNTHETIC', 'true'
             }
         }
         release {
@@ -92,13 +143,18 @@ android {
 
 androidComponents {
     beforeVariants(selector().withBuildType('release')) { variant ->
-        if (kanataM2Synthetic.get() || kanataM5Synthetic.get() || kanataM6Synthetic.get()) {
+        if (kanataM2Synthetic.get() || kanataM5Synthetic.get() || kanataM6Synthetic.get() || kanataP7Synthetic.get()) {
             variant.enable = false
         }
     }
 }
 
 tasks.named('preBuild').configure { dependsOn(generateKanataSqliteCatalog) }
+if (kanataP7Synthetic.get()) tasks.named('preBuild').configure {
+    dependsOn(tasks.named('generateKanataP7Bootstrap'))
+    dependsOn(tasks.named('packageKanataP7PortableCatalog'))
+}
+if (kanataP7Synthetic.get()) tasks.named('preBuild').configure { dependsOn(tasks.named('generateKanataP7SendFixture')) }
 
 repositories {
     flatDir{

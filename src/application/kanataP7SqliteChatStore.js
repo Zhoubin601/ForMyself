@@ -1,0 +1,207 @@
+// @ts-check
+import { shallowRef, watch } from 'vue'
+import { Capacitor, registerPlugin } from '@capacitor/core'
+import { KANATA_P7_QA_PACKAGE_ID, resolveKanataChatEntryIdentity } from '../platform/runtime/kanataEntryIdentity.js'
+import { isExactKanataP7Identity, createKanataP7ProtectedChatAdapter } from './kanataP7ProtectedChatRuntime.js'
+import { createKanataSqliteCandidate } from './kanataSqliteCandidate.js'
+import { createKanataSqliteChatRuntime } from './kanataSqliteChatRuntime.js'
+
+const native = /** @type {{handshake(input: {nonce: string}): Promise<Record<string, unknown>>}} */ (
+  registerPlugin('KanataRuntimeCapability')
+)
+
+/** @param {string} code */
+function failure(code) {
+  return Object.assign(new Error(code), { code })
+}
+
+async function probeAuthority() {
+  if (Capacitor.getPlatform() !== 'android' || !Capacitor.isPluginAvailable('KanataRuntimeCapability')) return false
+  const nonce = 'p7-' + crypto.randomUUID()
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer
+  try {
+    const reply = await Promise.race([
+      native.handshake({ nonce }),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(failure('P7_HANDSHAKE_TIMEOUT')), 3000) }),
+    ])
+    return reply?.nonce === nonce && reply.ok === true && reply.bridgeHandshakeOk === true
+      && reply.platform === 'android' && reply.p7SyntheticIdentityActive === true
+      && reply.p7SqliteBridgeActivated === true
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Not registered by default. Requires a pre-existing authoritative P7 database.
+ * @param {{
+ *   auth: Parameters<typeof createKanataSqliteCandidate>[0]['auth'],
+ *   access: Parameters<typeof createKanataSqliteCandidate>[0]['access'],
+ *   completion: Parameters<typeof createKanataSqliteChatRuntime>[0]['completion'],
+ *   resolveIdentity?: () => Promise<unknown>,
+ *   probe?: () => Promise<boolean>,
+ *   firstInstall?: {eligible(): Promise<boolean>, initialize(password: string, assertCurrent: () => void, signal?: AbortSignal): Promise<unknown>},
+ *   makeCandidate?: typeof createKanataSqliteCandidate,
+ *   makeChat?: typeof createKanataSqliteChatRuntime
+ * }} options
+ */
+export function createKanataP7SqliteChatStore({
+  auth, access, completion, resolveIdentity = resolveKanataChatEntryIdentity, probe = probeAuthority,
+  firstInstall, makeCandidate = createKanataSqliteCandidate, makeChat = createKanataSqliteChatRuntime,
+}) {
+  /** @type {ReturnType<typeof makeCandidate> | undefined} */
+  let candidate
+  const bindings = shallowRef(/** @type {{world: ReturnType<ReturnType<typeof makeCandidate>['createWorldRuntime']>, chat: ReturnType<typeof makeChat>, readRecent: (scope: import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataMessageScope, guard: () => void) => Promise<import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataMessagePage>} | null} */ (null))
+  const loadError = shallowRef('')
+  let epoch = 0
+  let loading = false
+  /** @type {AbortController | undefined} */
+  let bootstrap
+  let disposed = false
+  /** @type {(() => void) | undefined} */
+  let stop
+
+  function unpublish() {
+    const current = bindings.value
+    bindings.value = null
+    if (!current) return
+    try { current.world.dispose() }
+    finally { void current.chat.dispose().catch(() => {}) }
+  }
+
+  async function release() {
+    epoch++
+    bootstrap?.abort()
+    unpublish()
+    await candidate?.release()
+  }
+
+  async function requireIdentity() {
+    if (!isExactKanataP7Identity(await resolveIdentity())) throw failure('P7_SQLITE_AUTHORITY_UNAVAILABLE')
+  }
+
+  async function canInitialize() {
+    return firstInstall ? await firstInstall.eligible().catch(() => false) === true : false
+  }
+
+  async function requireResolvable() {
+    await requireIdentity()
+    if (await probe() === true) return
+    if (!await canInitialize()) throw failure('P7_SQLITE_AUTHORITY_UNAVAILABLE')
+  }
+
+  /** @param {string} password */
+  async function load(password) {
+    if (disposed || auth.isLocked || loading || bindings.value) throw failure('P7_SQLITE_SESSION_UNAVAILABLE')
+    const revision = auth.sessionRevision
+    const ownedEpoch = ++epoch
+    const assertCurrent = () => {
+      if (ownedEpoch !== epoch || disposed || auth.isLocked || auth.sessionRevision !== revision) {
+        throw failure('KANATA_SQLITE_SESSION_CHANGED')
+      }
+    }
+    loading = true
+    loadError.value = ''
+    try {
+      await requireIdentity()
+      assertCurrent()
+      if (await probe() !== true) {
+        if (!firstInstall || !await canInitialize()) throw failure('P7_SQLITE_AUTHORITY_UNAVAILABLE')
+        assertCurrent()
+        performance.mark('kanata:p7:first-install:start')
+        const controller = new AbortController()
+        bootstrap = controller
+        const stopAuth = watch(() => [auth.sessionRevision, auth.isLocked], () => controller.abort(), { flush: 'sync' })
+        try {
+          await firstInstall.initialize(password, assertCurrent, controller.signal)
+          performance.mark('kanata:p7:first-install:returned')
+          assertCurrent()
+          if (await probe() !== true) throw failure('P7_SQLITE_AUTHORITY_UNAVAILABLE')
+        } finally {
+          stopAuth()
+          if (bootstrap === controller) bootstrap = undefined
+        }
+      }
+      assertCurrent()
+      if (!candidate) {
+        const created = makeCandidate({ syntheticOnly: true, p7ProtectedModuleLoad: true, access, auth })
+        candidate = created
+        stop = watch(created.generation, unpublish, { flush: 'sync' })
+      }
+      const current = candidate
+      if (!current.loadSession) throw failure('P7_SQLITE_SESSION_UNAVAILABLE')
+      const generation = current.generation.value
+      const pending = current.loadSession(password, revision)
+      password = ''
+      if (await pending !== true) throw failure('P7_SQLITE_SESSION_UNAVAILABLE')
+      assertCurrent()
+      if (generation !== current.generation.value || !current.isAvailable()) {
+        throw failure('KANATA_SQLITE_SESSION_CHANGED')
+      }
+      const world = current.createWorldRuntime()
+      try {
+        const chat = makeChat({ candidate: current, completion, auth, releaseOnDispose: false })
+        const next = Object.freeze({ world, chat,
+          /** @type {(scope: import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataMessageScope, guard: () => void) => Promise<import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataMessagePage>} */
+          readRecent: (scope, guard) => current.withRepositories({ assertOwner: () => {
+            guard()
+            if (bindings.value !== next || !current.isAvailable() || generation !== current.generation.value) {
+              throw failure('KANATA_SQLITE_SESSION_CHANGED')
+            }
+          } }, messages => messages.recent(scope)),
+        })
+        bindings.value = next
+      } catch (error) {
+        world.dispose()
+        throw error
+      }
+      return true
+    } catch (error) {
+      if (ownedEpoch === epoch) {
+        loadError.value = 'P7_SQLITE_CHAT_LOAD_FAILED'
+        await release().catch(() => {})
+      }
+      throw error
+    } finally {
+      password = ''
+      loading = false
+    }
+  }
+
+  const store = Object.freeze({
+    get isDataLoaded() { return bindings.value !== null },
+    get loadError() { return loadError.value },
+    get saveError() { return '' },
+    get bindings() { return bindings.value },
+    release,
+    suspendPersistence: release,
+    // No legacy persistence is ever attempted in this adapter.
+    async reencrypt() { throw failure('P7_SQLITE_ROTATION_UNAVAILABLE') },
+    async flush() { throw failure('P7_SQLITE_FLUSH_UNAVAILABLE') },
+  })
+  const adapter = createKanataP7ProtectedChatAdapter({
+    packageId: KANATA_P7_QA_PACKAGE_ID,
+    resolve: async () => {
+      if (disposed) throw failure('P7_SQLITE_SESSION_UNAVAILABLE')
+      await requireResolvable()
+      if (disposed) throw failure('P7_SQLITE_SESSION_UNAVAILABLE')
+      return store
+    },
+    load: (target, password) => {
+      if (target !== store) throw failure('P7_SQLITE_SESSION_UNAVAILABLE')
+      return load(password)
+    },
+  })
+  return {
+    adapter,
+    async dispose() {
+      if (disposed) return
+      disposed = true
+      try { await release() }
+      finally {
+        stop?.()
+        await candidate?.dispose()
+      }
+    },
+  }
+}

@@ -26,9 +26,11 @@ export const kanataCanonicalStorage = 'legacy'
  *  access: Pick<ReturnType<typeof import('../stores/protectedAccess.js').useProtectedAccessStore>, 'runOperation'> & { ensureModule?: (id: 'chat') => Promise<boolean> },
  *  auth: Pick<ReturnType<typeof import('../stores/auth.js').useAuthStore>, 'sessionRevision' | 'isLocked'>,
  *  bridge?: import('../platform/storage/kanataSqliteTypes').KanataSqliteBridge,
+ *  p7ProtectedModuleLoad?: boolean,
  * }} options */
-export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridge }) {
+export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridge, p7ProtectedModuleLoad = false }) {
   if (syntheticOnly !== true) throw new Error('KANATA_SQLITE_NOT_ACTIVATED')
+  const allowP7ProtectedModuleLoad = p7ProtectedModuleLoad === true
   const driver = createAndroidKanataSqliteDriver({
     bridge,
     initialize: async operation => {
@@ -42,8 +44,14 @@ export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridg
 
   /** @type {import('../platform/storage/kanataSqliteTypes').KanataSqliteOperation | undefined} */
   let connection
+  /** @type {{ promise: Promise<boolean>, generation: number, sessionRevision: number } | null} */
+  let pendingLoad = null
+  /** @type {number | null} */
+  let openingGeneration = null
   const release = () => {
     connection = undefined
+    pendingLoad = null
+    openingGeneration = null
     generation.value++
     grantVersion.value++
     return driver.release()
@@ -62,6 +70,55 @@ export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridg
     if (!isActive) void release().catch(() => {})
   }).catch(() => undefined)
   const isAvailable = () => !disposed && foreground.value && !auth.isLocked && !restoreState.blocked && !restoreState.busy
+  /** Allocate a leased driver connection for a single active open without retaining the password beyond driver.open.
+   * @param {{
+   *  password: string,
+   *  sessionRevision: number,
+   *  ownerGeneration: number,
+   *  create: boolean,
+   *  assertCurrent: () => void,
+   *  fromPendingLoad?: boolean,
+   * }} options
+   * @returns {Promise<import('../platform/storage/kanataSqliteTypes').KanataSqliteOperation>} */
+  async function openDriverConnection({ password, sessionRevision, ownerGeneration, create, assertCurrent, fromPendingLoad = false }) {
+    if (create && (connection || (!fromPendingLoad && pendingLoad && pendingLoad.generation === generation.value))) {
+      throw new Error('KANATA_SQLITE_INCOMPLETE_CREATION')
+    }
+    if (connection) return connection
+    if (openingGeneration === generation.value || (!fromPendingLoad && pendingLoad && pendingLoad.generation === generation.value)) {
+      throw Object.assign(new Error('KANATA_SQLITE_TRANSACTION_BUSY'), { code: 'KANATA_SQLITE_TRANSACTION_BUSY' })
+    }
+    openingGeneration = ownerGeneration
+    let activePassword = password
+    password = ''
+    let openActive = true
+    /** @type {import('../platform/storage/kanataSqliteTypes').KanataSqliteOperation} */
+    let opened
+    try {
+      opened = await driver.open({
+        sessionRevision,
+        ownerGeneration,
+        assertCurrent,
+        deriveKey: async salt => {
+          if (!openActive) throw new Error('KANATA_SQLITE_UNLOCK_FAILED')
+          return deriveKanataSqliteKek(activePassword, salt)
+        },
+      }, { create })
+    } finally {
+      openActive = false
+      activePassword = ''
+      if (openingGeneration === ownerGeneration) openingGeneration = null
+    }
+    try {
+      assertCurrent()
+    } catch (error) {
+      if (generation.value === ownerGeneration) {
+        await release().catch(() => {})
+      }
+      throw error
+    }
+    return opened
+  }
   /** @template T @param {{create?:boolean, assertOwner?: () => void}} options
    * @param {(operation: import('../platform/storage/kanataSqliteTypes').KanataSqliteOperation) => Promise<T>} action */
   async function run({ create = false, assertOwner = () => {} }, action) {
@@ -80,16 +137,21 @@ export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridg
         assertOwner()
       }
       try {
-        if (create && connection) throw new Error('KANATA_SQLITE_INCOMPLETE_CREATION')
-        if (!connection) {
-          const opened = await driver.open({
+        if (!connection || create) {
+          const openTask = openDriverConnection({
+            password,
             sessionRevision,
             ownerGeneration: requestedGeneration,
+            create,
             assertCurrent,
-            deriveKey: salt => deriveKanataSqliteKek(password, salt),
-          }, { create })
+          })
+          password = ''
+          const opened = await openTask
           assertCurrent()
+          assertOwner()
           connection = opened
+        } else {
+          password = ''
         }
         const base = connection
         /** @type {import('../platform/storage/kanataSqliteTypes').KanataSqliteOperation} */
@@ -137,7 +199,7 @@ export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridg
         return { value }
       } catch (error) {
         const code = /** @type {{code?:string}} */ (error)?.code
-        if (code === 'KANATA_SQLITE_LEASE_REVOKED' || code === 'KANATA_SQLITE_ROLLBACK_FAILED') {
+        if (generation.value === requestedGeneration && (code === 'KANATA_SQLITE_LEASE_REVOKED' || code === 'KANATA_SQLITE_ROLLBACK_FAILED')) {
           await release()
         }
         if (error instanceof KanataSchemaError && (restoreState.blocked || restoreState.busy)) {
@@ -154,6 +216,88 @@ export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridg
     }
     assertOwner()
     return result.value
+  }
+  /** Load an already-authenticated protected chat session by opening an existing DB (create: false) and confirming health.
+   * @param {string} password
+   * @param {number} sessionRevision
+   * @returns {Promise<boolean>} */
+  async function loadSession(password, sessionRevision) {
+    if (!Number.isSafeInteger(sessionRevision) || sessionRevision < 0) {
+      throw new Error('KANATA_SQLITE_SESSION_CHANGED')
+    }
+    const requestedGeneration = generation.value
+    const assertCurrent = sessionGuard(requestedGeneration, sessionRevision)
+    assertCurrent()
+    if (typeof password !== 'string' || !password) {
+      throw new Error('KANATA_SQLITE_UNLOCK_FAILED')
+    }
+    if (pendingLoad) {
+      password = ''
+      if (pendingLoad.generation === requestedGeneration && pendingLoad.sessionRevision === sessionRevision) {
+        await pendingLoad.promise
+        assertCurrent()
+        return true
+      }
+      throw Object.assign(new Error('KANATA_SQLITE_TRANSACTION_BUSY'), { code: 'KANATA_SQLITE_TRANSACTION_BUSY' })
+    }
+    let secret = password
+    password = ''
+    let settled = false
+    /** @type {{ promise: Promise<boolean>, generation: number, sessionRevision: number }} */
+    const currentLoad = {
+      generation: requestedGeneration,
+      sessionRevision,
+      promise: Promise.resolve(false),
+    }
+    const existing = connection
+    const openTask = existing
+      ? null
+      : openDriverConnection({
+          password: secret,
+          sessionRevision,
+          ownerGeneration: requestedGeneration,
+          create: false,
+          assertCurrent,
+          fromPendingLoad: true,
+        })
+    secret = ''
+    const task = (async () => {
+      let releaseOnError = Boolean(existing)
+      try {
+        const target = existing ?? await /** @type {Promise<import('../platform/storage/kanataSqliteTypes').KanataSqliteOperation>} */ (openTask)
+        releaseOnError = true
+        assertCurrent()
+        if (typeof target?.health !== 'function') {
+          throw Object.assign(new Error('KANATA_SQLITE_INTEGRITY_FAILED'), { code: 'KANATA_SQLITE_INTEGRITY_FAILED' })
+        }
+        const health = await target.health()
+        if (!health || typeof health.cipher !== 'string' || !health.cipher.trim()
+            || health.journalMode !== 'wal' || health.synchronous !== 2 || health.foreignKeys !== 1) {
+          throw Object.assign(new Error('KANATA_SQLITE_INTEGRITY_FAILED'), { code: 'KANATA_SQLITE_INTEGRITY_FAILED' })
+        }
+        assertCurrent()
+        if (generation.value !== requestedGeneration || auth.sessionRevision !== sessionRevision || disposed) {
+          throw new Error('KANATA_SQLITE_SESSION_CHANGED')
+        }
+        connection = target
+        return true
+      } catch (error) {
+        const code = /** @type {{code?:string}} */ (error)?.code
+        if (generation.value === requestedGeneration && (releaseOnError || code === 'KANATA_SQLITE_LEASE_REVOKED' || code === 'KANATA_SQLITE_ROLLBACK_FAILED')) {
+          await release().catch(() => {})
+        }
+        if (error instanceof KanataSchemaError && (restoreState.blocked || restoreState.busy)) {
+          throw new Error('KANATA_SQLITE_STATE_UNKNOWN')
+        }
+        throw error
+      } finally {
+        settled = true
+        if (pendingLoad === currentLoad) pendingLoad = null
+      }
+    })()
+    currentLoad.promise = task
+    if (!settled) pendingLoad = currentLoad
+    return task
   }
   /** Construct the connection guard outside the password-bearing operation callback.
    * @param {number} opened @param {number} revision */
@@ -206,6 +350,7 @@ export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridg
         ensureAccess: async () => (typeof access.ensureModule === 'function' ? Boolean(await access.ensureModule('chat')) : false),
       },
     }),
+    ...(allowP7ProtectedModuleLoad ? { loadSession } : {}),
     release,
     async dispose() {
       disposed = true

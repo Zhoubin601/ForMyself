@@ -18,8 +18,25 @@ const settings = useSettingsStore(pinia)
 const auth = useAuthStore(pinia)
 restoreState.blocked = true
 writerAdmission.markClosed('boot_probe')
+const markStorageBoot = route => performance.mark(`kanata:p7:boot:${route}`)
 const probeRecovery = async () => {
   try {
+    if (Capacitor.getPlatform() === 'android') {
+      const { resolveAndroidRecoveryBootRoute } = await import('./application/kanataP7RecoveryBoot.js')
+      const route = await resolveAndroidRecoveryBootRoute()
+      if (route !== 'legacy') {
+        markStorageBoot(route)
+        restoreState.blocked = route === 'blocked'
+        if (restoreState.blocked) {
+          // No legacy inspection or mutation when Android identity or P7 authority is unproven.
+          writerAdmission.markClosed('android_boot_authority_unverified')
+          restoreState.message = '\u65e0\u6cd5\u9a8c\u8bc1\u5f53\u524d\u5b58\u50a8\u72b6\u6001\uff0c\u5df2\u4fdd\u7559\u5199\u5165\u4fdd\u62a4\u3002'
+          return
+        }
+        await writerAdmission.reopenAfterVerifiedReady(() => ({ allowed: true, reason: route === 'p7-fresh' ? 'P7_BOOT_FRESH' : 'P7_BOOT_READY' }))
+        return
+      }
+    }
     let blocked = false
     const hasSyntheticBridge = Capacitor.getPlatform() === 'android'
       && Capacitor.isPluginAvailable('KanataM6RestoreBridge')

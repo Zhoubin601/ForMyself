@@ -1,13 +1,54 @@
-import { protectedModules } from '../application/protectedModules.js'
+import { createDefaultProtectedModules, protectedModules } from '../application/protectedModules.js'
+import { isExactKanataP7Identity } from '../application/kanataP7ProtectedChatRuntime.js'
+import { resolveKanataChatEntryIdentity } from '../platform/runtime/kanataEntryIdentity.js'
 import { assertOrdinaryWriteAllowed } from '../platform/storage/restoreState.js'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { useAuthStore } from './auth.js'
 import { appAlert, appChoose, appPrompt, resolveFeedbackDialog } from '../services/uiFeedback.js'
 import { markAppPerformance, measureAppPerformance } from '../services/appPerformance.js'
 
-export const createProtectedAccessStore = (registry = protectedModules, id = 'protectedAccess') => defineStore(id, () => {
+export const createProtectedAccessStore = (baseRegistry = protectedModules, id = 'protectedAccess', { enableP7Chat = false } = {}) => defineStore(id, () => {
   const auth = useAuthStore()
+  let p7Runtime
+  let disposed = false
+  const getP7Adapter = async () => {
+    if (disposed) throw new Error('P7_SQLITE_SESSION_UNAVAILABLE')
+    const [{ createKanataP7SqliteChatStore }, { completeChat }, { createKanataP7FirstInstall }] = await Promise.all([
+      import('../application/kanataP7SqliteChatStore.js'), import('../application/aiClient.js'),
+      import('../application/kanataP7FirstInstall.js'),
+    ])
+    if (disposed) throw new Error('P7_SQLITE_SESSION_UNAVAILABLE')
+    p7Runtime ??= createKanataP7SqliteChatStore({
+      auth, access: { runOperation, ensureModule }, completion: completeChat,
+      firstInstall: createKanataP7FirstInstall(),
+    })
+    return p7Runtime.adapter
+  }
+  const p7Registry = enableP7Chat ? createDefaultProtectedModules({
+    loadLegacyChatStore: async () => { throw new Error('P7_SQLITE_LEGACY_FALLBACK_BLOCKED') },
+    // Called only after pre-mount routing positively verifies the exact isolated P7 identity.
+    p7ChatRuntime: {
+      resolve: async () => (await getP7Adapter()).resolve(),
+      load: async (store, password) => {
+        if (disposed || !p7Runtime) throw new Error('P7_SQLITE_SESSION_UNAVAILABLE')
+        return p7Runtime.adapter.load(store, password)
+      },
+    },
+  }) : null
+  const registry = p7Registry ? {
+    ...baseRegistry,
+    async resolve(module) {
+      if (module === 'chat' && isExactKanataP7Identity(await resolveKanataChatEntryIdentity())) {
+        return p7Registry.resolve(module)
+      }
+      return baseRegistry.resolve(module)
+    },
+  } : baseRegistry
+  onScopeDispose(() => {
+    disposed = true
+    void p7Runtime?.dispose().catch(() => {})
+  })
   const status = reactive(Object.fromEntries(registry.ids.map(id => [id, 'idle'])))
   const revision = ref(0)
   const recoveryRequired = ref(false)
@@ -65,7 +106,7 @@ export const createProtectedAccessStore = (registry = protectedModules, id = 'pr
   const ensureModule = module => {
     if (!registry.has(module)) return Promise.resolve(false)
     if (recoveryRequired.value) return Promise.resolve(false)
-    if (authenticated.value && status[module] === 'ready') return Promise.resolve(true)
+    if (authenticated.value && status[module] === 'ready' && stores[module]?.isDataLoaded) return Promise.resolve(true)
     if (pending[module]) return pending[module]
     const session = auth.sessionRevision
     const task = (async () => {
@@ -84,9 +125,17 @@ export const createProtectedAccessStore = (registry = protectedModules, id = 'pr
         if (Object.values(stores).every(target => !target.saveError)) releaseError.value = ''
         markAppPerformance(`protected:${module}:ready`)
         measureAppPerformance(`protected:${module}:load`, `protected:${module}:start`, `protected:${module}:ready`)
-        if (registry.ids.every(id => status[id] === 'ready')) await auth.finalizeLegacyMigration()
+        if (registry.ids.every(id => status[id] === 'ready')
+            && (typeof registry.allowsLegacyMigration !== 'function' || await registry.allowsLegacyMigration())
+            && session === auth.sessionRevision && authenticated.value) {
+          await auth.finalizeLegacyMigration()
+        }
         return session === auth.sessionRevision
-      } catch {
+      } catch (error) {
+        if (module === 'chat' && p7Runtime) {
+          const code = error && typeof error === 'object' && typeof error.code === 'string' && /^(KANATA_P7_|P7_SQLITE_|KANATA_SQLITE_)[A-Z0-9_]+$/.test(error.code) ? error.code : 'P7_CHAT_LOAD_FAILED'
+          markAppPerformance(`kanata:p7:load-error:${code}`)
+        }
         if (session === auth.sessionRevision) {
           status[module] = 'error'
           void appAlert('受保护数据无法安全载入，请保留现有数据并重试。', { title: '数据加载失败' })
@@ -180,4 +229,4 @@ export const createProtectedAccessStore = (registry = protectedModules, id = 'pr
   return { persistenceIssues, moduleIds: registry.ids, reencryptors, rotationParticipants, getRuntimeStore, prepareRecovery, status, revision, recoveryRequired, releaseError, authenticated, authenticate, ensureModule, ensureModules, runOperation }
 })
 
-export const useProtectedAccessStore = createProtectedAccessStore()
+export const useProtectedAccessStore = createProtectedAccessStore(protectedModules, 'protectedAccess', { enableP7Chat: true })

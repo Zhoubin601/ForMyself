@@ -123,16 +123,18 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
     pendingReply.value = null
     processingDue = undefined
   }
-  /** @param {Scope | null} scope */
-  const activate = scope => {
+  let pollOnActivate = true
+  /** @param {Scope | null} scope @param {{ poll?: boolean }} [options] */
+  const activate = (scope, { poll = true } = {}) => {
+    pollOnActivate = poll
     if (scope?.worldId === selected?.worldId && scope?.conversationId === selected?.conversationId) return
     selected = scope && Object.freeze({ ...scope })
     clear()
-    if (scope && isAvailable()) schedulePoll(0)
+    if (scope && pollOnActivate && isAvailable()) schedulePoll(0)
   }
   const stopInvalidation = watch([candidate.generation, ...(candidate.grantVersion ? [candidate.grantVersion] : [])], clear, { flush: 'sync' })
   const stopAvailability = watch(candidate.isAvailable, available => {
-    if (available && selected) schedulePoll(0)
+    if (available && selected && pollOnActivate) schedulePoll(0)
   })
   /** @param {string} conversationId */
   function owner(conversationId) {

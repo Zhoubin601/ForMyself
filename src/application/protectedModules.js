@@ -1,14 +1,18 @@
-export function createProtectedModuleRegistry(modules) {
+import { createKanataProtectedChatModule, isConfirmedLegacyKanataIdentity } from './kanataP7ProtectedChatRuntime.js'
+import { resolveKanataChatEntryIdentity } from '../platform/runtime/kanataEntryIdentity.js'
+
+export function createProtectedModuleRegistry(modules, { allowsLegacyMigration = async () => true } = {}) {
   const byId = new Map()
   for (const module of modules) {
     if (!module.id || byId.has(module.id) || typeof module.resolve !== 'function' || typeof module.load !== 'function') throw new Error('INVALID_PROTECTED_MODULE')
     byId.set(module.id, module)
   }
   const ids = Object.freeze([...byId.keys()])
-  return Object.freeze({ ids, has: id => byId.has(id), async resolve(id) {
+  return Object.freeze({ ids, allowsLegacyMigration, has: id => byId.has(id), async resolve(id) {
     const module = byId.get(id)
     if (!module) throw new Error('UNKNOWN_PROTECTED_MODULE')
     const store = await module.resolve()
+    if (!store || typeof store !== 'object') throw new Error('INVALID_PROTECTED_RUNTIME')
     for (const method of ['release', 'reencrypt', 'suspendPersistence', 'flush']) {
       if (typeof store[method] !== 'function') throw new Error('INVALID_PROTECTED_RUNTIME')
     }
@@ -29,7 +33,21 @@ export function createProtectedModuleRegistry(modules) {
       get isDataLoaded() { return store.isDataLoaded }, get loadError() { return store.loadError }, get saveError() { return store.saveError } }
   } })
 }
-export const protectedModules = createProtectedModuleRegistry([
-  { id: 'passwords', resolve: async () => (await import('../stores/passwordVault.js')).usePasswordVaultStore(), load: (store, password) => store.loadRecords(password) },
-  { id: 'chat', resolve: async () => (await import('../features/chat/kanataStore.js')).useKanataStore(), load: (store, password) => store.load(password) }
-])
+
+export function createDefaultProtectedModules(options = {}) {
+  const loadPasswordVaultStore = options.loadPasswordVaultStore || (async () => (await import('../stores/passwordVault.js')).usePasswordVaultStore())
+  return createProtectedModuleRegistry([
+    { id: 'passwords', resolve: () => loadPasswordVaultStore(), load: (store, password) => store.loadRecords(password) },
+    createKanataProtectedChatModule(options)
+  ], {
+    async allowsLegacyMigration() {
+      try {
+        return isConfirmedLegacyKanataIdentity(await (options.resolveEntryIdentity ?? resolveKanataChatEntryIdentity)())
+      } catch {
+        return false
+      }
+    },
+  })
+}
+
+export const protectedModules = createDefaultProtectedModules()

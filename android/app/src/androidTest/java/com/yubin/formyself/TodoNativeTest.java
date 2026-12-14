@@ -2,7 +2,10 @@ package com.yubin.formyself;
 
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+import android.Manifest;
 import android.content.Context;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.content.Intent;
 import android.app.NotificationManager;
 import android.service.notification.StatusBarNotification;
@@ -112,11 +115,25 @@ public class TodoNativeTest {
         }, new android.os.Handler(android.os.Looper.getMainLooper()), 0, null, null);
         assertTrue("actual receiver must finish before checking notifications", finished.await(30, java.util.concurrent.TimeUnit.SECONDS));
     }
+    private static void prepareNotificationPermission(Context target, NotificationManager manager) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            String permission = Manifest.permission.POST_NOTIFICATIONS;
+            if (target.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+                InstrumentationRegistry.getInstrumentation().getUiAutomation()
+                        .grantRuntimePermission(target.getPackageName(), permission);
+            }
+            assertEquals("test fixture must grant POST_NOTIFICATIONS", PackageManager.PERMISSION_GRANTED,
+                    target.checkSelfPermission(permission));
+        }
+        assertTrue("test app notifications are enabled", manager.areNotificationsEnabled());
+    }
+
     @Test public void receiverRechecksCompletionAndCancelsVisibleReminder() throws Exception {
         Context c=InstrumentationRegistry.getInstrumentation().getTargetContext();
         String existing=c.getSharedPreferences("CapacitorStorage",0).getString(TodoRepository.KEY,null);
         String today=TodoRepository.today(),key="qa-reminder@"+today;
         NotificationManager manager=(NotificationManager)c.getSystemService(Context.NOTIFICATION_SERVICE);
+        prepareNotificationPermission(c, manager);
         try {
             String time=new SimpleDateFormat("HH:mm",Locale.US).format(new Date(System.currentTimeMillis()-120000));
             JSONObject fixture=new JSONObject("{\"version\":1,\"revision\":0,\"tasks\":[{\"id\":\"qa-reminder\",\"title\":\"QA reminder\",\"startDate\":\""+today+"\",\"time\":\""+time+"\",\"reminder\":true,\"recurrence\":{\"type\":\"none\"}}],\"overrides\":[],\"completions\":[]}");

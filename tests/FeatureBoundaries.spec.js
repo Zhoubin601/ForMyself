@@ -55,7 +55,9 @@ it('settings projections expose only requested fields and reject missing or coll
 })
 it('actual SettingsView composes every section model and preserves AI editing state', async () => {
   const settings = useSettingsStore(); await settings.loadSettings(); settings.currentView = 'settings'; settings.settingsSection = 'ai'
-  const wrapper = mount(SettingsView, { attachTo: document.body }); await flushPromises()
+  const wrapper = mount(SettingsView, { attachTo: document.body })
+  await vi.dynamicImportSettled()
+  await flushPromises()
   expect(wrapper.text()).toContain('API')
   const model = wrapper.findComponent({ name: 'SettingsAi' }).props('model')
   expect(model.settingsStore).toBe(settings); expect(Object.keys(model)).toEqual(['isGeneralSection', 'isTestingAI', 'settingsStore', 'testAIConnection'])

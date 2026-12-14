@@ -34,6 +34,10 @@ vi.mock('@capacitor/core', () => ({
   registerPlugin: () => ({}),
 }))
 
+vi.mock('@capacitor/app', () => ({
+  App: { getInfo: async () => ({ id: 'com.yubin.formyself' }) },
+}))
+
 vi.mock('@capacitor/preferences', () => ({
   Preferences: {
     get: async ({ key }) => ({ value: env.preferences.has(key) ? env.preferences.get(key) : null }),

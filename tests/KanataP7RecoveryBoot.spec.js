@@ -1,0 +1,45 @@
+import { describe, expect, it, vi } from 'vitest'
+import { resolveAndroidRecoveryBootRoute } from '../src/application/kanataP7RecoveryBoot.js'
+
+const p7 = { platform: 'android', status: 'p7-unavailable', packageId: 'com.yubin.formyself.p7qa', isP7Qa: true }
+const probe = (identity, ready = false, fresh = false) => ({
+  resolveIdentity: vi.fn(async () => identity),
+  ready: vi.fn(async () => ready), fresh: vi.fn(async () => fresh),
+})
+
+describe('P7 boot storage routing', () => {
+  it.each(['com.yubin.formyself', 'com.yubin.formyself.m2qa'])('preserves the old route only for positively identified Android %s', async packageId => {
+    const deps = probe({ platform: 'android', status: 'legacy', packageId, isP7Qa: false })
+    expect(await resolveAndroidRecoveryBootRoute(deps)).toBe('legacy')
+    expect(deps.ready).not.toHaveBeenCalled()
+    expect(deps.fresh).not.toHaveBeenCalled()
+  })
+
+  it.each([[null], [undefined], [{ ...p7, status: 'legacy', isP7Qa: false }], [{ ...p7, packageId: '' }]])(
+    'blocks inconsistent or missing Android identity', async identity => {
+      const deps = probe(identity, true, true)
+      expect(await resolveAndroidRecoveryBootRoute(deps)).toBe('blocked')
+      expect(deps.ready).not.toHaveBeenCalled()
+      expect(deps.fresh).not.toHaveBeenCalled()
+    }
+  )
+
+  it('accepts only native proven fresh and ready P7, never falls back for P7', async () => {
+    const deps = probe(p7, true, false)
+    expect(await resolveAndroidRecoveryBootRoute(deps)).toBe('p7-ready')
+    expect(deps.fresh).not.toHaveBeenCalled()
+    expect(await resolveAndroidRecoveryBootRoute(probe(p7, false, true))).toBe('p7-fresh')
+    expect(await resolveAndroidRecoveryBootRoute(probe(p7, false, false))).toBe('blocked')
+    expect(await resolveAndroidRecoveryBootRoute(probe(p7, {}, 'true'))).toBe('blocked')
+  })
+
+  it('keeps the gate closed on native errors and timeouts', async () => {
+    const deps = probe(p7, false, true)
+    deps.ready.mockRejectedValueOnce(new Error('Transient bridge failure'))
+    expect(await resolveAndroidRecoveryBootRoute(deps)).toBe('blocked')
+    expect(deps.fresh).not.toHaveBeenCalled()
+    expect(await resolveAndroidRecoveryBootRoute({
+      ...deps, ready: () => new Promise(() => {}), timeoutMs: 10
+    })).toBe('blocked')
+  })
+})

@@ -26,6 +26,15 @@ public class MainActivity extends BridgeActivity {
                     .invoke(null, this);
             } catch (Throwable ignored) {}
         }
+        if (KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(
+                BuildConfig.DEBUG, BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, getPackageName())) {
+            try {
+                registerPlugin(Class.forName("com.yubin.formyself.KanataP7FirstInstallPlugin")
+                        .asSubclass(com.getcapacitor.Plugin.class));
+            } catch (ReflectiveOperationException ignored) {
+                // Missing isolated debug entry remains unavailable, never falls back.
+            }
+        }
         super.onCreate(savedInstanceState);
         WebSettings webSettings = getBridge().getWebView().getSettings();
         webSettings.setSupportZoom(false);

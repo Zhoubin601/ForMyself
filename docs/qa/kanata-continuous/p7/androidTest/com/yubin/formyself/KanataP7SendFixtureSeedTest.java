@@ -1,0 +1,106 @@
+package com.yubin.formyself;
+
+import android.content.Context;
+import android.database.Cursor;
+import android.util.AtomicFile;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import net.zetetic.database.sqlcipher.SQLiteDatabase;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+
+import static org.junit.Assert.*;
+
+/** Seeds an empty already initialized P7 QA database; never used to certify send/edit or ship in the app. */
+@RunWith(AndroidJUnit4.class)
+public final class KanataP7SendFixtureSeedTest {
+    @Test public void seedPreviouslyOpenedEmptyAppDatabase() throws Exception {
+        Context ctx = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        assertEquals("com.yubin.formyself.p7qa", ctx.getPackageName());
+        String password = InstrumentationRegistry.getArguments().getString("p7QaPassword");
+        assertNotNull(password);
+        assertTrue(password.matches("Synthetic-P7-[a-f0-9]{16}"));
+        File root = KanataDurableTxControl.defaultControlRoot(ctx);
+        KanataDurableTxControl.AuthoritativeState state = KanataDurableTxControl.probe(ctx, root,
+                KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE, KanataDurableTxControl.FaultInjector.NONE);
+        assertTrue(state.initialized && !state.blocked && "READY".equals(state.recoveryAction));
+        assertNotNull(state.headRecord);
+        assertEquals(KanataDurableTxControl.STATE_FINALIZED, state.headRecord.state);
+        assertTrue(state.headRecord.activeGenerationId.startsWith("gen-"));
+        File file = KanataDurableTxControl.generationDbFile(root, state.headRecord.activeGenerationId);
+        JSONObject header = KanataKeyEnvelope.readHeader(new AtomicFile(
+                KanataDurableTxControl.generationEnvelopeFile(root, state.headRecord.activeGenerationId)));
+        System.loadLibrary("sqlcipher");
+        byte[] bytes = password.getBytes(StandardCharsets.UTF_8);
+        byte[] kek = null, dek = null, raw = null;
+        try {
+            kek = KanataP7IsolatedBootstrap.deriveLocalKek(bytes, header.getString("salt"));
+            dek = KanataKeyEnvelope.unwrap(kek, header);
+            raw = KanataKeyEnvelope.rawSqlCipherKey(dek);
+            JSONObject fixture = readFixture();
+            try (SQLiteDatabase db = SQLiteDatabase.openDatabase(file.getPath(), raw, null,
+                    SQLiteDatabase.OPEN_READWRITE | SQLiteDatabase.NO_LOCALIZED_COLLATORS, (unused, failure) -> {}, null)) {
+                db.setForeignKeyConstraintsEnabled(true);
+                String owner = scalar(db, "SELECT user_id FROM dataset_metadata WHERE singleton=1");
+                assertTrue(owner.startsWith("p7-"));
+                assertEquals("0", scalar(db, "SELECT count(*) FROM worlds"));
+                assertEquals("0", scalar(db, "SELECT count(*) FROM messages"));
+                db.beginTransactionNonExclusive();
+                try {
+                    JSONArray commands = fixture.getJSONArray("commands");
+                    assertTrue(commands.length() > 0 && commands.length() < 200);
+                    for (int i = 0; i < commands.length(); i++) {
+                        JSONObject cmd = commands.getJSONObject(i);
+                        String sql = cmd.getString("sql");
+                        assertTrue(sql.matches("^INSERT INTO (worlds|character_cards|card_versions|world_identities|character_instances|conversations|conversation_participants)\\([a-z_,]+\\) VALUES\\([?,]+\\)$"));
+                        JSONArray args = cmd.getJSONArray("params");
+                        Object[] bind = new Object[args.length()];
+                        for (int j = 0; j < bind.length; j++) {
+                            Object entry = args.get(j);
+                            bind[j] = entry == JSONObject.NULL ? null : "__P7_ACTIVE_DATASET_OWNER__".equals(entry) ? owner : entry;
+                        }
+                        db.execSQL(sql, bind);
+                    }
+                    try (Cursor row = db.rawQuery("PRAGMA foreign_key_check", new Object[0])) { assertFalse(row.moveToFirst()); }
+                    assertEquals("0", scalar(db, "SELECT count(*) FROM messages"));
+                    assertEquals("1", scalar(db, "SELECT count(*) FROM conversations"));
+                    db.setTransactionSuccessful();
+                } finally { db.endTransaction(); }
+            }
+        } finally {
+            Arrays.fill(bytes, (byte)0);
+            if (kek != null) Arrays.fill(kek, (byte)0);
+            if (dek != null) Arrays.fill(dek, (byte)0);
+            if (raw != null) Arrays.fill(raw, (byte)0);
+        }
+    }
+
+    private static JSONObject readFixture() throws Exception {
+        try (InputStream input = InstrumentationRegistry.getInstrumentation().getContext().getAssets().open("kanata-p7-send-fixture.json");
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] b = new byte[4096];
+            for (int n; (n = input.read(b)) != -1;) {
+                assertTrue(out.size() + n < 256 * 1024);
+                out.write(b, 0, n);
+            }
+            return new JSONObject(out.toString("UTF-8"));
+        }
+    }
+
+    private static String scalar(SQLiteDatabase db, String query) {
+        try (Cursor row = db.rawQuery(query, new Object[0])) {
+            assertTrue(row.moveToFirst());
+            String result = row.getString(0);
+            assertFalse(row.moveToNext());
+            return result;
+        }
+    }
+}
