@@ -101,6 +101,19 @@ public final class KanataM6PortableCrypto {
         if (!ok) throw new PortableException(code, stage);
     }
 
+    static KanataKpb1FrameHeader decodeBoundedFrameHeader(byte[] raw) {
+        try {
+            return KanataKpb1FrameHeader.parse(raw, FRAME_LIMIT);
+        } catch (KanataKpb1FrameHeader.Rejected failure) {
+            switch (failure.error) {
+                case FRAME_LIMIT: throw new PortableException(ERR_RESOURCE_LIMIT, "frame-limit");
+                case CIPHER_LENGTH: throw new PortableException(ERR_INVALID_CONTAINER, "frame-cipher-len");
+                // The fixed-length stream reader normally excludes this case.
+                default: throw new PortableException(ERR_INVALID_CONTAINER, "frame-header-size");
+            }
+        }
+    }
+
     public static void checkCancelled(AtomicBoolean cancelled) {
         if (cancelled != null && cancelled.get()) {
             throw new PortableException(ERR_CANCELLED, "cancelled");

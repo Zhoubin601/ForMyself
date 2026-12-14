@@ -143,21 +143,13 @@ public final class KanataM6SchemeCImporter {
         final int cipherLen;
 
         FrameHeader(byte[] b) {
-            this.streamId = KanataM6PortableCrypto.readU16BE(b, 0);
-            this.type = b[2] & 0xff;
-            this.flags = b[3] & 0xff;
-            this.index = KanataM6PortableCrypto.readU64BE(b, 4);
-            long pl = KanataM6PortableCrypto.readU32BE(b, 12);
-            long cl = KanataM6PortableCrypto.readU32BE(b, 16);
-            KanataM6PortableCrypto.requirePortable(
-                    pl <= KanataM6PortableCrypto.FRAME_LIMIT
-                            && cl <= KanataM6PortableCrypto.FRAME_LIMIT + KanataM6PortableCrypto.TAG_SIZE,
-                    KanataM6PortableCrypto.ERR_RESOURCE_LIMIT, "frame-limit");
-            KanataM6PortableCrypto.requirePortable(
-                    cl == pl + KanataM6PortableCrypto.TAG_SIZE,
-                    KanataM6PortableCrypto.ERR_INVALID_CONTAINER, "frame-cipher-len");
-            this.plainLen = (int) pl;
-            this.cipherLen = (int) cl;
+            KanataKpb1FrameHeader parsed = KanataM6PortableCrypto.decodeBoundedFrameHeader(b);
+            this.streamId = parsed.streamId;
+            this.type = parsed.type;
+            this.flags = parsed.flags;
+            this.index = parsed.index;
+            this.plainLen = parsed.plainLen;
+            this.cipherLen = parsed.cipherLen;
         }
     }
 
