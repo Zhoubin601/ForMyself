@@ -141,6 +141,18 @@ public class KanataP7CapacityOpenUiTest {
             button.click();
             return true;
             """);
+        // The conversation list is rendered only after its repository query returns.
+        // Pin before selecting a conversation: selecting one starts readRecent, and
+        // the diagnostic correctly rejects while another operation is in flight.
+        awaitAction(scenario, "seeded conversation visible before pin", """
+            return [...document.querySelectorAll('[data-test=kanata-p7-sqlite-view] button')]
+                .some(n => visible(n) && n.textContent.trim() === 'P7 Send QA Conversation');
+            """);
+        var pin = plugin.pinP7SyntheticSnapshot(KanataP7ReadOnlySnapshotProbe::beginDeferred)
+                .get(5, TimeUnit.SECONDS);
+        assertNotNull("live owner must pin an independent readonly snapshot", pin);
+        assertEquals("pinned message count", Integer.valueOf(0),
+            plugin.readP7SyntheticSnapshot(pin).get(5, TimeUnit.SECONDS));
         awaitAction(scenario, "select synthetic snapshot conversation", """
             const button = [...document.querySelectorAll('[data-test=kanata-p7-sqlite-view] button')]
                 .find(n => visible(n) && n.textContent.trim() === 'P7 Send QA Conversation');
@@ -149,11 +161,6 @@ public class KanataP7CapacityOpenUiTest {
             return true;
             """);
 
-        var pin = plugin.pinP7SyntheticSnapshot(KanataP7ReadOnlySnapshotProbe::beginDeferred)
-                .get(5, TimeUnit.SECONDS);
-        assertNotNull("live owner must pin an independent readonly snapshot", pin);
-        assertEquals("pinned message count", Integer.valueOf(0),
-            plugin.readP7SyntheticSnapshot(pin).get(5, TimeUnit.SECONDS));
         awaitAction(scenario, "enter one synthetic snapshot message", """
             const input = document.querySelector('[data-test=kanata-p7-send-textarea]');
             if (!input || !visible(input) || input.disabled) return false;

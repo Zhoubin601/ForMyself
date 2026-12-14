@@ -163,6 +163,7 @@ public class KanataP7SyntheticSafDocumentsUiTest {
             try {
                 selectExactHeaderOnce(ui, pickerRef.get());
                 var result = hostRef.get().waitForResult(15_000);
+                if (result == null) fail(openTimeoutState(ui, pickerRef.get(), hostRef.get()));
                 assertNotNull("No owned open callback", result);
                 assertEquals(Activity.RESULT_OK, result.resultCode);
                 assertNotNull("No returned read-only document", result.selection);
@@ -190,6 +191,28 @@ public class KanataP7SyntheticSafDocumentsUiTest {
                 }
             }
         }
+    }
+
+    private static String openTimeoutState(UiAutomation ui, String pkg, KanataP7SafDocumentsUiHost host) {
+        // Only enumerate bounded facts about the exact fixture before Back cleanup.
+        // No text other than constant labels or identifiers leaves instrumentation.
+        var root = ui.getRootInActiveWindow();
+        boolean pickerActive = root != null && pkg.equals(String.valueOf(root.getPackageName()));
+        boolean fixtureVisible = false, selected = false, focused = false, openAction = false;
+        if (pickerActive) {
+            var fixture = find(root, node -> ownedNode(node, pkg)
+                && KanataP7SyntheticSafProvider.PUBLIC_HEADER_FIXTURE.equals(text(node)));
+            fixtureVisible = fixture != null;
+            for (int i = 0; i < 5 && fixture != null && ownedNode(fixture, pkg); i++, fixture = fixture.getParent()) {
+                selected |= fixture.isSelected() || fixture.isChecked();
+                focused |= fixture.isFocused();
+            }
+            openAction = find(root, node -> ownedNode(node, pkg) && node.isEnabled()
+                && "open".equalsIgnoreCase(text(node))) != null;
+        }
+        return "No owned open callback; pickerActive=" + pickerActive + ", fixtureVisible=" + fixtureVisible
+            + ", rowSelected=" + selected + ", rowFocused=" + focused + ", openAction=" + openAction
+            + ", hostAlive=" + host.ownerCurrent() + ", callbacks=" + host.pickerCallbackCount();
     }
 
     private static void selectExactHeaderOnce(UiAutomation ui, String pkg) throws InterruptedException {

@@ -56,9 +56,9 @@ adb -s "$serial" install -t "$test_apk"
 run_instrumentation() {
   local class=$1 expected=$2 output="$art/$1.txt"
   timeout 420 adb -s "$serial" shell am instrument -w -r -e class "com.yubin.formyself.$class" \
-    "$package.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$output"
-  grep -Fxq 'INSTRUMENTATION_CODE: -1' "$output"
-  grep -Eq "^OK \($expected tests?\)$" "$output"
+    "$package.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$output" || return 1
+  grep -Fxq 'INSTRUMENTATION_CODE: -1' "$output" || return 1
+  grep -Eq "^OK \($expected tests?\)$" "$output" || return 1
   ! grep -Eq '^INSTRUMENTATION_STATUS_CODE: -|^INSTRUMENTATION_(FAILED|ABORTED):|^FAILURES!!!' "$output"
 }
 
@@ -67,8 +67,12 @@ if [[ "$mode" == --saf-output ]]; then
   run_instrumentation KanataP7SyntheticSafHandoffTest 7
   run_instrumentation KanataP7SyntheticSafOutputTest 2
   run_instrumentation KanataP7SyntheticSafDocumentsUiTest#writesOnceThroughRealDocumentsUiAndVerifiesSameUri 1
-  run_instrumentation KanataP7CapacityOpenUiTest 1
-  run_instrumentation KanataP7SyntheticSafDocumentsUiTest#opensExactReadOnlyPublicHeaderAndRefusesActivation 1
+  # These diagnostics use distinct activities/fixtures. Record both outcomes even
+  # if the first fails, but do not turn either failure into a green lane.
+  diagnostic_failed=0
+  run_instrumentation KanataP7CapacityOpenUiTest 1 || diagnostic_failed=1
+  run_instrumentation KanataP7SyntheticSafDocumentsUiTest#opensExactReadOnlyPublicHeaderAndRefusesActivation 1 || diagnostic_failed=1
+  exit "$diagnostic_failed"
 elif [[ "$mode" == --read-query-100k ]]; then
   timeout 510 node docs/qa/kanata-continuous/p7/verify-p7-ui-smoke-ci.mjs "$serial" "$mode"
 else
