@@ -1,0 +1,13 @@
+# P7 Android 云端检查点（2026-12-15，北京时间）
+
+这份记录是 Android `.p7qa` 专用包的合成测试证据，不是 P7 签核，也不是 M7 矩阵复测。没有使用用户数据库、真机、外部 AI 或 Web 端。
+
+| 证据 | 云端执行 | 结果 |
+| --- | --- | --- |
+| 首次空库启动、种入合成会话、从界面发送一条消息、停止应用再重开读回 | [API 34 scoped smoke](https://github.com/Zhoubin601/ForMyself/actions/runs/49329096727)，`4ad063b` | 四段完成，输出 `stored-and-reopened`。仅证明用户消息持久化，不涉及 AI 回复。 |
+| 上一轮首次空库启动与合成种入 | [API 34 scoped smoke](https://github.com/Zhoubin601/ForMyself/actions/runs/49328732852)，`33689a0` | 种入后在重连 WebView、核对 APK 身份时中断，尚未发送；不能判定写入失败。 |
+| 十万条合成消息，通过应用界面读取最近 50 条 | [API 34 read diagnostic](https://github.com/Zhoubin601/ForMyself/actions/runs/49328733155)，`33689a0` | 重开后首次约 447 ms；五次热读约 228–267 ms，中位数约 232 ms。 |
+
+查询计时从主机点击会话到 UI 显示，不含造数、登录、启动或进入世界；包含 CDP、受保护的仓储查询和渲染。首次是应用进程重开后，不代表设备页缓存冷启动。不能据此推出完整 10 万条写入、恢复、改密或 Windows 性能通过。一次间歇性 WebView 失败仍应保留在记录里。
+
+下一步验证 Android 系统新建文档、同一 URI 的定长写入和摘要读回，先用与 KPB1 无关的合成字节隔离传输层。完整 P7 的生产 KPB1 读写与释放范围、真实备份与恢复、改密及故障恢复仍未关闭。
