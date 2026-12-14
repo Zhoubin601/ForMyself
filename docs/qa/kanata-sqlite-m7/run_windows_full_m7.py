@@ -606,6 +606,10 @@ def run_m7_tier_round(
             extra_args["m7Nonformal"] = "true"
             if mode in DIAGNOSTIC_MODES:
                 tmo = 1800
+        if phase == "full" and scale == 100000 and mode in ("group2_migrator", "group2_two_worlds"):
+            # Leave 300 s for setup, log collection and teardown beyond the 900 s WebView observation.
+            tmo = 1200
+            print(f"[formal-watchdog] {mode} scale={scale} jsObservation=900s hostInstrumentation={tmo}s", flush=True)
         rel_log = f"logs/{phase}/{mode}_s{scale}_r{rnd}.log"
         junit_p = run_root / "junit" / phase / f"{mode}_s{scale}_r{rnd}.xml"
         res = run_single_instrument(

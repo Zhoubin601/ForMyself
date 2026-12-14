@@ -163,6 +163,19 @@ public class KanataM7FullCoverageTest {
         return evalAsyncJs(scenario, start, nonformalTimeoutMs, true);
     }
 
+    // This is the whole WebView probe's observation budget, not a performance threshold.
+    // The returned operation metrics and profiler still use the strict formal gates.
+    private JSONObject evalLargeFormalProbe(ActivityScenario<MainActivity> scenario, String expr,
+                                            long smallFormalTimeoutMs) throws Exception {
+        if (nonformal || scale != 100_000) {
+            return evalDiagnosticStep(scenario, expr, smallFormalTimeoutMs, 900_000L);
+        }
+        long observationTimeoutMs = 900_000L;
+        Log.i(TAG, "M7_FORMAL_WAIT scale=" + scale + " observationMs=" + observationTimeoutMs);
+        String start = "(window.__m7QaStage='started', " + expr + ")";
+        return evalAsyncJs(scenario, start, observationTimeoutMs, true, "formal");
+    }
+
     private static void deleteRecursive(File f) {
         if (f == null || !f.exists()) return;
         if (f.isDirectory()) {
@@ -217,6 +230,11 @@ public class KanataM7FullCoverageTest {
 
     private static JSONObject evalAsyncJs(ActivityScenario<MainActivity> scenario, String expr, long timeoutMs,
                                            boolean traceProgress) throws Exception {
+        return evalAsyncJs(scenario, expr, timeoutMs, traceProgress, "nonformal");
+    }
+
+    private static JSONObject evalAsyncJs(ActivityScenario<MainActivity> scenario, String expr, long timeoutMs,
+                                           boolean traceProgress, String traceLane) throws Exception {
         String key = "__m7f_" + UUID.randomUUID().toString().replace("-", "");
         String wrapper = "(function(){window[" + JSONObject.quote(key) + "]=null;"
                 + "(async()=>{try{const v=await (" + expr + ");window[" + JSONObject.quote(key) + "]=JSON.stringify(v);}"
@@ -233,7 +251,8 @@ public class KanataM7FullCoverageTest {
                 String stage = evalSyncJs(scenario, "window.__m7QaStage");
                 if (!lastStage.equals(stage)) {
                     lastStage = String.valueOf(stage);
-                    Log.i(TAG, "M7_NONFORMAL_STAGE " + (SystemClock.uptimeMillis() - start) + "ms " + lastStage);
+                    String stageLabel = "formal".equals(traceLane) ? "M7_FORMAL_STAGE " : "M7_NONFORMAL_STAGE ";
+                    Log.i(TAG, stageLabel + (SystemClock.uptimeMillis() - start) + "ms " + lastStage);
                 }
                 nextStageLog = SystemClock.uptimeMillis() + 1000;
             }
@@ -247,7 +266,7 @@ public class KanataM7FullCoverageTest {
             SystemClock.sleep(25);
         }
         fail("Timed out waiting for async JS step"
-                + (traceProgress ? "; last nonformal stage=" + lastStage : ""));
+                + (traceProgress ? "; last " + traceLane + " stage=" + lastStage : ""));
         return new JSONObject();
     }
 
@@ -628,9 +647,9 @@ public class KanataM7FullCoverageTest {
                     try {
                         waitForSyntheticPageReady(scenario);
                         bundleSha = loadFullProbeBundle(scenario);
-                        migOut = evalDiagnosticStep(scenario,
+                        migOut = evalLargeFormalProbe(scenario,
                                 "window.__m7FullProbe.group2BatchImportMigrator(" + scale + "," + round + ")",
-                                360_000L, 900_000L);
+                                360_000L);
                     } finally {
                         quiesceWebViewBeforeClose(scenario);
                     }
@@ -663,9 +682,9 @@ public class KanataM7FullCoverageTest {
                     try {
                         waitForSyntheticPageReady(scenario);
                         bundleSha = loadFullProbeBundle(scenario);
-                        twoOut = evalDiagnosticStep(scenario,
+                        twoOut = evalLargeFormalProbe(scenario,
                                 "window.__m7FullProbe.group2TwoPopulatedWorldsIsolation(" + scale + "," + round + ")",
-                                180_000L, 900_000L);
+                                180_000L);
                     } finally {
                         quiesceWebViewBeforeClose(scenario);
                     }
