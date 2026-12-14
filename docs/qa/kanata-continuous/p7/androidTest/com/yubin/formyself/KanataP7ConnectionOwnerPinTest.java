@@ -8,7 +8,7 @@ import static org.junit.Assert.*;
 public class KanataP7ConnectionOwnerPinTest {
     private static final String DIGEST = "a".repeat(64);
     private static final KanataP7ConnectionOwnerPin.Incarnation INITIAL =
-            new KanataP7ConnectionOwnerPin.Incarnation(7, 8, "owner-lease", "conn-lease", 4, 5, "gen", 11);
+            new KanataP7ConnectionOwnerPin.Incarnation(7, 8, "owner-lease", "conn-lease", 4, 5, "gen", 11, 1, 10);
     private static final KanataP7ConnectionOwnerPin.Live LIVE = live(INITIAL, 4, 5, true, true);
 
     private static KanataP7ConnectionOwnerPin.Live live(KanataP7ConnectionOwnerPin.Incarnation current,
@@ -59,8 +59,8 @@ public class KanataP7ConnectionOwnerPinTest {
         var pin = new KanataP7ConnectionOwnerPin();
         assertThrows(IOException.class, () -> pin.mintAfterVerifiedOpen(false, LIVE, ready()));
         pin.mintAfterVerifiedOpen(true, LIVE, ready());
-        var replacedOwner = new KanataP7ConnectionOwnerPin.Incarnation(7, 9, "fresh", "conn-lease", 4, 5, "gen", 11);
-        var replacedConn = new KanataP7ConnectionOwnerPin.Incarnation(7, 8, "owner-lease", "fresh", 4, 5, "gen", 11);
+        var replacedOwner = new KanataP7ConnectionOwnerPin.Incarnation(7, 9, "fresh", "conn-lease", 4, 5, "gen", 11, 1, 10);
+        var replacedConn = new KanataP7ConnectionOwnerPin.Incarnation(7, 8, "owner-lease", "fresh", 4, 5, "gen", 11, 1, 10);
         for (var changed : List.of(live(INITIAL, 5, 5, true, true), live(INITIAL, 4, 6, true, true),
                 live(INITIAL, 4, 5, false, true), live(INITIAL, 4, 5, true, false),
                 live(replacedOwner, 4, 5, true, true), live(replacedConn, 4, 5, true, true)))
@@ -72,4 +72,16 @@ public class KanataP7ConnectionOwnerPinTest {
             assertThrows(IOException.class, () -> pin.mintAfterVerifiedOpen(true, LIVE, changed));
         }
     }
+    @Test public void rejectsAReplacedStableLockAcrossCredentialCalls() throws Exception {
+        var pin = new KanataP7ConnectionOwnerPin();
+        pin.mintAfterVerifiedOpen(true, LIVE, ready());
+        for (var replaced : List.of(
+                new KanataP7ConnectionOwnerPin.Incarnation(7, 8, "owner-lease", "conn-lease", 4, 5, "gen", 11, 2, 10),
+                new KanataP7ConnectionOwnerPin.Incarnation(7, 8, "owner-lease", "conn-lease", 4, 5, "gen", 11, 1, 11))) {
+            var changed = live(replaced, 4, 5, true, true);
+            assertThrows(IOException.class, () -> pin.requireCurrent(true, changed, ready()));
+            assertThrows(IOException.class, () -> pin.mintAfterVerifiedOpen(true, changed, ready()));
+        }
+    }
+
 }

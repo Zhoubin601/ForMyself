@@ -11,7 +11,8 @@ final class KanataP7ConnectionOwnerPin {
     record Scope(String ownerId, long sessionRevision, String connectionLeaseId,
                  long lifecycleEpoch, long admissionEpoch) {}
     record Incarnation(long ownerRevision, long ownerGeneration, String ownerLease, String connectionLease,
-                       long lifecycleEpoch, long barrierEpoch, String generationId, long sequence) {}
+                       long lifecycleEpoch, long barrierEpoch, String generationId, long sequence,
+                       long controlLockDevice, long controlLockInode) {}
     record Live(Incarnation incarnation, long currentLifecycleEpoch, long operationBarrierEpoch,
                 boolean foreground, boolean openAndAuthoritative, boolean operationLeaseLive,
                 boolean connectionLeaseLive, boolean barrierOpen, boolean routeAndInventoryClean) {}

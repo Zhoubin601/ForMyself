@@ -8,6 +8,7 @@ import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.Collections;
@@ -36,6 +37,7 @@ public class KanataP7CredentialBridgeAssemblyTest {
         int guardChecksInLock;
         String installation = "first-install";
         long sequence = 9;
+        String activeGeneration = "correct-gen";
         long now = 100;
         KanataP7CredentialBridgeAssembly.Scope scope = scope("owner-current", "lease-1", 3, 4);
 
@@ -73,7 +75,7 @@ public class KanataP7CredentialBridgeAssemblyTest {
                                 "com.yubin.formyself.p7qa", "hmac", "aead", 0),
                         new KanataDurableTxControl.ControlRecord(1, installation, sequence, "test", "genesis", "scope",
                                 Collections.singletonList("vault"), "historical-owner", 4, "FINALIZED", "NONE", false,
-                                "", null, null, "correct-gen", "", "", "fixture", 0, DIGEST),
+                                "", null, null, activeGeneration, "", "", "fixture", 0, DIGEST),
                         new KanataDurableTxControl.LegacyInventory(true, false, false, false, false, false, false,
                                 "CLEAN", Collections.emptyList())));
                 if (refuseAfterWork) throw new IOException("fixture lock changed");
@@ -156,4 +158,39 @@ public class KanataP7CredentialBridgeAssemblyTest {
                 new KanataP7CredentialBridgeAssembly.Request("wrong", REQUEST.nonce(), BINDING)));
         assertEquals(0, f.acquisitions);
     }
+    @Test public void wrongKekConsumesChallengeAndAnewAttemptStillWorks() throws Exception {
+        Fixture f = new Fixture();
+        var old = f.adapter.beginCurrentCredentialProof(REQUEST);
+        assertThrows(IOException.class, () -> f.adapter.verifyCurrentCredentialProof(
+                REQUEST, old.challengeId(), "99".repeat(32)));
+        assertThrows(IOException.class, () -> f.adapter.verifyCurrentCredentialProof(REQUEST, old.challengeId(), KEK));
+        var retry = f.adapter.beginCurrentCredentialProof(REQUEST);
+        assertTrue(f.adapter.verifyCurrentCredentialProof(REQUEST, retry.challengeId(), KEK).verified());
+    }
+
+    @Test public void refusesSelfReportedOwnerAndGenerationChangeOnVerify() throws Exception {
+        Fixture f = new Fixture();
+        var forgedBinding = new KanataP7ActiveEnvelopeProof.Binding(
+                "rotation-prepare", "forged-owner", 7, 4, "correct-gen", 9, DIGEST);
+        var forged = new KanataP7CredentialBridgeAssembly.Request(
+                KanataP7CredentialBridgeAssembly.PROTOCOL, REQUEST.nonce(), forgedBinding);
+        assertThrows(IOException.class, () -> f.adapter.beginCurrentCredentialProof(forged));
+        assertEquals(0, f.acquisitions);
+        var offer = f.adapter.beginCurrentCredentialProof(REQUEST);
+        f.activeGeneration = "other-gen";
+        assertThrows(IOException.class, () -> f.adapter.verifyCurrentCredentialProof(REQUEST, offer.challengeId(), KEK));
+    }
+
+    @Test public void realWorkerExchangeHasNoPluginMethodRoute() {
+        var workerMethods = Arrays.stream(KanataSqlitePlugin.class.getDeclaredMethods())
+                .filter(method -> java.util.Set.of("captureP7CredentialBinding", "beginP7CredentialProof",
+                        "verifyP7CredentialProof", "cancelP7CredentialProof").contains(method.getName()))
+                .toArray(java.lang.reflect.Method[]::new);
+        assertEquals(4, workerMethods.length);
+        for (var method : workerMethods) {
+            assertTrue(Modifier.isPrivate(method.getModifiers()));
+            assertNull(method.getAnnotation(com.getcapacitor.PluginMethod.class));
+        }
+    }
+
 }

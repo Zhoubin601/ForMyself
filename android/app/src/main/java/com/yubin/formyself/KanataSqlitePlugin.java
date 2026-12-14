@@ -540,6 +540,10 @@ public final class KanataSqlitePlugin extends Plugin {
     private final AtomicLong epoch = new AtomicLong();
     // Shadow proof only: not returned on the bridge, not an Auth identity and not a write permit.
     private final AtomicReference<KanataP7ConnectionOwnerPin> p7ConnectionOwner = new AtomicReference<>();
+    // Worker-confined, allocated only by the unregistered, on-demand exchange.
+    private volatile Thread p7VerifiedConnectionThread;
+    private P7CredentialFrame p7CredentialFrame;
+    private KanataP7CredentialBridgeAssembly p7CredentialAssembly;
     private volatile boolean foreground;
     private Challenge challenge;
     private StorageTarget activeTarget;
@@ -1052,7 +1056,12 @@ public final class KanataSqlitePlugin extends Plugin {
     }
 
     private void closeStorage() {
+        p7VerifiedConnectionThread = null;
         invalidateP7ConnectionOwner();
+        if (p7CredentialAssembly != null) {
+            p7CredentialAssembly.invalidate();
+            p7CredentialAssembly = null;
+        }
         challenge = null;
         owner = null;
         ready = creating = false;
@@ -1460,6 +1469,9 @@ public final class KanataSqlitePlugin extends Plugin {
                 front(requestedEpoch, "LEASE_REVOKED");
                 creating = pending.create();
                 owner = new Owner(pending.identity(), requestedEpoch, UUID.randomUUID().toString());
+                if (BuildConfig.KANATA_P7_SYNTHETIC && isP7ExactIsolatedIdentity()) {
+                    p7VerifiedConnectionThread = Thread.currentThread();
+                }
                 return new JSObject().put("lease", owner.lease())
                     .put("activeGenerationId", verifiedTarget.activeGenerationId());
             } catch (Exception | LinkageError failure) {
@@ -2001,15 +2013,103 @@ public final class KanataSqlitePlugin extends Plugin {
         });
     }
 
+    private record P7CredentialFrame(File root, KanataDurableTxControl.AuthoritativeState head,
+            KanataP7ConnectionOwnerPin pin, long epoch, AdmissionManager.OperationLease operationLease,
+            boolean cleanRoute, long controlLockDevice, long controlLockInode) {}
+
+    @FunctionalInterface
+    private interface P7CredentialWork<T> {
+        T run(P7CredentialFrame frame) throws Exception;
+    }
+
+    private KanataP7CredentialBridgeAssembly.Scope requireCurrentP7CredentialScope(P7CredentialFrame frame)
+            throws IOException {
+        require(frame != null && p7ConnectionOwner.get() == frame.pin(), "LEASE_REVOKED");
+        var scope = frame.pin().requireCurrent(true,
+                p7OwnerLiveUnderVerifiedLock(frame.epoch(), frame.operationLease(), frame.cleanRoute(),
+                        frame.controlLockDevice(), frame.controlLockInode()), frame.head());
+        return new KanataP7CredentialBridgeAssembly.Scope(scope.ownerId(), scope.sessionRevision(),
+                scope.connectionLeaseId(), scope.lifecycleEpoch(), scope.admissionEpoch());
+    }
+
+    /**
+     * The adapter uses the single, already-held native lock. It is not a second control probe
+     * and it cannot use a caller-supplied owner, synthetic verifier or legacy storage.
+     */
+    private KanataP7CredentialBridgeAssembly p7CredentialExchangeUnderVerifiedWorkerLock() {
+        require(p7CredentialFrame != null, "P7_ACTIVE_CREDENTIAL_REJECTED");
+        if (p7CredentialAssembly == null) {
+            p7CredentialAssembly = new KanataP7CredentialBridgeAssembly(
+                    new KanataP7CredentialBridgeAssembly.NativeGuard() {
+                        @Override public KanataP7CredentialBridgeAssembly.Scope requireCurrent() throws IOException {
+                            return requireCurrentP7CredentialScope(p7CredentialFrame);
+                        }
+                        @Override public boolean routeAndInventoryVerified(File root,
+                                KanataDurableTxControl.AuthoritativeState state) {
+                            var frame = p7CredentialFrame;
+                            return frame != null && frame.cleanRoute() && frame.root().equals(root)
+                                    && frame.head() == state;
+                        }
+                    },
+                    new KanataP7CredentialBridgeAssembly.Authority() {
+                        @Override public <T> T readLocked(KanataP7CredentialBridgeAssembly.LockedWork<T> work)
+                                throws Exception {
+                            var frame = p7CredentialFrame;
+                            requireCurrentP7CredentialScope(frame);
+                            return work.run(frame.root(), frame.head());
+                        }
+                    }, SystemClock::elapsedRealtime);
+        }
+        return p7CredentialAssembly;
+    }
+
+    // These four methods are private on purpose. No PluginMethod, JS registration, UI or
+    // Auth/Vault/write access is introduced. A future route must dispatch on the same worker.
+    private KanataP7ActiveEnvelopeProof.Binding captureP7CredentialBinding(PluginCall connectionCall,
+            long epoch, AdmissionManager.OperationLease opLease, String purpose) {
+        return withP7CredentialWorkerLease(connectionCall, epoch, opLease,
+                frame -> frame.pin().describe(true, p7OwnerLiveUnderVerifiedLock(epoch, opLease, frame.cleanRoute(),
+                        frame.controlLockDevice(), frame.controlLockInode()), frame.head(), purpose));
+    }
+
+    private KanataP7CredentialBridgeAssembly.Offer beginP7CredentialProof(PluginCall connectionCall, long epoch,
+            AdmissionManager.OperationLease opLease, KanataP7CredentialBridgeAssembly.Request request) {
+        return withP7CredentialWorkerLease(connectionCall, epoch, opLease,
+                ignored -> p7CredentialExchangeUnderVerifiedWorkerLock().beginCurrentCredentialProof(request));
+    }
+
+    private KanataP7CredentialBridgeAssembly.Verified verifyP7CredentialProof(PluginCall connectionCall, long epoch,
+            AdmissionManager.OperationLease opLease, KanataP7CredentialBridgeAssembly.Request request,
+            String challengeId, String candidateKekHex) {
+        return withP7CredentialWorkerLease(connectionCall, epoch, opLease,
+                ignored -> p7CredentialExchangeUnderVerifiedWorkerLock().verifyCurrentCredentialProof(
+                        request, challengeId, candidateKekHex));
+    }
+
+    private void cancelP7CredentialProof(PluginCall connectionCall, long epoch,
+            AdmissionManager.OperationLease opLease, KanataP7CredentialBridgeAssembly.Request request,
+            String challengeId) {
+        withP7CredentialWorkerLease(connectionCall, epoch, opLease, ignored -> {
+            if (p7CredentialAssembly != null) p7CredentialAssembly.cancelCurrentCredentialProof(request, challengeId);
+            return null;
+        });
+    }
+
     /**
      * Unregistered, on-demand owner mapping. A future native caller must provide its live
      * operation lease on this SQLite worker, after completeOpen, without holding control.lock.
      * There is intentionally no call from completeOpen or from any exposed bridge.
      */
-    private KanataP7ConnectionOwnerPin.Scope requireVerifiedP7Owner(long requestedEpoch,
-            AdmissionManager.OperationLease opLease) {
+    private <T> T withP7CredentialWorkerLease(PluginCall connectionCall, long requestedEpoch,
+            AdmissionManager.OperationLease opLease, P7CredentialWork<T> work) {
+        // Connection credentials are the existing native-minted SQLite lease plus its
+        // identity/epoch. The proof request's ownerId is not consulted here.
+        require(Thread.currentThread() == p7VerifiedConnectionThread, "P7_ACTIVE_CREDENTIAL_REJECTED");
+        authorize(connectionCall, requestedEpoch);
+        require(p7CredentialFrame == null, "P7_ACTIVE_CREDENTIAL_REJECTED");
         var existingPin = p7ConnectionOwner.get();
         var candidate = existingPin != null ? existingPin : new KanataP7ConnectionOwnerPin();
+        boolean pinEstablished = false;
         try {
             require(isP7ExactIsolatedIdentity(), "NOT_ACTIVATED");
             front(requestedEpoch, "LEASE_REVOKED");
@@ -2027,7 +2127,7 @@ public final class KanataSqlitePlugin extends Plugin {
                         KanataDurableTxControl.FaultInjector.NONE);
                 boolean cleanRoute = isP7LegacyAndRecoveryInventoryClean(getContext()) && activeTarget != null
                         && evaluateP7AdmissionDecision(controlRoot, state, activeTarget.activeGenerationId()).open;
-                var live = p7OwnerLiveUnderVerifiedLock(requestedEpoch, opLease, cleanRoute);
+                var live = p7OwnerLiveUnderVerifiedLock(requestedEpoch, opLease, cleanRoute, lock.dev, lock.ino);
                 if (existingPin == null) {
                     candidate.mintAfterVerifiedOpen(true, live, state);
                     require(p7ConnectionOwner.compareAndSet(null, candidate), "LEASE_REVOKED");
@@ -2035,28 +2135,44 @@ public final class KanataSqlitePlugin extends Plugin {
                 StructStat current = stat(lockPath);
                 require(current != null && OsConstants.S_ISREG(current.st_mode)
                         && current.st_dev == lock.dev && current.st_ino == lock.ino, "STATE_UNKNOWN");
-                var scope = candidate.requireCurrent(true,
-                        p7OwnerLiveUnderVerifiedLock(requestedEpoch, opLease, cleanRoute), state);
-                require(p7ConnectionOwner.get() == candidate, "LEASE_REVOKED");
-                return scope;
+                var frame = new P7CredentialFrame(controlRoot, state, candidate, requestedEpoch, opLease, cleanRoute,
+                        lock.dev, lock.ino);
+                requireCurrentP7CredentialScope(frame);
+                pinEstablished = true;
+                p7CredentialFrame = frame;
+                T result;
+                try {
+                    result = work.run(frame);
+                    requireCurrentP7CredentialScope(frame);
+                    current = stat(lockPath);
+                    require(current != null && OsConstants.S_ISREG(current.st_mode)
+                            && current.st_dev == lock.dev && current.st_ino == lock.ino, "STATE_UNKNOWN");
+                } finally {
+                    p7CredentialFrame = null;
+                }
+                return result;
             }
         } catch (Exception refused) {
+            // An offer may already have been created by work.run() before an outer
+            // scope/inode check denied it. Do not leave any such challenge usable.
+            if (p7CredentialAssembly != null) p7CredentialAssembly.invalidate();
             // Keep any installed, now terminal pin until the connection closes. A failed pin
             // must not mint a fresh identity against the same open connection on a later call.
-            candidate.invalidate();
-            throw new Refusal("P7_NATIVE_OWNER_REJECTED");
+            if (!pinEstablished) candidate.invalidate();
+            throw new Refusal("P7_ACTIVE_CREDENTIAL_REJECTED");
         }
     }
 
     private KanataP7ConnectionOwnerPin.Live p7OwnerLiveUnderVerifiedLock(long requestedEpoch,
-            AdmissionManager.OperationLease opLease, boolean cleanRoute) {
+            AdmissionManager.OperationLease opLease, boolean cleanRoute, long controlLockDevice, long controlLockInode) {
         front(requestedEpoch, "LEASE_REVOKED");
         require(cleanRoute && owner != null && connectionLease != null && opLease != null && ready && !creating
                 && database != null && database.isOpen() && activeTarget != null && activeTarget.authoritative()
                 && transaction == null, "LEASE_REVOKED");
         var snapshot = new KanataP7ConnectionOwnerPin.Incarnation(owner.identity().revision(),
                 owner.identity().generation(), owner.lease(), connectionLease.leaseId, owner.epoch(),
-                connectionLease.acquiredBarrierEpoch, activeTarget.activeGenerationId(), activeTarget.headSequence());
+                connectionLease.acquiredBarrierEpoch, activeTarget.activeGenerationId(), activeTarget.headSequence(),
+                controlLockDevice, controlLockInode);
         return new KanataP7ConnectionOwnerPin.Live(snapshot, epoch.get(), opLease.acquiredBarrierEpoch,
                 foreground, true, !opLease.isReleased(), !connectionLease.isReleased(),
                 ADMISSION.isStillOpenForEpoch(connectionLease.acquiredBarrierEpoch), cleanRoute);
