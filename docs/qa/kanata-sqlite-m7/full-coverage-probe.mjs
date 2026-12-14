@@ -19,13 +19,20 @@ check(location.origin === 'https://localhost' && Capacitor.getPlatform() === 'an
 const recipes = JSON.parse(__M7_FULL_RECIPES__)
 const bridge = registerPlugin('KanataSqlite')
 let trace = null
+let migrationTxnTiming = null
 
 const observedBridge = Object.fromEntries(
   ['prepare', 'unlock', 'begin', 'query', 'execute', 'commit', 'rollback', 'close', 'health', 'completeOpen']
     .map(name => [name, async (...args) => {
-      const value = await bridge[name](...args)
-      if (trace) trace[name] = (trace[name] ?? 0) + 1
-      return value
+      const timings = name === 'commit' ? migrationTxnTiming : null
+      const started = timings ? performance.now() : 0
+      try {
+        const value = await bridge[name](...args)
+        if (trace) trace[name] = (trace[name] ?? 0) + 1
+        return value
+      } finally {
+        if (timings) timings.commitMs += performance.now() - started
+      }
     }]),
 )
 
@@ -833,16 +840,43 @@ const MIGRATOR_NATIVE_PRAGMAS = new Map([
   ['PRAGMA integrity_check', 'SELECT integrity_check FROM pragma_integrity_check'],
 ])
 
-function wrapMigratorOperation(operation) {
+function wrapMigratorOperation(operation, breakdown) {
   return {
-    transaction: action => operation.transaction(tx => action({
-      query: (sql, params = []) => tx.query(MIGRATOR_NATIVE_PRAGMAS.get(sql) ?? sql, params),
-      execute: (sql, params = []) => tx.execute(sql, params),
-    })),
+    async transaction(action) {
+      const sample = { calls: 1, totalMs: 0, queryMs: 0, dataWriteMs: 0, journalWriteMs: 0, commitMs: 0, writes: 0 }
+      let phase = 'setupAndJournal'
+      const start = performance.now()
+      migrationTxnTiming = sample
+      try {
+        return await operation.transaction(tx => action({
+          async query(sql, params = []) {
+            if (sql.includes('FROM data_migrations ORDER BY collection LIMIT 1025')) phase = 'verification'
+            const before = performance.now()
+            try { return await tx.query(MIGRATOR_NATIVE_PRAGMAS.get(sql) ?? sql, params) }
+            finally { sample.queryMs += performance.now() - before }
+          },
+          async execute(sql, params = []) {
+            const journalSql = /^(?:INSERT INTO|UPDATE) data_migrations\b/i.test(sql)
+            if (sql.startsWith('UPDATE data_migrations SET cursor_json=')) phase = 'batchImport'
+            const before = performance.now()
+            try { return await tx.execute(sql, params) }
+            finally {
+              sample[journalSql ? 'journalWriteMs' : 'dataWriteMs'] += performance.now() - before
+              if (!journalSql) sample.writes++
+            }
+          },
+        }))
+      } finally {
+        migrationTxnTiming = null
+        sample.totalMs = performance.now() - start
+        const sums = breakdown[phase] ??= {}
+        for (const [key, value] of Object.entries(sample)) sums[key] = (sums[key] ?? 0) + value
+      }
+    },
   }
 }
 
-// Only the nonformal instrumentation wrapper opts in to this stage signal.
+// Only instrumentation wrappers that opt in read this progress signal.
 function reportM7QaStage(name) {
   if (globalThis.__m7QaStage !== undefined) globalThis.__m7QaStage = name
 }
@@ -891,6 +925,7 @@ export async function group2BatchImportMigrator(scale, round) {
   }
 
   let migResult
+  const breakdown = {}
   let counts
   const t0 = performance.now()
   try {
@@ -898,7 +933,7 @@ export async function group2BatchImportMigrator(scale, round) {
     await candidate.run({ create: true }, async operation => {
       const stopTrace = resetTrace()
       try {
-        const migrator = createKanataDataMigrator({ operation: wrapMigratorOperation(operation), source, syntheticOnly: true, batchSize: 50 })
+        const migrator = createKanataDataMigrator({ operation: wrapMigratorOperation(operation, breakdown), source, syntheticOnly: true, batchSize: 50 })
         reportM7QaStage('migration:import-batches-and-verify')
         migResult = await migrator.migrate(password)
       } finally {
@@ -925,6 +960,8 @@ export async function group2BatchImportMigrator(scale, round) {
       totalMs,
       reopenReadbackMs: performance.now() - tRead0,
       importedMessages: scale,
+      transactionProfile: breakdown,
+      outsideTransactionsMs: Math.max(0, totalMs - Object.values(breakdown).reduce((a, b) => a + b.totalMs, 0)),
       verifiedTableCount: migResult.verifiedTableCount,
       commits: counts.commit ?? 0,
       sourceFingerprint: migResult.sourceFingerprint,

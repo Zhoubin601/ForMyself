@@ -642,7 +642,7 @@ public class KanataM7FullCoverageTest {
             JSONObject migOut, profJson;
             String bundleSha;
             try (KanataM7ProcessProfiler profiler = new KanataM7ProcessProfiler(
-                    new KanataM7ProcessProfiler.SingleDbTarget(db), true)) {
+                    new KanataM7ProcessProfiler.SingleDbTarget(db, true), true)) {
                 try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
                     try {
                         waitForSyntheticPageReady(scenario);
@@ -677,7 +677,7 @@ public class KanataM7FullCoverageTest {
             JSONObject twoOut, profJson;
             String bundleSha;
             try (KanataM7ProcessProfiler profiler = new KanataM7ProcessProfiler(
-                    new KanataM7ProcessProfiler.SingleDbTarget(db), true)) {
+                    new KanataM7ProcessProfiler.SingleDbTarget(db, true), true)) {
                 try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
                     try {
                         waitForSyntheticPageReady(scenario);

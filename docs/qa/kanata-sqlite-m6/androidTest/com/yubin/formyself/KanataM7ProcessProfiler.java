@@ -50,15 +50,42 @@ final class KanataM7ProcessProfiler implements AutoCloseable {
     static final class SingleDbTarget implements SizeTarget {
         private final File dbFile;
         private final File walFile;
+        private final boolean coldCreate;
+        private boolean observedDb;
 
         SingleDbTarget(File dbFile) {
+            this(dbFile, false);
+        }
+
+        SingleDbTarget(File dbFile, boolean coldCreate) {
             this.dbFile = dbFile;
             this.walFile = new File(dbFile.getPath() + "-wal");
+            this.coldCreate = coldCreate;
         }
 
         @Override
         public long[] sampleDbAndWalBytes() throws IOException {
-            return new long[] { regularFileSize(dbFile, false), regularFileSize(walFile, true), 1L };
+            long dbSize;
+            try {
+                dbSize = regularFileSize(dbFile, false);
+            } catch (IOException e) {
+                if (!coldCreate || observedDb || !(e.getCause() instanceof ErrnoException)
+                        || ((ErrnoException) e.getCause()).errno != OsConstants.ENOENT) throw e;
+                // Before a create-mode workload has produced the DB, verify that WAL is also absent.
+                try {
+                    regularFileSize(walFile, false);
+                } catch (IOException walError) {
+                    if (walError.getCause() instanceof ErrnoException
+                            && ((ErrnoException) walError.getCause()).errno == OsConstants.ENOENT) {
+                        return new long[] { 0L, 0L, 0L };
+                    }
+                    throw walError;
+                }
+                // DB may have appeared between the two stats; retry rather than counting a false zero.
+                dbSize = regularFileSize(dbFile, false);
+            }
+            observedDb = true;
+            return new long[] { dbSize, regularFileSize(walFile, true), 1L };
         }
 
         @Override
@@ -501,6 +528,13 @@ final class KanataM7ProcessProfiler implements AutoCloseable {
 
     synchronized JSONObject toJson() throws Exception {
         close();
+        if (sizeTarget instanceof SingleDbTarget) {
+            SingleDbTarget target = (SingleDbTarget) sizeTarget;
+            if (target.coldCreate && (!target.observedDb || dbPeakBytes <= 0L)) {
+                dbSizeMissingSamples++;
+                dbSizeMissingReason = "COLD_CREATE_DB_NEVER_OBSERVED";
+            }
+        }
         List<ProcessRecord> mainList = new ArrayList<>();
         List<ProcessRecord> rendererList = new ArrayList<>();
         for (ProcessRecord rec : records.values()) {
