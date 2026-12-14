@@ -5,7 +5,14 @@ export interface KanataSqliteWriteResult {
   readonly affectedRows: number
 }
 
+export interface KanataSqliteWrite {
+  readonly sql: string
+  readonly parameters: readonly KanataSqlValue[]
+}
+
 export interface KanataSqliteTransaction {
+  /** Apply ordered one-row writes under this transaction; any failure aborts the batch. */
+  executeBatch?(commands: readonly KanataSqliteWrite[]): Promise<{ readonly applied: number }>
   query(sql: string, parameters?: readonly KanataSqlValue[]): Promise<readonly KanataSqlRow[]>
   execute(sql: string, parameters?: readonly KanataSqlValue[]): Promise<KanataSqliteWriteResult>
 }
@@ -58,6 +65,9 @@ export interface KanataSqliteBridge {
   begin(owner: KanataSqliteOwner): Promise<{ transaction: string }>
   query(command: KanataSqliteStatement): Promise<{ rows: readonly KanataSqlRow[] }>
   execute(command: KanataSqliteStatement): Promise<KanataSqliteWriteResult>
+  executeBatch?(command: KanataSqliteCommand & {
+    readonly statements: readonly Pick<KanataSqliteStatement, 'statement' | 'parameters'>[]
+  }): Promise<{ readonly applied: number }>
   commit(command: KanataSqliteCommand): Promise<void>
   rollback(command: KanataSqliteCommand): Promise<void>
   health(owner: KanataSqliteOwner): Promise<KanataSqliteHealth>

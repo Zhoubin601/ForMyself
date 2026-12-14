@@ -1434,7 +1434,10 @@ public final class KanataSqlitePlugin extends Plugin {
     }
 
     private JSONObject statement(PluginCall call, boolean query) throws Exception {
-        String id = call.getString("statement", "");
+        return statement(call.getString("statement", ""), query);
+    }
+
+    private JSONObject statement(String id, boolean query) throws Exception {
         JSONObject entry = catalog().getJSONObject("statements").optJSONObject(id);
         require(entry != null && (ready ? "business" : "schema").equals(entry.optString("phase"))
             && query == "query".equals(entry.optString("mode")), "STATEMENT_DENIED");
@@ -1442,7 +1445,10 @@ public final class KanataSqlitePlugin extends Plugin {
     }
 
     private static Object[] parameters(PluginCall call, int arity) throws Exception {
-        JSONArray values = call.getArray("parameters");
+        return parameters(call.getArray("parameters"), arity);
+    }
+
+    private static Object[] parameters(JSONArray values, int arity) throws Exception {
         require(values != null && values.length() == arity && arity <= 256, "STATEMENT_DENIED");
         Object[] result = new Object[values.length()];
         for (int index = 0; index < result.length; index++) {
@@ -1515,6 +1521,64 @@ public final class KanataSqlitePlugin extends Plugin {
                 profileStatement(call, start, affected);
                 return new JSObject().put("affectedRows", affected);
             } finally { if (!successful) transactionFailed = true; }
+        });
+    }
+
+    // For the isolated migration only. Reuse the live transaction and existing statement whitelist.
+    @PluginMethod public void executeBatch(PluginCall call) {
+        dispatch(call, "executeBatch", "TRANSACTION_FAILED", (requestedEpoch, opLease) -> {
+            authorizeTransaction(call, requestedEpoch);
+            final int maxWrites = 64;
+            final int maxTextUnits = 1024 * 1024;
+            boolean successful = false;
+            Map<String, SQLiteStatement> compiled = new LinkedHashMap<>();
+            try {
+                require(activated() && ready, "STATEMENT_DENIED");
+                verifyPinnedAuthoritativeRoute();
+                JSONArray statements = call.getArray("statements");
+                require(statements != null && statements.length() > 0 && statements.length() <= maxWrites,
+                    "STATEMENT_DENIED");
+                int textUnits = 0;
+                final long start = SystemClock.elapsedRealtimeNanos();
+                for (int row = 0; row < statements.length(); row++) {
+                    front(requestedEpoch, "LEASE_REVOKED");
+                    JSONObject input = statements.getJSONObject(row);
+                    String id = input.getString("statement");
+                    JSONObject entry = statement(id, false);
+                    require(!"ddl".equals(entry.getString("mode")), "STATEMENT_DENIED");
+                    Object[] args = parameters(input.getJSONArray("parameters"), entry.getInt("arity"));
+                    for (Object arg : args) {
+                        if (arg instanceof String text) {
+                            textUnits += text.length();
+                            require(textUnits <= maxTextUnits, "STATEMENT_DENIED");
+                        }
+                    }
+                    SQLiteStatement command = compiled.get(id);
+                    if (command == null) {
+                        command = database.compileStatement(entry.getString("sql"));
+                        compiled.put(id, command);
+                    }
+                    // All placeholders are overwritten, including nulls.
+                    for (int i = 0; i < args.length; i++) bind(command, i + 1, args[i]);
+                    require(command.executeUpdateDelete() == 1, "TRANSACTION_FAILED");
+                }
+                front(requestedEpoch, "LEASE_REVOKED");
+                for (SQLiteStatement command : compiled.values()) command.close();
+                compiled.clear();
+                profileStatement(call, start, statements.length());
+                JSObject result = new JSObject().put("applied", statements.length());
+                successful = true;
+                return result;
+            } finally {
+                try {
+                    // A partially applied batch is never eligible for commit.
+                    for (SQLiteStatement command : compiled.values()) command.close();
+
+                } finally {
+
+                    if (!successful) transactionFailed = true;
+                }
+            }
         });
     }
 

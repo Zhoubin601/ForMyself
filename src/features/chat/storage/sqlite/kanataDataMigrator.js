@@ -12,7 +12,9 @@ import {
 
 const JOURNAL_SELECT = 'SELECT id,target_schema_version,source_fingerprint,collection,cursor_json,imported_count,state,extensions_json\n  FROM data_migrations WHERE id=?'
 const JOURNAL_UPDATE = 'UPDATE data_migrations SET cursor_json=?,imported_count=?,state=?,extensions_json=?\n  WHERE id=? AND source_fingerprint=? AND target_schema_version=? AND cursor_json=? AND imported_count=?'
+const JOURNAL_PAIR_SELECT = JOURNAL_SELECT.replace('WHERE id=?', 'WHERE id IN (?,?)')
 const MANIFEST_COLLECTION = '__manifest__'
+const MIGRATION_VERIFY_PAGE_SIZE = 100
 const PLAN_VERSION = 1
 const MAX_ARCHIVE_PAGE_SIZE = 50
 const TARGET_TABLES_BY_COLLECTION = Object.freeze({
@@ -268,6 +270,50 @@ async function updateFailed(operation, fingerprint, collection, error) {
   } catch { /* A revoked/closed lease leaves the last atomic cursor untouched. */ }
 }
 
+// Match the Android bridge limits. Large individual values keep the original single-write path.
+const MIGRATION_MAX_NATIVE_WRITES = 64
+const MIGRATION_MAX_NATIVE_TEXT_UNITS = 1024 * 1024
+
+/** @param {import('../../../../platform/storage/kanataSqliteTypes').KanataSqliteTransaction} tx */
+async function applyMigrationWrites(tx, commands, manifest, assertCurrent) {
+  const pending = []
+  const executeBatch = tx.executeBatch?.bind(tx)
+  let textUnits = 0
+  const record = command => {
+    if (command.kind === 'insert') recordInsertAndEffects(manifest, command)
+    else recordUpdateEffects(manifest, command)
+  }
+  const flush = async () => {
+    if (!pending.length) return
+    assertCurrent()
+    const expected = pending.length
+    if (!executeBatch) throw fail('KANATA_MIGRATION_TARGET_INVALID')
+    const result = await executeBatch(pending.map(({ sql, values }) => ({ sql, parameters: values })))
+    assertCurrent()
+    need(result?.applied === expected, 'KANATA_MIGRATION_WRITE_CONFLICT')
+    for (const command of pending) record(command)
+    pending.length = 0
+    textUnits = 0
+  }
+  for (const command of commands) {
+    need(command && typeof command.sql === 'string' && Array.isArray(command.values)
+      && typeof command.table === 'string', 'KANATA_MIGRATION_COMMAND_INVALID')
+    need(command.kind === 'insert' || command.kind === 'update', 'KANATA_MIGRATION_COMMAND_INVALID')
+    const units = command.values.reduce((n, value) => n + (typeof value === 'string' ? value.length : 0), 0)
+    if (executeBatch && units <= MIGRATION_MAX_NATIVE_TEXT_UNITS) {
+      if (pending.length === MIGRATION_MAX_NATIVE_WRITES || textUnits + units > MIGRATION_MAX_NATIVE_TEXT_UNITS) await flush()
+      pending.push(command)
+      textUnits += units
+      continue
+    }
+    await flush()
+    const result = await tx.execute(command.sql, command.values)
+    need(result.affectedRows === 1, 'KANATA_MIGRATION_WRITE_CONFLICT')
+    record(command)
+  }
+  await flush()
+}
+
 async function migrateCollection(operation, fingerprint, collection, assertCurrent, batchSize) {
   const id = idFor(fingerprint, collection.name)
   const journal = await operation.transaction(async tx => {
@@ -291,29 +337,18 @@ async function migrateCollection(operation, fingerprint, collection, assertCurre
     need(Array.isArray(commands), 'KANATA_MIGRATION_BATCH_INVALID')
     assertCurrent()
     await operation.transaction(async tx => {
-      const [current] = await tx.query(JOURNAL_SELECT, [id])
+      const manifestId = idFor(fingerprint, MANIFEST_COLLECTION)
+      const rows = await tx.query(JOURNAL_PAIR_SELECT, [id, manifestId])
+      const current = rows.find(row => row.id === id)
       need(current && current.source_fingerprint === fingerprint
         && Number(current.target_schema_version) === KANATA_SCHEMA_VERSION, 'KANATA_MIGRATION_JOURNAL_MISSING')
       const currentCursor = parseObject(current.cursor_json)
       need(equalJson(currentCursor, cursor), 'KANATA_MIGRATION_CONCURRENT')
       need(current.state !== 'complete', 'KANATA_MIGRATION_CONCURRENT')
-      const manifestId = idFor(fingerprint, MANIFEST_COLLECTION)
-      const [manifestRow] = await tx.query(JOURNAL_SELECT, [manifestId])
+      const manifestRow = rows.find(row => row.id === manifestId)
       need(manifestRow && manifestRow.source_fingerprint === fingerprint, 'KANATA_MIGRATION_JOURNAL_MISSING')
       const manifest = parseObject(manifestRow.extensions_json)
-      for (const command of commands) {
-        need(command && typeof command.sql === 'string' && Array.isArray(command.values)
-          && typeof command.table === 'string', 'KANATA_MIGRATION_COMMAND_INVALID')
-        if (command.kind === 'insert') {
-          const result = await tx.execute(command.sql, command.values)
-          need(result.affectedRows === 1, 'KANATA_MIGRATION_WRITE_CONFLICT')
-          recordInsertAndEffects(manifest, command)
-        } else if (command.kind === 'update') {
-          const result = await tx.execute(command.sql, command.values)
-          need(result.affectedRows === 1, 'KANATA_MIGRATION_WRITE_CONFLICT')
-          recordUpdateEffects(manifest, command)
-        } else throw fail('KANATA_MIGRATION_COMMAND_INVALID')
-      }
+      await applyMigrationWrites(tx, commands, manifest, assertCurrent)
       const nextCount = Number(current.imported_count) + batch.items.length
       need(Number.isSafeInteger(nextCount) && (batch.done
         ? nextCount === collection.expectedCount : nextCount <= collection.expectedCount),
@@ -349,13 +384,13 @@ async function verifyTableDigest(tx, table, stat) {
   let after = -1, count = 0, digest = digestSeed(table, stat.columns)
   while (true) {
     const rows = await tx.query('SELECT rowid AS __rowid,' + stat.columns.join(',') + ' FROM ' + table
-      + ' WHERE rowid>? ORDER BY rowid LIMIT 50', [after])
+      + ' WHERE rowid>? ORDER BY rowid LIMIT ' + MIGRATION_VERIFY_PAGE_SIZE, [after])
     for (const row of rows) {
       count++
       digest = sha256Text(digest + JSON.stringify(stat.columns.map(column => row[column])))
       after = Number(row.__rowid)
     }
-    if (rows.length < 50) break
+    if (rows.length < MIGRATION_VERIFY_PAGE_SIZE) break
   }
   need(count === stat.count && digest === stat.digest, 'KANATA_MIGRATION_TABLE_HASH_MISMATCH')
   return { count, digest }

@@ -19,13 +19,20 @@ check(location.origin === 'https://localhost' && Capacitor.getPlatform() === 'an
 const recipes = JSON.parse(__M7_FULL_RECIPES__)
 const bridge = registerPlugin('KanataSqlite')
 let trace = null
+let migrationTxnTiming = null
 
 const observedBridge = Object.fromEntries(
-  ['prepare', 'unlock', 'begin', 'query', 'execute', 'commit', 'rollback', 'close', 'health', 'completeOpen']
+  ['prepare', 'unlock', 'begin', 'query', 'execute', 'executeBatch', 'commit', 'rollback', 'close', 'health', 'completeOpen']
     .map(name => [name, async (...args) => {
-      const value = await bridge[name](...args)
-      if (trace) trace[name] = (trace[name] ?? 0) + 1
-      return value
+      const timings = name === 'commit' ? migrationTxnTiming : null
+      const started = timings ? performance.now() : 0
+      try {
+        const value = await bridge[name](...args)
+        if (trace) trace[name] = (trace[name] ?? 0) + 1
+        return value
+      } finally {
+        if (timings) timings.commitMs += performance.now() - started
+      }
     }]),
 )
 
@@ -833,16 +840,60 @@ const MIGRATOR_NATIVE_PRAGMAS = new Map([
   ['PRAGMA integrity_check', 'SELECT integrity_check FROM pragma_integrity_check'],
 ])
 
-function wrapMigratorOperation(operation) {
+function wrapMigratorOperation(operation, breakdown) {
   return {
-    transaction: action => operation.transaction(tx => action({
-      query: (sql, params = []) => tx.query(MIGRATOR_NATIVE_PRAGMAS.get(sql) ?? sql, params),
-      execute: (sql, params = []) => tx.execute(sql, params),
-    })),
+    async transaction(action) {
+      const sample = { calls: 1, totalMs: 0, queryMs: 0, dataWriteMs: 0, journalWriteMs: 0, commitMs: 0, writes: 0 }
+      let phase = 'setupAndJournal'
+      const start = performance.now()
+      migrationTxnTiming = sample
+      try {
+        return await operation.transaction(tx => action({
+          async query(sql, params = []) {
+            if (sql.includes('FROM data_migrations ORDER BY collection LIMIT 1025')) phase = 'verification'
+            const before = performance.now()
+            try { return await tx.query(MIGRATOR_NATIVE_PRAGMAS.get(sql) ?? sql, params) }
+            finally { sample.queryMs += performance.now() - before }
+          },
+          async execute(sql, params = []) {
+            const journalSql = /^(?:INSERT INTO|UPDATE) data_migrations\b/i.test(sql)
+            if (sql.startsWith('UPDATE data_migrations SET cursor_json=')) phase = 'batchImport'
+            const before = performance.now()
+            try { return await tx.execute(sql, params) }
+            finally {
+              sample[journalSql ? 'journalWriteMs' : 'dataWriteMs'] += performance.now() - before
+              if (!journalSql) sample.writes++
+            }
+          },
+          ...(tx.executeBatch ? {
+            async executeBatch(commands) {
+              const before = performance.now()
+              try { return await tx.executeBatch(commands) }
+              finally {
+                sample.dataWriteMs += performance.now() - before
+                sample.writes += commands.length
+                sample.nativeBatchCalls = (sample.nativeBatchCalls ?? 0) + 1
+              }
+            },
+          } : {}),
+        }))
+      } finally {
+        migrationTxnTiming = null
+        sample.totalMs = performance.now() - start
+        const sums = breakdown[phase] ??= {}
+        for (const [key, value] of Object.entries(sample)) sums[key] = (sums[key] ?? 0) + value
+      }
+    },
   }
 }
 
-export async function group2BatchImportMigrator(scale, round) {
+// Only instrumentation wrappers that opt in read this progress signal.
+function reportM7QaStage(name) {
+  if (globalThis.__m7QaStage !== undefined) globalThis.__m7QaStage = name
+}
+
+export async function group2BatchImportMigrator(scale, round, rollbackProbe = false) {
+  reportM7QaStage('migration:fixture-and-auth')
   check([1000, 10000, 100000].includes(scale), 'MIGRATOR_SCALE')
   const baseData = JSON.parse(recipes.migratorBaseJson)
   const w0 = baseData.worlds[0].id
@@ -885,13 +936,48 @@ export async function group2BatchImportMigrator(scale, round) {
   }
 
   let migResult
+  let rollbackVerified = false
+  const breakdown = {}
   let counts
   const t0 = performance.now()
   try {
-    await candidate.run({ create: true }, async operation => {
+    if (rollbackProbe) {
+      let injected = false
+      let rejected = false
+      try {
+        await candidate.run({ create: true }, operation => {
+          const wrapped = {
+            transaction: action => operation.transaction(tx => action({
+              ...tx,
+              query: (sql, params) => tx.query(MIGRATOR_NATIVE_PRAGMAS.get(sql) ?? sql, params),
+              async executeBatch(commands) {
+                const message = commands.find(item => item.sql.startsWith('INSERT INTO messages('))
+                if (message && !injected) {
+                  injected = true
+                  return tx.executeBatch([message, message])
+                }
+                return tx.executeBatch(commands)
+              },
+            })),
+          }
+          return createKanataDataMigrator({ operation: wrapped, source, syntheticOnly: true, batchSize: 50 }).migrate(password)
+        })
+      } catch (error) {
+        rejected = error?.code === 'KANATA_SQLITE_TRANSACTION_FAILED'
+      }
+      check(injected && rejected, 'NATIVE_BATCH_DUPLICATE_NOT_REJECTED')
+      await candidate.release()
+      await candidate.withRepositories({}, async mRepo => {
+        check(await mRepo.count({ worldId: w0, conversationId: c0 }) === 0, 'NATIVE_BATCH_PARTIAL_ROWS')
+      })
+      rollbackVerified = true
+    }
+    reportM7QaStage('migration:mount-and-import')
+    await candidate.run({ create: !rollbackProbe }, async operation => {
       const stopTrace = resetTrace()
       try {
-        const migrator = createKanataDataMigrator({ operation: wrapMigratorOperation(operation), source, syntheticOnly: true, batchSize: 50 })
+        const migrator = createKanataDataMigrator({ operation: wrapMigratorOperation(operation, breakdown), source, syntheticOnly: true, batchSize: 50 })
+        reportM7QaStage('migration:import-batches-and-verify')
         migResult = await migrator.migrate(password)
       } finally {
         counts = stopTrace()
@@ -900,6 +986,7 @@ export async function group2BatchImportMigrator(scale, round) {
     const totalMs = performance.now() - t0
     check(migResult?.status === 'complete' && migResult.counts.messages === scale, 'MIG_COMPLETE_COUNT')
 
+    reportM7QaStage('migration:reopen-readback')
     const tRead0 = performance.now()
     await candidate.release()
     await candidate.withRepositories({}, async mRepo => {
@@ -916,17 +1003,22 @@ export async function group2BatchImportMigrator(scale, round) {
       totalMs,
       reopenReadbackMs: performance.now() - tRead0,
       importedMessages: scale,
+      transactionProfile: breakdown,
+      outsideTransactionsMs: Math.max(0, totalMs - Object.values(breakdown).reduce((a, b) => a + b.totalMs, 0)),
       verifiedTableCount: migResult.verifiedTableCount,
       commits: counts.commit ?? 0,
       sourceFingerprint: migResult.sourceFingerprint,
+      ...(rollbackProbe ? { rollbackVerified } : {}),
     }
   } finally {
+    reportM7QaStage('migration:dispose')
     await candidate.dispose()
     auth.lockApp()
   }
 }
 
 export async function group2TwoPopulatedWorldsIsolation(perWorldCount, round) {
+  reportM7QaStage('isolation:fixture-and-auth')
   const recipe = JSON.parse(recipes[perWorldCount].recipeJson)
   const pinia = createPinia()
   setActivePinia(pinia)
@@ -944,12 +1036,15 @@ export async function group2TwoPopulatedWorldsIsolation(perWorldCount, round) {
   const w1Id = w1Scope.worldId
   const w2Id = w2Scope.worldId
   try {
+    reportM7QaStage('isolation:prepare-schema')
     await candidate.run({ create: true }, op => op.transaction(async tx => {
       for (const { sql, parameters } of recipe.commands) await tx.execute(sql, parameters)
     }))
     // Populate BOTH World 1 and World 2 equally without altering the frozen Capacity recipe!
     await candidate.run({}, async op => {
+      reportM7QaStage('isolation:seed-world-1')
       const s1 = await op.transaction(tx => tx.execute(recipe.growthSeedSql, recipe.seedArgs))
+      reportM7QaStage('isolation:seed-world-2')
       const s2 = await op.transaction(tx => tx.execute(recipe.growthSeedSql, [
         perWorldCount, w2Scope.conversationId, w2Scope.worldId, w2Scope.conversationId, recipe.otherWorldSenderId,
       ]))
@@ -964,11 +1059,13 @@ export async function group2TwoPopulatedWorldsIsolation(perWorldCount, round) {
         status: 'complete', turnId: 'w2-turn', batchId: 'w2-batch',
       })
     })
+    reportM7QaStage('isolation:check-world-2-before')
     const w2CountBefore = await candidate.withRepositories({}, m => m.count(w2Scope))
     const w2RecentBefore = await candidate.withRepositories({}, m => m.recent(w2Scope, 50))
     const w2SearchBefore = await candidate.withRepositories({}, m => m.searchHistory(w2Scope, `M7跨世界隔离探针 #${round}`))
     check(w2CountBefore === perWorldCount + 1 && w2SearchBefore.messages.length === 1, '2W_W2_BEFORE')
 
+    reportM7QaStage('isolation:mutate-world-1')
     // Perform mixed mutations on World 1 ONLY
     const t0 = performance.now()
     await candidate.withRepositories({}, async m => {
@@ -994,6 +1091,7 @@ export async function group2TwoPopulatedWorldsIsolation(perWorldCount, round) {
     })
     const totalMs = performance.now() - t0
 
+    reportM7QaStage('isolation:reopen-and-verify')
     await candidate.release()
     await candidate.withRepositories({}, async m => {
       const w2CountAfter = await m.count(w2Scope)
@@ -1014,6 +1112,7 @@ export async function group2TwoPopulatedWorldsIsolation(perWorldCount, round) {
       isolationVerified: true,
     }
   } finally {
+    reportM7QaStage('isolation:dispose')
     await candidate.dispose()
     auth.lockApp()
   }

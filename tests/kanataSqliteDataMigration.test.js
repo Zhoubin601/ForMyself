@@ -9,10 +9,10 @@ import { createKanataDataMigrator } from '../src/features/chat/storage/sqlite/ka
 import { KANATA_MIGRATION_TABLES } from '../src/features/chat/storage/sqlite/kanataDataMigrationRows.js'
 import { kanataSqliteFixture } from './helpers/kanataSqliteFixture.js'
 
-function targetHarness(t) {
+function targetHarness(t, batchEnabled = false) {
   const db = new DatabaseSync(':memory:')
   db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=50')
-  const control = { failMessageAt: 0, messageInserts: 0, failFinalVerification: false }
+  const control = { failMessageAt: 0, messageInserts: 0, failFinalVerification: false, batchCalls: 0 }
   const operation = {
     async transaction(action) {
       db.exec('BEGIN IMMEDIATE')
@@ -34,6 +34,13 @@ function targetHarness(t) {
           }
           return { affectedRows: Number(db.prepare(sql).run(...parameters).changes) }
         },
+      }
+      if (batchEnabled) tx.executeBatch = async commands => {
+        control.batchCalls++
+        for (const { sql, parameters } of commands) {
+          if ((await tx.execute(sql, parameters)).affectedRows !== 1) throw new Error('unexpected affected rows')
+        }
+        return { applied: commands.length }
       }
       try {
         const result = await action(tx)
@@ -174,8 +181,8 @@ test('M5-01 synthetic archive migration is read-only at source, batched, journal
   assert.equal(JSON.stringify(fixture.data), fixture.before)
 })
 
-test('M5-02 failed batch rolls back every row and resumes from the last committed cursor', async t => {
-  const target = targetHarness(t)
+test('M5-02 failed native-style batch rolls back every row and resumes from the last committed cursor', async t => {
+  const target = targetHarness(t, true)
   await migrateSchema(target.operation)
   const fixture = syntheticSource()
   const migrator = createKanataDataMigrator({
@@ -183,6 +190,7 @@ test('M5-02 failed batch rolls back every row and resumes from the last committe
   })
   target.control.failMessageAt = 2
   await assert.rejects(migrator.migrate('synthetic-only-password'), error => error.message === 'synthetic batch interruption')
+  assert.ok(target.control.batchCalls > 0)
   assert.equal(count(target.db, 'messages'), 0)
   assert.equal(count(target.db, 'archived_message_marks'), 0)
   assert.equal(count(target.db, 'message_life_sources'), 0)
