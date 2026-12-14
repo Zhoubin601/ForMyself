@@ -10,8 +10,12 @@ import { chromium } from 'playwright-core'
 const pkg = 'com.yubin.formyself.p7qa'
 const serial = process.argv[2]
 const appHost = url => {
-  const item = new URL(url)
-  return ['http:', 'https:'].includes(item.protocol) && item.host === 'localhost'
+  try {
+    const item = new URL(url)
+    return ['http:', 'https:'].includes(item.protocol) && item.host === 'localhost'
+  } catch {
+    return false
+  }
 }
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -27,10 +31,13 @@ const receipts = { scope: 'synthetic-android-ui-smoke', stages: [] }
 const isApi34 = await call('shell', 'getprop', 'ro.build.version.sdk') === '34'
 assert.ok(isApi34 && await call('shell', 'getprop', 'ro.kernel.qemu') === '1')
 
+let detail = 'stage-entry'
 async function attach() {
+  detail = 'start-app-activity'
   await call('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP')
   await call('shell', 'wm', 'dismiss-keyguard')
   await call('shell', 'am', 'start', '-n', pkg + '/com.yubin.formyself.MainActivity')
+  detail = 'wait-for-webview-socket'
   let pid = ''
   for (let i = 0; i < 90; i += 1) {
     pid = await call('shell', 'pidof', pkg).catch(() => '')
@@ -42,16 +49,27 @@ async function attach() {
     await pause(500)
   }
   assert.match(pid, /^\d+$/)
+  detail = 'forward-webview-socket'
   const port = await call('forward', 'tcp:0', 'localabstract:webview_devtools_remote_' + pid)
   assert.match(port, /^\d+$/)
   const view = { port, browser: null }
   views.push(view)
+  detail = 'connect-webview-cdp'
   view.browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, { noDefaults: true, timeout: 20_000 })
-  const pages = view.browser.contexts().flatMap(context => context.pages())
-  const page = pages.find(candidate => appHost(candidate.url()))
+  detail = 'wait-for-local-webview-navigation'
+  // CDP can attach while the freshly started WebView is still on about:blank.
+  // Only select the actual localhost app after it navigates, never an arbitrary page.
+  let page
+  for (let i = 0; i < 80; i += 1) {
+    page = view.browser.contexts().flatMap(context => context.pages())
+      .find(candidate => !candidate.isClosed() && appHost(candidate.url()))
+    if (page) break
+    await pause(250)
+  }
   assert.ok(page, 'Exact local WebView page not found')
   page.setDefaultTimeout(45_000)
   await page.route('**/*', route => appHost(route.request().url()) ? route.continue() : route.abort())
+  detail = 'verify-native-package'
   await page.waitForFunction(() => typeof window.Capacitor?.Plugins?.App?.getInfo === 'function')
   assert.equal(await page.evaluate(async () => (await window.Capacitor.Plugins.App.getInfo()).id), pkg)
   return page
@@ -68,15 +86,18 @@ async function stop() {
 }
 
 async function openChat(page, password, fresh) {
+  detail = fresh ? 'initialize-master-password' : 'unlock-existing-app'
   const input = page.getByPlaceholder('输入主密码', { exact: true })
   if (fresh) await page.getByText('第一次见面，请配置安全主密码', { exact: true }).waitFor()
   await input.fill(password)
   await page.getByRole('button', { name: fresh ? '初始化并进入' : '解锁进入', exact: true }).click()
   await input.waitFor({ state: 'hidden' })
+  detail = 'open-kanata-navigation'
   await page.getByRole('button', { name: '打开导航菜单', exact: true }).click()
   await page.locator('.drawer [role="button"]').filter({ hasText: '彼方' }).click()
   const container = page.locator('[data-test="kanata-p7-sqlite-view"]')
   await container.waitFor()
+  detail = 'verify-sqlite-authority'
   const nonce = 'p7-ci-' + randomUUID()
   const proved = await page.evaluate(async nonce => {
     const value = await window.Capacitor.Plugins.KanataRuntimeCapability.handshake({ nonce })
@@ -89,6 +110,7 @@ async function openChat(page, password, fresh) {
 }
 
 async function openFixture(container) {
+  detail = 'select-fixture-world-and-conversation'
   await container.getByRole('button', { name: 'P7 Send QA World', exact: true }).click()
   await container.getByRole('button', { name: 'P7 Send QA Conversation', exact: true }).click()
   return container.getByRole('list', { name: '最近消息', exact: true })
@@ -117,7 +139,9 @@ try {
   page = await attach()
   container = await openChat(page, password, false)
   let messages = await openFixture(container)
+  detail = 'verify-empty-conversation'
   assert.equal(await messages.locator('li').count(), 0)
+  detail = 'click-send-and-read-source'
   await container.locator('[data-test="kanata-p7-send-textarea"]').fill(marker)
   await container.locator('[data-test="kanata-p7-send-submit"]').click()
   await messages.getByText(marker, { exact: true }).waitFor()
@@ -128,6 +152,7 @@ try {
   page = await attach()
   container = await openChat(page, password, false)
   messages = await openFixture(container)
+  detail = 'verify-persisted-source'
   await messages.getByText(marker, { exact: true }).waitFor()
   assert.equal(await messages.getByText(marker, { exact: true }).count(), 1)
   receipts.stages.push(stage)
@@ -137,6 +162,7 @@ try {
   // Publish only fixed stage names, never raw messages, synthetic keys or content.
   receipts.result = 'failed'
   receipts.failedStage = stage
+  receipts.failedDetail = detail
   process.exitCode = 1
 } finally {
   await stop().catch(() => { process.exitCode = 1; receipts.cleanup = 'process-stop-failed' })
