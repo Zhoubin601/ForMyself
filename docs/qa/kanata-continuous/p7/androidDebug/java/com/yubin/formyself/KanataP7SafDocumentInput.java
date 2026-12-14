@@ -15,25 +15,22 @@ import java.util.Objects;
 
 /**
  * Native-only one-shot SAF input for a future P7 restore reader. The owner launches
- * this intent through its own activity-result dispatcher; call openResult only for
+ * this intent through its own activity-result dispatcher; call inspectKpb1HeaderResult only for
  * that outstanding picker and never for intents supplied through a Capacitor method.
- * No URI is returned to JS or persisted. No package profile or byte ceiling is frozen here.
+ * No URI is returned to JS or persisted. This selection is for a 64-byte probe, not restore.
  */
 final class KanataP7SafDocumentInput {
     private static final String PACKAGE = "com.yubin.formyself.p7qa";
     private final Context context;
-    private final long approvedMaxBytes;
     private final KanataP7BoundedDocumentInput.OwnerGuard guard;
     private boolean launched;
     private boolean finished;
 
-    KanataP7SafDocumentInput(Context context, long approvedMaxBytes,
+    KanataP7SafDocumentInput(Context context,
                              KanataP7BoundedDocumentInput.OwnerGuard guard) {
         this.context = Objects.requireNonNull(context);
         this.guard = Objects.requireNonNull(guard);
         if (!PACKAGE.equals(context.getPackageName())) throw new IllegalArgumentException("P7_SAF_WRONG_PACKAGE");
-        if (approvedMaxBytes <= 0) throw new IllegalArgumentException("P7_DOCUMENT_LIMIT_REQUIRED");
-        this.approvedMaxBytes = approvedMaxBytes;
     }
 
     synchronized Intent createPickerIntent() throws IOException {
@@ -48,8 +45,16 @@ final class KanataP7SafDocumentInput {
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
     }
 
-    /** Return null for user cancellation; on success caller owns and must close the stream. */
-    synchronized InputStream openResult(int resultCode, Intent result) throws IOException {
+    /** The owned callback runs this on a worker; no provider URI or stream survives it. */
+    KanataKpb1PublicHeaderAdmission.Rejection inspectKpb1HeaderResult(int resultCode, Intent result)
+            throws IOException {
+        InputStream selected = openResult(resultCode, result);
+        return selected == null ? KanataKpb1PublicHeaderAdmission.Rejection.CANCELLED
+            : KanataKpb1PublicHeaderAdmission.inspectAndClose(selected);
+    }
+
+    /** Return null for cancellation, or transfer ownership exclusively to the header probe. */
+    private synchronized InputStream openResult(int resultCode, Intent result) throws IOException {
         if (!launched || finished) throw new IOException("P7_SAF_NO_PENDING_SELECTION");
         finished = true;
         if (resultCode == Activity.RESULT_CANCELED) return null;
@@ -74,7 +79,7 @@ final class KanataP7SafDocumentInput {
             opened = context.getContentResolver().openInputStream(uri);
             if (opened == null) throw new IOException("P7_SAF_DOCUMENT_UNAVAILABLE");
             guard.assertCurrent();
-            return new KanataP7BoundedDocumentInput(opened, approvedMaxBytes, guard);
+            return new KanataP7BoundedDocumentInput(opened, KanataKpb1PublicHeaderAdmission.HEADER_BYTES, guard);
         } catch (IOException | RuntimeException ignored) {
             if (opened != null) {
                 try { opened.close(); } catch (IOException | RuntimeException closeIgnored) { /* Not returned. */ }
