@@ -40,6 +40,33 @@ export function afterNextPaint() {
   })
 }
 
+/**
+ * Give pressed/busy UI a chance to render without making the user action
+ * depend on a frame that a suspended or headless WebView may never deliver.
+ */
+export function afterInteractivePaint(maxWaitMs = 200) {
+  return new Promise(resolve => {
+    if (typeof globalThis.requestAnimationFrame !== 'function') {
+      setTimeout(resolve, 0)
+      return
+    }
+    let finished = false
+    let frame
+    const complete = fromFrame => {
+      if (finished) return
+      finished = true
+      clearTimeout(deadline)
+      if (!fromFrame && frame !== undefined && typeof globalThis.cancelAnimationFrame === 'function') {
+        try { globalThis.cancelAnimationFrame(frame) } catch { /* Optional cleanup only. */ }
+      }
+      resolve()
+    }
+    const deadline = setTimeout(() => complete(false), maxWaitMs)
+    try { frame = globalThis.requestAnimationFrame(() => complete(true)) }
+    catch { complete(false) }
+  })
+}
+
 export function afterTwoPaints(callback) {
   afterNextPaint().then(afterNextPaint).then(callback)
 }

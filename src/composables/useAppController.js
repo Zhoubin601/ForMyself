@@ -32,7 +32,7 @@ import { refreshHomeWidget } from '../services/homeWidget'
 import { syncScheduleNotifications } from '../features/schedule/scheduleNotificationService'
 import { appAlert, appToast } from '../services/uiFeedback'
 import { dispatchBackAction } from '../services/backNavigation'
-import { afterNextPaint, afterTwoPaints, markAppPerformance, measureAppPerformance } from '../services/appPerformance.js'
+import { afterInteractivePaint, afterNextPaint, afterTwoPaints, markAppPerformance, measureAppPerformance } from '../services/appPerformance.js'
 import { notifyBackupCapabilityResume, probeBackupRuntimeCapability } from '../platform/runtime/backupCapabilityProbe.js'
 
 export function useAppController() {
@@ -488,9 +488,10 @@ export function useAppController() {
     if (isUnlocking.value) return false
     isUnlocking.value = true
     markAppPerformance('unlock:start')
-    await nextTick()
-    await afterNextPaint()
     try {
+      await nextTick()
+      await afterInteractivePaint()
+      markAppPerformance('unlock:action-start')
       const ok = await action()
       markAppPerformance('unlock:verified')
       measureAppPerformance('unlock:verify', 'unlock:start', 'unlock:verified')

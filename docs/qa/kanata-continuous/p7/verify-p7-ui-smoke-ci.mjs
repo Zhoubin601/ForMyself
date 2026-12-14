@@ -234,6 +234,10 @@ try {
         lockForm: Boolean(lock?.getClientRects().length),
         navigation: Boolean(document.querySelector('[aria-label="打开导航菜单"]')?.getClientRects().length),
         passwordRejection: Boolean(document.body?.textContent?.includes('密码验证未通过')),
+        unlocking: Boolean(document.querySelector('.unlock-spinner')?.getClientRects().length),
+        unlockStarted: performance.getEntriesByName('unlock:start', 'mark').length > 0,
+        unlockActionStarted: performance.getEntriesByName('unlock:action-start', 'mark').length > 0,
+        unlockVerified: performance.getEntriesByName('unlock:verified', 'mark').length > 0,
       }
     }).catch(() => null)
     receipts.auth = await Promise.race([capture, pause(1000).then(() => null)])
