@@ -73,6 +73,7 @@ jobs:
           --tests com.yubin.formyself.KanataKpb1PublicHeaderAdmissionTest
           --tests com.yubin.formyself.KanataKpb1FrameHeaderTest
           --tests com.yubin.formyself.KanataP7CapacitySnapshotTest
+          --tests com.yubin.formyself.KanataP7CapacityAdmissionTest
           :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Allow KVM on the ephemeral GitHub runner
         run: |

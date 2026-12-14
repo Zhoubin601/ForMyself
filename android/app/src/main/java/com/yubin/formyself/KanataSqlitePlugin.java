@@ -36,7 +36,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Future;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -90,6 +92,7 @@ public final class KanataSqlitePlugin extends Plugin {
 
         private AdmissionState state = AdmissionState.UNINITIALIZED;
         private long barrierEpoch = 0L;
+        private long operationSerial;
         private final Map<String, OperationLease> activeOperations = new LinkedHashMap<>();
         private final Map<String, ConnectionLease> activeConnections = new LinkedHashMap<>();
         private final Map<String, TransactionLease> activeTransactions = new LinkedHashMap<>();
@@ -100,7 +103,10 @@ public final class KanataSqlitePlugin extends Plugin {
             public final long acquiredBarrierEpoch;
             private final AtomicBoolean released = new AtomicBoolean(false);
 
-            private OperationLease(String leaseId, String operationName, long acquiredBarrierEpoch) {
+            private final long serial;
+
+            private OperationLease(String leaseId, String operationName, long acquiredBarrierEpoch, long serial) {
+                this.serial = serial;
                 this.leaseId = leaseId;
                 this.operationName = operationName;
                 this.acquiredBarrierEpoch = acquiredBarrierEpoch;
@@ -262,10 +268,7 @@ public final class KanataSqlitePlugin extends Plugin {
                 if (state != AdmissionState.OPEN) {
                     return null;
                 }
-                String leaseId = "op-" + UUID.randomUUID();
-                OperationLease lease = new OperationLease(leaseId, operationName, barrierEpoch);
-                activeOperations.put(leaseId, lease);
-                return lease;
+                return addOperationLocked(operationName);
             } finally {
                 stateLock.unlock();
             }
@@ -294,6 +297,38 @@ public final class KanataSqlitePlugin extends Plugin {
                 ConnectionLease lease = new ConnectionLease(leaseId, acquiredBarrierEpoch);
                 activeConnections.put(leaseId, lease);
                 return lease;
+            } finally {
+                stateLock.unlock();
+            }
+        }
+
+        private OperationLease addOperationLocked(String name) {
+            String id = "op-" + UUID.randomUUID();
+            OperationLease lease = new OperationLease(id, name, barrierEpoch, ++operationSerial);
+            activeOperations.put(id, lease);
+            return lease;
+        }
+
+        OperationLease tryBorrowCapacityObservation() {
+            stateLock.lock();
+            try {
+                if (state != AdmissionState.OPEN || !activeOperations.isEmpty()
+                        || activeConnections.size() != 1 || !activeTransactions.isEmpty()) return null;
+                return addOperationLocked("p7-capacity-advisory");
+            } finally {
+                stateLock.unlock();
+            }
+        }
+
+        boolean retainsCapacityObservation(OperationLease op, ConnectionLease conn) {
+            stateLock.lock();
+            try {
+                return state == AdmissionState.OPEN && op != null && conn != null
+                        && !op.isReleased() && !conn.isReleased()
+                        && op.acquiredBarrierEpoch == barrierEpoch && conn.acquiredBarrierEpoch == barrierEpoch
+                        && op.serial == operationSerial && "p7-capacity-advisory".equals(op.operationName)
+                        && activeOperations.size() == 1 && activeConnections.size() == 1 && activeTransactions.isEmpty()
+                        && activeOperations.get(op.leaseId) == op && activeConnections.get(conn.leaseId) == conn;
             } finally {
                 stateLock.unlock();
             }
@@ -1998,6 +2033,62 @@ public final class KanataSqlitePlugin extends Plugin {
                 throw new Refusal("ROLLBACK_FAILED");
             }
         }
+    }
+
+    /** Native .p7qa diagnostic only. Caller awaits with a timeout off the main thread. */
+    Future<KanataP7CapacitySnapshot.Result> observeP7Capacity() {
+        var unavailable = new KanataP7CapacitySnapshot.Result(KanataP7CapacitySnapshot.State.UNAVAILABLE, null, null);
+        if (!isP7ExactIsolatedIdentity() || !foreground) return CompletableFuture.completedFuture(unavailable);
+        long requestedEpoch = epoch.get();
+        long deadline = SystemClock.elapsedRealtime() + 2000L;
+        var loan = ADMISSION.tryBorrowCapacityObservation();
+        if (loan == null) return CompletableFuture.completedFuture(unavailable);
+        var answer = new CompletableFuture<KanataP7CapacitySnapshot.Result>();
+        try {
+            worker.execute(() -> {
+                var result = unavailable;
+                try {
+                    var retainedOwner = owner;
+                    var retainedConnection = connectionLease;
+                    var retainedTarget = activeTarget;
+                    var retainedDatabase = database;
+                    var retainedCatalog = catalog; // Only the catalog already used by completeOpen.
+                    java.util.function.BooleanSupplier current = () ->
+                            !answer.isCancelled() && SystemClock.elapsedRealtime() <= deadline
+                            && isP7ExactIsolatedIdentity() && Thread.currentThread() == p7VerifiedConnectionThread
+                            && foreground && epoch.get() == requestedEpoch && ready && !creating && !poisoned
+                            && transaction == null && transactionLease == null && !transactionFailed
+                            && challenge == null && p7CredentialFrame == null
+                            && retainedOwner != null && owner == retainedOwner && owner.epoch() == requestedEpoch
+                            && connectionLease == retainedConnection && ADMISSION.retainsCapacityObservation(loan, retainedConnection)
+                            && retainedDatabase != null && retainedDatabase == database && retainedDatabase.isOpen()
+                            && retainedCatalog != null && retainedCatalog == catalog
+                            && retainedTarget != null && retainedTarget == activeTarget && retainedTarget.authoritative()
+                            && foreground && epoch.get() == requestedEpoch;
+                    if (current.getAsBoolean()) {
+                        // Existing generation route from normal completeOpen only; no new authoritative proof.
+                        var generation = retainedTarget.rootDir();
+                        var generations = generation.getParentFile();
+                        var control = generations == null ? null : generations.getParentFile();
+                        if (control != null && "generations".equals(generations.getName())
+                                && generation.getName().equals(retainedTarget.activeGenerationId())
+                                && new File(generation, "kanata.db").equals(retainedTarget.db())) {
+                            var observed = KanataP7CapacityFsSampler.observe(control, retainedTarget.db());
+                            if (current.getAsBoolean()) result = observed;
+                        }
+                    }
+                } catch (RuntimeException | LinkageError refused) {
+                    // Fail closed without returning exception details or file identities.
+                } finally {
+                    loan.release();
+                }
+                answer.complete(result);
+            });
+        } catch (RejectedExecutionException refused) {
+            loan.release();
+            answer.complete(unavailable);
+        }
+        return answer;
     }
 
     @PluginMethod public void health(PluginCall call) {
