@@ -24,6 +24,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
@@ -109,6 +110,112 @@ public class KanataP7SyntheticSafDocumentsUiTest {
                 }
             }
         }
+    }
+
+    @Test public void opensExactReadOnlyPublicHeaderAndRefusesActivation() throws Exception {
+        assertEquals(34, Build.VERSION.SDK_INT);
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Context target = instrumentation.getTargetContext();
+        Context test = instrumentation.getContext();
+        assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        assertEquals("com.yubin.formyself.p7qa", target.getPackageName());
+        assertEquals("com.yubin.formyself.p7qa.test", test.getPackageName());
+        assertEquals(target.getApplicationInfo().uid, Process.myUid());
+        assertNotEquals("Provider must use a different Linux UID", Process.myUid(), test.getApplicationInfo().uid);
+
+        AtomicReference<KanataP7SafDocumentsUiHost> hostRef = new AtomicReference<>();
+        AtomicReference<KanataP7SafDocumentInput> inputRef = new AtomicReference<>();
+        AtomicReference<String> pickerRef = new AtomicReference<>();
+        try (ActivityScenario<KanataP7SafDocumentsUiHost> scenario = ActivityScenario.launch(new Intent(target, KanataP7SafDocumentsUiHost.class))) {
+            scenario.onActivity(host -> {
+                var input = new KanataP7SafDocumentInput(host, () -> {
+                    if (!host.ownerCurrent()) throw new IOException("P7_SAF_TEST_OWNER_CLOSED");
+                });
+                try {
+                    var picker = input.createPickerIntent();
+                    assertEquals(Intent.ACTION_OPEN_DOCUMENT, picker.getAction());
+                    ResolveInfo resolved = host.getPackageManager().resolveActivity(picker, PackageManager.MATCH_DEFAULT_ONLY);
+                    assertNotNull("System open picker must resolve", resolved);
+                    assertNotNull("System open picker activity missing", resolved.activityInfo);
+                    String pkg = resolved.activityInfo.packageName;
+                    assertTrue("Refusing unknown open picker", KanataP7SafDocumentsUiHost.isDocumentsUiPackage(pkg));
+                    assertTrue("Refusing non-system open picker", (resolved.activityInfo.applicationInfo.flags
+                        & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0);
+                    picker.setPackage(pkg);
+                    picker.putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildRootUri(
+                        KanataP7SyntheticSafProvider.AUTHORITY, KanataP7SyntheticSafProvider.ROOT));
+                    inputRef.set(input);
+                    pickerRef.set(pkg);
+                    hostRef.set(host);
+                    host.launchPicker(picker);
+                } catch (IOException ex) {
+                    throw new AssertionError("P7 open request unexpectedly refused");
+                }
+            });
+            UiAutomation ui = instrumentation.getUiAutomation();
+            var accessibility = ui.getServiceInfo();
+            int accessibilityFlags = accessibility.flags;
+            accessibility.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+            ui.setServiceInfo(accessibility);
+            try {
+                selectExactHeaderOnce(ui, pickerRef.get());
+                var result = hostRef.get().waitForResult(15_000);
+                assertNotNull("No owned open callback", result);
+                assertEquals(Activity.RESULT_OK, result.resultCode);
+                assertNotNull("No returned read-only document", result.selection);
+                var uri = DocumentsContract.buildDocumentUri(KanataP7SyntheticSafProvider.AUTHORITY,
+                    KanataP7SyntheticSafProvider.PUBLIC_HEADER_FIXTURE);
+                assertTrue("Returned URI is not the exact public fixture", uri.equals(result.selection.getData()));
+                int read = Intent.FLAG_GRANT_READ_URI_PERMISSION;
+                // DocumentsUI may attach additional flags even for a provider's immutable file.
+                // The input adapter must only use read access and never persist the returned grant.
+                assertEquals(read, result.selection.getFlags() & read);
+                assertEquals(PackageManager.PERMISSION_GRANTED, target.checkUriPermission(uri, Process.myPid(), Process.myUid(), read));
+                assertEquals(KanataKpb1PublicHeaderAdmission.Rejection.PRODUCTION_PARAMETERS_UNAPPROVED,
+                    inputRef.get().inspectKpb1HeaderResult(result.resultCode, result.selection));
+                assertThrows(IOException.class,
+                    () -> inputRef.get().inspectKpb1HeaderResult(result.resultCode, result.selection));
+            } finally {
+                try {
+                    var active = ui.getRootInActiveWindow();
+                    if (active != null && pickerRef.get().equals(String.valueOf(active.getPackageName()))) {
+                        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+                    }
+                } finally {
+                    accessibility.flags = accessibilityFlags;
+                    ui.setServiceInfo(accessibility);
+                }
+            }
+        }
+    }
+
+    private static void selectExactHeaderOnce(UiAutomation ui, String pkg) throws InterruptedException {
+        long deadline = SystemClock.elapsedRealtime() + 20_000;
+        boolean exactRoot = false, exactFile = false;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            var root = ui.getRootInActiveWindow();
+            if (root != null && pkg.equals(String.valueOf(root.getPackageName()))) {
+                var directory = find(root, node -> ownedNode(node, pkg)
+                    && (resource(node, pkg, "breadcrumb_text") || resource(node, pkg, "header_title"))
+                    && ROOT_TITLE.contentEquals(text(node)));
+                var drawer = find(root, node -> ownedNode(node, pkg) && resource(node, pkg, "roots_list"));
+                var title = find(root, node -> ownedNode(node, pkg)
+                    && KanataP7SyntheticSafProvider.PUBLIC_HEADER_FIXTURE.equals(text(node)));
+                exactRoot |= directory != null;
+                exactFile |= title != null;
+                if (drawer == null && directory != null && title != null) {
+                    for (int i = 0; i < 5 && title != null && ownedNode(title, pkg); i++, title = title.getParent()) {
+                        if (title.isEnabled() && title.isClickable()) {
+                            assertTrue("DocumentsUI did not accept the one Open action",
+                                title.performAction(AccessibilityNodeInfo.ACTION_CLICK));
+                            return;
+                        }
+                    }
+                }
+            }
+            Thread.sleep(200);
+        }
+        fail("P7 SAF no Open issued; exactRoot=" + exactRoot + ", exactFixture=" + exactFile);
     }
 
     private static void saveExactOnce(UiAutomation ui, String pkg, String title) throws InterruptedException {

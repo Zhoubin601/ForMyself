@@ -40,7 +40,8 @@ public final class KanataP7SafDocumentsUiHost extends Activity {
     }
 
     void launchPicker(Intent picker) {
-        if (!live.get() || launched || !Intent.ACTION_CREATE_DOCUMENT.equals(picker.getAction())
+        if (!live.get() || launched || !(Intent.ACTION_CREATE_DOCUMENT.equals(picker.getAction())
+                || Intent.ACTION_OPEN_DOCUMENT.equals(picker.getAction()))
             || !isDocumentsUiPackage(picker.getPackage())) throw new IllegalStateException("P7_SAF_QA_PICKER_REJECTED");
         launched = true;
         startActivityForResult(picker, REQUEST);

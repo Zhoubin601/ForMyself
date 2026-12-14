@@ -10,6 +10,8 @@ import android.provider.DocumentsContract.Root;
 import android.provider.DocumentsProvider;
 
 import java.io.File;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.HashSet;
@@ -19,6 +21,8 @@ import java.util.Set;
 public final class KanataP7SyntheticSafProvider extends DocumentsProvider {
     static final String AUTHORITY = "com.yubin.formyself.p7qa.test.p7output";
     static final String ROOT = "p7-synthetic-output";
+    static final String PUBLIC_HEADER_FIXTURE = "p7-qa-public-header.kpb1";
+    private static final int HEADER_FIXTURE_SIZE = 65;
     private static final String MIME = "application/octet-stream";
     private static final String[] ROOT_COLUMNS = {
         Root.COLUMN_ROOT_ID, Root.COLUMN_DOCUMENT_ID, Root.COLUMN_TITLE, Root.COLUMN_FLAGS, Root.COLUMN_MIME_TYPES,
@@ -61,11 +65,18 @@ public final class KanataP7SyntheticSafProvider extends DocumentsProvider {
     @Override public Cursor queryChildDocuments(String parent, String[] projection, String order)
             throws FileNotFoundException {
         if (!ROOT.equals(parent)) throw missing();
-        // No stale file is offered as a target; the UI may only create under this root.
-        return new MatrixCursor(projection == null ? DOC_COLUMNS : projection);
+        // The single immutable header fixture is visible; prior output files are never listed.
+        var result = new MatrixCursor(projection == null ? DOC_COLUMNS : projection);
+        appendReadOnlyHeader(result);
+        return result;
     }
 
     @Override public Cursor queryDocument(String documentId, String[] projection) throws FileNotFoundException {
+        if (PUBLIC_HEADER_FIXTURE.equals(documentId)) {
+            var result = new MatrixCursor(projection == null ? DOC_COLUMNS : projection);
+            appendReadOnlyHeader(result);
+            return result;
+        }
         boolean root = ROOT.equals(documentId);
         File file = root ? null : fixtureFile(documentId);
         if (!root && !file.isFile()) throw missing();
@@ -94,9 +105,13 @@ public final class KanataP7SyntheticSafProvider extends DocumentsProvider {
 
     @Override public synchronized ParcelFileDescriptor openDocument(String name, String mode, CancellationSignal signal)
             throws FileNotFoundException {
+        if (signal != null) signal.throwIfCanceled();
+        if (PUBLIC_HEADER_FIXTURE.equals(name)) {
+            if (!"r".equals(mode)) throw missing();
+            return openPublicHeader();
+        }
         File file = fixtureFile(name);
         if (!file.isFile()) throw missing();
-        if (signal != null) signal.throwIfCanceled();
         if ("w".equals(mode)) {
             if (!fresh.remove(name) || file.length() != 0 || !claimed.add(name)) throw missing();
             return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_WRITE_ONLY);
@@ -105,6 +120,40 @@ public final class KanataP7SyntheticSafProvider extends DocumentsProvider {
             return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
         }
         throw missing();
+    }
+
+    private static void appendReadOnlyHeader(MatrixCursor result) {
+        var row = result.newRow();
+        row.add(Document.COLUMN_DOCUMENT_ID, PUBLIC_HEADER_FIXTURE);
+        row.add(Document.COLUMN_DISPLAY_NAME, PUBLIC_HEADER_FIXTURE);
+        row.add(Document.COLUMN_MIME_TYPE, MIME);
+        row.add(Document.COLUMN_FLAGS, 0);
+        row.add(Document.COLUMN_SIZE, HEADER_FIXTURE_SIZE);
+    }
+
+    private static ParcelFileDescriptor openPublicHeader() throws FileNotFoundException {
+        // Public sentinel only: production profile number but NO envelope, keys, or payload.
+        // The extra byte beyond the header is deliberately not part of the public probe.
+        var bytes = ByteBuffer.allocate(HEADER_FIXTURE_SIZE).order(ByteOrder.BIG_ENDIAN);
+        bytes.putLong(0, 0x4b414e4154413100L);
+        bytes.putShort(8, (short) 1);
+        bytes.putShort(10, (short) 1);
+        bytes.putShort(12, (short) 1);
+        bytes.put(52, (byte) 1);
+        bytes.put(53, (byte) 1);
+        bytes.put(64, (byte) 0x5a);
+        try {
+            var pipe = ParcelFileDescriptor.createPipe();
+            try (var out = new ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])) {
+                out.write(bytes.array());
+            } catch (IOException failure) {
+                try { pipe[0].close(); } catch (IOException ignored) { }
+                throw failure;
+            }
+            return pipe[0];
+        } catch (IOException ignored) {
+            throw missing();
+        }
     }
 
     private File fixtureFile(String name) throws FileNotFoundException {

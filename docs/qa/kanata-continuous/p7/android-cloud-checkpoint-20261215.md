@@ -32,3 +32,9 @@
 - [API 34 synthetic SAF output](https://github.com/Zhoubin601/ForMyself/actions/runs/49358147694)，`56002c2`：12 项通过。第五组实际走完原应用的建库表单并进入 SQLite 视图：前台容量参考有值，切到后台不返回容量。这证实上一版的新用例卡在测试操作，不是原生容量断言失败。
 - 同版 [API 34 scoped smoke](https://github.com/Zhoubin601/ForMyself/actions/runs/49358147562)：21 项 Android 原生断言通过，应用界面发送一条消息后，重开可读回。
 - 下一项合成诊断在现有应用连接写入时，单独用只读事务固定此前的 SQLite 状态，再用新连接读取提交后的结果。它只校验旧视图与新视图是否一致，不执行正式导出、密钥交接、恢复或签核。
+
+## 02:46（北京时间）复验
+
+- [API 34 synthetic SAF output](https://github.com/Zhoubin601/ForMyself/actions/runs/49361089428)，`f61b6bb`：12 项通过。普通界面发送时，已固定的只读事务仍看到 0 条，新只读连接看到提交后的 1 条；退后台后容量仍拒绝返回。使用的是独立测试连接，不证明生产备份能取用活跃会话授权。
+- 同版 [API 34 scoped smoke](https://github.com/Zhoubin601/ForMyself/actions/runs/49361089576)：21 项 Android 原生断言通过；第二次登录后、发送前原进程和 WebView 消失，ADB 在线，未执行发送，不能据此判定写入失败。上版已有两次发送和重开通过记录。
+- 下一项诊断只通过 Android 系统文件选择器打开专用公开头部夹具；无完整备份、数据或密码。原生输入路径应拒绝启用尚未批准的生产参数，并拒绝同一次选择的重复回调。
