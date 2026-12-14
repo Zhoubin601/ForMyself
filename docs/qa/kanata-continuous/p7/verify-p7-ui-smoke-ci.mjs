@@ -5,6 +5,7 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { promisify } from 'node:util'
+import { classifyP7ExitInfo } from './p7-ui-exit-info.mjs'
 import { chromium } from 'playwright-core'
 import { readDevtoolsJson, singleLocalPageTarget, summarizeTransport } from './p7-ui-transport-observation.mjs'
 
@@ -36,6 +37,10 @@ assert.ok(isApi34 && await call('shell', 'getprop', 'ro.kernel.qemu') === '1')
 
 let detail = 'stage-entry'
 let diagnosticPage
+const exitRead = async (...args) => (await exec(adb, ['-s', serial, 'shell', ...args], {
+  encoding: 'utf8', timeout: 750, maxBuffer: 131072,
+})).stdout.trim()
+const deviceClock = () => exitRead('date', "'+%Y-%m-%d %H:%M:%S.%3N %z'").catch(() => null)
 async function releaseTransport() {
   diagnosticPage = undefined
   while (views.length) {
@@ -49,6 +54,8 @@ async function attach() {
   detail = 'start-app-activity'
   await call('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP')
   await call('shell', 'wm', 'dismiss-keyguard')
+  const launchMark = performance.now()
+  const launchClock = await deviceClock()
   await call('shell', 'am', 'start', '-W', '-n', pkg + '/com.yubin.formyself.MainActivity')
   detail = 'wait-for-webview-socket'
   let pid = ''
@@ -65,7 +72,7 @@ async function attach() {
   detail = 'forward-webview-socket'
   const port = await call('forward', 'tcp:0', 'localabstract:webview_devtools_remote_' + pid)
   assert.match(port, /^\d+$/)
-  const view = { port, pid, browser: null, events: [], initialTarget: Promise.resolve(null) }
+  const view = { port, pid, launchClock, launchMark, browser: null, events: [], initialTarget: Promise.resolve(null) }
   const note = event => { if (view.events.length < 12) view.events.push(event) }
   views.push(view)
   detail = 'connect-webview-cdp'
@@ -307,7 +314,19 @@ try {
     }).catch(() => null)
     receipts.auth = await Promise.race([capture, pause(1000).then(() => null)])
   }
-  if (transport) receipts.transport = await transport
+  if (transport) {
+    receipts.transport = await transport
+    if (receipts.transport?.adbConnected === true && receipts.transport.hostPidStillCurrent === false) {
+      const cutoff = await deviceClock()
+      const elapsed = performance.now() - transportView.launchMark
+      receipts.originalPidExitReason = 'UNKNOWN'
+      for (let attempt = 0; attempt < 2 && cutoff && transportView.launchClock; attempt++) {
+        const dump = await exitRead('dumpsys', 'activity', 'exit-info', pkg).catch(() => '')
+        receipts.originalPidExitReason = classifyP7ExitInfo(dump, transportView.pid, transportView.launchClock, cutoff, elapsed)
+        if (receipts.originalPidExitReason !== 'UNKNOWN') break
+      }
+    }
+  }
   process.exitCode = 1
 } finally {
   await stop().catch(() => { process.exitCode = 1; receipts.cleanup = 'process-stop-failed' })
