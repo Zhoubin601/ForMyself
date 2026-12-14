@@ -124,4 +124,61 @@ public class KanataP7SyntheticSafHandoffTest {
         assertEquals(CANNOT_VERIFY, KanataP7SyntheticSafHandoff.copy(io, () -> true));
         assertTrue(closed.get());
     }
+
+    @Test public void independentSealRejectsAlteredTruncatedAndTrailingSource() {
+        byte[] fixture = KanataP7SyntheticSafHandoff.fixtureBytes();
+        for (byte[] source : new byte[][]{fixture.clone(), Arrays.copyOf(fixture, fixture.length - 1),
+                Arrays.copyOf(fixture, fixture.length + 1)}) {
+            if (source.length == fixture.length) source[4097] ^= 1;
+            Memory io = new Memory();
+            assertEquals(SOURCE_MISMATCH, KanataP7SyntheticSafHandoff.copy(
+                new ByteArrayInputStream(source), io, () -> true));
+            assertTrue(io.writeClosed);
+            assertFalse(io.readOpened);
+            assertTrue(io.bytes.size() <= fixture.length);
+        }
+    }
+
+    @Test public void acceptsArbitrarilyShortSourceReadsAndClosesBeforeReadback() {
+        AtomicBoolean sourceClosed = new AtomicBoolean();
+        Memory io = new Memory() {
+            @Override public InputStream openReadback() throws IOException {
+                assertTrue(sourceClosed.get());
+                return super.openReadback();
+            }
+        };
+        var source = new ByteArrayInputStream(KanataP7SyntheticSafHandoff.fixtureBytes()) {
+            @Override public int read(byte[] b, int off, int len) {
+                return super.read(b, off, Math.min(len, 3));
+            }
+            @Override public void close() { sourceClosed.set(true); }
+        };
+        assertEquals(VERIFIED, KanataP7SyntheticSafHandoff.copy(source, io, () -> true));
+    }
+
+    @Test public void sourceCloseFailurePreventsReadback() {
+        var source = new ByteArrayInputStream(KanataP7SyntheticSafHandoff.fixtureBytes()) {
+            @Override public void close() throws IOException { throw new IOException("never expose provider detail"); }
+        };
+        Memory io = new Memory();
+        assertEquals(SOURCE_UNAVAILABLE, KanataP7SyntheticSafHandoff.copy(source, io, () -> true));
+        assertTrue(io.writeClosed);
+        assertFalse(io.readOpened);
+    }
+
+    @Test public void cancellationAfterDestinationCloseDoesNotIssueReadbackOrReceipt() {
+        AtomicBoolean current = new AtomicBoolean(true);
+        Memory io = new Memory() {
+            @Override public OutputStream openOutput() {
+                OutputStream out = super.openOutput();
+                return new OutputStream() {
+                    @Override public void write(int value) throws IOException { out.write(value); }
+                    @Override public void close() throws IOException { out.close(); current.set(false); }
+                };
+            }
+        };
+        assertEquals(CANCELLED, KanataP7SyntheticSafHandoff.copy(io, current::get));
+        assertTrue(io.writeClosed);
+        assertFalse(io.readOpened);
+    }
 }

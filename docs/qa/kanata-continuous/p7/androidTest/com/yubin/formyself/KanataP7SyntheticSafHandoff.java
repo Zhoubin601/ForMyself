@@ -1,75 +1,54 @@
 package com.yubin.formyself;
 
-import java.io.IOException;
+import java.io.ByteArrayInputStream;
 import java.io.InputStream;
-import java.io.OutputStream;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.function.BooleanSupplier;
 
-/** Transport proof for test bytes only. Its limits are unrelated to KPB1 release policy. */
+/** Synthetic fixture adapter. The digest is sealed independently of both streams. */
 final class KanataP7SyntheticSafHandoff {
     static final int FIXTURE_BYTES = 8197;
-    private static final int CHUNK = 4096;
+    private static final KanataP7SealedDocumentTransfer.Seal SEAL =
+        new KanataP7SealedDocumentTransfer.Seal(FIXTURE_BYTES, fixtureDigest(), FIXTURE_BYTES);
 
     enum Outcome {
-        VERIFIED, CANCELLED, REJECTED_SELECTION, WRITE_FAILED, SHORT_READBACK,
-        TRAILING_DATA, DIGEST_MISMATCH, CANNOT_VERIFY
+        VERIFIED, CANCELLED, REJECTED_SELECTION, SOURCE_UNAVAILABLE, SOURCE_MISMATCH,
+        WRITE_FAILED, SHORT_READBACK, TRAILING_DATA, DIGEST_MISMATCH, CANNOT_VERIFY
     }
 
-    interface Transport {
-        OutputStream openOutput() throws IOException;
-        InputStream openReadback() throws IOException;
-    }
+    interface Transport extends KanataP7SealedDocumentTransfer.Transport {}
 
     private KanataP7SyntheticSafHandoff() {}
 
-    static Outcome copy(Transport io, BooleanSupplier current) {
-        if (!current.getAsBoolean()) return Outcome.CANCELLED;
-        byte[] chunk = new byte[CHUNK];
-        MessageDigest expected = sha256();
-        try (OutputStream out = io.openOutput()) {
-            if (out == null) return Outcome.WRITE_FAILED;
-            for (int total = 0; total < FIXTURE_BYTES;) {
-                if (!current.getAsBoolean()) return Outcome.CANCELLED;
-                int count = Math.min(chunk.length, FIXTURE_BYTES - total);
-                for (int i = 0; i < count; i++) chunk[i] = (byte) (0x5a ^ ((total + i) % 253));
-                out.write(chunk, 0, count);
-                expected.update(chunk, 0, count);
-                total += count;
-            }
-            if (!current.getAsBoolean()) return Outcome.CANCELLED;
-            out.flush();
-        } catch (IOException | RuntimeException ignored) {
-            return Outcome.WRITE_FAILED;
-        }
-
-        if (!current.getAsBoolean()) return Outcome.CANCELLED;
-        MessageDigest actual = sha256();
-        try (InputStream in = io.openReadback()) {
-            if (in == null) return Outcome.CANNOT_VERIFY;
-            for (int total = 0; total < FIXTURE_BYTES;) {
-                if (!current.getAsBoolean()) return Outcome.CANCELLED;
-                int wanted = Math.min(chunk.length, FIXTURE_BYTES - total);
-                int count = in.read(chunk, 0, wanted);
-                if (!current.getAsBoolean()) return Outcome.CANCELLED;
-                if (count == -1) return Outcome.SHORT_READBACK;
-                if (count <= 0 || count > wanted) return Outcome.CANNOT_VERIFY;
-                actual.update(chunk, 0, count);
-                total += count;
-            }
-            int tail = in.read();
-            if (!current.getAsBoolean()) return Outcome.CANCELLED;
-            if (tail != -1) return Outcome.TRAILING_DATA;
-            if (!MessageDigest.isEqual(expected.digest(), actual.digest())) return Outcome.DIGEST_MISMATCH;
-        } catch (IOException | RuntimeException ignored) {
-            return Outcome.CANNOT_VERIFY;
-        }
-        return current.getAsBoolean() ? Outcome.VERIFIED : Outcome.CANCELLED;
+    static byte[] fixtureBytes() {
+        byte[] bytes = new byte[FIXTURE_BYTES];
+        for (int i = 0; i < bytes.length; i++) bytes[i] = (byte) (0x5a ^ (i % 253));
+        return bytes;
     }
 
-    private static MessageDigest sha256() {
-        try { return MessageDigest.getInstance("SHA-256"); }
-        catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException("P7_QA_SHA256_UNAVAILABLE"); }
+    static Outcome copy(Transport io, BooleanSupplier current) {
+        return copy(new ByteArrayInputStream(fixtureBytes()), io, current);
+    }
+
+    static Outcome copy(InputStream source, Transport io, BooleanSupplier current) {
+        return switch (KanataP7SealedDocumentTransfer.copy(source, SEAL, io, current)) {
+            case VERIFIED -> Outcome.VERIFIED;
+            case CANCELLED -> Outcome.CANCELLED;
+            case SOURCE_UNAVAILABLE -> Outcome.SOURCE_UNAVAILABLE;
+            case SOURCE_MISMATCH -> Outcome.SOURCE_MISMATCH;
+            case WRITE_FAILED -> Outcome.WRITE_FAILED;
+            case SHORT_READBACK -> Outcome.SHORT_READBACK;
+            case TRAILING_DATA -> Outcome.TRAILING_DATA;
+            case DIGEST_MISMATCH -> Outcome.DIGEST_MISMATCH;
+            case CANNOT_VERIFY -> Outcome.CANNOT_VERIFY;
+        };
+    }
+
+    private static byte[] fixtureDigest() {
+        String hex = "4dbd78154057a7d8e8777941f1ae07c9d35a23dc16b8b5cab71123ab820697da";
+        byte[] digest = new byte[32];
+        for (int i = 0; i < digest.length; i++) {
+            digest[i] = (byte) Integer.parseInt(hex.substring(2 * i, 2 * i + 2), 16);
+        }
+        return digest;
     }
 }

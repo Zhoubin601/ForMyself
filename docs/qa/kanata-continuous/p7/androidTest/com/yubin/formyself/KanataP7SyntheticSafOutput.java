@@ -12,6 +12,8 @@ import android.provider.DocumentsContract;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
@@ -68,9 +70,22 @@ final class KanataP7SyntheticSafOutput {
             return Outcome.REJECTED_SELECTION;
         }
         ContentResolver resolver = activityContext.getContentResolver();
-        return KanataP7SyntheticSafHandoff.copy(new KanataP7SyntheticSafHandoff.Transport() {
-            @Override public OutputStream openOutput() throws IOException { return resolver.openOutputStream(uri, "w"); }
-            @Override public InputStream openReadback() throws IOException { return resolver.openInputStream(uri); }
-        }, current);
+        Path spool = null;
+        try {
+            if (!current.getAsBoolean()) return Outcome.CANCELLED;
+            spool = Files.createTempFile(activityContext.getCacheDir().toPath(), "p7-sealed-", ".bin");
+            Files.write(spool, KanataP7SyntheticSafHandoff.fixtureBytes());
+            return KanataP7SyntheticSafHandoff.copy(Files.newInputStream(spool), new KanataP7SyntheticSafHandoff.Transport() {
+                @Override public OutputStream openOutput() throws IOException { return resolver.openOutputStream(uri, "w"); }
+                @Override public InputStream openReadback() throws IOException { return resolver.openInputStream(uri); }
+            }, current);
+        } catch (IOException | RuntimeException ignored) {
+            return Outcome.SOURCE_UNAVAILABLE;
+        } finally {
+            // Delete only our private synthetic spool; SAF ownership isn't delete authority.
+            if (spool != null) {
+                try { Files.deleteIfExists(spool); } catch (IOException | RuntimeException ignored) { }
+            }
+        }
     }
 }
