@@ -3,6 +3,8 @@ import { resolve, join } from 'node:path'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { kanataSqliteFixture, kanataFixtureCommands } from '../tests/helpers/kanataSqliteFixture.js'
 
+import { growthSeedSql } from '../docs/qa/kanata-sqlite-m4/fixture.mjs'
+
 export function createP7SendFixture() {
   const data = kanataSqliteFixture()
   const conversation = data.conversations.find(item => item.type === 'private')
@@ -30,7 +32,11 @@ export function createP7SendFixture() {
     if (table === 'world_identities') params[index('user_id')] = '__P7_ACTIVE_DATASET_OWNER__'
     commands.push({ sql: command.sql, params })
   }
-  return { worldId: world.id, conversationId: conversation.id, commands }
+  const sender = data.identities.find(item => item.worldId === world.id && conversation.participantIds.includes(item.id))
+  if (!sender) throw new Error('A scoped fixture sender is required')
+  return { worldId: world.id, conversationId: conversation.id, commands, readQuery100k: {
+    sql: growthSeedSql, seedArgs: [100000, conversation.id, world.id, conversation.id, sender.id],
+  } }
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const output = process.argv[2]

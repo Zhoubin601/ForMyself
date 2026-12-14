@@ -8,7 +8,9 @@ import { promisify } from 'node:util'
 import { chromium } from 'playwright-core'
 
 const pkg = 'com.yubin.formyself.p7qa'
-const serial = process.argv[2]
+const [serial, mode, ...unexpected] = process.argv.slice(2)
+assert.ok(!unexpected.length && (mode === undefined || mode === '--read-query-100k'))
+const readQuery = mode === '--read-query-100k'
 const appHost = url => {
   try {
     const item = new URL(url)
@@ -27,7 +29,7 @@ const call = async (...args) => (await exec(adb, ['-s', serial, ...args], {
   encoding: 'utf8', timeout: 45_000,
 })).stdout.trim()
 const views = []
-const receipts = { scope: 'synthetic-android-ui-smoke', stages: [] }
+const receipts = { scope: readQuery ? 'synthetic-android-read-query-diagnostic' : 'synthetic-android-ui-smoke', stages: [] }
 const isApi34 = await call('shell', 'getprop', 'ro.build.version.sdk') === '34'
 assert.ok(isApi34 && await call('shell', 'getprop', 'ro.kernel.qemu') === '1')
 
@@ -132,6 +134,25 @@ async function openFixture(container) {
   return container.getByRole('list', { name: '最近消息', exact: true })
 }
 
+async function measureRecent(container) {
+  detail = 'select-read-diagnostic-world'
+  const messages = container.getByRole('list', { name: '最近消息', exact: true })
+  await container.getByRole('button', { name: 'P7 Send QA World', exact: true }).click()
+  await messages.waitFor({ state: 'detached' })
+  detail = 'measure-read-diagnostic-click-to-visible'
+  const conversation = container.getByRole('button', { name: 'P7 Send QA Conversation', exact: true })
+  await conversation.waitFor({ state: 'visible' })
+  const start = performance.now()
+  await conversation.click()
+  await messages.getByText('P7_READ_QUERY_LATEST', { exact: true }).waitFor()
+  const totalMs = performance.now() - start
+  const rows = messages.locator('li')
+  assert.equal(await rows.count(), 50)
+  assert.equal(await rows.last().getByText('P7_READ_QUERY_LATEST', { exact: true }).count(), 1)
+  assert.equal(await messages.getByText('P7_READ_QUERY_OLDEST', { exact: true }).count(), 0)
+  return totalMs
+}
+
 let stage = 'first-launch'
 try {
   const password = 'Synthetic-P7-' + randomBytes(8).toString('hex')
@@ -143,36 +164,55 @@ try {
 
   stage = 'seed-empty-database'
   await stop()
-  const seed = await call('shell', 'am', 'instrument', '-w', '-r',
-    '-e', 'class', 'com.yubin.formyself.KanataP7SendFixtureSeedTest',
-    '-e', 'p7QaPassword', password, pkg + '.test/androidx.test.runner.AndroidJUnitRunner')
+  const seedArgs = ['shell', 'am', 'instrument', '-w', '-r',
+    '-e', 'class', 'com.yubin.formyself.KanataP7SendFixtureSeedTest', '-e', 'p7QaPassword', password,
+    ...(readQuery ? ['-e', 'p7QaReadScale', '100000'] : []), pkg + '.test/androidx.test.runner.AndroidJUnitRunner']
+  const seed = readQuery
+    ? (await exec(adb, ['-s', serial, ...seedArgs], { encoding: 'utf8', timeout: 150_000 })).stdout.trim()
+    : await call(...seedArgs)
   assert.match(seed, /^OK \(1 test\)\r?$/m)
   assert.match(seed, /^INSTRUMENTATION_CODE: -1\r?$/m)
   assert.doesNotMatch(seed, /^INSTRUMENTATION_STATUS_CODE: -/m)
   receipts.stages.push(stage)
 
-  stage = 'explicit-send'
-  page = await attach()
-  container = await openChat(page, password, false)
-  let messages = await openFixture(container)
-  detail = 'verify-empty-conversation'
-  assert.equal(await messages.locator('li').count(), 0)
-  detail = 'click-send-and-read-source'
-  await container.locator('[data-test="kanata-p7-send-textarea"]').fill(marker)
-  await container.locator('[data-test="kanata-p7-send-submit"]').click()
-  await messages.getByText(marker, { exact: true }).waitFor()
-  receipts.stages.push(stage)
+  if (readQuery) {
+    stage = 'read-query-100k'
+    page = await attach()
+    container = await openChat(page, password, false)
+    const firstAfterRelaunchMs = await measureRecent(container)
+    const warmMs = []
+    for (let sample = 0; sample < 5; sample++) warmMs.push(await measureRecent(container))
+    receipts.query = {
+      scale: 100000, displayedRows: 50, firstAfterRelaunchMs, warmMs,
+      unit: 'host click to visible UI (includes CDP, protected repository query, and render)',
+      excludes: 'seed, startup, login, world/conversation discovery; not a device page-cache cold measurement',
+    }
+    receipts.stages.push(stage)
+    receipts.result = 'read-query-observed'
+  } else {
+    stage = 'explicit-send'
+    page = await attach()
+    container = await openChat(page, password, false)
+    let messages = await openFixture(container)
+    detail = 'verify-empty-conversation'
+    assert.equal(await messages.locator('li').count(), 0)
+    detail = 'click-send-and-read-source'
+    await container.locator('[data-test="kanata-p7-send-textarea"]').fill(marker)
+    await container.locator('[data-test="kanata-p7-send-submit"]').click()
+    await messages.getByText(marker, { exact: true }).waitFor()
+    receipts.stages.push(stage)
 
-  stage = 'reopen-and-read'
-  await stop()
-  page = await attach()
-  container = await openChat(page, password, false)
-  messages = await openFixture(container)
-  detail = 'verify-persisted-source'
-  await messages.getByText(marker, { exact: true }).waitFor()
-  assert.equal(await messages.getByText(marker, { exact: true }).count(), 1)
-  receipts.stages.push(stage)
-  receipts.result = 'stored-and-reopened'
+    stage = 'reopen-and-read'
+    await stop()
+    page = await attach()
+    container = await openChat(page, password, false)
+    messages = await openFixture(container)
+    detail = 'verify-persisted-source'
+    await messages.getByText(marker, { exact: true }).waitFor()
+    assert.equal(await messages.getByText(marker, { exact: true }).count(), 1)
+    receipts.stages.push(stage)
+    receipts.result = 'stored-and-reopened'
+  }
 } catch (error) {
   // A Playwright/ADB exception can include sensitive command arguments or test inputs.
   // Emit only fixed labels and allow-listed booleans/boot markers, not exceptions or DOM text.
@@ -209,6 +249,7 @@ try {
       receipts.cleanup = 'forward-remove-failed'
     })
   }
-  await writeFile('p7-smoke-artifacts/ui-smoke.json', JSON.stringify(receipts, null, 2) + '\n')
+  const file = readQuery ? 'read-query-100k.json' : 'ui-smoke.json'
+  await writeFile('p7-smoke-artifacts/' + file, JSON.stringify(receipts, null, 2) + '\n')
   console.log(JSON.stringify(receipts))
 }

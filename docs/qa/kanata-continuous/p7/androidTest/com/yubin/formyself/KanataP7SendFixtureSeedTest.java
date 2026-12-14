@@ -28,6 +28,8 @@ public final class KanataP7SendFixtureSeedTest {
         String password = InstrumentationRegistry.getArguments().getString("p7QaPassword");
         assertNotNull(password);
         assertTrue(password.matches("Synthetic-P7-[a-f0-9]{16}"));
+        String readScale = InstrumentationRegistry.getArguments().getString("p7QaReadScale");
+        assertTrue(readScale == null || "100000".equals(readScale));
         File root = KanataDurableTxControl.defaultControlRoot(ctx);
         KanataDurableTxControl.AuthoritativeState state = KanataDurableTxControl.probe(ctx, root,
                 KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE, KanataDurableTxControl.FaultInjector.NONE);
@@ -69,8 +71,9 @@ public final class KanataP7SendFixtureSeedTest {
                         }
                         db.execSQL(sql, bind);
                     }
+                    if (readScale != null) seedReadDiagnostic(db, fixture);
                     try (Cursor row = db.rawQuery("PRAGMA foreign_key_check", new Object[0])) { assertFalse(row.moveToFirst()); }
-                    assertEquals("0", scalar(db, "SELECT count(*) FROM messages"));
+                    assertEquals(readScale == null ? "0" : "100000", scalar(db, "SELECT count(*) FROM messages"));
                     assertEquals("1", scalar(db, "SELECT count(*) FROM conversations"));
                     db.setTransactionSuccessful();
                 } finally { db.endTransaction(); }
@@ -81,6 +84,24 @@ public final class KanataP7SendFixtureSeedTest {
             if (dek != null) Arrays.fill(dek, (byte)0);
             if (raw != null) Arrays.fill(raw, (byte)0);
         }
+    }
+
+    private static void seedReadDiagnostic(SQLiteDatabase db, JSONObject fixture) throws Exception {
+        JSONObject growth = fixture.getJSONObject("readQuery100k");
+        String sql = growth.getString("sql");
+        JSONArray args = growth.getJSONArray("seedArgs");
+        assertEquals(5, args.length());
+        assertEquals(100000, args.getInt(0));
+        String world = fixture.getString("worldId");
+        String conversation = fixture.getString("conversationId");
+        assertEquals(conversation, args.getString(1));
+        assertEquals(world, args.getString(2));
+        assertEquals(conversation, args.getString(3));
+        db.execSQL(sql, new Object[] { 100000, conversation, world, conversation, args.getString(4) });
+        String update = "UPDATE messages SET content=?, revision=revision+1 WHERE world_id=? AND conversation_id=? AND id=?";
+        db.execSQL(update, new Object[] { "P7_READ_QUERY_OLDEST", world, conversation, conversation + "-history-1" });
+        db.execSQL(update, new Object[] { "P7_READ_QUERY_LATEST", world, conversation, conversation + "-history-100000" });
+        assertEquals("2", scalar(db, "SELECT count(*) FROM messages WHERE content IN ('P7_READ_QUERY_OLDEST','P7_READ_QUERY_LATEST')"));
     }
 
     private static JSONObject readFixture() throws Exception {

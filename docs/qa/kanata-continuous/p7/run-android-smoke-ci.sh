@@ -6,6 +6,8 @@ set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REF:-} == refs/heads/Kanata &&
    ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
 
+[[ $# -eq 0 || ($# -eq 1 && ${1:-} == --read-query-100k) ]]
+mode=${1:-}
 package=com.yubin.formyself.p7qa
 app=android/app/build/outputs/apk/debug/app-debug.apk
 test_apk=android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
@@ -49,9 +51,13 @@ run_instrumentation() {
   ! grep -Eq '^INSTRUMENTATION_STATUS_CODE: -|^INSTRUMENTATION_(FAILED|ABORTED):|^FAILURES!!!' "$output"
 }
 
-run_instrumentation KanataP7AuthoritativeBootstrapTest 1
-run_instrumentation KanataP7FirstGenerationStageTest 1
-run_instrumentation KanataP7ActiveEnvelopeProofTest 6
-run_instrumentation KanataP7CredentialBridgeAssemblyTest 9
-run_instrumentation KanataP7ConnectionOwnerPinTest 4
-timeout 420 node docs/qa/kanata-continuous/p7/verify-p7-ui-smoke-ci.mjs "$serial"
+if [[ "$mode" == --read-query-100k ]]; then
+  timeout 420 node docs/qa/kanata-continuous/p7/verify-p7-ui-smoke-ci.mjs "$serial" "$mode"
+else
+  run_instrumentation KanataP7AuthoritativeBootstrapTest 1
+  run_instrumentation KanataP7FirstGenerationStageTest 1
+  run_instrumentation KanataP7ActiveEnvelopeProofTest 6
+  run_instrumentation KanataP7CredentialBridgeAssemblyTest 9
+  run_instrumentation KanataP7ConnectionOwnerPinTest 4
+  timeout 420 node docs/qa/kanata-continuous/p7/verify-p7-ui-smoke-ci.mjs "$serial"
+fi
