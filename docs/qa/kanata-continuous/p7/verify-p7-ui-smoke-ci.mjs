@@ -32,6 +32,7 @@ const isApi34 = await call('shell', 'getprop', 'ro.build.version.sdk') === '34'
 assert.ok(isApi34 && await call('shell', 'getprop', 'ro.kernel.qemu') === '1')
 
 let detail = 'stage-entry'
+let diagnosticPage
 async function attach() {
   detail = 'start-app-activity'
   await call('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP')
@@ -67,6 +68,7 @@ async function attach() {
     await pause(250)
   }
   assert.ok(page, 'Exact local WebView page not found')
+  diagnosticPage = page
   page.setDefaultTimeout(45_000)
   await page.route('**/*', route => appHost(route.request().url()) ? route.continue() : route.abort())
   detail = 'verify-native-package'
@@ -86,14 +88,28 @@ async function stop() {
 }
 
 async function openChat(page, password, fresh) {
-  detail = fresh ? 'initialize-master-password' : 'unlock-existing-app'
+  detail = fresh ? 'wait-for-new-auth-form' : 'wait-for-returning-auth-or-home'
   const input = page.getByPlaceholder('输入主密码', { exact: true })
-  if (fresh) await page.getByText('第一次见面，请配置安全主密码', { exact: true }).waitFor()
-  await input.fill(password)
-  await page.getByRole('button', { name: fresh ? '初始化并进入' : '解锁进入', exact: true }).click()
-  await input.waitFor({ state: 'hidden' })
+  const menu = page.getByRole('button', { name: '打开导航菜单', exact: true })
+  const submit = page.getByRole('button', { name: fresh ? '初始化并进入' : '解锁进入', exact: true })
+  if (fresh) {
+    await page.getByText('第一次见面，请配置安全主密码', { exact: true }).waitFor()
+    await submit.waitFor()
+  } else {
+    // Observe the real app's initial state. A returning app may already be on
+    // Home, but its SQLite authority is still checked below in the same way.
+    await Promise.any([submit.waitFor(), menu.waitFor()])
+  }
+  if (fresh || !await menu.isVisible()) {
+    detail = 'enter-synthetic-password'
+    await input.fill(password)
+    detail = fresh ? 'submit-initialization' : 'submit-returning-unlock'
+    await submit.click()
+    detail = 'wait-for-home-after-auth'
+    await input.waitFor({ state: 'hidden' })
+  }
   detail = 'open-kanata-navigation'
-  await page.getByRole('button', { name: '打开导航菜单', exact: true }).click()
+  await menu.click()
   await page.locator('.drawer [role="button"]').filter({ hasText: '彼方' }).click()
   const container = page.locator('[data-test="kanata-p7-sqlite-view"]')
   await container.waitFor()
@@ -157,12 +173,31 @@ try {
   assert.equal(await messages.getByText(marker, { exact: true }).count(), 1)
   receipts.stages.push(stage)
   receipts.result = 'stored-and-reopened'
-} catch {
-  // A Playwright/ADB exception can include command arguments or test inputs.
-  // Publish only fixed stage names, never raw messages, synthetic keys or content.
+} catch (error) {
+  // A Playwright/ADB exception can include sensitive command arguments or test inputs.
+  // Emit only fixed labels and allow-listed booleans/boot markers, not exceptions or DOM text.
+  const message = typeof error?.message === 'string' ? error.message : ''
   receipts.result = 'failed'
   receipts.failedStage = stage
   receipts.failedDetail = detail
+  receipts.failureKind = error?.name === 'TimeoutError' ? 'timeout'
+    : /strict mode violation/i.test(message) ? 'selector-ambiguous'
+      : /target page, context or browser has been closed|execution context was destroyed|frame was detached/i.test(message)
+        ? 'webview-lost' : error?.name === 'AggregateError' ? 'expected-ui-not-found' : 'other'
+  if (diagnosticPage && !diagnosticPage.isClosed() && appHost(diagnosticPage.url())) {
+    const capture = diagnosticPage.evaluate(() => {
+      const names = ['p7-ready', 'p7-fresh', 'blocked']
+      const bootRoute = names.find(route => performance.getEntriesByName('kanata:p7:boot:' + route).length) ?? 'unrecorded'
+      const lock = document.querySelector('.lock-screen')
+      return {
+        bootRoute,
+        lockForm: Boolean(lock?.getClientRects().length),
+        navigation: Boolean(document.querySelector('[aria-label="打开导航菜单"]')?.getClientRects().length),
+        passwordRejection: Boolean(document.body?.textContent?.includes('密码验证未通过')),
+      }
+    }).catch(() => null)
+    receipts.auth = await Promise.race([capture, pause(1000).then(() => null)])
+  }
   process.exitCode = 1
 } finally {
   await stop().catch(() => { process.exitCode = 1; receipts.cleanup = 'process-stop-failed' })
