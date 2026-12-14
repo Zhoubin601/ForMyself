@@ -105,3 +105,38 @@ test('a late page and quote cannot repopulate the message window after switching
   window.reset()
   assert.deepEqual(window.messages.value, [])
 })
+
+test('native batch stays inside the existing transaction and preserves order', async () => {
+  const parameters = [1, 'synthetic']
+  const h = harness({
+    async executeBatch(command) {
+      h.calls.push('batch')
+      assert.equal(command.lease, 'lease')
+      assert.equal(command.transaction, 'transaction')
+      assert.equal(command.sessionRevision, 1)
+      assert.equal(command.ownerGeneration, 1)
+      assert.deepEqual(command.statements.map(item => item.parameters), [parameters, [2]])
+      assert.ok(command.statements.every(item => /^[a-f0-9]{64}$/.test(item.statement) && !('sql' in item)))
+      assert.notEqual(command.statements[0].statement, command.statements[1].statement)
+      return { applied: 2 }
+    },
+  })
+  const operation = await h.driver.open(h.context, { create: false })
+  const result = await operation.transaction(tx => tx.executeBatch([
+    { sql: 'first fixed write', parameters }, { sql: 'second fixed write', parameters: [2] },
+  ]))
+  assert.deepEqual(result, { applied: 2 })
+  assert.deepEqual(h.calls, ['begin', 'batch', 'commit'])
+})
+
+test('a native batch failure must roll back even if the caller catches it', async () => {
+  const h = harness({ async executeBatch() {
+    throw Object.assign(new Error('native batch rejected'), { code: 'KANATA_SQLITE_TRANSACTION_FAILED' })
+  } })
+  const operation = await h.driver.open(h.context, { create: false })
+  await assert.rejects(operation.transaction(async tx => {
+    await assert.rejects(tx.executeBatch([{ sql: 'fixed write', parameters: [1] }]), /TRANSACTION_FAILED/)
+    return 'must not commit'
+  }), /TRANSACTION_FAILED/)
+  assert.deepEqual(h.calls, ['begin', 'rollback'])
+})

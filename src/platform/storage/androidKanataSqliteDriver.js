@@ -96,6 +96,7 @@ export function createAndroidKanataSqliteDriver({ initialize, bridge = /** @type
         command = { ...owner, ...await native(bridge.begin(owner)) }
         current()
         const base = command
+        const executeBatch = bridge.executeBatch
         /** @type {Transaction} */
         const tx = {
           query: async (sql, parameters = []) => (await statement(() => bridge.query({
@@ -104,6 +105,11 @@ export function createAndroidKanataSqliteDriver({ initialize, bridge = /** @type
           execute: (sql, parameters = []) => statement(() => bridge.execute({
             ...base, statement: sha256Text(sql), parameters,
           })),
+          ...(typeof executeBatch === 'function' ? {
+            executeBatch: commands => statement(() => executeBatch.call(bridge, {
+              ...base, statements: commands.map(({ sql, parameters }) => ({ statement: sha256Text(sql), parameters })),
+            })),
+          } : {}),
         }
         const result = await action(tx)
         live = false

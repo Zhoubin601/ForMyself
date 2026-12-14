@@ -22,7 +22,7 @@ let trace = null
 let migrationTxnTiming = null
 
 const observedBridge = Object.fromEntries(
-  ['prepare', 'unlock', 'begin', 'query', 'execute', 'commit', 'rollback', 'close', 'health', 'completeOpen']
+  ['prepare', 'unlock', 'begin', 'query', 'execute', 'executeBatch', 'commit', 'rollback', 'close', 'health', 'completeOpen']
     .map(name => [name, async (...args) => {
       const timings = name === 'commit' ? migrationTxnTiming : null
       const started = timings ? performance.now() : 0
@@ -865,6 +865,17 @@ function wrapMigratorOperation(operation, breakdown) {
               if (!journalSql) sample.writes++
             }
           },
+          ...(tx.executeBatch ? {
+            async executeBatch(commands) {
+              const before = performance.now()
+              try { return await tx.executeBatch(commands) }
+              finally {
+                sample.dataWriteMs += performance.now() - before
+                sample.writes += commands.length
+                sample.nativeBatchCalls = (sample.nativeBatchCalls ?? 0) + 1
+              }
+            },
+          } : {}),
         }))
       } finally {
         migrationTxnTiming = null

@@ -97,6 +97,7 @@ export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridg
           transaction: async work => {
             assertLeased()
             return base.transaction(async tx => {
+              const executeBatch = tx.executeBatch
               const value = await work({
                 async query(sql, parameters) {
                   assertLeased()
@@ -110,6 +111,14 @@ export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridg
                   assertLeased()
                   return result
                 },
+                ...(executeBatch ? {
+                  async executeBatch(commands) {
+                    assertLeased()
+                    const result = await executeBatch(commands)
+                    assertLeased()
+                    return result
+                  },
+                } : {}),
               })
               assertLeased()
               return value
