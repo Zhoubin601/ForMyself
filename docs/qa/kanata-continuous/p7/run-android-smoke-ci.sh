@@ -63,6 +63,7 @@ run_instrumentation() {
 }
 
 if [[ "$mode" == --saf-output ]]; then
+  run_instrumentation KanataP7CapacityFsSamplerTest 1
   run_instrumentation KanataP7SyntheticSafHandoffTest 7
   run_instrumentation KanataP7SyntheticSafOutputTest 2
   run_instrumentation KanataP7SyntheticSafDocumentsUiTest 1

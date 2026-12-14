@@ -15,3 +15,9 @@
 ## Android 系统文件保存诊断
 
 [API 34 synthetic SAF output](https://github.com/Zhoubin601/ForMyself/actions/runs/49337833116)，`5cc0875`：有界 I/O 7/7、取消和错误选择回调 2/2、真实系统选择器 1/1。正向用例经 Android DocumentsUI 只在专用测试目录新建文件，取得实际跨 UID 权限，将固定合成字节写入一次，再由同一 URI 读回校验长度、SHA-256 和 EOF。该证据确认文件保存传输，不包括加密 KPB1、SQLite 导出一致性、生产设置页、恢复或改密。
+
+## 01:35（北京时间）复验
+
+- [API 34 scoped smoke](https://github.com/Zhoubin601/ForMyself/actions/runs/49342100188)，`0b02da9`：首次启动、种入、UI 明示发送、重开读回都成功。
+- [API 34 十万条只读诊断](https://github.com/Zhoubin601/ForMyself/actions/runs/49345384842)，`1622459`：再次成功读取最近 50 条。首读约 456 ms，五次热读 225–264 ms（中位数 264 ms）。造数约 123 s，单列且不计入读耗时。此前停在造数的记录没有执行查询。
+- 同版另一次 [scoped smoke](https://github.com/Zhoubin601/ForMyself/actions/runs/49345384648) 在发送前失去 WebView。独立 ADB 检查仍在线、原应用 PID 和 WebView socket 已不在，转发仍在。可确认不是单纯页面选择器超时，但还不知退出原因；未执行发送，也未做重试。

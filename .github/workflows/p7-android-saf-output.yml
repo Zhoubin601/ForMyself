@@ -7,6 +7,8 @@ on:
       - '.github/workflows/p7-android-saf-output.yml'
       - 'docs/qa/kanata-continuous/p7/androidDebug/**/KanataP7SafDocumentsUiHost.java'
       - 'docs/qa/kanata-continuous/p7/androidTest/**/KanataP7SyntheticSaf*.java'
+      - 'docs/qa/kanata-continuous/p7/androidTest/**/KanataP7CapacityFsSamplerTest.java'
+      - 'android/app/src/main/java/com/yubin/formyself/KanataP7Capacity*.java'
   workflow_dispatch:
 
 permissions:
