@@ -7,6 +7,7 @@ on:
       - '.github/workflows/p7-android-smoke.yml'
       - 'android/**'
       - 'docs/qa/kanata-continuous/p7/android*/**'
+      - 'docs/qa/kanata-continuous/p7/*-smoke-ci.*'
       - 'docs/qa/kanata-sqlite-m6/portable/kanata-portable-catalog-v1.json'
       - 'scripts/*kanata-p7*'
       - 'src/**'
@@ -18,7 +19,7 @@ permissions:
 
 concurrency:
   group: p7-android-smoke
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   isolated-p7-android-api34:
@@ -50,13 +51,14 @@ jobs:
         run: >-
           bash ./gradlew --no-daemon --max-workers=2 -PkanataP7Synthetic=true
           :app:testDebugUnitTest --tests com.yubin.formyself.KanataSqliteActivationPolicyTest
+          --tests com.yubin.formyself.KanataP7BoundedDocumentInputTest
           :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Allow KVM on the ephemeral GitHub runner
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Verify clean bootstrap, sealed staging and credential core on the P7 emulator
+      - name: Verify P7 startup, SQLite write and readback on the isolated emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -72,4 +74,5 @@ jobs:
           name: p7-android-api34-smoke
           path: |
             p7-smoke-artifacts/*.txt
+            p7-smoke-artifacts/*.json
             android/app/build/test-results/testDebugUnitTest/TEST-com.yubin.formyself.KanataSqliteActivationPolicyTest.xml
