@@ -21,3 +21,8 @@
 - [API 34 scoped smoke](https://github.com/Zhoubin601/ForMyself/actions/runs/49342100188)，`0b02da9`：首次启动、种入、UI 明示发送、重开读回都成功。
 - [API 34 十万条只读诊断](https://github.com/Zhoubin601/ForMyself/actions/runs/49345384842)，`1622459`：再次成功读取最近 50 条。首读约 456 ms，五次热读 225–264 ms（中位数 264 ms）。造数约 123 s，单列且不计入读耗时。此前停在造数的记录没有执行查询。
 - 同版另一次 [scoped smoke](https://github.com/Zhoubin601/ForMyself/actions/runs/49345384648) 在发送前失去 WebView。独立 ADB 检查仍在线、原应用 PID 和 WebView socket 已不在，转发仍在。可确认不是单纯页面选择器超时，但还不知退出原因；未执行发送，也未做重试。
+
+## 02:15（北京时间）复验
+
+- [API 34 scoped smoke](https://github.com/Zhoubin601/ForMyself/actions/runs/49354837122)，`4a38276`：21 项 Android 原生用例通过；首次启动、种入、UI 明示发送、重开读回成功。
+- 同版 [API 34 synthetic SAF output](https://github.com/Zhoubin601/ForMyself/actions/runs/49354837125)：文件系统采样 1/1、有界 I/O 7/7、负向回调 2/2、真实系统选择器 1/1。新增的已解锁 SQLite 容量采样用例没有观察到登录后的导航，未调用原生容量方法；不能由此判断方法是否正常。下一轮只改专用测试的表单驱动，仍使用应用原有初始化按钮，不改应用或验收门槛。

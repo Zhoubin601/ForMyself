@@ -1,22 +1,17 @@
 package com.yubin.formyself;
 
 import android.os.Build;
-import android.os.Bundle;
 import android.os.SystemClock;
-import android.view.KeyEvent;
-import android.view.accessibility.AccessibilityNodeInfo;
-import android.app.UiAutomation;
 import androidx.lifecycle.Lifecycle;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import java.util.ArrayDeque;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Predicate;
 import static org.junit.Assert.*;
 
 /** One native capacity call after ordinary first auth, on the live product connection. */
@@ -33,25 +28,40 @@ public class KanataP7CapacityOpenUiTest {
         assertEquals(PACKAGE, BuildConfig.APPLICATION_ID);
         assertFalse("Requires fresh isolated install, never clear or reuse existing storage",
             KanataDurableTxControl.defaultControlRoot(context).exists());
-        var ui = instrumentation.getUiAutomation();
         var plugin = new AtomicReference<KanataSqlitePlugin>();
         try (var scenario = ActivityScenario.launch(MainActivity.class)) {
-            await(ui, n -> label(n, "第一次见面，请配置安全主密码"), "initial auth label");
-            await(ui, n -> label(n, "初始化并进入"), "initial auth action");
-            var password = await(ui, n -> n.isEditable() && n.isPassword() && n.isEnabled(), "password field");
-            assertTrue("Password focus was not accepted", password.performAction(AccessibilityNodeInfo.ACTION_FOCUS));
-            var args = new Bundle();
-            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                "Synthetic-P7-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
-            try {
-                assertTrue("Synthetic input not accepted", password.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args));
-            } finally {
-                args.clear();
-            }
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
-            click(await(ui, n -> label(n, "打开导航菜单"), "home navigation"));
-            click(await(ui, n -> label(n, "彼方"), "Kanata navigation"));
-            await(ui, n -> label(n, "新库中暂无世界。"), "ready empty SQLite view");
+            // The Android accessibility action + physical Enter did not reach the home UI
+            // in CI. Drive the same bundled Vue form and buttons inside this exact WebView
+            // instead. No direct API unlock, credentials from disk, DOM dump or test bridge.
+            String password = "Synthetic-P7-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+            awaitAction(scenario, "initial auth submit", """
+                const input = document.querySelector('input[type=password][placeholder="输入主密码"]');
+                const submit = [...document.querySelectorAll('button.lock-btn')]
+                    .find(b => b.textContent.trim() === '初始化并进入' && visible(b) && !b.disabled);
+                if (!input || !visible(input) || input.disabled || !submit) return false;
+                input.value = '%s';
+                input.dispatchEvent(new Event('input', {bubbles: true}));
+                submit.click();
+                return true;
+                """.formatted(password));
+            awaitAction(scenario, "home navigation", """
+                const menu = document.querySelector('button[aria-label="打开导航菜单"]');
+                if (!menu || !visible(menu) || menu.disabled) return false;
+                menu.click();
+                return true;
+                """);
+            awaitAction(scenario, "Kanata navigation", """
+                const entry = [...document.querySelectorAll('.drawer [role=button]')]
+                    .find(n => visible(n) && n.textContent.trim().includes('彼方'));
+                if (!entry) return false;
+                entry.click();
+                return true;
+                """);
+            awaitAction(scenario, "ready empty SQLite view", """
+                const view = document.querySelector('[data-test="kanata-p7-sqlite-view"][aria-busy=false]');
+                const state = view?.querySelector('[role=status]');
+                return Boolean(state && visible(state) && state.textContent.trim() === '新库中暂无世界。');
+                """);
 
             scenario.onActivity(activity -> {
                 var bridge = activity.getBridge();
@@ -76,43 +86,34 @@ public class KanataP7CapacityOpenUiTest {
         }
     }
 
-    private static void click(AccessibilityNodeInfo node) {
-        for (int i = 0; i < 5 && node != null && known(node); i++, node = node.getParent()) {
-            if (node.isClickable() && node.isEnabled()) {
-                assertTrue("Known P7 action was not accepted", node.performAction(AccessibilityNodeInfo.ACTION_CLICK));
-                return;
-            }
-        }
-        fail("No clickable P7 owner for action");
-    }
-
-    private static boolean known(AccessibilityNodeInfo node) {
-        return node.isVisibleToUser() && PACKAGE.equals(String.valueOf(node.getPackageName()));
-    }
-
-    private static boolean label(AccessibilityNodeInfo node, String exact) {
-        return exact.equals(String.valueOf(node.getText())) || exact.equals(String.valueOf(node.getContentDescription()));
-    }
-
-    private static AccessibilityNodeInfo await(UiAutomation ui, Predicate<AccessibilityNodeInfo> predicate,
-                                               String stage) throws InterruptedException {
+    private static void awaitAction(ActivityScenario<MainActivity> scenario, String stage,
+                                    String action) throws Exception {
+        String script = """
+            (() => {
+                if (location.origin !== 'https://localhost') return false;
+                const visible = n => n.getClientRects().length > 0;
+                %s
+            })()
+            """.formatted(action);
         long deadline = SystemClock.elapsedRealtime() + 25000L;
         while (SystemClock.elapsedRealtime() < deadline) {
-            var root = ui.getRootInActiveWindow();
-            if (root != null && PACKAGE.equals(String.valueOf(root.getPackageName()))) {
-                var queue = new ArrayDeque<AccessibilityNodeInfo>();
-                queue.add(root);
-                for (int seen = 0; !queue.isEmpty() && seen < 256; seen++) {
-                    var node = queue.removeFirst();
-                    if (known(node) && predicate.test(node)) return node;
-                    for (int j = 0; j < node.getChildCount() && queue.size() < 256; j++) {
-                        var child = node.getChild(j);
-                        if (child != null) queue.addLast(child);
-                    }
+            var result = new CompletableFuture<String>();
+            scenario.onActivity(activity -> {
+                var bridge = activity.getBridge();
+                assertNotNull(bridge);
+                var view = bridge.getWebView();
+                assertNotNull(view);
+                String url = view.getUrl();
+                if (url == null || !url.startsWith("https://localhost/")) {
+                    result.complete("false");
+                    return;
                 }
-            }
+                view.evaluateJavascript(script, result::complete);
+            });
+            if ("true".equals(result.get(5, TimeUnit.SECONDS))) return;
             Thread.sleep(200);
         }
+        // Only the fixed test phase is reported, never DOM, URLs, or input values.
         throw new AssertionError("Expected P7 UI state not observed: " + stage);
     }
 }
