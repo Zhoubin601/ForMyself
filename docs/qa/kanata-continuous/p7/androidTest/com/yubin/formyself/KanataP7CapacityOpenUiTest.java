@@ -3,11 +3,7 @@ package com.yubin.formyself;
 import android.content.Context;
 import android.os.Build;
 import android.os.SystemClock;
-import android.util.AtomicFile;
-import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 import net.zetetic.database.sqlcipher.KanataP7ReadOnlySnapshotProbe;
-import net.zetetic.database.sqlcipher.SQLiteDatabase;
 import androidx.lifecycle.Lifecycle;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -86,7 +82,7 @@ public class KanataP7CapacityOpenUiTest {
 
             assertEquals("independent reader using the current native session key sees empty source",
                 Integer.valueOf(0), plugin.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
-            verifySnapshotDuringOrdinarySend(scenario, context, password);
+            var pin = verifySnapshotDuringOrdinarySend(scenario, context, password, plugin.get());
             assertEquals("independent reader using the current native session key sees committed message",
                 Integer.valueOf(1), plugin.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
 
@@ -97,18 +93,19 @@ public class KanataP7CapacityOpenUiTest {
             assertNull(paused.observedAvailableBytes());
             assertEquals("original native session must refuse another open after backgrounding",
                 Integer.valueOf(-1), plugin.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
+            assertEquals("backgrounding closes the actual pinned worker reader",
+                KanataSqlitePlugin.P7SnapshotClose.STORAGE_CLOSED, pin.awaitClosed(5, TimeUnit.SECONDS));
+            assertEquals("the old pin cannot be read after backgrounding",
+                Integer.valueOf(-1), plugin.get().readP7SyntheticSnapshot(pin).get(5, TimeUnit.SECONDS));
         }
     }
 
-    // Independently open only the disposable fixture through its known QA credential.
-    // This verifies snapshot behavior against the real writer, not production key handoff
-    // or acquisition/cancellation through the live owner's future exporter.
-    private static void verifySnapshotDuringOrdinarySend(ActivityScenario<MainActivity> scenario,
-                                                         Context context, String password) throws Exception {
-        var file = KanataP7SendFixtureSeedTest.seedPreviouslyOpenedEmptyAppDatabase(context, password, null);
-        var root = KanataDurableTxControl.defaultControlRoot(context);
-        var envelope = new AtomicFile(KanataDurableTxControl.generationEnvelopeFile(root, file.getParentFile().getName()));
-        var header = KanataKeyEnvelope.readHeader(envelope);
+    // The synthetic fixture is created by the known test helper only. The pinned reader is
+    // subsequently opened by the live native worker with its own retained key and references.
+    private static KanataSqlitePlugin.P7SyntheticSnapshotToken verifySnapshotDuringOrdinarySend(
+            ActivityScenario<MainActivity> scenario, Context context, String password, KanataSqlitePlugin plugin)
+            throws Exception {
+        KanataP7SendFixtureSeedTest.seedPreviouslyOpenedEmptyAppDatabase(context, password, null);
 
         // Re-enter the already selected view so the read observes the new fixture.
         awaitAction(scenario, "navigate away from empty fixture view", """
@@ -152,59 +149,33 @@ public class KanataP7CapacityOpenUiTest {
             return true;
             """);
 
-        byte[] input = password.getBytes(StandardCharsets.UTF_8);
-        byte[] kek = null, dek = null, raw = null;
-        try {
-            kek = KanataP7IsolatedBootstrap.deriveLocalKek(input, header.getString("salt"));
-            dek = KanataKeyEnvelope.unwrap(kek, header);
-            raw = KanataKeyEnvelope.rawSqlCipherKey(dek);
-            final int flags = SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS;
-            try (var pinned = SQLiteDatabase.openDatabase(file.getPath(), raw, null, flags, (unused, failure) -> {}, null)) {
-                KanataP7ReadOnlySnapshotProbe.beginDeferred(pinned);
-                try {
-                    assertEquals("initial pinned message count", 0, countMessages(pinned));
-                    awaitAction(scenario, "enter one synthetic snapshot message", """
-                        const input = document.querySelector('[data-test=kanata-p7-send-textarea]');
-                        if (!input || !visible(input) || input.disabled) return false;
-                        input.value = 'P7 synthetic WAL snapshot proof';
-                        input.dispatchEvent(new Event('input', {bubbles: true}));
-                        return true;
-                        """);
-                    awaitAction(scenario, "send one synthetic snapshot message", """
-                        const button = document.querySelector('[data-test=kanata-p7-send-submit]');
-                        if (!button || !visible(button) || button.disabled) return false;
-                        button.click();
-                        return true;
-                        """);
-                    awaitAction(scenario, "ordinary writer committed while snapshot pinned", """
-                        const rows = document.querySelectorAll('[aria-label="最近消息"] li p');
-                        const form = document.querySelector('[data-test=kanata-p7-send-form]');
-                        return form?.getAttribute('aria-busy') === 'false' && rows.length === 1
-                            && rows[0].textContent === 'P7 synthetic WAL snapshot proof';
-                        """);
-                    assertEquals("old snapshot must not see committed message", 0, countMessages(pinned));
-                    try (var fresh = SQLiteDatabase.openDatabase(file.getPath(), raw, null, flags, (unused, failure) -> {}, null)) {
-                        assertEquals("fresh reader must see committed message", 1, countMessages(fresh));
-                    }
-                } finally {
-                    pinned.endTransaction();
-                }
-            }
-        } finally {
-            Arrays.fill(input, (byte) 0);
-            if (kek != null) Arrays.fill(kek, (byte) 0);
-            if (dek != null) Arrays.fill(dek, (byte) 0);
-            if (raw != null) Arrays.fill(raw, (byte) 0);
-        }
-    }
-
-    private static long countMessages(SQLiteDatabase db) {
-        try (var row = db.rawQuery("SELECT count(*) FROM messages", new Object[0])) {
-            assertTrue("message count row", row.moveToFirst());
-            long count = row.getLong(0);
-            assertFalse("only one count row", row.moveToNext());
-            return count;
-        }
+        var pin = plugin.pinP7SyntheticSnapshot(KanataP7ReadOnlySnapshotProbe::beginDeferred)
+                .get(5, TimeUnit.SECONDS);
+        assertNotNull("live owner must pin an independent readonly snapshot", pin);
+        assertEquals("pinned message count", Integer.valueOf(0),
+            plugin.readP7SyntheticSnapshot(pin).get(5, TimeUnit.SECONDS));
+        awaitAction(scenario, "enter one synthetic snapshot message", """
+            const input = document.querySelector('[data-test=kanata-p7-send-textarea]');
+            if (!input || !visible(input) || input.disabled) return false;
+            input.value = 'P7 synthetic WAL snapshot proof';
+            input.dispatchEvent(new Event('input', {bubbles: true}));
+            return true;
+            """);
+        awaitAction(scenario, "send one synthetic snapshot message", """
+            const button = document.querySelector('[data-test=kanata-p7-send-submit]');
+            if (!button || !visible(button) || button.disabled) return false;
+            button.click();
+            return true;
+            """);
+        awaitAction(scenario, "ordinary writer committed while snapshot pinned", """
+            const rows = document.querySelectorAll('[aria-label="最近消息"] li p');
+            const form = document.querySelector('[data-test=kanata-p7-send-form]');
+            return form?.getAttribute('aria-busy') === 'false' && rows.length === 1
+                && rows[0].textContent === 'P7 synthetic WAL snapshot proof';
+            """);
+        assertEquals("old snapshot must not see committed message", Integer.valueOf(0),
+            plugin.readP7SyntheticSnapshot(pin).get(5, TimeUnit.SECONDS));
+        return pin;
     }
 
     private static void awaitAction(ActivityScenario<MainActivity> scenario, String stage,

@@ -2,6 +2,8 @@ package com.yubin.formyself;
 
 import android.content.Context;
 import android.database.Cursor;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -578,6 +580,8 @@ public final class KanataSqlitePlugin extends Plugin {
     // Worker-confined, allocated only by the unregistered, on-demand exchange.
     private volatile Thread p7VerifiedConnectionThread;
     private P7CredentialFrame p7CredentialFrame;
+    // .p7qa diagnostic only; the pinned handle, refs and timer are worker-confined.
+    private P7SyntheticSnapshot p7SyntheticSnapshot;
     private KanataP7CredentialBridgeAssembly p7CredentialAssembly;
     private volatile boolean foreground;
     private Challenge challenge;
@@ -1102,6 +1106,7 @@ public final class KanataSqlitePlugin extends Plugin {
         ready = creating = false;
         transactionFailed = false;
         boolean rollbackFailed = false;
+        boolean p7ReadCloseFailed = !closeP7SyntheticSnapshot(P7SnapshotClose.STORAGE_CLOSED);
         Exception injectedCloseFailure = null;
         try {
             if (BuildConfig.KANATA_M2_SYNTHETIC) {
@@ -1140,9 +1145,9 @@ public final class KanataSqlitePlugin extends Plugin {
             if (injectedCloseFailure instanceof Refusal r) throw r;
             throw new Refusal("CLOSE_FAILED");
         }
-        if (rollbackFailed) {
+        if (rollbackFailed || p7ReadCloseFailed) {
             poisoned = true;
-            throw new Refusal("ROLLBACK_FAILED");
+            throw new Refusal(rollbackFailed ? "ROLLBACK_FAILED" : "CLOSE_FAILED");
         }
     }
 
@@ -2048,20 +2053,131 @@ public final class KanataSqlitePlugin extends Plugin {
      */
     Future<Integer> observeP7SyntheticMessageCount() {
         return observeP7Readiness(-1, (unused, source, retainedKey) -> {
-            var flags = SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS;
-            // A secondary SQLiteDatabase must own its own disposable buffer; do
-            // not let the driver's close/zeroization mutate the writer's buffer.
-            var readKey = retainedKey.clone();
-            try (var readOnly = SQLiteDatabase.openDatabase(source.getPath(), readKey, null,
-                         flags, (db, error) -> {}, null);
-                 var row = readOnly.rawQuery("SELECT count(*) FROM (SELECT 1 FROM messages LIMIT 2)", new Object[0])) {
-                if (!row.moveToFirst()) return -1;
-                int count = row.getInt(0);
-                return count >= 0 && count <= 2 && !row.moveToNext() ? count : -1;
-            } finally {
-                Arrays.fill(readKey, (byte) 0);
+            try (var readOnly = openP7SyntheticReadOnly(source, retainedKey)) {
+                return countP7SyntheticMessages(readOnly.db());
             }
         });
+    }
+
+    // Opaque lifecycle receipt for the isolated instrumentation only; it contains no data,
+    // native pointer, path, or action authority. No method in this section is a PluginMethod.
+    enum P7SnapshotClose { STORAGE_CLOSED, EXPIRED, REFUSED, CLOSE_FAILED }
+    static final class P7SyntheticSnapshotToken {
+        private final CompletableFuture<P7SnapshotClose> closed = new CompletableFuture<>();
+        P7SnapshotClose awaitClosed(long timeout, TimeUnit unit) throws Exception {
+            return closed.get(timeout, unit);
+        }
+    }
+    @FunctionalInterface
+    interface P7SyntheticBeginDeferred { void begin(SQLiteDatabase db); }
+    private record P7SyntheticSnapshot(P7SyntheticSnapshotToken token, P7SyntheticReader reader,
+            Owner owner, AdmissionManager.ConnectionLease connection, StorageTarget target,
+            long epoch, long deadline, Handler handler, Runnable expire) {}
+
+    Future<P7SyntheticSnapshotToken> pinP7SyntheticSnapshot(P7SyntheticBeginDeferred beginDeferred) {
+        return observeP7Readiness(null, (unused, source, retainedKey) -> {
+            if (p7SyntheticSnapshot != null) return null;
+            P7SyntheticReader reader = openP7SyntheticReadOnly(source, retainedKey);
+            boolean kept = false;
+            try {
+                require(reader.db().isReadOnly(), "P7_SNAPSHOT_REFUSED");
+                // The API-34 QA-only AAR session adapter lives outside production sources.
+                // Only the independent readonly handle ever reaches it, not key or writer.
+                beginDeferred.begin(reader.db());
+                require(reader.db().inTransaction() && countP7SyntheticMessages(reader.db()) == 0, "P7_SNAPSHOT_REFUSED");
+                var token = new P7SyntheticSnapshotToken();
+                long duration = 30_000L; // Diagnostic bound, NOT a release/export lifetime.
+                long deadline = SystemClock.elapsedRealtime() + duration;
+                var handler = new Handler(Looper.getMainLooper());
+                Runnable expire = () -> {
+                    try {
+                        worker.execute(() -> dropP7SyntheticSnapshot(token, P7SnapshotClose.EXPIRED));
+                    } catch (RejectedExecutionException ignored) {
+                        // onDestroy already queues its final close before shutting down the worker.
+                    }
+                };
+                require(handler.postDelayed(expire, duration), "P7_SNAPSHOT_REFUSED");
+                p7SyntheticSnapshot = new P7SyntheticSnapshot(token, reader, owner, connectionLease,
+                        activeTarget, epoch.get(), deadline, handler, expire);
+                kept = true;
+                return token;
+            } finally {
+                if (!kept && !closeP7SyntheticReader(reader)) poisoned = true;
+            }
+        });
+    }
+
+    Future<Integer> readP7SyntheticSnapshot(P7SyntheticSnapshotToken token) {
+        return observeP7Readiness(-1, (unused, source, retainedKey) -> {
+            var pin = p7SyntheticSnapshot;
+            if (pin == null || token == null || token != pin.token()) return -1;
+            if (pin.epoch() != epoch.get() || pin.owner() != owner
+                    || pin.connection() != connectionLease || pin.target() != activeTarget
+                    || SystemClock.elapsedRealtime() > pin.deadline()) {
+                dropP7SyntheticSnapshot(token, P7SnapshotClose.REFUSED);
+                return -1;
+            }
+            return countP7SyntheticMessages(pin.reader().db());
+        });
+    }
+
+    private void dropP7SyntheticSnapshot(P7SyntheticSnapshotToken token, P7SnapshotClose reason) {
+        if (p7SyntheticSnapshot != null && p7SyntheticSnapshot.token() == token && !closeP7SyntheticSnapshot(reason)) {
+            poisoned = true;
+        }
+    }
+
+    private boolean closeP7SyntheticSnapshot(P7SnapshotClose reason) {
+        var pin = p7SyntheticSnapshot;
+        if (pin == null) return true;
+        p7SyntheticSnapshot = null;
+        pin.handler().removeCallbacks(pin.expire());
+        boolean closed = closeP7SyntheticReader(pin.reader());
+        pin.token().closed.complete(closed ? reason : P7SnapshotClose.CLOSE_FAILED);
+        return closed;
+    }
+
+    private static boolean closeP7SyntheticReader(P7SyntheticReader reader) {
+        try {
+            reader.close();
+            return true;
+        } catch (RuntimeException | LinkageError ignored) {
+            return false;
+        }
+    }
+
+    private record P7SyntheticReader(SQLiteDatabase db, byte[] localKey) implements AutoCloseable {
+        @Override public void close() {
+            try {
+                if (db.inTransaction()) db.endTransaction();
+            } finally {
+                try { db.close(); }
+                finally { Arrays.fill(localKey, (byte) 0); }
+            }
+        }
+    }
+
+    private static P7SyntheticReader openP7SyntheticReadOnly(File source, byte[] retainedKey) {
+        var flags = SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS;
+        // Keep an independent disposable buffer on the worker until the reader is closed.
+        var readKey = retainedKey.clone();
+        boolean opened = false;
+        try {
+            var reader = new P7SyntheticReader(
+                    SQLiteDatabase.openDatabase(source.getPath(), readKey, null, flags, (db, error) -> {}, null), readKey);
+            opened = true;
+            return reader;
+        } finally {
+            if (!opened) Arrays.fill(readKey, (byte) 0);
+        }
+    }
+
+    private static int countP7SyntheticMessages(SQLiteDatabase readOnly) {
+        try (var row = readOnly.rawQuery("SELECT count(*) FROM (SELECT 1 FROM messages LIMIT 2)", new Object[0])) {
+            if (!row.moveToFirst()) return -1;
+            int count = row.getInt(0);
+            return count >= 0 && count <= 2 && !row.moveToNext() ? count : -1;
+        }
     }
 
     @FunctionalInterface
@@ -2109,6 +2225,9 @@ public final class KanataSqlitePlugin extends Plugin {
                                 && new File(generation, "kanata.db").equals(retainedTarget.db())) {
                             T observed = observation.read(control, retainedTarget.db(), retainedKey);
                             if (current.getAsBoolean()) result = observed;
+                            else if (observed instanceof P7SyntheticSnapshotToken token) {
+                                dropP7SyntheticSnapshot(token, P7SnapshotClose.REFUSED);
+                            }
                         }
                     }
                 } catch (RuntimeException | LinkageError refused) {
