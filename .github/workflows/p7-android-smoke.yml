@@ -11,6 +11,7 @@ on:
       - 'docs/qa/kanata-continuous/p7/verify-silent-capacitor-config.py'
       - 'docs/qa/kanata-continuous/p7/test-silent-capacitor-config.py'
       - 'docs/qa/kanata-continuous/p7/verify-p7-ui-smoke-ci.mjs'
+      - 'docs/qa/kanata-continuous/p7/*ui-transport-observation*.mjs'
       - 'docs/qa/kanata-sqlite-m6/portable/kanata-portable-catalog-v1.json'
       - 'scripts/*kanata-p7*'
       - 'src/**'
@@ -57,6 +58,7 @@ jobs:
           packages: 'platform-tools'
       - run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
       - run: python3 docs/qa/kanata-continuous/p7/test-silent-capacitor-config.py
+      - run: node --test docs/qa/kanata-continuous/p7/p7-ui-transport-observation.test.mjs
       - run: npm ci
       - run: npm run build
       - run: npx --no-install cap sync android

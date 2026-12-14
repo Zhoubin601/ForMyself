@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { chromium } from 'playwright-core'
+import { readDevtoolsJson, singleLocalPageTarget, summarizeTransport } from './p7-ui-transport-observation.mjs'
 
 const pkg = 'com.yubin.formyself.p7qa'
 const [serial, mode, ...unexpected] = process.argv.slice(2)
@@ -64,10 +65,12 @@ async function attach() {
   detail = 'forward-webview-socket'
   const port = await call('forward', 'tcp:0', 'localabstract:webview_devtools_remote_' + pid)
   assert.match(port, /^\d+$/)
-  const view = { port, browser: null }
+  const view = { port, pid, browser: null, events: [], initialTarget: Promise.resolve(null) }
+  const note = event => { if (view.events.length < 12) view.events.push(event) }
   views.push(view)
   detail = 'connect-webview-cdp'
   view.browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, { noDefaults: true, timeout: 20_000 })
+  view.browser.on('disconnected', () => note('browser-disconnected'))
   detail = 'wait-for-local-webview-navigation'
   // CDP can attach while the freshly started WebView is still on about:blank.
   // Only select the actual localhost app after it navigates, never an arbitrary page.
@@ -80,12 +83,33 @@ async function attach() {
   }
   assert.ok(page, 'Exact local WebView page not found')
   diagnosticPage = page
+  page.on('close', () => note('page-closed'))
+  page.on('crash', () => note('page-crashed'))
+  page.on('framenavigated', frame => { if (frame === page.mainFrame()) note('main-frame-navigated') })
+  // Do not await or alter the UI path. Capture a baseline only for a single eligible target.
+  view.initialTarget = readDevtoolsJson(port, 'list').then(items => singleLocalPageTarget(items, appHost))
   page.setDefaultTimeout(45_000)
   await page.route('**/*', route => appHost(route.request().url()) ? route.continue() : route.abort())
   detail = 'verify-native-package'
   await page.waitForFunction(() => typeof window.Capacitor?.Plugins?.App?.getInfo === 'function')
   assert.equal(await page.evaluate(async () => (await window.Capacitor.Plugins.App.getInfo()).id), pkg)
   return page
+}
+
+async function transportOnFailure(view) {
+  const sample = async (...args) => (await exec(adb, ['-s', serial, ...args], {
+    encoding: 'utf8', timeout: 2100, maxBuffer: 262144,
+  })).stdout.trim()
+  const safe = (...args) => sample(...args).catch(() => null)
+  const peekPid = () => sample('shell', 'pidof', pkg).catch(error =>
+    error?.code === 1 && !error.killed && !error.stderr?.trim() ? '' : null)
+  const [state, pidNow, sockets, forwards, targets, initialTarget, version] = await Promise.all([
+    safe('get-state'), peekPid(), safe('shell', 'cat', '/proc/net/unix'),
+    safe('forward', '--list'), readDevtoolsJson(view.port, 'list'), view.initialTarget,
+    readDevtoolsJson(view.port, 'version'),
+  ])
+  return summarizeTransport({ state, pidNow, sockets, forwards, serial, pid: view.pid, port: view.port, targets,
+    initialTarget, version: typeof version?.Browser === 'string', events: view.events })
 }
 
 async function stop() {
@@ -246,6 +270,8 @@ try {
     : /strict mode violation/i.test(message) ? 'selector-ambiguous'
       : /target page, context or browser has been closed|execution context was destroyed|frame was detached/i.test(message)
         ? 'webview-lost' : error?.name === 'AggregateError' ? 'expected-ui-not-found' : 'other'
+  const transportView = views.at(-1)
+  const transport = transportView ? transportOnFailure(transportView).catch(() => null) : null
   if (diagnosticPage && !diagnosticPage.isClosed() && appHost(diagnosticPage.url())) {
     const capture = diagnosticPage.evaluate(() => {
       const names = ['p7-ready', 'p7-fresh', 'blocked']
@@ -264,6 +290,7 @@ try {
     }).catch(() => null)
     receipts.auth = await Promise.race([capture, pause(1000).then(() => null)])
   }
+  if (transport) receipts.transport = await transport
   process.exitCode = 1
 } finally {
   await stop().catch(() => { process.exitCode = 1; receipts.cleanup = 'process-stop-failed' })
