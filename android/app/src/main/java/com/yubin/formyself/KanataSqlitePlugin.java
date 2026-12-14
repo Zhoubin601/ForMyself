@@ -43,6 +43,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -537,6 +538,8 @@ public final class KanataSqlitePlugin extends Plugin {
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final AtomicLong epoch = new AtomicLong();
+    // Shadow proof only: not returned on the bridge, not an Auth identity and not a write permit.
+    private final AtomicReference<KanataP7ConnectionOwnerPin> p7ConnectionOwner = new AtomicReference<>();
     private volatile boolean foreground;
     private Challenge challenge;
     private StorageTarget activeTarget;
@@ -789,6 +792,10 @@ public final class KanataSqlitePlugin extends Plugin {
 
     public static void closeAdmission() {
         ADMISSION.closeAdmission();
+        if (BuildConfig.KANATA_P7_SYNTHETIC) {
+            // Admission stateLock is no longer held; invalidate before waiting for workers.
+            for (KanataSqlitePlugin inst : ACTIVE_INSTANCES) inst.invalidateP7ConnectionOwner();
+        }
     }
 
     public static void awaitInFlightOperationsDrained() throws Exception {
@@ -958,7 +965,7 @@ public final class KanataSqlitePlugin extends Plugin {
     @Override protected void handleOnPause() { revoke(); }
     @Override protected void handleOnDestroy() {
         foreground = false;
-        epoch.incrementAndGet();
+        advanceLifecycleEpoch();
         try {
             worker.execute(() -> {
                 try { closeStorage(); }
@@ -977,13 +984,13 @@ public final class KanataSqlitePlugin extends Plugin {
      * Never uses sleep-based polling.
      */
     static void drainAndRevokeAllInstances() throws Exception {
-        ADMISSION.closeAdmission();
+        closeAdmission();
         awaitInFlightOperationsDrained();
         long timeoutMs = BuildConfig.KANATA_M2_SYNTHETIC ? TEST_DRAIN_TIMEOUT_MS : DEFAULT_DRAIN_TIMEOUT_MS;
         List<KanataSqlitePlugin> snapshot = new ArrayList<>(ACTIVE_INSTANCES);
         Exception firstFailure = null;
         for (KanataSqlitePlugin inst : snapshot) {
-            inst.epoch.incrementAndGet();
+            inst.advanceLifecycleEpoch();
             CountDownLatch drained = new CountDownLatch(1);
             final Exception[] err = new Exception[1];
             boolean rejected = false;
@@ -1023,7 +1030,7 @@ public final class KanataSqlitePlugin extends Plugin {
 
     private void revoke() {
         foreground = false;
-        epoch.incrementAndGet();
+        advanceLifecycleEpoch();
         try {
             worker.execute(() -> {
                 try { closeStorage(); }
@@ -1034,7 +1041,18 @@ public final class KanataSqlitePlugin extends Plugin {
         }
     }
 
+    private void advanceLifecycleEpoch() {
+        epoch.incrementAndGet();
+        invalidateP7ConnectionOwner();
+    }
+
+    private void invalidateP7ConnectionOwner() {
+        var prior = p7ConnectionOwner.getAndSet(null);
+        if (prior != null) prior.invalidate();
+    }
+
     private void closeStorage() {
+        invalidateP7ConnectionOwner();
         challenge = null;
         owner = null;
         ready = creating = false;
@@ -1630,7 +1648,7 @@ public final class KanataSqlitePlugin extends Plugin {
 
     @PluginMethod public void close(PluginCall call) {
         if (!activated()) { call.resolve(); return; }
-        dispatch(call, "close", "CLOSE_FAILED", () -> epoch.incrementAndGet(), (ignored, opLease) -> {
+        dispatch(call, "close", "CLOSE_FAILED", this::advanceLifecycleEpoch, (ignored, opLease) -> {
             closeStorage();
             return null;
         });
@@ -1981,6 +1999,67 @@ public final class KanataSqlitePlugin extends Plugin {
             front(requestedEpoch, "LEASE_REVOKED");
             return health;
         });
+    }
+
+    /**
+     * Unregistered, on-demand owner mapping. A future native caller must provide its live
+     * operation lease on this SQLite worker, after completeOpen, without holding control.lock.
+     * There is intentionally no call from completeOpen or from any exposed bridge.
+     */
+    private KanataP7ConnectionOwnerPin.Scope requireVerifiedP7Owner(long requestedEpoch,
+            AdmissionManager.OperationLease opLease) {
+        var existingPin = p7ConnectionOwner.get();
+        var candidate = existingPin != null ? existingPin : new KanataP7ConnectionOwnerPin();
+        try {
+            require(isP7ExactIsolatedIdentity(), "NOT_ACTIVATED");
+            front(requestedEpoch, "LEASE_REVOKED");
+            require(ready && opLease != null && !opLease.isReleased(), "LEASE_REVOKED");
+            File controlRoot = KanataDurableTxControl.effectiveControlRoot(getContext());
+            var lockPath = new File(controlRoot, "control.lock");
+            // A read-only proof cannot initialize a missing authority.
+            StructStat existingLock = stat(lockPath);
+            require(OsConstants.S_ISDIR(mode(controlRoot)) && existingLock != null
+                    && OsConstants.S_ISREG(existingLock.st_mode), "STATE_UNKNOWN");
+            try (var lock = KanataDurableTxControl.acquireControlLock(controlRoot)) {
+                require(existingLock.st_dev == lock.dev && existingLock.st_ino == lock.ino, "STATE_UNKNOWN");
+                var state = KanataDurableTxControl.probe(
+                        getContext(), controlRoot, KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
+                        KanataDurableTxControl.FaultInjector.NONE);
+                boolean cleanRoute = isP7LegacyAndRecoveryInventoryClean(getContext()) && activeTarget != null
+                        && evaluateP7AdmissionDecision(controlRoot, state, activeTarget.activeGenerationId()).open;
+                var live = p7OwnerLiveUnderVerifiedLock(requestedEpoch, opLease, cleanRoute);
+                if (existingPin == null) {
+                    candidate.mintAfterVerifiedOpen(true, live, state);
+                    require(p7ConnectionOwner.compareAndSet(null, candidate), "LEASE_REVOKED");
+                }
+                StructStat current = stat(lockPath);
+                require(current != null && OsConstants.S_ISREG(current.st_mode)
+                        && current.st_dev == lock.dev && current.st_ino == lock.ino, "STATE_UNKNOWN");
+                var scope = candidate.requireCurrent(true,
+                        p7OwnerLiveUnderVerifiedLock(requestedEpoch, opLease, cleanRoute), state);
+                require(p7ConnectionOwner.get() == candidate, "LEASE_REVOKED");
+                return scope;
+            }
+        } catch (Exception refused) {
+            // Keep any installed, now terminal pin until the connection closes. A failed pin
+            // must not mint a fresh identity against the same open connection on a later call.
+            candidate.invalidate();
+            throw new Refusal("P7_NATIVE_OWNER_REJECTED");
+        }
+    }
+
+    private KanataP7ConnectionOwnerPin.Live p7OwnerLiveUnderVerifiedLock(long requestedEpoch,
+            AdmissionManager.OperationLease opLease, boolean cleanRoute) {
+        front(requestedEpoch, "LEASE_REVOKED");
+        require(cleanRoute && owner != null && connectionLease != null && opLease != null && ready && !creating
+                && database != null && database.isOpen() && activeTarget != null && activeTarget.authoritative()
+                && transaction == null, "LEASE_REVOKED");
+        var snapshot = new KanataP7ConnectionOwnerPin.Incarnation(owner.identity().revision(),
+                owner.identity().generation(), owner.lease(), connectionLease.leaseId, owner.epoch(),
+                connectionLease.acquiredBarrierEpoch, activeTarget.activeGenerationId(), activeTarget.headSequence());
+        return new KanataP7ConnectionOwnerPin.Live(snapshot, epoch.get(), opLease.acquiredBarrierEpoch,
+                foreground, true, !opLease.isReleased(), !connectionLease.isReleased(),
+                ADMISSION.isStillOpenForEpoch(connectionLease.acquiredBarrierEpoch), cleanRoute);
     }
 
     @PluginMethod public void completeOpen(PluginCall call) {

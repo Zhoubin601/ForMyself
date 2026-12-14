@@ -8,6 +8,8 @@ final class KanataP7ConnectionOwnerPin {
     private static final long MAX_SAFE_INTEGER = 9_007_199_254_740_991L;
 
     /** Values assembled by the native SQLite worker from private state, never proof arguments. */
+    record Scope(String ownerId, long sessionRevision, String connectionLeaseId,
+                 long lifecycleEpoch, long admissionEpoch) {}
     record Incarnation(long ownerRevision, long ownerGeneration, String ownerLease, String connectionLease,
                        long lifecycleEpoch, long barrierEpoch, String generationId, long sequence) {}
     record Live(Incarnation incarnation, long currentLifecycleEpoch, long operationBarrierEpoch,
@@ -21,7 +23,7 @@ final class KanataP7ConnectionOwnerPin {
     private boolean revoked;
 
     /** Call under control.lock after SQLCipher open/integrity proof, with an actual native lease. */
-    synchronized KanataP7CredentialBridgeAssembly.Scope mintAfterVerifiedOpen(boolean exactP7, Live live,
+    synchronized Scope mintAfterVerifiedOpen(boolean exactP7, Live live,
             KanataDurableTxControl.AuthoritativeState authenticated) throws IOException {
         require(!revoked);
         Head current = validate(exactP7, live, authenticated);
@@ -33,7 +35,7 @@ final class KanataP7ConnectionOwnerPin {
         return scope(live, current);
     }
 
-    synchronized KanataP7CredentialBridgeAssembly.Scope requireCurrent(boolean exactP7, Live live,
+    synchronized Scope requireCurrent(boolean exactP7, Live live,
             KanataDurableTxControl.AuthoritativeState authenticated) throws IOException {
         return scope(live, validate(exactP7, live, authenticated));
     }
@@ -55,9 +57,9 @@ final class KanataP7ConnectionOwnerPin {
         head = null;
     }
 
-    private KanataP7CredentialBridgeAssembly.Scope scope(Live live, Head current) throws IOException {
+    private Scope scope(Live live, Head current) throws IOException {
         require(!revoked && nativeOwnerId != null && incarnation.equals(live.incarnation()) && head.equals(current));
-        return new KanataP7CredentialBridgeAssembly.Scope(nativeOwnerId, incarnation.ownerRevision(),
+        return new Scope(nativeOwnerId, incarnation.ownerRevision(),
                 incarnation.connectionLease(), incarnation.lifecycleEpoch(), incarnation.barrierEpoch());
     }
 
