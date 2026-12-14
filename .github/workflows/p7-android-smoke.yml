@@ -22,12 +22,16 @@ on:
         description: Observe one 100k Android UI read without an acceptance threshold
         type: boolean
         default: false
+      saf_output:
+        description: Exercise the isolated synthetic Android SAF output route
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ inputs.read_query_100k && 'p7-android-read-query-100k' || 'p7-android-smoke' }}
+  group: ${{ inputs.saf_output && 'p7-android-saf-output' || inputs.read_query_100k && 'p7-android-read-query-100k' || 'p7-android-smoke' }}
   cancel-in-progress: false
 
 jobs:
@@ -70,7 +74,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Verify P7 startup, SQLite write and readback on the isolated emulator
+      - name: Run the selected P7 diagnostic on the isolated emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -78,12 +82,12 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -memory 3072 -cores 2 -accel on
-          script: bash docs/qa/kanata-continuous/p7/run-android-smoke-ci.sh ${{ inputs.read_query_100k && '--read-query-100k' || '' }}
+          script: bash docs/qa/kanata-continuous/p7/run-android-smoke-ci.sh ${{ inputs.saf_output && '--saf-output' || inputs.read_query_100k && '--read-query-100k' || '' }}
       - name: Preserve scoped smoke output, not a P7 acceptance certificate
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.read_query_100k && 'p7-android-api34-read-query-100k' || 'p7-android-api34-smoke' }}
+          name: ${{ inputs.saf_output && 'p7-android-api34-saf-output' || inputs.read_query_100k && 'p7-android-api34-read-query-100k' || 'p7-android-api34-smoke' }}
           path: |
             p7-smoke-artifacts/*.txt
             p7-smoke-artifacts/*.json

@@ -1,0 +1,171 @@
+package com.yubin.formyself;
+
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.app.UiAutomation;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Process;
+import android.os.SystemClock;
+import android.provider.DocumentsContract;
+import android.view.KeyEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+
+import androidx.test.core.app.ActivityScenario;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+
+import org.junit.Test;
+import org.junit.runner.RunWith;
+
+import java.util.ArrayDeque;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
+
+import static org.junit.Assert.*;
+
+/** Explicit API 34 diagnostic; never run against a normal package or select a fallback provider. */
+@RunWith(AndroidJUnit4.class)
+public class KanataP7SyntheticSafDocumentsUiTest {
+    private static final String ROOT_TITLE = "Kanata P7 QA Output";
+    private static final int GRANTS = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+
+    @Test public void writesOnceThroughRealDocumentsUiAndVerifiesSameUri() throws Exception {
+        assertEquals(34, Build.VERSION.SDK_INT);
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Context target = instrumentation.getTargetContext();
+        Context test = instrumentation.getContext();
+        assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        assertEquals("com.yubin.formyself.p7qa", target.getPackageName());
+        assertEquals("com.yubin.formyself.p7qa.test", test.getPackageName());
+        assertEquals(target.getApplicationInfo().uid, Process.myUid());
+        assertNotEquals("Provider must use a different Linux UID", Process.myUid(), test.getApplicationInfo().uid);
+
+        AtomicReference<KanataP7SafDocumentsUiHost> hostRef = new AtomicReference<>();
+        AtomicReference<KanataP7SyntheticSafOutput> outputRef = new AtomicReference<>();
+        AtomicReference<String> titleRef = new AtomicReference<>();
+        AtomicReference<String> pickerRef = new AtomicReference<>();
+        Intent launch = new Intent(target, KanataP7SafDocumentsUiHost.class);
+        try (ActivityScenario<KanataP7SafDocumentsUiHost> scenario = ActivityScenario.launch(launch)) {
+            scenario.onActivity(host -> {
+                hostRef.set(host);
+                var output = new KanataP7SyntheticSafOutput(host, test, host::ownerCurrent);
+                var picker = output.createPickerIntent();
+                ResolveInfo resolved = host.getPackageManager().resolveActivity(picker, PackageManager.MATCH_DEFAULT_ONLY);
+                assertNotNull("System DocumentsUI must resolve", resolved);
+                assertNotNull("System DocumentsUI activity missing", resolved.activityInfo);
+                String pkg = resolved.activityInfo.packageName;
+                assertTrue("Refusing unknown picker", KanataP7SafDocumentsUiHost.isDocumentsUiPackage(pkg));
+                assertTrue("Refusing non-system picker", (resolved.activityInfo.applicationInfo.flags
+                    & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0);
+                var title = picker.getStringExtra(Intent.EXTRA_TITLE);
+                assertNotNull("Missing owned synthetic filename", title);
+                assertTrue(title.matches("p7-saf-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.bin"));
+                outputRef.set(output);
+                titleRef.set(title);
+                pickerRef.set(pkg);
+                picker.setPackage(pkg);
+                host.launchPicker(picker);
+            });
+
+            UiAutomation ui = instrumentation.getUiAutomation();
+            var accessibility = ui.getServiceInfo();
+            int accessibilityFlags = accessibility.flags;
+            accessibility.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+            ui.setServiceInfo(accessibility);
+            try {
+                saveExactOnce(ui, pickerRef.get(), titleRef.get());
+                var result = hostRef.get().waitForResult(15_000);
+                assertNotNull("No owned DocumentsUI callback", result);
+                assertEquals(Activity.RESULT_OK, result.resultCode);
+                assertNotNull("No returned DocumentsUI document", result.selection);
+                Uri expected = DocumentsContract.buildDocumentUri(KanataP7SyntheticSafProvider.AUTHORITY, titleRef.get());
+                Uri selected = result.selection.getData();
+                assertTrue("Returned URI is not the exact owned document", expected.equals(selected));
+                assertEquals(GRANTS, result.selection.getFlags() & GRANTS);
+                assertTrue("URI is not a native document", DocumentsContract.isDocumentUri(target, selected));
+                assertEquals(PackageManager.PERMISSION_GRANTED,
+                    target.checkUriPermission(selected, Process.myPid(), Process.myUid(), GRANTS));
+                assertEquals(KanataP7SyntheticSafHandoff.Outcome.VERIFIED,
+                    outputRef.get().completeOnWorker(result.resultCode, result.selection));
+                assertEquals(KanataP7SyntheticSafHandoff.Outcome.REJECTED_SELECTION,
+                    outputRef.get().completeOnWorker(result.resultCode, result.selection));
+            } finally {
+                // Only dismiss the exact known picker. Do not interact with chooser/fallback apps.
+                AccessibilityNodeInfo active = ui.getRootInActiveWindow();
+                try {
+                    if (active != null && pickerRef.get().equals(String.valueOf(active.getPackageName()))) {
+                        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+                    }
+                } finally {
+                    accessibility.flags = accessibilityFlags;
+                    ui.setServiceInfo(accessibility);
+                }
+            }
+        }
+    }
+
+    private static void saveExactOnce(UiAutomation ui, String pkg, String title) throws InterruptedException {
+        long deadline = SystemClock.elapsedRealtime() + 20_000;
+        boolean systemPicker = false, ownedDirectory = false, ownedName = false, saveButton = false, drawerVisible = false;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            var root = ui.getRootInActiveWindow();
+            if (root != null && pkg.equals(String.valueOf(root.getPackageName()))) {
+                var directory = find(root, node -> ownedNode(node, pkg)
+                    && (resource(node, pkg, "breadcrumb_text") || resource(node, pkg, "header_title"))
+                    && ROOT_TITLE.contentEquals(text(node)));
+                var fileName = find(root, node -> ownedNode(node, pkg) && node.isEditable() && title.contentEquals(text(node)));
+                var save = find(root, node -> ownedNode(node, pkg) && node.isEnabled() && node.isClickable()
+                    && (resource(node, pkg, "button1") || resource(node, "android", "button1"))
+                    && "save".equalsIgnoreCase(text(node)));
+                var drawer = find(root, node -> ownedNode(node, pkg) && resource(node, pkg, "roots_list"));
+                systemPicker = true;
+                ownedDirectory |= directory != null;
+                ownedName |= fileName != null;
+                saveButton |= save != null;
+                drawerVisible |= drawer != null;
+                if (drawer == null && directory != null && fileName != null && save != null) {
+                    // One attempt only; an uncertain accessibility result must never reissue create/write.
+                    assertTrue("DocumentsUI did not accept the one Save action",
+                        save.performAction(AccessibilityNodeInfo.ACTION_CLICK));
+                    return;
+                }
+            }
+            Thread.sleep(200);
+        }
+        fail("P7 SAF no Save issued; observed picker=" + systemPicker + ", exactRoot=" + ownedDirectory
+            + ", exactFilename=" + ownedName + ", saveButton=" + saveButton + ", drawer=" + drawerVisible);
+    }
+
+    private static boolean ownedNode(AccessibilityNodeInfo node, String pkg) {
+        return node.isVisibleToUser() && node.getPackageName() != null && pkg.contentEquals(node.getPackageName());
+    }
+
+    private static boolean resource(AccessibilityNodeInfo node, String pkg, String id) {
+        return (pkg + ":id/" + id).equals(node.getViewIdResourceName());
+    }
+
+    private static String text(AccessibilityNodeInfo node) {
+        return node.getText() == null ? "" : node.getText().toString();
+    }
+
+    private static AccessibilityNodeInfo find(AccessibilityNodeInfo root, Predicate<AccessibilityNodeInfo> accepted) {
+        var queue = new ArrayDeque<AccessibilityNodeInfo>();
+        queue.add(root);
+        while (!queue.isEmpty()) {
+            var node = queue.removeFirst();
+            if (accepted.test(node)) return node;
+            for (int i = 0; i < node.getChildCount(); i++) {
+                var child = node.getChild(i);
+                if (child != null) queue.addLast(child);
+            }
+        }
+        return null;
+    }
+}

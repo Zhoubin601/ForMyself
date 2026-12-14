@@ -1,0 +1,20 @@
+name: P7 Android synthetic SAF output
+
+on:
+  push:
+    branches: [Kanata]
+    paths:
+      - '.github/workflows/p7-android-saf-output.yml'
+      - 'docs/qa/kanata-continuous/p7/androidDebug/**/KanataP7SafDocumentsUiHost.java'
+      - 'docs/qa/kanata-continuous/p7/androidTest/**/KanataP7SyntheticSaf*.java'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  saf-output:
+    if: github.ref == 'refs/heads/Kanata'
+    uses: ./.github/workflows/p7-android-smoke.yml
+    with:
+      saf_output: true
