@@ -203,17 +203,34 @@ try {
   receipts.stages.push(stage)
 
   stage = 'seed-empty-database'
+  detail = 'release-pre-seed-webview'
   await releaseTransport()
+  detail = 'stop-app-before-fixture'
   await stop()
   const seedArgs = ['shell', 'am', 'instrument', '-w', '-r',
     '-e', 'class', 'com.yubin.formyself.KanataP7SendFixtureSeedTest', '-e', 'p7QaPassword', password,
     ...(readQuery ? ['-e', 'p7QaReadScale', '100000'] : []), pkg + '.test/androidx.test.runner.AndroidJUnitRunner']
-  const seed = readQuery
-    ? (await exec(adb, ['-s', serial, ...seedArgs], { encoding: 'utf8', timeout: 150_000 })).stdout.trim()
-    : await call(...seedArgs)
-  assert.match(seed, /^OK \(1 test\)\r?$/m)
-  assert.match(seed, /^INSTRUMENTATION_CODE: -1\r?$/m)
-  assert.doesNotMatch(seed, /^INSTRUMENTATION_STATUS_CODE: -/m)
+  // Fixture creation is outside the timed query. Never expose its command or
+  // instrumentation output, which contain synthetic credential arguments.
+  detail = 'run-fixture-instrumentation'
+  const seedBudgetMs = readQuery ? 210_000 : 45_000
+  const seedStartedAt = performance.now()
+  let seed
+  try {
+    seed = (await exec(adb, ['-s', serial, ...seedArgs], {
+      encoding: 'utf8', timeout: seedBudgetMs, maxBuffer: 524288,
+    })).stdout.trim()
+  } catch (error) {
+    const elapsedMs = Math.round(performance.now() - seedStartedAt)
+    const deadline = error?.killed === true && elapsedMs >= seedBudgetMs - 100
+    receipts.seed = { outcome: deadline ? 'deadline-exceeded' : 'command-failed', elapsedMs }
+    throw new Error('P7 fixture instrumentation did not complete')
+  }
+  detail = 'verify-fixture-instrumentation-receipt'
+  const seedSucceeded = /^OK \(1 test\)\r?$/m.test(seed) && /^INSTRUMENTATION_CODE: -1\r?$/m.test(seed)
+    && !/^INSTRUMENTATION_STATUS_CODE: -|^INSTRUMENTATION_(FAILED|ABORTED):|^FAILURES!!!/m.test(seed)
+  receipts.seed = { outcome: seedSucceeded ? 'verified' : 'invalid-receipt', elapsedMs: Math.round(performance.now() - seedStartedAt) }
+  assert.equal(seedSucceeded, true)
   receipts.stages.push(stage)
   // Instrumentation owns the fixture write only. Never attach the UI driver to
   // a process that was started or is being torn down by AndroidJUnitRunner.
