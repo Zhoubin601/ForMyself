@@ -8,6 +8,8 @@ on:
       - 'android/**'
       - 'docs/qa/kanata-continuous/p7/android*/**'
       - 'docs/qa/kanata-continuous/p7/run-android-smoke-ci.sh'
+      - 'docs/qa/kanata-continuous/p7/verify-silent-capacitor-config.py'
+      - 'docs/qa/kanata-continuous/p7/test-silent-capacitor-config.py'
       - 'docs/qa/kanata-continuous/p7/verify-p7-ui-smoke-ci.mjs'
       - 'docs/qa/kanata-sqlite-m6/portable/kanata-portable-catalog-v1.json'
       - 'scripts/*kanata-p7*'
@@ -50,6 +52,7 @@ jobs:
         with:
           packages: 'platform-tools'
       - run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+      - run: python3 docs/qa/kanata-continuous/p7/test-silent-capacitor-config.py
       - run: npm ci
       - run: npm run build
       - run: npx --no-install cap sync android
