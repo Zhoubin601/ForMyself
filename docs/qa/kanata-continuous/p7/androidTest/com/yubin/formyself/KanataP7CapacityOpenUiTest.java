@@ -84,13 +84,19 @@ public class KanataP7CapacityOpenUiTest {
             assertNotNull(observed.observedAvailableBytes());
             assertTrue(observed.observedAvailableBytes() >= 0L);
 
+            assertEquals("independent reader using the current native session key sees empty source",
+                Integer.valueOf(0), plugin.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
             verifySnapshotDuringOrdinarySend(scenario, context, password);
+            assertEquals("independent reader using the current native session key sees committed message",
+                Integer.valueOf(1), plugin.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
 
             scenario.moveToState(Lifecycle.State.CREATED);
             var paused = plugin.get().observeP7Capacity().get(5, TimeUnit.SECONDS);
             assertEquals(KanataP7CapacitySnapshot.State.UNAVAILABLE, paused.state());
             assertNull(paused.observedSourceBytes());
             assertNull(paused.observedAvailableBytes());
+            assertEquals("original native session must refuse another open after backgrounding",
+                Integer.valueOf(-1), plugin.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
         }
     }
 

@@ -66,8 +66,9 @@ if [[ "$mode" == --saf-output ]]; then
   run_instrumentation KanataP7CapacityFsSamplerTest 1
   run_instrumentation KanataP7SyntheticSafHandoffTest 7
   run_instrumentation KanataP7SyntheticSafOutputTest 2
-  run_instrumentation KanataP7SyntheticSafDocumentsUiTest 2
+  run_instrumentation KanataP7SyntheticSafDocumentsUiTest#writesOnceThroughRealDocumentsUiAndVerifiesSameUri 1
   run_instrumentation KanataP7CapacityOpenUiTest 1
+  run_instrumentation KanataP7SyntheticSafDocumentsUiTest#opensExactReadOnlyPublicHeaderAndRefusesActivation 1
 elif [[ "$mode" == --read-query-100k ]]; then
   timeout 510 node docs/qa/kanata-continuous/p7/verify-p7-ui-smoke-ci.mjs "$serial" "$mode"
 else

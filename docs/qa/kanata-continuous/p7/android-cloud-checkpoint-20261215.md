@@ -43,3 +43,9 @@
 
 - [API 34 scoped smoke](https://github.com/Zhoubin601/ForMyself/actions/runs/49365623516)，`e5353ee`：21 项原生断言与 UI 发送、重开读回通过。
 - 同版 [SAF](https://github.com/Zhoubin601/ForMyself/actions/runs/49365624169) 确认系统选择器已显示专用目录和公开头夹具，但测试没有发出打开动作，也没有执行原生头部读取。保留该结果。后续只改测试：从系统节点确认的夹具范围内轻触一次，不改应用的文件入口或拒绝规则。
+
+## 03:23（北京时间）复验
+
+- [API 34 scoped smoke](https://github.com/Zhoubin601/ForMyself/actions/runs/49368675782)，`2a4f595`：21 项原生断言及界面发送、重开读回再次通过。
+- 同版 [SAF](https://github.com/Zhoubin601/ForMyself/actions/runs/49368675577) 的三个原生组通过；文件选择器已定位并接收一次触摸，但未返回打开结果。未执行头部读取。后续把这个用例移至末尾，避免它阻断已经独立验证的保存、快照和生命周期检查。
+- 新一轮让测试包在真实已解锁会话的原生 worker 上，用该会话的本地密钥短暂打开独立只读连接，只读取合成消息数；后台必须拒绝。没有新界面或 JS 接口，不持有可跨操作使用的快照、授权或密钥。生产备份仍需另行接入与验收。

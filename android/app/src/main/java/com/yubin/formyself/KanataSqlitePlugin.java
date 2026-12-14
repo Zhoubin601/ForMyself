@@ -2038,12 +2038,44 @@ public final class KanataSqlitePlugin extends Plugin {
     /** Native .p7qa diagnostic only. Caller awaits with a timeout off the main thread. */
     Future<KanataP7CapacitySnapshot.Result> observeP7Capacity() {
         var unavailable = new KanataP7CapacitySnapshot.Result(KanataP7CapacitySnapshot.State.UNAVAILABLE, null, null);
+        return observeP7Readiness(unavailable, (control, source, unused) ->
+                KanataP7CapacityFsSampler.observe(control, source));
+    }
+
+    /**
+     * Exact .p7qa only: independent read-only open using the retained owner's own native key.
+     * One bounded scalar, not authorization, key handoff, or a transferable snapshot handle.
+     */
+    Future<Integer> observeP7SyntheticMessageCount() {
+        return observeP7Readiness(-1, (unused, source, retainedKey) -> {
+            var flags = SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS;
+            // A secondary SQLiteDatabase must own its own disposable buffer; do
+            // not let the driver's close/zeroization mutate the writer's buffer.
+            var readKey = retainedKey.clone();
+            try (var readOnly = SQLiteDatabase.openDatabase(source.getPath(), readKey, null,
+                         flags, (db, error) -> {}, null);
+                 var row = readOnly.rawQuery("SELECT count(*) FROM (SELECT 1 FROM messages LIMIT 2)", new Object[0])) {
+                if (!row.moveToFirst()) return -1;
+                int count = row.getInt(0);
+                return count >= 0 && count <= 2 && !row.moveToNext() ? count : -1;
+            } finally {
+                Arrays.fill(readKey, (byte) 0);
+            }
+        });
+    }
+
+    @FunctionalInterface
+    private interface P7ReadinessRead<T> { T read(File controlRoot, File source, byte[] retainedKey); }
+
+    // Reuse the exact nonoverlap guard only for short read-only QA calls. No operation
+    // is retained after completion or across a separate UI write.
+    private <T> Future<T> observeP7Readiness(T unavailable, P7ReadinessRead<T> observation) {
         if (!isP7ExactIsolatedIdentity() || !foreground) return CompletableFuture.completedFuture(unavailable);
         long requestedEpoch = epoch.get();
         long deadline = SystemClock.elapsedRealtime() + 2000L;
         var loan = ADMISSION.tryBorrowCapacityObservation();
         if (loan == null) return CompletableFuture.completedFuture(unavailable);
-        var answer = new CompletableFuture<KanataP7CapacitySnapshot.Result>();
+        var answer = new CompletableFuture<T>();
         try {
             worker.execute(() -> {
                 var result = unavailable;
@@ -2052,6 +2084,7 @@ public final class KanataSqlitePlugin extends Plugin {
                     var retainedConnection = connectionLease;
                     var retainedTarget = activeTarget;
                     var retainedDatabase = database;
+                    var retainedKey = rawKey;
                     var retainedCatalog = catalog; // Only the catalog already used by completeOpen.
                     java.util.function.BooleanSupplier current = () ->
                             !answer.isCancelled() && SystemClock.elapsedRealtime() <= deadline
@@ -2062,6 +2095,7 @@ public final class KanataSqlitePlugin extends Plugin {
                             && retainedOwner != null && owner == retainedOwner && owner.epoch() == requestedEpoch
                             && connectionLease == retainedConnection && ADMISSION.retainsCapacityObservation(loan, retainedConnection)
                             && retainedDatabase != null && retainedDatabase == database && retainedDatabase.isOpen()
+                            && retainedKey != null && retainedKey == rawKey
                             && retainedCatalog != null && retainedCatalog == catalog
                             && retainedTarget != null && retainedTarget == activeTarget && retainedTarget.authoritative()
                             && foreground && epoch.get() == requestedEpoch;
@@ -2073,7 +2107,7 @@ public final class KanataSqlitePlugin extends Plugin {
                         if (control != null && "generations".equals(generations.getName())
                                 && generation.getName().equals(retainedTarget.activeGenerationId())
                                 && new File(generation, "kanata.db").equals(retainedTarget.db())) {
-                            var observed = KanataP7CapacityFsSampler.observe(control, retainedTarget.db());
+                            T observed = observation.read(control, retainedTarget.db(), retainedKey);
                             if (current.getAsBoolean()) result = observed;
                         }
                     }
