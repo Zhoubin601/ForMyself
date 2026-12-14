@@ -35,11 +35,20 @@ assert.ok(isApi34 && await call('shell', 'getprop', 'ro.kernel.qemu') === '1')
 
 let detail = 'stage-entry'
 let diagnosticPage
+async function releaseTransport() {
+  diagnosticPage = undefined
+  while (views.length) {
+    const { port, browser } = views.pop()
+    await browser?.close().catch(() => {})
+    await call('forward', '--remove', 'tcp:' + port)
+  }
+}
+
 async function attach() {
   detail = 'start-app-activity'
   await call('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP')
   await call('shell', 'wm', 'dismiss-keyguard')
-  await call('shell', 'am', 'start', '-n', pkg + '/com.yubin.formyself.MainActivity')
+  await call('shell', 'am', 'start', '-W', '-n', pkg + '/com.yubin.formyself.MainActivity')
   detail = 'wait-for-webview-socket'
   let pid = ''
   for (let i = 0; i < 90; i += 1) {
@@ -81,12 +90,16 @@ async function attach() {
 
 async function stop() {
   await call('shell', 'am', 'force-stop', pkg)
-  // pidof returns 1 for no process; any numeric pid means force-stop did not take.
-  const pid = await call('shell', 'pidof', pkg).catch(error => {
-    if (error.code === 1 && !error.killed) return ''
-    throw new Error('PID check failed')
-  })
-  assert.equal(pid, '')
+  // Confirm the old app process is gone before acquiring another WebView.
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const pid = await call('shell', 'pidof', pkg).catch(error => {
+      if (error.code === 1 && !error.killed) return ''
+      throw new Error('PID check failed')
+    })
+    if (!pid) return
+    await pause(200)
+  }
+  assert.fail('Previous app process did not stop')
 }
 
 async function openChat(page, password, fresh) {
@@ -106,9 +119,12 @@ async function openChat(page, password, fresh) {
     detail = 'enter-synthetic-password'
     await input.fill(password)
     detail = fresh ? 'submit-initialization' : 'submit-returning-unlock'
-    await submit.click()
+    // Use the app's existing keyboard submit path, not a mouse click whose
+    // target can move under the Android IME after Playwright fills the input.
+    assert.equal(await input.evaluate((element, expected) => element.value === expected, password), true)
+    await input.press('Enter')
     detail = 'wait-for-home-after-auth'
-    await input.waitFor({ state: 'hidden' })
+    await menu.waitFor({ state: 'visible' })
   }
   detail = 'open-kanata-navigation'
   await menu.click()
@@ -163,6 +179,7 @@ try {
   receipts.stages.push(stage)
 
   stage = 'seed-empty-database'
+  await releaseTransport()
   await stop()
   const seedArgs = ['shell', 'am', 'instrument', '-w', '-r',
     '-e', 'class', 'com.yubin.formyself.KanataP7SendFixtureSeedTest', '-e', 'p7QaPassword', password,
@@ -174,6 +191,10 @@ try {
   assert.match(seed, /^INSTRUMENTATION_CODE: -1\r?$/m)
   assert.doesNotMatch(seed, /^INSTRUMENTATION_STATUS_CODE: -/m)
   receipts.stages.push(stage)
+  // Instrumentation owns the fixture write only. Never attach the UI driver to
+  // a process that was started or is being torn down by AndroidJUnitRunner.
+  detail = 'stop-after-fixture-instrumentation'
+  await stop()
 
   if (readQuery) {
     stage = 'read-query-100k'
@@ -203,6 +224,7 @@ try {
     receipts.stages.push(stage)
 
     stage = 'reopen-and-read'
+    await releaseTransport()
     await stop()
     page = await attach()
     container = await openChat(page, password, false)
@@ -245,14 +267,10 @@ try {
   process.exitCode = 1
 } finally {
   await stop().catch(() => { process.exitCode = 1; receipts.cleanup = 'process-stop-failed' })
-  while (views.length) {
-    const { port, browser } = views.pop()
-    await browser?.close().catch(() => {})
-    await call('forward', '--remove', 'tcp:' + port).catch(() => {
-      process.exitCode = 1
-      receipts.cleanup = 'forward-remove-failed'
-    })
-  }
+  await releaseTransport().catch(() => {
+    process.exitCode = 1
+    receipts.cleanup = 'forward-remove-failed'
+  })
   const file = readQuery ? 'read-query-100k.json' : 'ui-smoke.json'
   await writeFile('p7-smoke-artifacts/' + file, JSON.stringify(receipts, null, 2) + '\n')
   console.log(JSON.stringify(receipts))

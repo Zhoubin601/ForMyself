@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/p7-android-read-query-100k.yml'
       - 'tests/kanataP7ReadQuery100k.test.js'
+      - 'docs/qa/kanata-continuous/p7/verify-p7-ui-smoke-ci.mjs'
   workflow_dispatch:
 
 permissions:
