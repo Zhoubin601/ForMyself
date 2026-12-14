@@ -38,21 +38,30 @@ export async function resolveAndroidRecoveryBootRoute({
 } = {}) {
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer
+  let expired = false
   const probe = async () => {
     const raw = await resolveIdentity()
+    if (expired) return /** @type {const} */ ('blocked')
     if (raw && typeof raw === 'object' && 'platform' in raw && raw.platform === 'android'
         && 'status' in raw && raw.status === 'legacy' && 'isP7Qa' in raw && raw.isP7Qa === false
         && 'packageId' in raw && typeof raw.packageId === 'string'
         && raw.packageId !== 'com.yubin.formyself.p7qa'
         && /^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$/.test(raw.packageId)) return /** @type {const} */ ('legacy')
     if (!isExactKanataP7Identity(raw)) return /** @type {const} */ ('blocked')
-    if (await ready() === true) return /** @type {const} */ ('p7-ready')
-    if (await fresh() === true) return /** @type {const} */ ('p7-fresh')
+    const readyProof = await ready()
+    if (expired) return /** @type {const} */ ('blocked')
+    if (readyProof === true) return /** @type {const} */ ('p7-ready')
+    const freshProof = await fresh()
+    if (!expired && freshProof === true) return /** @type {const} */ ('p7-fresh')
     return /** @type {const} */ ('blocked')
   }
   try {
     return await Promise.race([probe(), new Promise(resolve => {
-      timer = setTimeout(() => resolve(/** @type {const} */ ('blocked')), timeoutMs)
+      timer = setTimeout(() => {
+        // An in-flight native bridge call may still settle; do not start any later probe.
+        expired = true
+        resolve(/** @type {const} */ ('blocked'))
+      }, timeoutMs)
     })])
   } catch {
     return 'blocked'

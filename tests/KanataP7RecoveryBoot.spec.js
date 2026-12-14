@@ -42,4 +42,26 @@ describe('P7 boot storage routing', () => {
       ...deps, ready: () => new Promise(() => {}), timeoutMs: 10
     })).toBe('blocked')
   })
+
+  it.each(['identity', 'ready'])('does not start another native check after %s times out', async stage => {
+    vi.useFakeTimers()
+    try {
+      const deps = probe(p7, false, true)
+      let complete
+      const delayed = new Promise(resolve => { complete = resolve })
+      if (stage === 'identity') deps.resolveIdentity.mockReturnValueOnce(delayed)
+      else deps.ready.mockReturnValueOnce(delayed)
+
+      const result = resolveAndroidRecoveryBootRoute({ ...deps, timeoutMs: 10 })
+      await vi.advanceTimersByTimeAsync(10)
+      expect(await result).toBe('blocked')
+
+      complete(stage === 'identity' ? p7 : false)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(deps.ready).toHaveBeenCalledTimes(stage === 'identity' ? 0 : 1)
+      expect(deps.fresh).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
