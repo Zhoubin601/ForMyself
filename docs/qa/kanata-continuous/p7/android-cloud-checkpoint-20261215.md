@@ -60,3 +60,9 @@
 
 - [API 34 scoped smoke](https://github.com/Zhoubin601/ForMyself/actions/runs/49375896860)，`1b87cb9`：21 项 Android 原生断言通过，真实界面发送、重开读回通过。
 - 同版 [SAF](https://github.com/Zhoubin601/ForMyself/actions/runs/49375896802) 的 11 项传输/容量文件系统检查通过。下一组在尝试固定原生快照时收到拒绝，未执行该组的发送。检查发现原用例点会话后立即发起快照，但点会话会先取最近消息。下一版等会话列表渲染后、点会话前固定快照，保留原生的互斥与授权检查。成功前不算该组通过。末尾的打开文件测试在无回调时只记录已知选中、焦点及回调等状态，不增加点击。
+
+## 04:13（北京时间）复验
+
+- [API 34 SAF](https://github.com/Zhoubin601/ForMyself/actions/runs/49378924291)，`6dbddac`：前五组共 12 项通过，包括系统保存和同一会话的原生长持只读快照。后者在真实 UI 发送后旧读者仍见 0、新读者见 1，退后台关闭快照并拒绝后续访问。仅证明专用包在该会话内的行为，不证明跨进程保留或已接入生产备份。
+- 同版最后一组仍未收到打开回调：专用夹具可见、选择器和宿主仍活跃，夹具未选中、没有输入焦点或打开按钮，回调数为 0。下一版改为确认该文件行实际获得输入焦点才按一次 Enter（[AOSP 键盘激活路径](https://android.googlesource.com/platform/packages/apps/DocumentsUI/+/1021350f456f6cf5050c469a9045c11d356e248b/src/com/android/documentsui/dirlist/UserInputHandler.java)），无坐标回退，完全保留系统 URI 回调、授权和应用拒绝检查。
+- 同版 [scoped smoke](https://github.com/Zhoubin601/ForMyself/actions/runs/49378924379) 21 项原生断言和种库通过，界面发消息输入合成密码前，原进程和 WebView 连接消失，本次没有覆盖发送或重开。保留前一版的通过和本版的失败，不据此推断产品根因。
