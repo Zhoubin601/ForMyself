@@ -892,7 +892,7 @@ function reportM7QaStage(name) {
   if (globalThis.__m7QaStage !== undefined) globalThis.__m7QaStage = name
 }
 
-export async function group2BatchImportMigrator(scale, round) {
+export async function group2BatchImportMigrator(scale, round, rollbackProbe = false) {
   reportM7QaStage('migration:fixture-and-auth')
   check([1000, 10000, 100000].includes(scale), 'MIGRATOR_SCALE')
   const baseData = JSON.parse(recipes.migratorBaseJson)
@@ -936,12 +936,44 @@ export async function group2BatchImportMigrator(scale, round) {
   }
 
   let migResult
+  let rollbackVerified = false
   const breakdown = {}
   let counts
   const t0 = performance.now()
   try {
+    if (rollbackProbe) {
+      let injected = false
+      let rejected = false
+      try {
+        await candidate.run({ create: true }, operation => {
+          const wrapped = {
+            transaction: action => operation.transaction(tx => action({
+              ...tx,
+              query: (sql, params) => tx.query(MIGRATOR_NATIVE_PRAGMAS.get(sql) ?? sql, params),
+              async executeBatch(commands) {
+                const message = commands.find(item => item.sql.startsWith('INSERT INTO messages('))
+                if (message && !injected) {
+                  injected = true
+                  return tx.executeBatch([message, message])
+                }
+                return tx.executeBatch(commands)
+              },
+            })),
+          }
+          return createKanataDataMigrator({ operation: wrapped, source, syntheticOnly: true, batchSize: 50 }).migrate(password)
+        })
+      } catch (error) {
+        rejected = error?.code === 'KANATA_SQLITE_TRANSACTION_FAILED'
+      }
+      check(injected && rejected, 'NATIVE_BATCH_DUPLICATE_NOT_REJECTED')
+      await candidate.release()
+      await candidate.withRepositories({}, async mRepo => {
+        check(await mRepo.count({ worldId: w0, conversationId: c0 }) === 0, 'NATIVE_BATCH_PARTIAL_ROWS')
+      })
+      rollbackVerified = true
+    }
     reportM7QaStage('migration:mount-and-import')
-    await candidate.run({ create: true }, async operation => {
+    await candidate.run({ create: !rollbackProbe }, async operation => {
       const stopTrace = resetTrace()
       try {
         const migrator = createKanataDataMigrator({ operation: wrapMigratorOperation(operation, breakdown), source, syntheticOnly: true, batchSize: 50 })
@@ -976,6 +1008,7 @@ export async function group2BatchImportMigrator(scale, round) {
       verifiedTableCount: migResult.verifiedTableCount,
       commits: counts.commit ?? 0,
       sourceFingerprint: migResult.sourceFingerprint,
+      ...(rollbackProbe ? { rollbackVerified } : {}),
     }
   } finally {
     reportM7QaStage('migration:dispose')

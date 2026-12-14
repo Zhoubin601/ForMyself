@@ -12,7 +12,9 @@ import {
 
 const JOURNAL_SELECT = 'SELECT id,target_schema_version,source_fingerprint,collection,cursor_json,imported_count,state,extensions_json\n  FROM data_migrations WHERE id=?'
 const JOURNAL_UPDATE = 'UPDATE data_migrations SET cursor_json=?,imported_count=?,state=?,extensions_json=?\n  WHERE id=? AND source_fingerprint=? AND target_schema_version=? AND cursor_json=? AND imported_count=?'
+const JOURNAL_PAIR_SELECT = JOURNAL_SELECT.replace('WHERE id=?', 'WHERE id IN (?,?)')
 const MANIFEST_COLLECTION = '__manifest__'
+const MIGRATION_VERIFY_PAGE_SIZE = 100
 const PLAN_VERSION = 1
 const MAX_ARCHIVE_PAGE_SIZE = 50
 const TARGET_TABLES_BY_COLLECTION = Object.freeze({
@@ -335,14 +337,15 @@ async function migrateCollection(operation, fingerprint, collection, assertCurre
     need(Array.isArray(commands), 'KANATA_MIGRATION_BATCH_INVALID')
     assertCurrent()
     await operation.transaction(async tx => {
-      const [current] = await tx.query(JOURNAL_SELECT, [id])
+      const manifestId = idFor(fingerprint, MANIFEST_COLLECTION)
+      const rows = await tx.query(JOURNAL_PAIR_SELECT, [id, manifestId])
+      const current = rows.find(row => row.id === id)
       need(current && current.source_fingerprint === fingerprint
         && Number(current.target_schema_version) === KANATA_SCHEMA_VERSION, 'KANATA_MIGRATION_JOURNAL_MISSING')
       const currentCursor = parseObject(current.cursor_json)
       need(equalJson(currentCursor, cursor), 'KANATA_MIGRATION_CONCURRENT')
       need(current.state !== 'complete', 'KANATA_MIGRATION_CONCURRENT')
-      const manifestId = idFor(fingerprint, MANIFEST_COLLECTION)
-      const [manifestRow] = await tx.query(JOURNAL_SELECT, [manifestId])
+      const manifestRow = rows.find(row => row.id === manifestId)
       need(manifestRow && manifestRow.source_fingerprint === fingerprint, 'KANATA_MIGRATION_JOURNAL_MISSING')
       const manifest = parseObject(manifestRow.extensions_json)
       await applyMigrationWrites(tx, commands, manifest, assertCurrent)
@@ -381,13 +384,13 @@ async function verifyTableDigest(tx, table, stat) {
   let after = -1, count = 0, digest = digestSeed(table, stat.columns)
   while (true) {
     const rows = await tx.query('SELECT rowid AS __rowid,' + stat.columns.join(',') + ' FROM ' + table
-      + ' WHERE rowid>? ORDER BY rowid LIMIT 50', [after])
+      + ' WHERE rowid>? ORDER BY rowid LIMIT ' + MIGRATION_VERIFY_PAGE_SIZE, [after])
     for (const row of rows) {
       count++
       digest = sha256Text(digest + JSON.stringify(stat.columns.map(column => row[column])))
       after = Number(row.__rowid)
     }
-    if (rows.length < 50) break
+    if (rows.length < MIGRATION_VERIFY_PAGE_SIZE) break
   }
   need(count === stat.count && digest === stat.digest, 'KANATA_MIGRATION_TABLE_HASH_MISMATCH')
   return { count, digest }

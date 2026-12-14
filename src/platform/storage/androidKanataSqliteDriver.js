@@ -106,9 +106,20 @@ export function createAndroidKanataSqliteDriver({ initialize, bridge = /** @type
             ...base, statement: sha256Text(sql), parameters,
           })),
           ...(typeof executeBatch === 'function' ? {
-            executeBatch: commands => statement(() => executeBatch.call(bridge, {
-              ...base, statements: commands.map(({ sql, parameters }) => ({ statement: sha256Text(sql), parameters })),
-            })),
+            executeBatch: commands => statement(() => {
+              const ids = new Map()
+              return executeBatch.call(bridge, {
+                ...base,
+                statements: commands.map(({ sql, parameters }) => {
+                  let id = ids.get(sql)
+                  if (!id) {
+                    id = sha256Text(sql)
+                    ids.set(sql, id)
+                  }
+                  return { statement: id, parameters }
+                }),
+              })
+            }),
           } : {}),
         }
         const result = await action(tx)

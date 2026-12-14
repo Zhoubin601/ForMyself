@@ -667,6 +667,27 @@ public class KanataM7FullCoverageTest {
         }
     }
 
+    @Test
+    public void nativeBatchRollbackThenResume() throws Exception {
+        cleanPersistentState();
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
+            try {
+                waitForSyntheticPageReady(scenario);
+                loadFullProbeBundle(scenario);
+                JSONObject proof = evalAsyncJs(scenario,
+                        "window.__m7FullProbe.group2BatchImportMigrator(1000,1,true)", 360_000L);
+                assertTrue("Native partial batch rollback not verified", proof.getBoolean("rollbackVerified"));
+                assertEquals(1000, proof.getInt("importedMessages"));
+                assertEquals(50, proof.getInt("verifiedTableCount"));
+                Log.i(TAG, "M7_NATIVE_BATCH_ROLLBACK_OK rows=1000 tables=50");
+            } finally {
+                quiesceWebViewBeforeClose(scenario);
+            }
+        } finally {
+            cleanPersistentState();
+        }
+    }
+
     // ---------- Group 2: Dedicated Two-Populated-Worlds Isolation Case ----------
     @Test
     public void group2TwoWorlds() throws Exception {
