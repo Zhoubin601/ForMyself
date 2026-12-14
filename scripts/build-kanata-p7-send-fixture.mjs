@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { resolve, join } from 'node:path'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { kanataSqliteFixture, kanataFixtureCommands } from '../tests/helpers/kanataSqliteFixture.js'
 
 import { growthSeedSql } from '../docs/qa/kanata-sqlite-m4/fixture.mjs'
@@ -43,4 +44,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (!output) throw new Error('Test APK asset directory required')
   await mkdir(output, { recursive: true })
   await writeFile(join(output, 'kanata-p7-send-fixture.json'), JSON.stringify(createP7SendFixture()) + '\n', 'utf8')
+  // Only the fixed synthetic ciphertext, never its metadata or fixture credentials.
+  const kpb1 = await readFile(new URL('../docs/qa/kanata-sqlite-m6/portable/node_interop_populated.kpb1', import.meta.url))
+  if (kpb1.length !== 4292 || createHash('sha256').update(kpb1).digest('hex') !==
+      'e2c53f578a5bb5e60f949b7983eefab11becb6433604ca73a8f75af30ce61dcb') {
+    throw new Error('Unexpected P7 synthetic KPB1 fixture identity')
+  }
+  await writeFile(join(output, 'kanata-p7-interop-ciphertext.kpb1'), kpb1)
 }

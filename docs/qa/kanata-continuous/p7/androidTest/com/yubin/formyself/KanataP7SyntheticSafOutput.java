@@ -24,6 +24,7 @@ import static com.yubin.formyself.KanataP7SyntheticSafHandoff.Outcome;
 final class KanataP7SyntheticSafOutput {
     private static final int GRANTS = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
     private final Context activityContext;
+    private final Context testContext;
     private final BooleanSupplier current;
     private final String name = "p7-saf-" + UUID.randomUUID().toString() + ".bin";
     private final Uri expected = DocumentsContract.buildDocumentUri(KanataP7SyntheticSafProvider.AUTHORITY, name);
@@ -35,6 +36,7 @@ final class KanataP7SyntheticSafOutput {
             throw new IllegalArgumentException("P7_SAF_QA_IDENTITY_REQUIRED");
         }
         this.activityContext = activityContext;
+        this.testContext = testContext;
         this.current = Objects.requireNonNull(current);
     }
 
@@ -74,8 +76,18 @@ final class KanataP7SyntheticSafOutput {
         try {
             if (!current.getAsBoolean()) return Outcome.CANCELLED;
             spool = Files.createTempFile(activityContext.getCacheDir().toPath(), "p7-sealed-", ".bin");
-            Files.write(spool, KanataP7SyntheticSafHandoff.fixtureBytes());
-            return KanataP7SyntheticSafHandoff.copy(Files.newInputStream(spool), new KanataP7SyntheticSafHandoff.Transport() {
+            try (var testAsset = testContext.getAssets().open("kanata-p7-interop-ciphertext.kpb1")) {
+                // Copy only the known ciphertext asset with a strict one-extra-byte check.
+                byte[] bytes = new byte[4292];
+                for (int at = 0; at < bytes.length;) {
+                    int count = testAsset.read(bytes, at, bytes.length - at);
+                    if (count <= 0 || count > bytes.length - at) return Outcome.SOURCE_UNAVAILABLE;
+                    at += count;
+                }
+                if (testAsset.read() != -1) return Outcome.SOURCE_MISMATCH;
+                Files.write(spool, bytes);
+            }
+            return KanataP7SyntheticSafHandoff.copyInteropCiphertext(Files.newInputStream(spool), new KanataP7SyntheticSafHandoff.Transport() {
                 @Override public OutputStream openOutput() throws IOException { return resolver.openOutputStream(uri, "w"); }
                 @Override public InputStream openReadback() throws IOException { return resolver.openInputStream(uri); }
             }, current);

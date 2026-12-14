@@ -8,7 +8,7 @@ import java.util.function.BooleanSupplier;
 final class KanataP7SyntheticSafHandoff {
     static final int FIXTURE_BYTES = 8197;
     private static final KanataP7SealedDocumentTransfer.Seal SEAL =
-        new KanataP7SealedDocumentTransfer.Seal(FIXTURE_BYTES, fixtureDigest(), FIXTURE_BYTES);
+        new KanataP7SealedDocumentTransfer.Seal(FIXTURE_BYTES, digestFromHex("4dbd78154057a7d8e8777941f1ae07c9d35a23dc16b8b5cab71123ab820697da"), FIXTURE_BYTES);
 
     enum Outcome {
         VERIFIED, CANCELLED, REJECTED_SELECTION, SOURCE_UNAVAILABLE, SOURCE_MISMATCH,
@@ -30,7 +30,18 @@ final class KanataP7SyntheticSafHandoff {
     }
 
     static Outcome copy(InputStream source, Transport io, BooleanSupplier current) {
-        return switch (KanataP7SealedDocumentTransfer.copy(source, SEAL, io, current)) {
+        return copyWithSeal(source, SEAL, io, current);
+    }
+
+    static Outcome copyInteropCiphertext(InputStream source, Transport io, BooleanSupplier current) {
+        var seal = new KanataP7SealedDocumentTransfer.Seal(4292,
+            digestFromHex("e2c53f578a5bb5e60f949b7983eefab11becb6433604ca73a8f75af30ce61dcb"), 4292);
+        return copyWithSeal(source, seal, io, current);
+    }
+
+    private static Outcome copyWithSeal(InputStream source, KanataP7SealedDocumentTransfer.Seal seal,
+            Transport io, BooleanSupplier current) {
+        return switch (KanataP7SealedDocumentTransfer.copy(source, seal, io, current)) {
             case VERIFIED -> Outcome.VERIFIED;
             case CANCELLED -> Outcome.CANCELLED;
             case SOURCE_UNAVAILABLE -> Outcome.SOURCE_UNAVAILABLE;
@@ -43,8 +54,7 @@ final class KanataP7SyntheticSafHandoff {
         };
     }
 
-    private static byte[] fixtureDigest() {
-        String hex = "4dbd78154057a7d8e8777941f1ae07c9d35a23dc16b8b5cab71123ab820697da";
+    private static byte[] digestFromHex(String hex) {
         byte[] digest = new byte[32];
         for (int i = 0; i < digest.length; i++) {
             digest[i] = (byte) Integer.parseInt(hex.substring(2 * i, 2 * i + 2), 16);

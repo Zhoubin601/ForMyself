@@ -34,7 +34,8 @@ if (kanataP7Synthetic.get()) {
         workingDir kanataRepository
         inputs.files new File(kanataRepository, 'scripts/build-kanata-p7-send-fixture.mjs'),
             new File(kanataRepository, 'docs/qa/kanata-sqlite-m4/fixture.mjs'),
-            new File(kanataRepository, 'tests/helpers/kanataSqliteFixture.js')
+            new File(kanataRepository, 'tests/helpers/kanataSqliteFixture.js'),
+            new File(kanataRepository, 'docs/qa/kanata-sqlite-m6/portable/node_interop_populated.kpb1')
         inputs.dir new File(kanataRepository, 'src/features/chat')
         outputs.dir kanataP7SendFixtureAssets
         commandLine 'node', 'scripts/build-kanata-p7-send-fixture.mjs', kanataP7SendFixtureAssets.get().asFile.absolutePath

@@ -78,3 +78,9 @@
 - 独立打开在 [键盘版](https://github.com/Zhoubin601/ForMyself/actions/runs/49382780656) 和 [交接版](https://github.com/Zhoubin601/ForMyself/actions/runs/49383143235) 都找到精确的目录和文件，但系统界面没有提供可确认输入焦点的文件行。没有发送 Enter，也没有取得打开回调，因而两次均未执行头部读取。停止更换点击方式；将这项保留为 Android 打开证据缺口，而不是判断产品读取逻辑失败。
 - [API 34 scoped smoke](https://github.com/Zhoubin601/ForMyself/actions/runs/49383143000)，`c2df0d3`：21 项原生断言通过，真实 UI 发送、重开并读回通过。本次种库约 3.81 秒，并非 P7 正式性能成绩。
 - 签核边界：上述结果只覆盖隔离 Android 合成包。生产导出仍需原生所有者授权、真实 KPB1 生成及到 SAF 的交接；生产恢复仍需读取、验证和安全切换；改密仍需在新凭据下重开并验证失败回退。生产资源配置的标定没有被合成测试替代。P7 保持未签核。
+
+## 04:52（北京时间）改密暂存复验
+
+- [API 34 Scoped](https://github.com/Zhoubin601/ForMyself/actions/runs/49387181515)，`503ef1c`：22 项原生通过，包括新加的 SQLite 改密参与方暂存测试。原数据库和新凭据重封装副本分别重开、读回同一数据集；不同凭据被拒，未发布新代或修改真实 HEAD。Auth、Vault 与 SQLite 的共同提交和恢复未覆盖。
+- 同次界面流程在种库后、等待解锁回主页时丢失 WebView。Android 将原进程退出分类为 `DEPENDENCY_DIED`；无法由这条记录确定是哪个依赖退出。此轮不算发送、重开通过，不能用来否定上一版的实测通过。
+- 下一轮只把真实系统保存的测试件换成已固定长度和摘要的 M6 合成加密 KPB1 互操作文件。仍写入和读回同一个 DocumentsUI URI，并读公开头验证合成配置不能启用生产导入；不改变尚无回调的独立系统打开用例。

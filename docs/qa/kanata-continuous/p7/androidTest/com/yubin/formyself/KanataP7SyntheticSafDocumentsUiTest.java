@@ -95,6 +95,13 @@ public class KanataP7SyntheticSafDocumentsUiTest {
                     target.checkUriPermission(selected, Process.myPid(), Process.myUid(), GRANTS));
                 assertEquals(KanataP7SyntheticSafHandoff.Outcome.VERIFIED,
                     outputRef.get().completeOnWorker(result.resultCode, result.selection));
+                // This exercises the existing deny-only header reader over the actual
+                // document saved above, not ACTION_OPEN_DOCUMENT or production import.
+                assertTrue("Host must still own its save result", hostRef.get().ownerCurrent());
+                var readback = target.getContentResolver().openInputStream(selected);
+                assertNotNull("No same-document readback", readback);
+                assertEquals(KanataKpb1PublicHeaderAdmission.Rejection.SYNTHETIC_PROFILE,
+                    KanataKpb1PublicHeaderAdmission.inspectAndClose(readback));
                 assertEquals(KanataP7SyntheticSafHandoff.Outcome.REJECTED_SELECTION,
                     outputRef.get().completeOnWorker(result.resultCode, result.selection));
             } finally {
