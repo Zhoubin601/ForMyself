@@ -22,6 +22,13 @@ grep -F "package: name='$package.test'" "$art/test-package.txt"
 "$aapt" dump xmltree "$test_apk" AndroidManifest.xml > "$art/test-manifest.txt"
 grep -Eq 'A: android:targetPackage[^=]*="com\.yubin\.formyself\.p7qa"([[:space:]]|$)' "$art/test-manifest.txt"
 grep -Eq 'A: android:name[^=]*="androidx\.test\.runner\.AndroidJUnitRunner"([[:space:]]|$)' "$art/test-manifest.txt"
+# The provider and writable QA seam are instrumentation-only, never in the app APK.
+grep -Fq 'com.yubin.formyself.p7qa.test.p7output' "$art/test-manifest.txt"
+"$aapt" dump xmltree "$app" AndroidManifest.xml > "$art/app-manifest.txt"
+if grep -Fq 'com.yubin.formyself.p7qa.test.p7output' "$art/app-manifest.txt"; then
+  echo 'Synthetic output provider must not appear in the app APK.' >&2
+  exit 1
+fi
 
 # Before any credential enters the bridge, verify the actual packaged config.
 # This does not register or approve the P7 credential-proof transport.
@@ -64,4 +71,6 @@ else
   run_instrumentation KanataP7CredentialBridgeAssemblyTest 9
   run_instrumentation KanataP7ConnectionOwnerPinTest 4
   timeout 420 node docs/qa/kanata-continuous/p7/verify-p7-ui-smoke-ci.mjs "$serial"
+  run_instrumentation KanataP7SyntheticSafHandoffTest 7
+  run_instrumentation KanataP7SyntheticSafOutputTest 2
 fi

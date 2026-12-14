@@ -120,6 +120,7 @@ android {
             debug.assets.srcDir kanataP7PortableCatalogAssets
             debug.java.srcDir new File(kanataRepository, 'docs/qa/kanata-continuous/p7/androidDebug/java')
             androidTest.java.srcDir new File(kanataRepository, 'docs/qa/kanata-continuous/p7/androidTest')
+            androidTest.manifest.srcFile new File(kanataRepository, 'docs/qa/kanata-continuous/p7/androidTest/AndroidManifest.xml')
             androidTest.assets.srcDir kanataP7SendFixtureAssets
         }
     }
