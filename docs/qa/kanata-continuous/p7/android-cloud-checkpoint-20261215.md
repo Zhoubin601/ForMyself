@@ -26,3 +26,9 @@
 
 - [API 34 scoped smoke](https://github.com/Zhoubin601/ForMyself/actions/runs/49354837122)，`4a38276`：21 项 Android 原生用例通过；首次启动、种入、UI 明示发送、重开读回成功。
 - 同版 [API 34 synthetic SAF output](https://github.com/Zhoubin601/ForMyself/actions/runs/49354837125)：文件系统采样 1/1、有界 I/O 7/7、负向回调 2/2、真实系统选择器 1/1。新增的已解锁 SQLite 容量采样用例没有观察到登录后的导航，未调用原生容量方法；不能由此判断方法是否正常。下一轮只改专用测试的表单驱动，仍使用应用原有初始化按钮，不改应用或验收门槛。
+
+## 02:32（北京时间）复验
+
+- [API 34 synthetic SAF output](https://github.com/Zhoubin601/ForMyself/actions/runs/49358147694)，`56002c2`：12 项通过。第五组实际走完原应用的建库表单并进入 SQLite 视图：前台容量参考有值，切到后台不返回容量。这证实上一版的新用例卡在测试操作，不是原生容量断言失败。
+- 同版 [API 34 scoped smoke](https://github.com/Zhoubin601/ForMyself/actions/runs/49358147562)：21 项 Android 原生断言通过，应用界面发送一条消息后，重开可读回。
+- 下一项合成诊断在现有应用连接写入时，单独用只读事务固定此前的 SQLite 状态，再用新连接读取提交后的结果。它只校验旧视图与新视图是否一致，不执行正式导出、密钥交接、恢复或签核。

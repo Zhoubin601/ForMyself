@@ -23,12 +23,16 @@ import static org.junit.Assert.*;
 public final class KanataP7SendFixtureSeedTest {
     @Test public void seedPreviouslyOpenedEmptyAppDatabase() throws Exception {
         Context ctx = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        String password = InstrumentationRegistry.getArguments().getString("p7QaPassword");
+        seedPreviouslyOpenedEmptyAppDatabase(ctx, password,
+                InstrumentationRegistry.getArguments().getString("p7QaReadScale"));
+    }
+
+    static File seedPreviouslyOpenedEmptyAppDatabase(Context ctx, String password, String readScale) throws Exception {
         assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
         assertEquals("com.yubin.formyself.p7qa", ctx.getPackageName());
-        String password = InstrumentationRegistry.getArguments().getString("p7QaPassword");
         assertNotNull(password);
         assertTrue(password.matches("Synthetic-P7-[a-f0-9]{16}"));
-        String readScale = InstrumentationRegistry.getArguments().getString("p7QaReadScale");
         assertTrue(readScale == null || "100000".equals(readScale));
         File root = KanataDurableTxControl.defaultControlRoot(ctx);
         KanataDurableTxControl.AuthoritativeState state = KanataDurableTxControl.probe(ctx, root,
@@ -84,6 +88,7 @@ public final class KanataP7SendFixtureSeedTest {
             if (dek != null) Arrays.fill(dek, (byte)0);
             if (raw != null) Arrays.fill(raw, (byte)0);
         }
+        return file;
     }
 
     private static void seedReadDiagnostic(SQLiteDatabase db, JSONObject fixture) throws Exception {
