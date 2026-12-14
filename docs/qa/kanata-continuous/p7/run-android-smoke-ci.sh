@@ -23,6 +23,25 @@ grep -F "package: name='$package.test'" "$art/test-package.txt"
 grep -Eq 'A: android:targetPackage[^=]*="com\.yubin\.formyself\.p7qa"([[:space:]]|$)' "$art/test-manifest.txt"
 grep -Eq 'A: android:name[^=]*="androidx\.test\.runner\.AndroidJUnitRunner"([[:space:]]|$)' "$art/test-manifest.txt"
 
+# Before any credential enters the bridge, verify the actual packaged config.
+# This does not register or approve the P7 credential-proof transport.
+python3 - "$app" <<'PYVERIFY'
+import json
+import sys
+from zipfile import ZipFile
+
+with ZipFile(sys.argv[1]) as archive:
+    name = 'assets/capacitor.config.json'
+    if archive.namelist().count(name) != 1:
+        raise SystemExit('Expected exactly one packaged Capacitor configuration')
+    with archive.open(name) as config:
+        raw = config.read(65537)
+    if len(raw) > 65536:
+        raise SystemExit('Packaged Capacitor configuration exceeds audit bound')
+    if json.loads(raw).get('loggingBehavior') != 'none':
+        raise SystemExit('Packaged P7 Capacitor logging must be disabled')
+PYVERIFY
+
 devices=$(adb devices)
 mapfile -t attached < <(awk 'NR > 1 && NF > 0 {print $1 ":" $2}' <<< "$devices")
 [[ ${#attached[@]} -eq 1 && ${attached[0]} =~ ^emulator-[0-9]+:device$ ]]
