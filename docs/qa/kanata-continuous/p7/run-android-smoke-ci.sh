@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# This driver is only for an ephemeral GitHub-hosted runner; it never modifies
+# a previously installed package, and cannot consume fixture data from a user.
+[[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REF:-} == refs/heads/Kanata &&
+   ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
+
+package=com.yubin.formyself.p7qa
+app=android/app/build/outputs/apk/debug/app-debug.apk
+test_apk=android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+aapt="${ANDROID_HOME:?}/build-tools/35.0.0/aapt"
+art=p7-smoke-artifacts
+mkdir -p -- "$art"
+
+"$aapt" dump badging "$app" | grep -E "^package: name='$package'" > "$art/app-package.txt"
+[[ $(sed -n "s/^package: name='\([^']*\)'.*/\1/p" "$art/app-package.txt") == "$package" ]]
+"$aapt" dump badging "$test_apk" > "$art/test-package.txt"
+grep -F "package: name='$package.test'" "$art/test-package.txt"
+"$aapt" dump xmltree "$test_apk" AndroidManifest.xml > "$art/test-manifest.txt"
+grep -Eq 'A: android:targetPackage[^=]*="com\.yubin\.formyself\.p7qa"([[:space:]]|$)' "$art/test-manifest.txt"
+grep -Eq 'A: android:name[^=]*="androidx\.test\.runner\.AndroidJUnitRunner"([[:space:]]|$)' "$art/test-manifest.txt"
+
+devices=$(adb devices)
+mapfile -t attached < <(awk 'NR > 1 && NF > 0 {print $1 ":" $2}' <<< "$devices")
+[[ ${#attached[@]} -eq 1 && ${attached[0]} =~ ^emulator-[0-9]+:device$ ]]
+serial=${attached[0]%:device}
+[[ $(adb -s "$serial" shell getprop ro.build.version.sdk | tr -d '\r') == 34 ]]
+[[ $(adb -s "$serial" shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
+for candidate in "$package" "$package.test"; do
+  listing=$(adb -s "$serial" shell pm list packages "$candidate")
+  if grep -Fxq "package:$candidate" <<< "${listing//$'\r'/}"; then
+    echo 'Unexpected existing P7 package; refusing to install.' >&2
+    exit 1
+  fi
+done
+
+sha256sum "$app" "$test_apk" > "$art/apk-sha256.txt"
+git rev-parse HEAD > "$art/source-sha.txt"
+adb -s "$serial" install "$app"
+adb -s "$serial" install -t "$test_apk"
+
+run_instrumentation() {
+  local class=$1 expected=$2 output="$art/$1.txt"
+  timeout 420 adb -s "$serial" shell am instrument -w -r -e class "com.yubin.formyself.$class" \
+    "$package.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$output"
+  grep -Fxq 'INSTRUMENTATION_CODE: -1' "$output"
+  grep -Eq "^OK \($expected tests?\)$" "$output"
+  ! grep -Eq '^INSTRUMENTATION_STATUS_CODE: -|^INSTRUMENTATION_(FAILED|ABORTED):|^FAILURES!!!' "$output"
+}
+
+run_instrumentation KanataP7AuthoritativeBootstrapTest 1
+run_instrumentation KanataP7FirstGenerationStageTest 1
+run_instrumentation KanataP7ActiveEnvelopeProofTest 6
