@@ -8,6 +8,7 @@ on:
       - 'docs/qa/kanata-continuous/p7/androidDebug/**/KanataP7SafDocumentsUiHost.java'
       - 'docs/qa/kanata-continuous/p7/androidTest/**/KanataP7SyntheticSaf*.java'
       - 'docs/qa/kanata-continuous/p7/androidTest/**/KanataP7CapacityFsSamplerTest.java'
+      - 'docs/qa/kanata-continuous/p7/androidTest/**/KanataP7CapacityOpenUiTest.java'
       - 'android/app/src/main/java/com/yubin/formyself/KanataP7Capacity*.java'
   workflow_dispatch:
 
