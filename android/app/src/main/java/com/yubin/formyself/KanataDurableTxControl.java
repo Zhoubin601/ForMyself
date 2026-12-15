@@ -2093,6 +2093,72 @@ public final class KanataDurableTxControl {
     static final String P7_JS_ROTATION_SUMMARY_ROLE = "p7-js-rotation-summary-v1";
 
     /**
+     * Freeze the exact two digests in the durable PREPARED record. Internal callers must
+     * obtain them from independently verified Auth/Vault staging receipts on the transaction
+     * lease; this method is not a bridge or permission to trust client-supplied digests.
+     */
+    static ControlRecord prepareP7RotationWithJsDigests(Context context, File controlRoot,
+            RecoveryCapability capability, long expectedSequence, String expectedRecordDigest,
+            GenerationRegistration target, String authTargetDigest, String vaultTargetDigest,
+            KeyBackend keyBackend) throws TxControlException {
+        if (context == null || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(
+                BuildConfig.DEBUG, BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC,
+                context.getPackageName())) {
+            throw new TxControlException("P7_ROTATION_SUMMARY_IDENTITY_REFUSED", "Not an isolated P7 package");
+        }
+        if (authTargetDigest == null || !authTargetDigest.matches("[a-f0-9]{64}")
+                || vaultTargetDigest == null || !vaultTargetDigest.matches("[a-f0-9]{64}")) {
+            throw new TxControlException("P7_ROTATION_SUMMARY_INVALID", "Expected Auth and Vault staging digests");
+        }
+        KeyBackend kb = keyBackend != null ? keyBackend : AndroidKeyStoreBackend.INSTANCE;
+        byte[] plaintext = null;
+        try (StableControlLock ignored = acquireControlLock(controlRoot)) {
+            ControlRecord head = verifyRecoveryCapabilityLocked(context, controlRoot, capability,
+                    "kanata-sqlite", OP_EXCLUSIVE_TX_WRITE, kb);
+            AuthoritativeState state = probeLocked(context, controlRoot, kb, FaultInjector.NONE);
+            GenerationRegistration previous = head.previousGeneration;
+            if (!state.blocked || !"BLOCKED_ABORT_GATE".equals(state.recoveryAction)
+                    || state.headRecord == null || !head.recordDigest.equals(state.headRecord.recordDigest)
+                    || !STATE_GATE.equals(head.state) || !DIR_NONE.equals(head.decisionDirection) || head.abortOnly
+                    || !ROTATION_TX_KIND.equals(head.kind) || !ROTATION_TX_SCOPE.equals(head.scope)
+                    || !head.participants.equals(Arrays.asList("auth", "passwords", "kanata-sqlite"))
+                    || head.sequence != expectedSequence || !head.recordDigest.equals(expectedRecordDigest)
+                    || !head.activeGenerationId.equals(capability.generationId)
+                    || !head.payloadId.isEmpty() || previous == null || previous.absent
+                    || !previous.generationId.equals(head.activeGenerationId)
+                    || target == null || target.absent || target.generationId.equals(previous.generationId)
+                    || !target.relativeDir.equals("generations/" + target.generationId)
+                    || !previous.dbSha256Hex.matches("[a-f0-9]{64}") || !target.dbSha256Hex.equals(previous.dbSha256Hex)
+                    || !previous.envelopeSha256Hex.matches("[a-f0-9]{64}") || !target.envelopeSha256Hex.matches("[a-f0-9]{64}")
+                    || target.envelopeSha256Hex.equals(previous.envelopeSha256Hex)
+                    || !target.datasetIdentity.equals(previous.datasetIdentity)
+                    || !target.schemaFingerprint.equals(previous.schemaFingerprint)
+                    || !target.cipherProfile.equals(previous.cipherProfile)
+                    || !target.kekBindingDomain.equals(previous.kekBindingDomain)
+                    || target.totalBusinessRows != previous.totalBusinessRows || target.tableCount != previous.tableCount) {
+                throw new TxControlException("P7_ROTATION_PREPARE_HEAD_REFUSED", "Not the pinned sealed rotation gate");
+            }
+            verifyGenerationMaterialsOnDisk(controlRoot, target);
+            plaintext = new JSONObject().put("authTargetDigest", authTargetDigest)
+                    .put("vaultTargetDigest", vaultTargetDigest).toString().getBytes(StandardCharsets.UTF_8);
+            String inputDigest = sha256Hex(plaintext);
+            // These helpers re-enter the same stable lock on this thread. A failed CAS can leave
+            // unpublished ciphertext, never an independently selectable prepared transaction.
+            String payloadId = writeEncryptedPayload(context, controlRoot, head.txnId, P7_JS_ROTATION_SUMMARY_ROLE,
+                    target.generationId, plaintext, kb, FaultInjector.NONE);
+            return compareAndSetTransition(context, controlRoot, head.txnId, head.ownerId, head.epoch,
+                    head.sequence, head.recordDigest, STATE_PREPARED, DIR_NONE, false, "", previous, target,
+                    previous.generationId, inputDigest, payloadId, "", null, null, null, false, 0L, kb, FaultInjector.NONE);
+        } catch (TxControlException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TxControlException("P7_ROTATION_SUMMARY_PREPARE_FAILED", "Unable to freeze recovery digests", e);
+        } finally {
+            if (plaintext != null) Arrays.fill(plaintext, (byte) 0);
+        }
+    }
+
+    /**
      * Recover only the two prepared digests for target replay, under the same lock as the
      * capability and HEAD check. This does not issue capabilities, admit writes, or expose raw payloads.
      */

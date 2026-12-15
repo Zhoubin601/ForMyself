@@ -12,7 +12,6 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.charset.StandardCharsets;
-import org.json.JSONObject;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.security.KeyStore;
@@ -124,13 +123,14 @@ public final class KanataP7StagedNativeRewrapTest {
                     "", "", ROTATION_TX_KIND, ROTATION_TX_SCOPE, participants, false, 0L, keys, FaultInjector.NONE);
             String authDigest = sha256Hex("synthetic-auth-prepared".getBytes(StandardCharsets.UTF_8));
             String vaultDigest = sha256Hex("synthetic-vault-prepared".getBytes(StandardCharsets.UTF_8));
-            byte[] payload = new JSONObject().put("authTargetDigest", authDigest)
-                    .put("vaultTargetDigest", vaultDigest).toString().getBytes(StandardCharsets.UTF_8);
-            String payloadId = writeEncryptedPayload(context, root, txn, P7_JS_ROTATION_SUMMARY_ROLE,
-                    target.generationId, payload, keys, FaultInjector.NONE);
-            var prepared = compareAndSetTransition(context, root, txn, owner, gate.epoch, gate.sequence,
-                    gate.recordDigest, STATE_PREPARED, DIR_NONE, false, "", previous, target,
-                    previous.generationId, sha256Hex(payload), payloadId, "", null, null, null, false, 0L, keys, FaultInjector.NONE);
+            var gateLease = issueRecoveryCapability(context, root, gate.txnId, "kanata-sqlite",
+                    OP_EXCLUSIVE_TX_WRITE, previous.generationId, gate.ownerId, gate.epoch, 15000L, keys);
+            var prepared = prepareP7RotationWithJsDigests(context, root, gateLease, gate.sequence,
+                    gate.recordDigest, target, authDigest, vaultDigest, keys);
+            assertEquals(STATE_PREPARED, prepared.state);
+            assertEquals(previous.generationId, prepared.activeGenerationId);
+            assertFalse(prepared.payloadId.isEmpty());
+            assertFalse(prepared.preparedDigest.isEmpty());
 
             FaultInjector interruption = new FaultInjector() {
                 @Override public void beforeRename(String label) throws IOException {
