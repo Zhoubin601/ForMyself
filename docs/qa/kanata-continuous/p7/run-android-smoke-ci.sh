@@ -79,7 +79,7 @@ else
   run_instrumentation KanataP7AuthoritativeBootstrapTest 1
   run_instrumentation KanataP7FirstGenerationStageTest 1
   run_instrumentation KanataP7StagedNativeRewrapTest 1
-  run_instrumentation KanataP7ActiveEnvelopeProofTest 6
+  run_instrumentation KanataP7ActiveEnvelopeProofTest 7
   run_instrumentation KanataP7CredentialBridgeAssemblyTest 9
   run_instrumentation KanataP7ConnectionOwnerPinTest 4
   timeout 420 node docs/qa/kanata-continuous/p7/verify-p7-ui-smoke-ci.mjs "$serial"

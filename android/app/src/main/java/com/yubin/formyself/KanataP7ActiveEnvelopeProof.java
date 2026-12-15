@@ -51,6 +51,39 @@ final class KanataP7ActiveEnvelopeProof {
             File controlRoot, KanataDurableTxControl.AuthoritativeState state,
             LiveOwner owner, Binding binding, String nonce, String challengeId,
             String candidateKekHex, long elapsedMs) throws Exception {
+        byte[] kek = new byte[32];
+        try {
+            JSONObject actual = consumeLocked(exactP7Identity, routeAndInventoryVerified, controlRoot,
+                    state, owner, binding, nonce, challengeId, elapsedMs);
+            try {
+                KanataKeyEnvelope.decodeKek(candidateKekHex, kek);
+            } catch (Exception refused) {
+                throw new IOException("P7_ACTIVE_ENVELOPE_REFUSED");
+            }
+            verifyKek(kek, actual);
+        } finally {
+            Arrays.fill(kek, (byte) 0);
+        }
+    }
+
+    /** Consumes and erases the caller-owned native KEK, even on stale authority or invalid input. */
+    synchronized void verifyNativeLocked(boolean exactP7Identity, boolean routeAndInventoryVerified,
+            File controlRoot, KanataDurableTxControl.AuthoritativeState state,
+            LiveOwner owner, Binding binding, String nonce, String challengeId,
+            byte[] candidateKek, long elapsedMs) throws Exception {
+        try {
+            JSONObject actual = consumeLocked(exactP7Identity, routeAndInventoryVerified, controlRoot,
+                    state, owner, binding, nonce, challengeId, elapsedMs);
+            require(candidateKek != null && candidateKek.length == 32);
+            verifyKek(candidateKek, actual);
+        } finally {
+            if (candidateKek != null) Arrays.fill(candidateKek, (byte) 0);
+        }
+    }
+
+    private JSONObject consumeLocked(boolean exactP7Identity, boolean routeAndInventoryVerified,
+            File controlRoot, KanataDurableTxControl.AuthoritativeState state,
+            LiveOwner owner, Binding binding, String nonce, String challengeId, long elapsedMs) throws Exception {
         Pending challenge = pending;
         pending = null;
         require(challenge != null && challenge.binding().equals(binding) && challenge.nonce().equals(nonce)
@@ -58,16 +91,17 @@ final class KanataP7ActiveEnvelopeProof {
                 && elapsedMs >= challenge.startedMs() && elapsedMs - challenge.startedMs() < TTL_MS);
         JSONObject actual = readActiveEnvelope(exactP7Identity, routeAndInventoryVerified, controlRoot, state, owner, binding);
         require(challenge.envelope().equals(actual.toString()));
-        byte[] kek = new byte[32];
+        return actual;
+    }
+
+    private static void verifyKek(byte[] kek, JSONObject actual) throws Exception {
         byte[] dek = null;
         try {
-            KanataKeyEnvelope.decodeKek(candidateKekHex, kek);
             dek = KanataKeyEnvelope.unwrap(kek, actual);
             require(dek.length == 32);
         } catch (Exception refused) {
             throw new IOException("P7_ACTIVE_ENVELOPE_REFUSED");
         } finally {
-            Arrays.fill(kek, (byte) 0);
             if (dek != null) Arrays.fill(dek, (byte) 0);
         }
     }

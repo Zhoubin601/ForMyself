@@ -146,4 +146,43 @@ public class KanataP7ActiveEnvelopeProofTest {
         assertThrows(IOException.class, () -> proof.verifyLocked(true, true, root, ready(), OWNER, BINDING,
                 "different-challenge", live.challengeId(), KEK, 120));
     }
+
+    @Test public void nativeCredentialMatchesWebCryptoAndUsesExistingAuthorityProof() throws Exception {
+        var vector = KanataP7NativeCredentialKdf.derive("é😀\ud800\0A".toCharArray(), "AAAAAAAAAAAAAAAAAAAAAA==");
+        byte[] expected = new byte[32];
+        KanataKeyEnvelope.decodeKek("a9e48d14630560ae69c18c5f7632be594f7f5ef1dede8f85b2b2a2de51141693", expected);
+        assertArrayEquals(expected, vector);
+        Arrays.fill(vector, (byte) 0);
+        Arrays.fill(expected, (byte) 0);
+
+        File root = files.newFolder();
+        File envelope = KanataDurableTxControl.generationEnvelopeFile(root, GEN);
+        Files.createDirectories(envelope.getParentFile().toPath());
+        var header = KanataKeyEnvelope.newHeader();
+        char[] credential = "synthetic rotation".toCharArray();
+        try {
+            byte[] enrolled = KanataP7NativeCredentialKdf.derive(credential, header.getString("salt"));
+            try {
+                Arrays.fill(KanataKeyEnvelope.create(new AtomicFile(envelope), header, enrolled), (byte) 0);
+            } finally {
+                Arrays.fill(enrolled, (byte) 0);
+            }
+            var offer = offer(root);
+            byte[] candidate = KanataP7NativeCredentialKdf.derive(credential, offer.salt());
+            proof.verifyNativeLocked(true, true, root, ready(), OWNER, BINDING, NONCE, offer.challengeId(), candidate, 101);
+            assertArrayEquals(new byte[32], candidate);
+
+            var refused = offer(root);
+            byte[] stale = KanataP7NativeCredentialKdf.derive(credential, refused.salt());
+            assertThrows(IOException.class, () -> proof.verifyNativeLocked(true, true, root,
+                    state(PACKAGE, "READY", "FINALIZED", 10), OWNER, BINDING, NONCE, refused.challengeId(), stale, 102));
+            assertArrayEquals(new byte[32], stale);
+            var malformed = offer(root);
+            assertEquals("P7_ACTIVE_ENVELOPE_REFUSED",
+                assertThrows(IOException.class, () -> verify(root, malformed, "malformed", 103)).getMessage());
+            assertThrows(IOException.class, () -> verify(root, malformed, KEK, 104));
+        } finally {
+            Arrays.fill(credential, '\0');
+        }
+    }
 }
