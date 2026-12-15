@@ -1391,17 +1391,9 @@ public final class KanataM6StagingRestoreEngine {
         }
 
         // 3. SQLite integrity, SQLCipher integrity, FK, and Schema 005 ordinal completeness
-        String integrity = KanataM6SnapshotOwner.scalar(targetDb, "PRAGMA integrity_check");
-        KanataM6PortableCrypto.requirePortable("ok".equals(integrity),
-                KanataM6PortableCrypto.ERR_INVALID_LOGICAL, "staging-integrity");
-        try (Cursor c = targetDb.rawQuery("PRAGMA cipher_integrity_check", new Object[0])) {
-            KanataM6PortableCrypto.requirePortable(!c.moveToNext(),
-                    KanataM6PortableCrypto.ERR_INVALID_LOGICAL, "staging-cipher-integrity");
-        }
-        try (Cursor c = targetDb.rawQuery("SELECT * FROM pragma_foreign_key_check", new Object[0])) {
-            KanataM6PortableCrypto.requirePortable(!c.moveToNext(),
-                    KanataM6PortableCrypto.ERR_INVALID_LOGICAL, "staging-fk");
-        }
+        String integrityFailure = KanataStagedDatabaseIntegrity.firstFailure(targetDb);
+        KanataM6PortableCrypto.requirePortable(integrityFailure == null,
+                KanataM6PortableCrypto.ERR_INVALID_LOGICAL, integrityFailure);
         KanataM6SnapshotOwner.verifySchema005Ordinals(targetDb);
 
         // 4. Verify pause-sending-v1 on background_tasks

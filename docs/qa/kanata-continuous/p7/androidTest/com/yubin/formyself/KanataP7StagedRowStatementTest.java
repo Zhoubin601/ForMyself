@@ -64,4 +64,42 @@ public class KanataP7StagedRowStatementTest {
             assertTrue("Isolated staging cleanup failed", directory.delete());
         }
     }
+
+    @Test public void verifiesReopenedEncryptedStageAndRejectsMissingReference() throws Exception {
+        var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals("com.yubin.formyself.p7qa", context.getPackageName());
+        assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        System.loadLibrary("sqlcipher");
+        File directory = Files.createTempDirectory(context.getCacheDir().toPath(), "p7-check-stage-").toFile();
+        File file = new File(directory, "isolated.db");
+        byte[] key = new byte[32];
+        new java.security.SecureRandom().nextBytes(key);
+        try {
+            try (var db = SQLiteDatabase.openDatabase(file.getPath(), key, null,
+                    SQLiteDatabase.OPEN_READWRITE | SQLiteDatabase.CREATE_IF_NECESSARY, null, null)) {
+                db.execSQL("CREATE TABLE parent(id INTEGER PRIMARY KEY)");
+                db.execSQL("CREATE TABLE child(parent_id INTEGER NOT NULL REFERENCES parent(id))");
+                db.execSQL("INSERT INTO parent VALUES (17)");
+                db.execSQL("INSERT INTO child VALUES (17)");
+            }
+            try (var db = SQLiteDatabase.openDatabase(file.getPath(), key, null,
+                    SQLiteDatabase.OPEN_READONLY, null, null)) {
+                assertNull(KanataStagedDatabaseIntegrity.firstFailure(db));
+            }
+            // The isolated fixture represents an import whose referenced row was absent.
+            try (var db = SQLiteDatabase.openDatabase(file.getPath(), key, null,
+                    SQLiteDatabase.OPEN_READWRITE, null, null)) {
+                db.execSQL("PRAGMA foreign_keys=OFF");
+                db.execSQL("INSERT INTO child VALUES (18)");
+            }
+            try (var db = SQLiteDatabase.openDatabase(file.getPath(), key, null,
+                    SQLiteDatabase.OPEN_READONLY, null, null)) {
+                assertEquals("staging-fk", KanataStagedDatabaseIntegrity.firstFailure(db));
+            }
+        } finally {
+            Arrays.fill(key, (byte) 0);
+            SQLiteDatabase.deleteDatabase(file);
+            assertTrue("Isolated staging cleanup failed", directory.delete());
+        }
+    }
 }
