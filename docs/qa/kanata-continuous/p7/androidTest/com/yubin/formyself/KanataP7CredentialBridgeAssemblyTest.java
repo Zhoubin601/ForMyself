@@ -191,18 +191,25 @@ public class KanataP7CredentialBridgeAssemblyTest {
         assertThrows(IOException.class, () -> f.adapter.verifyCurrentCredentialProof(REQUEST, offer.challengeId(), KEK));
     }
 
-    @Test public void realWorkerExchangeHasNoPluginMethodRoute() {
-        var workerMethods = Arrays.stream(KanataSqlitePlugin.class.getDeclaredMethods())
-                .filter(method -> java.util.Set.of("captureP7CredentialBinding", "beginP7CredentialProof",
-                        "verifyP7CredentialProof", "cancelP7CredentialProof", "verifyNativeP7CredentialProof").contains(method.getName()))
-                .toArray(java.lang.reflect.Method[]::new);
-        assertEquals(5, workerMethods.length);
-        for (var method : workerMethods) {
-            assertTrue(Modifier.isPrivate(method.getModifiers()));
+    @Test public void realWorkerExchangeHasNoPluginMethodRoute() throws Exception {
+        var plugin = KanataSqlitePlugin.class;
+        var begin = plugin.getDeclaredMethod("beginP7HostReauthentication", MainActivity.class);
+        var finish = plugin.getDeclaredMethod("finishP7HostReauthentication",
+                MainActivity.class, KanataP7CredentialBridgeAssembly.Offer.class, byte[].class);
+        for (var method : new java.lang.reflect.Method[] {begin, finish}) {
+            int visibility = Modifier.PUBLIC | Modifier.PROTECTED | Modifier.PRIVATE;
+            assertEquals("Native host methods must be package-local", 0, method.getModifiers() & visibility);
+            assertEquals(java.util.concurrent.CompletableFuture.class, method.getReturnType());
             assertNull(method.getAnnotation(com.getcapacitor.PluginMethod.class));
         }
+        for (var method : plugin.getDeclaredMethods()) {
+            String name = method.getName().toLowerCase(java.util.Locale.ROOT);
+            if (name.contains("credential") || name.contains("reauthentication") || name.contains("hostproof")) {
+                assertNull("Credential helper exposed to Capacitor: " + method.getName(),
+                        method.getAnnotation(com.getcapacitor.PluginMethod.class));
+            }
+        }
     }
-
 
     @Test public void nativeBytesUseSameOneShotScopeAndAreErasedAfterUse() throws Exception {
         Fixture f = new Fixture();
