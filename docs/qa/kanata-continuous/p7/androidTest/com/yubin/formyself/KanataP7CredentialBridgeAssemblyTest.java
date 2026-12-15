@@ -42,14 +42,24 @@ public class KanataP7CredentialBridgeAssemblyTest {
         KanataP7CredentialBridgeAssembly.Scope scope = scope("owner-current", "lease-1", 3, 4);
 
         Fixture() throws Exception {
+            this(null);
+        }
+
+        Fixture(char[] nativeFixture) throws Exception {
             root = files.newFolder();
             File envelope = KanataDurableTxControl.generationEnvelopeFile(root, "correct-gen");
             Files.createDirectories(envelope.getParentFile().toPath());
-            byte[] key = new byte[32];
-            KanataKeyEnvelope.decodeKek(KEK, key);
-            byte[] dek = KanataKeyEnvelope.create(new AtomicFile(envelope), KanataKeyEnvelope.newHeader(), key);
-            Arrays.fill(dek, (byte) 0);
-            Arrays.fill(key, (byte) 0);
+            var header = KanataKeyEnvelope.newHeader();
+            byte[] key = nativeFixture == null ? new byte[32]
+                    : KanataP7NativeCredentialKdf.derive(nativeFixture, header.getString("salt"));
+            byte[] dek = null;
+            try {
+                if (nativeFixture == null) KanataKeyEnvelope.decodeKek(KEK, key);
+                dek = KanataKeyEnvelope.create(new AtomicFile(envelope), header, key);
+            } finally {
+                Arrays.fill(key, (byte) 0);
+                if (dek != null) Arrays.fill(dek, (byte) 0);
+            }
             adapter = new KanataP7CredentialBridgeAssembly(this, this, () -> now);
         }
 
@@ -218,5 +228,59 @@ public class KanataP7CredentialBridgeAssemblyTest {
                 f.adapter.verifyNativeCurrentCredentialProof(REQUEST, offer.challengeId(), candidate));
         assertArrayEquals(new byte[32], candidate);
         assertEquals(1, f.acquisitions);
+    }
+
+    @Test public void nativePromptHandsOffToOffMainKdfThenVerifiedAssembly() throws Exception {
+        String phrase = "p7-only-native-handoff";
+        char[] seed = phrase.toCharArray();
+        Fixture f;
+        try { f = new Fixture(seed); }
+        finally { Arrays.fill(seed, '\0'); }
+        var offer = f.adapter.beginCurrentCredentialProof(REQUEST);
+        var kdfWorker = java.util.concurrent.Executors.newSingleThreadExecutor();
+        var proofWorker = java.util.concurrent.Executors.newSingleThreadExecutor();
+        var observed = new java.util.concurrent.atomic.AtomicReference<byte[]>();
+        var context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().getTargetContext();
+        var intent = new android.content.Intent(context, KanataP7SafDocumentsUiHost.class);
+        try (var attempt = new KanataP7NativeCredentialAttempt(offer, kdfWorker, proofWorker, (current, key) -> {
+                observed.set(key);
+                return f.adapter.verifyNativeCurrentCredentialProof(current.request(), current.challengeId(), key).verified();
+            });
+            var scenario = androidx.test.core.app.ActivityScenario.<KanataP7SafDocumentsUiHost>launch(intent)) {
+            scenario.onActivity(host -> {
+                var dialog = KanataP7NativeCredentialPrompt.show(host, attempt::submit);
+                var entry = KanataP7NativeCredentialPromptTest.inputOf(dialog);
+                entry.setText(phrase);
+                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+                assertEquals(0, entry.length());
+            });
+            assertEquals(KanataP7NativeCredentialAttempt.Outcome.VERIFIED,
+                attempt.result().get(10, java.util.concurrent.TimeUnit.SECONDS));
+            assertArrayEquals(new byte[32], observed.get());
+        } finally {
+            kdfWorker.shutdownNow();
+            proofWorker.shutdownNow();
+        }
+    }
+
+    @Test public void cancellingQueuedNativeInputDoesNotCallWorkerProof() throws Exception {
+        Fixture f = new Fixture();
+        var offer = f.adapter.beginCurrentCredentialProof(REQUEST);
+        var queued = new java.util.concurrent.atomic.AtomicReference<Runnable>();
+        var claims = new java.util.concurrent.atomic.AtomicInteger();
+        try (var attempt = new KanataP7NativeCredentialAttempt(offer, queued::set, Runnable::run, (unused, key) -> {
+                claims.incrementAndGet();
+                return true;
+            })) {
+            char[] borrowed = "p7-only-cancel".toCharArray();
+            try { attempt.submit(borrowed); }
+            finally { Arrays.fill(borrowed, '\0'); }
+            assertNotNull(queued.get());
+            attempt.close();
+            queued.get().run();
+            assertEquals(KanataP7NativeCredentialAttempt.Outcome.REFUSED, attempt.result().get());
+            assertEquals(0, claims.get());
+            assertEquals(1, f.acquisitions);
+        }
     }
 }

@@ -34,7 +34,7 @@ public class KanataP7NativeCredentialPromptTest {
         return null;
     }
 
-    private static EditText inputOf(AlertDialog dialog) {
+    static EditText inputOf(AlertDialog dialog) {
         var input = inputAt(dialog.getWindow().getDecorView());
         assertNotNull(input);
         assertFalse(input.isSaveEnabled());
