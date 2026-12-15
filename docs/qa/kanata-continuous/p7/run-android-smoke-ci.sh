@@ -72,6 +72,7 @@ if [[ "$mode" == --saf-output ]]; then
   diagnostic_failed=0
   run_instrumentation KanataP7CapacityOpenUiTest 1 || diagnostic_failed=1
   run_instrumentation KanataP7SyntheticSafDocumentsUiTest#opensExactReadOnlyPublicHeaderAndRefusesActivation 1 || diagnostic_failed=1
+  run_instrumentation KanataP7SyntheticSafDocumentsUiTest#opensExactBuiltInDownloadsFixtureOnce 1 || diagnostic_failed=1
   exit "$diagnostic_failed"
 elif [[ "$mode" == --read-query-100k ]]; then
   timeout 510 node docs/qa/kanata-continuous/p7/verify-p7-ui-smoke-ci.mjs "$serial" "$mode"

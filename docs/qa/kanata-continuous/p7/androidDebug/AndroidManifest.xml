@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
+    <!-- Narrow package visibility for the isolated Downloads OPEN control. -->
+    <queries>
+        <provider android:authorities="com.android.providers.downloads.documents" />
+    </queries>
     <application
         android:allowBackup="false"
         android:fullBackupContent="@xml/kanata_p7_backup_rules"

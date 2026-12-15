@@ -221,6 +221,158 @@ public class KanataP7SyntheticSafDocumentsUiTest {
         }
     }
 
+    @Test public void opensExactBuiltInDownloadsFixtureOnce() throws Exception {
+        assertEquals(34, Build.VERSION.SDK_INT);
+        var instrumentation = InstrumentationRegistry.getInstrumentation();
+        var target = instrumentation.getTargetContext();
+        assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        assertEquals("com.yubin.formyself.p7qa", target.getPackageName());
+        assertEquals("com.yubin.formyself.p7qa.test", instrumentation.getContext().getPackageName());
+        assertEquals(target.getApplicationInfo().uid, Process.myUid());
+
+        String authority = "com.android.providers.downloads.documents";
+        var provider = target.getPackageManager().resolveContentProvider(authority, 0);
+        assertNotNull("Built-in Downloads provider unavailable", provider);
+        assertNotEquals(Process.myUid(), provider.applicationInfo.uid);
+        assertTrue("Refusing non-system Downloads provider", (provider.applicationInfo.flags
+            & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0);
+
+        var resolver = target.getContentResolver();
+        String filename = "p7-qa-open-" + java.util.UUID.randomUUID() + ".txt";
+        String directory = android.os.Environment.DIRECTORY_DOWNLOADS;
+        var values = new android.content.ContentValues();
+        values.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, filename);
+        values.put(android.provider.MediaStore.Downloads.MIME_TYPE, "text/plain");
+        values.put(android.provider.MediaStore.Downloads.RELATIVE_PATH, directory + "/");
+        values.put(android.provider.MediaStore.Downloads.IS_PENDING, 1);
+        Uri seed = resolver.insert(android.provider.MediaStore.Downloads.getContentUri(
+            android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
+        assertNotNull("Could not seed exact synthetic Downloads file", seed);
+        try {
+            byte[] expected = ("P7QA-OPEN-POSITIVE-CONTROL " + filename)
+                .getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+            try (var output = resolver.openOutputStream(seed, "w")) {
+                assertNotNull("Synthetic fixture not writable", output);
+                output.write(expected);
+            }
+            var published = new android.content.ContentValues();
+            published.put(android.provider.MediaStore.Downloads.IS_PENDING, 0);
+            assertEquals("Publishing the owned synthetic fixture failed", 1, resolver.update(seed, published, null, null));
+            String mediaDocumentId = "msf:" + android.content.ContentUris.parseId(seed);
+            String rawDocumentId = "raw:" + new java.io.File(
+                android.os.Environment.getExternalStoragePublicDirectory(directory), filename).getAbsolutePath();
+            int read = Intent.FLAG_GRANT_READ_URI_PERMISSION;
+            for (String id : new String[] { mediaDocumentId, rawDocumentId }) {
+                assertEquals("Expected no preexisting explicit document grant", PackageManager.PERMISSION_DENIED,
+                    target.checkUriPermission(DocumentsContract.buildDocumentUri(authority, id),
+                        Process.myPid(), Process.myUid(), read));
+            }
+
+            var hostRef = new AtomicReference<KanataP7SafDocumentsUiHost>();
+            var pickerRef = new AtomicReference<String>();
+            try (ActivityScenario<KanataP7SafDocumentsUiHost> scenario =
+                    ActivityScenario.launch(new Intent(target, KanataP7SafDocumentsUiHost.class))) {
+                scenario.onActivity(host -> {
+                    var picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("text/plain").addFlags(read)
+                        .putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildRootUri(authority, "downloads"));
+                    var resolved = host.getPackageManager().resolveActivity(picker, PackageManager.MATCH_DEFAULT_ONLY);
+                    assertNotNull("System open picker must resolve", resolved);
+                    assertNotNull(resolved.activityInfo);
+                    String pkg = resolved.activityInfo.packageName;
+                    assertTrue("Refusing unknown picker", KanataP7SafDocumentsUiHost.isDocumentsUiPackage(pkg));
+                    assertTrue("Refusing non-system picker", (resolved.activityInfo.applicationInfo.flags
+                        & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0);
+                    pickerRef.set(pkg);
+                    hostRef.set(host);
+                    host.launchPicker(picker.setPackage(pkg));
+                });
+
+                var ui = instrumentation.getUiAutomation();
+                var accessibility = ui.getServiceInfo();
+                int savedFlags = accessibility.flags;
+                accessibility.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+                ui.setServiceInfo(accessibility);
+                try {
+                    openExactDownloadOnce(ui, pickerRef.get(), filename);
+                    android.util.Log.i("P7SafDownloadsControl", "one owned row action accepted");
+                    var result = hostRef.get().waitForResult(15_000);
+                    assertNotNull("Owned row action accepted, but no DocumentsUI callback", result);
+                    assertEquals(Activity.RESULT_OK, result.resultCode);
+                    assertNotNull(result.selection);
+                    Uri selected = result.selection.getData();
+                    assertTrue("Callback did not select the exact owned Downloads document",
+                        DocumentsContract.buildDocumentUri(authority, mediaDocumentId).equals(selected)
+                        || DocumentsContract.buildDocumentUri(authority, rawDocumentId).equals(selected));
+                    assertTrue(DocumentsContract.isDocumentUri(target, selected));
+                    assertEquals(read, result.selection.getFlags() & read);
+                    assertEquals(PackageManager.PERMISSION_GRANTED,
+                        target.checkUriPermission(selected, Process.myPid(), Process.myUid(), read));
+                    try (var stream = resolver.openInputStream(selected)) {
+                        assertNotNull("OS-granted synthetic file is not readable", stream);
+                        byte[] actual = new byte[expected.length];
+                        for (int i = 0; i < actual.length; i++) {
+                            int next = stream.read();
+                            assertTrue("Premature EOF in exact synthetic fixture", next >= 0);
+                            actual[i] = (byte) next;
+                        }
+                        assertArrayEquals(expected, actual);
+                        assertEquals("Expected exact EOF", -1, stream.read());
+                    }
+                    android.util.Log.i("P7SafDownloadsControl", "RESULT_OK, exact URI/read grant and bytes/EOF verified");
+                } finally {
+                    try {
+                        var active = ui.getRootInActiveWindow();
+                        if (active != null && pickerRef.get().equals(String.valueOf(active.getPackageName()))) {
+                            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+                        }
+                    } finally {
+                        accessibility.flags = savedFlags;
+                        ui.setServiceInfo(accessibility);
+                    }
+                }
+            }
+        } finally {
+            // Delete only the MediaStore entry created by this test, not the picker result.
+            assertEquals("Owned synthetic fixture cleanup failed", 1, resolver.delete(seed, null, null));
+        }
+    }
+
+    private static void openExactDownloadOnce(UiAutomation ui, String pkg, String filename)
+            throws InterruptedException {
+        long deadline = SystemClock.elapsedRealtime() + 20_000;
+        boolean exactRoot = false, exactFile = false;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            var root = ui.getRootInActiveWindow();
+            if (root != null && pkg.equals(String.valueOf(root.getPackageName()))) {
+                var directory = find(root, n -> ownedNode(n, pkg)
+                    && (resource(n, pkg, "breadcrumb_text") || resource(n, pkg, "header_title"))
+                    && "Downloads".equals(text(n)));
+                var title = find(root, n -> ownedNode(n, pkg)
+                    && (resource(n, "android", "title") || resource(n, pkg, "title")) && filename.equals(text(n)));
+                var drawer = find(root, n -> ownedNode(n, pkg) && resource(n, pkg, "roots_list"));
+                exactRoot |= directory != null;
+                exactFile |= title != null;
+                if (drawer == null && directory != null && title != null) {
+                    var row = title;
+                    for (int i = 0; i < 5 && row != null && ownedNode(row, pkg)
+                            && row.getWindowId() == root.getWindowId(); i++, row = row.getParent()) {
+                        if (resource(row, pkg, "dir_list") || resource(row, pkg, "list")
+                                || String.valueOf(row.getClassName()).endsWith("RecyclerView")) break;
+                        if (row.isEnabled() && row.isClickable()
+                                && row.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)) {
+                            assertTrue("Exact Downloads row rejected its one click",
+                                row.performAction(AccessibilityNodeInfo.ACTION_CLICK));
+                            return; // Never click again or switch to another activation strategy.
+                        }
+                    }
+                }
+            }
+            Thread.sleep(200);
+        }
+        fail("No Downloads activation issued; exactRoot=" + exactRoot + ", exactFixture=" + exactFile);
+    }
+
     private static String openTimeoutState(UiAutomation ui, String pkg, KanataP7SafDocumentsUiHost host) {
         // Only enumerate bounded facts about the exact fixture before Back cleanup.
         // No text other than constant labels or identifiers leaves instrumentation.
