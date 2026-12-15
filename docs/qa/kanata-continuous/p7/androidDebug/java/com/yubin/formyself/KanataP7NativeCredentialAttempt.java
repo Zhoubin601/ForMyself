@@ -1,6 +1,7 @@
 package com.yubin.formyself;
 
 import android.os.Looper;
+import android.content.Context;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -22,15 +23,31 @@ final class KanataP7NativeCredentialAttempt implements AutoCloseable {
     private final KanataP7CredentialBridgeAssembly.Offer offer;
     private final Executor credentialWorker, sqliteWorker;
     private final WorkerProof verifier;
+    private final Context persistedAuth;
     private final CompletableFuture<Outcome> result = new CompletableFuture<>();
 
     private boolean submitted, closed;
     private char[] pendingPassword;
     private byte[] pendingKey;
+    private KanataP7PersistedAuthProbe.VerifiedSlotObservation pendingAuth;
 
     KanataP7NativeCredentialAttempt(KanataP7CredentialBridgeAssembly.Offer offer,
             Executor credentialWorker, Executor sqliteWorker, WorkerProof verifier) {
+        this(offer, credentialWorker, sqliteWorker, verifier, null);
+    }
+
+    /** QA diagnostic only; the supplied proof must be read-only and cannot grant capability. */
+    static KanataP7NativeCredentialAttempt forPersistedAuth(Context context,
+            KanataP7CredentialBridgeAssembly.Offer offer, Executor credentialWorker,
+            Executor sqliteWorker, WorkerProof verifier) {
+        return new KanataP7NativeCredentialAttempt(offer, credentialWorker, sqliteWorker, verifier,
+                Objects.requireNonNull(Objects.requireNonNull(context).getApplicationContext()));
+    }
+
+    private KanataP7NativeCredentialAttempt(KanataP7CredentialBridgeAssembly.Offer offer,
+            Executor credentialWorker, Executor sqliteWorker, WorkerProof verifier, Context persistedAuth) {
         this.offer = Objects.requireNonNull(offer);
+        this.persistedAuth = persistedAuth;
         this.credentialWorker = Objects.requireNonNull(credentialWorker);
         this.sqliteWorker = Objects.requireNonNull(sqliteWorker);
         this.verifier = Objects.requireNonNull(verifier);
@@ -64,7 +81,12 @@ final class KanataP7NativeCredentialAttempt implements AutoCloseable {
         byte[] key = null;
         try {
             if (Looper.myLooper() == Looper.getMainLooper()) { close(); return; }
+            KanataP7PersistedAuthProbe.VerifiedSlotObservation auth = null;
             try {
+                if (persistedAuth != null) {
+                    auth = KanataP7PersistedAuthProbe.observeVerifiedSlot(persistedAuth, password);
+                    if (auth == null) { close(); return; }
+                }
                 key = KanataP7NativeCredentialKdf.derive(password, offer.salt());
             } finally {
                 Arrays.fill(password, '\0');
@@ -72,6 +94,7 @@ final class KanataP7NativeCredentialAttempt implements AutoCloseable {
             synchronized (this) {
                 if (closed) return;
                 pendingKey = key;
+                pendingAuth = auth;
                 key = null;
             }
             sqliteWorker.execute(this::verify);
@@ -85,14 +108,19 @@ final class KanataP7NativeCredentialAttempt implements AutoCloseable {
 
     private void verify() {
         byte[] key;
+        KanataP7PersistedAuthProbe.VerifiedSlotObservation auth;
         synchronized (this) {
             if (closed || pendingKey == null) return;
             key = pendingKey;
+            auth = pendingAuth;
             pendingKey = null;
+            pendingAuth = null;
         }
         boolean accepted = false;
         try {
-            if (Looper.myLooper() != Looper.getMainLooper()) accepted = verifier.verify(offer, key);
+            if (Looper.myLooper() != Looper.getMainLooper() && suppliedAuthStillCurrent(auth)) {
+                accepted = verifier.verify(offer, key) && suppliedAuthStillCurrent(auth);
+            }
         } catch (Exception refused) {
             // Scope expiry, rejected credentials, and native provider errors expose no details.
         } finally {
@@ -106,6 +134,10 @@ final class KanataP7NativeCredentialAttempt implements AutoCloseable {
         }
     }
 
+    private boolean suppliedAuthStillCurrent(KanataP7PersistedAuthProbe.VerifiedSlotObservation auth) {
+        return persistedAuth == null || auth != null && auth.stillCurrent();
+    }
+
     @Override public synchronized void close() {
         if (closed) return;
         closed = true;
@@ -113,6 +145,7 @@ final class KanataP7NativeCredentialAttempt implements AutoCloseable {
             Arrays.fill(pendingPassword, '\0');
             pendingPassword = null;
         }
+        pendingAuth = null;
         if (pendingKey != null) {
             Arrays.fill(pendingKey, (byte) 0);
             pendingKey = null;

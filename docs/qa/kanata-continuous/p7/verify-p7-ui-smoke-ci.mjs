@@ -244,6 +244,8 @@ try {
     && !/^INSTRUMENTATION_STATUS_CODE: -|^INSTRUMENTATION_(FAILED|ABORTED):|^FAILURES!!!/m.test(seed)
   receipts.seed = { outcome: seedSucceeded ? 'verified' : 'invalid-receipt', elapsedMs: Math.round(performance.now() - seedStartedAt) }
   assert.equal(seedSucceeded, true)
+  // The single fixture test verifies the app-enrolled Auth slot before seeding.
+  receipts.appEnrolledAuth = 'native-read-only-verified'
   receipts.stages.push(stage)
   // Instrumentation owns the fixture write only. Never attach the UI driver to
   // a process that was started or is being torn down by AndroidJUnitRunner.

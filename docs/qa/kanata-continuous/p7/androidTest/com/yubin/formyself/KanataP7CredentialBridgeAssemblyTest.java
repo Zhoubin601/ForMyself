@@ -263,6 +263,65 @@ public class KanataP7CredentialBridgeAssemblyTest {
         }
     }
 
+    @Test public void observedAuthAndScopedEnvelopeMustBothVerify() throws Exception {
+        verifyWithPersistedSlot(false);
+    }
+
+    @Test public void authSlotChangedBeforeHandoffRefusesWithoutEnteringEnvelopeScope() throws Exception {
+        verifyWithPersistedSlot(true);
+    }
+
+    private void verifyWithPersistedSlot(boolean changeBeforeWorker) throws Exception {
+        var context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertTrue(KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
+                BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, context.getPackageName()));
+        var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,
+                android.content.Context.MODE_PRIVATE);
+        String active = "my_master_password_verifier_v1";
+        String target = "my_master_password_verifier_target_v1";
+        String record = KanataP7PersistedAuthProbeTest.RECORD;
+        assertFalse(prefs.contains(active));
+        assertFalse(prefs.contains(target));
+        char[] password = "test-é😀\ud800".toCharArray();
+        var credentialWorker = java.util.concurrent.Executors.newSingleThreadExecutor();
+        var proofWorker = java.util.concurrent.Executors.newSingleThreadExecutor();
+        var queued = new java.util.concurrent.ArrayBlockingQueue<Runnable>(1);
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        try {
+            Fixture fixture = new Fixture(password);
+            var offer = fixture.adapter.beginCurrentCredentialProof(REQUEST);
+            assertTrue(prefs.edit().putString(active, record).commit());
+            try (var attempt = KanataP7NativeCredentialAttempt.forPersistedAuth(context, offer,
+                    credentialWorker, queued::add, (current, key) -> {
+                        calls.incrementAndGet();
+                        return fixture.adapter.verifyNativeCurrentCredentialProof(
+                                current.request(), current.challengeId(), key).verified();
+                    })) {
+                attempt.submit(password);
+                Runnable task = queued.poll(10, java.util.concurrent.TimeUnit.SECONDS);
+                assertNotNull("Auth and credential workers did not queue read-only proof", task);
+                if (changeBeforeWorker) assertTrue(prefs.edit().putString(target, record).commit());
+                proofWorker.execute(task);
+                assertEquals(changeBeforeWorker ? KanataP7NativeCredentialAttempt.Outcome.REFUSED
+                        : KanataP7NativeCredentialAttempt.Outcome.VERIFIED,
+                        attempt.result().get(10, java.util.concurrent.TimeUnit.SECONDS));
+                assertEquals(changeBeforeWorker ? 0 : 1, calls.get());
+                assertEquals(changeBeforeWorker ? 1 : 2, fixture.acquisitions);
+                assertEquals(record, prefs.getString(active, null));
+            } finally {
+                fixture.adapter.cancelCurrentCredentialProof(REQUEST, offer.challengeId());
+            }
+        } finally {
+            Arrays.fill(password, '\0');
+            credentialWorker.shutdownNow();
+            proofWorker.shutdownNow();
+            var cleanup = prefs.edit();
+            if (record.equals(prefs.getString(active, null))) cleanup.remove(active);
+            if (changeBeforeWorker && record.equals(prefs.getString(target, null))) cleanup.remove(target);
+            assertTrue(cleanup.commit());
+        }
+    }
+
     @Test public void cancellingQueuedNativeInputDoesNotCallWorkerProof() throws Exception {
         Fixture f = new Fixture();
         var offer = f.adapter.beginCurrentCredentialProof(REQUEST);

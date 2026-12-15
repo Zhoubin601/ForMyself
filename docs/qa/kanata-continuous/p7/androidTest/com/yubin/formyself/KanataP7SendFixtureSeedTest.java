@@ -24,6 +24,18 @@ public final class KanataP7SendFixtureSeedTest {
     @Test public void seedPreviouslyOpenedEmptyAppDatabase() throws Exception {
         Context ctx = InstrumentationRegistry.getInstrumentation().getTargetContext();
         String password = InstrumentationRegistry.getArguments().getString("p7QaPassword");
+        // Hosted UI fixture invokes this after observing real enrollment and stopping the app.
+        // Reuse its existing synthetic-only argument, before this fixture writes anything.
+        assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        assertEquals("com.yubin.formyself.p7qa", ctx.getPackageName());
+        assertTrue("Missing or invalid synthetic credential", password != null && password.matches("Synthetic-P7-[a-f0-9]{16}"));
+        char[] candidate = password.toCharArray();
+        try {
+            assertTrue("App-enrolled Auth verifier not verified by native probe",
+                    KanataP7PersistedAuthProbe.verifyPersisted(ctx, candidate));
+        } finally {
+            Arrays.fill(candidate, '\0');
+        }
         seedPreviouslyOpenedEmptyAppDatabase(ctx, password,
                 InstrumentationRegistry.getArguments().getString("p7QaReadScale"));
     }

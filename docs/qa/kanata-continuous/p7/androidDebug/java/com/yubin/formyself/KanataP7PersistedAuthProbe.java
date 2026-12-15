@@ -20,18 +20,53 @@ final class KanataP7PersistedAuthProbe {
 
     /** Read-only observation. A future write must revalidate with its own durable fence. */
     static boolean verifyPersisted(Context context, char[] password) {
+        return observeVerifiedSlot(context, password) != null;
+    }
+
+    /**
+     * Short-lived local observation for a read-only proof, not a grant.
+     * Cannot detect a cross-process change that was reverted between observations.
+     */
+    static final class VerifiedSlotObservation {
+        private final SharedPreferences preferences;
+        private final byte[] fingerprint;
+
+        private VerifiedSlotObservation(SharedPreferences preferences, byte[] fingerprint) {
+            this.preferences = preferences;
+            this.fingerprint = fingerprint;
+        }
+
+        boolean stillCurrent() {
+            if (Looper.myLooper() == Looper.getMainLooper()) return false;
+            try {
+                String current = stableSlot(preferences);
+                return current != null && current.length() <= 256 && CANONICAL.matcher(current).matches()
+                        && MessageDigest.isEqual(fingerprint, fingerprint(current));
+            } catch (Exception refused) {
+                return false;
+            }
+        }
+    }
+
+    static VerifiedSlotObservation observeVerifiedSlot(Context context, char[] password) {
         if (context == null || Looper.myLooper() == Looper.getMainLooper()
                 || context.isDeviceProtectedStorage()
                 || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
-                        BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, context.getPackageName())) return false;
+                        BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, context.getPackageName())) return null;
         try {
             var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,
                     Context.MODE_PRIVATE);
             String before = stableSlot(prefs);
-            return verifyValue(before, password) && before.equals(stableSlot(prefs));
-        } catch (RuntimeException refused) {
-            return false;
+            if (!verifyValue(before, password) || !before.equals(stableSlot(prefs))) return null;
+            return new VerifiedSlotObservation(prefs, fingerprint(before));
+        } catch (Exception refused) {
+            return null;
         }
+    }
+
+    private static byte[] fingerprint(String value) throws java.security.NoSuchAlgorithmException {
+        return MessageDigest.getInstance("SHA-256")
+                .digest(value.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
     }
 
     private static String stableSlot(SharedPreferences prefs) {
