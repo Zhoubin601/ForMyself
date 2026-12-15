@@ -8,6 +8,8 @@ on:
       - 'android/app/src/main/java/com/yubin/formyself/KanataSqlitePlugin.java'
       - 'docs/qa/kanata-continuous/p7/androidDebug/**/KanataP7*Credential*.java'
       - 'docs/qa/kanata-continuous/p7/androidTest/**/KanataP7CapacityOpenUiTest.java'
+      - 'docs/qa/kanata-continuous/p7/androidTest/**/KanataP7CredentialBridgeAssemblyTest.java'
+      - 'android/app/src/main/java/com/yubin/formyself/KanataP7PersistedAuthProbe.java'
   workflow_dispatch:
 
 permissions:
