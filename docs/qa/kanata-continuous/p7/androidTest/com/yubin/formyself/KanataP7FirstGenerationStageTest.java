@@ -36,7 +36,25 @@ public final class KanataP7FirstGenerationStageTest {
             assertEquals(1L, staged.registration.totalBusinessRows);
             assertTrue(staged.registration.datasetIdentity.startsWith("p7-"));
             assertFalse(staged.registration.absent);
-            KanataDurableTxControl.verifyGenerationMaterialsOnDisk(staged.root, staged.registration);
+            KanataP7FirstGenerationStage.verifySealedMaterial(staged.root, staged.registration);
+            KanataP7FirstGenerationStage.Staged candidate = staged;
+            File manifest = KanataDurableTxControl.generationManifestFile(staged.root, staged.registration.generationId);
+            byte[] original = Files.readAllBytes(manifest.toPath());
+            Files.write(manifest.toPath(), "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            try {
+                assertEquals("P7_STAGE_MANIFEST_MISMATCH", assertThrows(IllegalStateException.class,
+                        () -> KanataP7FirstGenerationStage.verifySealedMaterial(candidate.root, candidate.registration))
+                        .getMessage());
+            } finally { Files.write(manifest.toPath(), original); }
+            File db = KanataDurableTxControl.generationDbFile(staged.root, staged.registration.generationId);
+            Path wal = new File(db.getPath() + "-wal").toPath();
+            Files.createFile(wal);
+            try {
+                assertEquals("P7_STAGE_SIDECAR_UNEXPECTED", assertThrows(IllegalStateException.class,
+                        () -> KanataP7FirstGenerationStage.verifySealedMaterial(candidate.root, candidate.registration))
+                        .getMessage());
+            } finally { Files.delete(wal); }
+            KanataP7FirstGenerationStage.verifySealedMaterial(staged.root, staged.registration);
             File env = KanataDurableTxControl.generationEnvelopeFile(staged.root, staged.registration.generationId);
             unwrapped = KanataKeyEnvelope.unwrap(kek, KanataKeyEnvelope.readHeader(new AtomicFile(env)));
             assertEquals(32, unwrapped.length);

@@ -12,6 +12,8 @@ import java.io.File;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -119,12 +121,37 @@ final class KanataP7FirstGenerationStage {
                     schemaFingerprint(catalog), "sqlcipher-" + cipher, KEK_DOMAIN, dataset, 1,
                     plan.getInt("tableCount"));
             KanataDurableTxControl.sealGenerationDirectory(stage, registration, NO_FAULTS);
-            KanataDurableTxControl.verifyGenerationMaterialsOnDisk(stage, registration);
+            verifySealedMaterial(stage, registration);
             return new Staged(stage, registration);
         } finally {
             if (dek != null) Arrays.fill(dek, (byte) 0);
             if (rawKey != null) Arrays.fill(rawKey, (byte) 0);
         }
+    }
+
+    /** Check exactly the sealed generation before publication; live databases may have sidecars. */
+    static void verifySealedMaterial(File root, KanataDurableTxControl.GenerationRegistration registration)
+            throws Exception {
+        require(registration != null && !registration.absent && !registration.dbSha256Hex.isEmpty()
+                && !registration.envelopeSha256Hex.isEmpty(), "P7_STAGE_REGISTRATION_MISSING");
+        File db = KanataDurableTxControl.generationDbFile(root, registration.generationId);
+        File env = KanataDurableTxControl.generationEnvelopeFile(root, registration.generationId);
+        File manifest = KanataDurableTxControl.generationManifestFile(root, registration.generationId);
+        for (File file : new File[] { db, env, manifest }) {
+            require(Files.readAttributes(file.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS)
+                    .isRegularFile(), "P7_STAGE_MATERIAL_NOT_REGULAR");
+        }
+        for (String suffix : new String[] { "-wal", "-shm", "-journal" }) {
+            require(Files.notExists(new File(db.getPath() + suffix).toPath(), LinkOption.NOFOLLOW_LINKS),
+                    "P7_STAGE_SIDECAR_UNEXPECTED");
+        }
+        // The native sealer writes this exact canonical encoding. Never read an unbounded manifest.
+        byte[] expected = registration.toJson().toString().getBytes(StandardCharsets.UTF_8);
+        try (InputStream input = Files.newInputStream(manifest.toPath())) {
+            for (byte b : expected) require(input.read() == (b & 0xff), "P7_STAGE_MANIFEST_MISMATCH");
+            require(input.read() == -1, "P7_STAGE_MANIFEST_MISMATCH");
+        }
+        KanataDurableTxControl.verifyGenerationMaterialsOnDisk(root, registration);
     }
 
     private static JSONObject readAsset(Context context, String name) throws Exception {

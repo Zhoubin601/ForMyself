@@ -50,7 +50,7 @@ final class KanataP7FirstGenerationPublisher {
                     context, staged.root, KanataDurableTxControl.defaultHmacAlias(context),
                     KanataDurableTxControl.defaultAeadAlias(context), registration.generationId, registration, KEYS, NO_FAULTS);
             verifyReady(state, registration);
-            KanataDurableTxControl.verifyGenerationMaterialsOnDisk(staged.root, registration);
+            KanataP7FirstGenerationStage.verifySealedMaterial(staged.root, registration);
             KanataDurableTxControl.fsyncDirectoryStrict(staged.root);
 
             requireUninitialized(context, target);
@@ -59,7 +59,7 @@ final class KanataP7FirstGenerationPublisher {
             Files.move(staged.root.toPath(), target.toPath());
             KanataDurableTxControl.fsyncDirectoryStrict(base);
             verifyReady(KanataDurableTxControl.probe(context, target, KEYS, NO_FAULTS), registration);
-            KanataDurableTxControl.verifyGenerationMaterialsOnDisk(target, registration);
+            KanataP7FirstGenerationStage.verifySealedMaterial(target, registration);
             // Startup probed the missing root and left the live bridge closed. Reopen only for this verified generation.
             KanataSqlitePlugin.reopenAfterVerifiedFinalized(context, target, registration.generationId, KEYS);
         }
