@@ -69,3 +69,17 @@ export async function resolveAndroidRecoveryBootRoute({
     clearTimeout(timer)
   }
 }
+
+/**
+ * Do not advertise a positive P7 boot result until the JS writer barrier actually reopens.
+ * @param {Pick<import('./contracts').WriterAdmissionCoordinator, 'reopenAfterVerifiedReady'>} admission
+ * @param {typeof resolveAndroidRecoveryBootRoute} [resolveRoute]
+ */
+export async function settleAndroidRecoveryBootRoute(admission, resolveRoute = resolveAndroidRecoveryBootRoute) {
+  const route = await resolveRoute()
+  if (route === 'blocked' || route === 'legacy') return route
+  const result = await admission.reopenAfterVerifiedReady(() => ({
+    allowed: true, reason: route === 'p7-fresh' ? 'P7_BOOT_FRESH' : 'P7_BOOT_READY',
+  }))
+  return result?.reopened === true ? route : /** @type {const} */ ('blocked')
+}

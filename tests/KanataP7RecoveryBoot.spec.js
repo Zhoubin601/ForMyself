@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { resolveAndroidRecoveryBootRoute } from '../src/application/kanataP7RecoveryBoot.js'
+import { resolveAndroidRecoveryBootRoute, settleAndroidRecoveryBootRoute } from '../src/application/kanataP7RecoveryBoot.js'
 
 const p7 = { platform: 'android', status: 'p7-unavailable', packageId: 'com.yubin.formyself.p7qa', isP7Qa: true }
 const probe = (identity, ready = false, fresh = false) => ({
@@ -64,4 +64,35 @@ describe('P7 boot storage routing', () => {
       vi.useRealTimers()
     }
   })
+})
+
+describe('P7 boot waits for the writer barrier', () => {
+  it.each(['legacy', 'blocked'])('does not reopen for %s', async route => {
+    const admission = { reopenAfterVerifiedReady: vi.fn() }
+    expect(await settleAndroidRecoveryBootRoute(admission, async () => route)).toBe(route)
+    expect(admission.reopenAfterVerifiedReady).not.toHaveBeenCalled()
+  })
+
+  it.each(['p7-ready', 'p7-fresh'])('holds %s until writer admission responds', async route => {
+    let finish
+    const held = new Promise(resolve => { finish = resolve })
+    const admission = { reopenAfterVerifiedReady: vi.fn(() => held) }
+    let settled = false
+    const result = settleAndroidRecoveryBootRoute(admission, async () => route)
+      .then(value => { settled = true; return value })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    expect(admission.reopenAfterVerifiedReady.mock.calls[0][0]()).toEqual({
+      allowed: true, reason: route === 'p7-ready' ? 'P7_BOOT_READY' : 'P7_BOOT_FRESH',
+    })
+    finish({ reopened: true })
+    expect(await result).toBe(route)
+  })
+
+  it.each([{ reopened: false, reason: 'EPOCH_CHANGED_DURING_VERIFY' }, undefined, { reopened: 'true' }])(
+    'keeps P7 blocked without explicit reopen success', async reply => {
+      const admission = { reopenAfterVerifiedReady: vi.fn(async () => reply) }
+      expect(await settleAndroidRecoveryBootRoute(admission, async () => 'p7-ready')).toBe('blocked')
+    },
+  )
 })

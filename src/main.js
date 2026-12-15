@@ -22,8 +22,8 @@ const markStorageBoot = route => performance.mark(`kanata:p7:boot:${route}`)
 const probeRecovery = async () => {
   try {
     if (Capacitor.getPlatform() === 'android') {
-      const { resolveAndroidRecoveryBootRoute } = await import('./application/kanataP7RecoveryBoot.js')
-      const route = await resolveAndroidRecoveryBootRoute()
+      const { settleAndroidRecoveryBootRoute } = await import('./application/kanataP7RecoveryBoot.js')
+      const route = await settleAndroidRecoveryBootRoute(writerAdmission)
       if (route !== 'legacy') {
         markStorageBoot(route)
         restoreState.blocked = route === 'blocked'
@@ -33,7 +33,6 @@ const probeRecovery = async () => {
           restoreState.message = '\u65e0\u6cd5\u9a8c\u8bc1\u5f53\u524d\u5b58\u50a8\u72b6\u6001\uff0c\u5df2\u4fdd\u7559\u5199\u5165\u4fdd\u62a4\u3002'
           return
         }
-        await writerAdmission.reopenAfterVerifiedReady(() => ({ allowed: true, reason: route === 'p7-fresh' ? 'P7_BOOT_FRESH' : 'P7_BOOT_READY' }))
         return
       }
     }
