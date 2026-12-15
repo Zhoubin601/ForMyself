@@ -76,6 +76,9 @@ if [[ "$mode" == --saf-output ]]; then
 elif [[ "$mode" == --read-query-100k ]]; then
   timeout 510 node docs/qa/kanata-continuous/p7/verify-p7-ui-smoke-ci.mjs "$serial" "$mode"
 else
+  # Verify the real native Preferences slot before any synthetic account initializes.
+  run_instrumentation KanataP7PersistedAuthOnDeviceTest 1
+  run_instrumentation KanataP7PersistedAuthProbeTest 1
   run_instrumentation KanataP7AuthoritativeBootstrapTest 1
   run_instrumentation KanataP7FirstGenerationStageTest 1
   run_instrumentation KanataP7StagedNativeRewrapTest 1

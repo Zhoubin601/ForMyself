@@ -1,0 +1,78 @@
+package com.yubin.formyself;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Looper;
+import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.regex.Pattern;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
+
+/** QA-only read of the normal credential-encrypted Auth slot, not a grant or transaction authority. */
+final class KanataP7PersistedAuthProbe {
+    private static final Pattern CANONICAL = Pattern.compile(
+            "\\{\"version\":1,\"algorithm\":\"PBKDF2-HMAC-SHA256\",\"iterations\":210000,"
+            + "\"salt\":\"([a-f0-9]{32})\",\"verifier\":\"([a-f0-9]{64})\"\\}");
+    private static final String ACTIVE = "my_master_password_verifier_v1";
+
+    private KanataP7PersistedAuthProbe() {}
+
+    /** Read-only observation. A future write must revalidate with its own durable fence. */
+    static boolean verifyPersisted(Context context, char[] password) {
+        if (context == null || Looper.myLooper() == Looper.getMainLooper()
+                || context.isDeviceProtectedStorage()
+                || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
+                        BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, context.getPackageName())) return false;
+        try {
+            var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,
+                    Context.MODE_PRIVATE);
+            String before = stableSlot(prefs);
+            return verifyValue(before, password) && before.equals(stableSlot(prefs));
+        } catch (RuntimeException refused) {
+            return false;
+        }
+    }
+
+    private static String stableSlot(SharedPreferences prefs) {
+        if (prefs.contains("my_master_password") || prefs.contains("my_master_password_verifier_target_v1")
+                || prefs.contains("my_master_password_rotation_tx_v1")) return null;
+        return prefs.getString(ACTIVE, null);
+    }
+
+    /** QA probe is deliberately bounded to 1024 UTF-16 units; this is not a product password limit. */
+    static boolean verifyValue(String raw, char[] password) {
+        if (raw == null || raw.length() > 256 || password == null || password.length < 4 || password.length > 1024) return false;
+        var match = CANONICAL.matcher(raw);
+        if (!match.matches()) return false;
+        char[] input = password.clone();
+        for (int i = 0; i < input.length; i++) {
+            if (Character.isHighSurrogate(input[i]) && i + 1 < input.length
+                    && Character.isLowSurrogate(input[i + 1])) { i++; continue; }
+            if (Character.isSurrogate(input[i])) input[i] = '\uFFFD';
+        }
+        var spec = new PBEKeySpec(input, hex(match.group(1)), 210_000, 256);
+        byte[] actual = null;
+        byte[] expected = hex(match.group(2));
+        try {
+            actual = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
+            return actual != null && MessageDigest.isEqual(expected, actual);
+        } catch (Exception refused) {
+            return false;
+        } finally {
+            spec.clearPassword();
+            Arrays.fill(input, '\0');
+            Arrays.fill(expected, (byte) 0);
+            if (actual != null) Arrays.fill(actual, (byte) 0);
+        }
+    }
+
+    private static byte[] hex(String value) {
+        byte[] result = new byte[value.length() / 2];
+        for (int i = 0; i < result.length; i++) {
+            result[i] = (byte) ((Character.digit(value.charAt(i * 2), 16) << 4)
+                    | Character.digit(value.charAt(i * 2 + 1), 16));
+        }
+        return result;
+    }
+}
