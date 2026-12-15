@@ -9,21 +9,39 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.security.KeyStore;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static org.junit.Assert.*;
+import static com.yubin.formyself.KanataDurableTxControl.*;
 
-/** SQLite participant only: no authority publication, shared journal, or password UI. */
+/** Native participant and durable head on a disposable root; never the live app authority. */
 @RunWith(AndroidJUnit4.class)
 public final class KanataP7StagedNativeRewrapTest {
+    private enum Cut { NONE, BEFORE_HEAD_RENAME, AFTER_HEAD_DURABLE }
+
     @Test public void independentlyReopensDisposablePreviousAndRewrappedGenerations() throws Exception {
+        exercise(Cut.NONE);
+    }
+
+    @Test public void failedHeadRenameKeepsPreviousOnDisk() throws Exception {
+        exercise(Cut.BEFORE_HEAD_RENAME);
+    }
+
+    @Test public void lostResultAfterDurableHeadKeepsTargetOnDisk() throws Exception {
+        exercise(Cut.AFTER_HEAD_DURABLE);
+    }
+
+    private static void exercise(Cut cut) throws Exception {
         var instrumentation = InstrumentationRegistry.getInstrumentation();
         Context context = instrumentation.getTargetContext();
         assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
@@ -68,13 +86,14 @@ public final class KanataP7StagedNativeRewrapTest {
             String targetEnvelopeDigest = KanataDurableTxControl.sha256FileHex(targetEnvelopeFile);
             assertNotEquals(previous.envelopeSha256Hex, targetEnvelopeDigest);
 
-            // Only stage and independently verify materials; never create a journal or select a HEAD.
+            // Verify both generations before any transition in the disposable root.
             var target = new KanataDurableTxControl.GenerationRegistration(targetId, false, "generations/" + targetId,
                 targetDbDigest, targetEnvelopeDigest, previous.schemaFingerprint, previous.cipherProfile,
                 previous.kekBindingDomain, previous.datasetIdentity, previous.totalBusinessRows, previous.tableCount);
             KanataDurableTxControl.sealGenerationDirectory(root, target, KanataDurableTxControl.FaultInjector.NONE);
             KanataDurableTxControl.verifyGenerationMaterialsOnDisk(root, previous);
             KanataDurableTxControl.verifyGenerationMaterialsOnDisk(root, target);
+            if (cut != Cut.NONE) verifyDecisionAfterFault(context, root, previous, target, oldKek, newKek, cut);
             assertEquals(authorityExisted, Files.exists(authority.toPath(), LinkOption.NOFOLLOW_LINKS));
         } finally {
             Arrays.fill(oldKek, (byte) 0);
@@ -83,6 +102,84 @@ public final class KanataP7StagedNativeRewrapTest {
             if (confirmedDek != null) Arrays.fill(confirmedDek, (byte) 0);
             if (original != null) deleteOwnedStage(context, original.root);
         }
+    }
+
+    private static void verifyDecisionAfterFault(Context context, File root, GenerationRegistration previous,
+            GenerationRegistration target, byte[] oldKek, byte[] newKek, Cut cut) throws Exception {
+        var keys = AndroidKeyStoreBackend.INSTANCE;
+        String alias = "kanata-p7-disposable-" + UUID.randomUUID();
+        try {
+            var ready = initializeControlRoot(context, root, alias + "-mac", alias + "-aead",
+                    previous.generationId, previous, keys, FaultInjector.NONE);
+            assertEquals("READY", ready.recoveryAction);
+            // Record the real P7 roster; this test does not impersonate Auth or Vault completion.
+            List<String> participants = List.of("auth", "passwords", "kanata-sqlite");
+            String owner = "p7-disposable-owner";
+            String txn = "txn-" + UUID.randomUUID();
+            var gate = compareAndSetTransition(context, root, txn, owner, 1L,
+                    ready.headRecord.sequence, ready.headRecord.recordDigest, STATE_GATE, DIR_NONE,
+                    false, "", previous, null, previous.generationId, target.envelopeSha256Hex,
+                    "", "", ROTATION_TX_KIND, ROTATION_TX_SCOPE, participants, false, 0L, keys, FaultInjector.NONE);
+            var prepared = compareAndSetTransition(context, root, txn, owner, gate.epoch, gate.sequence,
+                    gate.recordDigest, STATE_PREPARED, DIR_NONE, false, "", previous, target,
+                    previous.generationId, null, null, "", null, null, null, false, 0L, keys, FaultInjector.NONE);
+
+            FaultInjector interruption = new FaultInjector() {
+                @Override public void beforeRename(String label) throws IOException {
+                    if (cut == Cut.BEFORE_HEAD_RENAME && "head".equals(label)) throw new IOException("synthetic cut");
+                }
+                @Override public void afterRenameBeforeReadback(String label) throws IOException {
+                    if (cut == Cut.AFTER_HEAD_DURABLE && "head".equals(label)) throw new IOException("synthetic cut");
+                }
+            };
+            assertEquals("IO_FAILED", assertThrows(TxControlException.class,
+                    () -> advance(context, root, prepared, STATE_DECISION, DIR_TARGET, interruption)).code);
+
+            // Simulate loss of the response. Reacquire the stable lock and reconstruct from authenticated disk bytes.
+            var observed = probe(context, root, keys, FaultInjector.NONE);
+            assertTrue(observed.blocked);
+            assertEquals(participants, observed.headRecord.participants);
+            boolean targetDecided = cut == Cut.AFTER_HEAD_DURABLE;
+            var selected = targetDecided ? target : previous;
+            assertEquals(selected.generationId, observed.headRecord.activeGenerationId);
+            assertEquals(targetDecided ? "BLOCKED_REPLAY_TARGET" : "BLOCKED_ROLLBACK_PREPARED",
+                    observed.recoveryAction);
+            assertEquals(prepared.sequence + (targetDecided ? 1 : 0), observed.headRecord.sequence);
+            var decision = targetDecided ? observed.headRecord
+                    : advance(context, root, observed.headRecord, STATE_DECISION, DIR_PREVIOUS, FaultInjector.NONE);
+
+            String opposite = targetDecided ? DIR_PREVIOUS : DIR_TARGET;
+            assertEquals("CAS_DIRECTION_IRREVERSIBLE", assertThrows(TxControlException.class,
+                    () -> advance(context, root, decision, STATE_DECISION, opposite, FaultInjector.NONE)).code);
+            assertEquals("FINALIZE_UNVERIFIED_GENERATION", assertThrows(TxControlException.class,
+                    () -> assertDecisionGenerationVerified(context, root, decision, keys)).code);
+            var selectedEnvelope = new AtomicFile(generationEnvelopeFile(root, selected.generationId));
+            assertDataset(generationDbFile(root, selected.generationId), selectedEnvelope,
+                    targetDecided ? newKek : oldKek, selected.datasetIdentity);
+            assertRejected(selectedEnvelope, targetDecided ? oldKek : newKek);
+            recordDecisionGenerationVerified(context, root, decision, selected, keys);
+            assertDecisionGenerationVerified(context, root, decision, keys);
+            var finalized = advance(context, root, decision, STATE_FINALIZED, decision.decisionDirection, FaultInjector.NONE);
+            var reopened = probe(context, root, keys, FaultInjector.NONE);
+            assertEquals(finalized.recordDigest, reopened.headRecord.recordDigest);
+            assertEquals(selected.generationId, reopened.headRecord.activeGenerationId);
+            assertEquals(participants, reopened.headRecord.cleanupPendingParticipants);
+            assertTrue(reopened.blocked);
+            assertEquals("BLOCKED_FINALIZED_CLEANUP_PENDING", reopened.recoveryAction);
+        } finally {
+            var keyStore = KeyStore.getInstance("AndroidKeyStore");
+            keyStore.load(null);
+            keyStore.deleteEntry(alias + "-mac");
+            keyStore.deleteEntry(alias + "-aead");
+        }
+    }
+
+    private static ControlRecord advance(Context context, File root, ControlRecord current,
+            String next, String direction, FaultInjector faults) throws TxControlException {
+        return compareAndSetTransition(context, root, current.txnId, current.ownerId, current.epoch,
+                current.sequence, current.recordDigest, next, direction, current.abortOnly,
+                current.preparedDigest, null, null, null, null, null, "", null, null, null,
+                false, 0L, AndroidKeyStoreBackend.INSTANCE, faults);
     }
 
     private static void assertDataset(File file, AtomicFile envelope, byte[] kek, String expected) throws Exception {

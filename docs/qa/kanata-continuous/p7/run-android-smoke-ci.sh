@@ -83,7 +83,7 @@ else
   run_instrumentation KanataP7PersistedAuthProbeTest 1
   run_instrumentation KanataP7AuthoritativeBootstrapTest 1
   run_instrumentation KanataP7FirstGenerationStageTest 1
-  run_instrumentation KanataP7StagedNativeRewrapTest 1
+  run_instrumentation KanataP7StagedNativeRewrapTest 3
   run_instrumentation KanataP7ActiveEnvelopeProofTest 7
   run_instrumentation KanataP7CredentialBridgeAssemblyTest 15
   run_instrumentation KanataP7NativeCredentialPromptTest 3
