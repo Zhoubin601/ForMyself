@@ -9,12 +9,15 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Process;
 import android.os.SystemClock;
 import android.provider.DocumentsContract;
+import android.view.InputDevice;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 import androidx.test.core.app.ActivityScenario;
@@ -189,7 +192,8 @@ public class KanataP7SyntheticSafDocumentsUiTest {
             accessibility.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
             ui.setServiceInfo(accessibility);
             try {
-                selectExactHeaderOnce(ui, pickerRef.get());
+                tapExactDocumentOnce(ui, pickerRef.get(), ROOT_TITLE,
+                    KanataP7SyntheticSafProvider.PUBLIC_HEADER_FIXTURE);
                 var result = hostRef.get().waitForResult(15_000);
                 if (result == null) fail(openTimeoutState(ui, pickerRef.get(), hostRef.get()));
                 assertNotNull("No owned open callback", result);
@@ -294,7 +298,7 @@ public class KanataP7SyntheticSafDocumentsUiTest {
                 accessibility.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
                 ui.setServiceInfo(accessibility);
                 try {
-                    openExactDownloadOnce(ui, pickerRef.get(), filename);
+                    tapExactDocumentOnce(ui, pickerRef.get(), "Downloads", filename);
                     android.util.Log.i("P7SafDownloadsControl", "one owned row action accepted");
                     var result = hostRef.get().waitForResult(15_000);
                     assertNotNull("Owned row action accepted, but no DocumentsUI callback", result);
@@ -338,39 +342,73 @@ public class KanataP7SyntheticSafDocumentsUiTest {
         }
     }
 
-    private static void openExactDownloadOnce(UiAutomation ui, String pkg, String filename)
+    private static void tapExactDocumentOnce(UiAutomation ui, String pkg, String directoryName, String filename)
             throws InterruptedException {
         long deadline = SystemClock.elapsedRealtime() + 20_000;
-        boolean exactRoot = false, exactFile = false;
+        boolean exactDirectory = false, exactFile = false, withinWindow = false, covered = false;
         while (SystemClock.elapsedRealtime() < deadline) {
             var root = ui.getRootInActiveWindow();
             if (root != null && pkg.equals(String.valueOf(root.getPackageName()))) {
-                var directory = find(root, n -> ownedNode(n, pkg)
-                    && (resource(n, pkg, "breadcrumb_text") || resource(n, pkg, "header_title"))
-                    && "Downloads".equals(text(n)));
-                var title = find(root, n -> ownedNode(n, pkg)
-                    && (resource(n, "android", "title") || resource(n, pkg, "title")) && filename.equals(text(n)));
-                var drawer = find(root, n -> ownedNode(n, pkg) && resource(n, pkg, "roots_list"));
-                exactRoot |= directory != null;
+                var directory = find(root, node -> visibleInWindow(node, pkg, root.getWindowId())
+                    && (resource(node, pkg, "breadcrumb_text") || resource(node, pkg, "header_title"))
+                    && directoryName.equals(text(node)));
+                var title = find(root, node -> visibleInWindow(node, pkg, root.getWindowId()) && node.isEnabled()
+                    && (resource(node, "android", "title") || resource(node, pkg, "title"))
+                    && filename.equals(text(node)));
+                exactDirectory |= directory != null;
                 exactFile |= title != null;
-                if (drawer == null && directory != null && title != null) {
-                    var row = title;
-                    for (int i = 0; i < 5 && row != null && ownedNode(row, pkg)
-                            && row.getWindowId() == root.getWindowId(); i++, row = row.getParent()) {
-                        if (resource(row, pkg, "dir_list") || resource(row, pkg, "list")
-                                || String.valueOf(row.getClassName()).endsWith("RecyclerView")) break;
-                        if (row.isEnabled() && row.isClickable()
-                                && row.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)) {
-                            assertTrue("Exact Downloads row rejected its one click",
-                                row.performAction(AccessibilityNodeInfo.ACTION_CLICK));
-                            return; // Never click again or switch to another activation strategy.
+                if (directory != null && title != null) {
+                    var bounds = new Rect();
+                    var window = new Rect();
+                    title.getBoundsInScreen(bounds);
+                    root.getBoundsInScreen(window);
+                    if (!bounds.isEmpty() && window.contains(bounds)) {
+                        withinWindow = true;
+                        int x = bounds.centerX(), y = bounds.centerY();
+                        boolean drawerCoversPoint = find(root, node -> visibleInWindow(node, pkg, root.getWindowId())
+                            && resource(node, pkg, "roots_list") && containsPoint(node, x, y)) != null;
+                        covered |= drawerCoversPoint;
+                        if (!drawerCoversPoint) {
+                            injectTouch(ui, x, y);
+                            return; // Exactly one gesture, no fallback or retry after it.
                         }
                     }
                 }
             }
             Thread.sleep(200);
         }
-        fail("No Downloads activation issued; exactRoot=" + exactRoot + ", exactFixture=" + exactFile);
+        fail("No exact document tapped; directory=" + exactDirectory + ", fixture=" + exactFile
+            + ", insidePicker=" + withinWindow + ", drawerCovered=" + covered);
+    }
+
+    private static boolean visibleInWindow(AccessibilityNodeInfo node, String pkg, int windowId) {
+        return ownedNode(node, pkg) && node.getWindowId() == windowId && node.isVisibleToUser();
+    }
+
+    private static boolean containsPoint(AccessibilityNodeInfo node, int x, int y) {
+        var bounds = new Rect();
+        node.getBoundsInScreen(bounds);
+        return bounds.contains(x, y);
+    }
+
+    private static void injectTouch(UiAutomation ui, int x, int y) {
+        long downTime = SystemClock.uptimeMillis();
+        var down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0);
+        down.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        boolean downAccepted;
+        try {
+            downAccepted = ui.injectInputEvent(down, true);
+        } finally {
+            down.recycle();
+        }
+        assertTrue("Exact document touch down rejected", downAccepted);
+        var up = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y, 0);
+        up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        try {
+            assertTrue("Exact document touch up rejected", ui.injectInputEvent(up, true));
+        } finally {
+            up.recycle();
+        }
     }
 
     private static String openTimeoutState(UiAutomation ui, String pkg, KanataP7SafDocumentsUiHost host) {
@@ -393,54 +431,6 @@ public class KanataP7SyntheticSafDocumentsUiTest {
         return "No owned open callback; pickerActive=" + pickerActive + ", fixtureVisible=" + fixtureVisible
             + ", rowSelected=" + selected + ", rowFocused=" + focused + ", openAction=" + openAction
             + ", hostAlive=" + host.ownerCurrent() + ", callbacks=" + host.pickerCallbackCount();
-    }
-
-    private static void selectExactHeaderOnce(UiAutomation ui, String pkg) throws InterruptedException {
-        long deadline = SystemClock.elapsedRealtime() + 20_000;
-        boolean exactRoot = false, exactFile = false, focusable = false, requestedFocus = false;
-        while (SystemClock.elapsedRealtime() < deadline) {
-            var root = ui.getRootInActiveWindow();
-            if (root != null && pkg.equals(String.valueOf(root.getPackageName()))) {
-                var directory = find(root, node -> ownedNode(node, pkg)
-                    && (resource(node, pkg, "breadcrumb_text") || resource(node, pkg, "header_title"))
-                    && ROOT_TITLE.contentEquals(text(node)));
-                var title = find(root, node -> ownedNode(node, pkg)
-                    && KanataP7SyntheticSafProvider.PUBLIC_HEADER_FIXTURE.equals(text(node)));
-                var drawer = find(root, node -> ownedNode(node, pkg) && resource(node, pkg, "roots_list"));
-                exactRoot |= directory != null;
-                exactFile |= title != null;
-                if (drawer == null && directory != null && title != null && title.isEnabled()) {
-                    var row = fixtureFocusTarget(title, pkg, root.getWindowId());
-                    focusable |= row != null;
-                    if (row != null && row.isFocused()) {
-                        // Keyboard activation targets the verified input-focused document row.
-                        // Do not activate after merely requesting focus, or repeat after sending Enter.
-                        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
-                        return;
-                    }
-                    if (row != null && !requestedFocus) {
-                        requestedFocus = true;
-                        row.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
-                    }
-                }
-            }
-            Thread.sleep(200);
-        }
-        fail("P7 SAF no Open issued; exactRoot=" + exactRoot + ", exactFixture=" + exactFile
-            + ", focusable=" + focusable + ", requestedFocus=" + requestedFocus);
-    }
-
-    private static AccessibilityNodeInfo fixtureFocusTarget(AccessibilityNodeInfo title, String pkg, int windowId) {
-        // Only walk the exact row inside the picker list. Never target the list
-        // container or toolbar: Enter there could activate a different document.
-        var node = title;
-        for (int i = 0; i < 5 && node != null && ownedNode(node, pkg) && node.getWindowId() == windowId; i++) {
-            if (resource(node, pkg, "dir_list") || resource(node, pkg, "list")
-                    || String.valueOf(node.getClassName()).endsWith("RecyclerView")) return null;
-            if (node.isEnabled() && node.isFocusable()) return node;
-            node = node.getParent();
-        }
-        return null;
     }
 
     private static void saveExactOnce(UiAutomation ui, String pkg, String title) throws InterruptedException {
