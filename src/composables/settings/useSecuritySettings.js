@@ -4,6 +4,8 @@ import { useSettingsStore } from '../../stores/settings.js'
 import { useProtectedAccessStore } from '../../stores/protectedAccess.js'
 import { appAlert, appToast } from '../../services/uiFeedback'
 import { changeMasterPasswordTransaction } from '../../services/masterPasswordChange.js'
+import { isConfirmedLegacyKanataIdentity } from '../../application/kanataP7ProtectedChatRuntime.js'
+import { resolveKanataChatEntryIdentity } from '../../platform/runtime/kanataEntryIdentity.js'
 import { getSharedMasterPasswordRotationCoordinator } from '../../application/masterPasswordRotationCoordinator.js'
 
 export function useSecuritySettings() {
@@ -90,8 +92,19 @@ export function useSecuritySettings() {
   watch(() => authStore.sessionRevision, clearPasswordInputs, { flush: 'sync' })
   onBeforeUnmount(clearPasswordInputs)
 
+  // Current settings transactions are legacy-only. P7's independent
+  // SQLite participant has not joined the same durable rotation yet.
+  // Refuse before reauthentication or any participant can start writing.
+  const canStartSettingsRotation = async () => {
+    let identity
+    try { identity = await resolveKanataChatEntryIdentity() } catch { /* fail closed */ }
+    if (isConfirmedLegacyKanataIdentity(identity)) return true
+    void appAlert('当前存储环境暂不支持安全修改主密码，原密码未更改。')
+    return false
+  }
+
   const changeMasterPassword = async () => {
-    if (passwordChangeBusy.value) return
+    if (passwordChangeBusy.value || !await canStartSettingsRotation()) return
     if (!await authStore.unlockWithPassword(oldPwdInput.value, { unlockApp: false })) return appAlert('原密码错误')
     const err = await authStore.validatePasswordChange(oldPwdInput.value, newPwdInput.value, confirmNewPwdInput.value)
     if (err) return appAlert(err)
@@ -100,6 +113,7 @@ export function useSecuritySettings() {
   }
 
   const triggerBioChangePwd = async () => {
+    if (passwordChangeBusy.value || !await canStartSettingsRotation()) return
     if (await authStore.authorizeBiometricPasswordChange()) {
       isChangingPwd.value = false; isChangingPwdBio.value = true; newPwdInput.value = ''; confirmNewPwdInput.value = ''
     } else {
@@ -108,6 +122,7 @@ export function useSecuritySettings() {
   }
 
   const changeMasterPasswordBio = async () => {
+    if (passwordChangeBusy.value || !await canStartSettingsRotation()) return
     const err = authStore.validateBiometricPasswordChange(newPwdInput.value, confirmNewPwdInput.value)
     if (err) return appAlert(err)
     if (!await applyPasswordChange()) return

@@ -14,6 +14,7 @@ const env = vi.hoisted(() => ({
   failArchiveWriteAtCount: 0,
   archiveWriteCount: 0,
   isNative: false,
+  packageId: 'com.yubin.formyself',
   biometricAvailable: false,
   biometricSaved: false,
   failBiometricStore: false,
@@ -35,7 +36,7 @@ vi.mock('@capacitor/core', () => ({
 }))
 
 vi.mock('@capacitor/app', () => ({
-  App: { getInfo: async () => ({ id: 'com.yubin.formyself' }) },
+  App: { getInfo: async () => ({ id: env.packageId }) },
 }))
 
 vi.mock('@capacitor/preferences', () => ({
@@ -219,6 +220,7 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     env.alwaysFailFile = null
     env.failDeleteFile = null
     env.isNative = false
+    env.packageId = 'com.yubin.formyself'
     env.biometricAvailable = false
     env.biometricSaved = false
     env.failBiometricStore = false
@@ -611,6 +613,39 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     expect(auth.savedMasterPwd).toBe(OLD_PWD)
     expect((await probeMasterPasswordRotation()).pending).toBe(false)
   })
+
+  it.each(['com.yubin.formyself.p7qa', ''])(
+    'settings fail closed before authenticating or writing for guarded Android identity %s',
+    async (packageId) => {
+      const { auth, access } = await seedFullProtectedWorld({ withArchives: false })
+      const preferences = new Map(env.preferences)
+      const files = new Map(env.files)
+      env.isNative = true
+      env.packageId = packageId
+      const security = useSecuritySettings()
+      const unlock = vi.spyOn(auth, 'unlockWithPassword')
+      const biometric = vi.spyOn(auth, 'authorizeBiometricPasswordChange')
+      const runOperation = vi.spyOn(access, 'runOperation')
+      try {
+        security.oldPwdInput.value = OLD_PWD
+        security.newPwdInput.value = NEW_PWD
+        security.confirmNewPwdInput.value = NEW_PWD
+        await security.changeMasterPassword()
+        await security.triggerBioChangePwd()
+        await security.changeMasterPasswordBio()
+        expect(unlock).not.toHaveBeenCalled()
+        expect(biometric).not.toHaveBeenCalled()
+        expect(runOperation).not.toHaveBeenCalled()
+        expect(env.preferences).toEqual(preferences)
+        expect(env.files).toEqual(files)
+        expect(env.alerts.at(-1)[0]).toContain('原密码未更改')
+      } finally {
+        unlock.mockRestore()
+        biometric.mockRestore()
+        runOperation.mockRestore()
+      }
+    },
+  )
 
   it('T03 & T04: 重复提交被单飞锁拒绝；会话失效竞争阻止提交', async () => {
     const { auth, access } = await seedFullProtectedWorld({ withArchives: false })
