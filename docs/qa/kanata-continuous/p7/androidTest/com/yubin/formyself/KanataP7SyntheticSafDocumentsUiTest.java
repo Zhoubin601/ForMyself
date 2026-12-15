@@ -95,13 +95,7 @@ public class KanataP7SyntheticSafDocumentsUiTest {
                     target.checkUriPermission(selected, Process.myPid(), Process.myUid(), GRANTS));
                 assertEquals(KanataP7SyntheticSafHandoff.Outcome.VERIFIED,
                     outputRef.get().completeOnWorker(result.resultCode, result.selection));
-                // This exercises the existing deny-only header reader over the actual
-                // document saved above, not ACTION_OPEN_DOCUMENT or production import.
-                assertTrue("Host must still own its save result", hostRef.get().ownerCurrent());
-                var readback = target.getContentResolver().openInputStream(selected);
-                assertNotNull("No same-document readback", readback);
-                assertEquals(KanataKpb1PublicHeaderAdmission.Rejection.SYNTHETIC_PROFILE,
-                    KanataKpb1PublicHeaderAdmission.inspectAndClose(readback));
+                verifyRestoreInputWithOwnedCreateGrant(target, hostRef.get(), result);
                 assertEquals(KanataP7SyntheticSafHandoff.Outcome.REJECTED_SELECTION,
                     outputRef.get().completeOnWorker(result.resultCode, result.selection));
             } finally {
@@ -117,6 +111,36 @@ public class KanataP7SyntheticSafDocumentsUiTest {
                 }
             }
         }
+    }
+
+    /**
+     * Exercise the native restore reader against an actual cross-UID read grant
+     * from CREATE. This does not launch OPEN or claim that picker evidence.
+     */
+    private static void verifyRestoreInputWithOwnedCreateGrant(Context target,
+            KanataP7SafDocumentsUiHost host, KanataP7SafDocumentsUiHost.Result result) throws IOException {
+        var alive = new java.util.concurrent.atomic.AtomicBoolean(true);
+        KanataP7BoundedDocumentInput.OwnerGuard guard = () -> {
+            if (!alive.get() || !host.ownerCurrent()) throw new IOException("P7_QA_OWNER_NOT_CURRENT");
+        };
+        var input = new KanataP7SafDocumentInput(target, guard);
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT, input.createPickerIntent().getAction());
+        Intent readOnlyResult = new Intent(result.selection).setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        // The app already holds the OS-issued grant. Declaring the read bit alone,
+        // without an actual permission, won't satisfy openResult.
+        assertEquals(KanataKpb1PublicHeaderAdmission.Rejection.SYNTHETIC_PROFILE,
+            input.inspectKpb1HeaderResult(result.resultCode, readOnlyResult));
+        assertThrows(IOException.class, () -> input.inspectKpb1HeaderResult(result.resultCode, readOnlyResult));
+
+        var noDeclaredRead = new KanataP7SafDocumentInput(target, guard);
+        noDeclaredRead.createPickerIntent();
+        var selectionWithoutFlag = new Intent(readOnlyResult).setFlags(0);
+        assertThrows(IOException.class, () -> noDeclaredRead.inspectKpb1HeaderResult(result.resultCode, selectionWithoutFlag));
+
+        var closedOwner = new KanataP7SafDocumentInput(target, guard);
+        closedOwner.createPickerIntent();
+        alive.set(false);
+        assertThrows(IOException.class, () -> closedOwner.inspectKpb1HeaderResult(result.resultCode, readOnlyResult));
     }
 
     @Test public void opensExactReadOnlyPublicHeaderAndRefusesActivation() throws Exception {
