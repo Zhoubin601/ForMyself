@@ -2,6 +2,7 @@ package com.yubin.formyself;
 
 import android.content.Context;
 import android.util.AtomicFile;
+import org.json.JSONObject;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import net.zetetic.database.sqlcipher.SQLiteDatabase;
@@ -109,6 +110,14 @@ public final class KanataP7StagedNativeRewrapTest {
             GenerationRegistration target, byte[] oldKek, byte[] newKek, Cut cut) throws Exception {
         var keys = AndroidKeyStoreBackend.INSTANCE;
         String alias = "kanata-p7-disposable-" + UUID.randomUUID();
+        var prefs = context.getSharedPreferences(alias, Context.MODE_PRIVATE);
+        String authKey = "my_master_password_verifier_v1";
+        String vaultKey = "my_password_vault_encrypted";
+        String catsKey = "my_password_vault_categories_encrypted";
+        String stagedAuthKey = "my_master_password_verifier_target_v1";
+        String stagedVaultKey = "my_password_vault_encrypted_target_v1";
+        String stagedCatsKey = "my_password_vault_categories_target_v1";
+
         try {
             var ready = initializeControlRoot(context, root, alias + "-mac", alias + "-aead",
                     previous.generationId, previous, keys, FaultInjector.NONE);
@@ -121,8 +130,17 @@ public final class KanataP7StagedNativeRewrapTest {
                     ready.headRecord.sequence, ready.headRecord.recordDigest, STATE_GATE, DIR_NONE,
                     false, "", previous, null, previous.generationId, target.envelopeSha256Hex,
                     "", "", ROTATION_TX_KIND, ROTATION_TX_SCOPE, participants, false, 0L, keys, FaultInjector.NONE);
-            String authDigest = sha256Hex("synthetic-auth-prepared".getBytes(StandardCharsets.UTF_8));
-            String vaultDigest = sha256Hex("synthetic-vault-prepared".getBytes(StandardCharsets.UTF_8));
+            JSONObject verifier = new JSONObject().put("version", 1).put("algorithm", "PBKDF2-HMAC-SHA256")
+                    .put("iterations", 210000).put("salt", "1".repeat(32)).put("verifier", "2".repeat(64));
+            String targetAuth = verifier.toString();
+            String targetVault = "synthetic-stored-vault-bytes";
+            String targetCats = "synthetic-stored-category-bytes";
+            String authDigest = sha256Hex(targetAuth.getBytes(StandardCharsets.UTF_8));
+            String vaultDigest = sha256Hex((targetVault + "\0" + targetCats).getBytes(StandardCharsets.UTF_8));
+            assertTrue(prefs.edit().putString(authKey, "fixture-old-auth").putString(vaultKey, "fixture-old-vault")
+                    .putString(catsKey, "fixture-old-categories").putString("other", "untouched")
+                    .putString(stagedAuthKey, verifier.put("transactionId", txn).toString())
+                    .putString(stagedVaultKey, targetVault).putString(stagedCatsKey, targetCats).commit());
             var gateLease = issueRecoveryCapability(context, root, gate.txnId, "kanata-sqlite",
                     OP_EXCLUSIVE_TX_WRITE, previous.generationId, gate.ownerId, gate.epoch, 15000L, keys);
             var prepared = prepareP7RotationWithJsDigests(context, root, gateLease, gate.sequence,
@@ -171,6 +189,28 @@ public final class KanataP7StagedNativeRewrapTest {
                                 decision.recordDigest, keys)).code);
             }
 
+            if (targetDecided) {
+                KanataP7DecidedPreferencePromotion.replay(
+                        context, root, prefs, lease, decision.sequence, decision.recordDigest, keys);
+                KanataP7DecidedPreferencePromotion.replay(
+                        context, root, prefs, lease, decision.sequence, decision.recordDigest, keys);
+                assertEquals(targetAuth, prefs.getString(authKey, null));
+                assertEquals(targetVault, prefs.getString(vaultKey, null));
+                assertEquals(targetCats, prefs.getString(catsKey, null));
+                assertTrue(prefs.contains(stagedAuthKey));
+                assertTrue(prefs.contains(stagedVaultKey));
+                assertTrue(prefs.contains(stagedCatsKey));
+            } else {
+                assertEquals("P7_ROTATION_SUMMARY_HEAD_REFUSED", assertThrows(TxControlException.class,
+                        () -> KanataP7DecidedPreferencePromotion.replay(
+                                context, root, prefs, lease, decision.sequence, decision.recordDigest, keys)).code);
+                assertEquals("fixture-old-auth", prefs.getString(authKey, null));
+                assertEquals("fixture-old-vault", prefs.getString(vaultKey, null));
+                assertEquals("fixture-old-categories", prefs.getString(catsKey, null));
+            }
+            assertEquals("untouched", prefs.getString("other", null));
+            assertTrue(probe(context, root, keys, FaultInjector.NONE).blocked);
+
             String opposite = targetDecided ? DIR_PREVIOUS : DIR_TARGET;
             assertEquals("CAS_DIRECTION_IRREVERSIBLE", assertThrows(TxControlException.class,
                     () -> advance(context, root, decision, STATE_DECISION, opposite, FaultInjector.NONE)).code);
@@ -190,6 +230,7 @@ public final class KanataP7StagedNativeRewrapTest {
             assertTrue(reopened.blocked);
             assertEquals("BLOCKED_FINALIZED_CLEANUP_PENDING", reopened.recoveryAction);
         } finally {
+            context.deleteSharedPreferences(alias);
             var keyStore = KeyStore.getInstance("AndroidKeyStore");
             keyStore.load(null);
             keyStore.deleteEntry(alias + "-mac");
