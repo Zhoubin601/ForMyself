@@ -25,6 +25,14 @@ public class KanataP7CapacityOpenUiTest {
     private static final String PACKAGE = "com.yubin.formyself.p7qa";
 
     @Test public void observesLiveCapacityAndVerifiesSnapshotDuringSend() throws Exception {
+        exerciseLiveApp(false);
+    }
+
+    @Test public void drainsBothLiveWriterGatesOnlyAfterReauthentication() throws Exception {
+        exerciseLiveApp(true);
+    }
+
+    private static void exerciseLiveApp(boolean maintenance) throws Exception {
         var instrumentation = InstrumentationRegistry.getInstrumentation();
         var context = instrumentation.getTargetContext();
         assertEquals(34, Build.VERSION.SDK_INT);
@@ -78,6 +86,10 @@ public class KanataP7CapacityOpenUiTest {
             });
             var host = new AtomicReference<MainActivity>();
             scenario.onActivity(host::set);
+            if (maintenance) {
+                verifyAuthenticatedMaintenanceDrain(host.get(), plugin.get(), password);
+                return;
+            }
             verifyNativePromptAgainstOpenWorker(scenario, host.get(), plugin.get(), password);
             var observed = plugin.get().observeP7Capacity().get(5, TimeUnit.SECONDS);
             assertEquals(KanataP7CapacitySnapshot.State.ADVISORY_ONLY, observed.state());
@@ -124,6 +136,47 @@ public class KanataP7CapacityOpenUiTest {
                 KanataSqlitePlugin.P7SnapshotClose.STORAGE_CLOSED, pin.awaitClosed(5, TimeUnit.SECONDS));
             assertEquals("the old pin cannot be read after backgrounding",
                 Integer.valueOf(-1), plugin.get().readP7SyntheticSnapshot(pin).get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    private static void verifyAuthenticatedMaintenanceDrain(MainActivity host, KanataSqlitePlugin plugin,
+            String fixturePassword) throws Exception {
+        var offer = plugin.beginP7HostReauthentication(host).get(5, TimeUnit.SECONDS);
+        assertNotNull(offer);
+        char[] password = fixturePassword.toCharArray();
+        byte[] key = null;
+        try {
+            var auth = KanataP7PersistedAuthProbe.observeVerifiedSlot(host, password);
+            assertNotNull(auth);
+            key = KanataP7NativeCredentialKdf.derive(password, offer.salt());
+            assertFalse(plugin.rehearseP7MaintenanceDrain(host, offer, key, null).get(5, TimeUnit.SECONDS));
+            assertEquals(KanataSqlitePlugin.AdmissionState.OPEN, KanataSqlitePlugin.getAdmissionState());
+            var ctx = host.getApplicationContext();
+            var root = KanataDurableTxControl.effectiveControlRoot(ctx);
+            java.util.concurrent.CompletableFuture<Boolean> drain;
+            try (var heldWriter = KanataDurableWriterCoordinator.acquireCredentialLease(
+                    ctx, root, "p7-qa-drain-held-credential")) {
+                drain = plugin.rehearseP7MaintenanceDrain(host, offer, key, auth);
+                long until = android.os.SystemClock.elapsedRealtime() + 5000;
+                while (KanataDurableWriterCoordinator.getAdmissionState()
+                        == KanataDurableWriterCoordinator.AdmissionState.OPEN
+                        && !drain.isDone() && android.os.SystemClock.elapsedRealtime() < until) {
+                    android.os.SystemClock.sleep(20);
+                }
+                assertEquals(KanataDurableWriterCoordinator.AdmissionState.CLOSING,
+                        KanataDurableWriterCoordinator.getAdmissionState());
+                assertFalse("Held credential writer must delay completion", drain.isDone());
+                assertNull("Closed SQLite gate must reject a second live challenge",
+                        plugin.beginP7HostReauthentication(host).get(5, TimeUnit.SECONDS));
+                assertThrows(KanataDurableTxControl.TxControlException.class,
+                        () -> KanataDurableWriterCoordinator.acquireCredentialLease(ctx, root, "p7-qa-duplicate"));
+            }
+            assertTrue("Both real gates drained without changing durable READY", drain.get(25, TimeUnit.SECONDS));
+            assertFalse("A consumed offer cannot start a second maintenance request",
+                    plugin.rehearseP7MaintenanceDrain(host, offer, key, auth).get(5, TimeUnit.SECONDS));
+        } finally {
+            java.util.Arrays.fill(password, '\0');
+            if (key != null) java.util.Arrays.fill(key, (byte) 0);
         }
     }
 

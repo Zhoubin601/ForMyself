@@ -91,7 +91,12 @@ if [[ "$mode" == --saf-output ]]; then
   run_instrumentation KanataP7SyntheticSafDocumentsUiTest#opensExactBuiltInDownloadsFixtureOnce 1 || diagnostic_failed=1
   exit "$diagnostic_failed"
 elif [[ "$mode" == --native-reauth ]]; then
-  run_instrumentation KanataP7CapacityOpenUiTest 1
+  run_instrumentation 'KanataP7CapacityOpenUiTest#observesLiveCapacityAndVerifiesSnapshotDuringSend' 1
+  # Both cases require a new isolated fixture. Only the exact p7qa app on the checked
+  # single emulator was installed above; never touch another app or existing device data.
+  adb -s "$serial" uninstall "$package"
+  adb -s "$serial" install "$app"
+  run_instrumentation 'KanataP7CapacityOpenUiTest#drainsBothLiveWriterGatesOnlyAfterReauthentication' 1
 elif [[ "$mode" == --read-query-100k ]]; then
   timeout 510 node docs/qa/kanata-continuous/p7/verify-p7-ui-smoke-ci.mjs "$serial" "$mode"
 else
