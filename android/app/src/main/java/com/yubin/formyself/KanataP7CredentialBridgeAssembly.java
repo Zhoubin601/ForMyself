@@ -8,6 +8,7 @@ import android.system.StructStat;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.function.LongSupplier;
 
 /**
@@ -109,6 +110,30 @@ final class KanataP7CredentialBridgeAssembly {
 
     synchronized Verified verifyCurrentCredentialProof(Request request, String challengeId, String candidateKekHex)
             throws IOException {
+        return verifyScoped(request, challengeId, (root, state, scopedOwner) ->
+                envelope.verifyLocked(true, true, root, state, scopedOwner, request.binding(), request.nonce(),
+                        challengeId, candidateKekHex, clock.getAsLong()));
+    }
+
+    /** A private native caller transfers its candidate to this one-use operation. */
+    synchronized Verified verifyNativeCurrentCredentialProof(Request request, String challengeId, byte[] candidate)
+            throws IOException {
+        try {
+            return verifyScoped(request, challengeId, (root, state, scopedOwner) ->
+                    envelope.verifyNativeLocked(true, true, root, state, scopedOwner, request.binding(), request.nonce(),
+                            challengeId, candidate, clock.getAsLong()));
+        } finally {
+            if (candidate != null) Arrays.fill(candidate, (byte) 0);
+        }
+    }
+
+    @FunctionalInterface
+    private interface ProofWork {
+        void run(File root, KanataDurableTxControl.AuthoritativeState state,
+                 KanataP7ActiveEnvelopeProof.LiveOwner owner) throws Exception;
+    }
+
+    private Verified verifyScoped(Request request, String challengeId, ProofWork verify) throws IOException {
         Ticket issued = ticket;
         ticket = null;
         try {
@@ -120,8 +145,7 @@ final class KanataP7CredentialBridgeAssembly {
                         && issued.installationId().equals(state.installation.installationId));
                 require(nativeGuard.routeAndInventoryVerified(root, state));
                 require(initial.equals(requireScope(request)));
-                envelope.verifyLocked(true, true, root, state, owner(initial), request.binding(), request.nonce(),
-                        challengeId, candidateKekHex, clock.getAsLong());
+                verify.run(root, state, owner(initial));
                 require(initial.equals(requireScope(request)));
                 return new Verified(request, challengeId, true);
             });

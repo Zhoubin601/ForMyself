@@ -184,13 +184,39 @@ public class KanataP7CredentialBridgeAssemblyTest {
     @Test public void realWorkerExchangeHasNoPluginMethodRoute() {
         var workerMethods = Arrays.stream(KanataSqlitePlugin.class.getDeclaredMethods())
                 .filter(method -> java.util.Set.of("captureP7CredentialBinding", "beginP7CredentialProof",
-                        "verifyP7CredentialProof", "cancelP7CredentialProof").contains(method.getName()))
+                        "verifyP7CredentialProof", "cancelP7CredentialProof", "verifyNativeP7CredentialProof").contains(method.getName()))
                 .toArray(java.lang.reflect.Method[]::new);
-        assertEquals(4, workerMethods.length);
+        assertEquals(5, workerMethods.length);
         for (var method : workerMethods) {
             assertTrue(Modifier.isPrivate(method.getModifiers()));
             assertNull(method.getAnnotation(com.getcapacitor.PluginMethod.class));
         }
     }
 
+
+    @Test public void nativeBytesUseSameOneShotScopeAndAreErasedAfterUse() throws Exception {
+        Fixture f = new Fixture();
+        var offer = f.adapter.beginCurrentCredentialProof(REQUEST);
+        byte[] candidate = new byte[32];
+        KanataKeyEnvelope.decodeKek(KEK, candidate);
+        assertTrue(f.adapter.verifyNativeCurrentCredentialProof(REQUEST, offer.challengeId(), candidate).verified());
+        assertArrayEquals(new byte[32], candidate);
+        KanataKeyEnvelope.decodeKek(KEK, candidate);
+        assertThrows(IOException.class, () ->
+                f.adapter.verifyNativeCurrentCredentialProof(REQUEST, offer.challengeId(), candidate));
+        assertArrayEquals(new byte[32], candidate);
+        assertEquals(2, f.acquisitions);
+    }
+
+    @Test public void revokedNativeOwnerIsDeniedAndCandidateErasedBeforeLock() throws Exception {
+        Fixture f = new Fixture();
+        var offer = f.adapter.beginCurrentCredentialProof(REQUEST);
+        byte[] candidate = new byte[32];
+        KanataKeyEnvelope.decodeKek(KEK, candidate);
+        f.scope = scope("owner-current", "old-lease", 4, 5);
+        assertThrows(IOException.class, () ->
+                f.adapter.verifyNativeCurrentCredentialProof(REQUEST, offer.challengeId(), candidate));
+        assertArrayEquals(new byte[32], candidate);
+        assertEquals(1, f.acquisitions);
+    }
 }

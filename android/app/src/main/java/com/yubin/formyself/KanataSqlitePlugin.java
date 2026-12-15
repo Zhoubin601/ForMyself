@@ -2307,7 +2307,7 @@ public final class KanataSqlitePlugin extends Plugin {
         return p7CredentialAssembly;
     }
 
-    // These four methods are private on purpose. No PluginMethod, JS registration, UI or
+    // These methods are private on purpose. No PluginMethod, JS registration, UI or
     // Auth/Vault/write access is introduced. A future route must dispatch on the same worker.
     private KanataP7ActiveEnvelopeProof.Binding captureP7CredentialBinding(PluginCall connectionCall,
             long epoch, AdmissionManager.OperationLease opLease, String purpose) {
@@ -2328,6 +2328,20 @@ public final class KanataSqlitePlugin extends Plugin {
         return withP7CredentialWorkerLease(connectionCall, epoch, opLease,
                 ignored -> p7CredentialExchangeUnderVerifiedWorkerLock().verifyCurrentCredentialProof(
                         request, challengeId, candidateKekHex));
+    }
+
+    /** Native caller only. The existing operation lease remains the authority. */
+    private KanataP7CredentialBridgeAssembly.Verified verifyNativeP7CredentialProof(PluginCall connectionCall,
+            long epoch, AdmissionManager.OperationLease opLease, KanataP7CredentialBridgeAssembly.Request request,
+            String challengeId, byte[] candidateKek) {
+        try {
+            return withP7CredentialWorkerLease(connectionCall, epoch, opLease,
+                    ignored -> p7CredentialExchangeUnderVerifiedWorkerLock().verifyNativeCurrentCredentialProof(
+                            request, challengeId, candidateKek));
+        } finally {
+            // The worker may refuse before it enters the scoped native proof.
+            if (candidateKek != null) Arrays.fill(candidateKek, (byte) 0);
+        }
     }
 
     private void cancelP7CredentialProof(PluginCall connectionCall, long epoch,
