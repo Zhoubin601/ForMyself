@@ -390,10 +390,18 @@ export const usePasswordVaultStore = defineStore('passwordVault', () => {
   }
 
   /** Post-DECISION(target) idempotent promotion (works both in-session and after cold start). */
-  const commitPasswordRotation = async ({ newPassword, slot = null, lease = null }) => (
+  const commitPasswordRotation = async ({ newPassword, slot = null, lease = null, p7Target = null }) => (
     writerAdmission.withBatchLease(
       { scope: 'vault', label: 'commitPasswordRotation', token: lease },
       async activeLease => {
+        // A decided P7 target binds both persisted ciphertexts, even after cleanup.
+        const strict = p7Target !== null
+        const digest = strict ? p7Target?.targetDigest : null
+        if (strict && (typeof p7Target?.transactionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(p7Target.transactionId)
+          || typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)
+          || slot?.participantId !== 'passwords' || slot.targetDigest !== digest)) {
+          throw new Error('P7_VAULT_TARGET_BINDING_REQUIRED')
+        }
         const [targetRecords, targetCategories] = await Promise.all([
           Preferences.get({ key: ENCRYPTED_TARGET_KEY }),
           Preferences.get({ key: CATEGORIES_TARGET_KEY }),
@@ -408,6 +416,9 @@ export const usePasswordVaultStore = defineStore('passwordVault', () => {
             Preferences.get({ key: CATEGORIES_ENCRYPTED_KEY }),
           ])
           if (primaryRec.value && primaryCat.value) {
+            if (strict && sha256Text(`${primaryRec.value}\0${primaryCat.value}`) !== digest) {
+              throw new Error('P7_VAULT_ACTIVE_BINDING_MISMATCH')
+            }
             const pRec = normalizePasswordVaultRecords(
               decryptVaultJson(primaryRec.value, newPassword, 'VAULT_ACTIVE_TARGET_DECRYPT_FAILED'),
             )
@@ -422,7 +433,8 @@ export const usePasswordVaultStore = defineStore('passwordVault', () => {
           throw new Error('VAULT_TARGET_MISSING')
         }
 
-        if (slot?.targetDigest && sha256Text(`${recCipher}\0${catCipher}`) !== slot.targetDigest) {
+        const expectedDigest = strict ? digest : slot?.targetDigest
+        if (expectedDigest && sha256Text(`${recCipher}\0${catCipher}`) !== expectedDigest) {
           throw new Error('VAULT_TARGET_DIGEST_MISMATCH')
         }
         const verifiedRec = normalizePasswordVaultRecords(

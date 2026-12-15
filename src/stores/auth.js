@@ -638,16 +638,30 @@ export const useAuthStore = defineStore('auth', () => {
    * Biometric failure clears stale binding and disables biometric entry while preserving
    * master password unlock capability.
    */
-  const commitPasswordRotation = async ({ newPassword, slot = null, revision = sessionRevision.value, lease = null }) => (
+  const commitPasswordRotation = async ({ newPassword, slot = null, revision = sessionRevision.value, lease = null, p7Target = null }) => (
     writerAdmission.withBatchLease(
       { scope: 'auth', label: 'commitPasswordRotation', token: lease },
       async activeLease => {
-        invalidateBiometricAttempts()
+        // P7 callers must bind promotion to the native decision, never to a loose password match.
+        const strict = p7Target !== null
+        const txn = strict ? p7Target?.transactionId : null
+        const digest = strict ? p7Target?.targetDigest : null
+        if (strict && (typeof txn !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(txn)
+          || typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)
+          || slot?.participantId !== 'auth' || slot.targetDigest !== digest)) {
+          throw new Error('P7_AUTH_TARGET_BINDING_REQUIRED')
+        }
+        if (!strict) invalidateBiometricAttempts()
         const shouldRefreshBiometric = biometricCredentialReady.value
         let targetNormalized = null
         const targetStored = await preferenceStorage.get({ key: STORAGE_KEYS.masterPasswordVerifierTarget })
         if (targetStored.value) {
-          targetNormalized = normalizeMasterPasswordVerifier(JSON.parse(targetStored.value))
+          const staged = JSON.parse(targetStored.value)
+          targetNormalized = normalizeMasterPasswordVerifier(staged)
+          if (strict && (!targetNormalized || staged?.transactionId !== txn
+            || verifierDigestOf(targetNormalized) !== digest)) {
+            throw new Error('P7_AUTH_STAGED_BINDING_MISMATCH')
+          }
         }
         if (!targetNormalized) {
           // Idempotent cold-start convergence: check if primary slot already holds target verifier.
@@ -663,6 +677,8 @@ export const useAuthStore = defineStore('auth', () => {
         if (!await verifyMasterPassword(newPassword, targetNormalized)) {
           throw Object.assign(new Error('AUTH_TARGET_PASSWORD_MISMATCH'), { code: 'AUTH_FAILED' })
         }
+        if (strict && verifierDigestOf(targetNormalized) !== digest) throw new Error('P7_AUTH_ACTIVE_BINDING_MISMATCH')
+        if (strict) invalidateBiometricAttempts()
         const canonicalTarget = {
           version: targetNormalized.version,
           algorithm: targetNormalized.algorithm,
