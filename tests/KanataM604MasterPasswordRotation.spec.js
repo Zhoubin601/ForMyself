@@ -590,6 +590,44 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     })
   }
 
+  it('P7 constituent evidence: Auth and Vault replay stored targets after independent store restarts', async () => {
+    const auth = useAuthStore()
+    await auth.setMasterPassword(OLD_PWD)
+    expect(await useProtectedAccessStore().ensureModules()).toBe(true)
+    const vault = usePasswordVaultStore()
+    vault.addRecord({ id: 'p7-vault-replay', appName: 'Fixture', account: 'synthetic',
+      password: 'synthetic-password', category: '测试' })
+    await vault.flush()
+
+    const args = { transactionId: 'p7-synthetic-replay', currentPassword: OLD_PWD, newPassword: NEW_PWD }
+    const authSlot = await auth.preparePasswordRotation(args)
+    const vaultSlot = await vault.preparePasswordRotation(args)
+    expect(JSON.parse(env.preferences.get(STORAGE_KEYS.masterPasswordVerifierTarget)).transactionId).toBe(args.transactionId)
+    // Real preference-backed store implementations; only the storage device and data are fixtures.
+    // Change Auth alone, as if the process exited before the Vault participant applied its target.
+    await auth.commitPasswordRotation({ newPassword: NEW_PWD, slot: authSlot })
+    await vault.rollbackPasswordRotation({ currentPassword: OLD_PWD, slot: vaultSlot })
+
+    setActivePinia(createPinia())
+    const resumedAuth = useAuthStore()
+    const resumedVault = usePasswordVaultStore()
+    expect(resumedAuth).not.toBe(auth)
+    expect(resumedVault).not.toBe(vault)
+    await resumedAuth.verifyActivePasswordRotationTarget({ newPassword: NEW_PWD, slot: authSlot })
+    await resumedVault.verifyPasswordRotationTarget({ newPassword: NEW_PWD, slot: vaultSlot })
+    await resumedVault.commitPasswordRotation({ newPassword: NEW_PWD, slot: vaultSlot })
+    await resumedVault.verifyActivePasswordRotationTarget({ newPassword: NEW_PWD, slot: vaultSlot })
+    await resumedAuth.cleanupPasswordRotation()
+    await resumedVault.cleanupPasswordRotation()
+
+    setActivePinia(createPinia())
+    await useAuthStore().commitPasswordRotation({ newPassword: NEW_PWD, slot: authSlot })
+    expect(await usePasswordVaultStore().commitPasswordRotation({ newPassword: NEW_PWD, slot: vaultSlot }))
+      .toMatchObject({ committed: true, alreadyActive: true })
+    await useAuthStore().verifyActivePasswordRotationTarget({ newPassword: NEW_PWD, slot: authSlot })
+    await usePasswordVaultStore().verifyActivePasswordRotationTarget({ newPassword: NEW_PWD, slot: vaultSlot })
+  })
+
   it('T01 & T02: 错误旧密码与新密码确认不一致均拒绝且零写入', async () => {
     const { auth } = await seedFullProtectedWorld({ withArchives: false })
     const beforePrefKeys = [...env.preferences.keys()].sort()
