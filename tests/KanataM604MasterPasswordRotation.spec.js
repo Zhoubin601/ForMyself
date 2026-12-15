@@ -153,6 +153,7 @@ vi.mock('../src/services/uiFeedback.js', () => ({
   resolveFeedbackDialog: vi.fn(),
 }))
 
+import { replayP7DecidedTargetParticipants } from '../src/application/kanataP7RotationReplay.js'
 import { useAuthStore } from '../src/stores/auth.js'
 import { useProtectedAccessStore } from '../src/stores/protectedAccess.js'
 import { usePasswordVaultStore } from '../src/features/vault/vaultStore.js'
@@ -621,7 +622,37 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     expect(resumedVault).not.toBe(vault)
     await resumedAuth.verifyActivePasswordRotationTarget({ newPassword: NEW_PWD, slot: authSlot })
     await resumedVault.verifyPasswordRotationTarget({ newPassword: NEW_PWD, slot: vaultSlot })
-    await resumedVault.commitPasswordRotation({ newPassword: NEW_PWD, slot: vaultSlot, p7Target: vaultP7 })
+    const pin = { installationId: 'p7-test-install', ownerId: 'p7-test-owner', txnId: args.transactionId,
+      epoch: 2, activeGenerationId: 'p7-test-gen', sequence: 3, recordDigest: 'a'.repeat(64),
+      preparedDigest: 'b'.repeat(64) }
+    const head = { ...pin, initialized: true, blocked: true, state: 'DECISION', decisionDirection: 'target',
+      kind: 'kanata-master-password-rotation', scope: 'master-password-rotation-v1', abortOnly: false,
+      recoveryAction: 'BLOCKED_REPLAY_TARGET', cleanupStatus: 'NONE',
+      cleanupPendingParticipants: [], cleanupCompletedParticipants: [] }
+    head.headRecord = { ...head, participants: ['auth', 'passwords', 'kanata-sqlite'],
+      targetGeneration: { generationId: pin.activeGenerationId, absent: false } }
+    const proof = Object.freeze({ ...pin, authTargetDigest: authSlot.targetDigest, vaultTargetDigest: vaultSlot.targetDigest })
+
+    // Only the transport is a fixture here. Replay actually invokes both strict stores under the
+    // existing drained exclusive JS lease, and must leave that barrier closed.
+    writerAdmission.markClosed('synthetic-p7-interruption')
+    const tx = writerAdmission.issueExclusiveTxToken('synthetic-p7-replay')
+    try {
+      const replay = () => replayP7DecidedTargetParticipants({
+        pin, lease: tx.token, auth: resumedAuth, vault: resumedVault, newPassword: NEW_PWD,
+        requireCurrentLease(lease) {
+          if (lease !== tx.token || tx.isRevoked()) throw new Error('LEASE_REVOKED')
+        },
+        readAuthorizedSnapshot: async () => ({ head, digests: proof }),
+      })
+      expect(await replay()).toEqual({ appliedParticipants: ['auth', 'passwords'], txnId: pin.txnId })
+      expect(await replay()).toEqual({ appliedParticipants: ['auth', 'passwords'], txnId: pin.txnId })
+      tx.revoke()
+      await expect(replay()).rejects.toThrow('LEASE_REVOKED')
+    } finally {
+      tx.revoke()
+      await writerAdmission.reopenAfterVerifiedReady(() => ({ allowed: true, reason: 'TEST_FIXTURE_TEARDOWN' }))
+    }
     await resumedVault.verifyActivePasswordRotationTarget({ newPassword: NEW_PWD, slot: vaultSlot })
     await resumedAuth.cleanupPasswordRotation()
     await resumedVault.cleanupPasswordRotation()
