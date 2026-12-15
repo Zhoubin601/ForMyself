@@ -2059,27 +2059,94 @@ public final class KanataDurableTxControl {
             if (!st.initialized || st.installation == null) {
                 throw new TxControlException("TX_CONTROL_CORRUPT", "Control root not initialized for payload read");
             }
-            validateSafeId(payloadId, "INVALID_PAYLOAD_ID");
-            File target = new File(new File(controlRoot, PAYLOADS_DIR_NAME), payloadId + ".aead.json");
-            byte[] raw = readBoundedFile(target, MAX_CONTROL_FILE_BYTES);
-            JSONObject obj = new JSONObject(new String(raw, StandardCharsets.UTF_8));
-            if (obj.optInt("version", -1) != 1
-                    || !expectedTxnId.equals(obj.optString("txnId", ""))
-                    || !expectedRole.equals(obj.optString("role", ""))
-                    || !(expectedGenerationId == null ? "" : expectedGenerationId).equals(obj.optString("generationId", ""))) {
-                throw new TxControlException("TX_PAYLOAD_BINDING_MISMATCH", "Payload metadata binding mismatch");
-            }
-            byte[] iv = Base64.decode(obj.getString("ivBase64"), Base64.NO_WRAP);
-            byte[] ct = Base64.decode(obj.getString("ciphertextBase64"), Base64.NO_WRAP);
-            byte[] aad = ("ForMyself/TxPayload/v1\0" + st.installation.installationId
-                    + "\0" + expectedTxnId + "\0" + expectedRole + "\0"
-                    + (expectedGenerationId == null ? "" : expectedGenerationId)).getBytes(StandardCharsets.UTF_8);
-            fi.beforeKeystoreAccess("aeadDecrypt");
-            return kb.aeadDecrypt(st.installation.aeadKeyAlias, iv, ct, aad);
+            return readEncryptedPayloadLocked(controlRoot, st.installation, payloadId,
+                    expectedTxnId, expectedRole, expectedGenerationId, kb, fi);
         } catch (TxControlException e) {
             throw e;
         } catch (Exception e) {
             throw new TxControlException("TX_PAYLOAD_READ_FAILED", "Failed to open encrypted payload", e);
+        }
+    }
+
+    private static byte[] readEncryptedPayloadLocked(File controlRoot, InstallationRegistry installation,
+            String payloadId, String expectedTxnId, String expectedRole, String expectedGenerationId,
+            KeyBackend kb, FaultInjector fi) throws Exception {
+        validateSafeId(payloadId, "INVALID_PAYLOAD_ID");
+        File target = new File(new File(controlRoot, PAYLOADS_DIR_NAME), payloadId + ".aead.json");
+        byte[] raw = readBoundedFile(target, MAX_CONTROL_FILE_BYTES);
+        JSONObject obj = new JSONObject(new String(raw, StandardCharsets.UTF_8));
+        if (obj.optInt("version", -1) != 1
+                || !expectedTxnId.equals(obj.optString("txnId", ""))
+                || !expectedRole.equals(obj.optString("role", ""))
+                || !(expectedGenerationId == null ? "" : expectedGenerationId).equals(obj.optString("generationId", ""))) {
+            throw new TxControlException("TX_PAYLOAD_BINDING_MISMATCH", "Payload metadata binding mismatch");
+        }
+        byte[] iv = Base64.decode(obj.getString("ivBase64"), Base64.NO_WRAP);
+        byte[] ct = Base64.decode(obj.getString("ciphertextBase64"), Base64.NO_WRAP);
+        byte[] aad = ("ForMyself/TxPayload/v1\0" + installation.installationId
+                + "\0" + expectedTxnId + "\0" + expectedRole + "\0"
+                + (expectedGenerationId == null ? "" : expectedGenerationId)).getBytes(StandardCharsets.UTF_8);
+        fi.beforeKeystoreAccess("aeadDecrypt");
+        return kb.aeadDecrypt(installation.aeadKeyAlias, iv, ct, aad);
+    }
+
+    static final String P7_JS_ROTATION_SUMMARY_ROLE = "p7-js-rotation-summary-v1";
+
+    /**
+     * Recover only the two prepared digests for target replay, under the same lock as the
+     * capability and HEAD check. This does not issue capabilities, admit writes, or expose raw payloads.
+     */
+    static JSONObject readP7DecidedJsRotationDigests(Context context, File controlRoot,
+            RecoveryCapability capability, long expectedSequence, String expectedRecordDigest,
+            KeyBackend keyBackend) throws TxControlException {
+        if (context == null || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(
+                BuildConfig.DEBUG, BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC,
+                context.getPackageName())) {
+            throw new TxControlException("P7_ROTATION_SUMMARY_IDENTITY_REFUSED", "Not an isolated P7 package");
+        }
+        KeyBackend kb = keyBackend != null ? keyBackend : AndroidKeyStoreBackend.INSTANCE;
+        byte[] plaintext = null;
+        try (StableControlLock ignored = acquireControlLock(controlRoot)) {
+            ControlRecord head = verifyRecoveryCapabilityLocked(context, controlRoot, capability,
+                    "kanata-sqlite", OP_EXCLUSIVE_TX_WRITE, kb);
+            AuthoritativeState state = probeLocked(context, controlRoot, kb, FaultInjector.NONE);
+            if (!state.blocked || !"BLOCKED_REPLAY_TARGET".equals(state.recoveryAction)
+                    || state.installation == null || state.headRecord == null
+                    || !head.recordDigest.equals(state.headRecord.recordDigest)
+                    || !STATE_DECISION.equals(head.state) || !DIR_TARGET.equals(head.decisionDirection)
+                    || !ROTATION_TX_KIND.equals(head.kind) || !ROTATION_TX_SCOPE.equals(head.scope)
+                    || head.abortOnly || head.sequence != expectedSequence || !head.recordDigest.equals(expectedRecordDigest)
+                    || !head.participants.equals(Arrays.asList("auth", "passwords", "kanata-sqlite"))
+                    || head.targetGeneration == null || head.targetGeneration.absent
+                    || !head.targetGeneration.generationId.equals(head.activeGenerationId)
+                    || !head.activeGenerationId.equals(capability.generationId)
+                    || head.activeGenerationId.isEmpty() || head.payloadId.isEmpty()
+                    || head.epoch != head.payloadEpoch || !head.ownerId.equals(head.payloadOwnerId)) {
+                throw new TxControlException("P7_ROTATION_SUMMARY_HEAD_REFUSED", "Not the pinned target decision");
+            }
+            plaintext = readEncryptedPayloadLocked(controlRoot, state.installation, head.payloadId, head.txnId,
+                    P7_JS_ROTATION_SUMMARY_ROLE, head.activeGenerationId, kb, FaultInjector.NONE);
+            if (plaintext.length > 512 || !sha256Hex(plaintext).equals(head.inputDigest)) {
+                throw new TxControlException("P7_ROTATION_SUMMARY_DIGEST_REFUSED", "Payload does not match prepared input");
+            }
+            JSONObject summary = new JSONObject(new String(plaintext, StandardCharsets.UTF_8));
+            Object auth = summary.opt("authTargetDigest");
+            Object vault = summary.opt("vaultTargetDigest");
+            if (summary.length() != 2 || !(auth instanceof String) || !(vault instanceof String)
+                    || !((String) auth).matches("[a-f0-9]{64}") || !((String) vault).matches("[a-f0-9]{64}")) {
+                throw new TxControlException("P7_ROTATION_SUMMARY_INVALID", "Expected only Auth and Vault digests");
+            }
+            return new JSONObject().put("txnId", head.txnId).put("ownerId", head.ownerId)
+                    .put("epoch", head.epoch).put("installationId", head.installationId)
+                    .put("sequence", head.sequence).put("recordDigest", head.recordDigest)
+                    .put("preparedDigest", head.preparedDigest).put("activeGenerationId", head.activeGenerationId)
+                    .put("authTargetDigest", auth).put("vaultTargetDigest", vault);
+        } catch (TxControlException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TxControlException("P7_ROTATION_SUMMARY_READ_FAILED", "Unable to verify recovery digests", e);
+        } finally {
+            if (plaintext != null) Arrays.fill(plaintext, (byte) 0);
         }
     }
 

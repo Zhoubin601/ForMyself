@@ -11,6 +11,8 @@ import org.junit.runner.RunWith;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
+import org.json.JSONObject;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.security.KeyStore;
@@ -120,9 +122,15 @@ public final class KanataP7StagedNativeRewrapTest {
                     ready.headRecord.sequence, ready.headRecord.recordDigest, STATE_GATE, DIR_NONE,
                     false, "", previous, null, previous.generationId, target.envelopeSha256Hex,
                     "", "", ROTATION_TX_KIND, ROTATION_TX_SCOPE, participants, false, 0L, keys, FaultInjector.NONE);
+            String authDigest = sha256Hex("synthetic-auth-prepared".getBytes(StandardCharsets.UTF_8));
+            String vaultDigest = sha256Hex("synthetic-vault-prepared".getBytes(StandardCharsets.UTF_8));
+            byte[] payload = new JSONObject().put("authTargetDigest", authDigest)
+                    .put("vaultTargetDigest", vaultDigest).toString().getBytes(StandardCharsets.UTF_8);
+            String payloadId = writeEncryptedPayload(context, root, txn, P7_JS_ROTATION_SUMMARY_ROLE,
+                    target.generationId, payload, keys, FaultInjector.NONE);
             var prepared = compareAndSetTransition(context, root, txn, owner, gate.epoch, gate.sequence,
                     gate.recordDigest, STATE_PREPARED, DIR_NONE, false, "", previous, target,
-                    previous.generationId, null, null, "", null, null, null, false, 0L, keys, FaultInjector.NONE);
+                    previous.generationId, sha256Hex(payload), payloadId, "", null, null, null, false, 0L, keys, FaultInjector.NONE);
 
             FaultInjector interruption = new FaultInjector() {
                 @Override public void beforeRename(String label) throws IOException {
@@ -147,6 +155,21 @@ public final class KanataP7StagedNativeRewrapTest {
             assertEquals(prepared.sequence + (targetDecided ? 1 : 0), observed.headRecord.sequence);
             var decision = targetDecided ? observed.headRecord
                     : advance(context, root, observed.headRecord, STATE_DECISION, DIR_PREVIOUS, FaultInjector.NONE);
+
+            var lease = issueRecoveryCapability(context, root, decision.txnId, "kanata-sqlite",
+                    OP_EXCLUSIVE_TX_WRITE, selected.generationId, decision.ownerId, decision.epoch, 15000L, keys);
+            if (targetDecided) {
+                var digests = readP7DecidedJsRotationDigests(
+                        context, root, lease, decision.sequence, decision.recordDigest, keys);
+                assertEquals(authDigest, digests.getString("authTargetDigest"));
+                assertEquals(vaultDigest, digests.getString("vaultTargetDigest"));
+                assertEquals(decision.recordDigest, digests.getString("recordDigest"));
+                assertEquals(decision.preparedDigest, digests.getString("preparedDigest"));
+            } else {
+                assertEquals("P7_ROTATION_SUMMARY_HEAD_REFUSED", assertThrows(TxControlException.class,
+                        () -> readP7DecidedJsRotationDigests(context, root, lease, decision.sequence,
+                                decision.recordDigest, keys)).code);
+            }
 
             String opposite = targetDecided ? DIR_PREVIOUS : DIR_TARGET;
             assertEquals("CAS_DIRECTION_IRREVERSIBLE", assertThrows(TxControlException.class,
