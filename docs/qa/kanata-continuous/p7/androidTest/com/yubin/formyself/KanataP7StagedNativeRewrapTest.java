@@ -22,6 +22,8 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
 
 import static org.junit.Assert.*;
 import static com.yubin.formyself.KanataDurableTxControl.*;
@@ -118,6 +120,8 @@ public final class KanataP7StagedNativeRewrapTest {
         String stagedVaultKey = "my_password_vault_encrypted_target_v1";
         String stagedCatsKey = "my_password_vault_categories_target_v1";
 
+        char[] targetPassword = "p7-synthetic-target-pass".toCharArray();
+        char[] wrongPassword = "p7-synthetic-wrong-pass".toCharArray();
         try {
             var ready = initializeControlRoot(context, root, alias + "-mac", alias + "-aead",
                     previous.generationId, previous, keys, FaultInjector.NONE);
@@ -130,8 +134,7 @@ public final class KanataP7StagedNativeRewrapTest {
                     ready.headRecord.sequence, ready.headRecord.recordDigest, STATE_GATE, DIR_NONE,
                     false, "", previous, null, previous.generationId, target.envelopeSha256Hex,
                     "", "", ROTATION_TX_KIND, ROTATION_TX_SCOPE, participants, false, 0L, keys, FaultInjector.NONE);
-            JSONObject verifier = new JSONObject().put("version", 1).put("algorithm", "PBKDF2-HMAC-SHA256")
-                    .put("iterations", 210000).put("salt", "1".repeat(32)).put("verifier", "2".repeat(64));
+            JSONObject verifier = fixtureVerifier(targetPassword);
             String targetAuth = verifier.toString();
             String targetVault = "synthetic-stored-vault-bytes";
             String targetCats = "synthetic-stored-category-bytes";
@@ -190,11 +193,18 @@ public final class KanataP7StagedNativeRewrapTest {
             }
 
             if (targetDecided) {
+                var beforeWrong = prefs.getAll();
+                assertEquals("P7_DECIDED_PREFERENCE_PROMOTION_REFUSED", assertThrows(IllegalStateException.class,
+                        () -> KanataP7DecidedPreferencePromotion.replay(context, root, prefs, lease,
+                                decision.sequence, decision.recordDigest, keys, wrongPassword)).getMessage());
+                assertEquals(beforeWrong, prefs.getAll());
                 KanataP7DecidedPreferencePromotion.replay(
-                        context, root, prefs, lease, decision.sequence, decision.recordDigest, keys);
+                        context, root, prefs, lease, decision.sequence, decision.recordDigest, keys, targetPassword);
                 KanataP7DecidedPreferencePromotion.replay(
-                        context, root, prefs, lease, decision.sequence, decision.recordDigest, keys);
+                        context, root, prefs, lease, decision.sequence, decision.recordDigest, keys, targetPassword);
                 assertEquals(targetAuth, prefs.getString(authKey, null));
+                assertTrue(KanataP7PersistedAuthProbe.verifyValue(prefs.getString(authKey, null), targetPassword));
+                assertFalse(KanataP7PersistedAuthProbe.verifyValue(prefs.getString(authKey, null), wrongPassword));
                 assertEquals(targetVault, prefs.getString(vaultKey, null));
                 assertEquals(targetCats, prefs.getString(catsKey, null));
                 assertTrue(prefs.contains(stagedAuthKey));
@@ -203,7 +213,7 @@ public final class KanataP7StagedNativeRewrapTest {
             } else {
                 assertEquals("P7_ROTATION_SUMMARY_HEAD_REFUSED", assertThrows(TxControlException.class,
                         () -> KanataP7DecidedPreferencePromotion.replay(
-                                context, root, prefs, lease, decision.sequence, decision.recordDigest, keys)).code);
+                                context, root, prefs, lease, decision.sequence, decision.recordDigest, keys, targetPassword)).code);
                 assertEquals("fixture-old-auth", prefs.getString(authKey, null));
                 assertEquals("fixture-old-vault", prefs.getString(vaultKey, null));
                 assertEquals("fixture-old-categories", prefs.getString(catsKey, null));
@@ -230,6 +240,8 @@ public final class KanataP7StagedNativeRewrapTest {
             assertTrue(reopened.blocked);
             assertEquals("BLOCKED_FINALIZED_CLEANUP_PENDING", reopened.recoveryAction);
         } finally {
+            Arrays.fill(targetPassword, '\0');
+            Arrays.fill(wrongPassword, '\0');
             context.deleteSharedPreferences(alias);
             var keyStore = KeyStore.getInstance("AndroidKeyStore");
             keyStore.load(null);
@@ -294,4 +306,28 @@ public final class KanataP7StagedNativeRewrapTest {
         }
         for (Path child : paths) Files.delete(child);
     }
+    private static JSONObject fixtureVerifier(char[] password) throws Exception {
+        byte[] salt = new byte[16];
+        new SecureRandom().nextBytes(salt);
+        var spec = new PBEKeySpec(password, salt, 210_000, 256);
+        byte[] encoded = null;
+        try {
+            encoded = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
+            return new JSONObject().put("version", 1).put("algorithm", "PBKDF2-HMAC-SHA256")
+                    .put("iterations", 210000).put("salt", fixtureHex(salt)).put("verifier", fixtureHex(encoded));
+        } finally {
+            spec.clearPassword();
+            if (encoded != null) Arrays.fill(encoded, (byte) 0);
+        }
+    }
+
+    private static String fixtureHex(byte[] bytes) {
+        var result = new StringBuilder(bytes.length * 2);
+        for (byte value : bytes) {
+            result.append(Character.forDigit((value >>> 4) & 15, 16));
+            result.append(Character.forDigit(value & 15, 16));
+        }
+        return result.toString();
+    }
+
 }

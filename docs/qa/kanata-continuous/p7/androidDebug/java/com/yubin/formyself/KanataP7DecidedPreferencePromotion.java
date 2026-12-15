@@ -2,6 +2,7 @@ package com.yubin.formyself;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Looper;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import org.json.JSONObject;
@@ -18,14 +19,15 @@ final class KanataP7DecidedPreferencePromotion {
     private KanataP7DecidedPreferencePromotion() {}
 
     /**
-     * The native recovery worker must have authenticated the owner and target password before
-     * calling. This records neither participant completion nor biometric cleanup. The existing
+     * Only a native worker with the pinned recovery capability and target password may replay.
+     * This is not a credential prompt or owner-session issuer. It records neither participant
+     * completion nor biometric cleanup. The existing
      * blocked HEAD must remain active throughout; a successful write is not app admission.
      */
     static void replay(Context context, File root, SharedPreferences prefs,
             KanataDurableTxControl.RecoveryCapability capability, long sequence, String recordDigest,
-            KanataDurableTxControl.KeyBackend keys) throws Exception {
-        if (context == null || context.isDeviceProtectedStorage() || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(
+            KanataDurableTxControl.KeyBackend keys, char[] targetPassword) throws Exception {
+        if (Looper.myLooper() == Looper.getMainLooper() || context == null || context.isDeviceProtectedStorage() || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(
                 BuildConfig.DEBUG, BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC,
                 context.getPackageName())) throw refused();
         try (var lock = KanataDurableTxControl.acquireControlLock(root)) {
@@ -47,6 +49,9 @@ final class KanataP7DecidedPreferencePromotion {
             if (!hash(auth).equals(receipt.getString("authTargetDigest"))
                     || vault == null || vault.isEmpty() || cats == null || cats.isEmpty()
                     || !hash(vault + "\0" + cats).equals(receipt.getString("vaultTargetDigest"))) throw refused();
+
+            // Verify only the canonical Auth bytes already bound to the durable decision.
+            if (!KanataP7PersistedAuthProbe.verifyValue(auth, targetPassword)) throw refused();
 
             // A retry after promotion keeps the exact value, without rewriting or deleting staging.
             if (auth.equals(currentAuth) && vault.equals(currentVault) && cats.equals(currentCats)) return;
