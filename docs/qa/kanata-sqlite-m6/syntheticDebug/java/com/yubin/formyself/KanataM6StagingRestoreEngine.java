@@ -783,18 +783,18 @@ public final class KanataM6StagingRestoreEngine {
                                 && KanataM6PortableCrypto.constantTimeEquals(fTranscript, actualTranscript),
                         KanataM6PortableCrypto.ERR_INVALID_CONTAINER, "footer-transcript-mismatch");
 
-                int off = 52;
-                for (int i = 0; i < 50; i++) {
-                    int tid = KanataM6PortableCrypto.readU16BE(ffPlain, off);
-                    long rc = KanataM6PortableCrypto.readU64BE(ffPlain, off + 2);
-                    byte[] dg = Arrays.copyOfRange(ffPlain, off + 10, off + 42);
-                    KanataM6PortableCrypto.requirePortable(
-                            tid == catalog.footerTables.get(i).tableId,
+                List<KanataKpb1FooterRoster.Entry> roster;
+                try {
+                    roster = KanataKpb1FooterRoster.parse(ffPlain, i -> catalog.footerTables.get(i).tableId);
+                } catch (IllegalArgumentException denied) {
+                    throw new KanataM6PortableCrypto.PortableException(
                             KanataM6PortableCrypto.ERR_INVALID_LOGICAL, "footer-table-order");
-                    KanataM6SchemeCExporter.Verifier v = new KanataM6SchemeCExporter.Verifier(tid, rc, dg);
-                    footerVerifiers.add(v);
-                    footerById.put(tid, v);
-                    off += KanataM6PortableCrypto.FOOTER_VERIFIER_SIZE;
+                }
+                for (var row : roster) {
+                    var verifier = new KanataM6SchemeCExporter.Verifier(
+                            row.tableId(), row.rowCountBits(), row.digest());
+                    footerVerifiers.add(verifier);
+                    footerById.put(row.tableId(), verifier);
                 }
             } finally {
                 KanataM6PortableCrypto.zeroize(ffPlain);
