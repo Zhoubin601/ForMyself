@@ -299,7 +299,9 @@ public class KanataP7CredentialBridgeAssemblyTest {
             var offer = fixture.adapter.beginCurrentCredentialProof(REQUEST);
             assertTrue(prefs.edit().putString(active, record).commit());
             try (var attempt = KanataP7NativeCredentialAttempt.forPersistedAuth(context, offer,
-                    credentialWorker, queued::add, (current, key) -> {
+                    credentialWorker, queued::add, (current, key, auth) -> {
+                        assertNotNull(auth);
+                        assertTrue(auth.stillCurrent());
                         calls.incrementAndGet();
                         return fixture.adapter.verifyNativeCurrentCredentialProof(
                                 current.request(), current.challengeId(), key).verified();
