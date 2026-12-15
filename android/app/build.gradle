@@ -28,6 +28,30 @@ if (kanataP7Synthetic.get()) {
         commandLine 'node', 'scripts/package-kanata-p7-portable-catalog.mjs', kanataP7PortableCatalogAssets.get().asFile.absolutePath
     }
 }
+// Reuse only the reference reader implementation in the isolated P7 TEST APK.
+def kanataP7ReferenceReader = layout.buildDirectory.dir('generated/kanataP7ReferenceReader/androidTestJava')
+def kanataP7ReferenceFixture = layout.buildDirectory.dir('generated/kanataP7ReferenceReader/androidTestAssets')
+if (kanataP7Synthetic.get()) {
+    tasks.register('copyKanataP7ReferenceReader', Sync) {
+        from(new File(kanataRepository, 'docs/qa/kanata-sqlite-m6/syntheticDebug/java')) {
+            include 'com/yubin/formyself/KanataM6StagingRestoreEngine.java',
+                'com/yubin/formyself/KanataM6PortableCatalog.java',
+                'com/yubin/formyself/KanataM6PortableCrypto.java',
+                'com/yubin/formyself/KanataM6BoundedRowReader.java',
+                'com/yubin/formyself/KanataM6SchemeCExporter.java',
+                'com/yubin/formyself/KanataM6SchemeCImporter.java',
+                'com/yubin/formyself/KanataM6SnapshotOwner.java',
+                'net/zetetic/database/sqlcipher/KanataM6SqlCipherSessionProbe.java'
+        }
+        into kanataP7ReferenceReader
+    }
+    tasks.register('copyKanataP7ReferenceFixture', Sync) {
+        from(new File(kanataRepository, 'docs/qa/kanata-sqlite-m6/portable')) {
+            include 'kanata-portable-catalog-v1.json', 'node_interop_populated.json', 'node_interop_populated.kpb1'
+        }
+        into kanataP7ReferenceFixture
+    }
+}
 def kanataP7SendFixtureAssets = layout.buildDirectory.dir('generated/kanataP7SendFixture/androidTestAssets')
 if (kanataP7Synthetic.get()) {
     tasks.register('generateKanataP7SendFixture', Exec) {
@@ -123,6 +147,8 @@ android {
             androidTest.java.srcDir new File(kanataRepository, 'docs/qa/kanata-continuous/p7/androidTest')
             androidTest.manifest.srcFile new File(kanataRepository, 'docs/qa/kanata-continuous/p7/androidTest/AndroidManifest.xml')
             androidTest.assets.srcDir kanataP7SendFixtureAssets
+            androidTest.assets.srcDir kanataP7ReferenceFixture
+            androidTest.java.srcDir kanataP7ReferenceReader
         }
     }
 
@@ -157,7 +183,10 @@ if (kanataP7Synthetic.get()) tasks.named('preBuild').configure {
     dependsOn(tasks.named('generateKanataP7Bootstrap'))
     dependsOn(tasks.named('packageKanataP7PortableCatalog'))
 }
-if (kanataP7Synthetic.get()) tasks.named('preBuild').configure { dependsOn(tasks.named('generateKanataP7SendFixture')) }
+if (kanataP7Synthetic.get()) tasks.named('preBuild').configure {
+    dependsOn(tasks.named('generateKanataP7SendFixture'), tasks.named('copyKanataP7ReferenceReader'),
+        tasks.named('copyKanataP7ReferenceFixture'))
+}
 
 repositories {
     flatDir{

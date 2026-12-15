@@ -1,0 +1,128 @@
+package com.yubin.formyself;
+
+import android.content.Context;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import net.zetetic.database.sqlcipher.SQLiteDatabase;
+import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.junit.Assert.*;
+
+/** Reference engine validation, present only in the isolated P7 test APK. No install API or plugin. */
+@RunWith(AndroidJUnit4.class)
+public final class KanataP7AuthenticatedReferenceStagingTest {
+    private Context fixtureContext;
+    private Path temp;
+    private Path authority;
+    private byte[] dek;
+    private byte[] rawKey;
+
+    @Before public void preparePrivateFixture() throws Exception {
+        var instrumentation = InstrumentationRegistry.getInstrumentation();
+        var app = instrumentation.getTargetContext();
+        fixtureContext = instrumentation.getContext();
+        assertEquals("com.yubin.formyself.p7qa.test", fixtureContext.getPackageName());
+        assertTrue(KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(
+                BuildConfig.DEBUG, BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, app.getPackageName()));
+        authority = KanataDurableTxControl.defaultControlRoot(app).toPath();
+        assertFalse(Files.exists(authority, LinkOption.NOFOLLOW_LINKS));
+        temp = Files.createTempDirectory(app.getCacheDir().toPath(), "p7-reference-stage-");
+        System.loadLibrary("sqlcipher");
+        dek = new byte[32];
+        new SecureRandom().nextBytes(dek);
+        rawKey = KanataKeyEnvelope.rawSqlCipherKey(dek);
+    }
+
+    @After public void settleFixture() throws Exception {
+        if (rawKey != null) Arrays.fill(rawKey, (byte) 0);
+        if (dek != null) Arrays.fill(dek, (byte) 0);
+        if (temp != null) {
+            try (var walk = Files.walk(temp)) {
+                for (Path child : walk.sorted(Comparator.reverseOrder()).toArray(Path[]::new)) Files.delete(child);
+            }
+        }
+        if (authority != null) assertFalse(Files.exists(authority, LinkOption.NOFOLLOW_LINKS));
+    }
+
+    @Test public void authenticatedPackageReopensDisposableSqlCipherDatabase() throws Exception {
+        var meta = metadata();
+        byte[] input = fixture(meta);
+        var staged = stage(input, meta);
+        var file = staged.stagingDbFile;
+        assertEquals(temp.resolve("stage").toFile().getCanonicalFile(), file.getCanonicalFile().getParentFile());
+        assertEquals(50, staged.footerVerifiers.size());
+        assertEquals(meta.getString("transcriptHex"), staged.transcriptHex);
+        assertTrue(staged.datasetIdentity.matches("kds-[0-9a-f]{16}"));
+        assertEquals(1L, staged.worldCount);
+        assertEquals(2L, staged.messageCount);
+        int flags = SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS;
+        try (var db = SQLiteDatabase.openDatabase(file.getPath(), rawKey, null, flags, (unused, error) -> {}, null);
+             var row = db.rawQuery("SELECT COUNT(*) FROM messages WHERE world_id = 'w1'", new Object[0]);
+             var metadata = db.rawQuery("SELECT user_id FROM dataset_metadata WHERE singleton = 1", new Object[0])) {
+            assertTrue(metadata.moveToFirst());
+            assertEquals("user-interop", metadata.getString(0));
+            assertFalse(metadata.moveToNext());
+            assertTrue(row.moveToFirst());
+            assertEquals(2, row.getInt(0));
+            assertFalse(row.moveToNext());
+        }
+        staged.destroyStaging();
+        assertFalse(file.exists());
+    }
+
+    @Test public void authenticFooterTagAndEofRejectWithoutAnyStagingHandoff() throws Exception {
+        var meta = metadata();
+        byte[] valid = fixture(meta);
+        byte[] altered = valid.clone();
+        altered[altered.length - 1] ^= 1;
+        var badTag = assertThrows(KanataM6PortableCrypto.PortableException.class, () -> stage(altered, meta));
+        assertEquals("AUTH_FAILED", badTag.code);
+        assertEquals("footer-decrypt", badTag.stage);
+        var extra = assertThrows(KanataM6PortableCrypto.PortableException.class,
+                () -> stage(Arrays.copyOf(valid, valid.length + 1), meta));
+        assertEquals("INVALID_CONTAINER", extra.code);
+        assertEquals("trailing-data", extra.stage);
+        try (var files = Files.walk(temp)) {
+            assertFalse(files.anyMatch(Files::isRegularFile));
+        }
+    }
+
+    private KanataM6StagingRestoreEngine.PreparedStagingArtifact stage(byte[] bytes, JSONObject meta) throws Exception {
+        var catalog = KanataM6PortableCatalog.load(fixtureContext);
+        return KanataM6StagingRestoreEngine.prepareStagingFromKpb1(new ByteArrayInputStream(bytes),
+                meta.getString("password"), catalog, new File(temp.toFile(), "work"),
+                new File(temp.toFile(), "stage"), rawKey, null, 0, new AtomicBoolean(false), null, null);
+    }
+
+    private JSONObject metadata() throws Exception {
+        try (var input = fixtureContext.getAssets().open("node_interop_populated.json")) {
+            return new JSONObject(new String(input.readAllBytes(), StandardCharsets.UTF_8));
+        }
+    }
+
+    private byte[] fixture(JSONObject meta) throws Exception {
+        try (var input = fixtureContext.getAssets().open("node_interop_populated.kpb1")) {
+            byte[] fixture = input.readAllBytes();
+            assertEquals(meta.getLong("packageByteLength"), fixture.length);
+            assertEquals(meta.getString("packageSha256"),
+                    KanataM6PortableCrypto.bytesToHex(MessageDigest.getInstance("SHA-256").digest(fixture)));
+            return fixture;
+        }
+    }
+}

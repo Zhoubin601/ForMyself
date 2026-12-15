@@ -30,6 +30,23 @@ if grep -Fq 'com.yubin.formyself.p7qa.test.p7output' "$art/app-manifest.txt"; th
   exit 1
 fi
 
+# Reference fixture and implementation must be visible only in the instrumentation APK.
+python3 - "$app" "$test_apk" <<'PY'
+from sys import argv
+from zipfile import ZipFile
+
+reference = b"Lcom/yubin/formyself/KanataM6StagingRestoreEngine;"
+fixture = "assets/node_interop_populated.kpb1"
+def has_reader(apk):
+    return any(reference in apk.read(name) for name in apk.namelist()
+               if name.startswith("classes") and name.endswith(".dex"))
+with ZipFile(argv[1]) as app, ZipFile(argv[2]) as tests:
+    if fixture in app.namelist() or has_reader(app):
+        raise SystemExit("Reference staging leaked into the app APK.")
+    if fixture not in tests.namelist() or not has_reader(tests):
+        raise SystemExit("Reference staging missing from the test APK.")
+PY
+
 # Before any credential enters the bridge, verify the actual packaged config.
 # This does not register or approve the P7 credential-proof transport.
 python3 docs/qa/kanata-continuous/p7/verify-silent-capacitor-config.py "$app"
@@ -89,5 +106,6 @@ else
   run_instrumentation KanataP7NativeCredentialPromptTest 3
   run_instrumentation KanataP7ConnectionOwnerPinTest 4
   run_instrumentation KanataP7StagedRowStatementTest 2
+  run_instrumentation KanataP7AuthenticatedReferenceStagingTest 2
   timeout 420 node docs/qa/kanata-continuous/p7/verify-p7-ui-smoke-ci.mjs "$serial"
 fi
