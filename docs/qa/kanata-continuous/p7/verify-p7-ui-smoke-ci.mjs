@@ -133,7 +133,19 @@ async function stop() {
   assert.fail('Previous app process did not stop')
 }
 
+async function verifyStorageBoot(page, fresh) {
+  detail = 'verify-storage-boot-route'
+  await page.waitForFunction(() => ['p7-fresh', 'p7-ready', 'blocked'].some(
+    route => performance.getEntriesByName('kanata:p7:boot:' + route, 'mark').length > 0))
+  const observed = await page.evaluate(() => ['p7-fresh', 'p7-ready', 'blocked'].filter(
+    route => performance.getEntriesByName('kanata:p7:boot:' + route, 'mark').length > 0))
+  assert.deepEqual(observed, [fresh ? 'p7-fresh' : 'p7-ready'])
+  receipts.bootRoutes ??= []
+  receipts.bootRoutes.push(observed[0])
+}
+
 async function openChat(page, password, fresh) {
+  await verifyStorageBoot(page, fresh)
   detail = fresh ? 'wait-for-new-auth-form' : 'wait-for-returning-auth-or-home'
   const input = page.getByPlaceholder('输入主密码', { exact: true })
   const menu = page.getByRole('button', { name: '打开导航菜单', exact: true })

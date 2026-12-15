@@ -1409,7 +1409,13 @@ public final class KanataSqlitePlugin extends Plugin {
         }
         // SharedPreferences may turn malformed XML into an empty map. Check the
         // stored inventory without triggering its backup recovery or reading any value.
-        File preferences = new File(context.getApplicationInfo().dataDir, "shared_prefs/CapacitorStorage.xml");
+        verifyRecoveryPreferenceInventory(new File(context.getApplicationInfo().dataDir,
+                "shared_prefs/CapacitorStorage.xml"), isP7IdentityAllowedForContext(context));
+    }
+
+    // Presence alone is a refusal: P7 must not replay or erase cross-layer rotation state using
+    // an older coordinator, including an orphaned prepared slot without a control record.
+    static void verifyRecoveryPreferenceInventory(File preferences, boolean p7) throws Exception {
         require(!exists(new File(preferences.getPath() + ".bak")), "STATE_UNKNOWN");
         int fileMode = mode(preferences);
         if (fileMode == 0) return;
@@ -1422,7 +1428,18 @@ public final class KanataSqlitePlugin extends Plugin {
                 if (event == XmlPullParser.START_TAG && parser.getDepth() == 2) {
                     String key = parser.getAttributeValue(null, "name");
                     require(key != null, "STATE_UNKNOWN");
-                    require(!"my_kanata_recovery_encrypted_v1".equals(key), "LEGACY_PRESENT");
+                    switch (key) {
+                        case "my_kanata_recovery_encrypted_v1":
+                            throw new Refusal("LEGACY_PRESENT");
+                        case "my_master_password_rotation_tx_v1",
+                             "my_master_password_verifier_target_v1",
+                             "my_password_vault_encrypted_target_v1",
+                             "my_password_vault_categories_encrypted_target_v1":
+                            if (p7) throw new Refusal("LEGACY_OR_ROTATION_PENDING");
+                            break;
+                        default:
+                            break;
+                    }
                 }
             }
         }

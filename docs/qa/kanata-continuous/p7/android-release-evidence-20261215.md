@@ -22,3 +22,6 @@
 ## 改密：独立 SQLite 持久决策专项
 
 合成 Android 专项 `KanataP7StagedNativeRewrapTest` 在与 App 权威目录隔离的暂存根上，使用实际 SQLCipher、Android KeyStore 和既有 native 持久控制器。对同一份合成资料分别在权威头重命名前、在重命名及父目录同步后但读回前注入失败，再重新取锁从磁盘验证旧／新指向、凭据独立读回、反向决策拒绝及原生核验回执。仅登记 Auth/Vault/SQLite 名单，不模拟 Auth/Vault 已完成，不解禁普通写入。不等同于强杀后进程冷启或正式改密；结果以同 SHA 模拟器日志为准。
+
+
+`fae1349` [Android 专项](https://github.com/Zhoubin601/ForMyself/actions/runs/49470389897) 共 3/3 项通过，真实界面发送与重开读回通过。现有 P7 启动门禁不接旧 M2 桥；从同一原生库存拒绝未完成改密记录及孤立目标槽。此门禁不清理、不修复、不授予任何新权限。云端界面回归另要求首次为 P7 新装，之后两次冷启动只走 P7 权威库路线。

@@ -81,7 +81,7 @@ else
   # Verify the real native Preferences slot before any synthetic account initializes.
   run_instrumentation KanataP7PersistedAuthOnDeviceTest 1
   run_instrumentation KanataP7PersistedAuthProbeTest 1
-  run_instrumentation KanataP7AuthoritativeBootstrapTest 1
+  run_instrumentation KanataP7AuthoritativeBootstrapTest 2
   run_instrumentation KanataP7FirstGenerationStageTest 1
   run_instrumentation KanataP7StagedNativeRewrapTest 3
   run_instrumentation KanataP7ActiveEnvelopeProofTest 7

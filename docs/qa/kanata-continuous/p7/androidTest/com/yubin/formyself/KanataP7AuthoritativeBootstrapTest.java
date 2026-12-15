@@ -121,6 +121,32 @@ public final class KanataP7AuthoritativeBootstrapTest {
     }
 
     @Test
+    public void p7BootRefusesUnresolvedPreferenceSlotsWithoutModifyingThem() throws Exception {
+        assertTrue(testRoot.mkdirs());
+        File preferences = new File(testRoot, "CapacitorStorage.xml");
+        KanataSqlitePlugin.verifyRecoveryPreferenceInventory(preferences, true);
+        var path = preferences.toPath();
+        byte[] primaryOnly = ("<map><string name='my_master_password_verifier_v1'>fixture</string>"
+                + "<string name='my_password_vault_encrypted'>fixture</string></map>")
+                .getBytes(StandardCharsets.UTF_8);
+        java.nio.file.Files.write(path, primaryOnly);
+        KanataSqlitePlugin.verifyRecoveryPreferenceInventory(preferences, true);
+        for (String key : new String[] { "my_kanata_recovery_encrypted_v1", "my_master_password_rotation_tx_v1",
+                "my_master_password_verifier_target_v1", "my_password_vault_encrypted_target_v1",
+                "my_password_vault_categories_encrypted_target_v1" }) {
+            // Empty still means present; a partial write cannot reopen P7 or fall through to legacy.
+            byte[] pending = ("<map><string name='" + key + "'></string></map>").getBytes(StandardCharsets.UTF_8);
+            java.nio.file.Files.write(path, pending);
+            org.junit.Assert.assertThrows(Exception.class,
+                    () -> KanataSqlitePlugin.verifyRecoveryPreferenceInventory(preferences, true));
+            if (!"my_kanata_recovery_encrypted_v1".equals(key)) {
+                KanataSqlitePlugin.verifyRecoveryPreferenceInventory(preferences, false);
+            }
+            assertArrayEquals(pending, java.nio.file.Files.readAllBytes(path));
+        }
+    }
+
+    @Test
     public void p7_01_isolatedFixtureBootstrapInitializeAndProbe() throws Exception {
         // Verify fast zero-alloc PBKDF2-HMAC-SHA256 matches JCA Mac reference on a small iteration vector.
         byte[] vecSecret = new byte[32];
