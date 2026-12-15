@@ -1953,7 +1953,7 @@ public final class KanataM6StagingRestoreEngine {
         private static final int ST_DONE = 3;
 
         private final KanataM6PortableCatalog catalog;
-        private final SQLiteStatement insertStageStmt;
+        private final KanataStagedRowStatement insertStageStmt;
         private final byte[] smallBuf = new byte[10];
         private final byte[] rowLenBytes = new byte[4];
         private final List<KanataM6SchemeCExporter.Verifier> businessVerifiers = new ArrayList<>(45);
@@ -1978,8 +1978,7 @@ public final class KanataM6StagingRestoreEngine {
 
         LogicalStreamDecoder(KanataM6PortableCatalog catalog, SQLiteDatabase stageDb) {
             this.catalog = catalog;
-            this.insertStageStmt = stageDb.compileStatement(
-                    "INSERT INTO staged_rows(table_id, seq, body) VALUES(?, ?, ?)");
+            this.insertStageStmt = new KanataStagedRowStatement(stageDb);
         }
 
         void push(byte[] chunk) throws Exception {
@@ -2059,11 +2058,7 @@ public final class KanataM6StagingRestoreEngine {
                         currentTableSha.update(completedBody);
                         validateRowBodyAndOrder(currentTable, completedBody);
 
-                        insertStageStmt.clearBindings();
-                        insertStageStmt.bindLong(1, currentTable.tableId);
-                        insertStageStmt.bindLong(2, currentTableRowsRead);
-                        insertStageStmt.bindBlob(3, completedBody);
-                        insertStageStmt.executeInsert();
+                        insertStageStmt.append(currentTable.tableId, currentTableRowsRead, completedBody);
                     } finally {
                         KanataM6PortableCrypto.zeroize(completedBody);
                     }
