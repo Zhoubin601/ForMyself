@@ -363,32 +363,6 @@ public final class KanataM6StagingRestoreEngine {
             }
         }
 
-        void assertEof() {
-            KanataM6PortableCrypto.checkCancelled(cancelled);
-            byte[] probe = new byte[1];
-            int zeroReads = 0;
-            try {
-                while (true) {
-                    KanataM6PortableCrypto.checkCancelled(cancelled);
-                    int r = in.read(probe, 0, 1);
-                    if (r == -1) return;
-                    if (r == 0) {
-                        zeroReads++;
-                        KanataM6PortableCrypto.requirePortable(
-                                zeroReads < KanataM6PortableCrypto.MAX_ZERO_PROGRESS_READS,
-                                KanataM6PortableCrypto.ERR_IO_FAILED, "reader-zero-progress");
-                    } else {
-                        throw new KanataM6PortableCrypto.PortableException(
-                                KanataM6PortableCrypto.ERR_INVALID_CONTAINER, "trailing-data");
-                    }
-                }
-            } catch (KanataM6PortableCrypto.PortableException pe) {
-                throw pe;
-            } catch (IOException ioe) {
-                throw new KanataM6PortableCrypto.PortableException(
-                        KanataM6PortableCrypto.ERR_IO_FAILED, "reader-eof-io", ioe);
-            }
-        }
     }
 
     private static final class FrameHeader {
@@ -742,62 +716,24 @@ public final class KanataM6StagingRestoreEngine {
             stageRowsDb.setTransactionSuccessful();
             stageRowsDb.endTransaction();
 
-            // 5. Authenticate FOOTER and exact EOF
-            byte[] fhBytes = reader.readExact(KanataM6PortableCrypto.FRAME_HEADER_SIZE);
-            FrameHeader ff = new FrameHeader(fhBytes);
-            KanataM6PortableCrypto.requirePortable(
-                    ff.streamId == KanataM6PortableCrypto.STREAM_CONTROL
-                            && ff.type == KanataM6PortableCrypto.FRAME_FOOTER
-                            && ff.flags == KanataM6PortableCrypto.FLAG_CONTINUE
-                            && ff.index == 0L
-                            && ff.plainLen == KanataM6PortableCrypto.FOOTER_SIZE,
-                    KanataM6PortableCrypto.ERR_INVALID_CONTAINER, "footer-frame-header");
-            totalPackageBytes += KanataM6PortableCrypto.FRAME_HEADER_SIZE + ff.cipherLen;
-            KanataM6PortableCrypto.requirePortable(totalPackageBytes <= KanataM6PortableCrypto.MAX_PACKAGE_BYTES,
-                    KanataM6PortableCrypto.ERR_RESOURCE_LIMIT, "package-size");
-            byte[] ffCipher = reader.readExact(ff.cipherLen);
-            byte[] ffPlain = KanataM6PortableCrypto.aesGcmDecrypt(
-                    footerKey,
-                    buildFrameNonce(ff.streamId, ff.type, ff.index),
-                    ffCipher, ffCipher.length,
-                    KanataM6PortableCrypto.concat(envelopeDigest, fhBytes),
-                    "footer-decrypt");
+            // 5. Authenticate the terminal footer on the same unbuffered source before handing off rows.
+            byte[] actualTranscript = transcriptSha.digest();
+            List<KanataKpb1FooterRoster.Entry> roster;
+            try {
+                roster = KanataKpb1AuthenticatedFooter.read(source, footerKey, envelopeDigest,
+                        KanataM6PortableCrypto.MAX_PACKAGE_BYTES - totalPackageBytes,
+                        KanataM6PortableCrypto.FRAME_LIMIT, dataFrameCount, totalPlaintextBytes,
+                        totalCiphertextBytes, actualTranscript, i -> catalog.footerTables.get(i).tableId, cancelled);
+            } catch (KanataKpb1AuthenticatedFooter.Rejected denied) {
+                throw new KanataM6PortableCrypto.PortableException(denied.code, denied.stage, denied.getCause());
+            }
             List<KanataM6SchemeCExporter.Verifier> footerVerifiers = new ArrayList<>(50);
             Map<Integer, KanataM6SchemeCExporter.Verifier> footerById = new HashMap<>();
-            byte[] actualTranscript;
-            try {
-                KanataM6PortableCrypto.requirePortable(ffPlain.length == KanataM6PortableCrypto.FOOTER_SIZE,
-                        KanataM6PortableCrypto.ERR_INVALID_CONTAINER, "footer-plain-len");
-                reader.assertEof();
-                KanataM6PortableCrypto.checkCancelled(cancelled);
-
-                actualTranscript = transcriptSha.digest();
-                long fFrames = KanataM6PortableCrypto.readU32BE(ffPlain, 0);
-                long fPlain = KanataM6PortableCrypto.readU64BE(ffPlain, 4);
-                long fCipher = KanataM6PortableCrypto.readU64BE(ffPlain, 12);
-                byte[] fTranscript = Arrays.copyOfRange(ffPlain, 20, 52);
-                KanataM6PortableCrypto.requirePortable(
-                        fFrames == dataFrameCount
-                                && fPlain == totalPlaintextBytes
-                                && fCipher == totalCiphertextBytes
-                                && KanataM6PortableCrypto.constantTimeEquals(fTranscript, actualTranscript),
-                        KanataM6PortableCrypto.ERR_INVALID_CONTAINER, "footer-transcript-mismatch");
-
-                List<KanataKpb1FooterRoster.Entry> roster;
-                try {
-                    roster = KanataKpb1FooterRoster.parse(ffPlain, i -> catalog.footerTables.get(i).tableId);
-                } catch (IllegalArgumentException denied) {
-                    throw new KanataM6PortableCrypto.PortableException(
-                            KanataM6PortableCrypto.ERR_INVALID_LOGICAL, "footer-table-order");
-                }
-                for (var row : roster) {
-                    var verifier = new KanataM6SchemeCExporter.Verifier(
-                            row.tableId(), row.rowCountBits(), row.digest());
-                    footerVerifiers.add(verifier);
-                    footerById.put(row.tableId(), verifier);
-                }
-            } finally {
-                KanataM6PortableCrypto.zeroize(ffPlain);
+            for (var row : roster) {
+                var verifier = new KanataM6SchemeCExporter.Verifier(
+                        row.tableId(), row.rowCountBits(), row.digest());
+                footerVerifiers.add(verifier);
+                footerById.put(row.tableId(), verifier);
             }
 
             List<KanataM6SchemeCExporter.Verifier> bizVerifiers = logicalDecoder.finish();
