@@ -150,10 +150,16 @@ async function openChat(page, password, fresh) {
     detail = 'enter-synthetic-password'
     await input.fill(password)
     detail = fresh ? 'submit-initialization' : 'submit-returning-unlock'
-    // Use the app's existing keyboard submit path, not a mouse click whose
-    // target can move under the Android IME after Playwright fills the input.
+    // CDP Enter sometimes leaves the real form untouched on Android. Blur
+    // the input first so IME layout changes do not steer the user-facing
+    // button click; Playwright then checks that the button is actionable.
     assert.equal(await input.evaluate((element, expected) => element.value === expected, password), true)
-    await input.press('Enter')
+    await input.blur()
+    const before = await page.evaluate(() => performance.getEntriesByName('unlock:start', 'mark').length)
+    await submit.click()
+    detail = 'wait-for-auth-action-start'
+    await page.waitForFunction(previous =>
+      performance.getEntriesByName('unlock:start', 'mark').length > previous, before, { timeout: 10_000 })
     detail = 'wait-for-home-after-auth'
     await menu.waitFor({ state: 'visible' })
   }
