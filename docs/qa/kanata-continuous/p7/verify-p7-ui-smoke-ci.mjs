@@ -163,9 +163,20 @@ async function openChat(page, password, fresh) {
     detail = 'wait-for-home-after-auth'
     await menu.waitFor({ state: 'visible' })
   }
-  detail = 'open-kanata-navigation'
+  const drawer = page.locator('aside.drawer.open[aria-label="主导航"]')
+  const entry = drawer.locator('[role="button"]').filter({
+    has: page.locator('.drawer-item-label').filter({ hasText: /^彼方 · Kanata$/ }),
+  })
+  detail = 'click-navigation-menu'
   await menu.click()
-  await page.locator('.drawer [role="button"]').filter({ hasText: '彼方' }).click()
+  // A closed drawer is mounted off-screen; never mistake that DOM for the active drawer.
+  detail = 'wait-for-drawer-open'
+  await drawer.waitFor({ state: 'visible' })
+  detail = 'wait-for-kanata-entry'
+  await entry.waitFor({ state: 'visible' })
+  detail = 'click-kanata-entry'
+  await entry.click()
+  detail = 'wait-for-kanata-sqlite-view'
   const container = page.locator('[data-test="kanata-p7-sqlite-view"]')
   await container.waitFor()
   detail = 'verify-sqlite-authority'
@@ -313,6 +324,12 @@ try {
         bootRoute,
         lockForm: Boolean(lock?.getClientRects().length),
         navigation: Boolean(document.querySelector('[aria-label="打开导航菜单"]')?.getClientRects().length),
+        drawerOpen: Boolean(document.querySelector('aside.drawer.open[aria-label="主导航"]')),
+        hasKanataEntry: Array.from(document.querySelectorAll('aside.drawer .drawer-item-label'))
+          .some(label => label.textContent?.trim() === '彼方 · Kanata'),
+        kanataView: Boolean(document.querySelector('[data-test="kanata-p7-sqlite-view"]')?.getClientRects().length),
+        activeDialog: Array.from(document.querySelectorAll('[role="dialog"]'))
+          .some(dialog => dialog.getClientRects().length > 0),
         passwordRejection: Boolean(document.body?.textContent?.includes('密码验证未通过')),
         unlocking: Boolean(document.querySelector('.unlock-spinner')?.getClientRects().length),
         unlockStarted: performance.getEntriesByName('unlock:start', 'mark').length > 0,
