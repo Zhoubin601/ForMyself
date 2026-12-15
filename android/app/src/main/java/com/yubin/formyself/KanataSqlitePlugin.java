@@ -2338,15 +2338,17 @@ public final class KanataSqlitePlugin extends Plugin {
     }
 
     CompletableFuture<Boolean> finishP7HostReauthentication(
-            MainActivity host, KanataP7CredentialBridgeAssembly.Offer offer, byte[] candidate) {
-        if (offer == null || candidate == null || candidate.length != 32) {
+            MainActivity host, KanataP7CredentialBridgeAssembly.Offer offer, byte[] candidate,
+            KanataP7PersistedAuthProbe.VerifiedSlotObservation auth) {
+        if (offer == null || auth == null || candidate == null || candidate.length != 32) {
             return CompletableFuture.completedFuture(false);
         }
         byte[] ownedCandidate = candidate.clone();
         return dispatchP7HostProof(host, ownedCandidate, ignored ->
-                p7CredentialExchangeUnderVerifiedWorkerLock().verifyNativeCurrentCredentialProof(
-                        offer.request(), offer.challengeId(), ownedCandidate).verified())
-                .thenApply(Boolean.TRUE::equals);
+                auth.stillCurrent()
+                && p7CredentialExchangeUnderVerifiedWorkerLock().verifyNativeCurrentCredentialProof(
+                        offer.request(), offer.challengeId(), ownedCandidate).verified()
+                && auth.stillCurrent()).thenApply(Boolean.TRUE::equals);
     }
 
     private boolean p7WorkerHostCurrent(MainActivity host) {

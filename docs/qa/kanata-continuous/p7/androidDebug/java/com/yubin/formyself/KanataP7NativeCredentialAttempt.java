@@ -20,9 +20,14 @@ final class KanataP7NativeCredentialAttempt implements AutoCloseable {
         boolean verify(KanataP7CredentialBridgeAssembly.Offer offer, byte[] candidate) throws Exception;
     }
 
+    @FunctionalInterface interface AuthenticatedWorkerProof {
+        boolean verify(KanataP7CredentialBridgeAssembly.Offer offer, byte[] candidate,
+                KanataP7PersistedAuthProbe.VerifiedSlotObservation auth) throws Exception;
+    }
+
     private final KanataP7CredentialBridgeAssembly.Offer offer;
     private final Executor credentialWorker, sqliteWorker;
-    private final WorkerProof verifier;
+    private final AuthenticatedWorkerProof verifier;
     private final Context persistedAuth;
     private final CompletableFuture<Outcome> result = new CompletableFuture<>();
 
@@ -33,19 +38,24 @@ final class KanataP7NativeCredentialAttempt implements AutoCloseable {
 
     KanataP7NativeCredentialAttempt(KanataP7CredentialBridgeAssembly.Offer offer,
             Executor credentialWorker, Executor sqliteWorker, WorkerProof verifier) {
-        this(offer, credentialWorker, sqliteWorker, verifier, null);
+        this(offer, credentialWorker, sqliteWorker, withoutAuth(verifier), null);
+    }
+
+    private static AuthenticatedWorkerProof withoutAuth(WorkerProof verifier) {
+        Objects.requireNonNull(verifier);
+        return (offer, candidate, unused) -> verifier.verify(offer, candidate);
     }
 
     /** QA diagnostic only; the supplied proof must be read-only and cannot grant capability. */
     static KanataP7NativeCredentialAttempt forPersistedAuth(Context context,
             KanataP7CredentialBridgeAssembly.Offer offer, Executor credentialWorker,
-            Executor sqliteWorker, WorkerProof verifier) {
+            Executor sqliteWorker, AuthenticatedWorkerProof verifier) {
         return new KanataP7NativeCredentialAttempt(offer, credentialWorker, sqliteWorker, verifier,
                 Objects.requireNonNull(Objects.requireNonNull(context).getApplicationContext()));
     }
 
     private KanataP7NativeCredentialAttempt(KanataP7CredentialBridgeAssembly.Offer offer,
-            Executor credentialWorker, Executor sqliteWorker, WorkerProof verifier, Context persistedAuth) {
+            Executor credentialWorker, Executor sqliteWorker, AuthenticatedWorkerProof verifier, Context persistedAuth) {
         this.offer = Objects.requireNonNull(offer);
         this.persistedAuth = persistedAuth;
         this.credentialWorker = Objects.requireNonNull(credentialWorker);
@@ -119,7 +129,7 @@ final class KanataP7NativeCredentialAttempt implements AutoCloseable {
         boolean accepted = false;
         try {
             if (Looper.myLooper() != Looper.getMainLooper() && suppliedAuthStillCurrent(auth)) {
-                accepted = verifier.verify(offer, key) && suppliedAuthStillCurrent(auth);
+                accepted = verifier.verify(offer, key, auth) && suppliedAuthStillCurrent(auth);
             }
         } catch (Exception refused) {
             // Scope expiry, rejected credentials, and native provider errors expose no details.

@@ -94,11 +94,26 @@ public class KanataP7CapacityOpenUiTest {
 
             var stale = plugin.get().beginP7HostReauthentication(host.get()).get(5, TimeUnit.SECONDS);
             assertNotNull("A live worker issued the second read-only challenge", stale);
+            char[] stalePassword = password.toCharArray();
+            KanataP7PersistedAuthProbe.VerifiedSlotObservation staleAuth;
+            byte[] staleKey;
+            try {
+                staleAuth = KanataP7PersistedAuthProbe.observeVerifiedSlot(host.get(), stalePassword);
+                assertNotNull(staleAuth);
+                staleKey = KanataP7NativeCredentialKdf.derive(stalePassword, stale.salt());
+            } finally {
+                java.util.Arrays.fill(stalePassword, '\0');
+            }
             scenario.moveToState(Lifecycle.State.CREATED);
             assertNull("A stopped Activity cannot issue another challenge",
                 plugin.get().beginP7HostReauthentication(host.get()).get(5, TimeUnit.SECONDS));
-            assertFalse("A stopped Activity cannot finish the former challenge",
-                plugin.get().finishP7HostReauthentication(host.get(), stale, new byte[32]).get(5, TimeUnit.SECONDS));
+            try {
+                assertFalse("A stopped Activity cannot finish the former challenge even with valid credentials",
+                    plugin.get().finishP7HostReauthentication(host.get(), stale, staleKey, staleAuth)
+                            .get(5, TimeUnit.SECONDS));
+            } finally {
+                java.util.Arrays.fill(staleKey, (byte) 0);
+            }
             var paused = plugin.get().observeP7Capacity().get(5, TimeUnit.SECONDS);
             assertEquals(KanataP7CapacitySnapshot.State.UNAVAILABLE, paused.state());
             assertNull(paused.observedSourceBytes());
@@ -116,9 +131,19 @@ public class KanataP7CapacityOpenUiTest {
             MainActivity host, KanataSqlitePlugin plugin, String fixturePassword) throws Exception {
         var issued = plugin.beginP7HostReauthentication(host).get(5, TimeUnit.SECONDS);
         assertNotNull("Live Activity's registered worker did not issue a read-only challenge", issued);
+        char[] synthetic = fixturePassword.toCharArray();
+        byte[] keyOnly = null;
+        try {
+            keyOnly = KanataP7NativeCredentialKdf.derive(synthetic, issued.salt());
+            assertFalse("Valid envelope key alone is insufficient without current persisted Auth proof",
+                    plugin.finishP7HostReauthentication(host, issued, keyOnly, null).get(5, TimeUnit.SECONDS));
+        } finally {
+            java.util.Arrays.fill(synthetic, '\0');
+            if (keyOnly != null) java.util.Arrays.fill(keyOnly, (byte) 0);
+        }
         var authWorker = Executors.newSingleThreadExecutor();
         try (var attempt = KanataP7NativeCredentialAttempt.forPersistedAuth(host, issued, authWorker, Runnable::run,
-                (offer, key) -> plugin.finishP7HostReauthentication(host, offer, key).get(5, TimeUnit.SECONDS))) {
+                (offer, key, auth) -> plugin.finishP7HostReauthentication(host, offer, key, auth).get(5, TimeUnit.SECONDS))) {
             scenario.onActivity(activity -> {
                 assertSame(host, activity);
                 var dialog = KanataP7NativeCredentialPrompt.show(activity, attempt::submit);
