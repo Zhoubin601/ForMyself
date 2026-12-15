@@ -1,6 +1,8 @@
 package com.yubin.formyself;
 
+import android.app.AlertDialog;
 import android.content.Context;
+import android.widget.EditText;
 import android.os.Build;
 import android.os.SystemClock;
 import net.zetetic.database.sqlcipher.KanataP7ReadOnlySnapshotProbe;
@@ -12,6 +14,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.Assert.*;
@@ -73,6 +76,9 @@ public class KanataP7CapacityOpenUiTest {
                 assertTrue(handle.getInstance() instanceof KanataSqlitePlugin);
                 plugin.set((KanataSqlitePlugin) handle.getInstance());
             });
+            var host = new AtomicReference<MainActivity>();
+            scenario.onActivity(host::set);
+            verifyNativePromptAgainstOpenWorker(scenario, host.get(), plugin.get(), password);
             var observed = plugin.get().observeP7Capacity().get(5, TimeUnit.SECONDS);
             assertEquals(KanataP7CapacitySnapshot.State.ADVISORY_ONLY, observed.state());
             assertNotNull(observed.observedSourceBytes());
@@ -86,7 +92,13 @@ public class KanataP7CapacityOpenUiTest {
             assertEquals("independent reader using the current native session key sees committed message",
                 Integer.valueOf(1), plugin.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
 
+            var stale = plugin.get().beginP7HostReauthentication(host.get()).get(5, TimeUnit.SECONDS);
+            assertNotNull("A live worker issued the second read-only challenge", stale);
             scenario.moveToState(Lifecycle.State.CREATED);
+            assertNull("A stopped Activity cannot issue another challenge",
+                plugin.get().beginP7HostReauthentication(host.get()).get(5, TimeUnit.SECONDS));
+            assertFalse("A stopped Activity cannot finish the former challenge",
+                plugin.get().finishP7HostReauthentication(host.get(), stale, new byte[32]).get(5, TimeUnit.SECONDS));
             var paused = plugin.get().observeP7Capacity().get(5, TimeUnit.SECONDS);
             assertEquals(KanataP7CapacitySnapshot.State.UNAVAILABLE, paused.state());
             assertNull(paused.observedSourceBytes());
@@ -98,6 +110,40 @@ public class KanataP7CapacityOpenUiTest {
             assertEquals("the old pin cannot be read after backgrounding",
                 Integer.valueOf(-1), plugin.get().readP7SyntheticSnapshot(pin).get(5, TimeUnit.SECONDS));
         }
+    }
+
+    private static void verifyNativePromptAgainstOpenWorker(ActivityScenario<MainActivity> scenario,
+            MainActivity host, KanataSqlitePlugin plugin, String fixturePassword) throws Exception {
+        var issued = plugin.beginP7HostReauthentication(host).get(5, TimeUnit.SECONDS);
+        assertNotNull("Live Activity's registered worker did not issue a read-only challenge", issued);
+        var authWorker = Executors.newSingleThreadExecutor();
+        try (var attempt = KanataP7NativeCredentialAttempt.forPersistedAuth(host, issued, authWorker, Runnable::run,
+                (offer, key) -> plugin.finishP7HostReauthentication(host, offer, key).get(5, TimeUnit.SECONDS))) {
+            scenario.onActivity(activity -> {
+                assertSame(host, activity);
+                var dialog = KanataP7NativeCredentialPrompt.show(activity, attempt::submit);
+                var content = (android.view.ViewGroup) dialog.findViewById(android.R.id.content);
+                EditText input = findCredentialInput(content);
+                assertNotNull("Native password editor was not shown", input);
+                input.setText(fixturePassword);
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            });
+            assertEquals(KanataP7NativeCredentialAttempt.Outcome.VERIFIED,
+                    attempt.result().get(15, TimeUnit.SECONDS));
+        } finally {
+            authWorker.shutdownNow();
+        }
+    }
+
+    private static EditText findCredentialInput(android.view.View view) {
+        if (view instanceof EditText editor) return editor;
+        if (view instanceof android.view.ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                var editor = findCredentialInput(group.getChildAt(i));
+                if (editor != null) return editor;
+            }
+        }
+        return null;
     }
 
     // The synthetic fixture is created by the known test helper only. The pinned reader is

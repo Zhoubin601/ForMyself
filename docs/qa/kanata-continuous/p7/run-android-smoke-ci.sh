@@ -6,7 +6,7 @@ set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REF:-} == refs/heads/Kanata &&
    ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
 
-[[ $# -eq 0 || ($# -eq 1 && (${1:-} == --read-query-100k || ${1:-} == --saf-output)) ]]
+[[ $# -eq 0 || ($# -eq 1 && (${1:-} == --read-query-100k || ${1:-} == --saf-output || ${1:-} == --native-reauth)) ]]
 mode=${1:-}
 package=com.yubin.formyself.p7qa
 app=android/app/build/outputs/apk/debug/app-debug.apk
@@ -70,10 +70,11 @@ if [[ "$mode" == --saf-output ]]; then
   # These diagnostics use distinct activities/fixtures. Record both outcomes even
   # if the first fails, but do not turn either failure into a green lane.
   diagnostic_failed=0
-  run_instrumentation KanataP7CapacityOpenUiTest 1 || diagnostic_failed=1
   run_instrumentation KanataP7SyntheticSafDocumentsUiTest#opensExactReadOnlyPublicHeaderAndRefusesActivation 1 || diagnostic_failed=1
   run_instrumentation KanataP7SyntheticSafDocumentsUiTest#opensExactBuiltInDownloadsFixtureOnce 1 || diagnostic_failed=1
   exit "$diagnostic_failed"
+elif [[ "$mode" == --native-reauth ]]; then
+  run_instrumentation KanataP7CapacityOpenUiTest 1
 elif [[ "$mode" == --read-query-100k ]]; then
   timeout 510 node docs/qa/kanata-continuous/p7/verify-p7-ui-smoke-ci.mjs "$serial" "$mode"
 else

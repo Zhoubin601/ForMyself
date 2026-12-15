@@ -5,11 +5,11 @@
 | 路径 | 已核实 | 仍未证明 |
 | --- | --- | --- |
 | App 建库与持久化 | [8b22834 的 API 34 模拟器作业](https://github.com/Zhoubin601/ForMyself/actions/runs/49446500652/job/152209667974)：35 项原生检查通过；首次建库、写入合成夹具、真实界面发送、停止并重开读回均通过。 | 不是正式备份恢复签核或代表设备性能验证。 |
-| 主密码 | 同作业确认 App 注册时实际写入的 Auth 记录可由原生端校验；隔离测试另证实 Auth 状态变化时不进入既有封套验证。 | 尚无真实界面到当前 SQLite worker 的联合重认证，也没有 Auth、Vault、SQLite 共用的持久提交与冷启动恢复。不得使用旧轮换路径给 P7 写入。 |
+| 主密码 | 同作业确认 App 注册时实际写入的 Auth 记录可由原生端校验；隔离测试另证实 Auth 状态变化时不进入既有封套验证。 | 新增单独云端作业验证合成包的原生密码框、真实 Auth 槽与本 Activity 已打开的 SQLite worker 串接，结果须以该作业为准。仍没有 Auth、Vault、SQLite 共用的持久提交与冷启动恢复。不得使用旧轮换路径给 P7 写入。 |
 | 备份暂存 | 同作业的 SQLCipher 专项保留已提交的二进制行，验证重复键后事务回滚，关闭并只读重开看不到未提交行。[77eaa1a 的 API 34 作业](https://github.com/Zhoubin601/ForMyself/actions/runs/49453487952/job/152232535199) 36 项原生检查通过，增加了暂存库重开与缺失外键引用拒绝，实际界面重开读回仍通过。 | 这只是暂存语句与事务边界，不证明整个备份已认证、重建并切换为当前库。 |
-| Android 文件授权 | [独立系统选择器作业](https://github.com/Zhoubin601/ForMyself/actions/runs/49441386374/job/152191423294) 的 CREATE 测试取得真实 URI 并读回；独立 OPEN 的自定义 provider 与系统 Downloads 都显示目标文件，但自动化未触发选择。 | OPEN 未到回调、授权或解析，不算恢复失败也不算通过。后续驱动只对当前系统窗口内、指定目录中可见且未被抽屉覆盖的精确合成文件执行一次触碰。仍须收正式的系统返回与授权，不接受注入回调。 |
+| Android 文件授权 | [独立系统选择器作业](https://github.com/Zhoubin601/ForMyself/actions/runs/49441386374/job/152191423294) 的 CREATE 测试取得真实 URI 并读回；独立 OPEN 的自定义 provider 与系统 Downloads 都显示目标文件，但自动化未触发选择。 | [af1b64c 云端复测](https://github.com/Zhoubin601/ForMyself/actions/runs/49457835801) 的自定义文件与系统 Downloads 对照各一次触碰均已送达，系统另存通过，但两例 OPEN 均未返回结果或 URI 授权。停止重复驱动；未经独立确认，不能作为恢复证据。 |
 | 发行参数 | [候选校准材料检查工具](../../kanata-sqlite-m6/calibration/README.md) 在仓库内；脚本只判断材料字段是否齐备。 | 需要代表设备或认可等效环境的精确候选数据及审阅批准；未经批准，发行 profile 0x0001 保持拒绝。 |
-| M6 对照回归 | 同源码的 M6 APK 和测试 APK 已编译成功。[同 SHA Quality](https://github.com/Zhoubin601/ForMyself/actions/runs/49446500590) 的 API 24 原生作业通过，API 25 收到模拟器端口连接拒绝。 | 8b22834 的 API 33 与 API 34 各 98/98，均在 JUnit 明确通过 m603_01（全表验证）与 m603_03（写入失败回滚）。这不替代 77eaa1a 同 SHA 的后续对照。 |
+| M6 对照回归 | 同源码的 M6 APK 和测试 APK 已编译成功。[同 SHA Quality](https://github.com/Zhoubin601/ForMyself/actions/runs/49446500590) 的 API 24 原生作业通过，API 25 收到模拟器端口连接拒绝。 | 8b22834 的 API 33 与 API 34 各 98/98，均在 JUnit 明确通过 m603_01（全表验证）与 m603_03（写入失败回滚）。77eaa1a 同 SHA 的 m603_01/03 在 API 33/34 都通过；API 34 共 98/98，API 33 为 96/98，另外两项失败发生在 N04 系统选档和分享回调，不是这两项恢复回归失败。 |
 
 ## 余项的验收顺序
 

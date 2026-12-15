@@ -2307,63 +2307,78 @@ public final class KanataSqlitePlugin extends Plugin {
         return p7CredentialAssembly;
     }
 
-    // These methods are private on purpose. No PluginMethod, JS registration, UI or
-    // Auth/Vault/write access is introduced. A future route must dispatch on the same worker.
-    private KanataP7ActiveEnvelopeProof.Binding captureP7CredentialBinding(PluginCall connectionCall,
-            long epoch, AdmissionManager.OperationLease opLease, String purpose) {
-        return withP7CredentialWorkerLease(connectionCall, epoch, opLease,
-                frame -> frame.pin().describe(true, p7OwnerLiveUnderVerifiedLock(epoch, opLease, frame.cleanRoute(),
-                        frame.controlLockDevice(), frame.controlLockInode()), frame.head(), purpose));
-    }
-
-    private KanataP7CredentialBridgeAssembly.Offer beginP7CredentialProof(PluginCall connectionCall, long epoch,
-            AdmissionManager.OperationLease opLease, KanataP7CredentialBridgeAssembly.Request request) {
-        return withP7CredentialWorkerLease(connectionCall, epoch, opLease,
-                ignored -> p7CredentialExchangeUnderVerifiedWorkerLock().beginCurrentCredentialProof(request));
-    }
-
-    private KanataP7CredentialBridgeAssembly.Verified verifyP7CredentialProof(PluginCall connectionCall, long epoch,
-            AdmissionManager.OperationLease opLease, KanataP7CredentialBridgeAssembly.Request request,
-            String challengeId, String candidateKekHex) {
-        return withP7CredentialWorkerLease(connectionCall, epoch, opLease,
-                ignored -> p7CredentialExchangeUnderVerifiedWorkerLock().verifyCurrentCredentialProof(
-                        request, challengeId, candidateKekHex));
-    }
-
-    /** Native caller only. The existing operation lease remains the authority. */
-    private KanataP7CredentialBridgeAssembly.Verified verifyNativeP7CredentialProof(PluginCall connectionCall,
-            long epoch, AdmissionManager.OperationLease opLease, KanataP7CredentialBridgeAssembly.Request request,
-            String challengeId, byte[] candidateKek) {
-        try {
-            return withP7CredentialWorkerLease(connectionCall, epoch, opLease,
-                    ignored -> p7CredentialExchangeUnderVerifiedWorkerLock().verifyNativeCurrentCredentialProof(
-                            request, challengeId, candidateKek));
-        } finally {
-            // The worker may refuse before it enters the scoped native proof.
-            if (candidateKek != null) Arrays.fill(candidateKek, (byte) 0);
-        }
-    }
-
-    private void cancelP7CredentialProof(PluginCall connectionCall, long epoch,
-            AdmissionManager.OperationLease opLease, KanataP7CredentialBridgeAssembly.Request request,
-            String challengeId) {
-        withP7CredentialWorkerLease(connectionCall, epoch, opLease, ignored -> {
-            if (p7CredentialAssembly != null) p7CredentialAssembly.cancelCurrentCredentialProof(request, challengeId);
-            return null;
+    /** Exact synthetic native host only. Never registered, never a write or release capability. */
+    CompletableFuture<KanataP7CredentialBridgeAssembly.Offer> beginP7HostReauthentication(MainActivity host) {
+        return dispatchP7HostProof(host, null, frame -> {
+            var binding = frame.pin().describe(true,
+                    p7OwnerLiveUnderVerifiedLock(frame.epoch(), frame.operationLease(), frame.cleanRoute(),
+                            frame.controlLockDevice(), frame.controlLockInode()),
+                    frame.head(), "rotation-prepare");
+            var request = new KanataP7CredentialBridgeAssembly.Request(
+                    KanataP7CredentialBridgeAssembly.PROTOCOL, UUID.randomUUID().toString(), binding);
+            return p7CredentialExchangeUnderVerifiedWorkerLock().beginCurrentCredentialProof(request);
         });
     }
 
-    /**
-     * Unregistered, on-demand owner mapping. A future native caller must provide its live
-     * operation lease on this SQLite worker, after completeOpen, without holding control.lock.
-     * There is intentionally no call from completeOpen or from any exposed bridge.
-     */
-    private <T> T withP7CredentialWorkerLease(PluginCall connectionCall, long requestedEpoch,
+    CompletableFuture<Boolean> finishP7HostReauthentication(
+            MainActivity host, KanataP7CredentialBridgeAssembly.Offer offer, byte[] candidate) {
+        if (offer == null || candidate == null || candidate.length != 32) {
+            return CompletableFuture.completedFuture(false);
+        }
+        byte[] ownedCandidate = candidate.clone();
+        return dispatchP7HostProof(host, ownedCandidate, ignored ->
+                p7CredentialExchangeUnderVerifiedWorkerLock().verifyNativeCurrentCredentialProof(
+                        offer.request(), offer.challengeId(), ownedCandidate).verified())
+                .thenApply(Boolean.TRUE::equals);
+    }
+
+    private boolean p7WorkerHostCurrent(MainActivity host) {
+        if (host == null || getActivity() != host || !isP7ExactIsolatedIdentity() || !foreground) return false;
+        var bridge = host.getBridge();
+        var handle = bridge == null ? null : bridge.getPlugin("KanataSqlite");
+        return handle != null && handle.getInstance() == this;
+    }
+
+    private <T> CompletableFuture<T> dispatchP7HostProof(MainActivity host, byte[] ownedCandidate,
+            P7CredentialWork<T> proof) {
+        var answer = new CompletableFuture<T>();
+        if (!p7WorkerHostCurrent(host)) {
+            if (ownedCandidate != null) Arrays.fill(ownedCandidate, (byte) 0);
+            answer.complete(null);
+            return answer;
+        }
+        long requestedEpoch = epoch.get();
+        try {
+            worker.execute(() -> {
+                T result = null;
+                AdmissionManager.OperationLease lease = null;
+                try {
+                    if (!answer.isCancelled() && p7WorkerHostCurrent(host) && ready
+                            && epoch.get() == requestedEpoch && Thread.currentThread() == p7VerifiedConnectionThread) {
+                        lease = ADMISSION.tryAcquireOperationLease(getContext(), "p7-native-readonly-reauthentication");
+                        if (lease != null) {
+                            result = withP7CredentialWorkerLease(requestedEpoch, lease, proof);
+                            if (!p7WorkerHostCurrent(host)) result = null;
+                        }
+                    }
+                } catch (Exception | LinkageError refused) {
+                    // Intentionally return only refusal; no credential, provider path or raw error.
+                } finally {
+                    if (lease != null) lease.release();
+                    if (ownedCandidate != null) Arrays.fill(ownedCandidate, (byte) 0);
+                }
+                answer.complete(result);
+            });
+        } catch (RejectedExecutionException refused) {
+            if (ownedCandidate != null) Arrays.fill(ownedCandidate, (byte) 0);
+            answer.complete(null);
+        }
+        return answer;
+    }
+
+    private <T> T withP7CredentialWorkerLease(long requestedEpoch,
             AdmissionManager.OperationLease opLease, P7CredentialWork<T> work) {
-        // Connection credentials are the existing native-minted SQLite lease plus its
-        // identity/epoch. The proof request's ownerId is not consulted here.
         require(Thread.currentThread() == p7VerifiedConnectionThread, "P7_ACTIVE_CREDENTIAL_REJECTED");
-        authorize(connectionCall, requestedEpoch);
         require(p7CredentialFrame == null, "P7_ACTIVE_CREDENTIAL_REJECTED");
         var existingPin = p7ConnectionOwner.get();
         var candidate = existingPin != null ? existingPin : new KanataP7ConnectionOwnerPin();
