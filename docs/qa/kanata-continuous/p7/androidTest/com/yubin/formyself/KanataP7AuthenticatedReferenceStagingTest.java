@@ -12,6 +12,7 @@ import org.junit.runner.RunWith;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -24,7 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.Assert.*;
 
-/** Reference engine validation, present only in the isolated P7 test APK. No install API or plugin. */
+/** Reference engine validation, present only in the isolated P7 test APK. No app install API or plugin. */
 @RunWith(AndroidJUnit4.class)
 public final class KanataP7AuthenticatedReferenceStagingTest {
     private Context fixtureContext;
@@ -71,6 +72,50 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
         assertTrue(staged.datasetIdentity.matches("kds-[0-9a-f]{16}"));
         assertEquals(1L, staged.worldCount);
         assertEquals(2L, staged.messageCount);
+        assertRestoredRows(file);
+        staged.destroyStaging();
+        assertFalse(file.exists());
+    }
+
+    @Test public void referenceRestoreReconcilesLostInstallReceiptAndReopens() throws Exception {
+        var meta = metadata();
+        var staged = stage(fixture(meta), meta);
+        File installDir = Files.createDirectory(temp.resolve("disposable-installed")).toFile();
+        File target = new File(installDir, "isolated.db");
+        assertFalse(target.exists());
+        assertFalse(Files.exists(authority, LinkOption.NOFOLLOW_LINKS));
+        String task = "p7-reference-install";
+        var lostReceipt = new KanataM6StagingRestoreEngine.ApplyHooks() {
+            @Override public void afterApplyRenameBeforeJournalUpdate(File activeDb, File pending)
+                    throws Exception {
+                assertEquals(target.getCanonicalFile(), activeDb.getCanonicalFile());
+                assertTrue(pending.isFile());
+                throw new IOException("p7-synthetic-lost-install-receipt");
+            }
+        };
+        var unconfirmed = assertThrows(KanataM6PortableCrypto.PortableException.class,
+                () -> KanataM6StagingRestoreEngine.applyVerifiedGeneration(staged.stagingDbFile,
+                        staged.stagingSha256Hex, false, target, rawKey, task, new AtomicBoolean(), lostReceipt));
+        assertEquals("DURABILITY_UNCONFIRMED", unconfirmed.code);
+
+        var pending = KanataM6StagingRestoreEngine.inspectUnconfirmedTasks(installDir);
+        assertEquals(1, pending.size());
+        var rechecked = KanataM6StagingRestoreEngine.reverifyUnconfirmedTask(task, installDir);
+        assertTrue(rechecked.resolved);
+        assertEquals("CONFIRMED_COMMIT", rechecked.outcome);
+        assertTrue(KanataM6StagingRestoreEngine.inspectUnconfirmedTasks(installDir).isEmpty());
+
+        assertTrue(staged.stagingDbFile.isFile());
+        KanataM6StagingRestoreEngine.applyVerifiedGeneration(staged.stagingDbFile,
+                staged.stagingSha256Hex, false, target, rawKey, task, new AtomicBoolean(), null);
+        assertEquals(staged.stagingSha256Hex, KanataM6SchemeCExporter.computeFileSha256Hex(target));
+        staged.destroyStaging();
+        assertFalse(staged.stagingDbFile.exists());
+        assertRestoredRows(target);
+        assertFalse(Files.exists(authority, LinkOption.NOFOLLOW_LINKS));
+    }
+
+    private void assertRestoredRows(File file) {
         int flags = SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS;
         try (var db = SQLiteDatabase.openDatabase(file.getPath(), rawKey, null, flags, (unused, error) -> {}, null);
              var row = db.rawQuery("SELECT COUNT(*) FROM messages WHERE world_id = 'w1'", new Object[0]);
@@ -82,8 +127,6 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
             assertEquals(2, row.getInt(0));
             assertFalse(row.moveToNext());
         }
-        staged.destroyStaging();
-        assertFalse(file.exists());
     }
 
     @Test public void authenticFooterTagAndEofRejectWithoutAnyStagingHandoff() throws Exception {

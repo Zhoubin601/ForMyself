@@ -106,6 +106,6 @@ else
   run_instrumentation KanataP7NativeCredentialPromptTest 3
   run_instrumentation KanataP7ConnectionOwnerPinTest 4
   run_instrumentation KanataP7StagedRowStatementTest 2
-  run_instrumentation KanataP7AuthenticatedReferenceStagingTest 2
+  run_instrumentation KanataP7AuthenticatedReferenceStagingTest 3
   timeout 420 node docs/qa/kanata-continuous/p7/verify-p7-ui-smoke-ci.mjs "$serial"
 fi
