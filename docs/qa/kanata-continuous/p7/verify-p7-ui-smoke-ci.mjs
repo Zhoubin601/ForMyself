@@ -332,6 +332,26 @@ try {
       const names = ['p7-ready', 'p7-fresh', 'blocked']
       const bootRoute = names.find(route => performance.getEntriesByName('kanata:p7:boot:' + route).length) ?? 'unrecorded'
       const lock = document.querySelector('.lock-screen')
+      const dialogs = Array.from(document.querySelectorAll('[role="dialog"]'))
+        .filter(dialog => dialog.getClientRects().length > 0)
+      const knownDialogTitles = new Map([
+        ['数据加载失败', 'protected-load-failed'],
+        ['数据尚未保存', 'protected-save-failed'],
+        ['主密码太短', 'enrollment-rejected'],
+        ['暂时无法解锁', 'unlock-rejected'],
+        ['安全验证', 'protected-auth-prompt'],
+        ['验证身份', 'protected-auth-choice'],
+      ])
+      const protectedLoad = Object.fromEntries(['passwords', 'chat'].map(module => {
+        const ready = performance.getEntriesByName('protected:' + module + ':ready', 'mark').length > 0
+        const started = performance.getEntriesByName('protected:' + module + ':start', 'mark').length > 0
+        return [module, ready ? 'ready' : started ? 'started' : 'not-started']
+      }))
+      const p7LoadError = [
+        'KANATA_P7_FIRST_INSTALL_FAILED', 'KANATA_P7_FIRST_INSTALL_UNAVAILABLE',
+        'KANATA_P7_FIRST_INSTALL_STALE', 'P7_SQLITE_AUTHORITY_UNAVAILABLE',
+        'P7_SQLITE_SESSION_UNAVAILABLE', 'KANATA_SQLITE_SESSION_CHANGED', 'P7_CHAT_LOAD_FAILED',
+      ].find(code => performance.getEntriesByName('kanata:p7:load-error:' + code, 'mark').length > 0)
       return {
         bootRoute,
         lockForm: Boolean(lock?.getClientRects().length),
@@ -340,8 +360,13 @@ try {
         hasKanataEntry: Array.from(document.querySelectorAll('aside.drawer .drawer-item-label'))
           .some(label => label.textContent?.trim() === '彼方 · Kanata'),
         kanataView: Boolean(document.querySelector('[data-test="kanata-p7-sqlite-view"]')?.getClientRects().length),
-        activeDialog: Array.from(document.querySelectorAll('[role="dialog"]'))
-          .some(dialog => dialog.getClientRects().length > 0),
+        activeDialog: dialogs.length !== 0,
+        dialogKinds: [...new Set(dialogs.map(dialog => knownDialogTitles.get(
+          dialog.querySelector('h2')?.textContent?.trim()) ?? 'other'))],
+        protectedLoad,
+        p7LoadError: p7LoadError ?? null,
+        firstInstallStarted: performance.getEntriesByName('kanata:p7:first-install:start', 'mark').length > 0,
+        firstInstallReturned: performance.getEntriesByName('kanata:p7:first-install:returned', 'mark').length > 0,
         passwordRejection: Boolean(document.body?.textContent?.includes('密码验证未通过')),
         unlocking: Boolean(document.querySelector('.unlock-spinner')?.getClientRects().length),
         unlockStarted: performance.getEntriesByName('unlock:start', 'mark').length > 0,
