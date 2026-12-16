@@ -150,6 +150,21 @@ elif [[ "$mode" == --native-rotation-target ]]; then
   pids=$(adb -s "$serial" shell pidof "$package") || status=$?
   [[ $status == 1 && -z "$pids" ]]
   run_instrumentation 'KanataP7CapacityOpenUiTest#coldFinalizedTargetRetiresPreviousAndKeepsWritersClosed' 1
+  adb -s "$serial" shell am force-stop "$package"
+  status=0
+  pids=$(adb -s "$serial" shell pidof "$package") || status=$?
+  [[ $status == 1 && -z "$pids" ]]
+  run_instrumentation 'KanataP7CapacityOpenUiTest#coldTargetConfirmsInstalledCredentialsWithoutReopeningWriters' 1
+  adb -s "$serial" shell am force-stop "$package"
+  status=0
+  pids=$(adb -s "$serial" shell pidof "$package") || status=$?
+  [[ $status == 1 && -z "$pids" ]]
+  run_instrumentation 'KanataP7CapacityOpenUiTest#coldReadyTargetAcceptsOrdinaryWrite' 1
+  adb -s "$serial" shell am force-stop "$package"
+  status=0
+  pids=$(adb -s "$serial" shell pidof "$package") || status=$?
+  [[ $status == 1 && -z "$pids" ]]
+  run_instrumentation 'KanataP7CapacityOpenUiTest#independentlyReopenedTargetReadsOrdinaryWrite' 1
 elif [[ "$mode" == --native-rotation-gate-restart || "$mode" == --native-rotation-abort ]]; then
   run_instrumentation 'KanataP7CapacityOpenUiTest#publishesGateAndRecordsColdStartCheckpoint' 1
   # Stop only the exact isolated package on this ephemeral emulator; preserve its storage.

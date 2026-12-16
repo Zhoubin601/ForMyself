@@ -316,14 +316,28 @@ public class KanataP7CapacityOpenUiTest {
         exerciseReadyPrevious(true);
     }
 
+    @Test public void coldReadyTargetAcceptsOrdinaryWrite() throws Exception {
+        exerciseReadyRotation(false, true);
+    }
+
+    @Test public void independentlyReopenedTargetReadsOrdinaryWrite() throws Exception {
+        exerciseReadyRotation(true, true);
+    }
+
     private static void exerciseReadyPrevious(boolean readback) throws Exception {
+        exerciseReadyRotation(readback, false);
+    }
+
+    private static void exerciseReadyRotation(boolean readback, boolean target) throws Exception {
         var ctx = InstrumentationRegistry.getInstrumentation().getTargetContext();
         assertEquals(PACKAGE, ctx.getPackageName());
         assertEquals(34, Build.VERSION.SDK_INT);
         assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
-        var checkpoint = new java.io.File(ctx.getCacheDir(),
-                readback ? "p7-rotation-written-cold-test" : "p7-rotation-ready-cold-test");
-        char[] old = COLD_FIXTURE_PASSWORD.toCharArray();
+        String lane = target ? "p7-target" : "p7-rotation";
+        String password = target ? COLD_TARGET_PASSWORD : COLD_FIXTURE_PASSWORD;
+        var checkpoint = new java.io.File(ctx.getCacheDir(), lane
+                + (readback ? "-written-cold-test" : "-ready-cold-test"));
+        char[] selected = password.toCharArray();
         try (var input = new java.io.DataInputStream(new java.io.FileInputStream(checkpoint))) {
             runReplayStage(readback ? "COLD_ORDINARY_READBACK" : "COLD_ORDINARY_WRITE");
             assertNotEquals(input.readInt(), android.os.Process.myPid());
@@ -335,15 +349,21 @@ public class KanataP7CapacityOpenUiTest {
             var head = state.headRecord;
             assertEquals(input.readUTF(), head.recordDigest);
             assertEquals(input.readUTF(), head.activeGenerationId);
-            assertEquals(KanataDurableTxControl.DIR_PREVIOUS, head.decisionDirection);
+            assertEquals(target ? KanataDurableTxControl.DIR_TARGET : KanataDurableTxControl.DIR_PREVIOUS,
+                    head.decisionDirection);
             assertEquals(KanataDurableTxControl.CLEANUP_COMPLETE, head.cleanupStatus);
             var vault = KanataP7TestPreviousVault.readBinding(input);
             assertEquals(-1, input.read());
-            assertNotNull(KanataP7PersistedAuthProbe.observeVerifiedSlot(ctx, old));
-            KanataP7TestPreviousVault.verify(ctx, COLD_FIXTURE_PASSWORD, vault);
+            assertNotNull(KanataP7PersistedAuthProbe.observeVerifiedSlot(ctx, selected));
+            if (target) {
+                char[] old = COLD_FIXTURE_PASSWORD.toCharArray();
+                try { assertNull(KanataP7PersistedAuthProbe.observeVerifiedSlot(ctx, old)); }
+                finally { java.util.Arrays.fill(old, '\0'); }
+            }
+            KanataP7TestPreviousVault.verify(ctx, password, vault);
             // Let normal startup open both writers after READY; do not initialize or reopen them from the test.
             try (var scenario = ActivityScenario.launch(MainActivity.class)) {
-                awaitAction(scenario, "unlock previous with old password", """
+                awaitAction(scenario, "unlock with the selected password", """
                     if (!performance.getEntriesByName('kanata:p7:boot:p7-ready', 'mark').length) return false;
                     const input = document.querySelector('input[type=password][placeholder="输入主密码"]');
                     const submit = [...document.querySelectorAll('button.lock-btn')]
@@ -353,21 +373,21 @@ public class KanataP7CapacityOpenUiTest {
                     input.dispatchEvent(new Event('input', {bubbles: true}));
                     submit.click();
                     return true;
-                    """.formatted(COLD_FIXTURE_PASSWORD));
-                awaitAction(scenario, "open navigation after rollback", """
+                    """.formatted(password));
+                awaitAction(scenario, "open navigation after rotation recovery", """
                     const menu = document.querySelector('button[aria-label="打开导航菜单"]');
                     if (!menu || !visible(menu) || menu.disabled) return false;
                     menu.click();
                     return true;
                     """);
-                awaitAction(scenario, "open previous Kanata store", """
+                awaitAction(scenario, "open selected Kanata store", """
                     const entry = [...document.querySelectorAll('aside.drawer.open [role=button]')]
                         .find(n => visible(n) && n.querySelector('.drawer-item-label')?.textContent.trim() === '彼方 · Kanata');
                     if (!entry || entry.getAttribute('aria-disabled') === 'true') return false;
                     entry.click();
                     return true;
                     """);
-                awaitReadiness(scenario, "ready previous store", """
+                awaitReadiness(scenario, "ready selected store", """
                     return Boolean(document.querySelector('[data-test="kanata-p7-sqlite-view"][aria-busy=false]'));
                     """);
                 var plugin = new AtomicReference<KanataSqlitePlugin>();
@@ -378,12 +398,12 @@ public class KanataP7CapacityOpenUiTest {
                         KanataDurableWriterCoordinator.getAdmissionState());
                 try (var lease = KanataDurableWriterCoordinator.acquireCredentialLease(ctx, root, "p7-qa-ordinary-after-ready")) {
                     assertNotNull(lease);
-                    KanataP7TestPreviousVault.verify(ctx, COLD_FIXTURE_PASSWORD, vault);
+                    KanataP7TestPreviousVault.verify(ctx, password, vault);
                 }
                 runReplayStage("ORDINARY_ADMISSION_VERIFIED");
                 if (!readback) {
                     assertEquals(Integer.valueOf(0), plugin.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
-                    verifySnapshotDuringOrdinarySend(scenario, ctx, COLD_FIXTURE_PASSWORD, plugin.get());
+                    verifySnapshotDuringOrdinarySend(scenario, ctx, password, plugin.get());
                 } else {
                     chooseRetainedFixture(scenario, "P7 Send QA World");
                     chooseRetainedFixture(scenario, "P7 Send QA Conversation");
@@ -395,10 +415,11 @@ public class KanataP7CapacityOpenUiTest {
                 assertEquals(Integer.valueOf(1), plugin.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
                 assertEquals(head.recordDigest, KanataDurableTxControl.probe(ctx, root, keys,
                         KanataDurableTxControl.FaultInjector.NONE).headRecord.recordDigest);
-                runReplayStage(readback ? "ORDINARY_READBACK_VERIFIED" : "ORDINARY_WRITE_VERIFIED");
+                runReplayStage((target ? "TARGET_" : "")
+                        + (readback ? "ORDINARY_READBACK_VERIFIED" : "ORDINARY_WRITE_VERIFIED"));
             }
             if (!readback) {
-                var next = new java.io.File(ctx.getCacheDir(), "p7-rotation-written-cold-test");
+                var next = new java.io.File(ctx.getCacheDir(), lane + "-written-cold-test");
                 assertTrue(next.createNewFile());
                 try (var file = new java.io.FileOutputStream(next); var out = new java.io.DataOutputStream(file)) {
                     out.writeInt(android.os.Process.myPid());
@@ -410,7 +431,7 @@ public class KanataP7CapacityOpenUiTest {
                 }
             }
         } finally {
-            java.util.Arrays.fill(old, '\0');
+            java.util.Arrays.fill(selected, '\0');
             assertTrue(checkpoint.delete());
         }
     }
@@ -1154,6 +1175,7 @@ public class KanataP7CapacityOpenUiTest {
             var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
             var exact = prefs.getAll();
             assertTrue(previous.isDirectory() && target.isDirectory());
+            assertFalse(KanataP7UnpublishedRotationSummary.confirmPreparedTargetInstalledCredentials(context, next, expected));
             assertFalse(KanataP7UnpublishedRotationSummary.retirePreparedTargetPrevious(context, old, expected));
             expected.requireMatch(KanataDurableTxControl.probe(context, root, keys, faults).headRecord);
             assertTrue(previous.isDirectory());
@@ -1171,11 +1193,74 @@ public class KanataP7CapacityOpenUiTest {
             retry.requireMatch(KanataDurableTxControl.probe(context, root, keys, faults).headRecord);
             assertTrue(exact.equals(prefs.getAll()));
             assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
+            writeTargetHeadCheckpoint(context, "p7-target-credentials-cold-test", after.headRecord, null);
             runReplayStage("COLD_TARGET_PREVIOUS_RETIRED_FENCED");
         } finally {
             java.util.Arrays.fill(old, '\0');
             java.util.Arrays.fill(next, '\0');
             assertTrue(checkpoint.delete());
+        }
+    }
+
+    @Test public void coldTargetConfirmsInstalledCredentialsWithoutReopeningWriters() throws Exception {
+        var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals(34, Build.VERSION.SDK_INT);
+        assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        assertEquals(PACKAGE, context.getPackageName());
+        var checkpoint = new java.io.File(context.getCacheDir(), "p7-target-credentials-cold-test");
+        assertTrue(checkpoint.isFile());
+        char[] old = COLD_FIXTURE_PASSWORD.toCharArray();
+        char[] next = COLD_TARGET_PASSWORD.toCharArray();
+        try (var input = new java.io.DataInputStream(new java.io.FileInputStream(checkpoint));
+             var scenario = ActivityScenario.launch(MainActivity.class)) {
+            assertNotEquals(input.readInt(), android.os.Process.myPid());
+            var root = KanataDurableTxControl.effectiveControlRoot(context);
+            var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+            var faults = KanataDurableTxControl.FaultInjector.NONE;
+            KanataDurableWriterCoordinator.initializeFromAuthoritativeState(context, root, keys);
+            var head = KanataDurableTxControl.probe(context, root, keys, faults).headRecord;
+            assertEquals(input.readUTF(), head.recordDigest);
+            assertEquals(-1, input.read());
+            var expected = new KanataDurableTxControl.RotationHeadBinding(head);
+            var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
+            var exact = prefs.getAll();
+            assertFalse(KanataP7UnpublishedRotationSummary.confirmPreparedTargetInstalledCredentials(context, old, expected));
+            expected.requireMatch(KanataDurableTxControl.probe(context, root, keys, faults).headRecord);
+            assertTrue(KanataP7UnpublishedRotationSummary.confirmPreparedTargetInstalledCredentials(context, next, expected));
+            var ready = KanataDurableTxControl.probe(context, root, keys, faults);
+            assertEquals("READY", ready.recoveryAction);
+            assertEquals(head.activeGenerationId, ready.headRecord.activeGenerationId);
+            assertEquals(head.participants, ready.headRecord.cleanupCompletedParticipants);
+            assertTrue(exact.equals(prefs.getAll()));
+            assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
+            var vault = new KanataP7TestPreviousVault.Binding(
+                    KanataDurableTxControl.sha256Hex(prefs.getString("my_password_vault_encrypted", null)
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                    KanataDurableTxControl.sha256Hex(prefs.getString("my_password_vault_categories_encrypted", null)
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            KanataP7TestPreviousVault.verify(context, COLD_TARGET_PASSWORD, vault);
+            writeTargetHeadCheckpoint(context, "p7-target-ready-cold-test", ready.headRecord, vault);
+            runReplayStage("COLD_TARGET_CREDENTIALS_READY_FENCED");
+        } finally {
+            java.util.Arrays.fill(old, '\0');
+            java.util.Arrays.fill(next, '\0');
+            assertTrue(checkpoint.delete());
+        }
+    }
+
+    private static void writeTargetHeadCheckpoint(Context context, String name, KanataDurableTxControl.ControlRecord head,
+            KanataP7TestPreviousVault.Binding vault) throws Exception {
+        var file = new java.io.File(context.getCacheDir(), name);
+        assertTrue(file.createNewFile());
+        try (var raw = new java.io.FileOutputStream(file); var output = new java.io.DataOutputStream(raw)) {
+            output.writeInt(android.os.Process.myPid());
+            output.writeUTF(head.recordDigest);
+            if (vault != null) {
+                output.writeUTF(head.activeGenerationId);
+                KanataP7TestPreviousVault.writeBinding(output, vault);
+            }
+            output.flush();
+            raw.getFD().sync();
         }
     }
 

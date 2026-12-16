@@ -475,7 +475,12 @@ final class KanataP7UnpublishedRotationSummary {
         return reconcileDecidedTarget(context, password, expected, TargetStep.RETIRE_PREVIOUS);
     }
 
-    private enum TargetStep { PROMOTE, VERIFY, FINALIZE, RETIRE_PREVIOUS }
+    static boolean confirmPreparedTargetInstalledCredentials(Context context, char[] password,
+            RotationHeadBinding expected) {
+        return reconcileDecidedTarget(context, password, expected, TargetStep.CONFIRM_CREDENTIALS);
+    }
+
+    private enum TargetStep { PROMOTE, VERIFY, FINALIZE, RETIRE_PREVIOUS, CONFIRM_CREDENTIALS }
 
     private static boolean reconcileDecidedTarget(Context context, char[] password, RotationHeadBinding expected,
             TargetStep step) {
@@ -489,7 +494,7 @@ final class KanataP7UnpublishedRotationSummary {
                 var head = state.headRecord;
                 if (head == null || state.installation == null || state.legacyInventory == null
                         || !state.legacyInventory.clean || state.legacyInventory.orphanOrConflict
-                        || !(step == TargetStep.RETIRE_PREVIOUS
+                        || !(step == TargetStep.RETIRE_PREVIOUS || step == TargetStep.CONFIRM_CREDENTIALS
                                 ? "BLOCKED_FINALIZED_CLEANUP_PENDING".equals(state.recoveryAction)
                                         && STATE_FINALIZED.equals(head.state)
                                 : "BLOCKED_REPLAY_TARGET".equals(state.recoveryAction)
@@ -550,8 +555,9 @@ final class KanataP7UnpublishedRotationSummary {
                             assertDecisionGenerationVerified(context, root, head, keys);
                             return current.getAsBoolean();
                         }
-                        if (step == TargetStep.RETIRE_PREVIOUS) {
-                            return retireVerifiedTargetPrevious(context, root, head, expected, keys, current);
+                        if (step == TargetStep.RETIRE_PREVIOUS || step == TargetStep.CONFIRM_CREDENTIALS) {
+                            return reconcileVerifiedTargetCleanup(context, root, head, expected, keys, current,
+                                    step == TargetStep.CONFIRM_CREDENTIALS);
                         }
                         assertDecisionGenerationVerified(context, root, head, keys);
                         var guard = new FaultInjector() {
@@ -584,8 +590,9 @@ final class KanataP7UnpublishedRotationSummary {
         }
     }
 
-    private static boolean retireVerifiedTargetPrevious(Context context, File root, ControlRecord head,
-            RotationHeadBinding expected, KeyBackend keys, java.util.function.BooleanSupplier current) throws Exception {
+    private static boolean reconcileVerifiedTargetCleanup(Context context, File root, ControlRecord head,
+            RotationHeadBinding expected, KeyBackend keys, java.util.function.BooleanSupplier current,
+            boolean confirmCredentials) throws Exception {
         if (head.previousGeneration == null || head.previousGeneration.absent
                 || head.previousGeneration.generationId.equals(head.activeGenerationId)
                 || !(head.cleanupCompletedParticipants.isEmpty()
@@ -601,10 +608,22 @@ final class KanataP7UnpublishedRotationSummary {
         var guard = new FaultInjector() {
             @Override public void beforeRename(String label) throws java.io.IOException {
                 if ("head".equals(label) && !current.getAsBoolean()) {
-                    throw new java.io.IOException("P7_PREPARED_TARGET_RETIRE_NOT_CURRENT");
+                    throw new java.io.IOException("P7_PREPARED_TARGET_CLEANUP_NOT_CURRENT");
                 }
             }
         };
+        if (confirmCredentials) {
+            if (!head.cleanupCompletedParticipants.equals(List.of("kanata-sqlite"))
+                    || !head.cleanupPendingParticipants.equals(List.of("auth", "passwords"))
+                    || java.nio.file.Files.exists(generationDir(root, head.previousGeneration.generationId).toPath(),
+                            java.nio.file.LinkOption.NOFOLLOW_LINKS)) return false;
+            // The bound payload validates the already-installed Auth and Vault slots. This does not
+            // purge immutable historical payloads or reopen writers inside this recovery process.
+            var ready = confirmCleanupParticipants(context, root, expected, List.of("auth", "passwords"), keys, guard);
+            return CLEANUP_COMPLETE.equals(ready.cleanupStatus)
+                    && ready.cleanupCompletedParticipants.equals(head.participants)
+                    && ready.cleanupPendingParticipants.isEmpty() && current.getAsBoolean();
+        }
         var retired = cleanupNativeRotation(context, root, expected, null, keys, guard).record;
         verifyGenerationMaterialsOnDisk(root, retired.targetGeneration);
         return CLEANUP_PENDING.equals(retired.cleanupStatus)
