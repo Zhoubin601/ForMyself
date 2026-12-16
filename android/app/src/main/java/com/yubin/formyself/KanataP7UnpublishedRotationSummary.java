@@ -281,6 +281,68 @@ final class KanataP7UnpublishedRotationSummary {
         }
     }
 
+    /** Retire only the generation rejected by this prepared rollback. Auth/Vault remain pending. */
+    static boolean retirePreparedPreviousTarget(Context context, char[] password, RotationHeadBinding expected) {
+        try {
+            requireIdentity(context);
+            if (expected == null || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
+            File root = effectiveControlRoot(context);
+            var keys = AndroidKeyStoreBackend.INSTANCE;
+            try (var lock = acquireControlLock(root)) {
+                var state = probe(context, root, keys, FaultInjector.NONE);
+                var head = state.headRecord;
+                if (head == null || state.installation == null || state.legacyInventory == null
+                        || !state.legacyInventory.clean || state.legacyInventory.orphanOrConflict
+                        || !"BLOCKED_FINALIZED_CLEANUP_PENDING".equals(state.recoveryAction)
+                        || !STATE_FINALIZED.equals(head.state) || !DIR_PREVIOUS.equals(head.decisionDirection)
+                        || head.abortOnly || !head.ownerId.startsWith("native-")
+                        || !ROTATION_TX_KIND.equals(head.kind) || !ROTATION_TX_SCOPE.equals(head.scope)
+                        || !head.participants.equals(List.of("auth", "passwords", "kanata-sqlite"))
+                        || head.targetGeneration == null || head.targetGeneration.absent
+                        || head.previousGeneration == null || head.previousGeneration.absent
+                        || !head.previousGeneration.generationId.equals(head.activeGenerationId)
+                        || head.targetGeneration.generationId.equals(head.activeGenerationId)
+                        || !head.ownerId.equals(head.payloadOwnerId) || head.epoch != head.payloadEpoch
+                        || head.payloadId.isEmpty()
+                        || !head.cleanupPendingParticipants.containsAll(List.of("auth", "passwords"))
+                        || java.nio.file.Files.exists(targetRotationVerifierFile(root, "").toPath(),
+                                    java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        || java.nio.file.Files.exists(targetRotationVerifierFile(root, head.txnId).toPath(),
+                                    java.nio.file.LinkOption.NOFOLLOW_LINKS)) return false;
+                expected.requireMatch(head);
+                assertP7FinalizedPreparedPreviousGenerationVerified(context, root, expected, keys);
+                verifyGenerationMaterialsOnDisk(root, head.previousGeneration);
+                var auth = KanataP7PersistedAuthProbe.observeVerifiedSlot(context, password);
+                if (auth == null) return false;
+                String oldDigest = readPreparedPreviousBinding(context, root, head, keys);
+                java.util.function.BooleanSupplier current = () -> auth.stillCurrent()
+                        && KanataP7PreviousReplayDatabaseVerifier.writersFenced()
+                        && oldDigest.equals(KanataP7PreviousCredentialBinding.capture(
+                                context, state.installation.installationId, head.txnId));
+                if (!current.getAsBoolean()
+                        || !KanataP7PreviousVaultReplayProbe.decryptsExistingSlots(context, password)
+                        || !current.getAsBoolean()) return false;
+                var guard = new FaultInjector() {
+                    @Override public void beforeRename(String label) throws java.io.IOException {
+                        if ("head".equals(label) && !current.getAsBoolean()) {
+                            throw new java.io.IOException("P7_PREPARED_PREVIOUS_RETIRE_NOT_CURRENT");
+                        }
+                    }
+                };
+                var retired = cleanupNativeRotation(context, root, expected, null, keys, guard).record;
+                verifyGenerationMaterialsOnDisk(root, retired.previousGeneration);
+                return CLEANUP_PENDING.equals(retired.cleanupStatus)
+                        && retired.cleanupPendingParticipants.equals(List.of("auth", "passwords"))
+                        && retired.cleanupCompletedParticipants.equals(List.of("kanata-sqlite"))
+                        && !java.nio.file.Files.exists(generationDir(root, head.targetGeneration.generationId).toPath(),
+                                java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        && current.getAsBoolean();
+            }
+        } catch (Exception | LinkageError refused) {
+            return false;
+        }
+    }
+
     private static String readPreparedPreviousBinding(Context context, File root, ControlRecord head, KeyBackend keys)
             throws Exception {
         byte[] raw = readEncryptedPayload(context, root, head.payloadId, head.txnId, PREPARED_ROLE,

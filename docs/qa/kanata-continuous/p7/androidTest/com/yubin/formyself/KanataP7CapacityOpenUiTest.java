@@ -835,7 +835,59 @@ public class KanataP7CapacityOpenUiTest {
             assertEquals(head.participants, after.headRecord.cleanupPendingParticipants);
             assertTrue(after.headRecord.cleanupCompletedParticipants.isEmpty());
             assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
+            var retirement = new java.io.File(context.getCacheDir(), "p7-prepared-retirement-cold-test");
+            assertTrue(retirement.createNewFile());
+            try (var raw = new java.io.FileOutputStream(retirement); var out = new java.io.DataOutputStream(raw)) {
+                out.writeInt(android.os.Process.myPid());
+                out.writeUTF(after.headRecord.recordDigest);
+                out.flush();
+                raw.getFD().sync();
+            }
             runReplayStage("COLD_PREPARED_PREVIOUS_FINALIZED_PENDING");
+        } finally {
+            java.util.Arrays.fill(current, '\0');
+            java.util.Arrays.fill(wrong, '\0');
+            assertTrue(checkpoint.delete());
+        }
+    }
+
+    @Test public void coldPreparedPreviousRetiresOnlyTargetAndKeepsCredentialFences() throws Exception {
+        var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals(34, Build.VERSION.SDK_INT);
+        assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        assertEquals(PACKAGE, context.getPackageName());
+        var checkpoint = new java.io.File(context.getCacheDir(), "p7-prepared-retirement-cold-test");
+        assertTrue(checkpoint.isFile());
+        char[] current = COLD_FIXTURE_PASSWORD.toCharArray();
+        char[] wrong = "Synthetic-P7-Wrong-Retire".toCharArray();
+        try (var input = new java.io.DataInputStream(new java.io.FileInputStream(checkpoint));
+             var scenario = ActivityScenario.launch(MainActivity.class)) {
+            assertNotEquals(input.readInt(), android.os.Process.myPid());
+            var root = KanataDurableTxControl.effectiveControlRoot(context);
+            var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+            KanataDurableWriterCoordinator.initializeFromAuthoritativeState(context, root, keys);
+            var before = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            var head = before.headRecord;
+            assertEquals(input.readUTF(), head.recordDigest);
+            assertEquals(-1, input.read());
+            assertEquals("BLOCKED_FINALIZED_CLEANUP_PENDING", before.recoveryAction);
+            var expected = new KanataDurableTxControl.RotationHeadBinding(head);
+            var target = KanataDurableTxControl.generationDir(root, head.targetGeneration.generationId);
+            assertTrue(target.isDirectory());
+            assertFalse(KanataP7UnpublishedRotationSummary.retirePreparedPreviousTarget(context, wrong, expected));
+            assertTrue(target.isDirectory());
+            assertTrue(KanataP7UnpublishedRotationSummary.retirePreparedPreviousTarget(context, current, expected));
+            var after = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            assertEquals("BLOCKED_FINALIZED_CLEANUP_PENDING", after.recoveryAction);
+            assertEquals(head.activeGenerationId, after.headRecord.activeGenerationId);
+            assertEquals(head.payloadId, after.headRecord.payloadId);
+            assertEquals(java.util.List.of("kanata-sqlite"), after.headRecord.cleanupCompletedParticipants);
+            assertEquals(java.util.List.of("auth", "passwords"), after.headRecord.cleanupPendingParticipants);
+            assertFalse(java.nio.file.Files.exists(target.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
+            var retry = new KanataDurableTxControl.RotationHeadBinding(after.headRecord);
+            assertTrue(KanataP7UnpublishedRotationSummary.retirePreparedPreviousTarget(context, current, retry));
+            runReplayStage("COLD_PREPARED_PREVIOUS_TARGET_RETIRED");
         } finally {
             java.util.Arrays.fill(current, '\0');
             java.util.Arrays.fill(wrong, '\0');

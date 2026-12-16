@@ -2562,6 +2562,21 @@ public final class KanataDurableTxControl {
         }
     }
 
+    /** Same authenticated receipt, but deliberately not the abort-only protocol. */
+    static void assertP7FinalizedPreparedPreviousGenerationVerified(Context context, File controlRoot,
+            RotationHeadBinding expected, KeyBackend keys) throws TxControlException {
+        try (StableControlLock ignored = acquireControlLock(controlRoot)) {
+            var state = probeLocked(context, controlRoot, keys, FaultInjector.NONE);
+            var head = requireRotationCleanupHead(state, expected);
+            if (!DIR_PREVIOUS.equals(head.decisionDirection) || head.abortOnly || head.targetGeneration == null
+                    || head.targetGeneration.absent || head.previousGeneration == null || head.previousGeneration.absent
+                    || !head.previousGeneration.generationId.equals(head.activeGenerationId)) {
+                throw new TxControlException("P7_PREPARED_PREVIOUS_RECEIPT_HEAD_INVALID", "Not a finalized prepared rollback");
+            }
+            assertSelectedGenerationReceipt(context, controlRoot, head, keys);
+        }
+    }
+
     private static void assertSelectedGenerationReceipt(Context context, File controlRoot,
             ControlRecord decisionRecord, KeyBackend keyBackend) throws TxControlException {
         GenerationRegistration chosen = DIR_TARGET.equals(decisionRecord.decisionDirection)
