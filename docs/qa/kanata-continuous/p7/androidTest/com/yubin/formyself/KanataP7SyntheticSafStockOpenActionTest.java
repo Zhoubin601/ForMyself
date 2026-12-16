@@ -3,11 +3,9 @@ package com.yubin.formyself;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
 import android.app.UiAutomation;
-import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
-import android.content.pm.ResolveInfo;
 import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Build;
@@ -35,9 +33,18 @@ import static org.junit.Assert.*;
 @RunWith(AndroidJUnit4.class)
 public final class KanataP7SyntheticSafStockOpenActionTest {
     @Test public void opensStockFixtureWithOneAccessibilityAction() throws Exception {
+        openAndVerifyOwnedDownload(false);
+    }
+
+    @Test public void restoresReferenceBackupThroughStockOpenAndReopens() throws Exception {
+        openAndVerifyOwnedDownload(true);
+    }
+
+    private static void openAndVerifyOwnedDownload(boolean referenceRestore) throws Exception {
         assertEquals(34, Build.VERSION.SDK_INT);
         var instrumentation = InstrumentationRegistry.getInstrumentation();
         var target = instrumentation.getTargetContext();
+        var fixture = instrumentation.getContext();
         assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
         assertEquals("com.yubin.formyself.p7qa", target.getPackageName());
         assertEquals("com.yubin.formyself.p7qa.test", instrumentation.getContext().getPackageName());
@@ -51,19 +58,29 @@ public final class KanataP7SyntheticSafStockOpenActionTest {
             & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0);
 
         var resolver = target.getContentResolver();
-        String filename = "p7-qa-open-" + java.util.UUID.randomUUID() + ".txt";
+        String filename = "p7-qa-open-" + java.util.UUID.randomUUID() + (referenceRestore ? ".kpb1" : ".txt");
+        String mime = referenceRestore ? "application/octet-stream" : "text/plain";
         String directory = android.os.Environment.DIRECTORY_DOWNLOADS;
         var values = new android.content.ContentValues();
         values.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, filename);
-        values.put(android.provider.MediaStore.Downloads.MIME_TYPE, "text/plain");
+        values.put(android.provider.MediaStore.Downloads.MIME_TYPE, mime);
         values.put(android.provider.MediaStore.Downloads.RELATIVE_PATH, directory + "/");
         values.put(android.provider.MediaStore.Downloads.IS_PENDING, 1);
         Uri seed = resolver.insert(android.provider.MediaStore.Downloads.getContentUri(
             android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
         assertNotNull("Could not seed exact synthetic Downloads file", seed);
         try {
-            byte[] expected = ("P7QA-OPEN-POSITIVE-CONTROL " + filename)
-                .getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+            byte[] expected;
+            if (referenceRestore) {
+                try (var source = fixture.getAssets().open("node_interop_populated.kpb1")) {
+                    expected = source.readNBytes(65_537);
+                    assertTrue("Unexpected reference fixture length", expected.length > 64 && expected.length <= 65_536);
+                    assertEquals("Unexpected trailing fixture bytes", -1, source.read());
+                }
+            } else {
+                expected = ("P7QA-OPEN-POSITIVE-CONTROL " + filename)
+                    .getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+            }
             try (var output = resolver.openOutputStream(seed, "w")) {
                 assertNotNull("Synthetic fixture not writable", output);
                 output.write(expected);
@@ -87,7 +104,7 @@ public final class KanataP7SyntheticSafStockOpenActionTest {
                     ActivityScenario.launch(new Intent(target, KanataP7SafDocumentsUiHost.class))) {
                 scenario.onActivity(host -> {
                     var picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                        .setType("text/plain").addFlags(read)
+                        .setType(referenceRestore ? "*/*" : mime).addFlags(read)
                         .putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildRootUri(authority, "downloads"));
                     var resolved = host.getPackageManager().resolveActivity(picker, PackageManager.MATCH_DEFAULT_ONLY);
                     assertNotNull("System open picker must resolve", resolved);
@@ -133,6 +150,20 @@ public final class KanataP7SyntheticSafStockOpenActionTest {
                         assertEquals("Expected exact EOF", -1, stream.read());
                     }
                     android.util.Log.i("P7SafDownloadsControl", "RESULT_OK, exact URI/read grant and bytes/EOF verified");
+                    if (referenceRestore) {
+                        var host = hostRef.get();
+                        assertTrue("Restore callback owner is no longer alive", host.ownerCurrent());
+                        assertEquals("Expected one matching OPEN callback", 1, host.pickerCallbackCount());
+                        KanataP7AuthenticatedReferenceStagingTest.verifyGrantedReferenceRestore(target, fixture, selected, () -> {
+                            if (!host.ownerCurrent() || host.pickerCallbackCount() != 1
+                                    || target.checkUriPermission(selected, Process.myPid(), Process.myUid(), read)
+                                        != PackageManager.PERMISSION_GRANTED) {
+                                throw new IOException("P7_QA_OPEN_OWNER_OR_GRANT_LOST");
+                            }
+                        });
+                        assertTrue("Restore callback owner was lost", host.ownerCurrent());
+                        android.util.Log.i("P7SafDownloadsControl", "OPEN reference: 50 tables validated, installed, and reopened");
+                    }
                 } finally {
                     try {
                         var active = ui.getRootInActiveWindow();

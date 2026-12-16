@@ -6,7 +6,7 @@ set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REF:-} == refs/heads/Kanata &&
    ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
 
-[[ $# -eq 0 || ($# -eq 1 && (${1:-} == --read-query-100k || ${1:-} == --saf-output || ${1:-} == --saf-create-restore || ${1:-} == --saf-stock-open-action || ${1:-} == --saf-open-cancel || ${1:-} == --native-reauth)) ]]
+[[ $# -eq 0 || ($# -eq 1 && (${1:-} == --read-query-100k || ${1:-} == --saf-output || ${1:-} == --saf-create-restore || ${1:-} == --saf-stock-open-restore || ${1:-} == --saf-stock-open-action || ${1:-} == --saf-open-cancel || ${1:-} == --native-reauth)) ]]
 mode=${1:-}
 package=com.yubin.formyself.p7qa
 app=android/app/build/outputs/apk/debug/app-debug.apk
@@ -79,7 +79,9 @@ run_instrumentation() {
   ! grep -Eq '^INSTRUMENTATION_STATUS_CODE: -|^INSTRUMENTATION_(FAILED|ABORTED):|^FAILURES!!!' "$output"
 }
 
-if [[ "$mode" == --saf-stock-open-action ]]; then
+if [[ "$mode" == --saf-stock-open-restore ]]; then
+  run_instrumentation 'KanataP7SyntheticSafStockOpenActionTest#restoresReferenceBackupThroughStockOpenAndReopens' 1
+elif [[ "$mode" == --saf-stock-open-action ]]; then
   run_instrumentation 'KanataP7SyntheticSafStockOpenActionTest#opensStockFixtureWithOneAccessibilityAction' 1
 elif [[ "$mode" == --saf-open-cancel ]]; then
   run_instrumentation 'KanataP7SyntheticSafOpenCancelTest#stockOpenBackReturnsCancellationWithoutSelection' 1
