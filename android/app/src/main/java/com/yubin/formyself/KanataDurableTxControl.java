@@ -2545,6 +2545,25 @@ public final class KanataDurableTxControl {
             throw new TxControlException("RECOVERY_CAPABILITY_STATE_INVALID",
                     "FINALIZED requires STATE_DECISION");
         }
+        assertSelectedGenerationReceipt(context, controlRoot, decisionRecord, keyBackend);
+    }
+
+    /** Re-use the persisted DECISION receipt only for the current, finalized previous rotation. */
+    static void assertP7FinalizedPreviousGenerationVerified(Context context, File controlRoot,
+            RotationHeadBinding expected, KeyBackend keyBackend) throws TxControlException {
+        try (StableControlLock ignored = acquireControlLock(controlRoot)) {
+            var state = probeLocked(context, controlRoot, keyBackend, FaultInjector.NONE);
+            var head = requireRotationCleanupHead(state, expected);
+            if (!DIR_PREVIOUS.equals(head.decisionDirection) || !head.abortOnly || head.targetGeneration != null
+                    || head.previousGeneration == null || head.previousGeneration.absent) {
+                throw new TxControlException("P7_PREVIOUS_RECEIPT_HEAD_INVALID", "Not a finalized previous abort");
+            }
+            assertSelectedGenerationReceipt(context, controlRoot, head, keyBackend);
+        }
+    }
+
+    private static void assertSelectedGenerationReceipt(Context context, File controlRoot,
+            ControlRecord decisionRecord, KeyBackend keyBackend) throws TxControlException {
         GenerationRegistration chosen = DIR_TARGET.equals(decisionRecord.decisionDirection)
                 ? decisionRecord.targetGeneration : decisionRecord.previousGeneration;
         if (chosen == null || chosen.absent) {

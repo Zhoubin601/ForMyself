@@ -79,7 +79,7 @@ collect_first_install_refusals() {
 collect_cold_replay_diagnostic() {
   if [[ "$mode" != --native-rotation-abort ]]; then return 0; fi
   adb -s "$serial" logcat -d -v raw -s KanataP7ReplayProbe:I '*:S' 2>/dev/null \
-    | grep -E '^(COLD_ENTER|HEAD|AUTH|CREDENTIAL_BINDING|VAULT|NATIVE_FENCES|DATABASE_RECEIPT|DATABASE_RECEIPT_VERIFIED|UI_LAUNCH|UI_FENCES|FINALIZE_PREVIOUS|CLEANUP_PENDING_FENCED|COPY|ENVELOPE|JNI_LOAD|OPEN|INTEGRITY|READ|CLOSE)$' \
+    | grep -E '^(COLD_ENTER|HEAD|AUTH|CREDENTIAL_BINDING|VAULT|NATIVE_FENCES|DATABASE_RECEIPT|DATABASE_RECEIPT_VERIFIED|UI_LAUNCH|UI_FENCES|FINALIZE_PREVIOUS|CLEANUP_PENDING_FENCED|NATIVE_CLEANUP|NATIVE_CLEANUP_FENCED|COPY|ENVELOPE|JNI_LOAD|OPEN|INTEGRITY|READ|CLOSE)$' \
     | tee "$art/rotation-replay-stages.txt" || true
   # Do not retain the crash buffer itself, paths, messages, or app data.
   local dump

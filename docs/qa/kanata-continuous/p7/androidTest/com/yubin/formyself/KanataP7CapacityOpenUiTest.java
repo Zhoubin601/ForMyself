@@ -162,6 +162,20 @@ public class KanataP7CapacityOpenUiTest {
                 assertThrows(KanataDurableTxControl.TxControlException.class,
                         () -> KanataDurableWriterCoordinator.acquireCredentialLease(context, root, "p7-qa-after-finalize"));
                 runReplayStage("CLEANUP_PENDING_FENCED");
+                var pendingBinding = new KanataDurableTxControl.RotationHeadBinding(pending.headRecord);
+                assertFalse(KanataP7PreviousReplayCleanup.cleanNativePrevious(context, old, expected));
+                runReplayStage("NATIVE_CLEANUP");
+                assertTrue(KanataP7PreviousReplayCleanup.cleanNativePrevious(context, old, pendingBinding));
+                var partial = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+                assertEquals("BLOCKED_FINALIZED_CLEANUP_PENDING", partial.recoveryAction);
+                assertEquals(java.util.List.of("kanata-sqlite"), partial.headRecord.cleanupCompletedParticipants);
+                assertEquals(java.util.List.of("auth", "passwords"), partial.headRecord.cleanupPendingParticipants);
+                assertTrue(KanataP7PreviousReplayCleanup.cleanNativePrevious(context, old,
+                        new KanataDurableTxControl.RotationHeadBinding(partial.headRecord)));
+                assertEquals(partial.headRecord.recordDigest, KanataDurableTxControl.probe(context, root, keys,
+                        KanataDurableTxControl.FaultInjector.NONE).headRecord.recordDigest);
+                assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
+                runReplayStage("NATIVE_CLEANUP_FENCED");
             }
         } finally {
             java.util.Arrays.fill(old, '\0');
