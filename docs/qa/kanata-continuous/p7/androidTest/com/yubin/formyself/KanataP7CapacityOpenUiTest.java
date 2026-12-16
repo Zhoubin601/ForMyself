@@ -507,6 +507,38 @@ public class KanataP7CapacityOpenUiTest {
                     () -> KanataDurableTxControl.readEncryptedPayload(context, root, sealed.payloadId(), gate.txnId,
                             KanataDurableTxControl.P7_JS_ROTATION_SUMMARY_ROLE, gate.activeGenerationId, keys,
                             KanataDurableTxControl.FaultInjector.NONE)).code);
+            var next = ("Synthetic-P7-Candidate-" + UUID.randomUUID()).toCharArray();
+            try {
+                String nextAuth = KanataP7StagedNativeRewrapTest.fixtureVerifier(next).toString();
+                String records = KanataP7TestPreviousVault.wrap(KanataP7TestPreviousVault.SAMPLE_RECORD, new String(next));
+                String cats = KanataP7TestPreviousVault.wrap(KanataP7TestPreviousVault.SAMPLE_CATEGORIES, new String(next));
+                String differentCats = KanataP7TestPreviousVault.wrap("[\"different\"]", new String(next));
+                assertThrows(KanataDurableTxControl.TxControlException.class,
+                        () -> KanataP7UnpublishedRotationSummary.sealVerifiedCandidate(
+                                context, lease, expected, password, next, nextAuth, records, differentCats, keys));
+                assertThrows(KanataDurableTxControl.TxControlException.class,
+                        () -> KanataP7UnpublishedRotationSummary.sealVerifiedCandidate(
+                                context, lease, expected, password, password, nextAuth, records, cats, keys));
+                var candidate = KanataP7UnpublishedRotationSummary.sealVerifiedCandidate(
+                        context, lease, expected, password, next, nextAuth, records, cats, keys);
+                byte[] readback = KanataDurableTxControl.readEncryptedPayload(context, root, candidate.payloadId(),
+                        gate.txnId, KanataP7UnpublishedRotationSummary.CANDIDATE_ROLE, gate.activeGenerationId, keys,
+                        KanataDurableTxControl.FaultInjector.NONE);
+                try {
+                    assertTrue(candidate.summaryDigest().equals(KanataDurableTxControl.sha256Hex(readback)));
+                    var json = new org.json.JSONObject(new String(readback, java.nio.charset.StandardCharsets.UTF_8));
+                    assertEquals(2, json.getInt("version"));
+                    assertEquals(gate.recordDigest, json.getString("gateRecordDigest"));
+                    assertEquals(gate.inputDigest, json.getString("previousCredentialDigest"));
+                    assertTrue(nextAuth.equals(json.getString("authVerifier")));
+                    assertTrue(records.equals(json.getString("vaultRecords")));
+                    assertTrue(cats.equals(json.getString("vaultCategories")));
+                } finally {
+                    java.util.Arrays.fill(readback, (byte) 0);
+                }
+            } finally {
+                java.util.Arrays.fill(next, '\0');
+            }
             var after = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
             expected.requireMatch(after.headRecord);
             assertEquals("BLOCKED_ABORT_GATE", after.recoveryAction);
@@ -515,6 +547,7 @@ public class KanataP7CapacityOpenUiTest {
             KanataP7TestPreviousVault.verify(context, COLD_FIXTURE_PASSWORD, vaultBinding);
             assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
             runReplayStage("UNPUBLISHED_SUMMARY_PRESERVED_GATE");
+            runReplayStage("UNPUBLISHED_CREDENTIAL_CANDIDATE_PRESERVED_GATE");
         } finally {
             java.util.Arrays.fill(password, '\0');
         }

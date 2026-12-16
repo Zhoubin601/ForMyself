@@ -325,7 +325,7 @@ public final class KanataP7StagedNativeRewrapTest {
         }
         for (Path child : paths) Files.delete(child);
     }
-    private static JSONObject fixtureVerifier(char[] password) throws Exception {
+    static JSONObject fixtureVerifier(char[] password) throws Exception {
         byte[] salt = new byte[16];
         new SecureRandom().nextBytes(salt);
         var spec = new PBEKeySpec(password, salt, 210_000, 256);

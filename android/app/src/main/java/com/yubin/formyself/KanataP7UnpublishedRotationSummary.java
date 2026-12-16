@@ -17,6 +17,10 @@ import static com.yubin.formyself.KanataDurableTxControl.*;
 final class KanataP7UnpublishedRotationSummary {
     static final String ROLE = "p7-rotation-unpublished-summary-v2";
     private static final int MAX_BYTES = 512;
+    static final String CANDIDATE_ROLE = "p7-rotation-unpublished-credentials-v2";
+    // A QA staging limit below the existing AEAD JSON envelope cap, not a release limit.
+    private static final int MAX_CANDIDATE_BYTES = 128 * 1024;
+    private static final int MAX_VAULT_SLOT_CHARS = 60 * 1024;
 
     record SealedSummary(String payloadId, String summaryDigest) {}
 
@@ -41,6 +45,48 @@ final class KanataP7UnpublishedRotationSummary {
                 return new SealedSummary(id, digest);
             } finally {
                 Arrays.fill(raw, (byte) 0);
+            }
+        }
+    }
+
+    /**
+     * Preserves the actual target formats in an unpublished AEAD candidate.
+     * Validates both vault plaintext arrays without exposing them. Neither the
+     * payload ID nor its digest commits a decision or permits a preference write.
+     */
+    static SealedSummary sealVerifiedCandidate(Context context, RecoveryCapability capability,
+            RotationHeadBinding expected, char[] previousPassword, char[] targetPassword,
+            String targetAuth, String records, String categories, KeyBackend keys) throws Exception {
+        requireIdentity(context);
+        if (previousPassword == null || targetPassword == null || targetAuth == null
+                || records == null || categories == null || records.length() > MAX_VAULT_SLOT_CHARS
+                || categories.length() > MAX_VAULT_SLOT_CHARS) throw refused();
+        File root = effectiveControlRoot(context);
+        try (var lock = acquireControlLock(root)) {
+            var previousAuth = KanataP7PersistedAuthProbe.observeVerifiedSlot(context, previousPassword);
+            var gate = requireCurrentGate(context, root, capability, expected, previousAuth, keys);
+            if (!KanataP7PersistedAuthProbe.verifyValue(targetAuth, targetPassword)
+                    || KanataP7PersistedAuthProbe.verifyValue(targetAuth, previousPassword)
+                    || !KanataP7PreviousVaultReplayProbe.sameCandidateContents(
+                            context, previousPassword, targetPassword, records, categories)) throw refused();
+            var before = requireCurrentGate(context, root, capability, expected, previousAuth, keys);
+            var raw = new JSONObject().put("version", 2).put("gateRecordDigest", gate.recordDigest)
+                    .put("previousCredentialDigest", gate.inputDigest).put("authVerifier", targetAuth)
+                    .put("vaultRecords", records).put("vaultCategories", categories).toString().getBytes(StandardCharsets.UTF_8);
+            byte[] observed = null;
+            try {
+                if (raw.length > MAX_CANDIDATE_BYTES) throw refused();
+                String id = writeEncryptedPayload(context, root, before.txnId, CANDIDATE_ROLE,
+                        before.activeGenerationId, raw, keys, FaultInjector.NONE);
+                observed = readEncryptedPayload(context, root, id, before.txnId, CANDIDATE_ROLE,
+                        before.activeGenerationId, keys, FaultInjector.NONE);
+                if (observed.length > MAX_CANDIDATE_BYTES
+                        || !java.security.MessageDigest.isEqual(raw, observed)) throw refused();
+                requireCurrentGate(context, root, capability, expected, previousAuth, keys);
+                return new SealedSummary(id, sha256Hex(raw));
+            } finally {
+                Arrays.fill(raw, (byte) 0);
+                if (observed != null) Arrays.fill(observed, (byte) 0);
             }
         }
     }
