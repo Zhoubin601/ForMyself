@@ -2359,7 +2359,7 @@ public final class KanataSqlitePlugin extends Plugin {
     }
 
     private record P7MaintenanceSource(File root, long sequence, String digest, long connectionEpoch,
-            long lockDevice, long lockInode, String nativeOwnerId) {}
+            long lockDevice, long lockInode, String nativeOwnerId, StructStat authorizedDbIdentity) {}
 
     /**
      * Isolated, native-only rehearsal: verify the current credential, then drain both real writer
@@ -2395,8 +2395,15 @@ public final class KanataSqlitePlugin extends Plugin {
                     || !auth.stillCurrent()) return null;
             var head = frame.head().headRecord;
             var nativeBinding = offer.request().binding();
+            StructStat dbIdentity = null;
+            if (persistGate) {
+                var authorizedDb = KanataDurableTxControl.generationDbFile(frame.root(), head.activeGenerationId);
+                if (activeTarget == null || !authorizedDb.equals(activeTarget.db())) return null;
+                dbIdentity = stat(authorizedDb);
+                if (dbIdentity == null || !OsConstants.S_ISREG(dbIdentity.st_mode)) return null;
+            }
             return new P7MaintenanceSource(frame.root(), head.sequence, head.recordDigest, frame.epoch(),
-                    frame.controlLockDevice(), frame.controlLockInode(), nativeBinding.ownerId());
+                    frame.controlLockDevice(), frame.controlLockInode(), nativeBinding.ownerId(), dbIdentity);
         }).thenApplyAsync(source -> {
             // dispatchP7HostProof releases the ordinary operation lease before completing its
             // future. This continuation must not run on the SQLite worker, where drain queues close.
@@ -2425,18 +2432,54 @@ public final class KanataSqlitePlugin extends Plugin {
                             ? head.targetGeneration : head.previousGeneration;
                     if (prior == null || prior.absent || !prior.generationId.equals(head.activeGenerationId)
                             || head.epoch == Long.MAX_VALUE) return false;
+                    // The READY registration predates ordinary writes. Bind the *current*, drained
+                    // database image to GATE, without editing READY or its original manifest.
+                    File db = KanataDurableTxControl.generationDbFile(source.root(), head.activeGenerationId);
+                    var closedImage = stat(db);
+                    if (!sameP7FileIdentity(source.authorizedDbIdentity(), closedImage)
+                            || !p7RotationDbHasNoJournal(db)) return false;
+                    String dbDigest;
+                    var descriptor = Os.open(db.getPath(), OsConstants.O_RDONLY | OsConstants.O_NOFOLLOW, 0);
+                    try (var input = new FileInputStream(descriptor)) {
+                        if (!sameP7FileSnapshot(closedImage, Os.fstat(descriptor))) return false;
+                        Os.fsync(descriptor);
+                        var digest = MessageDigest.getInstance("SHA-256");
+                        byte[] buffer = new byte[16384];
+                        int count;
+                        while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count);
+                        if (!sameP7FileSnapshot(closedImage, Os.fstat(descriptor))) return false;
+                        var hex = new StringBuilder(64);
+                        for (byte value : digest.digest()) {
+                            hex.append(Character.forDigit((value >>> 4) & 15, 16));
+                            hex.append(Character.forDigit(value & 15, 16));
+                        }
+                        dbDigest = hex.toString();
+                    }
+                    KanataDurableTxControl.fsyncDirectoryStrict(db.getParentFile());
+                    if (!prior.envelopeSha256Hex.matches("[a-f0-9]{64}")) return false;
+                    var frozenPrior = new KanataDurableTxControl.GenerationRegistration(
+                            prior.generationId, false, prior.relativeDir, dbDigest, prior.envelopeSha256Hex,
+                            prior.schemaFingerprint, prior.cipherProfile, prior.kekBindingDomain,
+                            prior.datasetIdentity, prior.totalBusinessRows, prior.tableCount);
+                    KanataDurableTxControl.verifyGenerationMaterialsOnDisk(source.root(), frozenPrior);
                     var publicationGuard = new KanataDurableTxControl.FaultInjector() {
                         @Override public void beforeRename(String label) throws IOException {
-                            if ("head".equals(label) && !p7MaintenanceHostFenced(host, lifecycle, auth)) {
-                                throw new IOException("P7_ROTATION_HOST_NO_LONGER_CURRENT");
+                            if (!"head".equals(label)) return;
+                            try {
+                                if (p7MaintenanceHostFenced(host, lifecycle, auth)
+                                        && sameP7FileSnapshot(closedImage, stat(db))
+                                        && p7RotationDbHasNoJournal(db)) return;
+                            } catch (ErrnoException refused) {
+                                throw new IOException("P7_ROTATION_IMAGE_NOT_CURRENT", refused);
                             }
+                            throw new IOException("P7_ROTATION_IMAGE_NOT_CURRENT");
                         }
                     };
                     // This is the verified connection's private native transaction principal, not a JS Auth ID.
                     var gate = KanataDurableTxControl.compareAndSetTransition(appContext, source.root(),
                             "txn-" + UUID.randomUUID(), source.nativeOwnerId(), head.epoch + 1L,
                             source.sequence(), source.digest(), KanataDurableTxControl.STATE_GATE,
-                            KanataDurableTxControl.DIR_NONE, false, "", prior, null, head.activeGenerationId,
+                            KanataDurableTxControl.DIR_NONE, false, "", frozenPrior, null, head.activeGenerationId,
                             "", "", "", KanataDurableTxControl.ROTATION_TX_KIND,
                             KanataDurableTxControl.ROTATION_TX_SCOPE, java.util.List.of("auth", "passwords", "kanata-sqlite"),
                             false, 0L, keys, publicationGuard);
@@ -2446,6 +2489,22 @@ public final class KanataSqlitePlugin extends Plugin {
                 return false; // Do not reopen a partially drained process.
             }
         });
+    }
+
+    private static boolean sameP7FileIdentity(StructStat expected, StructStat observed) {
+        return expected != null && observed != null && OsConstants.S_ISREG(observed.st_mode)
+                && observed.st_dev == expected.st_dev && observed.st_ino == expected.st_ino;
+    }
+
+    private static boolean sameP7FileSnapshot(StructStat expected, StructStat observed) {
+        return sameP7FileIdentity(expected, observed) && observed.st_size == expected.st_size
+                && observed.st_mtime == expected.st_mtime && observed.st_ctime == expected.st_ctime;
+    }
+
+    private static boolean p7RotationDbHasNoJournal(File db) throws ErrnoException {
+        return stat(new File(db.getPath() + "-wal")) == null
+                && stat(new File(db.getPath() + "-shm")) == null
+                && stat(new File(db.getPath() + "-journal")) == null;
     }
 
     private boolean p7MaintenanceHostFenced(MainActivity host, long lifecycle,
