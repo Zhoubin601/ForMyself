@@ -213,9 +213,15 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
         }
     }
 
+    @FunctionalInterface
+    interface LiveStageObserver {
+        void observe(KanataP7RestoreStageReview.VerifiedArtifact verified,
+                KanataP7RestoreStageReview.VerifiedArtifact independentlyObserved) throws Exception;
+    }
+
     /** Separate live-owner probe; never opens/destinations within the active installation. */
     static void verifyLiveOwnerIsolatedFixture(Context app, Context fixture, byte[] encrypted,
-            KanataP7BoundedDocumentInput.OwnerGuard liveOwner) throws Exception {
+            KanataP7BoundedDocumentInput.OwnerGuard liveOwner, LiveStageObserver observer) throws Exception {
         assertEquals("com.yubin.formyself.p7qa", app.getPackageName());
         assertEquals("com.yubin.formyself.p7qa.test", fixture.getPackageName());
         assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
@@ -257,6 +263,14 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
                             KanataM6SchemeCExporter.computeFileSha256Hex(prepared.stagingDbFile));
                     liveOwner.assertCurrent();
                     exactHead.requireMatch(KanataDurableTxControl.probe(app, authority, keys, faults).headRecord);
+                    var verified = new KanataP7RestoreStageReview.VerifiedArtifact(
+                            prepared.stagingSha256Hex, prepared.stagingDbFile.length());
+                    var reread = new KanataP7RestoreStageReview.VerifiedArtifact(
+                            KanataM6SchemeCExporter.computeFileSha256Hex(prepared.stagingDbFile),
+                            Files.size(prepared.stagingDbFile.toPath()));
+                    assertEquals(verified, reread);
+                    observer.observe(verified, reread);
+                    liveOwner.assertCurrent();
                 } finally {
                     prepared.destroyStaging();
                 }
