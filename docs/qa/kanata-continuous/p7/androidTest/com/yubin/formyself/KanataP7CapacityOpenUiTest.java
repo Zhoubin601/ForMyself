@@ -730,7 +730,60 @@ public class KanataP7CapacityOpenUiTest {
             assertEquals(KanataDurableTxControl.DIR_PREVIOUS, decided.headRecord.decisionDirection);
             assertFalse(decided.headRecord.abortOnly);
             assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
+            var replay = new java.io.File(context.getCacheDir(), "p7-prepared-replay-cold-test");
+            assertTrue(replay.createNewFile());
+            try (var raw = new java.io.FileOutputStream(replay); var out = new java.io.DataOutputStream(raw)) {
+                out.writeInt(android.os.Process.myPid());
+                out.writeLong(decided.headRecord.sequence);
+                out.writeUTF(decided.headRecord.recordDigest);
+                out.writeUTF(decided.headRecord.activeGenerationId);
+                out.flush();
+                raw.getFD().sync();
+            }
             runReplayStage("COLD_PREPARED_DECIDED_PREVIOUS");
+        } finally {
+            java.util.Arrays.fill(current, '\0');
+            java.util.Arrays.fill(wrong, '\0');
+            assertTrue(checkpoint.delete());
+        }
+    }
+
+    @Test public void coldPreparedPreviousReplaysOriginalAndRecordsVerification() throws Exception {
+        var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals(34, Build.VERSION.SDK_INT);
+        assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        assertEquals(PACKAGE, context.getPackageName());
+        var checkpoint = new java.io.File(context.getCacheDir(), "p7-prepared-replay-cold-test");
+        assertTrue(checkpoint.isFile());
+        char[] current = COLD_FIXTURE_PASSWORD.toCharArray();
+        char[] wrong = "Synthetic-P7-Wrong-Replay".toCharArray();
+        try (var input = new java.io.DataInputStream(new java.io.FileInputStream(checkpoint));
+             var scenario = ActivityScenario.launch(MainActivity.class)) {
+            assertNotEquals(input.readInt(), android.os.Process.myPid());
+            var root = KanataDurableTxControl.effectiveControlRoot(context);
+            var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+            KanataDurableWriterCoordinator.initializeFromAuthoritativeState(context, root, keys);
+            var state = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            var head = state.headRecord;
+            assertEquals("BLOCKED_REPLAY_PREVIOUS", state.recoveryAction);
+            assertEquals(input.readLong(), head.sequence);
+            assertEquals(input.readUTF(), head.recordDigest);
+            assertEquals(input.readUTF(), head.activeGenerationId);
+            assertEquals(-1, input.read());
+            var expected = new KanataDurableTxControl.RotationHeadBinding(head);
+            var stale = new KanataDurableTxControl.RotationHeadBinding(head.txnId, head.ownerId, head.epoch,
+                    head.sequence + 1L, head.recordDigest);
+            assertFalse(KanataP7UnpublishedRotationSummary.verifyPreparedPreviousAndRecord(context, wrong, expected));
+            assertFalse(KanataP7UnpublishedRotationSummary.verifyPreparedPreviousAndRecord(context, current, stale));
+            assertThrows(KanataDurableTxControl.TxControlException.class,
+                    () -> KanataDurableTxControl.assertDecisionGenerationVerified(context, root, head, keys));
+            assertTrue(KanataP7UnpublishedRotationSummary.verifyPreparedPreviousAndRecord(context, current, expected));
+            KanataDurableTxControl.assertDecisionGenerationVerified(context, root, head, keys);
+            var after = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            expected.requireMatch(after.headRecord);
+            assertEquals("BLOCKED_REPLAY_PREVIOUS", after.recoveryAction);
+            assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
+            runReplayStage("COLD_PREPARED_PREVIOUS_DATABASE_RECEIPT");
         } finally {
             java.util.Arrays.fill(current, '\0');
             java.util.Arrays.fill(wrong, '\0');

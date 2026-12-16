@@ -207,6 +207,54 @@ final class KanataP7UnpublishedRotationSummary {
         }
     }
 
+    /** Records only the verified old SQLCipher generation; never finalizes or reopens. */
+    static boolean verifyPreparedPreviousAndRecord(Context context, char[] password,
+            RotationHeadBinding expected) {
+        try {
+            requireIdentity(context);
+            if (expected == null || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
+            File root = effectiveControlRoot(context);
+            var keys = AndroidKeyStoreBackend.INSTANCE;
+            try (var lock = acquireControlLock(root)) {
+                var state = probe(context, root, keys, FaultInjector.NONE);
+                var head = state.headRecord;
+                if (!state.initialized || !state.blocked || state.installation == null
+                        || state.legacyInventory == null || !state.legacyInventory.clean || state.legacyInventory.orphanOrConflict
+                        || !"BLOCKED_REPLAY_PREVIOUS".equals(state.recoveryAction) || head == null
+                        || !STATE_DECISION.equals(head.state) || !DIR_PREVIOUS.equals(head.decisionDirection)
+                        || head.abortOnly || !head.ownerId.startsWith("native-")
+                        || !ROTATION_TX_KIND.equals(head.kind) || !ROTATION_TX_SCOPE.equals(head.scope)
+                        || !head.participants.equals(List.of("auth", "passwords", "kanata-sqlite"))
+                        || head.targetGeneration == null || head.targetGeneration.absent
+                        || head.previousGeneration == null || head.previousGeneration.absent
+                        || !head.activeGenerationId.equals(head.previousGeneration.generationId)
+                        || !head.ownerId.equals(head.payloadOwnerId) || head.epoch != head.payloadEpoch
+                        || head.preparedDigest.isEmpty() || head.payloadId.isEmpty()) return false;
+                expected.requireMatch(head);
+                var auth = KanataP7PersistedAuthProbe.observeVerifiedSlot(context, password);
+                if (auth == null) return false;
+                String digest = readPreparedPreviousBinding(context, root, head, keys);
+                java.util.function.BooleanSupplier current = () -> auth.stillCurrent()
+                        && KanataP7PreviousReplayDatabaseVerifier.writersFenced()
+                        && digest.equals(KanataP7PreviousCredentialBinding.capture(
+                                context, state.installation.installationId, head.txnId));
+                if (!current.getAsBoolean()
+                        || !KanataP7PreviousVaultReplayProbe.decryptsExistingSlots(context, password)) return false;
+                verifyGenerationMaterialsOnDisk(root, head.previousGeneration);
+                KanataP7PreviousReplayDatabaseVerifier.verifyReadOnlyCopy(context, root, head.previousGeneration, password);
+                if (!current.getAsBoolean()) return false;
+                var reread = probe(context, root, keys, FaultInjector.NONE);
+                expected.requireMatch(reread.headRecord);
+                if (!reread.blocked || !"BLOCKED_REPLAY_PREVIOUS".equals(reread.recoveryAction)) return false;
+                recordDecisionGenerationVerified(context, root, head, head.previousGeneration, keys);
+                assertDecisionGenerationVerified(context, root, head, keys);
+                return current.getAsBoolean();
+            }
+        } catch (Exception | LinkageError refused) {
+            return false;
+        }
+    }
+
     private static String readPreparedPreviousBinding(Context context, File root, ControlRecord head, KeyBackend keys)
             throws Exception {
         byte[] raw = readEncryptedPayload(context, root, head.payloadId, head.txnId, PREPARED_ROLE,

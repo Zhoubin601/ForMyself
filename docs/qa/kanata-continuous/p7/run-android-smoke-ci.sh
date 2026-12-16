@@ -159,6 +159,11 @@ elif [[ "$mode" == --native-rotation-gate-restart || "$mode" == --native-rotatio
     pids=$(adb -s "$serial" shell pidof "$package") || status=$?
     [[ $status == 1 && -z "$pids" ]]
     run_instrumentation 'KanataP7CapacityOpenUiTest#coldPreparedAcceptsOnlyOldCredentialAndDecidesPrevious' 1
+    adb -s "$serial" shell am force-stop "$package"
+    status=0
+    pids=$(adb -s "$serial" shell pidof "$package") || status=$?
+    [[ $status == 1 && -z "$pids" ]]
+    run_instrumentation 'KanataP7CapacityOpenUiTest#coldPreparedPreviousReplaysOriginalAndRecordsVerification' 1
   fi
 elif [[ "$mode" == --native-rotation-gate ]]; then
   run_instrumentation 'KanataP7CapacityOpenUiTest#nativeProofAndDrainPublishOnlyDurableRotationGate' 1
