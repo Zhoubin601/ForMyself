@@ -115,9 +115,14 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
         assertFalse(Files.exists(authority, LinkOption.NOFOLLOW_LINKS));
     }
 
-    /** Test APK only: consume the OS-owned CREATE read grant, without claiming OPEN evidence. */
+    /** Test APK only: run isolated restore with an OS-issued read grant. */
     static void verifyGrantedReferenceRestore(Context app, Context fixture, android.net.Uri uri,
             KanataP7BoundedDocumentInput.OwnerGuard owner) throws Exception {
+        verifyGrantedReferenceRestore(app, fixture, uri, owner, false);
+    }
+
+    static void verifyGrantedReferenceRestore(Context app, Context fixture, android.net.Uri uri,
+            KanataP7BoundedDocumentInput.OwnerGuard owner, boolean reconcileLostReceipt) throws Exception {
         assertEquals("com.yubin.formyself.p7qa", app.getPackageName());
         assertEquals("com.yubin.formyself.p7qa.test", fixture.getPackageName());
         Path authority = KanataDurableTxControl.defaultControlRoot(app).toPath();
@@ -147,10 +152,38 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
                 assertEquals(50, staged.footerVerifiers.size());
                 assertEquals(meta.getString("transcriptHex"), staged.transcriptHex);
                 File target = root.resolve("isolated-restored.db").toFile();
-                KanataM6StagingRestoreEngine.applyVerifiedGeneration(staged.stagingDbFile,
-                        staged.stagingSha256Hex, false, target, key, "p7-owned-create-fixture",
-                        new AtomicBoolean(), null);
+                String task = reconcileLostReceipt ? "p7-owned-stock-open-receipt" : "p7-owned-create-fixture";
+                if (reconcileLostReceipt) {
+                    byte[] ownedKey = key;
+                    var unconfirmed = assertThrows(KanataM6PortableCrypto.PortableException.class,
+                            () -> KanataM6StagingRestoreEngine.applyVerifiedGeneration(staged.stagingDbFile,
+                                    staged.stagingSha256Hex, false, target, ownedKey, task, new AtomicBoolean(),
+                                    new KanataM6StagingRestoreEngine.ApplyHooks() {
+                                        @Override public void afterApplyRenameBeforeJournalUpdate(File db, File pending)
+                                                throws Exception {
+                                            owner.assertCurrent();
+                                            assertEquals(target.getCanonicalFile(), db.getCanonicalFile());
+                                            assertTrue(pending.isFile());
+                                            throw new IOException("p7-synthetic-lost-open-install-receipt");
+                                        }
+                                    }));
+                    assertEquals("DURABILITY_UNCONFIRMED", unconfirmed.code);
+                    owner.assertCurrent();
+                    assertEquals(1, KanataM6StagingRestoreEngine.inspectUnconfirmedTasks(root.toFile()).size());
+                    var reconciled = KanataM6StagingRestoreEngine.reverifyUnconfirmedTask(task, root.toFile());
+                    assertTrue(reconciled.resolved);
+                    assertEquals("CONFIRMED_COMMIT", reconciled.outcome);
+                    assertTrue(KanataM6StagingRestoreEngine.inspectUnconfirmedTasks(root.toFile()).isEmpty());
+                    assertEquals(staged.stagingSha256Hex, KanataM6SchemeCExporter.computeFileSha256Hex(target));
+                    var evidence = new android.os.Bundle();
+                    evidence.putString("p7_stock_open_restore_stage", "LOST_RECEIPT_RECONCILED");
+                    InstrumentationRegistry.getInstrumentation().sendStatus(2, evidence);
+                } else {
+                    KanataM6StagingRestoreEngine.applyVerifiedGeneration(staged.stagingDbFile,
+                            staged.stagingSha256Hex, false, target, key, task, new AtomicBoolean(), null);
+                }
                 staged.destroyStaging();
+                owner.assertCurrent();
                 assertRestoredRows(target, key);
             }
         } finally {

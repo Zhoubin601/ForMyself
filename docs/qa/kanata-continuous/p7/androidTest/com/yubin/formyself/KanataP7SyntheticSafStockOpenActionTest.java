@@ -164,7 +164,7 @@ public final class KanataP7SyntheticSafStockOpenActionTest {
                                         != PackageManager.PERMISSION_GRANTED) {
                                 throw new IOException("P7_QA_OPEN_OWNER_OR_GRANT_LOST");
                             }
-                        });
+                        }, true);
                         assertTrue("Restore callback owner was lost", host.ownerCurrent());
                         android.util.Log.i("P7SafDownloadsControl", "OPEN reference: 50 tables validated, installed, and reopened");
                         scenario.moveToState(Lifecycle.State.STARTED);
