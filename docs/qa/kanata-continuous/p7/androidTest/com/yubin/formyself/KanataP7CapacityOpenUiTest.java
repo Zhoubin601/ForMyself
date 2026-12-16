@@ -218,6 +218,7 @@ public class KanataP7CapacityOpenUiTest {
             var unchanged = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
             assertEquals(gate.headRecord.sequence, unchanged.headRecord.sequence);
             assertEquals(gate.headRecord.recordDigest, unchanged.headRecord.recordDigest);
+            KanataP7TestPreviousVault.verify(context, COLD_FIXTURE_PASSWORD, vaultBinding);
             // Attribute a denial to persisted Auth, sealed generation, or the guarded transition.
             // Keep the original end-to-end assertion; log only fixed synthetic test categories.
             var auth = KanataP7PersistedAuthProbe.observeVerifiedSlot(context, current);
