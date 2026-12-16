@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
 import android.widget.FrameLayout;
+import java.io.IOException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -16,6 +17,8 @@ public final class KanataP7SafDocumentsUiHost extends Activity {
     private final CountDownLatch callback = new CountDownLatch(1);
     private final AtomicBoolean live = new AtomicBoolean(true);
     private final AtomicInteger pickerCallbacks = new AtomicInteger();
+    private final KanataP7PickerReadSession pickerRead = new KanataP7PickerReadSession();
+    private volatile KanataP7PickerReadSession.Ticket readTicket;
     private boolean launched;
     private volatile Result result;
 
@@ -45,8 +48,20 @@ public final class KanataP7SafDocumentsUiHost extends Activity {
         if (!live.get() || launched || !(Intent.ACTION_CREATE_DOCUMENT.equals(picker.getAction())
                 || Intent.ACTION_OPEN_DOCUMENT.equals(picker.getAction()))
             || !isDocumentsUiPackage(picker.getPackage())) throw new IllegalStateException("P7_SAF_QA_PICKER_REJECTED");
+        if (Intent.ACTION_OPEN_DOCUMENT.equals(picker.getAction())) {
+            try {
+                readTicket = pickerRead.begin();
+            } catch (IOException inactive) {
+                throw new IllegalStateException("P7_SAF_QA_OWNER_NOT_FOREGROUND", inactive);
+            }
+        }
         launched = true;
-        startActivityForResult(picker, REQUEST);
+        try {
+            startActivityForResult(picker, REQUEST);
+        } catch (RuntimeException refused) {
+            pickerRead.close();
+            throw refused;
+        }
     }
 
     static boolean isDocumentsUiPackage(String pkg) {
@@ -54,6 +69,20 @@ public final class KanataP7SafDocumentsUiHost extends Activity {
     }
 
     boolean ownerCurrent() { return live.get(); }
+
+    KanataP7BoundedDocumentInput.OwnerGuard claimPickerRead() throws IOException {
+        return pickerRead.claim(readTicket);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        pickerRead.onForeground();
+    }
+
+    @Override protected void onPause() {
+        pickerRead.onBackground();
+        super.onPause();
+    }
 
     int pickerCallbackCount() { return Math.min(2, pickerCallbacks.get()); }
 
@@ -63,7 +92,11 @@ public final class KanataP7SafDocumentsUiHost extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQUEST && launched) pickerCallbacks.incrementAndGet();
+        if (requestCode == REQUEST && launched) {
+            pickerCallbacks.incrementAndGet();
+            pickerRead.acceptMatchingResult(readTicket, resultCode == RESULT_OK && data != null
+                    && data.getData() != null && (data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
+        }
         if (requestCode == REQUEST && launched && live.get() && result == null) {
             result = new Result(resultCode, data == null ? null : new Intent(data));
             callback.countDown();
@@ -71,6 +104,7 @@ public final class KanataP7SafDocumentsUiHost extends Activity {
     }
 
     @Override protected void onDestroy() {
+        pickerRead.close();
         live.set(false);
         callback.countDown();
         super.onDestroy();

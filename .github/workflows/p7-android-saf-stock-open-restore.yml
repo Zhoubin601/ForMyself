@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/p7-android-saf-stock-open-restore.yml'
       - 'docs/qa/kanata-continuous/p7/androidTest/**/KanataP7AuthenticatedReferenceStagingTest.java'
+      - 'docs/qa/kanata-continuous/p7/androidDebug/**/KanataP7SafDocumentsUiHost.java'
+      - 'android/app/src/main/java/**/KanataP7PickerReadSession.java'
   workflow_dispatch:
 
 permissions:

@@ -15,6 +15,7 @@ import android.provider.DocumentsContract;
 import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
+import androidx.lifecycle.Lifecycle;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -154,7 +155,10 @@ public final class KanataP7SyntheticSafStockOpenActionTest {
                         var host = hostRef.get();
                         assertTrue("Restore callback owner is no longer alive", host.ownerCurrent());
                         assertEquals("Expected one matching OPEN callback", 1, host.pickerCallbackCount());
+                        instrumentation.waitForIdleSync();
+                        var currentRead = host.claimPickerRead();
                         KanataP7AuthenticatedReferenceStagingTest.verifyGrantedReferenceRestore(target, fixture, selected, () -> {
+                            currentRead.assertCurrent();
                             if (!host.ownerCurrent() || host.pickerCallbackCount() != 1
                                     || target.checkUriPermission(selected, Process.myPid(), Process.myUid(), read)
                                         != PackageManager.PERMISSION_GRANTED) {
@@ -163,6 +167,11 @@ public final class KanataP7SyntheticSafStockOpenActionTest {
                         });
                         assertTrue("Restore callback owner was lost", host.ownerCurrent());
                         android.util.Log.i("P7SafDownloadsControl", "OPEN reference: 50 tables validated, installed, and reopened");
+                        scenario.moveToState(Lifecycle.State.STARTED);
+                        assertThrows(IOException.class, currentRead::assertCurrent);
+                        scenario.moveToState(Lifecycle.State.RESUMED);
+                        assertThrows(IOException.class, currentRead::assertCurrent);
+                        assertThrows(IOException.class, host::claimPickerRead);
                     }
                 } finally {
                     try {

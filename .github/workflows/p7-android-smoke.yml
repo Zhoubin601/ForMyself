@@ -90,6 +90,7 @@ jobs:
           bash ./gradlew --no-daemon --max-workers=2 -PkanataP7Synthetic=true
           :app:testDebugUnitTest --tests com.yubin.formyself.KanataSqliteActivationPolicyTest
           --tests com.yubin.formyself.KanataP7BoundedDocumentInputTest
+          --tests com.yubin.formyself.KanataP7PickerReadSessionTest
           --tests com.yubin.formyself.KanataKpb1PublicHeaderAdmissionTest
           --tests com.yubin.formyself.KanataKpb1FrameHeaderTest
           --tests com.yubin.formyself.KanataKpb1AuthenticatedFooterTest
