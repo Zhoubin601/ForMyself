@@ -73,7 +73,7 @@ public final class KanataP7FirstInstallPlugin extends Plugin {
     @PluginMethod public void status(PluginCall call) {
         submit(call, epoch -> {
             String nonce = nonce(call);
-            boolean eligible = KanataP7FirstGenerationPublisher.canInitialize(getContext());
+            boolean eligible = KanataP7FirstGenerationPublisher.canInitializeForStatus(getContext(), () -> requireCurrent(epoch));
             requireCurrent(epoch);
             call.resolve(new JSObject().put("nonce", nonce).put("eligible", eligible));
         });

@@ -21,19 +21,40 @@ final class KanataP7FirstGenerationPublisher {
     private KanataP7FirstGenerationPublisher() {}
 
     static boolean canInitialize(Context context) {
+        return observeInitialState(context) == null;
+    }
+
+    /** Eligibility only. Re-read the full inventory for a bounded Android preferences write window.
+     * A persistent backup, any other refusal, or a stale host still fails closed.
+     */
+    static boolean canInitializeForStatus(Context context, Runnable requireCurrent) throws InterruptedException {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            requireCurrent.run();
+            String issue = observeInitialState(context);
+            if (issue == null) return true;
+            if (!"P7_BOOTSTRAP_PREFS_BACKUP_PRESENT".equals(issue) || attempt == 2) return false;
+            Thread.sleep(120L);
+        }
+        return false;
+    }
+
+    private static String observeInitialState(Context context) {
         try {
             requireUninitialized(context, KanataDurableTxControl.defaultControlRoot(context));
-            return true;
+            return null;
         } catch (Exception refused) {
             String disposition = switch (refused.getMessage() == null ? "" : refused.getMessage()) {
                 case "P7_BOOTSTRAP_OLD_STORAGE_PRESENT" -> "P7_BOOTSTRAP_OLD_STORAGE_PRESENT";
+                case "P7_BOOTSTRAP_PREFS_BACKUP_PRESENT" -> "P7_BOOTSTRAP_PREFS_BACKUP_PRESENT";
+                case "P7_BOOTSTRAP_INVENTORY_UNVERIFIED" -> "P7_BOOTSTRAP_INVENTORY_UNVERIFIED";
+                case "P7_BOOTSTRAP_ROTATION_PENDING" -> "P7_BOOTSTRAP_ROTATION_PENDING";
                 case "P7_BOOTSTRAP_ROOT_EXISTS" -> "P7_BOOTSTRAP_ROOT_EXISTS";
                 case "P7_BOOTSTRAP_STATE_UNKNOWN" -> "P7_BOOTSTRAP_STATE_UNKNOWN";
                 default -> "P7_BOOTSTRAP_STATUS_UNVERIFIED";
             };
             // This publisher exists only in the P7 synthetic debug source set. Log only fixed outcomes.
             android.util.Log.w("KanataP7Install", disposition);
-            return false;
+            return disposition;
         }
     }
 
@@ -74,7 +95,13 @@ final class KanataP7FirstGenerationPublisher {
     }
 
     private static void requireUninitialized(Context context, File root) throws Exception {
-        require(KanataSqlitePlugin.isP7LegacyAndRecoveryInventoryClean(context), "P7_BOOTSTRAP_OLD_STORAGE_PRESENT");
+        switch (KanataSqlitePlugin.observeP7LegacyAndRecoveryInventory(context)) {
+            case CLEAN -> { }
+            case PREFERENCES_BACKUP_PRESENT -> throw new IllegalStateException("P7_BOOTSTRAP_PREFS_BACKUP_PRESENT");
+            case ROTATION_PENDING -> throw new IllegalStateException("P7_BOOTSTRAP_ROTATION_PENDING");
+            case LEGACY_PRESENT -> throw new IllegalStateException("P7_BOOTSTRAP_OLD_STORAGE_PRESENT");
+            case UNVERIFIED -> throw new IllegalStateException("P7_BOOTSTRAP_INVENTORY_UNVERIFIED");
+        }
         // Treat every existing type, including empty directories and symlinks, as a refusal.
         try {
             Files.readAttributes(root.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);

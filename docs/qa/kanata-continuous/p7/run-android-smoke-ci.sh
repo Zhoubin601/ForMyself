@@ -73,7 +73,7 @@ adb -s "$serial" install -t "$test_apk"
 collect_first_install_refusals() {
   # Only fixed codes already emitted by the isolated native plugin.
   adb -s "$serial" logcat -d -v raw -s KanataP7Install:W '*:S' 2>/dev/null \
-    | grep -E '^P7_(FIRST_INSTALL_(INACTIVE|BUSY|NOT_FRESH|BAD_CHALLENGE|REVOKED)|NONCE_INVALID|NATIVE_BOOTSTRAP_FAILED|BOOTSTRAP_(OLD_STORAGE_PRESENT|ROOT_EXISTS|STATE_UNKNOWN|STATUS_UNVERIFIED))$' \
+    | grep -E '^P7_(FIRST_INSTALL_(INACTIVE|BUSY|NOT_FRESH|BAD_CHALLENGE|REVOKED)|NONCE_INVALID|NATIVE_BOOTSTRAP_FAILED|BOOTSTRAP_(OLD_STORAGE_PRESENT|PREFS_BACKUP_PRESENT|INVENTORY_UNVERIFIED|ROTATION_PENDING|ROOT_EXISTS|STATE_UNKNOWN|STATUS_UNVERIFIED))$' \
     | sort | uniq -c | tee "$art/first-install-refusals.txt" || true
 }
 collect_cold_replay_diagnostic() {

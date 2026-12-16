@@ -1331,34 +1331,41 @@ public final class KanataSqlitePlugin extends Plugin {
         return exists(base) || exists(new File(base.getPath() + ".bak")) || exists(new File(base.getPath() + ".new"));
     }
 
+    enum P7LegacyInventoryState {
+        CLEAN, LEGACY_PRESENT, ROTATION_PENDING, PREFERENCES_BACKUP_PRESENT, UNVERIFIED
+    }
+
     static boolean isP7LegacyAndRecoveryInventoryClean(Context context) {
-        if (context == null) {
-            return false;
-        }
+        return observeP7LegacyAndRecoveryInventory(context) == P7LegacyInventoryState.CLEAN;
+    }
+
+    static P7LegacyInventoryState observeP7LegacyAndRecoveryInventory(Context context) {
+        if (context == null) return P7LegacyInventoryState.UNVERIFIED;
         try {
             File files = context.getFilesDir();
-            if (files == null) {
-                return false;
-            }
+            if (files == null) return P7LegacyInventoryState.UNVERIFIED;
             int parentMode = mode(new File(files, "formyself"));
             if (parentMode != 0) {
-                if (!OsConstants.S_ISDIR(parentMode)) {
-                    return false;
-                }
+                if (!OsConstants.S_ISDIR(parentMode)) return P7LegacyInventoryState.UNVERIFIED;
                 for (String path : new String[] {
                     "kanata-v1.enc", "kanata-v1.enc.bak", "kanata-v1.enc.tmp", "kanata-pages-v1",
                     "restore-v1.enc", "restore-v1.commit", "restore-v1.tmp",
                     "restore-v1.enc.commit", "restore-v1.enc.tmp",
                 }) {
-                    if (exists(new File(files, "formyself/" + path))) {
-                        return false;
-                    }
+                    if (exists(new File(files, "formyself/" + path))) return P7LegacyInventoryState.LEGACY_PRESENT;
                 }
             }
             verifyRecoveryPreferences(context);
-            return true;
+            return P7LegacyInventoryState.CLEAN;
+        } catch (Refusal failure) {
+            return switch (failure.code) {
+                case "LEGACY_PRESENT" -> P7LegacyInventoryState.LEGACY_PRESENT;
+                case "LEGACY_OR_ROTATION_PENDING" -> P7LegacyInventoryState.ROTATION_PENDING;
+                case "PREFERENCES_BACKUP_PRESENT" -> P7LegacyInventoryState.PREFERENCES_BACKUP_PRESENT;
+                default -> P7LegacyInventoryState.UNVERIFIED;
+            };
         } catch (Exception failure) {
-            return false;
+            return P7LegacyInventoryState.UNVERIFIED;
         }
     }
 
@@ -1423,7 +1430,7 @@ public final class KanataSqlitePlugin extends Plugin {
     // Presence alone is a refusal: P7 must not replay or erase cross-layer rotation state using
     // an older coordinator, including an orphaned prepared slot without a control record.
     static void verifyRecoveryPreferenceInventory(File preferences, boolean p7) throws Exception {
-        require(!exists(new File(preferences.getPath() + ".bak")), "STATE_UNKNOWN");
+        require(!exists(new File(preferences.getPath() + ".bak")), p7 ? "PREFERENCES_BACKUP_PRESENT" : "STATE_UNKNOWN");
         int fileMode = mode(preferences);
         if (fileMode == 0) return;
         require(OsConstants.S_ISREG(fileMode), "STATE_UNKNOWN");
