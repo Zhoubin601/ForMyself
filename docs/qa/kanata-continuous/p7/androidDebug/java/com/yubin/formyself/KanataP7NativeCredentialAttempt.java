@@ -66,6 +66,8 @@ final class KanataP7NativeCredentialAttempt implements AutoCloseable {
 
     Future<Outcome> result() { return result; }
 
+    void whenFinished(java.util.function.Consumer<Outcome> handler) { result.thenAccept(handler); }
+
     /** Borrowed from the dialog; copy only once and hand the copy directly to the worker. */
     void submit(char[] password) {
         synchronized (this) {

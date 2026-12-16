@@ -1514,11 +1514,12 @@ public class KanataP7CapacityOpenUiTest {
             if (!window.__p7RestorePreviewBridgeCheck) {
                 window.__p7RestorePreviewBridgeCheck = {done: false};
                 const probe = args => cap.nativePromise('KanataP7RestorePreview', 'probe', args);
-                Promise.all([probe({}), probe({ownerId: 'foreign'})]).then(([current, foreign]) => {
+                const malformed = cap.nativePromise('KanataP7RestorePreview', 'verifyReadOnly', {ownerId: 'foreign'});
+                Promise.all([probe({}), probe({ownerId: 'foreign'}), malformed]).then(([current, foreign, auth]) => {
                     const safe = (value, state) => value?.state === state && value.canCommit === false
                         && Object.keys(value).sort().join(',') === 'canCommit,state';
                     window.__p7RestorePreviewBridgeCheck.done = safe(current, 'NATIVE_REAUTHENTICATION_REQUIRED')
-                        && safe(foreign, 'UNAVAILABLE');
+                        && safe(foreign, 'UNAVAILABLE') && safe(auth, 'UNAVAILABLE');
                 }).catch(() => {});
             }
             return window.__p7RestorePreviewBridgeCheck.done;

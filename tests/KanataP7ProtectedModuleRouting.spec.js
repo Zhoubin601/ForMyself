@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   isPluginAvailable: vi.fn(),
   registerPlugin: vi.fn(),
   restorePreviewProbe: vi.fn(),
+  verifyRestoreReadOnly: vi.fn(),
   getAppInfo: vi.fn(),
   kanataModuleImport: vi.fn(),
   useKanataStore: vi.fn(),
@@ -42,7 +43,7 @@ vi.mock('@capacitor/core', () => ({
     isPluginAvailable: (...args) => mocks.isPluginAvailable(...args),
   },
   registerPlugin: (name, ...args) => name === 'KanataP7RestorePreview'
-    ? { probe: mocks.restorePreviewProbe }
+    ? { probe: mocks.restorePreviewProbe, verifyReadOnly: mocks.verifyRestoreReadOnly }
     : mocks.registerPlugin(name, ...args),
 }))
 
@@ -560,6 +561,7 @@ it('exact isolated settings request native status with no parameters and expose 
   mocks.restorePreviewProbe.mockReset()
     .mockResolvedValueOnce({ state: 'NATIVE_REAUTHENTICATION_REQUIRED', canCommit: false })
     .mockResolvedValueOnce({ state: 'NATIVE_REAUTHENTICATION_REQUIRED', canCommit: true })
+  mocks.verifyRestoreReadOnly.mockReset().mockResolvedValue({ state: 'VERIFIED_READ_ONLY', canCommit: false })
   const { default: SettingsView } = await import('../src/components/SettingsView.vue')
   const wrapper = mount(SettingsView)
   try {
@@ -572,6 +574,12 @@ it('exact isolated settings request native status with no parameters and expose 
     expect(wrapper.get('[role="status"]').attributes('data-test-result')).toBe('reauth')
     expect(wrapper.find('input[type="file"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="legacy-settings-mounted"]').exists()).toBe(false)
+    const verify = wrapper.get('[data-test="p7-verify-restore-identity"]')
+    expect(mocks.verifyRestoreReadOnly).not.toHaveBeenCalled()
+    await verify.trigger('click')
+    await flushPromises()
+    expect(mocks.verifyRestoreReadOnly.mock.calls).toEqual([[]])
+    expect(wrapper.get('[role="status"]').attributes('data-test-result')).toBe('verified')
     expect(wrapper.findAll('button')).toHaveLength(1)
     await check.trigger('click')
     await flushPromises()
@@ -579,6 +587,7 @@ it('exact isolated settings request native status with no parameters and expose 
   } finally {
     wrapper.unmount()
     mocks.restorePreviewProbe.mockReset()
+    mocks.verifyRestoreReadOnly.mockReset()
     mocks.isPluginAvailable.mockReset().mockReturnValue(false)
   }
 })

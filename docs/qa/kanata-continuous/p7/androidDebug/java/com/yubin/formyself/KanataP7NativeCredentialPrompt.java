@@ -23,7 +23,12 @@ final class KanataP7NativeCredentialPrompt {
 
     // Call only in the exact isolated fixture, from a resumed activity's main thread.
     static AlertDialog show(Activity activity, BorrowedCredential submit) {
+        return show(activity, submit, () -> {});
+    }
+
+    static AlertDialog show(Activity activity, BorrowedCredential submit, Runnable onAbandoned) {
         Objects.requireNonNull(submit);
+        Objects.requireNonNull(onAbandoned);
         if (Looper.myLooper() != Looper.getMainLooper() || activity == null
                 || !BuildConfig.DEBUG || !BuildConfig.KANATA_P7_SYNTHETIC || BuildConfig.KANATA_M2_SYNTHETIC
                 || !"com.yubin.formyself.p7qa".equals(activity.getPackageName())
@@ -49,12 +54,14 @@ final class KanataP7NativeCredentialPrompt {
         var app = activity.getApplication();
         class Owner implements Application.ActivityLifecycleCallbacks {
             boolean live = true;
+            boolean submitted;
             void close() {
                 if (!live) return;
                 live = false;
                 input.getText().clear();
                 app.unregisterActivityLifecycleCallbacks(this);
                 dialog.dismiss();
+                if (!submitted) onAbandoned.run();
             }
             @Override public void onActivityPaused(Activity a) { if (a == activity) close(); }
             @Override public void onActivityStopped(Activity a) { if (a == activity) close(); }
@@ -78,6 +85,7 @@ final class KanataP7NativeCredentialPrompt {
                 char[] borrowed = new char[editable.length()];
                 try {
                     TextUtils.getChars(editable, 0, editable.length(), borrowed, 0);
+                    owner.submitted = true;
                     owner.close();
                     // Callback borrows this array synchronously. No logging, IPC or saved state.
                     submit.submit(borrowed);

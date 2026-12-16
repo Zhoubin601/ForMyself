@@ -51,6 +51,22 @@ onMounted(async () => {
     if (!disposed) waiting.value = false
   }
 })
+async function verifyReadOnlyRestoreIdentity() {
+  if (!isolatedP7.value || probing.value || preview.value !== 'reauth') return
+  probing.value = true
+  try {
+    const result = await P7RestorePreview.verifyReadOnly()
+    if (!disposed) {
+      preview.value = result && Object.keys(result).sort().join(',') === 'canCommit,state'
+          && result.state === 'VERIFIED_READ_ONLY' && result.canCommit === false ? 'verified' : 'unavailable'
+    }
+  } catch {
+    if (!disposed) preview.value = 'unavailable'
+  } finally {
+    if (!disposed) probing.value = false
+  }
+}
+
 onBeforeUnmount(() => { disposed = true })
 </script>
 
@@ -61,8 +77,11 @@ onBeforeUnmount(() => { disposed = true })
     <button type="button" data-test="p7-check-restore-readiness" :disabled="probing" @click="checkRestoreReadiness">
       检查恢复条件
     </button>
+    <button v-if="preview === 'reauth'" type="button" data-test="p7-verify-restore-identity" :disabled="probing" @click="verifyReadOnlyRestoreIdentity">
+      在 Android 中验证身份
+    </button>
     <p role="status" :data-test-result="preview">
-      {{ preview === 'reauth' ? '当前库已验证，继续前需在原生界面重新认证。' : preview === 'unavailable' ? '当前环境无法开始隔离恢复。' : '仅检查原生状态。' }}
+      {{ preview === 'reauth' ? '当前库已验证，继续前需在原生界面重新认证。' : preview === 'verified' ? '身份已验证。当前仅完成只读预检。' : preview === 'unavailable' ? '当前环境无法开始隔离恢复。' : '仅检查原生状态。' }}
       不选择文件，不更改当前库。
     </p>
   </section>
