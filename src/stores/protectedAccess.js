@@ -11,12 +11,14 @@ export const createProtectedAccessStore = (baseRegistry = protectedModules, id =
   let p7Runtime
   let disposed = false
   const getP7Adapter = async () => {
-    if (disposed) throw new Error('P7_SQLITE_SESSION_UNAVAILABLE')
+    if (disposed) throw Object.assign(new Error('P7_SQLITE_SESSION_UNAVAILABLE'), { code: 'P7_SQLITE_SESSION_UNAVAILABLE' })
     const [{ createKanataP7SqliteChatStore }, { completeChat }, { createKanataP7FirstInstall }] = await Promise.all([
       import('../application/kanataP7SqliteChatStore.js'), import('../application/aiClient.js'),
       import('../application/kanataP7FirstInstall.js'),
-    ])
-    if (disposed) throw new Error('P7_SQLITE_SESSION_UNAVAILABLE')
+    ]).catch(() => {
+      throw Object.assign(new Error('P7_ADAPTER_IMPORT_FAILED'), { code: 'P7_ADAPTER_IMPORT_FAILED' })
+    })
+    if (disposed) throw Object.assign(new Error('P7_SQLITE_SESSION_UNAVAILABLE'), { code: 'P7_SQLITE_SESSION_UNAVAILABLE' })
     p7Runtime ??= createKanataP7SqliteChatStore({
       auth, access: { runOperation, ensureModule }, completion: completeChat,
       firstInstall: createKanataP7FirstInstall(),
@@ -128,7 +130,7 @@ export const createProtectedAccessStore = (baseRegistry = protectedModules, id =
           markAppPerformance(`kanata:p7:protected-failure:${module}:${loadStage}`)
         }
         if (module === 'chat' && p7Registry) {
-          const code = error && typeof error === 'object' && typeof error.code === 'string' && (error.code === 'KANATA_ENTRY_IDENTITY_UNAVAILABLE' || /^(KANATA_P7_|P7_SQLITE_|KANATA_SQLITE_)[A-Z0-9_]+$/.test(error.code)) ? error.code : 'P7_CHAT_LOAD_FAILED'
+          const code = error && typeof error === 'object' && typeof error.code === 'string' && (['KANATA_ENTRY_IDENTITY_UNAVAILABLE', 'P7_HANDSHAKE_TIMEOUT', 'P7_ADAPTER_IMPORT_FAILED', 'INVALID_P7_PROTECTED_RUNTIME'].includes(error.code) || /^(KANATA_P7_|P7_SQLITE_|KANATA_SQLITE_)[A-Z0-9_]+$/.test(error.code)) ? error.code : 'P7_CHAT_LOAD_FAILED'
           markAppPerformance(`kanata:p7:load-error:${code}`)
           if (code === 'KANATA_P7_FIRST_INSTALL_FAILED' && typeof error?.reason === 'string'
               && /^(NONCE_GENERATION_FAILED|NONCE_INVALID|STATUS_FAILED|BEGIN_FAILED|KDF_FAILED|KDF_OUTPUT_INVALID|COMMIT_FAILED)$/.test(error.reason)) {

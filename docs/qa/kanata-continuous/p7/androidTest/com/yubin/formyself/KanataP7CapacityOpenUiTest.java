@@ -656,7 +656,8 @@ public class KanataP7CapacityOpenUiTest {
                         'KANATA_P7_FIRST_INSTALL_FAILED', 'KANATA_P7_FIRST_INSTALL_UNAVAILABLE',
                         'KANATA_P7_FIRST_INSTALL_STALE', 'P7_SQLITE_AUTHORITY_UNAVAILABLE',
                         'KANATA_ENTRY_IDENTITY_UNAVAILABLE', 'KANATA_P7_RUNTIME_UNAVAILABLE',
-                        'P7_SQLITE_SESSION_UNAVAILABLE', 'KANATA_SQLITE_SESSION_CHANGED', 'P7_CHAT_LOAD_FAILED'
+                        'P7_SQLITE_SESSION_UNAVAILABLE', 'KANATA_SQLITE_SESSION_CHANGED', 'P7_CHAT_LOAD_FAILED',
+                        'P7_HANDSHAKE_TIMEOUT', 'P7_ADAPTER_IMPORT_FAILED', 'INVALID_P7_PROTECTED_RUNTIME'
                     ];
                     const has = mark => performance.getEntriesByName(mark, 'mark').length > 0;
                     const failure = ['passwords', 'chat'].flatMap(m =>
@@ -681,7 +682,7 @@ public class KanataP7CapacityOpenUiTest {
         String safe = "";
         try {
             String value = bits.get(2, TimeUnit.SECONDS);
-            if (value != null && value.matches("\\\"[01]{7}:(none|other|protected-load-failed|protected-save-failed|enrollment-rejected|unlock-rejected|protected-auth-prompt|protected-auth-choice):(none|(passwords|chat)-(resolve|read|ready-check|post-load)):(none|KANATA_P7_FIRST_INSTALL_(FAILED|UNAVAILABLE|STALE)|P7_SQLITE_(AUTHORITY|SESSION)_UNAVAILABLE|KANATA_ENTRY_IDENTITY_UNAVAILABLE|KANATA_P7_RUNTIME_UNAVAILABLE|KANATA_SQLITE_SESSION_CHANGED|P7_CHAT_LOAD_FAILED):(none|NONCE_GENERATION_FAILED|NONCE_INVALID|STATUS_FAILED|BEGIN_FAILED|KDF_FAILED|KDF_OUTPUT_INVALID|COMMIT_FAILED)\\\"")) safe = value.substring(1, value.length() - 1);
+            if (value != null && value.matches("\\\"[01]{7}:(none|other|protected-load-failed|protected-save-failed|enrollment-rejected|unlock-rejected|protected-auth-prompt|protected-auth-choice):(none|(passwords|chat)-(resolve|read|ready-check|post-load)):(none|KANATA_P7_FIRST_INSTALL_(FAILED|UNAVAILABLE|STALE)|P7_SQLITE_(AUTHORITY|SESSION)_UNAVAILABLE|KANATA_ENTRY_IDENTITY_UNAVAILABLE|KANATA_P7_RUNTIME_UNAVAILABLE|KANATA_SQLITE_SESSION_CHANGED|P7_CHAT_LOAD_FAILED|P7_HANDSHAKE_TIMEOUT|P7_ADAPTER_IMPORT_FAILED|INVALID_P7_PROTECTED_RUNTIME):(none|NONCE_GENERATION_FAILED|NONCE_INVALID|STATUS_FAILED|BEGIN_FAILED|KDF_FAILED|KDF_OUTPUT_INVALID|COMMIT_FAILED)\\\"")) safe = value.substring(1, value.length() - 1);
         } catch (java.util.concurrent.TimeoutException ignored) {
             // Do not obscure the original timeout.
         }
