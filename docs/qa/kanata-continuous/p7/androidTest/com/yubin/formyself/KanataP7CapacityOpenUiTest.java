@@ -1644,6 +1644,62 @@ public class KanataP7CapacityOpenUiTest {
         assertTrue(samePlugin.verifyP7RestoreReviewStoreContinuity(sameHost, before, fresh).get(5, TimeUnit.SECONDS));
         assertEquals(Integer.valueOf(1), samePlugin.observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
         runReplayStage("RESTORE_REVIEW_SAME_ACTIVITY_NEW_OWNER_NO_WRITE");
+        verifyRealPickerCancellationOnLiveHost(scenario, sameHost, samePlugin, fresh);
+    }
+
+    private static void verifyRealPickerCancellationOnLiveHost(ActivityScenario<MainActivity> scenario,
+            MainActivity host, KanataSqlitePlugin plugin,
+            KanataSqlitePlugin.P7RestoreReviewOwner prePickerOwner) throws Exception {
+        var instrument = InstrumentationRegistry.getInstrumentation();
+        var result = new AtomicReference<KanataP7MainHostPickerCancel>();
+        scenario.onActivity(activity -> {
+            assertSame(host, activity);
+            result.set(KanataP7MainHostPickerCancel.launch(activity));
+        });
+        var picker = result.get();
+        try {
+            assertTrue("stock system picker must become active", awaitSystemPicker(instrument, picker.packageName(), 10000L));
+            assertNull("picker background revokes the old SQLite authorization",
+                    plugin.recheckP7HostRestoreReviewOwner(host, prePickerOwner).get(5, TimeUnit.SECONDS));
+            instrument.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+            assertTrue("real Android cancellation must have no selected document",
+                    picker.cancelledWithoutSelection().get(10, TimeUnit.SECONDS));
+        } finally {
+            try {
+                if (awaitSystemPicker(instrument, picker.packageName(), 500L)) {
+                    instrument.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+                }
+            } finally {
+                instrument.runOnMainSync(picker::close);
+            }
+        }
+        scenario.onActivity(activity -> assertSame(host, activity));
+        assertNull("cancellation must not restore the revoked owner",
+                plugin.recheckP7HostRestoreReviewOwner(host, prePickerOwner).get(5, TimeUnit.SECONDS));
+        // Cancellation must leave durable admission READY.
+        var ctx = host.getApplicationContext();
+        var state = KanataDurableTxControl.probe(ctx, KanataDurableTxControl.effectiveControlRoot(ctx),
+                KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE, KanataDurableTxControl.FaultInjector.NONE);
+        assertEquals("READY", state.recoveryAction);
+        runReplayStage("RESTORE_REVIEW_MAIN_ACTIVITY_STOCK_PICKER_CANCEL_REVOKED");
+    }
+
+    private static boolean awaitSystemPicker(android.app.Instrumentation instrumentation, String packageName,
+            long timeoutMs) {
+        var ui = instrumentation.getUiAutomation();
+        long until = SystemClock.elapsedRealtime() + timeoutMs;
+        do {
+            var node = ui.getRootInActiveWindow();
+            if (node != null) {
+                try {
+                    if (node.getPackageName() != null && packageName.contentEquals(node.getPackageName())) return true;
+                } finally {
+                    node.recycle();
+                }
+            }
+            SystemClock.sleep(100L);
+        } while (SystemClock.elapsedRealtime() < until);
+        return false;
     }
 
     private static void verifyIsolatedSettingsRestorePreview(ActivityScenario<MainActivity> scenario) throws Exception {
