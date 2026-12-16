@@ -24,15 +24,7 @@ final class KanataP7PreviousReplayDatabaseVerifier {
         try (var lock = acquireControlLock(root)) {
             var state = probe(context, root, keys, FaultInjector.NONE);
             var head = state.headRecord;
-            if (!state.initialized || !state.blocked || !"BLOCKED_REPLAY_PREVIOUS".equals(state.recoveryAction)
-                    || state.installation == null || state.legacyInventory == null || !state.legacyInventory.clean
-                    || state.legacyInventory.orphanOrConflict || head == null || !STATE_DECISION.equals(head.state)
-                    || !DIR_PREVIOUS.equals(head.decisionDirection) || !ROTATION_TX_KIND.equals(head.kind)
-                    || !ROTATION_TX_SCOPE.equals(head.scope) || !head.abortOnly || !head.payloadId.isEmpty()
-                    || !head.ownerId.startsWith("native-") || !head.inputDigest.matches("[a-f0-9]{64}")
-                    || head.targetGeneration != null || head.previousGeneration == null || head.previousGeneration.absent
-                    || !head.activeGenerationId.equals(head.previousGeneration.generationId)
-                    || !head.participants.equals(List.of("auth", "passwords", "kanata-sqlite"))) return false;
+            if (!isBoundPreviousDecision(state)) return false;
             expected.requireMatch(head);
             var auth = KanataP7PersistedAuthProbe.observeVerifiedSlot(context, password);
             if (auth == null || !bindingCurrent(context, state, auth) || !writersFenced()) return false;
@@ -51,7 +43,21 @@ final class KanataP7PreviousReplayDatabaseVerifier {
         }
     }
 
-    private static boolean writersFenced() {
+    static boolean isBoundPreviousDecision(AuthoritativeState state) {
+        var head = state.headRecord;
+        if (!state.initialized || !state.blocked || !"BLOCKED_REPLAY_PREVIOUS".equals(state.recoveryAction)
+                    || state.installation == null || state.legacyInventory == null || !state.legacyInventory.clean
+                    || state.legacyInventory.orphanOrConflict || head == null || !STATE_DECISION.equals(head.state)
+                    || !DIR_PREVIOUS.equals(head.decisionDirection) || !ROTATION_TX_KIND.equals(head.kind)
+                    || !ROTATION_TX_SCOPE.equals(head.scope) || !head.abortOnly || !head.payloadId.isEmpty()
+                    || !head.ownerId.startsWith("native-") || !head.inputDigest.matches("[a-f0-9]{64}")
+                    || head.targetGeneration != null || head.previousGeneration == null || head.previousGeneration.absent
+                    || !head.activeGenerationId.equals(head.previousGeneration.generationId)
+                    || !head.participants.equals(List.of("auth", "passwords", "kanata-sqlite"))) return false;
+        return true;
+    }
+
+    static boolean writersFenced() {
         return KanataSqlitePlugin.getAdmissionState() == KanataSqlitePlugin.AdmissionState.CLOSED
                 && KanataSqlitePlugin.getActiveOperationCount() == 0 && KanataSqlitePlugin.getActiveConnectionCount() == 0
                 && KanataSqlitePlugin.getActiveTransactionCount() == 0
@@ -59,7 +65,7 @@ final class KanataP7PreviousReplayDatabaseVerifier {
                 && KanataDurableWriterCoordinator.getActiveLeaseCount() == 0;
     }
 
-    private static boolean bindingCurrent(Context context, AuthoritativeState current,
+    static boolean bindingCurrent(Context context, AuthoritativeState current,
             KanataP7PersistedAuthProbe.VerifiedSlotObservation auth) {
         return auth.stillCurrent() && current.headRecord.inputDigest.equals(KanataP7PreviousCredentialBinding.capture(
                 context, current.installation.installationId, current.headRecord.txnId));

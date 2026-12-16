@@ -121,6 +121,7 @@ public class KanataP7CapacityOpenUiTest {
             } finally {
                 java.util.Arrays.fill(wrong, '\0');
             }
+            assertFalse(KanataP7PreviousReplayFinalize.publishCleanupPending(context, old, expected));
             var missingReceipt = assertThrows(KanataDurableTxControl.TxControlException.class,
                     () -> KanataDurableTxControl.assertDecisionGenerationVerified(context, root, head, keys));
             assertEquals("FINALIZE_UNVERIFIED_GENERATION", missingReceipt.code);
@@ -135,6 +136,32 @@ public class KanataP7CapacityOpenUiTest {
                 var rechecked = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
                 assertEquals(head.recordDigest, rechecked.headRecord.recordDigest);
                 runReplayStage("UI_FENCES");
+                char[] badPassword = "Synthetic-P7-Not-The-Old-Password".toCharArray();
+                try {
+                    assertFalse(KanataP7PreviousReplayFinalize.publishCleanupPending(context, badPassword, expected));
+                    assertFalse(KanataP7PreviousReplayFinalize.publishCleanupPending(context, old, stale));
+                } finally {
+                    java.util.Arrays.fill(badPassword, '\0');
+                }
+                assertEquals(head.recordDigest, KanataDurableTxControl.probe(context, root, keys,
+                        KanataDurableTxControl.FaultInjector.NONE).headRecord.recordDigest);
+                runReplayStage("FINALIZE_PREVIOUS");
+                assertTrue(KanataP7PreviousReplayFinalize.publishCleanupPending(context, old, expected));
+                var pending = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+                assertTrue(pending.blocked);
+                assertEquals("BLOCKED_FINALIZED_CLEANUP_PENDING", pending.recoveryAction);
+                assertEquals(KanataDurableTxControl.STATE_FINALIZED, pending.headRecord.state);
+                assertEquals(KanataDurableTxControl.DIR_PREVIOUS, pending.headRecord.decisionDirection);
+                assertEquals(head.txnId, pending.headRecord.txnId);
+                assertEquals(head.sequence + 1, pending.headRecord.sequence);
+                assertEquals(head.inputDigest, pending.headRecord.inputDigest);
+                assertEquals(head.activeGenerationId, pending.headRecord.activeGenerationId);
+                assertEquals(head.participants, pending.headRecord.cleanupPendingParticipants);
+                assertTrue(pending.headRecord.cleanupCompletedParticipants.isEmpty());
+                assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
+                assertThrows(KanataDurableTxControl.TxControlException.class,
+                        () -> KanataDurableWriterCoordinator.acquireCredentialLease(context, root, "p7-qa-after-finalize"));
+                runReplayStage("CLEANUP_PENDING_FENCED");
             }
         } finally {
             java.util.Arrays.fill(old, '\0');
