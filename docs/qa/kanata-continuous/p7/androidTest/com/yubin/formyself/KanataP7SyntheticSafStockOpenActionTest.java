@@ -217,7 +217,7 @@ public final class KanataP7SyntheticSafStockOpenActionTest {
         }
     }
 
-    private static void activateExactDocumentOnce(UiAutomation ui, String pkg, String directoryName,
+    static void activateExactDocumentOnce(UiAutomation ui, String pkg, String directoryName,
             String filename) throws InterruptedException {
         long deadline = SystemClock.elapsedRealtime() + 20_000L;
         boolean directorySeen = false, titleSeen = false, drawerSeen = false, rowSeen = false;

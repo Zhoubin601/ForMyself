@@ -1644,7 +1644,101 @@ public class KanataP7CapacityOpenUiTest {
         assertTrue(samePlugin.verifyP7RestoreReviewStoreContinuity(sameHost, before, fresh).get(5, TimeUnit.SECONDS));
         assertEquals(Integer.valueOf(1), samePlugin.observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
         runReplayStage("RESTORE_REVIEW_SAME_ACTIVITY_NEW_OWNER_NO_WRITE");
-        verifyRealPickerCancellationOnLiveHost(scenario, sameHost, samePlugin, fresh);
+        var afterOpen = verifyRealPickerFixtureOnLiveHost(scenario, sameHost, samePlugin, fresh, password);
+        verifyRealPickerCancellationOnLiveHost(scenario, sameHost, samePlugin, afterOpen);
+    }
+
+    private static KanataSqlitePlugin.P7RestoreReviewOwner verifyRealPickerFixtureOnLiveHost(
+            ActivityScenario<MainActivity> scenario, MainActivity host, KanataSqlitePlugin worker,
+            KanataSqlitePlugin.P7RestoreReviewOwner before, String password) throws Exception {
+        var instrumentation = InstrumentationRegistry.getInstrumentation();
+        var fixture = instrumentation.getContext();
+        var resolver = host.getContentResolver();
+        var downloads = android.os.Environment.DIRECTORY_DOWNLOADS;
+        String title = "p7-host-owned-" + UUID.randomUUID() + ".kpb1";
+        byte[] expected;
+        try (var source = fixture.getAssets().open("node_interop_populated.kpb1")) {
+            expected = source.readNBytes(65537);
+            assertTrue(expected.length > 64 && expected.length <= 65536);
+            assertEquals(-1, source.read());
+        }
+        var values = new android.content.ContentValues();
+        values.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, title);
+        values.put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
+        values.put(android.provider.MediaStore.Downloads.RELATIVE_PATH, downloads + "/");
+        values.put(android.provider.MediaStore.Downloads.IS_PENDING, 1);
+        var seed = resolver.insert(android.provider.MediaStore.Downloads.getContentUri(
+                android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
+        assertNotNull(seed);
+        var holder = new AtomicReference<KanataP7MainHostPickerCancel>();
+        var ui = instrumentation.getUiAutomation();
+        var service = ui.getServiceInfo();
+        int priorFlags = service.flags;
+        try {
+            try (var out = resolver.openOutputStream(seed, "w")) {
+                assertNotNull(out);
+                out.write(expected);
+            }
+            var published = new android.content.ContentValues();
+            published.put(android.provider.MediaStore.Downloads.IS_PENDING, 0);
+            assertEquals(1, resolver.update(seed, published, null, null));
+            String authority = "com.android.providers.downloads.documents";
+            var media = android.provider.DocumentsContract.buildDocumentUri(authority,
+                    "msf:" + android.content.ContentUris.parseId(seed));
+            var raw = android.provider.DocumentsContract.buildDocumentUri(authority,
+                    "raw:" + new java.io.File(android.os.Environment.getExternalStoragePublicDirectory(downloads), title));
+            for (var candidate : new android.net.Uri[] {media, raw}) {
+                assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED, host.checkUriPermission(candidate,
+                        android.os.Process.myPid(), android.os.Process.myUid(), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION));
+            }
+            awaitAction(scenario, "navigate before real picker", """
+                const menu = document.querySelector('button[aria-label="打开导航菜单"]');
+                if (!menu || !visible(menu) || menu.disabled) return false;
+                menu.click();
+                return true;
+                """);
+            awaitAction(scenario, "select general settings before real picker", """
+                const drawer = document.querySelector('aside.drawer.open[aria-label="主导航"]');
+                const entry = [...(drawer?.querySelectorAll('[role=button]') ?? [])]
+                    .find(n => visible(n) && n.querySelector('.drawer-item-label')?.textContent.trim() === '通用配置');
+                if (!entry || entry.getAttribute('aria-disabled') === 'true') return false;
+                entry.click();
+                return true;
+                """);
+            scenario.onActivity(activity -> {
+                assertSame(host, activity);
+                holder.set(KanataP7MainHostPickerCancel.launchForFixture(activity));
+            });
+            var picker = holder.get();
+            service.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+            ui.setServiceInfo(service);
+            KanataP7SyntheticSafStockOpenActionTest.activateExactDocumentOnce(ui, picker.packageName(), "Downloads", title);
+            assertTrue(picker.selectedNativeDocument().get(15, TimeUnit.SECONDS));
+            assertNull(worker.recheckP7HostRestoreReviewOwner(host, before).get(5, TimeUnit.SECONDS));
+            assertFalse(picker.verifyFixtureAfterReauth(worker, before, before, media, raw, expected));
+            openKanataFromRestoreSettings(scenario, password, "after selecting real system document");
+            var fresh = verifyRestoreReviewOwner(host, worker, password);
+            assertTrue(picker.verifyFixtureAfterReauth(worker, before, fresh, media, raw, expected));
+            assertFalse(picker.verifyFixtureAfterReauth(worker, before, fresh, media, raw, expected));
+            assertEquals(Integer.valueOf(1), worker.observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
+            runReplayStage("RESTORE_REVIEW_MAIN_ACTIVITY_REAL_GRANT_AFTER_FRESH_OWNER");
+            return fresh;
+        } finally {
+            try {
+                var picker = holder.get();
+                if (picker != null) {
+                    if (awaitSystemPicker(instrumentation, picker.packageName(), 500L)) {
+                        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+                    }
+                    instrumentation.runOnMainSync(picker::close);
+                }
+            } finally {
+                service.flags = priorFlags;
+                ui.setServiceInfo(service);
+                resolver.delete(seed, null, null);
+                java.util.Arrays.fill(expected, (byte) 0);
+            }
+        }
     }
 
     private static void verifyRealPickerCancellationOnLiveHost(ActivityScenario<MainActivity> scenario,
