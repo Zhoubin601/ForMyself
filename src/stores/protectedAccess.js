@@ -102,16 +102,20 @@ export const createProtectedAccessStore = (baseRegistry = protectedModules, id =
       if (session !== auth.sessionRevision || !authenticated.value) return false
       status[module] = 'loading'
       markAppPerformance(`protected:${module}:start`)
+      let loadStage = 'resolve'
       try {
         const target = await runtime(module)
         if (session !== auth.sessionRevision) return false
+        loadStage = 'read'
         await target.load(auth.savedMasterPwd)
         if (session !== auth.sessionRevision) return false
+        loadStage = 'ready-check'
         if (target.loadError || !target.isDataLoaded) throw new Error('PROTECTED_DATA_LOAD_FAILED')
         status[module] = 'ready'
         if (Object.values(stores).every(target => !target.saveError)) releaseError.value = ''
         markAppPerformance(`protected:${module}:ready`)
         measureAppPerformance(`protected:${module}:load`, `protected:${module}:start`, `protected:${module}:ready`)
+        loadStage = 'post-load'
         if (registry.ids.every(id => status[id] === 'ready')
             && (typeof registry.allowsLegacyMigration !== 'function' || await registry.allowsLegacyMigration())
             && session === auth.sessionRevision && authenticated.value) {
@@ -119,6 +123,10 @@ export const createProtectedAccessStore = (baseRegistry = protectedModules, id =
         }
         return session === auth.sessionRevision
       } catch (error) {
+        // Only fixed participants and phases; never record the exception or user data.
+        if (p7Registry && (module === 'chat' || module === 'passwords')) {
+          markAppPerformance(`kanata:p7:protected-failure:${module}:${loadStage}`)
+        }
         if (module === 'chat' && p7Registry) {
           const code = error && typeof error === 'object' && typeof error.code === 'string' && (error.code === 'KANATA_ENTRY_IDENTITY_UNAVAILABLE' || /^(KANATA_P7_|P7_SQLITE_|KANATA_SQLITE_)[A-Z0-9_]+$/.test(error.code)) ? error.code : 'P7_CHAT_LOAD_FAILED'
           markAppPerformance(`kanata:p7:load-error:${code}`)

@@ -598,6 +598,17 @@ public class KanataP7CapacityOpenUiTest {
                     ]);
                     const title = dialogs[0]?.querySelector('h2')?.textContent.trim();
                     const modal = dialogs.length ? (approved.get(title) ?? 'other') : 'none';
+                    const codes = [
+                        'KANATA_P7_FIRST_INSTALL_FAILED', 'KANATA_P7_FIRST_INSTALL_UNAVAILABLE',
+                        'KANATA_P7_FIRST_INSTALL_STALE', 'P7_SQLITE_AUTHORITY_UNAVAILABLE',
+                        'KANATA_ENTRY_IDENTITY_UNAVAILABLE', 'KANATA_P7_RUNTIME_UNAVAILABLE',
+                        'P7_SQLITE_SESSION_UNAVAILABLE', 'KANATA_SQLITE_SESSION_CHANGED', 'P7_CHAT_LOAD_FAILED'
+                    ];
+                    const has = mark => performance.getEntriesByName(mark, 'mark').length > 0;
+                    const failure = ['passwords', 'chat'].flatMap(m =>
+                        ['resolve', 'read', 'ready-check', 'post-load'].map(s => m + '-' + s))
+                        .find(s => has('kanata:p7:protected-failure:' + s.replace(/-/, ':'))) ?? 'none';
+                    const code = codes.find(c => has('kanata:p7:load-error:' + c)) ?? 'none';
                     return [
                         Boolean(performance.getEntriesByName('kanata:p7:boot:p7-fresh', 'mark').length),
                         Boolean(performance.getEntriesByName('kanata:p7:boot:blocked', 'mark').length),
@@ -606,14 +617,14 @@ public class KanataP7CapacityOpenUiTest {
                         visible(view),
                         view?.getAttribute('aria-busy') === 'true',
                         dialogs.length !== 0
-                    ].map(v => v ? '1' : '0').join('') + ':' + modal;
+                    ].map(v => v ? '1' : '0').join('') + ':' + modal + ':' + failure + ':' + code;
                 })()
                 """, bits::complete);
         });
         String safe = "";
         try {
             String value = bits.get(2, TimeUnit.SECONDS);
-            if (value != null && value.matches("\\\"[01]{7}:(none|other|protected-load-failed|protected-save-failed|enrollment-rejected|unlock-rejected|protected-auth-prompt|protected-auth-choice)\\\"")) safe = value.substring(1, value.length() - 1);
+            if (value != null && value.matches("\\\"[01]{7}:(none|other|protected-load-failed|protected-save-failed|enrollment-rejected|unlock-rejected|protected-auth-prompt|protected-auth-choice):(none|(passwords|chat)-(resolve|read|ready-check|post-load)):(none|KANATA_P7_FIRST_INSTALL_(FAILED|UNAVAILABLE|STALE)|P7_SQLITE_(AUTHORITY|SESSION)_UNAVAILABLE|KANATA_ENTRY_IDENTITY_UNAVAILABLE|KANATA_P7_RUNTIME_UNAVAILABLE|KANATA_SQLITE_SESSION_CHANGED|P7_CHAT_LOAD_FAILED)\\\"")) safe = value.substring(1, value.length() - 1);
         } catch (java.util.concurrent.TimeoutException ignored) {
             // Do not obscure the original timeout.
         }
