@@ -5,6 +5,7 @@ import { KANATA_P7_QA_PACKAGE_ID, resolveKanataChatEntryIdentity } from '../plat
 import { isExactKanataP7Identity, createKanataP7ProtectedChatAdapter } from './kanataP7ProtectedChatRuntime.js'
 import { createKanataSqliteCandidate } from './kanataSqliteCandidate.js'
 import { createKanataSqliteChatRuntime } from './kanataSqliteChatRuntime.js'
+import { retryP7ReadOnlyHandshake } from './p7ReadOnlyHandshakeRetry.js'
 
 const native = /** @type {{handshake(input: {nonce: string}): Promise<Record<string, unknown>>}} */ (
   registerPlugin('KanataRuntimeCapability')
@@ -17,6 +18,10 @@ function failure(code) {
 
 async function probeAuthority() {
   if (Capacitor.getPlatform() !== 'android' || !Capacitor.isPluginAvailable('KanataRuntimeCapability')) return false
+  return retryP7ReadOnlyHandshake(observeAuthorityOnce)
+}
+
+async function observeAuthorityOnce() {
   const nonce = 'p7-' + crypto.randomUUID()
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer

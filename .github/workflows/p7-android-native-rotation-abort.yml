@@ -5,6 +5,8 @@ on:
     branches: [Kanata]
     paths:
       - '.github/workflows/p7-android-native-rotation-abort.yml'
+      - 'src/application/kanataP7SqliteChatStore.js'
+      - 'src/application/p7ReadOnlyHandshakeRetry.js'
       - 'docs/qa/kanata-continuous/p7/run-android-smoke-ci.sh'
       - '.github/workflows/p7-android-smoke.yml'
       - 'android/app/src/main/java/com/yubin/formyself/KanataSqlitePlugin.java'
