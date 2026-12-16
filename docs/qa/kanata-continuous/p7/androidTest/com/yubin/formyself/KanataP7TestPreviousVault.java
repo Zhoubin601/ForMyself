@@ -19,8 +19,13 @@ import static org.junit.Assert.*;
 final class KanataP7TestPreviousVault {
     private static final String RECORDS = "my_password_vault_encrypted";
     private static final String CATEGORIES = "my_password_vault_categories_encrypted";
-    private static final String SAMPLE_RECORD = "[{\"id\":\"p7-previous-vault\",\"title\":\"synthetic\"}]";
-    private static final String SAMPLE_CATEGORIES = "[\"synthetic\"]";
+    private static final String TARGET_RECORDS = "my_password_vault_encrypted_target_v1";
+    private static final String TARGET_CATEGORIES = "my_password_vault_categories_encrypted_target_v1";
+    private static final String EMPTY_INSTALL_CATEGORIES = "[\"社交\",\"工作\",\"学习\",\"财务\",\"购物\",\"娱乐\",\"未分类\"]";
+    private static final String SAMPLE_RECORD = "[{\"id\":\"p7-previous-vault\",\"appName\":\"synthetic\","
+            + "\"account\":\"test-only\",\"password\":\"synthetic-fixture\",\"category\":\"synthetic\","
+            + "\"favorite\":false,\"extraFields\":[]}]";
+    private static final String SAMPLE_CATEGORIES = "[\"synthetic\",\"未分类\"]";
     private static final byte[] MAGIC = "Salted__".getBytes(StandardCharsets.US_ASCII);
     record Binding(String records, String categories) {}
 
@@ -33,12 +38,17 @@ final class KanataP7TestPreviousVault {
     static Binding seed(Context context, File root, String password) throws Exception {
         var store = prefs(context);
         try (var admitted = KanataDurableWriterCoordinator.acquireCredentialLease(context, root, "p7-qa-seed-vault")) {
-            assertFalse("Refusing preexisting fixture", store.contains(RECORDS) || store.contains(CATEGORIES));
+            assertNoTargets(store);
+            requireFreshSlot(store, RECORDS, password, "[]");
+            // First-launch Vault initialization can persist the built-in category list even with no records.
+            requireFreshSlot(store, CATEGORIES, password, EMPTY_INSTALL_CATEGORIES);
             String records = wrap(SAMPLE_RECORD, password);
             String categories = wrap(SAMPLE_CATEGORIES, password);
             assertTrue(store.edit().putString(RECORDS, records).putString(CATEGORIES, categories).commit());
-            return new Binding(KanataDurableTxControl.sha256Hex(records.getBytes(StandardCharsets.UTF_8)),
+            var expected = new Binding(KanataDurableTxControl.sha256Hex(records.getBytes(StandardCharsets.UTF_8)),
                     KanataDurableTxControl.sha256Hex(categories.getBytes(StandardCharsets.UTF_8)));
+            verify(context, password, expected);
+            return expected;
         }
     }
 
@@ -52,8 +62,23 @@ final class KanataP7TestPreviousVault {
         assertEquals(expected.categories(), KanataDurableTxControl.sha256Hex(categories.getBytes(StandardCharsets.UTF_8)));
         assertEquals(SAMPLE_RECORD, unwrap(records, password));
         assertEquals(SAMPLE_CATEGORIES, unwrap(categories, password));
-        assertFalse(store.contains("my_password_vault_encrypted_target_v1"));
-        assertFalse(store.contains("my_password_vault_categories_encrypted_target_v1"));
+        assertNoTargets(store);
+    }
+
+    private static void assertNoTargets(SharedPreferences store) {
+        assertFalse("Refusing preexisting rotation target", store.contains(TARGET_RECORDS) || store.contains(TARGET_CATEGORIES));
+    }
+
+    private static void requireFreshSlot(SharedPreferences store, String key, String password, String expected) {
+        if (!store.contains(key)) return;
+        boolean pristine;
+        try {
+            String value = store.getString(key, null);
+            pristine = value != null && expected.equals(unwrap(value, password));
+        } catch (Exception | AssertionError e) {
+            pristine = false;
+        }
+        assertTrue(key.equals(RECORDS) ? "Unexpected initial Vault records" : "Unexpected initial Vault categories", pristine);
     }
 
     // The fixture binding is only evidence to the test; never used as a durable transaction receipt.
