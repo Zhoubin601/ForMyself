@@ -25,18 +25,27 @@ public class KanataP7CapacityOpenUiTest {
     private static final String PACKAGE = "com.yubin.formyself.p7qa";
 
     @Test public void observesLiveCapacityAndVerifiesSnapshotDuringSend() throws Exception {
-        exerciseLiveApp(false, false);
+        exerciseLiveApp(false, false, false);
     }
 
     @Test public void drainsBothLiveWriterGatesOnlyAfterReauthentication() throws Exception {
-        exerciseLiveApp(true, false);
+        exerciseLiveApp(true, false, false);
     }
 
     @Test public void stoppingActivityDuringDrainRefusesCompletionWithoutChangingReady() throws Exception {
-        exerciseLiveApp(true, true);
+        exerciseLiveApp(true, true, false);
     }
 
-    private static void exerciseLiveApp(boolean maintenance, boolean stopDuringDrain) throws Exception {
+    @Test public void nativeProofAndDrainPublishOnlyDurableRotationGate() throws Exception {
+        exerciseLiveApp(true, false, true);
+    }
+
+    @Test public void stoppingLiveHostBeforeGateKeepsAuthoritativeReady() throws Exception {
+        exerciseLiveApp(true, true, true);
+    }
+
+    private static void exerciseLiveApp(boolean maintenance, boolean stopDuringDrain, boolean persistGate)
+            throws Exception {
         var instrumentation = InstrumentationRegistry.getInstrumentation();
         var context = instrumentation.getTargetContext();
         assertEquals(34, Build.VERSION.SDK_INT);
@@ -91,7 +100,7 @@ public class KanataP7CapacityOpenUiTest {
             var host = new AtomicReference<MainActivity>();
             scenario.onActivity(host::set);
             if (maintenance) {
-                verifyAuthenticatedMaintenanceDrain(scenario, host.get(), plugin.get(), password, stopDuringDrain);
+                verifyAuthenticatedMaintenanceDrain(scenario, host.get(), plugin.get(), password, stopDuringDrain, persistGate);
                 return;
             }
             verifyNativePromptAgainstOpenWorker(scenario, host.get(), plugin.get(), password);
@@ -144,7 +153,7 @@ public class KanataP7CapacityOpenUiTest {
     }
 
     private static void verifyAuthenticatedMaintenanceDrain(ActivityScenario<MainActivity> scenario,
-            MainActivity host, KanataSqlitePlugin plugin, String fixturePassword, boolean stopDuringDrain)
+            MainActivity host, KanataSqlitePlugin plugin, String fixturePassword, boolean stopDuringDrain, boolean persistGate)
             throws Exception {
         var offer = plugin.beginP7HostReauthentication(host).get(5, TimeUnit.SECONDS);
         assertNotNull(offer);
@@ -165,7 +174,8 @@ public class KanataP7CapacityOpenUiTest {
             java.util.concurrent.CompletableFuture<Boolean> drain;
             try (var heldWriter = KanataDurableWriterCoordinator.acquireCredentialLease(
                     ctx, root, "p7-qa-drain-held-credential")) {
-                drain = plugin.rehearseP7MaintenanceDrain(host, offer, key, auth);
+                drain = persistGate ? plugin.beginP7SyntheticRotationGate(host, offer, key, auth)
+                    : plugin.rehearseP7MaintenanceDrain(host, offer, key, auth);
                 long until = android.os.SystemClock.elapsedRealtime() + 5000;
                 while (KanataDurableWriterCoordinator.getAdmissionState()
                         == KanataDurableWriterCoordinator.AdmissionState.OPEN
@@ -190,9 +200,24 @@ public class KanataP7CapacityOpenUiTest {
             var after = KanataDurableTxControl.probe(ctx, root,
                     KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
                     KanataDurableTxControl.FaultInjector.NONE);
-            assertEquals("READY", after.recoveryAction);
-            assertEquals(previous.headRecord.sequence, after.headRecord.sequence);
-            assertEquals(previous.headRecord.recordDigest, after.headRecord.recordDigest);
+            assertTrue("Current persisted Auth remains unchanged", auth.stillCurrent());
+            if (persistGate && !stopDuringDrain) {
+                assertEquals("BLOCKED_ABORT_GATE", after.recoveryAction);
+                assertTrue(after.blocked);
+                assertEquals(KanataDurableTxControl.STATE_GATE, after.headRecord.state);
+                assertEquals(KanataDurableTxControl.DIR_NONE, after.headRecord.decisionDirection);
+                assertEquals(previous.headRecord.sequence + 1L, after.headRecord.sequence);
+                assertEquals(previous.headRecord.activeGenerationId, after.headRecord.activeGenerationId);
+                assertEquals(java.util.List.of("auth", "passwords", "kanata-sqlite"), after.headRecord.participants);
+                assertTrue(after.headRecord.ownerId.startsWith("native-"));
+                assertTrue(after.headRecord.payloadId.isEmpty());
+                assertNull(after.headRecord.targetGeneration);
+                assertFalse(plugin.beginP7SyntheticRotationGate(host, offer, key, auth).get(5, TimeUnit.SECONDS));
+            } else {
+                assertEquals("READY", after.recoveryAction);
+                assertEquals(previous.headRecord.sequence, after.headRecord.sequence);
+                assertEquals(previous.headRecord.recordDigest, after.headRecord.recordDigest);
+            }
             assertEquals(KanataSqlitePlugin.AdmissionState.CLOSED, KanataSqlitePlugin.getAdmissionState());
             assertEquals(KanataDurableWriterCoordinator.AdmissionState.CLOSED,
                     KanataDurableWriterCoordinator.getAdmissionState());

@@ -2358,7 +2358,8 @@ public final class KanataSqlitePlugin extends Plugin {
                 && auth.stillCurrent()).thenApply(Boolean.TRUE::equals);
     }
 
-    private record P7MaintenanceSource(File root, long sequence, String digest, long connectionEpoch) {}
+    private record P7MaintenanceSource(File root, long sequence, String digest, long connectionEpoch,
+            long lockDevice, long lockInode, String nativeOwnerId) {}
 
     /**
      * Isolated, native-only rehearsal: verify the current credential, then drain both real writer
@@ -2367,6 +2368,19 @@ public final class KanataSqlitePlugin extends Plugin {
     CompletableFuture<Boolean> rehearseP7MaintenanceDrain(MainActivity host,
             KanataP7CredentialBridgeAssembly.Offer offer, byte[] candidate,
             KanataP7PersistedAuthProbe.VerifiedSlotObservation auth) {
+        return finishP7Maintenance(host, offer, candidate, auth, false);
+    }
+
+    /** Isolated native-only start. Writes only GATE, not a new credential or a write capability. */
+    CompletableFuture<Boolean> beginP7SyntheticRotationGate(MainActivity host,
+            KanataP7CredentialBridgeAssembly.Offer offer, byte[] candidate,
+            KanataP7PersistedAuthProbe.VerifiedSlotObservation auth) {
+        return finishP7Maintenance(host, offer, candidate, auth, true);
+    }
+
+    private CompletableFuture<Boolean> finishP7Maintenance(MainActivity host,
+            KanataP7CredentialBridgeAssembly.Offer offer, byte[] candidate,
+            KanataP7PersistedAuthProbe.VerifiedSlotObservation auth, boolean persistGate) {
         if (!p7WorkerHostCurrent(host) || offer == null || auth == null
                 || candidate == null || candidate.length != 32) {
             return CompletableFuture.completedFuture(false);
@@ -2380,7 +2394,9 @@ public final class KanataSqlitePlugin extends Plugin {
                             offer.request(), offer.challengeId(), owned).verified()
                     || !auth.stillCurrent()) return null;
             var head = frame.head().headRecord;
-            return new P7MaintenanceSource(frame.root(), head.sequence, head.recordDigest, frame.epoch());
+            var nativeBinding = offer.request().binding();
+            return new P7MaintenanceSource(frame.root(), head.sequence, head.recordDigest, frame.epoch(),
+                    frame.controlLockDevice(), frame.controlLockInode(), nativeBinding.ownerId());
         }).thenApplyAsync(source -> {
             // dispatchP7HostProof releases the ordinary operation lease before completing its
             // future. This continuation must not run on the SQLite worker, where drain queues close.
@@ -2393,24 +2409,53 @@ public final class KanataSqlitePlugin extends Plugin {
                 KanataDurableWriterCoordinator.closeAdmission();
                 drainAndRevokeAllInstances();
                 KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
-                var state = KanataDurableTxControl.probe(appContext, source.root(),
-                        KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
-                        KanataDurableTxControl.FaultInjector.NONE);
-                return lifecycle == p7HostLifecycle.get() && p7WorkerHostCurrent(host)
-                        && auth.stillCurrent() && state.initialized && !state.blocked
-                        && "READY".equals(state.recoveryAction) && state.headRecord != null
-                        && state.headRecord.sequence == source.sequence()
-                        && source.digest().equals(state.headRecord.recordDigest)
-                        && getAdmissionState() == AdmissionState.CLOSED
-                        && getActiveOperationCount() == 0 && getActiveConnectionCount() == 0
-                        && getActiveTransactionCount() == 0
-                        && KanataDurableWriterCoordinator.getAdmissionState()
-                                == KanataDurableWriterCoordinator.AdmissionState.CLOSED
-                        && KanataDurableWriterCoordinator.getActiveLeaseCount() == 0;
+                var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+                try (var lock = KanataDurableTxControl.acquireControlLock(source.root())) {
+                    if (lock.dev != source.lockDevice() || lock.ino != source.lockInode()) return false;
+                    var state = KanataDurableTxControl.probe(appContext, source.root(), keys,
+                            KanataDurableTxControl.FaultInjector.NONE);
+                    if (!p7MaintenanceHostFenced(host, lifecycle, auth)
+                            || !state.initialized || state.blocked || !"READY".equals(state.recoveryAction)
+                            || state.headRecord == null || state.headRecord.sequence != source.sequence()
+                            || !source.digest().equals(state.headRecord.recordDigest)) return false;
+                    if (!persistGate) return true;
+
+                    var head = state.headRecord;
+                    var prior = KanataDurableTxControl.DIR_TARGET.equals(head.decisionDirection)
+                            ? head.targetGeneration : head.previousGeneration;
+                    if (prior == null || prior.absent || !prior.generationId.equals(head.activeGenerationId)
+                            || head.epoch == Long.MAX_VALUE) return false;
+                    var publicationGuard = new KanataDurableTxControl.FaultInjector() {
+                        @Override public void beforeRename(String label) throws IOException {
+                            if ("head".equals(label) && !p7MaintenanceHostFenced(host, lifecycle, auth)) {
+                                throw new IOException("P7_ROTATION_HOST_NO_LONGER_CURRENT");
+                            }
+                        }
+                    };
+                    // This is the verified connection's private native transaction principal, not a JS Auth ID.
+                    var gate = KanataDurableTxControl.compareAndSetTransition(appContext, source.root(),
+                            "txn-" + UUID.randomUUID(), source.nativeOwnerId(), head.epoch + 1L,
+                            source.sequence(), source.digest(), KanataDurableTxControl.STATE_GATE,
+                            KanataDurableTxControl.DIR_NONE, false, "", prior, null, head.activeGenerationId,
+                            "", "", "", KanataDurableTxControl.ROTATION_TX_KIND,
+                            KanataDurableTxControl.ROTATION_TX_SCOPE, java.util.List.of("auth", "passwords", "kanata-sqlite"),
+                            false, 0L, keys, publicationGuard);
+                    return KanataDurableTxControl.STATE_GATE.equals(gate.state);
+                }
             } catch (Exception | LinkageError refused) {
                 return false; // Do not reopen a partially drained process.
             }
         });
+    }
+
+    private boolean p7MaintenanceHostFenced(MainActivity host, long lifecycle,
+            KanataP7PersistedAuthProbe.VerifiedSlotObservation auth) {
+        return lifecycle == p7HostLifecycle.get() && p7WorkerHostCurrent(host) && auth.stillCurrent()
+                && getAdmissionState() == AdmissionState.CLOSED && getActiveOperationCount() == 0
+                && getActiveConnectionCount() == 0 && getActiveTransactionCount() == 0
+                && KanataDurableWriterCoordinator.getAdmissionState()
+                        == KanataDurableWriterCoordinator.AdmissionState.CLOSED
+                && KanataDurableWriterCoordinator.getActiveLeaseCount() == 0;
     }
 
     private boolean p7WorkerHostCurrent(MainActivity host) {
