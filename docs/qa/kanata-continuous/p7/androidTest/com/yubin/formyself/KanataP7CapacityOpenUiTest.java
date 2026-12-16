@@ -143,8 +143,8 @@ public class KanataP7CapacityOpenUiTest {
             if (kek != null) java.util.Arrays.fill(kek, (byte) 0);
             if (dek != null) java.util.Arrays.fill(dek, (byte) 0);
             if (rawKey != null) java.util.Arrays.fill(rawKey, (byte) 0);
-            try (var paths = java.nio.file.Files.list(dir)) {
-                for (var file : paths.toList()) java.nio.file.Files.delete(file);
+            try (var paths = java.nio.file.Files.newDirectoryStream(dir)) {
+                for (var file : paths) java.nio.file.Files.delete(file);
             } finally {
                 java.nio.file.Files.delete(dir);
             }
