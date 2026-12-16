@@ -178,6 +178,8 @@ public class KanataP7CapacityOpenUiTest {
             String password = coldCheckpoint ? COLD_FIXTURE_PASSWORD
                 : "Synthetic-P7-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
             awaitAction(scenario, "initial auth submit", """
+                if (!performance.getEntriesByName('kanata:p7:boot:p7-fresh', 'mark').length
+                    || performance.getEntriesByName('kanata:p7:boot:blocked', 'mark').length) return false;
                 const input = document.querySelector('input[type=password][placeholder="输入主密码"]');
                 const submit = [...document.querySelectorAll('button.lock-btn')]
                     .find(b => b.textContent.trim() === '初始化并进入' && visible(b) && !b.disabled);
@@ -532,6 +534,17 @@ public class KanataP7CapacityOpenUiTest {
                     if (location.origin !== 'https://localhost') return '';
                     const visible = n => Boolean(n?.getClientRects().length);
                     const view = document.querySelector('[data-test="kanata-p7-sqlite-view"]');
+                    const dialogs = [...document.querySelectorAll('[role=dialog]')].filter(visible);
+                    const approved = new Map([
+                        ['数据加载失败', 'protected-load-failed'],
+                        ['数据尚未保存', 'protected-save-failed'],
+                        ['主密码太短', 'enrollment-rejected'],
+                        ['暂时无法解锁', 'unlock-rejected'],
+                        ['安全验证', 'protected-auth-prompt'],
+                        ['验证身份', 'protected-auth-choice']
+                    ]);
+                    const title = dialogs[0]?.querySelector('h2')?.textContent.trim();
+                    const modal = dialogs.length ? (approved.get(title) ?? 'other') : 'none';
                     return [
                         Boolean(performance.getEntriesByName('kanata:p7:boot:p7-fresh', 'mark').length),
                         Boolean(performance.getEntriesByName('kanata:p7:boot:blocked', 'mark').length),
@@ -539,15 +552,15 @@ public class KanataP7CapacityOpenUiTest {
                         Boolean(document.querySelector('aside.drawer.open[aria-label="主导航"]')),
                         visible(view),
                         view?.getAttribute('aria-busy') === 'true',
-                        [...document.querySelectorAll('[role=dialog]')].some(visible)
-                    ].map(v => v ? '1' : '0').join('');
+                        dialogs.length !== 0
+                    ].map(v => v ? '1' : '0').join('') + ':' + modal;
                 })()
                 """, bits::complete);
         });
         String safe = "";
         try {
             String value = bits.get(2, TimeUnit.SECONDS);
-            if (value != null && value.matches("\\\"[01]{7}\\\"")) safe = value.substring(1, 8);
+            if (value != null && value.matches("\\\"[01]{7}:(none|other|protected-load-failed|protected-save-failed|enrollment-rejected|unlock-rejected|protected-auth-prompt|protected-auth-choice)\\\"")) safe = value.substring(1, value.length() - 1);
         } catch (java.util.concurrent.TimeoutException ignored) {
             // Do not obscure the original timeout.
         }
