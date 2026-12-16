@@ -607,6 +607,7 @@ public class KanataP7CapacityOpenUiTest {
             KanataP7TestPreviousVault.verify(context, COLD_FIXTURE_PASSWORD, vaultBinding);
             assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
             runReplayStage("COLD_GATE_COPY_REWRAP_VERIFIED");
+            verifyPreparedFromColdGateCandidate(context, root, gate, expected, old, next, prior, copy, trial);
         } finally {
             java.util.Arrays.fill(old, '\0');
             java.util.Arrays.fill(next, '\0');
@@ -619,6 +620,64 @@ public class KanataP7CapacityOpenUiTest {
                 java.nio.file.Files.delete(stage);
             }
         }
+    }
+
+    private static void verifyPreparedFromColdGateCandidate(Context context, java.io.File root,
+            KanataDurableTxControl.ControlRecord gate, KanataDurableTxControl.RotationHeadBinding expected,
+            char[] old, char[] next, KanataDurableTxControl.GenerationRegistration prior, java.io.File copy,
+            android.util.AtomicFile trial) throws Exception {
+        var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        var lease = KanataDurableTxControl.issueRecoveryCapability(context, root, gate.txnId, "kanata-sqlite",
+                KanataDurableTxControl.OP_EXCLUSIVE_TX_WRITE, gate.activeGenerationId, gate.ownerId, gate.epoch,
+                90000L, keys);
+        String auth = KanataP7StagedNativeRewrapTest.fixtureVerifier(next).toString();
+        String records = KanataP7TestPreviousVault.wrap(KanataP7TestPreviousVault.SAMPLE_RECORD, new String(next));
+        String cats = KanataP7TestPreviousVault.wrap(KanataP7TestPreviousVault.SAMPLE_CATEGORIES, new String(next));
+        var candidate = KanataP7UnpublishedRotationSummary.sealVerifiedCandidate(
+                context, lease, expected, old, next, auth, records, cats, keys);
+        String targetId = "gen-" + UUID.randomUUID();
+        assertTrue(KanataDurableTxControl.generationDir(root, targetId).mkdirs());
+        var targetDb = KanataDurableTxControl.generationDbFile(root, targetId);
+        var targetEnv = KanataDurableTxControl.generationEnvelopeFile(root, targetId);
+        java.nio.file.Files.copy(copy.toPath(), targetDb.toPath());
+        java.nio.file.Files.copy(trial.getBaseFile().toPath(), targetEnv.toPath());
+        var target = new KanataDurableTxControl.GenerationRegistration(targetId, false, "generations/" + targetId,
+                KanataDurableTxControl.sha256FileHex(targetDb), KanataDurableTxControl.sha256FileHex(targetEnv),
+                prior.schemaFingerprint, prior.cipherProfile, prior.kekBindingDomain, prior.datasetIdentity,
+                prior.totalBusinessRows, prior.tableCount);
+        KanataDurableTxControl.sealGenerationDirectory(root, target, KanataDurableTxControl.FaultInjector.NONE);
+        var incorrect = new KanataP7UnpublishedRotationSummary.SealedSummary(candidate.payloadId(), "0".repeat(64));
+        assertThrows(KanataDurableTxControl.TxControlException.class,
+                () -> KanataP7UnpublishedRotationSummary.prepareVerifiedCandidate(
+                        context, lease, expected, old, next, incorrect, target, keys));
+        expected.requireMatch(KanataDurableTxControl.probe(context, root, keys,
+                KanataDurableTxControl.FaultInjector.NONE).headRecord);
+        var prepared = KanataP7UnpublishedRotationSummary.prepareVerifiedCandidate(
+                context, lease, expected, old, next, candidate, target, keys);
+        var reread = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+        new KanataDurableTxControl.RotationHeadBinding(prepared).requireMatch(reread.headRecord);
+        assertEquals(KanataDurableTxControl.STATE_PREPARED, prepared.state);
+        assertEquals(KanataDurableTxControl.DIR_NONE, prepared.decisionDirection);
+        assertEquals("BLOCKED_ROLLBACK_PREPARED", reread.recoveryAction);
+        assertEquals(prior.generationId, prepared.activeGenerationId);
+        assertEquals(targetId, prepared.targetGeneration.generationId);
+        assertEquals(candidate.summaryDigest(), prepared.inputDigest);
+        assertNotEquals(candidate.payloadId(), prepared.payloadId);
+        byte[] payload = KanataDurableTxControl.readEncryptedPayload(context, root, prepared.payloadId, gate.txnId,
+                KanataP7UnpublishedRotationSummary.PREPARED_ROLE, targetId, keys,
+                KanataDurableTxControl.FaultInjector.NONE);
+        try {
+            assertTrue(prepared.inputDigest.equals(KanataDurableTxControl.sha256Hex(payload)));
+            var json = new org.json.JSONObject(new String(payload, java.nio.charset.StandardCharsets.UTF_8));
+            assertEquals(gate.inputDigest, json.getString("previousCredentialDigest"));
+            assertEquals(gate.recordDigest, json.getString("gateRecordDigest"));
+        } finally {
+            java.util.Arrays.fill(payload, (byte) 0);
+        }
+        assertEquals(gate.inputDigest, KanataP7PreviousCredentialBinding.capture(
+                context, reread.installation.installationId, gate.txnId));
+        assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
+        runReplayStage("PREPARED_TARGET_BOUND_OLD_STILL_ACTIVE");
     }
 
     private static void verifyOldAbort(Context context, java.io.File root, MainActivity host,

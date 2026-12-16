@@ -19,6 +19,7 @@ final class KanataP7UnpublishedRotationSummary {
     private static final int MAX_BYTES = 512;
     static final String CANDIDATE_ROLE = "p7-rotation-unpublished-credentials-v2";
     // A QA staging limit below the existing AEAD JSON envelope cap, not a release limit.
+    static final String PREPARED_ROLE = "p7-rotation-prepared-credentials-v2";
     private static final int MAX_CANDIDATE_BYTES = 128 * 1024;
     private static final int MAX_VAULT_SLOT_CHARS = 60 * 1024;
 
@@ -87,6 +88,95 @@ final class KanataP7UnpublishedRotationSummary {
             } finally {
                 Arrays.fill(raw, (byte) 0);
                 if (observed != null) Arrays.fill(observed, (byte) 0);
+            }
+        }
+    }
+
+    /**
+     * Internal isolated PREPARED transition. Retains the prior credential digest
+     * in the authenticated prepared payload and leaves the old generation active.
+     * Does not decide, apply, reopen writers, or expose either password.
+     */
+    static ControlRecord prepareVerifiedCandidate(Context context, RecoveryCapability capability,
+            RotationHeadBinding expected, char[] previousPassword, char[] targetPassword,
+            SealedSummary candidate, GenerationRegistration target, KeyBackend keys) throws Exception {
+        requireIdentity(context);
+        if (candidate == null || !digest(candidate.summaryDigest()) || target == null || target.absent) throw refused();
+        File root = effectiveControlRoot(context);
+        try (var lock = acquireControlLock(root)) {
+            var oldAuth = KanataP7PersistedAuthProbe.observeVerifiedSlot(context, previousPassword);
+            var gate = requireCurrentGate(context, root, capability, expected, oldAuth, keys);
+            var old = gate.previousGeneration;
+            if (old.generationId.equals(target.generationId)
+                    || !target.relativeDir.equals("generations/" + target.generationId)
+                    || !digest(old.dbSha256Hex) || !old.dbSha256Hex.equals(target.dbSha256Hex)
+                    || !digest(old.envelopeSha256Hex) || !digest(target.envelopeSha256Hex)
+                    || old.envelopeSha256Hex.equals(target.envelopeSha256Hex)
+                    || !old.schemaFingerprint.equals(target.schemaFingerprint)
+                    || !old.cipherProfile.equals(target.cipherProfile)
+                    || !old.kekBindingDomain.equals(target.kekBindingDomain)
+                    || !old.datasetIdentity.equals(target.datasetIdentity)
+                    || old.totalBusinessRows != target.totalBusinessRows
+                    || old.tableCount != target.tableCount) throw refused();
+
+            byte[] raw = readEncryptedPayload(context, root, candidate.payloadId(), gate.txnId, CANDIDATE_ROLE,
+                    gate.activeGenerationId, keys, FaultInjector.NONE);
+            byte[] readback = null;
+            try {
+                if (raw.length > MAX_CANDIDATE_BYTES || !candidate.summaryDigest().equals(sha256Hex(raw))) throw refused();
+                var staged = new JSONObject(new String(raw, StandardCharsets.UTF_8));
+                if (staged.length() != 6 || !Integer.valueOf(2).equals(staged.opt("version"))
+                        || !gate.recordDigest.equals(staged.opt("gateRecordDigest"))
+                        || !gate.inputDigest.equals(staged.opt("previousCredentialDigest"))
+                        || !(staged.opt("authVerifier") instanceof String verifier)
+                        || !(staged.opt("vaultRecords") instanceof String records)
+                        || !(staged.opt("vaultCategories") instanceof String categories)
+                        || records.length() > MAX_VAULT_SLOT_CHARS || categories.length() > MAX_VAULT_SLOT_CHARS
+                        || !KanataP7PersistedAuthProbe.verifyValue(verifier, targetPassword)
+                        || KanataP7PersistedAuthProbe.verifyValue(verifier, previousPassword)
+                        || !KanataP7PreviousVaultReplayProbe.sameCandidateContents(
+                                context, previousPassword, targetPassword, records, categories)) throw refused();
+                verifyGenerationMaterialsOnDisk(root, old);
+                verifyGenerationMaterialsOnDisk(root, target);
+                verifySameDek(root, old, target, previousPassword, targetPassword);
+                KanataP7PreviousReplayDatabaseVerifier.verifyReadOnlyCopy(context, root, target, targetPassword);
+                requireCurrentGate(context, root, capability, expected, oldAuth, keys);
+                // Re-encrypt the exact candidate under the target generation and a distinct role.
+                String payload = writeEncryptedPayload(context, root, gate.txnId, PREPARED_ROLE, target.generationId,
+                        raw, keys, FaultInjector.NONE);
+                readback = readEncryptedPayload(context, root, payload, gate.txnId, PREPARED_ROLE, target.generationId,
+                        keys, FaultInjector.NONE);
+                if (!java.security.MessageDigest.isEqual(raw, readback)) throw refused();
+                requireCurrentGate(context, root, capability, expected, oldAuth, keys);
+                verifyGenerationMaterialsOnDisk(root, old);
+                verifyGenerationMaterialsOnDisk(root, target);
+                return compareAndSetTransition(context, root, gate.txnId, gate.ownerId, gate.epoch, gate.sequence,
+                        gate.recordDigest, STATE_PREPARED, DIR_NONE, false, "", old, target, old.generationId,
+                        candidate.summaryDigest(), payload, "", null, null, null, false, 0L, keys, FaultInjector.NONE);
+            } finally {
+                Arrays.fill(raw, (byte) 0);
+                if (readback != null) Arrays.fill(readback, (byte) 0);
+            }
+        }
+    }
+
+    private static void verifySameDek(File root, GenerationRegistration previous, GenerationRegistration target,
+            char[] previousPassword, char[] targetPassword) throws Exception {
+        byte[] previousKek = null, targetKek = null, previousDek = null, targetDek = null;
+        try {
+            var old = KanataKeyEnvelope.readHeader(new android.util.AtomicFile(
+                    generationEnvelopeFile(root, previous.generationId)));
+            var next = KanataKeyEnvelope.readHeader(new android.util.AtomicFile(
+                    generationEnvelopeFile(root, target.generationId)));
+            if (old.getString("salt").equals(next.getString("salt"))) throw refused();
+            previousKek = KanataP7NativeCredentialKdf.derive(previousPassword, old.getString("salt"));
+            targetKek = KanataP7NativeCredentialKdf.derive(targetPassword, next.getString("salt"));
+            previousDek = KanataKeyEnvelope.unwrap(previousKek, old);
+            targetDek = KanataKeyEnvelope.unwrap(targetKek, next);
+            if (!java.security.MessageDigest.isEqual(previousDek, targetDek)) throw refused();
+        } finally {
+            for (byte[] value : new byte[][]{previousKek, targetKek, previousDek, targetDek}) {
+                if (value != null) Arrays.fill(value, (byte) 0);
             }
         }
     }

@@ -71,7 +71,7 @@ final class KanataP7PreviousReplayDatabaseVerifier {
                 context, current.installation.installationId, current.headRecord.txnId));
     }
 
-    private static void verifyReadOnlyCopy(Context context, File root, GenerationRegistration previous, char[] password)
+    static void verifyReadOnlyCopy(Context context, File root, GenerationRegistration previous, char[] password)
             throws Exception {
         File source = generationDbFile(root, previous.generationId);
         File envelope = generationEnvelopeFile(root, previous.generationId);
