@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   isNativePlatform: vi.fn(),
   isPluginAvailable: vi.fn(),
   registerPlugin: vi.fn(),
+  restorePreviewProbe: vi.fn(),
   getAppInfo: vi.fn(),
   kanataModuleImport: vi.fn(),
   useKanataStore: vi.fn(),
@@ -40,7 +41,9 @@ vi.mock('@capacitor/core', () => ({
     isNativePlatform: (...args) => mocks.isNativePlatform(...args),
     isPluginAvailable: (...args) => mocks.isPluginAvailable(...args),
   },
-  registerPlugin: (...args) => mocks.registerPlugin(...args),
+  registerPlugin: (name, ...args) => name === 'KanataP7RestorePreview'
+    ? { probe: mocks.restorePreviewProbe }
+    : mocks.registerPlugin(name, ...args),
 }))
 
 vi.mock('@capacitor/app', () => ({
@@ -541,8 +544,41 @@ it.each([
     await flushPromises()
     await nextTick()
     expect(wrapper.find('[data-test="legacy-settings-mounted"]').exists()).toBe(expected)
-    expect(wrapper.find('[data-test="settings-storage-boundary"]').exists()).toBe(!expected)
+    const isolated = platform === 'android' && native && packageId === KANATA_P7_QA_PACKAGE_ID
+    expect(wrapper.find('[data-test="settings-storage-boundary"]').exists()).toBe(!expected && !isolated)
+    expect(wrapper.find('[data-test="p7-settings-restore-preview"]').exists()).toBe(isolated)
   } finally {
     wrapper.unmount()
+  }
+})
+
+it('exact isolated settings request native status with no parameters and expose no file or restore action', async () => {
+  mocks.getPlatform.mockReturnValue('android')
+  mocks.isNativePlatform.mockReturnValue(true)
+  mocks.getAppInfo.mockResolvedValue({ id: KANATA_P7_QA_PACKAGE_ID })
+  mocks.isPluginAvailable.mockImplementation(name => name === 'KanataP7RestorePreview')
+  mocks.restorePreviewProbe.mockReset()
+    .mockResolvedValueOnce({ state: 'NATIVE_REAUTHENTICATION_REQUIRED', canCommit: false })
+    .mockResolvedValueOnce({ state: 'NATIVE_REAUTHENTICATION_REQUIRED', canCommit: true })
+  const { default: SettingsView } = await import('../src/components/SettingsView.vue')
+  const wrapper = mount(SettingsView)
+  try {
+    await flushPromises()
+    const check = wrapper.get('[data-test="p7-check-restore-readiness"]')
+    expect(mocks.restorePreviewProbe).not.toHaveBeenCalled()
+    await check.trigger('click')
+    await flushPromises()
+    expect(mocks.restorePreviewProbe.mock.calls).toEqual([[]])
+    expect(wrapper.get('[role="status"]').attributes('data-test-result')).toBe('reauth')
+    expect(wrapper.find('input[type="file"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="legacy-settings-mounted"]').exists()).toBe(false)
+    expect(wrapper.findAll('button')).toHaveLength(1)
+    await check.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role="status"]').attributes('data-test-result')).toBe('unavailable')
+  } finally {
+    wrapper.unmount()
+    mocks.restorePreviewProbe.mockReset()
+    mocks.isPluginAvailable.mockReset().mockReturnValue(false)
   }
 })
