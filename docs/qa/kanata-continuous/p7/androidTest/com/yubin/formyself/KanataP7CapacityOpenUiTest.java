@@ -57,6 +57,48 @@ public class KanataP7CapacityOpenUiTest {
         verifyColdRotationGate(true);
     }
 
+    @Test public void freshProcessPreservesDecidedPreviousUntilReplay() throws Exception {
+        var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals(34, Build.VERSION.SDK_INT);
+        assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        assertEquals(PACKAGE, context.getPackageName());
+        var checkpoint = new java.io.File(context.getCacheDir(), "p7-rotation-decision-cold-test");
+        assertTrue("Missing decided checkpoint", checkpoint.isFile());
+        char[] old = COLD_FIXTURE_PASSWORD.toCharArray();
+        try (var input = new java.io.DataInputStream(new java.io.FileInputStream(checkpoint));
+             var scenario = ActivityScenario.launch(MainActivity.class)) {
+            assertNotEquals("Expected a separate replay-start process", input.readInt(), android.os.Process.myPid());
+            var root = KanataDurableTxControl.effectiveControlRoot(context);
+            var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+            var state = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            assertTrue(state.blocked);
+            assertEquals("BLOCKED_REPLAY_PREVIOUS", state.recoveryAction);
+            var head = state.headRecord;
+            assertNotNull(head);
+            assertEquals(KanataDurableTxControl.STATE_DECISION, head.state);
+            assertEquals(KanataDurableTxControl.DIR_PREVIOUS, head.decisionDirection);
+            assertTrue(head.abortOnly);
+            assertNull(head.targetGeneration);
+            assertTrue(head.payloadId.isEmpty());
+            assertEquals(input.readLong(), head.sequence);
+            assertEquals(input.readUTF(), head.recordDigest);
+            assertEquals(input.readUTF(), head.activeGenerationId);
+            assertEquals(-1, input.read());
+            assertNotNull(KanataP7PersistedAuthProbe.observeVerifiedSlot(context, old));
+            KanataDurableTxControl.verifyGenerationMaterialsOnDisk(root, head.previousGeneration);
+            assertEquals(KanataSqlitePlugin.AdmissionState.CLOSED, KanataSqlitePlugin.getAdmissionState());
+            assertThrows(KanataDurableTxControl.TxControlException.class,
+                () -> KanataDurableWriterCoordinator.acquireCredentialLease(context, root, "p7-qa-before-replay"));
+            assertEquals(KanataDurableWriterCoordinator.AdmissionState.CLOSED,
+                KanataDurableWriterCoordinator.getAdmissionState());
+            var rechecked = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            assertEquals(head.recordDigest, rechecked.headRecord.recordDigest);
+        } finally {
+            java.util.Arrays.fill(old, '\0');
+            assertTrue("Owned decision checkpoint was not cleaned up", checkpoint.delete());
+        }
+    }
+
     private static void verifyColdRotationGate(boolean authenticateAbort) throws Exception {
         var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         assertEquals(34, Build.VERSION.SDK_INT);
@@ -153,6 +195,17 @@ public class KanataP7CapacityOpenUiTest {
             assertFalse(plugin.decideP7SyntheticAbortToPrevious(host, current).get(20, TimeUnit.SECONDS));
             assertThrows(KanataDurableTxControl.TxControlException.class,
                 () -> KanataDurableWriterCoordinator.acquireCredentialLease(context, root, "p7-qa-abort-decision"));
+            var checkpoint = new java.io.File(context.getCacheDir(), "p7-rotation-decision-cold-test");
+            assertTrue("Decision checkpoint must be new", checkpoint.createNewFile());
+            try (var file = new java.io.FileOutputStream(checkpoint);
+                 var output = new java.io.DataOutputStream(file)) {
+                output.writeInt(android.os.Process.myPid());
+                output.writeLong(decided.headRecord.sequence);
+                output.writeUTF(decided.headRecord.recordDigest);
+                output.writeUTF(decided.headRecord.activeGenerationId);
+                output.flush();
+                file.getFD().sync();
+            }
         } finally {
             java.util.Arrays.fill(wrong, '\0');
             java.util.Arrays.fill(current, '\0');

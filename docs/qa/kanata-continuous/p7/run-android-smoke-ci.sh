@@ -107,6 +107,11 @@ elif [[ "$mode" == --native-rotation-gate-restart || "$mode" == --native-rotatio
   [[ $status == 1 && -z "$pids" ]]
   if [[ "$mode" == --native-rotation-abort ]]; then
     run_instrumentation 'KanataP7CapacityOpenUiTest#freshProcessDecidesPreviousOnlyWithOldPassword' 1
+    adb -s "$serial" shell am force-stop "$package"
+    status=0
+    pids=$(adb -s "$serial" shell pidof "$package") || status=$?
+    [[ $status == 1 && -z "$pids" ]]
+    run_instrumentation 'KanataP7CapacityOpenUiTest#freshProcessPreservesDecidedPreviousUntilReplay' 1
   else
     run_instrumentation 'KanataP7CapacityOpenUiTest#freshProcessBlocksOrdinaryWritersAtSameGate' 1
   fi
