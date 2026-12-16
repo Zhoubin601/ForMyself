@@ -1449,6 +1449,7 @@ public class KanataP7CapacityOpenUiTest {
                 return;
             }
             verifyNativePromptAgainstOpenWorker(scenario, host.get(), plugin.get(), password);
+            var restoreOwner = verifyRestoreReviewOwner(host.get(), plugin.get(), password);
             var observed = plugin.get().observeP7Capacity().get(5, TimeUnit.SECONDS);
             assertEquals(KanataP7CapacitySnapshot.State.ADVISORY_ONLY, observed.state());
             assertNotNull(observed.observedSourceBytes());
@@ -1477,6 +1478,8 @@ public class KanataP7CapacityOpenUiTest {
             scenario.moveToState(Lifecycle.State.CREATED);
             assertNull("A stopped Activity cannot issue another challenge",
                 plugin.get().beginP7HostReauthentication(host.get()).get(5, TimeUnit.SECONDS));
+            assertNull("Stopping the live host invalidates its existing restore review owner",
+                plugin.get().recheckP7HostRestoreReviewOwner(host.get(), restoreOwner).get(5, TimeUnit.SECONDS));
             try {
                 assertFalse("A stopped Activity cannot finish the former challenge even with valid credentials",
                     plugin.get().finishP7HostReauthentication(host.get(), stale, staleKey, staleAuth)
@@ -1583,6 +1586,43 @@ public class KanataP7CapacityOpenUiTest {
                     KanataDurableWriterCoordinator.getAdmissionState());
             assertFalse("A consumed offer cannot start a second maintenance request",
                     plugin.rehearseP7MaintenanceDrain(host, offer, key, auth).get(5, TimeUnit.SECONDS));
+        } finally {
+            java.util.Arrays.fill(password, '\0');
+            if (key != null) java.util.Arrays.fill(key, (byte) 0);
+        }
+    }
+
+    private static KanataSqlitePlugin.P7RestoreReviewOwner verifyRestoreReviewOwner(
+            MainActivity host, KanataSqlitePlugin plugin, String fixturePassword) throws Exception {
+        var context = host.getApplicationContext();
+        var root = KanataDurableTxControl.effectiveControlRoot(context);
+        var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        var faults = KanataDurableTxControl.FaultInjector.NONE;
+        var before = KanataDurableTxControl.probe(context, root, keys, faults).headRecord;
+        var offer = plugin.beginP7HostRestoreReviewProof(host).get(5, TimeUnit.SECONDS);
+        assertNotNull(offer);
+        assertEquals("restore-prepare", offer.request().binding().purpose());
+        char[] password = fixturePassword.toCharArray();
+        byte[] key = null;
+        try {
+            key = KanataP7NativeCredentialKdf.derive(password, offer.salt());
+            var auth = KanataP7PersistedAuthProbe.observeVerifiedSlot(host, password);
+            assertNotNull(auth);
+            assertNull(plugin.finishP7HostRestoreReviewProof(host, offer, key, null).get(5, TimeUnit.SECONDS));
+            assertFalse(plugin.finishP7HostReauthentication(host, offer, key, auth).get(5, TimeUnit.SECONDS));
+            assertFalse(plugin.beginP7SyntheticRotationGate(host, offer, key, auth).get(5, TimeUnit.SECONDS));
+            var owner = plugin.finishP7HostRestoreReviewProof(host, offer, key, auth).get(5, TimeUnit.SECONDS);
+            assertNotNull(owner);
+            assertNull(plugin.finishP7HostRestoreReviewProof(host, offer, key, auth).get(5, TimeUnit.SECONDS));
+            var actual = plugin.recheckP7HostRestoreReviewOwner(host, owner).get(5, TimeUnit.SECONDS);
+            assertNotNull(actual);
+            assertEquals(before.activeGenerationId, actual.activeGenerationId());
+            assertEquals(before.recordDigest, actual.headDigest());
+            new KanataDurableTxControl.RotationHeadBinding(before)
+                    .requireMatch(KanataDurableTxControl.probe(context, root, keys, faults).headRecord);
+            assertEquals(KanataSqlitePlugin.AdmissionState.OPEN, KanataSqlitePlugin.getAdmissionState());
+            runReplayStage("RESTORE_REVIEW_LIVE_OWNER_VERIFIED_NO_WRITE");
+            return owner;
         } finally {
             java.util.Arrays.fill(password, '\0');
             if (key != null) java.util.Arrays.fill(key, (byte) 0);

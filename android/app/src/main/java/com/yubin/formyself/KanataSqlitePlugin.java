@@ -2340,11 +2340,20 @@ public final class KanataSqlitePlugin extends Plugin {
 
     /** Exact synthetic native host only. Never registered, never a write or release capability. */
     CompletableFuture<KanataP7CredentialBridgeAssembly.Offer> beginP7HostReauthentication(MainActivity host) {
+        return beginP7HostProofForPurpose(host, "rotation-prepare");
+    }
+
+    CompletableFuture<KanataP7CredentialBridgeAssembly.Offer> beginP7HostRestoreReviewProof(MainActivity host) {
+        return beginP7HostProofForPurpose(host, "restore-prepare");
+    }
+
+    private CompletableFuture<KanataP7CredentialBridgeAssembly.Offer> beginP7HostProofForPurpose(
+            MainActivity host, String purpose) {
         return dispatchP7HostProof(host, null, frame -> {
             var binding = frame.pin().describe(true,
                     p7OwnerLiveUnderVerifiedLock(frame.epoch(), frame.operationLease(), frame.cleanRoute(),
                             frame.controlLockDevice(), frame.controlLockInode()),
-                    frame.head(), "rotation-prepare");
+                    frame.head(), purpose);
             var request = new KanataP7CredentialBridgeAssembly.Request(
                     KanataP7CredentialBridgeAssembly.PROTOCOL, UUID.randomUUID().toString(), binding);
             return p7CredentialExchangeUnderVerifiedWorkerLock().beginCurrentCredentialProof(request);
@@ -2354,7 +2363,8 @@ public final class KanataSqlitePlugin extends Plugin {
     CompletableFuture<Boolean> finishP7HostReauthentication(
             MainActivity host, KanataP7CredentialBridgeAssembly.Offer offer, byte[] candidate,
             KanataP7PersistedAuthProbe.VerifiedSlotObservation auth) {
-        if (offer == null || auth == null || candidate == null || candidate.length != 32) {
+        if (!hasP7ProofPurpose(offer, "rotation-prepare") || auth == null
+                || candidate == null || candidate.length != 32) {
             return CompletableFuture.completedFuture(false);
         }
         byte[] ownedCandidate = candidate.clone();
@@ -2363,6 +2373,59 @@ public final class KanataSqlitePlugin extends Plugin {
                 && p7CredentialExchangeUnderVerifiedWorkerLock().verifyNativeCurrentCredentialProof(
                         offer.request(), offer.challengeId(), ownedCandidate).verified()
                 && auth.stillCurrent()).thenApply(Boolean.TRUE::equals);
+    }
+
+    private static boolean hasP7ProofPurpose(KanataP7CredentialBridgeAssembly.Offer offer, String purpose) {
+        return offer != null && offer.request() != null && offer.request().binding() != null
+                && purpose.equals(offer.request().binding().purpose());
+    }
+
+    /** Used only by the same isolated native worker. Neither a picker grant nor a write capability. */
+    static final class P7RestoreReviewOwner {
+        private final KanataP7RestoreStageReview.Scope scope;
+        private final KanataP7PersistedAuthProbe.VerifiedSlotObservation auth;
+        private final long connectionEpoch;
+
+        private P7RestoreReviewOwner(KanataP7RestoreStageReview.Scope scope,
+                KanataP7PersistedAuthProbe.VerifiedSlotObservation auth, long connectionEpoch) {
+            this.scope = scope;
+            this.auth = auth;
+            this.connectionEpoch = connectionEpoch;
+        }
+    }
+
+    private KanataP7RestoreStageReview.Scope p7RestoreReviewScope(P7CredentialFrame frame) throws IOException {
+        var owner = requireCurrentP7CredentialScope(frame);
+        var state = frame.head();
+        require(state.installation != null && state.headRecord != null, "STATE_UNKNOWN");
+        var current = state.headRecord;
+        return new KanataP7RestoreStageReview.Scope(state.installation.installationId, owner.ownerId(),
+                owner.sessionRevision(), owner.lifecycleEpoch(), owner.admissionEpoch(),
+                current.activeGenerationId, current.recordDigest);
+    }
+
+    CompletableFuture<P7RestoreReviewOwner> finishP7HostRestoreReviewProof(MainActivity host,
+            KanataP7CredentialBridgeAssembly.Offer offer, byte[] candidate,
+            KanataP7PersistedAuthProbe.VerifiedSlotObservation auth) {
+        if (!hasP7ProofPurpose(offer, "restore-prepare") || auth == null
+                || candidate == null || candidate.length != 32) return CompletableFuture.completedFuture(null);
+        byte[] owned = candidate.clone();
+        return dispatchP7HostProof(host, owned, frame -> {
+            if (!auth.stillCurrent() || !p7CredentialExchangeUnderVerifiedWorkerLock()
+                    .verifyNativeCurrentCredentialProof(offer.request(), offer.challengeId(), owned).verified()
+                    || !auth.stillCurrent()) return null;
+            return new P7RestoreReviewOwner(p7RestoreReviewScope(frame), auth, frame.epoch());
+        });
+    }
+
+    CompletableFuture<KanataP7RestoreStageReview.Scope> recheckP7HostRestoreReviewOwner(
+            MainActivity host, P7RestoreReviewOwner previous) {
+        if (previous == null) return CompletableFuture.completedFuture(null);
+        return dispatchP7HostProof(host, null, frame -> {
+            if (frame.epoch() != previous.connectionEpoch || !previous.auth.stillCurrent()) return null;
+            var current = p7RestoreReviewScope(frame);
+            return previous.scope.equals(current) && previous.auth.stillCurrent() ? current : null;
+        });
     }
 
     private record P7MaintenanceSource(File root, long sequence, String digest, long connectionEpoch,
@@ -2388,7 +2451,7 @@ public final class KanataSqlitePlugin extends Plugin {
     private CompletableFuture<Boolean> finishP7Maintenance(MainActivity host,
             KanataP7CredentialBridgeAssembly.Offer offer, byte[] candidate,
             KanataP7PersistedAuthProbe.VerifiedSlotObservation auth, boolean persistGate) {
-        if (!p7WorkerHostCurrent(host) || offer == null || auth == null
+        if (!p7WorkerHostCurrent(host) || !hasP7ProofPurpose(offer, "rotation-prepare") || auth == null
                 || candidate == null || candidate.length != 32) {
             return CompletableFuture.completedFuture(false);
         }
