@@ -34,6 +34,12 @@ public class MainActivity extends BridgeActivity {
             } catch (ReflectiveOperationException ignored) {
                 // Missing isolated debug entry remains unavailable, never falls back.
             }
+            try {
+                registerPlugin(Class.forName("com.yubin.formyself.KanataP7RestorePreviewPlugin")
+                        .asSubclass(com.getcapacitor.Plugin.class));
+            } catch (ReflectiveOperationException ignored) {
+                // No restore preview capability in non-isolated builds.
+            }
         }
         super.onCreate(savedInstanceState);
         WebSettings webSettings = getBridge().getWebView().getSettings();

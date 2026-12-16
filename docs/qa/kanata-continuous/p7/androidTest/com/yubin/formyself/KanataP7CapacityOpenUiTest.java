@@ -1449,6 +1449,7 @@ public class KanataP7CapacityOpenUiTest {
                 return;
             }
             verifyNativePromptAgainstOpenWorker(scenario, host.get(), plugin.get(), password);
+            verifyIsolatedRestorePreviewBridge(scenario);
             var restoreOwner = verifyRestoreReviewOwner(host.get(), plugin.get(), password);
             assertFalse("An owner cannot serve as its own post-pause proof",
                     plugin.get().verifyP7RestoreReviewStoreContinuity(host.get(), restoreOwner, restoreOwner)
@@ -1483,6 +1484,7 @@ public class KanataP7CapacityOpenUiTest {
                 plugin.get().beginP7HostReauthentication(host.get()).get(5, TimeUnit.SECONDS));
             assertNull("Stopping the live host invalidates its existing restore review owner",
                 plugin.get().recheckP7HostRestoreReviewOwner(host.get(), restoreOwner).get(5, TimeUnit.SECONDS));
+            assertFalse(plugin.get().probeP7HostRestorePreview(host.get()).get(5, TimeUnit.SECONDS));
             try {
                 assertFalse("A stopped Activity cannot finish the former challenge even with valid credentials",
                     plugin.get().finishP7HostReauthentication(host.get(), stale, staleKey, staleAuth)
@@ -1502,6 +1504,26 @@ public class KanataP7CapacityOpenUiTest {
                 Integer.valueOf(-1), plugin.get().readP7SyntheticSnapshot(pin).get(5, TimeUnit.SECONDS));
             verifyReplacementRestoreOwner(scenario, password, restoreOwner, host.get());
         }
+    }
+
+    private static void verifyIsolatedRestorePreviewBridge(ActivityScenario<MainActivity> scenario) throws Exception {
+        awaitAction(scenario, "live restore preview bridge exposes status only", """
+            const cap = window.Capacitor;
+            if (!cap || typeof cap.nativePromise !== 'function'
+                || !cap.isPluginAvailable?.('KanataP7RestorePreview')) return false;
+            if (!window.__p7RestorePreviewBridgeCheck) {
+                window.__p7RestorePreviewBridgeCheck = {done: false};
+                const probe = args => cap.nativePromise('KanataP7RestorePreview', 'probe', args);
+                Promise.all([probe({}), probe({ownerId: 'foreign'})]).then(([current, foreign]) => {
+                    const safe = (value, state) => value?.state === state && value.canCommit === false
+                        && Object.keys(value).sort().join(',') === 'canCommit,state';
+                    window.__p7RestorePreviewBridgeCheck.done = safe(current, 'NATIVE_REAUTHENTICATION_REQUIRED')
+                        && safe(foreign, 'UNAVAILABLE');
+                }).catch(() => {});
+            }
+            return window.__p7RestorePreviewBridgeCheck.done;
+            """);
+        runReplayStage("RESTORE_PREVIEW_BRIDGE_STATUS_ONLY");
     }
 
     private static void verifyReplacementRestoreOwner(ActivityScenario<MainActivity> scenario, String password,

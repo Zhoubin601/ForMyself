@@ -2451,6 +2451,14 @@ public final class KanataSqlitePlugin extends Plugin {
         }).thenApply(Boolean.TRUE::equals);
     }
 
+    /** Status-only QA view. No credential proof, settings mutation or authorizing token is returned. */
+    CompletableFuture<Boolean> probeP7HostRestorePreview(MainActivity host) {
+        return dispatchP7HostProof(host, null, frame -> {
+            p7RestoreReviewScope(frame);
+            return true;
+        }).thenApply(Boolean.TRUE::equals);
+    }
+
     private record P7MaintenanceSource(File root, long sequence, String digest, long connectionEpoch,
             long lockDevice, long lockInode, String nativeOwnerId, StructStat authorizedDbIdentity) {}
 
