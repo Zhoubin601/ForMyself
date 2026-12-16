@@ -7,6 +7,9 @@ on:
       - '.github/workflows/p7-android-native-rotation-target.yml'
       - 'android/app/src/main/java/com/yubin/formyself/KanataP7UnpublishedRotationSummary.java'
       - 'docs/qa/kanata-continuous/p7/androidTest/com/yubin/formyself/KanataP7CapacityOpenUiTest.java'
+      - 'android/app/src/main/java/com/yubin/formyself/KanataDurableTxControl.java'
+      - 'docs/qa/kanata-continuous/p7/run-android-smoke-ci.sh'
+      - '.github/workflows/p7-android-smoke.yml'
   workflow_dispatch:
 
 permissions:

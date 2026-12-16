@@ -8,6 +8,8 @@ on:
       - 'docs/qa/kanata-continuous/p7/androidTest/**/KanataP7AuthenticatedReferenceStagingTest.java'
       - 'docs/qa/kanata-continuous/p7/androidDebug/**/KanataP7SafDocumentsUiHost.java'
       - 'android/app/src/main/java/**/KanataP7PickerReadSession.java'
+      - 'android/app/src/main/java/**/KanataP7RestoreStageReview.java'
+      - 'docs/qa/kanata-continuous/p7/androidTest/**/KanataP7SyntheticSafStockOpenActionTest.java'
   workflow_dispatch:
 
 permissions:

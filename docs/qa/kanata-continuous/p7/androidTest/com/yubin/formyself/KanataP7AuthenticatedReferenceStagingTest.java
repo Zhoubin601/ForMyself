@@ -123,6 +123,16 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
 
     static void verifyGrantedReferenceRestore(Context app, Context fixture, android.net.Uri uri,
             KanataP7BoundedDocumentInput.OwnerGuard owner, boolean reconcileLostReceipt) throws Exception {
+        verifyGrantedReferenceRestore(app, fixture, uri, owner, reconcileLostReceipt, null);
+    }
+
+    interface VerifiedStageObserver {
+        void observe(KanataP7RestoreStageReview.VerifiedArtifact artifact) throws Exception;
+    }
+
+    static void verifyGrantedReferenceRestore(Context app, Context fixture, android.net.Uri uri,
+            KanataP7BoundedDocumentInput.OwnerGuard owner, boolean reconcileLostReceipt,
+            VerifiedStageObserver observer) throws Exception {
         assertEquals("com.yubin.formyself.p7qa", app.getPackageName());
         assertEquals("com.yubin.formyself.p7qa.test", fixture.getPackageName());
         Path authority = KanataDurableTxControl.defaultControlRoot(app).toPath();
@@ -185,6 +195,13 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
                 staged.destroyStaging();
                 owner.assertCurrent();
                 assertRestoredRows(target, key);
+                if (observer != null) {
+                    var hash = KanataM6SchemeCExporter.computeFileSha256Hex(target);
+                    assertEquals(staged.stagingSha256Hex, hash);
+                    owner.assertCurrent();
+                    observer.observe(new KanataP7RestoreStageReview.VerifiedArtifact(hash, target.length()));
+                    owner.assertCurrent();
+                }
             }
         } finally {
             Arrays.fill(dek, (byte) 0);

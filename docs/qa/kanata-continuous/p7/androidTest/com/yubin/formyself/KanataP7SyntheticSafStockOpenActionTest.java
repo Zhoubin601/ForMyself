@@ -157,17 +157,43 @@ public final class KanataP7SyntheticSafStockOpenActionTest {
                         assertEquals("Expected one matching OPEN callback", 1, host.pickerCallbackCount());
                         instrumentation.waitForIdleSync();
                         var currentRead = host.claimPickerRead();
-                        KanataP7AuthenticatedReferenceStagingTest.verifyGrantedReferenceRestore(target, fixture, selected, () -> {
+                        // This fixture never creates a live installation. Bind review to the
+                        // private diagnostic host and its one actual grant, not a product lease.
+                        String diagnostic = java.util.UUID.randomUUID().toString();
+                        String sourceDigest = KanataDurableTxControl.sha256Hex(expected);
+                        var scope = new KanataP7RestoreStageReview.Scope("qa-install-" + diagnostic,
+                                "native-qa-" + diagnostic, 0, host.pickerCallbackCount(), 0,
+                                "qa-isolated-" + diagnostic, sourceDigest);
+                        var review = new KanataP7RestoreStageReview();
+                        var ticket = review.begin(scope);
+                        assertNotNull(ticket);
+                        KanataP7BoundedDocumentInput.OwnerGuard grantOwner = () -> {
                             currentRead.assertCurrent();
                             if (!host.ownerCurrent() || host.pickerCallbackCount() != 1
                                     || target.checkUriPermission(selected, Process.myPid(), Process.myUid(), read)
                                         != PackageManager.PERMISSION_GRANTED) {
                                 throw new IOException("P7_QA_OPEN_OWNER_OR_GRANT_LOST");
                             }
-                        }, true);
+                        };
+                        var evidence = new AtomicReference<KanataP7RestoreStageReview.Review>();
+                        KanataP7AuthenticatedReferenceStagingTest.verifyGrantedReferenceRestore(
+                                target, fixture, selected, grantOwner, true, artifact -> {
+                                    grantOwner.assertCurrent();
+                                    var receipt = review.seal(ticket, scope, artifact, SystemClock.elapsedRealtime());
+                                    assertNotNull("Verified isolated stage did not publish a review receipt", receipt);
+                                    grantOwner.assertCurrent();
+                                    assertTrue(review.takeForReview(receipt.reviewId(), scope, artifact, SystemClock.elapsedRealtime()));
+                                    assertFalse(review.takeForReview(receipt.reviewId(), scope, artifact, SystemClock.elapsedRealtime()));
+                                    evidence.set(receipt);
+                                });
+                        assertNotNull("No stage review from verified isolated restore", evidence.get());
                         assertTrue("Restore callback owner was lost", host.ownerCurrent());
+                        var reviewEvidence = new android.os.Bundle();
+                        reviewEvidence.putString("p7_stock_open_restore_stage", "VERIFIED_ISOLATED_STAGE_REVIEW_ONCE");
+                        instrumentation.sendStatus(2, reviewEvidence);
                         android.util.Log.i("P7SafDownloadsControl", "OPEN reference: 50 tables validated, installed, and reopened");
                         scenario.moveToState(Lifecycle.State.STARTED);
+                        review.revoke();
                         assertThrows(IOException.class, currentRead::assertCurrent);
                         scenario.moveToState(Lifecycle.State.RESUMED);
                         assertThrows(IOException.class, currentRead::assertCurrent);
