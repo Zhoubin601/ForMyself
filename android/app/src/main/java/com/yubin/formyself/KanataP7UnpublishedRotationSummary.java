@@ -457,6 +457,74 @@ final class KanataP7UnpublishedRotationSummary {
         }
     }
 
+    /** Replays exact authenticated v2 credentials from a durable target decision. No finalization. */
+    static boolean replayPreparedTargetCredentials(Context context, char[] password, RotationHeadBinding expected) {
+        try {
+            requireIdentity(context);
+            if (expected == null || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
+            File root = effectiveControlRoot(context);
+            var keys = AndroidKeyStoreBackend.INSTANCE;
+            try (var lock = acquireControlLock(root)) {
+                var state = probe(context, root, keys, FaultInjector.NONE);
+                var head = state.headRecord;
+                if (head == null || state.installation == null || state.legacyInventory == null
+                        || !state.legacyInventory.clean || state.legacyInventory.orphanOrConflict
+                        || !"BLOCKED_REPLAY_TARGET".equals(state.recoveryAction)
+                        || !STATE_DECISION.equals(head.state) || !DIR_TARGET.equals(head.decisionDirection)
+                        || head.abortOnly || !head.ownerId.startsWith("native-")
+                        || !ROTATION_TX_KIND.equals(head.kind) || !ROTATION_TX_SCOPE.equals(head.scope)
+                        || !head.participants.equals(List.of("auth", "passwords", "kanata-sqlite"))
+                        || head.targetGeneration == null || head.targetGeneration.absent
+                        || !head.targetGeneration.generationId.equals(head.activeGenerationId)
+                        || !head.ownerId.equals(head.payloadOwnerId) || head.epoch != head.payloadEpoch
+                        || head.payloadId.isEmpty()) return false;
+                expected.requireMatch(head);
+                byte[] raw = readEncryptedPayload(context, root, head.payloadId, head.txnId, PREPARED_ROLE,
+                        head.activeGenerationId, keys, FaultInjector.NONE);
+                try {
+                    if (raw.length > MAX_CANDIDATE_BYTES || !head.inputDigest.equals(sha256Hex(raw))) return false;
+                    var body = new JSONObject(new String(raw, StandardCharsets.UTF_8));
+                    String previous = body.optString("previousCredentialDigest", "");
+                    if (body.length() != 6 || !Integer.valueOf(2).equals(body.opt("version"))
+                            || !digest(previous) || !digest(body.optString("gateRecordDigest", ""))
+                            || !(body.opt("authVerifier") instanceof String auth)
+                            || !(body.opt("vaultRecords") instanceof String records)
+                            || !(body.opt("vaultCategories") instanceof String categories)
+                            || records.length() > MAX_VAULT_SLOT_CHARS || categories.length() > MAX_VAULT_SLOT_CHARS
+                            || !KanataP7PersistedAuthProbe.verifyValue(auth, password)) return false;
+                    var prefs = context.getSharedPreferences(
+                            KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
+                    String authKey = "my_master_password_verifier_v1";
+                    String recordsKey = "my_password_vault_encrypted";
+                    String categoriesKey = "my_password_vault_categories_encrypted";
+                    java.util.function.BooleanSupplier exactTarget = () -> auth.equals(prefs.getString(authKey, null))
+                            && records.equals(prefs.getString(recordsKey, null))
+                            && categories.equals(prefs.getString(categoriesKey, null));
+                    boolean alreadyApplied = exactTarget.getAsBoolean();
+                    String actual = KanataP7PreviousCredentialBinding.capture(context, state.installation.installationId, head.txnId);
+                    // Even a retry refuses legacy or foreign staging slots, not just conflicting active bytes.
+                    if (actual == null || (!alreadyApplied && !previous.equals(actual))) return false;
+                    verifyGenerationMaterialsOnDisk(root, head.targetGeneration);
+                    KanataP7PreviousReplayDatabaseVerifier.verifyReadOnlyCopy(context, root, head.targetGeneration, password);
+                    var reread = probe(context, root, keys, FaultInjector.NONE);
+                    expected.requireMatch(reread.headRecord);
+                    if (!KanataP7PreviousReplayDatabaseVerifier.writersFenced()
+                            || !actual.equals(KanataP7PreviousCredentialBinding.capture(
+                                    context, state.installation.installationId, head.txnId))) return false;
+                    // All fixed credentials use the same Android preferences file: publish once as an atomic group.
+                    if (!alreadyApplied && !prefs.edit().putString(authKey, auth)
+                            .putString(recordsKey, records).putString(categoriesKey, categories).commit()) return false;
+                    return exactTarget.getAsBoolean()
+                            && KanataP7PersistedAuthProbe.verifyPersisted(context, password)
+                            && KanataP7PreviousVaultReplayProbe.decryptsExistingSlots(context, password)
+                            && KanataP7PreviousReplayDatabaseVerifier.writersFenced();
+                } finally { Arrays.fill(raw, (byte) 0); }
+            }
+        } catch (Exception | LinkageError refused) {
+            return false;
+        }
+    }
+
     private static void verifySameDek(File root, GenerationRegistration previous, GenerationRegistration target,
             char[] previousPassword, char[] targetPassword) throws Exception {
         byte[] previousKek = null, targetKek = null, previousDek = null, targetDek = null;
