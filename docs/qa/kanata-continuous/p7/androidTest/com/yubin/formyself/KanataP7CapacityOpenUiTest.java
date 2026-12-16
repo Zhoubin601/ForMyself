@@ -777,13 +777,65 @@ public class KanataP7CapacityOpenUiTest {
             assertFalse(KanataP7UnpublishedRotationSummary.verifyPreparedPreviousAndRecord(context, current, stale));
             assertThrows(KanataDurableTxControl.TxControlException.class,
                     () -> KanataDurableTxControl.assertDecisionGenerationVerified(context, root, head, keys));
+            assertFalse(KanataP7UnpublishedRotationSummary.publishPreparedPreviousCleanupPending(context, current, expected));
             assertTrue(KanataP7UnpublishedRotationSummary.verifyPreparedPreviousAndRecord(context, current, expected));
             KanataDurableTxControl.assertDecisionGenerationVerified(context, root, head, keys);
             var after = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
             expected.requireMatch(after.headRecord);
             assertEquals("BLOCKED_REPLAY_PREVIOUS", after.recoveryAction);
             assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
+            var ready = new java.io.File(context.getCacheDir(), "p7-prepared-finalize-cold-test");
+            assertTrue(ready.createNewFile());
+            try (var raw = new java.io.FileOutputStream(ready); var out = new java.io.DataOutputStream(raw)) {
+                out.writeInt(android.os.Process.myPid());
+                out.writeUTF(head.recordDigest);
+                out.flush();
+                raw.getFD().sync();
+            }
             runReplayStage("COLD_PREPARED_PREVIOUS_DATABASE_RECEIPT");
+        } finally {
+            java.util.Arrays.fill(current, '\0');
+            java.util.Arrays.fill(wrong, '\0');
+            assertTrue(checkpoint.delete());
+        }
+    }
+
+    @Test public void coldPreparedPreviousFinalizesWithCleanupStillPending() throws Exception {
+        var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals(34, Build.VERSION.SDK_INT);
+        assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        assertEquals(PACKAGE, context.getPackageName());
+        var checkpoint = new java.io.File(context.getCacheDir(), "p7-prepared-finalize-cold-test");
+        assertTrue(checkpoint.isFile());
+        char[] current = COLD_FIXTURE_PASSWORD.toCharArray();
+        char[] wrong = "Synthetic-P7-Wrong-Finalize".toCharArray();
+        try (var input = new java.io.DataInputStream(new java.io.FileInputStream(checkpoint));
+             var scenario = ActivityScenario.launch(MainActivity.class)) {
+            assertNotEquals(input.readInt(), android.os.Process.myPid());
+            var root = KanataDurableTxControl.effectiveControlRoot(context);
+            var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+            KanataDurableWriterCoordinator.initializeFromAuthoritativeState(context, root, keys);
+            var before = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            var head = before.headRecord;
+            assertEquals(input.readUTF(), head.recordDigest);
+            assertEquals(-1, input.read());
+            assertEquals("BLOCKED_REPLAY_PREVIOUS", before.recoveryAction);
+            KanataDurableTxControl.assertDecisionGenerationVerified(context, root, head, keys);
+            var expected = new KanataDurableTxControl.RotationHeadBinding(head);
+            assertFalse(KanataP7UnpublishedRotationSummary.publishPreparedPreviousCleanupPending(context, wrong, expected));
+            expected.requireMatch(KanataDurableTxControl.probe(context, root, keys,
+                    KanataDurableTxControl.FaultInjector.NONE).headRecord);
+            assertTrue(KanataP7UnpublishedRotationSummary.publishPreparedPreviousCleanupPending(context, current, expected));
+            var after = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            assertEquals("BLOCKED_FINALIZED_CLEANUP_PENDING", after.recoveryAction);
+            assertEquals(head.sequence + 1L, after.headRecord.sequence);
+            assertEquals(head.preparedDigest, after.headRecord.preparedDigest);
+            assertEquals(head.payloadId, after.headRecord.payloadId);
+            assertEquals(head.activeGenerationId, after.headRecord.activeGenerationId);
+            assertEquals(head.participants, after.headRecord.cleanupPendingParticipants);
+            assertTrue(after.headRecord.cleanupCompletedParticipants.isEmpty());
+            assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
+            runReplayStage("COLD_PREPARED_PREVIOUS_FINALIZED_PENDING");
         } finally {
             java.util.Arrays.fill(current, '\0');
             java.util.Arrays.fill(wrong, '\0');

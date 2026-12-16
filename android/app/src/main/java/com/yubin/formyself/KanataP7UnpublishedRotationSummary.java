@@ -208,8 +208,16 @@ final class KanataP7UnpublishedRotationSummary {
     }
 
     /** Records only the verified old SQLCipher generation; never finalizes or reopens. */
-    static boolean verifyPreparedPreviousAndRecord(Context context, char[] password,
-            RotationHeadBinding expected) {
+    static boolean verifyPreparedPreviousAndRecord(Context context, char[] password, RotationHeadBinding expected) {
+        return verifyPreviousDecision(context, password, expected, false);
+    }
+
+    static boolean publishPreparedPreviousCleanupPending(Context context, char[] password, RotationHeadBinding expected) {
+        return verifyPreviousDecision(context, password, expected, true);
+    }
+
+    private static boolean verifyPreviousDecision(Context context, char[] password,
+            RotationHeadBinding expected, boolean finalize) {
         try {
             requireIdentity(context);
             if (expected == null || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
@@ -241,6 +249,24 @@ final class KanataP7UnpublishedRotationSummary {
                 if (!current.getAsBoolean()
                         || !KanataP7PreviousVaultReplayProbe.decryptsExistingSlots(context, password)) return false;
                 verifyGenerationMaterialsOnDisk(root, head.previousGeneration);
+                if (finalize) {
+                    assertDecisionGenerationVerified(context, root, head, keys);
+                    if (!current.getAsBoolean()) return false;
+                    var guard = new FaultInjector() {
+                        @Override public void beforeRename(String label) throws java.io.IOException {
+                            if ("head".equals(label) && !current.getAsBoolean()) {
+                                throw new java.io.IOException("P7_PREPARED_PREVIOUS_FINALIZE_NOT_CURRENT");
+                            }
+                        }
+                    };
+                    var done = compareAndSetTransition(context, root, head.txnId, head.ownerId, head.epoch,
+                            head.sequence, head.recordDigest, STATE_FINALIZED, DIR_PREVIOUS, false, head.preparedDigest,
+                            head.previousGeneration, head.targetGeneration, head.activeGenerationId,
+                            "", "", "p7-prepared-previous-verified", null, null, null, false, 0L, keys, guard);
+                    return CLEANUP_PENDING.equals(done.cleanupStatus)
+                            && done.cleanupPendingParticipants.equals(head.participants)
+                            && done.cleanupCompletedParticipants.isEmpty() && current.getAsBoolean();
+                }
                 KanataP7PreviousReplayDatabaseVerifier.verifyReadOnlyCopy(context, root, head.previousGeneration, password);
                 if (!current.getAsBoolean()) return false;
                 var reread = probe(context, root, keys, FaultInjector.NONE);
