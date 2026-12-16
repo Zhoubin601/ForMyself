@@ -277,7 +277,7 @@ public final class KanataP7StagedNativeRewrapTest {
                 false, 0L, AndroidKeyStoreBackend.INSTANCE, faults);
     }
 
-    private static void assertDataset(File file, AtomicFile envelope, byte[] kek, String expected) throws Exception {
+    static void assertDataset(File file, AtomicFile envelope, byte[] kek, String expected) throws Exception {
         byte[] dek = KanataKeyEnvelope.unwrap(kek, KanataKeyEnvelope.readHeader(envelope));
         byte[] raw = null;
         try {
@@ -302,7 +302,7 @@ public final class KanataP7StagedNativeRewrapTest {
         }
     }
 
-    private static void assertRejected(AtomicFile envelope, byte[] wrongKek) throws Exception {
+    static void assertRejected(AtomicFile envelope, byte[] wrongKek) throws Exception {
         var header = KanataKeyEnvelope.readHeader(envelope);
         byte[] unexpected = null;
         try {

@@ -471,8 +471,77 @@ public class KanataP7CapacityOpenUiTest {
             assertEquals(state.headRecord.sequence, after.headRecord.sequence);
             assertEquals(state.headRecord.recordDigest, after.headRecord.recordDigest);
             if (authenticateAbort) verifyOldAbort(context, root, host.get(), plugin.get(), after, vaultBinding);
+            else verifyColdGateCopyRewrap(context, root, after.headRecord, vaultBinding);
         } finally {
             assertTrue("Owned checkpoint was not cleaned up", checkpoint.delete());
+        }
+    }
+
+    // Use the real, drained installation as the source, but never publish the
+    // disposable trial envelope or hand it to an application writer.
+    private static void verifyColdGateCopyRewrap(Context context, java.io.File root,
+            KanataDurableTxControl.ControlRecord gate, KanataP7TestPreviousVault.Binding vaultBinding)
+            throws Exception {
+        var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        var expected = new KanataDurableTxControl.RotationHeadBinding(gate);
+        var stage = java.nio.file.Files.createTempDirectory(context.getCacheDir().toPath(), "p7-cold-rewrap-");
+        char[] old = COLD_FIXTURE_PASSWORD.toCharArray();
+        char[] next = ("Synthetic-P7-Next-" + UUID.randomUUID()).toCharArray();
+        byte[] oldKek = null, newKek = null, dek = null, verified = null;
+        try (var lock = KanataDurableTxControl.acquireControlLock(root)) {
+            var state = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            assertTrue(state.blocked);
+            expected.requireMatch(state.headRecord);
+            var oldAuth = KanataP7PersistedAuthProbe.observeVerifiedSlot(context, old);
+            assertNotNull(oldAuth);
+            assertNull(KanataP7PersistedAuthProbe.observeVerifiedSlot(context, next));
+            assertEquals(gate.inputDigest, KanataP7PreviousCredentialBinding.capture(
+                    context, state.installation.installationId, gate.txnId));
+            KanataP7TestPreviousVault.verify(context, COLD_FIXTURE_PASSWORD, vaultBinding);
+            var prior = gate.previousGeneration;
+            KanataDurableTxControl.verifyGenerationMaterialsOnDisk(root, prior);
+            var source = KanataDurableTxControl.generationDbFile(root, gate.activeGenerationId);
+            var sourceEnvelope = new android.util.AtomicFile(
+                    KanataDurableTxControl.generationEnvelopeFile(root, gate.activeGenerationId));
+            var header = KanataKeyEnvelope.readHeader(sourceEnvelope);
+            var copy = java.nio.file.Files.copy(source.toPath(), stage.resolve("trial.db")).toFile();
+            assertEquals(prior.dbSha256Hex, KanataDurableTxControl.sha256FileHex(copy));
+            var trial = new android.util.AtomicFile(stage.resolve("trial-envelope.json").toFile());
+            var newHeader = KanataKeyEnvelope.newHeader();
+            oldKek = KanataP7NativeCredentialKdf.derive(old, header.getString("salt"));
+            newKek = KanataP7NativeCredentialKdf.derive(next, newHeader.getString("salt"));
+            dek = KanataKeyEnvelope.unwrap(oldKek, header);
+            verified = KanataKeyEnvelope.rewrap(trial, newHeader, dek, newKek);
+            assertTrue(java.security.MessageDigest.isEqual(dek, verified));
+            System.loadLibrary("sqlcipher");
+            KanataP7StagedNativeRewrapTest.assertDataset(copy, trial, newKek, prior.datasetIdentity);
+            // The old password is checked against the new salt, not the old KEK.
+            java.util.Arrays.fill(oldKek, (byte) 0);
+            oldKek = KanataP7NativeCredentialKdf.derive(old, newHeader.getString("salt"));
+            KanataP7StagedNativeRewrapTest.assertRejected(trial, oldKek);
+            assertEquals(prior.dbSha256Hex, KanataDurableTxControl.sha256FileHex(copy));
+            KanataDurableTxControl.verifyGenerationMaterialsOnDisk(root, prior);
+            var after = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            expected.requireMatch(after.headRecord);
+            assertEquals("BLOCKED_ABORT_GATE", after.recoveryAction);
+            assertNull(after.headRecord.targetGeneration);
+            assertTrue(oldAuth.stillCurrent());
+            assertEquals(gate.inputDigest, KanataP7PreviousCredentialBinding.capture(
+                    context, state.installation.installationId, gate.txnId));
+            KanataP7TestPreviousVault.verify(context, COLD_FIXTURE_PASSWORD, vaultBinding);
+            assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
+            runReplayStage("COLD_GATE_COPY_REWRAP_VERIFIED");
+        } finally {
+            java.util.Arrays.fill(old, '\0');
+            java.util.Arrays.fill(next, '\0');
+            for (byte[] value : new byte[][]{oldKek, newKek, dek, verified}) {
+                if (value != null) java.util.Arrays.fill(value, (byte) 0);
+            }
+            try (var files = java.nio.file.Files.newDirectoryStream(stage)) {
+                for (var file : files) java.nio.file.Files.delete(file);
+            } finally {
+                java.nio.file.Files.delete(stage);
+            }
         }
     }
 
