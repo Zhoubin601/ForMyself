@@ -1718,7 +1718,7 @@ public class KanataP7CapacityOpenUiTest {
             assertNull(worker.recheckP7HostRestoreReviewOwner(host, before).get(5, TimeUnit.SECONDS));
             assertFalse(picker.verifyFixtureAfterReauth(worker, before, before, media, raw, expected, null));
             openKanataFromRestoreSettings(scenario, password, "after selecting real system document");
-            var fresh = verifyRestoreReviewOwner(host, worker, password);
+            var fresh = verifyRestoreReviewOwnerViaNativePrompt(scenario, host, worker, password);
             assertTrue(picker.verifyFixtureAfterReauth(worker, before, fresh, media, raw, expected,
                     (bytes, liveOwner) -> {
                         runReplayStage("RESTORE_REVIEW_MAIN_ACTIVITY_REAL_GRANT_AFTER_FRESH_OWNER");
@@ -1989,6 +1989,41 @@ public class KanataP7CapacityOpenUiTest {
         } finally {
             java.util.Arrays.fill(password, '\0');
             if (key != null) java.util.Arrays.fill(key, (byte) 0);
+        }
+    }
+
+    private static KanataSqlitePlugin.P7RestoreReviewOwner verifyRestoreReviewOwnerViaNativePrompt(
+            ActivityScenario<MainActivity> scenario, MainActivity host, KanataSqlitePlugin worker,
+            String fixturePassword) throws Exception {
+        var offer = worker.beginP7HostRestoreReviewProof(host).get(5, TimeUnit.SECONDS);
+        assertNotNull("Verified foreground worker did not issue restore-prepare proof", offer);
+        assertEquals("restore-prepare", offer.request().binding().purpose());
+        var executor = Executors.newSingleThreadExecutor();
+        var result = new AtomicReference<KanataSqlitePlugin.P7RestoreReviewOwner>();
+        try (var attempt = KanataP7NativeCredentialAttempt.forPersistedAuth(host, offer, executor, Runnable::run,
+                (challenge, candidate, auth) -> {
+                    var proof = worker.finishP7HostRestoreReviewProof(host, challenge, candidate, auth)
+                            .get(5, TimeUnit.SECONDS);
+                    result.set(proof);
+                    return proof != null;
+                })) {
+            scenario.onActivity(activity -> {
+                assertSame(host, activity);
+                var dialog = KanataP7NativeCredentialPrompt.show(activity, attempt::submit);
+                var content = (android.view.ViewGroup) dialog.findViewById(android.R.id.content);
+                EditText input = findCredentialInput(content);
+                assertNotNull("Restore proof must use the native password editor", input);
+                input.setText(fixturePassword);
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            });
+            assertEquals(KanataP7NativeCredentialAttempt.Outcome.VERIFIED, attempt.result().get(15, TimeUnit.SECONDS));
+            var proof = result.get();
+            assertNotNull(proof);
+            assertNotNull(worker.recheckP7HostRestoreReviewOwner(host, proof).get(5, TimeUnit.SECONDS));
+            runReplayStage("RESTORE_REVIEW_MAIN_ACTIVITY_NATIVE_PROMPT_REAUTH");
+            return proof;
+        } finally {
+            executor.shutdownNow();
         }
     }
 
