@@ -470,10 +470,53 @@ public class KanataP7CapacityOpenUiTest {
             var after = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
             assertEquals(state.headRecord.sequence, after.headRecord.sequence);
             assertEquals(state.headRecord.recordDigest, after.headRecord.recordDigest);
+            verifyUnpublishedRotationSummary(context, root, after.headRecord, vaultBinding);
             if (authenticateAbort) verifyOldAbort(context, root, host.get(), plugin.get(), after, vaultBinding);
             else verifyColdGateCopyRewrap(context, root, after.headRecord, vaultBinding);
         } finally {
             assertTrue("Owned checkpoint was not cleaned up", checkpoint.delete());
+        }
+    }
+
+    private static void verifyUnpublishedRotationSummary(Context context, java.io.File root,
+            KanataDurableTxControl.ControlRecord gate, KanataP7TestPreviousVault.Binding vaultBinding)
+            throws Exception {
+        var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        var expected = new KanataDurableTxControl.RotationHeadBinding(gate);
+        char[] password = COLD_FIXTURE_PASSWORD.toCharArray();
+        try {
+            var proof = KanataP7PersistedAuthProbe.observeVerifiedSlot(context, password);
+            assertNotNull(proof);
+            var lease = KanataDurableTxControl.issueRecoveryCapability(context, root, gate.txnId,
+                    "kanata-sqlite", KanataDurableTxControl.OP_EXCLUSIVE_TX_WRITE, gate.activeGenerationId,
+                    gate.ownerId, gate.epoch, 30000L, keys);
+            String auth = "1".repeat(64);
+            String vault = "2".repeat(64);
+            var stale = new KanataDurableTxControl.RotationHeadBinding(gate.txnId, gate.ownerId, gate.epoch,
+                    gate.sequence + 1L, gate.recordDigest);
+            assertThrows(KanataDurableTxControl.TxControlException.class,
+                    () -> KanataP7UnpublishedRotationSummary.seal(context, lease, stale, proof, auth, vault, keys));
+            var sealed = KanataP7UnpublishedRotationSummary.seal(context, lease, expected, proof, auth, vault, keys);
+            assertTrue(KanataP7UnpublishedRotationSummary.matches(
+                    context, lease, expected, proof, sealed, auth, vault, keys));
+            assertFalse(KanataP7UnpublishedRotationSummary.matches(
+                    context, lease, expected, proof, sealed, auth, "3".repeat(64), keys));
+            assertFalse(KanataP7UnpublishedRotationSummary.matches(
+                    context, lease, stale, proof, sealed, auth, vault, keys));
+            assertEquals("TX_PAYLOAD_BINDING_MISMATCH", assertThrows(KanataDurableTxControl.TxControlException.class,
+                    () -> KanataDurableTxControl.readEncryptedPayload(context, root, sealed.payloadId(), gate.txnId,
+                            KanataDurableTxControl.P7_JS_ROTATION_SUMMARY_ROLE, gate.activeGenerationId, keys,
+                            KanataDurableTxControl.FaultInjector.NONE)).code);
+            var after = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            expected.requireMatch(after.headRecord);
+            assertEquals("BLOCKED_ABORT_GATE", after.recoveryAction);
+            assertTrue(after.headRecord.payloadId.isEmpty());
+            assertTrue(proof.stillCurrent());
+            KanataP7TestPreviousVault.verify(context, COLD_FIXTURE_PASSWORD, vaultBinding);
+            assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
+            runReplayStage("UNPUBLISHED_SUMMARY_PRESERVED_GATE");
+        } finally {
+            java.util.Arrays.fill(password, '\0');
         }
     }
 
