@@ -6,7 +6,7 @@ set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REF:-} == refs/heads/Kanata &&
    ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
 
-[[ $# -eq 0 || ($# -eq 1 && (${1:-} == --read-query-100k || ${1:-} == --saf-output || ${1:-} == --native-reauth)) ]]
+[[ $# -eq 0 || ($# -eq 1 && (${1:-} == --read-query-100k || ${1:-} == --saf-output || ${1:-} == --saf-create-restore || ${1:-} == --native-reauth)) ]]
 mode=${1:-}
 package=com.yubin.formyself.p7qa
 app=android/app/build/outputs/apk/debug/app-debug.apk
@@ -79,7 +79,9 @@ run_instrumentation() {
   ! grep -Eq '^INSTRUMENTATION_STATUS_CODE: -|^INSTRUMENTATION_(FAILED|ABORTED):|^FAILURES!!!' "$output"
 }
 
-if [[ "$mode" == --saf-output ]]; then
+if [[ "$mode" == --saf-create-restore ]]; then
+  run_instrumentation 'KanataP7SyntheticSafDocumentsUiTest#writesOnceThroughRealDocumentsUiAndVerifiesSameUri' 1
+elif [[ "$mode" == --saf-output ]]; then
   run_instrumentation KanataP7CapacityFsSamplerTest 1
   run_instrumentation KanataP7SyntheticSafHandoffTest 11
   run_instrumentation KanataP7SyntheticSafOutputTest 2

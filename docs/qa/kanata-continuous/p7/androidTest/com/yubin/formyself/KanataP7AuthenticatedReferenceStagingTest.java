@@ -72,7 +72,7 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
         assertTrue(staged.datasetIdentity.matches("kds-[0-9a-f]{16}"));
         assertEquals(1L, staged.worldCount);
         assertEquals(2L, staged.messageCount);
-        assertRestoredRows(file);
+        assertRestoredRows(file, rawKey);
         staged.destroyStaging();
         assertFalse(file.exists());
     }
@@ -111,11 +111,59 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
         assertEquals(staged.stagingSha256Hex, KanataM6SchemeCExporter.computeFileSha256Hex(target));
         staged.destroyStaging();
         assertFalse(staged.stagingDbFile.exists());
-        assertRestoredRows(target);
+        assertRestoredRows(target, rawKey);
         assertFalse(Files.exists(authority, LinkOption.NOFOLLOW_LINKS));
     }
 
-    private void assertRestoredRows(File file) {
+    /** Test APK only: consume the OS-owned CREATE read grant, without claiming OPEN evidence. */
+    static void verifyGrantedReferenceRestore(Context app, Context fixture, android.net.Uri uri,
+            KanataP7BoundedDocumentInput.OwnerGuard owner) throws Exception {
+        assertEquals("com.yubin.formyself.p7qa", app.getPackageName());
+        assertEquals("com.yubin.formyself.p7qa.test", fixture.getPackageName());
+        Path authority = KanataDurableTxControl.defaultControlRoot(app).toPath();
+        assertFalse(Files.exists(authority, LinkOption.NOFOLLOW_LINKS));
+        JSONObject meta;
+        try (var stream = fixture.getAssets().open("node_interop_populated.json")) {
+            meta = new JSONObject(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
+        }
+        var catalog = KanataM6PortableCatalog.load(fixture);
+        System.loadLibrary("sqlcipher");
+        Path root = Files.createTempDirectory(app.getCacheDir().toPath(), "p7-owned-uri-restore-");
+        byte[] dek = new byte[32];
+        byte[] key = null;
+        try {
+            new SecureRandom().nextBytes(dek);
+            key = KanataKeyEnvelope.rawSqlCipherKey(dek);
+            long size = meta.getLong("packageByteLength");
+            assertTrue(size > 0);
+            owner.assertCurrent();
+            var source = app.getContentResolver().openInputStream(uri);
+            assertNotNull("Granted fixture is unreadable", source);
+            try (var bounded = new KanataP7BoundedDocumentInput(source, size, owner)) {
+                var staged = KanataM6StagingRestoreEngine.prepareStagingFromKpb1(bounded,
+                        meta.getString("password"), catalog, root.resolve("work").toFile(),
+                        root.resolve("stage").toFile(), key, null, 0, new AtomicBoolean(), null, null);
+                owner.assertCurrent();
+                assertEquals(50, staged.footerVerifiers.size());
+                assertEquals(meta.getString("transcriptHex"), staged.transcriptHex);
+                File target = root.resolve("isolated-restored.db").toFile();
+                KanataM6StagingRestoreEngine.applyVerifiedGeneration(staged.stagingDbFile,
+                        staged.stagingSha256Hex, false, target, key, "p7-owned-create-fixture",
+                        new AtomicBoolean(), null);
+                staged.destroyStaging();
+                assertRestoredRows(target, key);
+            }
+        } finally {
+            Arrays.fill(dek, (byte) 0);
+            if (key != null) Arrays.fill(key, (byte) 0);
+            try (var walk = Files.walk(root)) {
+                for (Path child : walk.sorted(Comparator.reverseOrder()).toArray(Path[]::new)) Files.delete(child);
+            }
+            assertFalse(Files.exists(authority, LinkOption.NOFOLLOW_LINKS));
+        }
+    }
+
+    private static void assertRestoredRows(File file, byte[] rawKey) {
         int flags = SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS;
         try (var db = SQLiteDatabase.openDatabase(file.getPath(), rawKey, null, flags, (unused, error) -> {}, null);
              var row = db.rawQuery("SELECT COUNT(*) FROM messages WHERE world_id = 'w1'", new Object[0]);

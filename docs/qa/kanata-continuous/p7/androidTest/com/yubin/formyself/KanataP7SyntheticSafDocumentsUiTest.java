@@ -99,6 +99,10 @@ public class KanataP7SyntheticSafDocumentsUiTest {
                 assertEquals(KanataP7SyntheticSafHandoff.Outcome.VERIFIED,
                     outputRef.get().completeOnWorker(result.resultCode, result.selection));
                 verifyRestoreInputWithOwnedCreateGrant(target, hostRef.get(), result);
+                KanataP7AuthenticatedReferenceStagingTest.verifyGrantedReferenceRestore(target, test, selected,
+                        () -> {
+                            if (!hostRef.get().ownerCurrent()) throw new IOException("P7_QA_OWNER_NOT_CURRENT");
+                        });
                 assertEquals(KanataP7SyntheticSafHandoff.Outcome.REJECTED_SELECTION,
                     outputRef.get().completeOnWorker(result.resultCode, result.selection));
             } finally {

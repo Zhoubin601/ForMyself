@@ -28,6 +28,10 @@ on:
         description: Exercise the isolated synthetic Android SAF output route
         type: boolean
         default: false
+      saf_create_restore:
+        description: Validate authenticated staging from a real CREATE read grant (not OPEN)
+        type: boolean
+        default: false
       native_reauth:
         description: Exercise the live synthetic Android native read-only credential path
         type: boolean
@@ -37,7 +41,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ inputs.saf_output && 'p7-android-saf-output' || inputs.read_query_100k && 'p7-android-read-query-100k' || inputs.native_reauth && 'p7-android-native-reauth' || 'p7-android-smoke' }}
+  group: ${{ inputs.saf_create_restore && 'p7-android-saf-create-restore' || inputs.saf_output && 'p7-android-saf-output' || inputs.read_query_100k && 'p7-android-read-query-100k' || inputs.native_reauth && 'p7-android-native-reauth' || 'p7-android-smoke' }}
   cancel-in-progress: false
 
 jobs:
@@ -93,12 +97,12 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -memory 3072 -cores 2 -accel on
-          script: bash docs/qa/kanata-continuous/p7/run-android-smoke-ci.sh ${{ inputs.saf_output && '--saf-output' || inputs.read_query_100k && '--read-query-100k' || inputs.native_reauth && '--native-reauth' || '' }}
+          script: bash docs/qa/kanata-continuous/p7/run-android-smoke-ci.sh ${{ inputs.saf_create_restore && '--saf-create-restore' || inputs.saf_output && '--saf-output' || inputs.read_query_100k && '--read-query-100k' || inputs.native_reauth && '--native-reauth' || '' }}
       - name: Preserve scoped smoke output, not a P7 acceptance certificate
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.saf_output && 'p7-android-api34-saf-output' || inputs.read_query_100k && 'p7-android-api34-read-query-100k' || inputs.native_reauth && 'p7-android-api34-native-reauth' || 'p7-android-api34-smoke' }}
+          name: ${{ inputs.saf_create_restore && 'p7-android-api34-saf-create-restore' || inputs.saf_output && 'p7-android-api34-saf-output' || inputs.read_query_100k && 'p7-android-api34-read-query-100k' || inputs.native_reauth && 'p7-android-api34-native-reauth' || 'p7-android-api34-smoke' }}
           path: |
             p7-smoke-artifacts/*.txt
             p7-smoke-artifacts/*.json
