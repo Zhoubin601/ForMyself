@@ -2090,6 +2090,104 @@ public final class KanataDurableTxControl {
         return kb.aeadDecrypt(installation.aeadKeyAlias, iv, ct, aad);
     }
 
+    /**
+     * Isolated P7 only: remove the one authenticated prepared payload bound to the exact terminal
+     * head. The durable intent allows retry after unlink but before directory sync; it is not
+     * another cleanup acknowledgement and never changes the head or opens writers.
+     */
+    static boolean retireP7PreparedCredentialPayload(Context context, RotationHeadBinding expected,
+            FaultInjector faults) throws TxControlException {
+        if (context == null || expected == null || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(
+                BuildConfig.DEBUG, BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC,
+                context.getPackageName()) || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
+        var keys = AndroidKeyStoreBackend.INSTANCE;
+        var fi = faults != null ? faults : FaultInjector.NONE;
+        final String role = KanataP7UnpublishedRotationSummary.PREPARED_ROLE;
+        final String receiptKind = "p7-prepared-payload-retirement";
+        try {
+            File root = effectiveControlRoot(context);
+            try (StableControlLock ignored = acquireControlLock(root)) {
+                var state = probeLocked(context, root, keys, FaultInjector.NONE);
+                var head = requireRotationCleanupHead(state, expected);
+                if (state.blocked || !"READY".equals(state.recoveryAction) || state.installation == null
+                        || !CLEANUP_COMPLETE.equals(head.cleanupStatus) || head.abortOnly
+                        || !head.ownerId.startsWith("native-") || !head.ownerId.equals(head.payloadOwnerId)
+                        || head.epoch != head.payloadEpoch || !ROTATION_TX_SCOPE.equals(head.scope)
+                        || !head.participants.equals(List.of("auth", "passwords", NATIVE_ROTATION_PARTICIPANT))
+                        || !head.cleanupCompletedParticipants.equals(head.participants)
+                        || !head.cleanupPendingParticipants.isEmpty()
+                        || head.previousGeneration == null || head.previousGeneration.absent
+                        || head.targetGeneration == null || head.targetGeneration.absent
+                        || head.previousGeneration.generationId.equals(head.targetGeneration.generationId)
+                        || head.payloadId == null || !head.payloadId.matches("pl-[a-f0-9]{32}")
+                        || head.recordDigest == null || !head.recordDigest.matches("[a-f0-9]{64}")) return false;
+                var chosen = DIR_TARGET.equals(head.decisionDirection) ? head.targetGeneration : head.previousGeneration;
+                var retired = DIR_TARGET.equals(head.decisionDirection) ? head.previousGeneration : head.targetGeneration;
+                if (!head.activeGenerationId.equals(chosen.generationId)
+                        || fileExists(generationDir(root, retired.generationId))) return false;
+                assertSelectedGenerationReceipt(context, root, head, keys);
+
+                File dir = new File(root, PAYLOADS_DIR_NAME);
+                if (!OsConstants.S_ISDIR(lstatMode(dir))) return false;
+                File file = new File(dir, head.payloadId + ".aead.json");
+                File receipt = new File(dir, receiptKind + "-" + head.recordDigest + ".json");
+                String install = state.installation.installationId;
+                String alias = state.installation.hmacKeyAlias;
+                int receiptMode = lstatMode(receipt);
+                boolean intent = receiptMode != 0;
+                if (intent) {
+                    if (!OsConstants.S_ISREG(receiptMode)) return false;
+                    var bound = readAndVerifyAuthenticatedEnvelope(receipt, keys, FaultInjector.NONE,
+                            alias, install, receiptKind);
+                    if (!head.recordDigest.equals(bound.optString("headDigest"))
+                            || !head.payloadId.equals(bound.optString("payloadId"))) return false;
+                    // A bound intent implies we can safely retry. A missing file without one
+                    // is a lost artifact, not an authenticated retirement.
+                    if (lstatMode(file) == 0) {
+                        fi.beforeParentDirFsync(receiptKind);
+                        fsyncDirectoryStrict(dir);
+                        return KanataP7PreviousReplayDatabaseVerifier.writersFenced();
+                    }
+                }
+                StructStat before = Os.lstat(file.getPath());
+                if (!OsConstants.S_ISREG(before.st_mode) || before.st_nlink != 1) return false;
+                var envelope = new JSONObject(new String(readBoundedFile(file, MAX_CONTROL_FILE_BYTES),
+                        StandardCharsets.UTF_8));
+                if (!head.payloadId.equals(envelope.optString("payloadId"))) return false;
+                byte[] raw = readEncryptedPayloadLocked(root, state.installation, head.payloadId, head.txnId,
+                        role, head.targetGeneration.generationId, keys, FaultInjector.NONE);
+                try {
+                    if (!head.inputDigest.equals(sha256Hex(raw))) return false;
+                    var body = new JSONObject(new String(raw, StandardCharsets.UTF_8));
+                    if (body.length() != 6 || !Integer.valueOf(2).equals(body.opt("version"))) return false;
+                } finally {
+                    Arrays.fill(raw, (byte) 0);
+                }
+                if (!intent) {
+                    var frame = new JSONObject();
+                    frame.put("headDigest", head.recordDigest);
+                    frame.put("payloadId", head.payloadId);
+                    byte[] binding = buildAuthenticatedEnvelope(keys, FaultInjector.NONE, alias, install,
+                            receiptKind, frame);
+                    writeAtomicDurableVerified(receipt, binding, receiptKind + "-intent", FaultInjector.NONE);
+                }
+                StructStat after = Os.lstat(file.getPath());
+                if (!OsConstants.S_ISREG(after.st_mode) || after.st_nlink != 1
+                        || before.st_dev != after.st_dev || before.st_ino != after.st_ino
+                        || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
+                Os.unlink(file.getPath());
+                fi.beforeParentDirFsync(receiptKind);
+                fsyncDirectoryStrict(dir);
+                return !fileExists(file) && KanataP7PreviousReplayDatabaseVerifier.writersFenced();
+            }
+        } catch (TxControlException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TxControlException("P7_PREPARED_PAYLOAD_RETIRE_FAILED",
+                    "Unable to retire the exact terminal P7 payload", e);
+        }
+    }
+
     static final String P7_JS_ROTATION_SUMMARY_ROLE = "p7-js-rotation-summary-v1";
 
     /**

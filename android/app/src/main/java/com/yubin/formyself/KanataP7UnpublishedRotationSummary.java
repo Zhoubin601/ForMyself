@@ -634,6 +634,16 @@ final class KanataP7UnpublishedRotationSummary {
                 && current.getAsBoolean();
     }
 
+    static boolean retireTerminalPreparedCredentialPayload(Context context, RotationHeadBinding expected,
+            FaultInjector faults) {
+        try {
+            requireIdentity(context);
+            return retireP7PreparedCredentialPayload(context, expected, faults);
+        } catch (Exception | LinkageError refused) {
+            return false;
+        }
+    }
+
     private static void verifySameDek(File root, GenerationRegistration previous, GenerationRegistration target,
             char[] previousPassword, char[] targetPassword) throws Exception {
         byte[] previousKek = null, targetKek = null, previousDek = null, targetDek = null;

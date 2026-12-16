@@ -952,6 +952,8 @@ public class KanataP7CapacityOpenUiTest {
             assertNotNull(auth);
             var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
             var snapshot = prefs.getAll();
+            assertFalse(KanataP7UnpublishedRotationSummary.retireTerminalPreparedCredentialPayload(
+                    context, expected, KanataDurableTxControl.FaultInjector.NONE));
             assertFalse(KanataP7UnpublishedRotationSummary.confirmPreparedPreviousRetainedCredentials(context, wrong, expected));
             expected.requireMatch(KanataDurableTxControl.probe(context, root, keys,
                     KanataDurableTxControl.FaultInjector.NONE).headRecord);
@@ -979,6 +981,7 @@ public class KanataP7CapacityOpenUiTest {
                 out.flush();
                 raw.getFD().sync();
             }
+            assertTerminalPreparedPayloadRetired(context, root, ready.headRecord);
             runReplayStage("COLD_PREPARED_PREVIOUS_CREDENTIALS_READY_FENCED");
         } finally {
             java.util.Arrays.fill(current, '\0');
@@ -1225,6 +1228,7 @@ public class KanataP7CapacityOpenUiTest {
             var expected = new KanataDurableTxControl.RotationHeadBinding(head);
             var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
             var exact = prefs.getAll();
+            assertFalse(KanataP7UnpublishedRotationSummary.retireTerminalPreparedCredentialPayload(context, expected, faults));
             assertFalse(KanataP7UnpublishedRotationSummary.confirmPreparedTargetInstalledCredentials(context, old, expected));
             expected.requireMatch(KanataDurableTxControl.probe(context, root, keys, faults).headRecord);
             assertTrue(KanataP7UnpublishedRotationSummary.confirmPreparedTargetInstalledCredentials(context, next, expected));
@@ -1241,12 +1245,50 @@ public class KanataP7CapacityOpenUiTest {
                             .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
             KanataP7TestPreviousVault.verify(context, COLD_TARGET_PASSWORD, vault);
             writeTargetHeadCheckpoint(context, "p7-target-ready-cold-test", ready.headRecord, vault);
+            assertTerminalPreparedPayloadRetired(context, root, ready.headRecord);
             runReplayStage("COLD_TARGET_CREDENTIALS_READY_FENCED");
         } finally {
             java.util.Arrays.fill(old, '\0');
             java.util.Arrays.fill(next, '\0');
             assertTrue(checkpoint.delete());
         }
+    }
+
+    private static void assertTerminalPreparedPayloadRetired(Context context, java.io.File root,
+            KanataDurableTxControl.ControlRecord head) throws Exception {
+        var dir = new java.io.File(root, "payloads");
+        var file = new java.io.File(dir, head.payloadId + ".aead.json");
+        assertTrue(file.isFile());
+        var expected = new KanataDurableTxControl.RotationHeadBinding(head);
+        var faults = KanataDurableTxControl.FaultInjector.NONE;
+        // Absence before a valid retirement intent must not be accepted as successful cleanup.
+        var held = new java.io.File(dir, "p7-test-held-payload");
+        assertTrue(file.renameTo(held));
+        try {
+            assertFalse(KanataP7UnpublishedRotationSummary.retireTerminalPreparedCredentialPayload(
+                    context, expected, faults));
+        } finally {
+            assertTrue(held.renameTo(file));
+        }
+        var remaining = new java.util.HashSet<>(java.util.Arrays.asList(dir.list()));
+        remaining.remove(file.getName());
+        assertFalse(KanataP7UnpublishedRotationSummary.retireTerminalPreparedCredentialPayload(
+                context, expected, new KanataDurableTxControl.FaultInjector() {
+                    @Override public void beforeParentDirFsync(String label) throws java.io.IOException {
+                        if ("p7-prepared-payload-retirement".equals(label)) throw new java.io.IOException("test stop after unlink");
+                    }
+                }));
+        assertFalse(java.nio.file.Files.exists(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        assertTrue(KanataP7UnpublishedRotationSummary.retireTerminalPreparedCredentialPayload(context, expected, faults));
+        var actual = new java.util.HashSet<>(java.util.Arrays.asList(dir.list()));
+        assertTrue(actual.remove("p7-prepared-payload-retirement-" + head.recordDigest + ".json"));
+        assertEquals(remaining, actual);
+        var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        var reread = KanataDurableTxControl.probe(context, root, keys, faults);
+        assertEquals("READY", reread.recoveryAction);
+        expected.requireMatch(reread.headRecord);
+        assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
+        runReplayStage("TERMINAL_PREPARED_PAYLOAD_RETIRED_FENCED");
     }
 
     private static void writeTargetHeadCheckpoint(Context context, String name, KanataDurableTxControl.ControlRecord head,
