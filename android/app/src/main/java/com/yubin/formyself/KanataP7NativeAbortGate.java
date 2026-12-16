@@ -33,7 +33,7 @@ final class KanataP7NativeAbortGate {
                         || state.legacyInventory.orphanOrConflict || !ROTATION_TX_KIND.equals(head.kind)
                         || !ROTATION_TX_SCOPE.equals(head.scope) || !head.ownerId.startsWith("native-")
                         || !head.participants.equals(List.of("auth", "passwords", "kanata-sqlite"))
-                        || !head.payloadId.isEmpty() || !head.inputDigest.isEmpty()
+                        || !head.payloadId.isEmpty()
                         || !DIR_NONE.equals(head.decisionDirection) || head.targetGeneration != null
                         || head.previousGeneration == null || head.previousGeneration.absent
                         || !head.previousGeneration.generationId.equals(head.activeGenerationId)) return false;
@@ -42,6 +42,13 @@ final class KanataP7NativeAbortGate {
                 boolean preparedAbort = STATE_PREPARED.equals(head.state) && head.abortOnly
                         && "BLOCKED_ROLLBACK_PREPARED".equals(state.recoveryAction);
                 if (!gate && !preparedAbort) return false;
+                // Already-persisted legacy heads can still choose previous, but have no
+                // authenticated old-credential binding and are not eligible for future finalization.
+                String installationId = state.installation.installationId;
+                BooleanSupplier credentialsCurrent = () -> head.inputDigest.isEmpty()
+                        || head.inputDigest.equals(KanataP7PreviousCredentialBinding.capture(
+                                context, installationId, head.txnId));
+                if (!credentialsCurrent.getAsBoolean()) return false;
                 File envelope = generationEnvelopeFile(root, head.activeGenerationId);
                 if (!envelope.isFile() || new File(envelope.getPath() + ".bak").exists()
                         || new File(envelope.getPath() + ".new").exists()) return false;
@@ -52,7 +59,8 @@ final class KanataP7NativeAbortGate {
                 if (dek.length != 32 || !hostCurrent.getAsBoolean() || !auth.stillCurrent()) return false;
                 var guard = new FaultInjector() {
                     @Override public void beforeRename(String label) throws IOException {
-                        if ("head".equals(label) && (!hostCurrent.getAsBoolean() || !auth.stillCurrent())) {
+                        if ("head".equals(label) && (!hostCurrent.getAsBoolean()
+                                || !auth.stillCurrent() || !credentialsCurrent.getAsBoolean())) {
                             throw new IOException("P7_ABORT_OWNER_NOT_CURRENT");
                         }
                     }

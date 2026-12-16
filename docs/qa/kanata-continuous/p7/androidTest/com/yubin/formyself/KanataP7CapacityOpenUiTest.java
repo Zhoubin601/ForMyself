@@ -255,6 +255,8 @@ public class KanataP7CapacityOpenUiTest {
             assertEquals(gate.headRecord.txnId, decided.headRecord.txnId);
             assertEquals(gate.headRecord.sequence + 2L, decided.headRecord.sequence);
             assertEquals(gate.headRecord.activeGenerationId, decided.headRecord.activeGenerationId);
+            assertTrue(gate.headRecord.inputDigest.matches("[a-f0-9]{64}"));
+            assertEquals(gate.headRecord.inputDigest, decided.headRecord.inputDigest);
             assertNull(decided.headRecord.targetGeneration);
             assertTrue(decided.headRecord.payloadId.isEmpty());
             assertNotNull(KanataP7PersistedAuthProbe.observeVerifiedSlot(context, current));

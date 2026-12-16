@@ -2462,13 +2462,19 @@ public final class KanataSqlitePlugin extends Plugin {
                             prior.schemaFingerprint, prior.cipherProfile, prior.kekBindingDomain,
                             prior.datasetIdentity, prior.totalBusinessRows, prior.tableCount);
                     KanataDurableTxControl.verifyGenerationMaterialsOnDisk(source.root(), frozenPrior);
+                    String txnId = "txn-" + UUID.randomUUID();
+                    String installationId = state.installation.installationId;
+                    String oldCredentials = KanataP7PreviousCredentialBinding.capture(appContext, installationId, txnId);
+                    if (oldCredentials == null) return false;
                     var publicationGuard = new KanataDurableTxControl.FaultInjector() {
                         @Override public void beforeRename(String label) throws IOException {
                             if (!"head".equals(label)) return;
                             try {
                                 if (p7MaintenanceHostFenced(host, lifecycle, auth)
                                         && sameP7FileSnapshot(closedImage, stat(db))
-                                        && p7RotationDbHasNoJournal(db)) return;
+                                        && p7RotationDbHasNoJournal(db)
+                                        && oldCredentials.equals(KanataP7PreviousCredentialBinding.capture(
+                                                appContext, installationId, txnId))) return;
                             } catch (ErrnoException refused) {
                                 throw new IOException("P7_ROTATION_IMAGE_NOT_CURRENT", refused);
                             }
@@ -2477,10 +2483,10 @@ public final class KanataSqlitePlugin extends Plugin {
                     };
                     // This is the verified connection's private native transaction principal, not a JS Auth ID.
                     var gate = KanataDurableTxControl.compareAndSetTransition(appContext, source.root(),
-                            "txn-" + UUID.randomUUID(), source.nativeOwnerId(), head.epoch + 1L,
+                            txnId, source.nativeOwnerId(), head.epoch + 1L,
                             source.sequence(), source.digest(), KanataDurableTxControl.STATE_GATE,
                             KanataDurableTxControl.DIR_NONE, false, "", frozenPrior, null, head.activeGenerationId,
-                            "", "", "", KanataDurableTxControl.ROTATION_TX_KIND,
+                            oldCredentials, "", "", KanataDurableTxControl.ROTATION_TX_KIND,
                             KanataDurableTxControl.ROTATION_TX_SCOPE, java.util.List.of("auth", "passwords", "kanata-sqlite"),
                             false, 0L, keys, publicationGuard);
                     return KanataDurableTxControl.STATE_GATE.equals(gate.state);
