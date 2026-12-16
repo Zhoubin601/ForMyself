@@ -76,7 +76,24 @@ collect_first_install_refusals() {
     | grep -E '^P7_(FIRST_INSTALL_(INACTIVE|BUSY|NOT_FRESH|BAD_CHALLENGE|REVOKED)|NONCE_INVALID|NATIVE_BOOTSTRAP_FAILED)$' \
     | sort | uniq -c | tee "$art/first-install-refusals.txt" || true
 }
-trap 'status=$?; if [[ $status -ne 0 ]]; then collect_first_install_refusals; fi' EXIT
+collect_cold_replay_diagnostic() {
+  if [[ "$mode" != --native-rotation-abort ]]; then return 0; fi
+  adb -s "$serial" logcat -d -v raw -s KanataP7ReplayProbe:I '*:S' 2>/dev/null \
+    | grep -E '^(COPY|ENVELOPE|JNI_LOAD|OPEN|INTEGRITY|READ|CLOSE)$' \
+    | tee "$art/rotation-replay-stages.txt" || true
+  # Do not retain the crash buffer itself, paths, messages, or app data.
+  local dump
+  dump=$(adb -s "$serial" logcat -d -b crash -v raw 2>/dev/null) || return 0
+  {
+    if grep -q 'Fatal signal 11' <<< "$dump"; then echo 'P7_REPLAY_SIGSEGV'; fi
+    if grep -q 'Fatal signal 6' <<< "$dump"; then echo 'P7_REPLAY_SIGABRT'; fi
+    if grep -q 'UnsatisfiedLinkError' <<< "$dump"; then echo 'P7_REPLAY_JNI_LINK'; fi
+    if grep -Eq 'NoSuchMethodError|NoClassDefFoundError' <<< "$dump"; then echo 'P7_REPLAY_RUNTIME_LINK'; fi
+    if grep -q 'SQLite' <<< "$dump"; then echo 'P7_REPLAY_SQLITE_FRAME'; fi
+    if grep -q 'FATAL EXCEPTION' <<< "$dump"; then echo 'P7_REPLAY_JAVA_FATAL'; fi
+  } | tee "$art/rotation-replay-crash-kind.txt"
+}
+trap 'status=$?; if [[ $status -ne 0 ]]; then collect_first_install_refusals; collect_cold_replay_diagnostic; fi' EXIT
 
 run_instrumentation() {
   local class=$1 expected=$2 output="$art/$1.txt"

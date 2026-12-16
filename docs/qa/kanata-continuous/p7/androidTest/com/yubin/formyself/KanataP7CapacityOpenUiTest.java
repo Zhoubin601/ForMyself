@@ -115,30 +115,37 @@ public class KanataP7CapacityOpenUiTest {
         var copy = dir.resolve("snapshot.db");
         byte[] kek = null, dek = null, rawKey = null;
         try {
+            android.util.Log.i("KanataP7ReplayProbe", "COPY");
             java.nio.file.Files.copy(source.toPath(), copy);
             assertEquals(previous.dbSha256Hex, KanataDurableTxControl.sha256FileHex(copy.toFile()));
             assertFalse(new java.io.File(envelope.getPath() + ".bak").exists());
             assertFalse(new java.io.File(envelope.getPath() + ".new").exists());
+            android.util.Log.i("KanataP7ReplayProbe", "ENVELOPE");
             var header = KanataKeyEnvelope.readHeader(new android.util.AtomicFile(envelope));
             kek = KanataP7NativeCredentialKdf.derive(old, header.getString("salt"));
             dek = KanataKeyEnvelope.unwrap(kek, header);
             assertEquals(32, dek.length);
             rawKey = KanataKeyEnvelope.rawSqlCipherKey(dek);
             // The deliberately fenced cold process has never opened the normal store.
+            android.util.Log.i("KanataP7ReplayProbe", "JNI_LOAD");
             System.loadLibrary("sqlcipher");
             var flags = net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY
                     | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
+            android.util.Log.i("KanataP7ReplayProbe", "OPEN");
             var snapshot = net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(
                     copy.toString(), rawKey, null, flags, (db, error) -> {}, null);
             try {
+                android.util.Log.i("KanataP7ReplayProbe", "INTEGRITY");
                 try (var check = snapshot.rawQuery("PRAGMA integrity_check(1)", new Object[0])) {
                     assertTrue(check.moveToFirst());
                     assertEquals("ok", check.getString(0));
                 }
+                android.util.Log.i("KanataP7ReplayProbe", "READ");
                 try (var messages = snapshot.rawQuery("SELECT 1 FROM messages LIMIT 1", new Object[0])) {
                     assertFalse("Fresh synthetic store should have no messages", messages.moveToFirst());
                 }
             } finally {
+                android.util.Log.i("KanataP7ReplayProbe", "CLOSE");
                 snapshot.close();
             }
         } finally {
