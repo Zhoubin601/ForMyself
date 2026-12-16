@@ -366,7 +366,7 @@ public class KanataP7CapacityOpenUiTest {
                     entry.click();
                     return true;
                     """);
-                awaitAction(scenario, "ready previous store", """
+                awaitReadiness(scenario, "ready previous store", """
                     return Boolean(document.querySelector('[data-test="kanata-p7-sqlite-view"][aria-busy=false]'));
                     """);
                 var plugin = new AtomicReference<KanataSqlitePlugin>();
@@ -889,6 +889,18 @@ public class KanataP7CapacityOpenUiTest {
 
     private static void awaitAction(ActivityScenario<MainActivity> scenario, String stage,
                                     String action) throws Exception {
+        awaitUi(scenario, stage, action, false);
+    }
+
+    // A renderer may miss a callback while establishing the new WebView. Only a side-effect-free
+    // observation can retry a lost callback; login/nav/send commands never do.
+    private static void awaitReadiness(ActivityScenario<MainActivity> scenario, String stage,
+                                       String observation) throws Exception {
+        awaitUi(scenario, stage, observation, true);
+    }
+
+    private static void awaitUi(ActivityScenario<MainActivity> scenario, String stage,
+                                String action, boolean readOnly) throws Exception {
         String script = """
             (() => {
                 if (location.origin !== 'https://localhost') return false;
@@ -911,7 +923,11 @@ public class KanataP7CapacityOpenUiTest {
                 }
                 view.evaluateJavascript(script, result::complete);
             });
-            if ("true".equals(result.get(5, TimeUnit.SECONDS))) return;
+            try {
+                if ("true".equals(result.get(5, TimeUnit.SECONDS))) return;
+            } catch (java.util.concurrent.TimeoutException noCallback) {
+                if (!readOnly) throw new AssertionError("P7 UI action callback timed out: " + stage, noCallback);
+            }
             Thread.sleep(200);
         }
         // Only a fixed positional bitmap from the isolated fixture is retained, never DOM or inputs.
