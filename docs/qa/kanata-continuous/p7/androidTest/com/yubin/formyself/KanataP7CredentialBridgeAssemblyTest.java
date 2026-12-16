@@ -195,8 +195,12 @@ public class KanataP7CredentialBridgeAssemblyTest {
         var plugin = KanataSqlitePlugin.class;
         var begin = plugin.getDeclaredMethod("beginP7HostReauthentication", MainActivity.class);
         var finish = plugin.getDeclaredMethod("finishP7HostReauthentication",
-                MainActivity.class, KanataP7CredentialBridgeAssembly.Offer.class, byte[].class);
-        for (var method : new java.lang.reflect.Method[] {begin, finish}) {
+                MainActivity.class, KanataP7CredentialBridgeAssembly.Offer.class, byte[].class,
+                KanataP7PersistedAuthProbe.VerifiedSlotObservation.class);
+        var drain = plugin.getDeclaredMethod("rehearseP7MaintenanceDrain",
+                MainActivity.class, KanataP7CredentialBridgeAssembly.Offer.class, byte[].class,
+                KanataP7PersistedAuthProbe.VerifiedSlotObservation.class);
+        for (var method : new java.lang.reflect.Method[] {begin, finish, drain}) {
             int visibility = Modifier.PUBLIC | Modifier.PROTECTED | Modifier.PRIVATE;
             assertEquals("Native host methods must be package-local", 0, method.getModifiers() & visibility);
             assertEquals(java.util.concurrent.CompletableFuture.class, method.getReturnType());
