@@ -35,7 +35,8 @@ public final class KanataP7SyntheticSafOpenCancelTest {
 
         var hostRef = new AtomicReference<KanataP7SafDocumentsUiHost>();
         var pickerPackage = new AtomicReference<String>();
-        try (var scenario = ActivityScenario.launch(new Intent(target, KanataP7SafDocumentsUiHost.class))) {
+        try (ActivityScenario<KanataP7SafDocumentsUiHost> scenario =
+                ActivityScenario.launch(new Intent(target, KanataP7SafDocumentsUiHost.class))) {
             scenario.onActivity(host -> {
                 var picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                     .addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream")
