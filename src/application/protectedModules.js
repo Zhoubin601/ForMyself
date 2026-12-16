@@ -36,7 +36,7 @@ export function createProtectedModuleRegistry(modules, { allowsLegacyMigration =
 
 export function createDefaultProtectedModules(options = {}) {
   const loadPasswordVaultStore = options.loadPasswordVaultStore || (async () => (await import('../stores/passwordVault.js')).usePasswordVaultStore())
-  return createProtectedModuleRegistry([
+  const registry = createProtectedModuleRegistry([
     { id: 'passwords', resolve: () => loadPasswordVaultStore(), load: (store, password) => store.loadRecords(password) },
     createKanataProtectedChatModule(options)
   ], {
@@ -47,6 +47,12 @@ export function createDefaultProtectedModules(options = {}) {
         return false
       }
     },
+  })
+  return Object.freeze({
+    ...registry,
+    // Only this registry knows how to replace its Kanata route; custom registries
+    // keep their own explicitly supplied protected participants.
+    withP7ChatRuntime: p7ChatRuntime => createDefaultProtectedModules({ ...options, p7ChatRuntime }),
   })
 }
 

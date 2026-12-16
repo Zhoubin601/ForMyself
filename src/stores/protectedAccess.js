@@ -1,4 +1,4 @@
-import { createDefaultProtectedModules, protectedModules } from '../application/protectedModules.js'
+import { protectedModules } from '../application/protectedModules.js'
 import { assertOrdinaryWriteAllowed } from '../platform/storage/restoreState.js'
 import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
@@ -23,21 +23,15 @@ export const createProtectedAccessStore = (baseRegistry = protectedModules, id =
     })
     return p7Runtime.adapter
   }
-  const p7Registry = enableP7Chat ? createDefaultProtectedModules({
-    // One router chooses P7 or verified legacy per resolution. Its P7 adapter still
-    // independently checks native authority and the current session before opening.
-    p7ChatRuntime: {
-      resolve: async () => (await getP7Adapter()).resolve(),
-      load: async (store, password) => {
-        if (disposed || !p7Runtime) throw new Error('P7_SQLITE_SESSION_UNAVAILABLE')
-        return p7Runtime.adapter.load(store, password)
-      },
+  // Opt into the single native router only if the actual registry supports that composition.
+  const p7Registry = enableP7Chat ? baseRegistry.withP7ChatRuntime?.({
+    resolve: async () => (await getP7Adapter()).resolve(),
+    load: async (store, password) => {
+      if (disposed || !p7Runtime) throw new Error('P7_SQLITE_SESSION_UNAVAILABLE')
+      return p7Runtime.adapter.load(store, password)
     },
   }) : null
-  const registry = p7Registry ? {
-    ...baseRegistry,
-    resolve: module => module === 'chat' ? p7Registry.resolve(module) : baseRegistry.resolve(module),
-  } : baseRegistry
+  const registry = p7Registry ?? baseRegistry
   onScopeDispose(() => {
     disposed = true
     void p7Runtime?.dispose().catch(() => {})
@@ -125,7 +119,7 @@ export const createProtectedAccessStore = (baseRegistry = protectedModules, id =
         }
         return session === auth.sessionRevision
       } catch (error) {
-        if (module === 'chat' && enableP7Chat) {
+        if (module === 'chat' && p7Registry) {
           const code = error && typeof error === 'object' && typeof error.code === 'string' && (error.code === 'KANATA_ENTRY_IDENTITY_UNAVAILABLE' || /^(KANATA_P7_|P7_SQLITE_|KANATA_SQLITE_)[A-Z0-9_]+$/.test(error.code)) ? error.code : 'P7_CHAT_LOAD_FAILED'
           markAppPerformance(`kanata:p7:load-error:${code}`)
         }
