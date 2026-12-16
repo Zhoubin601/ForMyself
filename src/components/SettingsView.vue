@@ -1,6 +1,8 @@
 <script setup>
+import { Capacitor, registerPlugin } from '@capacitor/core'
+import { PORTABLE_SETTINGS_ROUTE, resolvePortableSettingsRoute } from '../application/kanataP7RestorePreviewSettings.js'
 import { onBeforeUnmount, onMounted, shallowRef } from 'vue'
-import { isConfirmedLegacyKanataIdentity } from '../application/kanataP7ProtectedChatRuntime.js'
+import { isConfirmedLegacyKanataIdentity, isExactKanataP7Identity } from '../application/kanataP7ProtectedChatRuntime.js'
 import { resolveKanataChatEntryIdentity } from '../platform/runtime/kanataEntryIdentity.js'
 
 defineOptions({ name: 'SettingsView' })
@@ -8,12 +10,39 @@ defineOptions({ name: 'SettingsView' })
 /** @type {import('vue').ShallowRef<any>} */
 const LegacySettings = shallowRef(null)
 const waiting = shallowRef(true)
+const isolatedP7 = shallowRef(false)
+const probing = shallowRef(false)
+const preview = shallowRef('')
+const P7RestorePreview = registerPlugin('KanataP7RestorePreview')
 let disposed = false
+
+async function checkRestoreReadiness() {
+  if (!isolatedP7.value || probing.value) return
+  probing.value = true
+  try {
+    const route = await resolvePortableSettingsRoute({
+      readIdentity: resolveKanataChatEntryIdentity,
+      readPreview: true,
+      isPreviewRegistered: () => Capacitor.isPluginAvailable('KanataP7RestorePreview'),
+      probe: () => P7RestorePreview.probe(),
+    })
+    if (!disposed) {
+      preview.value = route === PORTABLE_SETTINGS_ROUTE.NATIVE_AUTH_REQUIRED ? 'reauth' : 'unavailable'
+    }
+  } finally {
+    if (!disposed) probing.value = false
+  }
+}
 
 onMounted(async () => {
   try {
     const identity = await resolveKanataChatEntryIdentity()
-    if (disposed || !isConfirmedLegacyKanataIdentity(identity)) return
+    if (disposed) return
+    if (isExactKanataP7Identity(identity)) {
+      isolatedP7.value = true
+      return
+    }
+    if (!isConfirmedLegacyKanataIdentity(identity)) return
     const { default: component } = await import('./SettingsLegacyView.vue')
     if (!disposed) LegacySettings.value = component
   } catch {
@@ -27,6 +56,16 @@ onBeforeUnmount(() => { disposed = true })
 
 <template>
   <component :is="LegacySettings" v-if="LegacySettings" />
+  <section v-else-if="isolatedP7" class="fade-in settings-container" data-test="p7-settings-restore-preview" :aria-busy="probing">
+    <h2>隔离恢复预检</h2>
+    <button type="button" data-test="p7-check-restore-readiness" :disabled="probing" @click="checkRestoreReadiness">
+      检查恢复条件
+    </button>
+    <p role="status" :data-test-result="preview">
+      {{ preview === 'reauth' ? '当前库已验证，继续前需在原生界面重新认证。' : preview === 'unavailable' ? '当前环境无法开始隔离恢复。' : '仅检查原生状态。' }}
+      不选择文件，不更改当前库。
+    </p>
+  </section>
   <section v-else class="fade-in settings-container" :aria-busy="waiting" data-test="settings-storage-boundary">
     <p role="status">{{ waiting ? '正在核验设置入口…' : '当前环境未启用旧存储设置。P7 的备份、恢复和改密入口尚未接入。' }}</p>
   </section>

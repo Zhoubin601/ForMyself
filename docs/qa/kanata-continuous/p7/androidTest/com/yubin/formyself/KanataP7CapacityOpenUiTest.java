@@ -1578,6 +1578,42 @@ public class KanataP7CapacityOpenUiTest {
                 worker.get().recheckP7HostRestoreReviewOwner(replacement.get(), previous).get(5, TimeUnit.SECONDS));
         assertEquals(Integer.valueOf(1), worker.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
         runReplayStage("RESTORE_REVIEW_REAUTH_AFTER_NEW_HOST_NO_WRITE");
+        verifyIsolatedSettingsRestorePreview(scenario);
+    }
+
+    private static void verifyIsolatedSettingsRestorePreview(ActivityScenario<MainActivity> scenario) throws Exception {
+        awaitAction(scenario, "open navigation for isolated settings", """
+            const menu = document.querySelector('button[aria-label="打开导航菜单"]');
+            if (!menu || !visible(menu) || menu.disabled) return false;
+            menu.click();
+            return true;
+            """);
+        awaitAction(scenario, "open actual general settings", """
+            const drawer = document.querySelector('aside.drawer.open[aria-label="主导航"]');
+            const entry = [...(drawer?.querySelectorAll('[role=button]') ?? [])]
+                .find(n => visible(n) && n.querySelector('.drawer-item-label')?.textContent.trim() === '通用配置');
+            if (!entry || entry.getAttribute('aria-disabled') === 'true') return false;
+            entry.click();
+            return true;
+            """);
+        awaitAction(scenario, "click isolated restore readiness", """
+            const settings = document.querySelector('[data-test="p7-settings-restore-preview"]');
+            const button = settings?.querySelector('[data-test="p7-check-restore-readiness"]');
+            if (!button || !visible(button) || button.disabled) return false;
+            if (document.querySelector('[data-testid="select-portable-file-btn"]')) return false;
+            button.click();
+            return true;
+            """);
+        awaitReadiness(scenario, "display readonly outcome with no legacy restore", """
+            const settings = document.querySelector('[data-test="p7-settings-restore-preview"][aria-busy=false]');
+            const status = settings?.querySelector('[role=status]');
+            return Boolean(status && visible(status)
+                && ['reauth', 'unavailable'].includes(status.getAttribute('data-test-result'))
+                && status.textContent.includes('不选择文件，不更改当前库')
+                && !settings.querySelector('input[type=file]')
+                && !document.querySelector('[data-testid="start-portable-restore-btn"], [data-testid="confirm-portable-restore-btn"]'));
+            """);
+        runReplayStage("SETTINGS_RESTORE_PREVIEW_NO_LEGACY_PICKER");
     }
 
     private static void verifyAuthenticatedMaintenanceDrain(ActivityScenario<MainActivity> scenario,
