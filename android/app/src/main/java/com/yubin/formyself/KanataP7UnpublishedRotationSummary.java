@@ -283,6 +283,16 @@ final class KanataP7UnpublishedRotationSummary {
 
     /** Retire only the generation rejected by this prepared rollback. Auth/Vault remain pending. */
     static boolean retirePreparedPreviousTarget(Context context, char[] password, RotationHeadBinding expected) {
+        return reconcilePreparedPreviousCleanup(context, password, expected, false);
+    }
+
+    static boolean confirmPreparedPreviousRetainedCredentials(Context context, char[] password,
+            RotationHeadBinding expected) {
+        return reconcilePreparedPreviousCleanup(context, password, expected, true);
+    }
+
+    private static boolean reconcilePreparedPreviousCleanup(Context context, char[] password,
+            RotationHeadBinding expected, boolean confirmCredentials) {
         try {
             requireIdentity(context);
             if (expected == null || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
@@ -329,6 +339,19 @@ final class KanataP7UnpublishedRotationSummary {
                         }
                     }
                 };
+                if (confirmCredentials) {
+                    if (!head.cleanupCompletedParticipants.equals(List.of("kanata-sqlite"))
+                            || !head.cleanupPendingParticipants.equals(List.of("auth", "passwords"))
+                            || java.nio.file.Files.exists(generationDir(root, head.targetGeneration.generationId).toPath(),
+                                    java.nio.file.LinkOption.NOFOLLOW_LINKS)) return false;
+                    // Auth and Vault bytes are retained, not reconstructed. The bound pre-GATE snapshot
+                    // and verification above cover both, including the absence of active staging slots.
+                    var ready = confirmCleanupParticipants(context, root, expected, List.of("auth", "passwords"),
+                            keys, guard);
+                    return CLEANUP_COMPLETE.equals(ready.cleanupStatus)
+                            && ready.cleanupCompletedParticipants.equals(head.participants)
+                            && ready.cleanupPendingParticipants.isEmpty() && current.getAsBoolean();
+                }
                 var retired = cleanupNativeRotation(context, root, expected, null, keys, guard).record;
                 verifyGenerationMaterialsOnDisk(root, retired.previousGeneration);
                 return CLEANUP_PENDING.equals(retired.cleanupStatus)
