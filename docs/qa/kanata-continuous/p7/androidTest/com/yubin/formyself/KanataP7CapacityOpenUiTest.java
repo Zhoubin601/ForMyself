@@ -1579,6 +1579,71 @@ public class KanataP7CapacityOpenUiTest {
         assertEquals(Integer.valueOf(1), worker.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
         runReplayStage("RESTORE_REVIEW_REAUTH_AFTER_NEW_HOST_NO_WRITE");
         verifyIsolatedSettingsRestorePreview(scenario);
+        verifySameActivityRestoreResume(scenario, replacement.get(), worker.get(), password);
+    }
+
+    private static void openKanataFromRestoreSettings(ActivityScenario<MainActivity> scenario,
+            String password, String stage) throws Exception {
+        awaitAction(scenario, stage + ": unlock if needed and open navigation", """
+            const menu = document.querySelector('button[aria-label="打开导航菜单"]');
+            if (menu && visible(menu) && !menu.disabled) {
+                menu.click();
+                return true;
+            }
+            const input = document.querySelector('input[type=password][placeholder="输入主密码"]');
+            const submit = [...document.querySelectorAll('button.lock-btn')]
+                .find(b => visible(b) && !b.disabled && !b.textContent.includes('初始化'));
+            if (input && visible(input) && !input.disabled && submit && !window.__p7SameHostUnlockSubmitted) {
+                window.__p7SameHostUnlockSubmitted = true;
+                input.value = '%s';
+                input.dispatchEvent(new Event('input', {bubbles:true}));
+                submit.click();
+            }
+            return false;
+            """.formatted(password));
+        awaitAction(scenario, stage + ": open Kanata", """
+            const drawer = document.querySelector('aside.drawer.open[aria-label="主导航"]');
+            const entry = [...(drawer?.querySelectorAll('[role=button]') ?? [])]
+                .find(n => visible(n) && n.querySelector('.drawer-item-label')?.textContent.trim() === '彼方 · Kanata');
+            if (!entry || entry.getAttribute('aria-disabled') === 'true') return false;
+            entry.click();
+            return true;
+            """);
+        awaitReadiness(scenario, stage + ": wait for protected view", """
+            return Boolean(document.querySelector('[data-test="kanata-p7-sqlite-view"][aria-busy=false]'));
+            """);
+    }
+
+    private static void verifySameActivityRestoreResume(ActivityScenario<MainActivity> scenario,
+            MainActivity sameHost, KanataSqlitePlugin samePlugin, String password) throws Exception {
+        openKanataFromRestoreSettings(scenario, password, "before same-host interruption");
+        var before = verifyRestoreReviewOwner(sameHost, samePlugin, password);
+        // Exercise the same-host lifecycle without injecting a result or passing a URI.
+        // Visit settings before pausing so returning through the normal chat entry remounts the protected view.
+        awaitAction(scenario, "navigate out before same-host interruption", """
+            const menu = document.querySelector('button[aria-label="打开导航菜单"]');
+            if (!menu || !visible(menu) || menu.disabled) return false;
+            menu.click();
+            return true;
+            """);
+        awaitAction(scenario, "open settings before same-host interruption", """
+            const drawer = document.querySelector('aside.drawer.open[aria-label="主导航"]');
+            const entry = [...(drawer?.querySelectorAll('[role=button]') ?? [])]
+                .find(n => visible(n) && n.querySelector('.drawer-item-label')?.textContent.trim() === '通用配置');
+            if (!entry || entry.getAttribute('aria-disabled') === 'true') return false;
+            entry.click();
+            return true;
+            """);
+        scenario.moveToState(Lifecycle.State.CREATED);
+        assertNull(samePlugin.recheckP7HostRestoreReviewOwner(sameHost, before).get(5, TimeUnit.SECONDS));
+        scenario.moveToState(Lifecycle.State.RESUMED);
+        scenario.onActivity(activity -> org.junit.Assert.assertSame(sameHost, activity));
+        openKanataFromRestoreSettings(scenario, password, "after same-host interruption");
+        var fresh = verifyRestoreReviewOwner(sameHost, samePlugin, password);
+        assertNull(samePlugin.recheckP7HostRestoreReviewOwner(sameHost, before).get(5, TimeUnit.SECONDS));
+        assertTrue(samePlugin.verifyP7RestoreReviewStoreContinuity(sameHost, before, fresh).get(5, TimeUnit.SECONDS));
+        assertEquals(Integer.valueOf(1), samePlugin.observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
+        runReplayStage("RESTORE_REVIEW_SAME_ACTIVITY_NEW_OWNER_NO_WRITE");
     }
 
     private static void verifyIsolatedSettingsRestorePreview(ActivityScenario<MainActivity> scenario) throws Exception {
