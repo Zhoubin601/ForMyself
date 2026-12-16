@@ -111,7 +111,33 @@ public class KanataP7CapacityOpenUiTest {
             var unchanged = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
             assertEquals(gate.headRecord.sequence, unchanged.headRecord.sequence);
             assertEquals(gate.headRecord.recordDigest, unchanged.headRecord.recordDigest);
-            assertTrue(plugin.decideP7SyntheticAbortToPrevious(host, current).get(25, TimeUnit.SECONDS));
+            // Attribute a denial to persisted Auth, sealed generation, or the guarded transition.
+            // Keep the original end-to-end assertion; log only fixed synthetic test categories.
+            var auth = KanataP7PersistedAuthProbe.observeVerifiedSlot(context, current);
+            assertNotNull("P7_ABORT_TEST_OLD_AUTH_REFUSED", auth);
+            assertTrue("P7_ABORT_TEST_OLD_AUTH_CHANGED", auth.stillCurrent());
+            try (var lock = KanataDurableTxControl.acquireControlLock(root)) {
+                try {
+                    KanataDurableTxControl.verifyGenerationMaterialsOnDisk(root, gate.headRecord.previousGeneration);
+                } catch (KanataDurableTxControl.TxControlException refused) {
+                    String category = switch (refused.code) {
+                        case "GENERATION_DB_MISMATCH" -> "DB_CHANGED";
+                        case "GENERATION_ENVELOPE_MISMATCH" -> "ENVELOPE_CHANGED";
+                        case "GENERATION_MATERIAL_MISSING" -> "MATERIAL_MISSING";
+                        default -> "UNVERIFIED";
+                    };
+                    org.junit.Assert.fail("P7_ABORT_TEST_GENERATION_" + category);
+                }
+            }
+            boolean applied = plugin.decideP7SyntheticAbortToPrevious(host, current).get(25, TimeUnit.SECONDS);
+            if (!applied) {
+                var refused = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+                String phase = refused.headRecord == null ? "UNKNOWN"
+                        : KanataDurableTxControl.STATE_PREPARED.equals(refused.headRecord.state) ? "AFTER_PREPARED"
+                        : KanataDurableTxControl.STATE_GATE.equals(refused.headRecord.state) ? "BEFORE_PREPARED"
+                        : "OTHER";
+                org.junit.Assert.fail("P7_ABORT_TEST_TRANSITION_REFUSED_" + phase);
+            }
             var decided = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
             assertTrue(decided.blocked);
             assertEquals("BLOCKED_REPLAY_PREVIOUS", decided.recoveryAction);
