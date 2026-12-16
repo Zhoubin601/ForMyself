@@ -23,7 +23,7 @@ import static org.junit.Assert.*;
 @RunWith(AndroidJUnit4.class)
 public class KanataP7CapacityOpenUiTest {
     private static final String PACKAGE = "com.yubin.formyself.p7qa";
-    private static final String COLD_FIXTURE_PASSWORD = "Synthetic-P7-Cold-Rotation-Proof";
+    private static final String COLD_FIXTURE_PASSWORD = "Synthetic-P7-c01d20a710ab0271";
 
     @Test public void observesLiveCapacityAndVerifiesSnapshotDuringSend() throws Exception {
         exerciseLiveApp(false, false, false, false);
@@ -379,6 +379,7 @@ public class KanataP7CapacityOpenUiTest {
                     assertNotNull(lease);
                     KanataP7TestPreviousVault.verify(ctx, COLD_FIXTURE_PASSWORD, vault);
                 }
+                runReplayStage("ORDINARY_ADMISSION_VERIFIED");
                 if (!readback) {
                     assertEquals(Integer.valueOf(0), plugin.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
                     verifySnapshotDuringOrdinarySend(scenario, ctx, COLD_FIXTURE_PASSWORD, plugin.get());
