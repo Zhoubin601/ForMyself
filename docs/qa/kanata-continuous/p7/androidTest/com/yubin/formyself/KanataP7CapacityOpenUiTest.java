@@ -23,7 +23,8 @@ import static org.junit.Assert.*;
 @RunWith(AndroidJUnit4.class)
 public class KanataP7CapacityOpenUiTest {
     private static final String PACKAGE = "com.yubin.formyself.p7qa";
-    private static final String COLD_TARGET_PASSWORD = "Synthetic-P7-Forward-7db203a1";
+    // Keep the cold write fixture's existing synthetic-only credential format.
+    private static final String COLD_TARGET_PASSWORD = "Synthetic-P7-7db203a1e4cb910d";
     private static final String COLD_FIXTURE_PASSWORD = "Synthetic-P7-c01d20a710ab0271";
 
     @Test public void observesLiveCapacityAndVerifiesSnapshotDuringSend() throws Exception {
