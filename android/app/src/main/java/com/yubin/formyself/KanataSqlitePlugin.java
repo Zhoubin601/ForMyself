@@ -2458,6 +2458,31 @@ public final class KanataSqlitePlugin extends Plugin {
                 && KanataDurableWriterCoordinator.getActiveLeaseCount() == 0;
     }
 
+    /** No Web bridge: authenticate the old credential while both ordinary writers remain fenced. */
+    CompletableFuture<Boolean> decideP7SyntheticAbortToPrevious(MainActivity host, char[] currentPassword) {
+        if (!p7WorkerHostCurrent(host) || currentPassword == null || currentPassword.length == 0
+                || currentPassword.length > 1024) return CompletableFuture.completedFuture(false);
+        long lifecycle = p7HostLifecycle.get();
+        Context context = host.getApplicationContext();
+        char[] owned = currentPassword.clone();
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                KanataDurableWriterCoordinator.initializeFromAuthoritativeState(context,
+                        KanataDurableTxControl.effectiveControlRoot(context),
+                        KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE);
+                return KanataP7NativeAbortGate.decidePrevious(context, owned, () ->
+                        lifecycle == p7HostLifecycle.get() && p7WorkerHostCurrent(host)
+                        && getAdmissionState() == AdmissionState.CLOSED && getActiveOperationCount() == 0
+                        && getActiveConnectionCount() == 0 && getActiveTransactionCount() == 0
+                        && KanataDurableWriterCoordinator.getAdmissionState()
+                                == KanataDurableWriterCoordinator.AdmissionState.CLOSED
+                        && KanataDurableWriterCoordinator.getActiveLeaseCount() == 0);
+            } finally {
+                Arrays.fill(owned, '\0');
+            }
+        });
+    }
+
     private boolean p7WorkerHostCurrent(MainActivity host) {
         if (host == null || getActivity() != host || !isP7ExactIsolatedIdentity() || !foreground) return false;
         var bridge = host.getBridge();

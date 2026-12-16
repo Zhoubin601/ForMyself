@@ -23,6 +23,7 @@ import static org.junit.Assert.*;
 @RunWith(AndroidJUnit4.class)
 public class KanataP7CapacityOpenUiTest {
     private static final String PACKAGE = "com.yubin.formyself.p7qa";
+    private static final String COLD_FIXTURE_PASSWORD = "Synthetic-P7-Cold-Rotation-Proof";
 
     @Test public void observesLiveCapacityAndVerifiesSnapshotDuringSend() throws Exception {
         exerciseLiveApp(false, false, false, false);
@@ -49,6 +50,14 @@ public class KanataP7CapacityOpenUiTest {
     }
 
     @Test public void freshProcessBlocksOrdinaryWritersAtSameGate() throws Exception {
+        verifyColdRotationGate(false);
+    }
+
+    @Test public void freshProcessDecidesPreviousOnlyWithOldPassword() throws Exception {
+        verifyColdRotationGate(true);
+    }
+
+    private static void verifyColdRotationGate(boolean authenticateAbort) throws Exception {
         var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         assertEquals(34, Build.VERSION.SDK_INT);
         assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
@@ -86,8 +95,41 @@ public class KanataP7CapacityOpenUiTest {
             var after = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
             assertEquals(state.headRecord.sequence, after.headRecord.sequence);
             assertEquals(state.headRecord.recordDigest, after.headRecord.recordDigest);
+            if (authenticateAbort) verifyOldAbort(context, root, host.get(), plugin.get(), after);
         } finally {
             assertTrue("Owned checkpoint was not cleaned up", checkpoint.delete());
+        }
+    }
+
+    private static void verifyOldAbort(Context context, java.io.File root, MainActivity host,
+            KanataSqlitePlugin plugin, KanataDurableTxControl.AuthoritativeState gate) throws Exception {
+        var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        char[] wrong = "Synthetic-P7-Not-The-Old-Password".toCharArray();
+        char[] current = COLD_FIXTURE_PASSWORD.toCharArray();
+        try {
+            assertFalse(plugin.decideP7SyntheticAbortToPrevious(host, wrong).get(20, TimeUnit.SECONDS));
+            var unchanged = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            assertEquals(gate.headRecord.sequence, unchanged.headRecord.sequence);
+            assertEquals(gate.headRecord.recordDigest, unchanged.headRecord.recordDigest);
+            assertTrue(plugin.decideP7SyntheticAbortToPrevious(host, current).get(25, TimeUnit.SECONDS));
+            var decided = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            assertTrue(decided.blocked);
+            assertEquals("BLOCKED_REPLAY_PREVIOUS", decided.recoveryAction);
+            assertEquals(KanataDurableTxControl.STATE_DECISION, decided.headRecord.state);
+            assertEquals(KanataDurableTxControl.DIR_PREVIOUS, decided.headRecord.decisionDirection);
+            assertTrue(decided.headRecord.abortOnly);
+            assertEquals(gate.headRecord.txnId, decided.headRecord.txnId);
+            assertEquals(gate.headRecord.sequence + 2L, decided.headRecord.sequence);
+            assertEquals(gate.headRecord.activeGenerationId, decided.headRecord.activeGenerationId);
+            assertNull(decided.headRecord.targetGeneration);
+            assertTrue(decided.headRecord.payloadId.isEmpty());
+            assertNotNull(KanataP7PersistedAuthProbe.observeVerifiedSlot(context, current));
+            assertFalse(plugin.decideP7SyntheticAbortToPrevious(host, current).get(20, TimeUnit.SECONDS));
+            assertThrows(KanataDurableTxControl.TxControlException.class,
+                () -> KanataDurableWriterCoordinator.acquireCredentialLease(context, root, "p7-qa-abort-decision"));
+        } finally {
+            java.util.Arrays.fill(wrong, '\0');
+            java.util.Arrays.fill(current, '\0');
         }
     }
 
@@ -107,7 +149,8 @@ public class KanataP7CapacityOpenUiTest {
             // The Android accessibility action + physical Enter did not reach the home UI
             // in CI. Drive the same bundled Vue form and buttons inside this exact WebView
             // instead. No direct API unlock, credentials from disk, DOM dump or test bridge.
-            String password = "Synthetic-P7-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+            String password = coldCheckpoint ? COLD_FIXTURE_PASSWORD
+                : "Synthetic-P7-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
             awaitAction(scenario, "initial auth submit", """
                 const input = document.querySelector('input[type=password][placeholder="输入主密码"]');
                 const submit = [...document.querySelectorAll('button.lock-btn')]

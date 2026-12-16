@@ -1,0 +1,18 @@
+name: P7 Android native rotation previous decision
+
+on:
+  push:
+    branches: [Kanata]
+    paths:
+      - '.github/workflows/p7-android-native-rotation-abort.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-rotation-abort:
+    if: github.ref == 'refs/heads/Kanata'
+    uses: ./.github/workflows/p7-android-smoke.yml
+    with:
+      native_rotation_abort: true
