@@ -93,7 +93,7 @@ final class KanataP7TestPreviousVault {
         return result;
     }
 
-    private static String wrap(String value, String password) throws Exception {
+    static String wrap(String value, String password) throws Exception {
         byte[] salt = new byte[8];
         new SecureRandom().nextBytes(salt);
         byte[] ciphertext = cipher(Cipher.ENCRYPT_MODE, password, salt).doFinal(value.getBytes(StandardCharsets.UTF_8));
@@ -103,7 +103,7 @@ final class KanataP7TestPreviousVault {
         return Base64.encodeToString(bytes, Base64.NO_WRAP);
     }
 
-    private static String unwrap(String value, String password) throws Exception {
+    static String unwrap(String value, String password) throws Exception {
         var bytes = Base64.decode(value, Base64.NO_WRAP);
         assertTrue(bytes.length > 16);
         assertArrayEquals(MAGIC, Arrays.copyOf(bytes, 8));

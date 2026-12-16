@@ -136,8 +136,12 @@ public final class KanataP7StagedNativeRewrapTest {
                     "", "", ROTATION_TX_KIND, ROTATION_TX_SCOPE, participants, false, 0L, keys, FaultInjector.NONE);
             JSONObject verifier = fixtureVerifier(targetPassword);
             String targetAuth = verifier.toString();
-            String targetVault = "synthetic-stored-vault-bytes";
-            String targetCats = "synthetic-stored-category-bytes";
+            String vaultJson = "[{\"id\":\"p7-target-record\",\"appName\":\"Synthetic recovery\","
+                    + "\"account\":\"fixture\",\"password\":\"synthetic-only\",\"category\":\"tests\","
+                    + "\"favorite\":false,\"extraFields\":[]}]";
+            String categoriesJson = "[\"tests\",\"未分类\"]";
+            String targetVault = KanataP7TestPreviousVault.wrap(vaultJson, new String(targetPassword));
+            String targetCats = KanataP7TestPreviousVault.wrap(categoriesJson, new String(targetPassword));
             String authDigest = sha256Hex(targetAuth.getBytes(StandardCharsets.UTF_8));
             String vaultDigest = sha256Hex((targetVault + "\0" + targetCats).getBytes(StandardCharsets.UTF_8));
             assertTrue(prefs.edit().putString(authKey, "fixture-old-auth").putString(vaultKey, "fixture-old-vault")
@@ -198,6 +202,17 @@ public final class KanataP7StagedNativeRewrapTest {
                         () -> KanataP7DecidedPreferencePromotion.replay(context, root, prefs, lease,
                                 decision.sequence, decision.recordDigest, keys, wrongPassword)).getMessage());
                 assertEquals(beforeWrong, prefs.getAll());
+                // Valid ciphertext under the new password is still unauthorized if it
+                // does not match the exact Vault pair bound into the decision.
+                String substitute = KanataP7TestPreviousVault.wrap("[\"different\",\"未分类\"]", new String(targetPassword));
+                assertTrue(prefs.edit().putString(stagedCatsKey, substitute).commit());
+                var beforeSubstitution = prefs.getAll();
+                assertThrows(IllegalStateException.class, () -> KanataP7DecidedPreferencePromotion.replay(
+                        context, root, prefs, lease, decision.sequence, decision.recordDigest, keys, targetPassword));
+                assertEquals(beforeSubstitution, prefs.getAll());
+                assertEquals("fixture-old-auth", prefs.getString(authKey, null));
+                assertEquals("fixture-old-vault", prefs.getString(vaultKey, null));
+                assertTrue(prefs.edit().putString(stagedCatsKey, targetCats).commit());
                 KanataP7DecidedPreferencePromotion.replay(
                         context, root, prefs, lease, decision.sequence, decision.recordDigest, keys, targetPassword);
                 KanataP7DecidedPreferencePromotion.replay(
@@ -207,6 +222,10 @@ public final class KanataP7StagedNativeRewrapTest {
                 assertFalse(KanataP7PersistedAuthProbe.verifyValue(prefs.getString(authKey, null), wrongPassword));
                 assertEquals(targetVault, prefs.getString(vaultKey, null));
                 assertEquals(targetCats, prefs.getString(catsKey, null));
+                assertEquals(vaultJson, KanataP7TestPreviousVault.unwrap(
+                        prefs.getString(vaultKey, null), new String(targetPassword)));
+                assertEquals(categoriesJson, KanataP7TestPreviousVault.unwrap(
+                        prefs.getString(catsKey, null), new String(targetPassword)));
                 assertTrue(prefs.contains(stagedAuthKey));
                 assertTrue(prefs.contains(stagedVaultKey));
                 assertTrue(prefs.contains(stagedCatsKey));
