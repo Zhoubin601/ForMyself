@@ -459,6 +459,21 @@ final class KanataP7UnpublishedRotationSummary {
 
     /** Replays exact authenticated v2 credentials from a durable target decision. No finalization. */
     static boolean replayPreparedTargetCredentials(Context context, char[] password, RotationHeadBinding expected) {
+        return reconcileDecidedTarget(context, password, expected, TargetStep.PROMOTE);
+    }
+
+    static boolean recordPreparedTargetVerification(Context context, char[] password, RotationHeadBinding expected) {
+        return reconcileDecidedTarget(context, password, expected, TargetStep.VERIFY);
+    }
+
+    static boolean publishPreparedTargetCleanupPending(Context context, char[] password, RotationHeadBinding expected) {
+        return reconcileDecidedTarget(context, password, expected, TargetStep.FINALIZE);
+    }
+
+    private enum TargetStep { PROMOTE, VERIFY, FINALIZE }
+
+    private static boolean reconcileDecidedTarget(Context context, char[] password, RotationHeadBinding expected,
+            TargetStep step) {
         try {
             requireIdentity(context);
             if (expected == null || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
@@ -511,6 +526,38 @@ final class KanataP7UnpublishedRotationSummary {
                     if (!KanataP7PreviousReplayDatabaseVerifier.writersFenced()
                             || !actual.equals(KanataP7PreviousCredentialBinding.capture(
                                     context, state.installation.installationId, head.txnId))) return false;
+                    if (step != TargetStep.PROMOTE) {
+                        // Receipt / finalize cannot repair partial state or publish credentials.
+                        if (!alreadyApplied || !exactTarget.getAsBoolean()
+                                || !KanataP7PersistedAuthProbe.verifyPersisted(context, password)
+                                || !KanataP7PreviousVaultReplayProbe.decryptsExistingSlots(context, password)) return false;
+                        java.util.function.BooleanSupplier current = () ->
+                                KanataP7PreviousReplayDatabaseVerifier.writersFenced() && exactTarget.getAsBoolean()
+                                && actual.equals(KanataP7PreviousCredentialBinding.capture(
+                                        context, state.installation.installationId, head.txnId));
+                        if (!current.getAsBoolean()) return false;
+                        if (step == TargetStep.VERIFY) {
+                            recordDecisionGenerationVerified(context, root, head, head.targetGeneration, keys);
+                            assertDecisionGenerationVerified(context, root, head, keys);
+                            return current.getAsBoolean();
+                        }
+                        assertDecisionGenerationVerified(context, root, head, keys);
+                        var guard = new FaultInjector() {
+                            @Override public void beforeRename(String label) throws java.io.IOException {
+                                if ("head".equals(label) && !current.getAsBoolean()) {
+                                    throw new java.io.IOException("P7_PREPARED_TARGET_FINALIZE_NOT_CURRENT");
+                                }
+                            }
+                        };
+                        var pending = compareAndSetTransition(context, root, head.txnId, head.ownerId, head.epoch,
+                                head.sequence, head.recordDigest, STATE_FINALIZED, DIR_TARGET, false,
+                                head.preparedDigest, head.previousGeneration, head.targetGeneration,
+                                head.activeGenerationId, "", "", "p7-prepared-target-verified",
+                                null, null, null, false, 0L, keys, guard);
+                        return CLEANUP_PENDING.equals(pending.cleanupStatus)
+                                && pending.cleanupPendingParticipants.equals(head.participants)
+                                && pending.cleanupCompletedParticipants.isEmpty() && current.getAsBoolean();
+                    }
                     // All fixed credentials use the same Android preferences file: publish once as an atomic group.
                     if (!alreadyApplied && !prefs.edit().putString(authKey, auth)
                             .putString(recordsKey, records).putString(categoriesKey, categories).commit()) return false;
