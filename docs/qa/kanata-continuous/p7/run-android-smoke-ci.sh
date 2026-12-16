@@ -71,85 +71,9 @@ adb -s "$serial" install "$app"
 adb -s "$serial" install -t "$test_apk"
 
 collect_first_install_refusals() {
-  # The isolated native plugin already emits these fixed codes. Drop everything else.
+  # Only fixed codes already emitted by the isolated native plugin.
   adb -s "$serial" logcat -d -v raw -s KanataP7Install:W '*:S' 2>/dev/null \
-    | grep -E '^P7_(FIRST_INSTALL_(INACTIVE|BUSY|NOT_FRESH|BAD_CHALLENGE|REVOKED)|NONCE_INVALID|NATIVE_BOOTSTRAP_FAILED)
-  local class=$1 expected=$2 output="$art/$1.txt"
-  timeout 420 adb -s "$serial" shell am instrument -w -r -e class "com.yubin.formyself.$class" \
-    "$package.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$output" || return 1
-  grep -Fxq 'INSTRUMENTATION_CODE: -1' "$output" || return 1
-  grep -Eq "^OK \($expected tests?\)$" "$output" || return 1
-  ! grep -Eq '^INSTRUMENTATION_STATUS_CODE: -|^INSTRUMENTATION_(FAILED|ABORTED):|^FAILURES!!!' "$output"
-}
-
-if [[ "$mode" == --saf-stock-open-restore ]]; then
-  run_instrumentation 'KanataP7SyntheticSafStockOpenActionTest#restoresReferenceBackupThroughStockOpenAndReopens' 1
-elif [[ "$mode" == --saf-stock-open-action ]]; then
-  run_instrumentation 'KanataP7SyntheticSafStockOpenActionTest#opensStockFixtureWithOneAccessibilityAction' 1
-elif [[ "$mode" == --saf-open-cancel ]]; then
-  run_instrumentation 'KanataP7SyntheticSafOpenCancelTest#stockOpenBackReturnsCancellationWithoutSelection' 1
-elif [[ "$mode" == --saf-create-restore ]]; then
-  run_instrumentation 'KanataP7SyntheticSafDocumentsUiTest#writesOnceThroughRealDocumentsUiAndVerifiesSameUri' 1
-elif [[ "$mode" == --saf-output ]]; then
-  run_instrumentation KanataP7CapacityFsSamplerTest 1
-  run_instrumentation KanataP7SyntheticSafHandoffTest 11
-  run_instrumentation KanataP7SyntheticSafOutputTest 2
-  run_instrumentation KanataP7SyntheticSafDocumentsUiTest#writesOnceThroughRealDocumentsUiAndVerifiesSameUri 1
-  # These diagnostics use distinct activities/fixtures. Record both outcomes even
-  # if the first fails, but do not turn either failure into a green lane.
-  diagnostic_failed=0
-  run_instrumentation KanataP7SyntheticSafDocumentsUiTest#opensExactReadOnlyPublicHeaderAndRefusesActivation 1 || diagnostic_failed=1
-  run_instrumentation KanataP7SyntheticSafDocumentsUiTest#opensExactBuiltInDownloadsFixtureOnce 1 || diagnostic_failed=1
-  exit "$diagnostic_failed"
-elif [[ "$mode" == --native-rotation-gate-restart || "$mode" == --native-rotation-abort ]]; then
-  run_instrumentation 'KanataP7CapacityOpenUiTest#publishesGateAndRecordsColdStartCheckpoint' 1
-  # Stop only the exact isolated package on this ephemeral emulator; preserve its storage.
-  adb -s "$serial" shell am force-stop "$package"
-  status=0
-  pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-  [[ $status == 1 && -z "$pids" ]]
-  if [[ "$mode" == --native-rotation-abort ]]; then
-    run_instrumentation 'KanataP7CapacityOpenUiTest#freshProcessDecidesPreviousOnlyWithOldPassword' 1
-    adb -s "$serial" shell am force-stop "$package"
-    status=0
-    pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-    [[ $status == 1 && -z "$pids" ]]
-    run_instrumentation 'KanataP7CapacityOpenUiTest#freshProcessPreservesDecidedPreviousUntilReplay' 1
-  else
-    run_instrumentation 'KanataP7CapacityOpenUiTest#freshProcessBlocksOrdinaryWritersAtSameGate' 1
-  fi
-elif [[ "$mode" == --native-rotation-gate ]]; then
-  run_instrumentation 'KanataP7CapacityOpenUiTest#nativeProofAndDrainPublishOnlyDurableRotationGate' 1
-  adb -s "$serial" uninstall "$package"
-  adb -s "$serial" install "$app"
-  run_instrumentation 'KanataP7CapacityOpenUiTest#stoppingLiveHostBeforeGateKeepsAuthoritativeReady' 1
-elif [[ "$mode" == --native-reauth ]]; then
-  run_instrumentation 'KanataP7CapacityOpenUiTest#observesLiveCapacityAndVerifiesSnapshotDuringSend' 1
-  # Each drain permanently fences its isolated process. Only the exact p7qa app on
-  # the checked emulator was installed above; never touch another app or device.
-  for test in drainsBothLiveWriterGatesOnlyAfterReauthentication stoppingActivityDuringDrainRefusesCompletionWithoutChangingReady; do
-    adb -s "$serial" uninstall "$package"
-    adb -s "$serial" install "$app"
-    run_instrumentation "KanataP7CapacityOpenUiTest#$test" 1
-  done
-elif [[ "$mode" == --read-query-100k ]]; then
-  timeout 510 node docs/qa/kanata-continuous/p7/verify-p7-ui-smoke-ci.mjs "$serial" "$mode"
-else
-  # Verify the real native Preferences slot before any synthetic account initializes.
-  run_instrumentation KanataP7PersistedAuthOnDeviceTest 1
-  run_instrumentation KanataP7PersistedAuthProbeTest 1
-  run_instrumentation KanataP7AuthoritativeBootstrapTest 2
-  run_instrumentation KanataP7FirstGenerationStageTest 1
-  run_instrumentation KanataP7StagedNativeRewrapTest 3
-  run_instrumentation KanataP7ActiveEnvelopeProofTest 7
-  run_instrumentation KanataP7CredentialBridgeAssemblyTest 15
-  run_instrumentation KanataP7NativeCredentialPromptTest 3
-  run_instrumentation KanataP7ConnectionOwnerPinTest 4
-  run_instrumentation KanataP7StagedRowStatementTest 2
-  run_instrumentation KanataP7AuthenticatedReferenceStagingTest 3
-  timeout 420 node docs/qa/kanata-continuous/p7/verify-p7-ui-smoke-ci.mjs "$serial"
-fi
- \
+    | grep -E '^P7_(FIRST_INSTALL_(INACTIVE|BUSY|NOT_FRESH|BAD_CHALLENGE|REVOKED)|NONCE_INVALID|NATIVE_BOOTSTRAP_FAILED)$' \
     | sort | uniq -c | tee "$art/first-install-refusals.txt" || true
 }
 trap 'status=$?; if [[ $status -ne 0 ]]; then collect_first_install_refusals; fi' EXIT
