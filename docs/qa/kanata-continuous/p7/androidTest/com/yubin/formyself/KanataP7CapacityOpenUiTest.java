@@ -194,9 +194,13 @@ public class KanataP7CapacityOpenUiTest {
                 return true;
                 """);
             awaitAction(scenario, "Kanata navigation", """
-                const entry = [...document.querySelectorAll('.drawer [role=button]')]
-                    .find(n => visible(n) && n.textContent.trim().includes('彼方'));
-                if (!entry) return false;
+                const drawer = document.querySelector('aside.drawer.open[aria-label="主导航"]');
+                const entry = [...(drawer?.querySelectorAll('[role=button]') ?? [])]
+                    .find(n => visible(n) && n.querySelector('.drawer-item-label')?.textContent.trim() === '彼方 · Kanata');
+                if (!entry || entry.getAttribute('aria-disabled') === 'true') return false;
+                const rect = entry.getBoundingClientRect();
+                const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+                if (!hit || !entry.contains(hit)) return false;
                 entry.click();
                 return true;
                 """);
@@ -515,7 +519,38 @@ public class KanataP7CapacityOpenUiTest {
             if ("true".equals(result.get(5, TimeUnit.SECONDS))) return;
             Thread.sleep(200);
         }
-        // Only the fixed test phase is reported, never DOM, URLs, or input values.
-        throw new AssertionError("Expected P7 UI state not observed: " + stage);
+        // Only a fixed positional bitmap from the isolated fixture is retained, never DOM or inputs.
+        var bits = new CompletableFuture<String>();
+        scenario.onActivity(activity -> {
+            var bridge = activity.getBridge();
+            if (bridge == null || bridge.getWebView() == null) {
+                bits.complete("");
+                return;
+            }
+            bridge.getWebView().evaluateJavascript("""
+                (() => {
+                    if (location.origin !== 'https://localhost') return '';
+                    const visible = n => Boolean(n?.getClientRects().length);
+                    const view = document.querySelector('[data-test="kanata-p7-sqlite-view"]');
+                    return [
+                        Boolean(performance.getEntriesByName('kanata:p7:boot:p7-fresh', 'mark').length),
+                        Boolean(performance.getEntriesByName('kanata:p7:boot:blocked', 'mark').length),
+                        visible(document.querySelector('.lock-screen')),
+                        Boolean(document.querySelector('aside.drawer.open[aria-label="主导航"]')),
+                        visible(view),
+                        view?.getAttribute('aria-busy') === 'true',
+                        [...document.querySelectorAll('[role=dialog]')].some(visible)
+                    ].map(v => v ? '1' : '0').join('');
+                })()
+                """, bits::complete);
+        });
+        String safe = "";
+        try {
+            String value = bits.get(2, TimeUnit.SECONDS);
+            if (value != null && value.matches("\\\"[01]{7}\\\"")) safe = value.substring(1, 8);
+        } catch (java.util.concurrent.TimeoutException ignored) {
+            // Do not obscure the original timeout.
+        }
+        throw new AssertionError("Expected P7 UI state not observed: " + stage + " [ui=" + safe + "]");
     }
 }
