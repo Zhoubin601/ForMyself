@@ -25,26 +25,74 @@ public class KanataP7CapacityOpenUiTest {
     private static final String PACKAGE = "com.yubin.formyself.p7qa";
 
     @Test public void observesLiveCapacityAndVerifiesSnapshotDuringSend() throws Exception {
-        exerciseLiveApp(false, false, false);
+        exerciseLiveApp(false, false, false, false);
     }
 
     @Test public void drainsBothLiveWriterGatesOnlyAfterReauthentication() throws Exception {
-        exerciseLiveApp(true, false, false);
+        exerciseLiveApp(true, false, false, false);
     }
 
     @Test public void stoppingActivityDuringDrainRefusesCompletionWithoutChangingReady() throws Exception {
-        exerciseLiveApp(true, true, false);
+        exerciseLiveApp(true, true, false, false);
     }
 
     @Test public void nativeProofAndDrainPublishOnlyDurableRotationGate() throws Exception {
-        exerciseLiveApp(true, false, true);
+        exerciseLiveApp(true, false, true, false);
     }
 
     @Test public void stoppingLiveHostBeforeGateKeepsAuthoritativeReady() throws Exception {
-        exerciseLiveApp(true, true, true);
+        exerciseLiveApp(true, true, true, false);
     }
 
-    private static void exerciseLiveApp(boolean maintenance, boolean stopDuringDrain, boolean persistGate)
+    @Test public void publishesGateAndRecordsColdStartCheckpoint() throws Exception {
+        exerciseLiveApp(true, false, true, true);
+    }
+
+    @Test public void freshProcessBlocksOrdinaryWritersAtSameGate() throws Exception {
+        var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals(34, Build.VERSION.SDK_INT);
+        assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        assertEquals(PACKAGE, context.getPackageName());
+        var checkpoint = new java.io.File(context.getCacheDir(), "p7-rotation-gate-cold-test");
+        assertTrue("Missing prior process checkpoint", checkpoint.isFile());
+        try (var input = new java.io.DataInputStream(new java.io.FileInputStream(checkpoint));
+             var scenario = ActivityScenario.launch(MainActivity.class)) {
+            assertNotEquals("Expected a new Android app process", input.readInt(), android.os.Process.myPid());
+            var root = KanataDurableTxControl.effectiveControlRoot(context);
+            var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+            var state = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            assertTrue(state.blocked);
+            assertEquals("BLOCKED_ABORT_GATE", state.recoveryAction);
+            assertEquals(KanataDurableTxControl.STATE_GATE, state.headRecord.state);
+            assertEquals(KanataDurableTxControl.DIR_NONE, state.headRecord.decisionDirection);
+            assertEquals(input.readLong(), state.headRecord.sequence);
+            assertEquals(input.readUTF(), state.headRecord.recordDigest);
+            assertEquals(input.readUTF(), state.headRecord.activeGenerationId);
+            assertEquals(-1, input.read());
+            assertTrue(state.headRecord.payloadId.isEmpty());
+            assertNull(state.headRecord.targetGeneration);
+            var plugin = new AtomicReference<KanataSqlitePlugin>();
+            var host = new AtomicReference<MainActivity>();
+            scenario.onActivity(activity -> {
+                host.set(activity);
+                plugin.set((KanataSqlitePlugin) activity.getBridge().getPlugin("KanataSqlite").getInstance());
+            });
+            assertEquals(KanataSqlitePlugin.AdmissionState.CLOSED, KanataSqlitePlugin.getAdmissionState());
+            assertNull(plugin.get().beginP7HostReauthentication(host.get()).get(5, TimeUnit.SECONDS));
+            assertThrows(KanataDurableTxControl.TxControlException.class,
+                () -> KanataDurableWriterCoordinator.acquireCredentialLease(context, root, "p7-qa-cold-gate"));
+            assertEquals(KanataDurableWriterCoordinator.AdmissionState.CLOSED,
+                KanataDurableWriterCoordinator.getAdmissionState());
+            var after = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            assertEquals(state.headRecord.sequence, after.headRecord.sequence);
+            assertEquals(state.headRecord.recordDigest, after.headRecord.recordDigest);
+        } finally {
+            assertTrue("Owned checkpoint was not cleaned up", checkpoint.delete());
+        }
+    }
+
+    private static void exerciseLiveApp(boolean maintenance, boolean stopDuringDrain, boolean persistGate,
+            boolean coldCheckpoint)
             throws Exception {
         var instrumentation = InstrumentationRegistry.getInstrumentation();
         var context = instrumentation.getTargetContext();
@@ -100,7 +148,7 @@ public class KanataP7CapacityOpenUiTest {
             var host = new AtomicReference<MainActivity>();
             scenario.onActivity(host::set);
             if (maintenance) {
-                verifyAuthenticatedMaintenanceDrain(scenario, host.get(), plugin.get(), password, stopDuringDrain, persistGate);
+                verifyAuthenticatedMaintenanceDrain(scenario, host.get(), plugin.get(), password, stopDuringDrain, persistGate, coldCheckpoint);
                 return;
             }
             verifyNativePromptAgainstOpenWorker(scenario, host.get(), plugin.get(), password);
@@ -153,7 +201,7 @@ public class KanataP7CapacityOpenUiTest {
     }
 
     private static void verifyAuthenticatedMaintenanceDrain(ActivityScenario<MainActivity> scenario,
-            MainActivity host, KanataSqlitePlugin plugin, String fixturePassword, boolean stopDuringDrain, boolean persistGate)
+            MainActivity host, KanataSqlitePlugin plugin, String fixturePassword, boolean stopDuringDrain, boolean persistGate, boolean coldCheckpoint)
             throws Exception {
         var offer = plugin.beginP7HostReauthentication(host).get(5, TimeUnit.SECONDS);
         assertNotNull(offer);
@@ -212,6 +260,19 @@ public class KanataP7CapacityOpenUiTest {
                 assertTrue(after.headRecord.ownerId.startsWith("native-"));
                 assertTrue(after.headRecord.payloadId.isEmpty());
                 assertNull(after.headRecord.targetGeneration);
+                if (coldCheckpoint) {
+                    var checkpoint = new java.io.File(ctx.getCacheDir(), "p7-rotation-gate-cold-test");
+                    assertTrue("Refusing a stale checkpoint", checkpoint.createNewFile());
+                    try (var raw = new java.io.FileOutputStream(checkpoint);
+                         var out = new java.io.DataOutputStream(raw)) {
+                        out.writeInt(android.os.Process.myPid());
+                        out.writeLong(after.headRecord.sequence);
+                        out.writeUTF(after.headRecord.recordDigest);
+                        out.writeUTF(after.headRecord.activeGenerationId);
+                        out.flush();
+                        raw.getFD().sync();
+                    }
+                }
                 assertFalse(plugin.beginP7SyntheticRotationGate(host, offer, key, auth).get(5, TimeUnit.SECONDS));
             } else {
                 assertEquals("READY", after.recoveryAction);

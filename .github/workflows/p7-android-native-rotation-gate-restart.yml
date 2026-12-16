@@ -1,0 +1,18 @@
+name: P7 Android native rotation gate cold restart
+
+on:
+  push:
+    branches: [Kanata]
+    paths:
+      - '.github/workflows/p7-android-native-rotation-gate-restart.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-rotation-gate-restart:
+    if: github.ref == 'refs/heads/Kanata'
+    uses: ./.github/workflows/p7-android-smoke.yml
+    with:
+      native_rotation_gate_restart: true
