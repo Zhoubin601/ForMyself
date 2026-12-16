@@ -75,10 +75,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Validate P7 runner shell syntax
-        run: bash -n docs/qa/kanata-continuous/p7/run-android-smoke-ci.sh
         with:
           persist-credentials: false
+      - name: Validate P7 runner shell syntax
+        run: bash -n docs/qa/kanata-continuous/p7/run-android-smoke-ci.sh
       - uses: actions/setup-node@v4
         with:
           node-version: 22
