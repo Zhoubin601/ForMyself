@@ -65,11 +65,12 @@ public class KanataP7CapacityOpenUiTest {
         var checkpoint = new java.io.File(context.getCacheDir(), "p7-rotation-decision-cold-test");
         assertTrue("Missing decided checkpoint", checkpoint.isFile());
         char[] old = COLD_FIXTURE_PASSWORD.toCharArray();
-        try (var input = new java.io.DataInputStream(new java.io.FileInputStream(checkpoint));
-             var scenario = ActivityScenario.launch(MainActivity.class)) {
+        runReplayStage("COLD_ENTER");
+        try (var input = new java.io.DataInputStream(new java.io.FileInputStream(checkpoint))) {
             assertNotEquals("Expected a separate replay-start process", input.readInt(), android.os.Process.myPid());
             var root = KanataDurableTxControl.effectiveControlRoot(context);
             var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+            runReplayStage("HEAD");
             var state = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
             assertTrue(state.blocked);
             assertEquals("BLOCKED_REPLAY_PREVIOUS", state.recoveryAction);
@@ -85,22 +86,39 @@ public class KanataP7CapacityOpenUiTest {
             assertEquals(input.readUTF(), head.activeGenerationId);
             var vaultBinding = KanataP7TestPreviousVault.readBinding(input);
             assertEquals(-1, input.read());
+            runReplayStage("AUTH");
             assertNotNull(KanataP7PersistedAuthProbe.observeVerifiedSlot(context, old));
             try (var lock = KanataDurableTxControl.acquireControlLock(root)) {
                 var beforeRead = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
                 assertEquals(head.recordDigest, beforeRead.headRecord.recordDigest);
+                runReplayStage("CREDENTIAL_BINDING");
+                assertTrue(head.inputDigest.matches("[a-f0-9]{64}"));
+                assertEquals(head.inputDigest, KanataP7PreviousCredentialBinding.capture(
+                        context, state.installation.installationId, head.txnId));
                 KanataDurableTxControl.verifyGenerationMaterialsOnDisk(root, head.previousGeneration);
                 verifySelectedDatabaseReadOnly(context, root, head.previousGeneration, old);
+                runReplayStage("VAULT");
                 KanataP7TestPreviousVault.verify(context, COLD_FIXTURE_PASSWORD, vaultBinding);
                 KanataDurableTxControl.verifyGenerationMaterialsOnDisk(root, head.previousGeneration);
             }
-            assertEquals(KanataSqlitePlugin.AdmissionState.CLOSED, KanataSqlitePlugin.getAdmissionState());
+            runReplayStage("NATIVE_FENCES");
+            assertEquals(KanataSqlitePlugin.AdmissionState.CLOSED,
+                    KanataSqlitePlugin.initializeAdmissionFromAuthoritativeState(context, root, keys));
+            assertEquals(KanataDurableWriterCoordinator.AdmissionState.CLOSED,
+                    KanataDurableWriterCoordinator.initializeFromAuthoritativeState(context, root, keys));
             assertThrows(KanataDurableTxControl.TxControlException.class,
                 () -> KanataDurableWriterCoordinator.acquireCredentialLease(context, root, "p7-qa-before-replay"));
             assertEquals(KanataDurableWriterCoordinator.AdmissionState.CLOSED,
                 KanataDurableWriterCoordinator.getAdmissionState());
-            var rechecked = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
-            assertEquals(head.recordDigest, rechecked.headRecord.recordDigest);
+            runReplayStage("UI_LAUNCH");
+            try (var scenario = ActivityScenario.launch(MainActivity.class)) {
+                assertEquals(KanataSqlitePlugin.AdmissionState.CLOSED, KanataSqlitePlugin.getAdmissionState());
+                assertEquals(KanataDurableWriterCoordinator.AdmissionState.CLOSED,
+                        KanataDurableWriterCoordinator.getAdmissionState());
+                var rechecked = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+                assertEquals(head.recordDigest, rechecked.headRecord.recordDigest);
+                runReplayStage("UI_FENCES");
+            }
         } finally {
             java.util.Arrays.fill(old, '\0');
             assertTrue("Owned decision checkpoint was not cleaned up", checkpoint.delete());
@@ -117,37 +135,37 @@ public class KanataP7CapacityOpenUiTest {
         var copy = dir.resolve("snapshot.db");
         byte[] kek = null, dek = null, rawKey = null;
         try {
-            android.util.Log.i("KanataP7ReplayProbe", "COPY");
+            runReplayStage("COPY");
             java.nio.file.Files.copy(source.toPath(), copy);
             assertEquals(previous.dbSha256Hex, KanataDurableTxControl.sha256FileHex(copy.toFile()));
             assertFalse(new java.io.File(envelope.getPath() + ".bak").exists());
             assertFalse(new java.io.File(envelope.getPath() + ".new").exists());
-            android.util.Log.i("KanataP7ReplayProbe", "ENVELOPE");
+            runReplayStage("ENVELOPE");
             var header = KanataKeyEnvelope.readHeader(new android.util.AtomicFile(envelope));
             kek = KanataP7NativeCredentialKdf.derive(old, header.getString("salt"));
             dek = KanataKeyEnvelope.unwrap(kek, header);
             assertEquals(32, dek.length);
             rawKey = KanataKeyEnvelope.rawSqlCipherKey(dek);
             // The deliberately fenced cold process has never opened the normal store.
-            android.util.Log.i("KanataP7ReplayProbe", "JNI_LOAD");
+            runReplayStage("JNI_LOAD");
             System.loadLibrary("sqlcipher");
             var flags = net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY
                     | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
-            android.util.Log.i("KanataP7ReplayProbe", "OPEN");
+            runReplayStage("OPEN");
             var snapshot = net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(
                     copy.toString(), rawKey, null, flags, (db, error) -> {}, null);
             try {
-                android.util.Log.i("KanataP7ReplayProbe", "INTEGRITY");
+                runReplayStage("INTEGRITY");
                 try (var check = snapshot.rawQuery("PRAGMA integrity_check(1)", new Object[0])) {
                     assertTrue(check.moveToFirst());
                     assertEquals("ok", check.getString(0));
                 }
-                android.util.Log.i("KanataP7ReplayProbe", "READ");
+                runReplayStage("READ");
                 try (var messages = snapshot.rawQuery("SELECT 1 FROM messages LIMIT 1", new Object[0])) {
                     assertFalse("Fresh synthetic store should have no messages", messages.moveToFirst());
                 }
             } finally {
-                android.util.Log.i("KanataP7ReplayProbe", "CLOSE");
+                runReplayStage("CLOSE");
                 snapshot.close();
             }
         } finally {
@@ -160,6 +178,13 @@ public class KanataP7CapacityOpenUiTest {
                 java.nio.file.Files.delete(dir);
             }
         }
+    }
+
+    private static void runReplayStage(String stage) {
+        android.util.Log.i("KanataP7ReplayProbe", stage);
+        var status = new android.os.Bundle();
+        status.putString("p7_replay_stage", stage);
+        InstrumentationRegistry.getInstrumentation().sendStatus(2, status);
     }
 
     private static void verifyColdRotationGate(boolean authenticateAbort) throws Exception {
