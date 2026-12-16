@@ -2,7 +2,9 @@ import { BACKUP_TYPE_OPTIONS, moduleRegistry } from '../../application/moduleReg
 import { restoreState } from '../../platform/storage/restoreState.js'
 import { createFullBackupRuntime } from '../../application/fullBackupRuntime.js'
 import { backupFailureGuidance } from '../../application/backupErrors.js'
-import { Capacitor } from '@capacitor/core'
+import { Capacitor, registerPlugin } from '@capacitor/core'
+import { resolveKanataChatEntryIdentity } from '../../platform/runtime/kanataEntryIdentity.js'
+import { PORTABLE_SETTINGS_ROUTE, resolvePortableSettingsRoute } from '../../application/kanataP7RestorePreviewSettings.js'
 import { getCurrentInstance, onBeforeUnmount, ref, watch } from 'vue'
 import { subscribeBackupCapabilityResume } from '../../platform/runtime/backupCapabilityProbe.js'
 import { createKanataPortableRestoreRuntime } from '../../application/kanataPortableRestoreRuntime.js'
@@ -40,6 +42,7 @@ import { normalizeScheduleData } from '../../features/schedule/scheduleCore'
 import { appAlert, appConfirm, appToast } from '../../services/uiFeedback'
 
 let retainedPortableSession = null
+const P7RestorePreview = registerPlugin('KanataP7RestorePreview')
 
 export function useBackupSettings() {
 
@@ -147,8 +150,32 @@ export function useBackupSettings() {
   }
 
   const refreshBackupCapability = () => portableRestore.refreshCapability()
+  let checkingPortableEntry = false
+  const isAndroidPortableEntry = () =>
+    Capacitor.getPlatform() === 'android' && Capacitor.isNativePlatform()
+  const checkAndroidPortableEntry = readPreview => resolvePortableSettingsRoute({
+    readIdentity: resolveKanataChatEntryIdentity,
+    readPreview,
+    isPreviewRegistered: () => Capacitor.isPluginAvailable('KanataP7RestorePreview'),
+    probe: () => P7RestorePreview.probe(),
+  })
   const triggerPortableFileSelect = async () => {
-    if (portableRestoreState.busy) return
+    if (portableRestoreState.busy || checkingPortableEntry) return
+    if (isAndroidPortableEntry()) {
+      checkingPortableEntry = true
+      try {
+        const route = await checkAndroidPortableEntry(true)
+        if (route !== PORTABLE_SETTINGS_ROUTE.LEGACY) {
+          const text = route === PORTABLE_SETTINGS_ROUTE.NATIVE_AUTH_REQUIRED
+            ? '隔离恢复预检：当前库已验证。后续需在原生界面重新认证，本次不会选档或切换活动库。'
+            : '当前环境无法开始隔离恢复，未选档，也未更改活动库。'
+          void appAlert(text)
+          return
+        }
+      } finally {
+        checkingPortableEntry = false
+      }
+    }
     if (isSyntheticPortableRestoreBridgeAvailable()) {
       beginNativeActivityGuard()
       try {
@@ -165,12 +192,19 @@ export function useBackupSettings() {
     beginNativeActivityGuard()
     portableFileInputRef.value.click()
   }
-  const handlePortableFileChange = event => {
+  const handlePortableFileChange = async event => {
     const file = event?.target?.files?.[0] || null
-    portableRestore.selectBackupFile(file)
     if (event?.target) event.target.value = ''
+    if (isAndroidPortableEntry()
+        && await checkAndroidPortableEntry(false) !== PORTABLE_SETTINGS_ROUTE.LEGACY) return
+    portableRestore.selectBackupFile(file)
   }
   const startPortableRestore = async () => {
+    if (isAndroidPortableEntry()
+        && await checkAndroidPortableEntry(false) !== PORTABLE_SETTINGS_ROUTE.LEGACY) {
+      portableBackupPassword.value = ''
+      return
+    }
     const password = portableBackupPassword.value
     let localMasterPassword = ''
     if (portableCoordinator) {
@@ -184,6 +218,8 @@ export function useBackupSettings() {
     }
   }
   const confirmPortableRestore = async () => {
+    if (isAndroidPortableEntry()
+        && await checkAndroidPortableEntry(false) !== PORTABLE_SETTINGS_ROUTE.LEGACY) return false
     if (!await protectedAccess.authenticate()) return false
     const confirmed = await appConfirm(
       '隔离临时库已完成 50 项表摘要、外键与完整性校验。继续将通过全局恢复协调器切换当前彼方数据。',
