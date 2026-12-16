@@ -83,6 +83,7 @@ public class KanataP7CapacityOpenUiTest {
             assertEquals(input.readLong(), head.sequence);
             assertEquals(input.readUTF(), head.recordDigest);
             assertEquals(input.readUTF(), head.activeGenerationId);
+            var vaultBinding = KanataP7TestPreviousVault.readBinding(input);
             assertEquals(-1, input.read());
             assertNotNull(KanataP7PersistedAuthProbe.observeVerifiedSlot(context, old));
             try (var lock = KanataDurableTxControl.acquireControlLock(root)) {
@@ -90,6 +91,7 @@ public class KanataP7CapacityOpenUiTest {
                 assertEquals(head.recordDigest, beforeRead.headRecord.recordDigest);
                 KanataDurableTxControl.verifyGenerationMaterialsOnDisk(root, head.previousGeneration);
                 verifySelectedDatabaseReadOnly(context, root, head.previousGeneration, old);
+                KanataP7TestPreviousVault.verify(context, COLD_FIXTURE_PASSWORD, vaultBinding);
                 KanataDurableTxControl.verifyGenerationMaterialsOnDisk(root, head.previousGeneration);
             }
             assertEquals(KanataSqlitePlugin.AdmissionState.CLOSED, KanataSqlitePlugin.getAdmissionState());
@@ -180,6 +182,7 @@ public class KanataP7CapacityOpenUiTest {
             assertEquals(input.readLong(), state.headRecord.sequence);
             assertEquals(input.readUTF(), state.headRecord.recordDigest);
             assertEquals(input.readUTF(), state.headRecord.activeGenerationId);
+            var vaultBinding = KanataP7TestPreviousVault.readBinding(input);
             assertEquals(-1, input.read());
             assertTrue(state.headRecord.payloadId.isEmpty());
             assertNull(state.headRecord.targetGeneration);
@@ -198,14 +201,15 @@ public class KanataP7CapacityOpenUiTest {
             var after = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
             assertEquals(state.headRecord.sequence, after.headRecord.sequence);
             assertEquals(state.headRecord.recordDigest, after.headRecord.recordDigest);
-            if (authenticateAbort) verifyOldAbort(context, root, host.get(), plugin.get(), after);
+            if (authenticateAbort) verifyOldAbort(context, root, host.get(), plugin.get(), after, vaultBinding);
         } finally {
             assertTrue("Owned checkpoint was not cleaned up", checkpoint.delete());
         }
     }
 
     private static void verifyOldAbort(Context context, java.io.File root, MainActivity host,
-            KanataSqlitePlugin plugin, KanataDurableTxControl.AuthoritativeState gate) throws Exception {
+            KanataSqlitePlugin plugin, KanataDurableTxControl.AuthoritativeState gate,
+            KanataP7TestPreviousVault.Binding vaultBinding) throws Exception {
         var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
         char[] wrong = "Synthetic-P7-Not-The-Old-Password".toCharArray();
         char[] current = COLD_FIXTURE_PASSWORD.toCharArray();
@@ -264,6 +268,7 @@ public class KanataP7CapacityOpenUiTest {
                 output.writeLong(decided.headRecord.sequence);
                 output.writeUTF(decided.headRecord.recordDigest);
                 output.writeUTF(decided.headRecord.activeGenerationId);
+                KanataP7TestPreviousVault.writeBinding(output, vaultBinding);
                 output.flush();
                 file.getFD().sync();
             }
@@ -408,6 +413,7 @@ public class KanataP7CapacityOpenUiTest {
                     KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
                     KanataDurableTxControl.FaultInjector.NONE);
             assertEquals("READY", previous.recoveryAction);
+            var vaultBinding = coldCheckpoint ? KanataP7TestPreviousVault.seed(ctx, root, fixturePassword) : null;
             java.util.concurrent.CompletableFuture<Boolean> drain;
             try (var heldWriter = KanataDurableWriterCoordinator.acquireCredentialLease(
                     ctx, root, "p7-qa-drain-held-credential")) {
@@ -458,6 +464,7 @@ public class KanataP7CapacityOpenUiTest {
                         out.writeLong(after.headRecord.sequence);
                         out.writeUTF(after.headRecord.recordDigest);
                         out.writeUTF(after.headRecord.activeGenerationId);
+                        KanataP7TestPreviousVault.writeBinding(out, vaultBinding);
                         out.flush();
                         raw.getFD().sync();
                     }

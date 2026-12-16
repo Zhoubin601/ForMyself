@@ -1,0 +1,112 @@
+package com.yubin.formyself;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.util.Base64;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.Arrays;
+import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+import static org.junit.Assert.*;
+
+/** Instrumentation-only persisted fixture for the current legacy vault encoding. */
+final class KanataP7TestPreviousVault {
+    private static final String RECORDS = "my_password_vault_encrypted";
+    private static final String CATEGORIES = "my_password_vault_categories_encrypted";
+    private static final String SAMPLE_RECORD = "[{\"id\":\"p7-previous-vault\",\"title\":\"synthetic\"}]";
+    private static final String SAMPLE_CATEGORIES = "[\"synthetic\"]";
+    private static final byte[] MAGIC = "Salted__".getBytes(StandardCharsets.US_ASCII);
+    record Binding(String records, String categories) {}
+
+    private static SharedPreferences prefs(Context context) {
+        assertEquals("com.yubin.formyself.p7qa", context.getPackageName());
+        assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        return context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
+    }
+
+    static Binding seed(Context context, File root, String password) throws Exception {
+        var store = prefs(context);
+        try (var admitted = KanataDurableWriterCoordinator.acquireCredentialLease(context, root, "p7-qa-seed-vault")) {
+            assertFalse("Refusing preexisting fixture", store.contains(RECORDS) || store.contains(CATEGORIES));
+            String records = wrap(SAMPLE_RECORD, password);
+            String categories = wrap(SAMPLE_CATEGORIES, password);
+            assertTrue(store.edit().putString(RECORDS, records).putString(CATEGORIES, categories).commit());
+            return new Binding(KanataDurableTxControl.sha256Hex(records.getBytes(StandardCharsets.UTF_8)),
+                    KanataDurableTxControl.sha256Hex(categories.getBytes(StandardCharsets.UTF_8)));
+        }
+    }
+
+    static void verify(Context context, String password, Binding expected) throws Exception {
+        var store = prefs(context);
+        var records = store.getString(RECORDS, null);
+        var categories = store.getString(CATEGORIES, null);
+        assertNotNull(records);
+        assertNotNull(categories);
+        assertEquals(expected.records(), KanataDurableTxControl.sha256Hex(records.getBytes(StandardCharsets.UTF_8)));
+        assertEquals(expected.categories(), KanataDurableTxControl.sha256Hex(categories.getBytes(StandardCharsets.UTF_8)));
+        assertEquals(SAMPLE_RECORD, unwrap(records, password));
+        assertEquals(SAMPLE_CATEGORIES, unwrap(categories, password));
+        assertFalse(store.contains("my_password_vault_encrypted_target_v1"));
+        assertFalse(store.contains("my_password_vault_categories_encrypted_target_v1"));
+    }
+
+    // The fixture binding is only evidence to the test; never used as a durable transaction receipt.
+    static void writeBinding(DataOutputStream out, Binding binding) throws Exception {
+        out.writeUTF(binding.records());
+        out.writeUTF(binding.categories());
+    }
+
+    static Binding readBinding(DataInputStream in) throws Exception {
+        var result = new Binding(in.readUTF(), in.readUTF());
+        assertTrue(result.records().matches("[a-f0-9]{64}") && result.categories().matches("[a-f0-9]{64}"));
+        return result;
+    }
+
+    private static String wrap(String value, String password) throws Exception {
+        byte[] salt = new byte[8];
+        new SecureRandom().nextBytes(salt);
+        byte[] ciphertext = cipher(Cipher.ENCRYPT_MODE, password, salt).doFinal(value.getBytes(StandardCharsets.UTF_8));
+        byte[] bytes = Arrays.copyOf(MAGIC, 16 + ciphertext.length);
+        System.arraycopy(salt, 0, bytes, 8, 8);
+        System.arraycopy(ciphertext, 0, bytes, 16, ciphertext.length);
+        return Base64.encodeToString(bytes, Base64.NO_WRAP);
+    }
+
+    private static String unwrap(String value, String password) throws Exception {
+        var bytes = Base64.decode(value, Base64.NO_WRAP);
+        assertTrue(bytes.length > 16);
+        assertArrayEquals(MAGIC, Arrays.copyOf(bytes, 8));
+        return new String(cipher(Cipher.DECRYPT_MODE, password, Arrays.copyOfRange(bytes, 8, 16))
+                .doFinal(bytes, 16, bytes.length - 16), StandardCharsets.UTF_8);
+    }
+
+    // Test-only compatibility with CryptoJS passphrase AES/OpenSSL EVP_BytesToKey (MD5).
+    private static Cipher cipher(int mode, String password, byte[] salt) throws Exception {
+        var digest = MessageDigest.getInstance("MD5");
+        byte[] input = password.getBytes(StandardCharsets.UTF_8);
+        byte[] material = new byte[48], previous = new byte[0];
+        try {
+            for (int offset = 0; offset < material.length; offset += 16) {
+                digest.update(previous);
+                digest.update(input);
+                digest.update(salt);
+                Arrays.fill(previous, (byte) 0);
+                previous = digest.digest();
+                System.arraycopy(previous, 0, material, offset, 16);
+            }
+            Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
+            cipher.init(mode, new SecretKeySpec(material, 0, 32, "AES"), new IvParameterSpec(material, 32, 16));
+            return cipher;
+        } finally {
+            Arrays.fill(input, (byte) 0);
+            Arrays.fill(material, (byte) 0);
+            Arrays.fill(previous, (byte) 0);
+        }
+    }
+}
