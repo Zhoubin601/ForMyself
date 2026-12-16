@@ -1,0 +1,20 @@
+name: P7 Android native rotation target decision
+
+on:
+  push:
+    branches: [Kanata]
+    paths:
+      - '.github/workflows/p7-android-native-rotation-target.yml'
+      - 'android/app/src/main/java/com/yubin/formyself/KanataP7UnpublishedRotationSummary.java'
+      - 'docs/qa/kanata-continuous/p7/androidTest/com/yubin/formyself/KanataP7CapacityOpenUiTest.java'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-rotation-target:
+    if: github.ref == 'refs/heads/Kanata'
+    uses: ./.github/workflows/p7-android-smoke.yml
+    with:
+      native_rotation_target: true

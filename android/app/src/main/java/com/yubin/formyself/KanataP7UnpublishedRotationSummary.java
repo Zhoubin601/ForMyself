@@ -383,6 +383,80 @@ final class KanataP7UnpublishedRotationSummary {
         }
     }
 
+    /** Isolated forward decision only. It intentionally cannot promote credentials or reopen writers. */
+    static boolean decidePreparedTarget(Context context, RotationHeadBinding expected, char[] oldPassword,
+            char[] newPassword, java.util.function.BooleanSupplier hostCurrent) {
+        try {
+            requireIdentity(context);
+            if (expected == null || !hostCurrent.getAsBoolean()
+                    || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
+            File root = effectiveControlRoot(context);
+            var keys = AndroidKeyStoreBackend.INSTANCE;
+            try (var lock = acquireControlLock(root)) {
+                var state = probe(context, root, keys, FaultInjector.NONE);
+                var head = state.headRecord;
+                if (head == null || state.installation == null || state.legacyInventory == null
+                        || !state.legacyInventory.clean || state.legacyInventory.orphanOrConflict
+                        || !"BLOCKED_ROLLBACK_PREPARED".equals(state.recoveryAction)
+                        || !STATE_PREPARED.equals(head.state) || !DIR_NONE.equals(head.decisionDirection)
+                        || head.abortOnly || !head.ownerId.startsWith("native-")
+                        || !ROTATION_TX_KIND.equals(head.kind) || !ROTATION_TX_SCOPE.equals(head.scope)
+                        || !head.participants.equals(List.of("auth", "passwords", "kanata-sqlite"))
+                        || head.targetGeneration == null || head.targetGeneration.absent
+                        || head.previousGeneration == null || head.previousGeneration.absent
+                        || !head.previousGeneration.generationId.equals(head.activeGenerationId)
+                        || head.targetGeneration.generationId.equals(head.activeGenerationId)
+                        || !head.ownerId.equals(head.payloadOwnerId) || head.epoch != head.payloadEpoch
+                        || head.payloadId.isEmpty()) return false;
+                expected.requireMatch(head);
+                var oldAuth = KanataP7PersistedAuthProbe.observeVerifiedSlot(context, oldPassword);
+                if (oldAuth == null) return false;
+                byte[] raw = readEncryptedPayload(context, root, head.payloadId, head.txnId, PREPARED_ROLE,
+                        head.targetGeneration.generationId, keys, FaultInjector.NONE);
+                try {
+                    if (raw.length > MAX_CANDIDATE_BYTES || !head.inputDigest.equals(sha256Hex(raw))) return false;
+                    var body = new JSONObject(new String(raw, StandardCharsets.UTF_8));
+                    String previous = body.optString("previousCredentialDigest", "");
+                    if (body.length() != 6 || !Integer.valueOf(2).equals(body.opt("version"))
+                            || !digest(previous) || !digest(body.optString("gateRecordDigest", ""))
+                            || !(body.opt("authVerifier") instanceof String auth)
+                            || !(body.opt("vaultRecords") instanceof String records)
+                            || !(body.opt("vaultCategories") instanceof String categories)
+                            || records.length() > MAX_VAULT_SLOT_CHARS || categories.length() > MAX_VAULT_SLOT_CHARS
+                            || !KanataP7PersistedAuthProbe.verifyValue(auth, newPassword)
+                            || KanataP7PersistedAuthProbe.verifyValue(auth, oldPassword)
+                            || !KanataP7PreviousVaultReplayProbe.sameCandidateContents(
+                                    context, oldPassword, newPassword, records, categories)) return false;
+                    java.util.function.BooleanSupplier live = () -> hostCurrent.getAsBoolean()
+                            && oldAuth.stillCurrent() && KanataP7PreviousReplayDatabaseVerifier.writersFenced()
+                            && previous.equals(KanataP7PreviousCredentialBinding.capture(
+                                    context, state.installation.installationId, head.txnId));
+                    if (!live.getAsBoolean()) return false;
+                    verifyGenerationMaterialsOnDisk(root, head.previousGeneration);
+                    verifyGenerationMaterialsOnDisk(root, head.targetGeneration);
+                    verifySameDek(root, head.previousGeneration, head.targetGeneration, oldPassword, newPassword);
+                    KanataP7PreviousReplayDatabaseVerifier.verifyReadOnlyCopy(context, root, head.targetGeneration, newPassword);
+                    if (!live.getAsBoolean()) return false;
+                    var guard = new FaultInjector() {
+                        @Override public void beforeRename(String label) throws java.io.IOException {
+                            if ("head".equals(label) && !live.getAsBoolean()) {
+                                throw new java.io.IOException("P7_PREPARED_TARGET_NOT_CURRENT");
+                            }
+                        }
+                    };
+                    var decision = compareAndSetTransition(context, root, head.txnId, head.ownerId, head.epoch,
+                            head.sequence, head.recordDigest, STATE_DECISION, DIR_TARGET, false, head.preparedDigest,
+                            head.previousGeneration, head.targetGeneration, head.targetGeneration.generationId,
+                            "", "", "", null, null, null, false, 0L, keys, guard);
+                    return DIR_TARGET.equals(decision.decisionDirection) && STATE_DECISION.equals(decision.state)
+                            && decision.activeGenerationId.equals(head.targetGeneration.generationId);
+                } finally { Arrays.fill(raw, (byte) 0); }
+            }
+        } catch (Exception | LinkageError refused) {
+            return false;
+        }
+    }
+
     private static void verifySameDek(File root, GenerationRegistration previous, GenerationRegistration target,
             char[] previousPassword, char[] targetPassword) throws Exception {
         byte[] previousKek = null, targetKek = null, previousDek = null, targetDek = null;

@@ -23,6 +23,7 @@ import static org.junit.Assert.*;
 @RunWith(AndroidJUnit4.class)
 public class KanataP7CapacityOpenUiTest {
     private static final String PACKAGE = "com.yubin.formyself.p7qa";
+    private static final String COLD_TARGET_PASSWORD = "Synthetic-P7-Forward-7db203a1";
     private static final String COLD_FIXTURE_PASSWORD = "Synthetic-P7-c01d20a710ab0271";
 
     @Test public void observesLiveCapacityAndVerifiesSnapshotDuringSend() throws Exception {
@@ -562,7 +563,7 @@ public class KanataP7CapacityOpenUiTest {
         var expected = new KanataDurableTxControl.RotationHeadBinding(gate);
         var stage = java.nio.file.Files.createTempDirectory(context.getCacheDir().toPath(), "p7-cold-rewrap-");
         char[] old = COLD_FIXTURE_PASSWORD.toCharArray();
-        char[] next = ("Synthetic-P7-Next-" + UUID.randomUUID()).toCharArray();
+        char[] next = COLD_TARGET_PASSWORD.toCharArray();
         byte[] oldKek = null, newKek = null, dek = null, verified = null;
         try (var lock = KanataDurableTxControl.acquireControlLock(root)) {
             var state = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
@@ -960,6 +961,54 @@ public class KanataP7CapacityOpenUiTest {
         } finally {
             java.util.Arrays.fill(current, '\0');
             java.util.Arrays.fill(wrong, '\0');
+            assertTrue(checkpoint.delete());
+        }
+    }
+
+    @Test public void coldPreparedSelectsTargetButLeavesCredentialsAndWritersUnchanged() throws Exception {
+        var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals(34, Build.VERSION.SDK_INT);
+        assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        assertEquals(PACKAGE, context.getPackageName());
+        var checkpoint = new java.io.File(context.getCacheDir(), "p7-prepared-decision-cold-test");
+        assertTrue(checkpoint.isFile());
+        char[] old = COLD_FIXTURE_PASSWORD.toCharArray();
+        char[] next = COLD_TARGET_PASSWORD.toCharArray();
+        try (var input = new java.io.DataInputStream(new java.io.FileInputStream(checkpoint));
+             var scenario = ActivityScenario.launch(MainActivity.class)) {
+            assertNotEquals(input.readInt(), android.os.Process.myPid());
+            var root = KanataDurableTxControl.effectiveControlRoot(context);
+            var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+            KanataDurableWriterCoordinator.initializeFromAuthoritativeState(context, root, keys);
+            var before = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            var head = before.headRecord;
+            assertEquals("BLOCKED_ROLLBACK_PREPARED", before.recoveryAction);
+            assertEquals(input.readLong(), head.sequence);
+            assertEquals(input.readUTF(), head.recordDigest);
+            assertEquals(input.readUTF(), head.activeGenerationId);
+            assertEquals(-1, input.read());
+            var expected = new KanataDurableTxControl.RotationHeadBinding(head);
+            var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
+            var snapshot = prefs.getAll();
+            java.util.function.BooleanSupplier foreground = () -> scenario.getState() == Lifecycle.State.RESUMED;
+            assertFalse(KanataP7UnpublishedRotationSummary.decidePreparedTarget(context, expected, old, old, foreground));
+            expected.requireMatch(KanataDurableTxControl.probe(context, root, keys,
+                    KanataDurableTxControl.FaultInjector.NONE).headRecord);
+            assertTrue(KanataP7UnpublishedRotationSummary.decidePreparedTarget(context, expected, old, next, foreground));
+            var after = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            assertEquals("BLOCKED_REPLAY_TARGET", after.recoveryAction);
+            assertEquals(head.targetGeneration.generationId, after.headRecord.activeGenerationId);
+            assertEquals(head.preparedDigest, after.headRecord.preparedDigest);
+            assertEquals(head.sequence + 1L, after.headRecord.sequence);
+            assertFalse(KanataP7NativeAbortGate.decidePrevious(context, old, foreground));
+            new KanataDurableTxControl.RotationHeadBinding(after.headRecord).requireMatch(KanataDurableTxControl.probe(
+                    context, root, keys, KanataDurableTxControl.FaultInjector.NONE).headRecord);
+            assertTrue(snapshot.equals(prefs.getAll()));
+            assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
+            runReplayStage("COLD_PREPARED_TARGET_DECIDED_FENCED");
+        } finally {
+            java.util.Arrays.fill(old, '\0');
+            java.util.Arrays.fill(next, '\0');
             assertTrue(checkpoint.delete());
         }
     }
