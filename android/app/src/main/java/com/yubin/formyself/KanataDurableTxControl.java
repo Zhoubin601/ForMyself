@@ -2577,6 +2577,22 @@ public final class KanataDurableTxControl {
         }
     }
 
+    /** Bind retirement to the verified new generation of the exact finalized target head. */
+    static void assertP7FinalizedPreparedTargetGenerationVerified(Context context, File controlRoot,
+            RotationHeadBinding expected, KeyBackend keys) throws TxControlException {
+        try (StableControlLock ignored = acquireControlLock(controlRoot)) {
+            var state = probeLocked(context, controlRoot, keys, FaultInjector.NONE);
+            var head = requireRotationCleanupHead(state, expected);
+            if (!DIR_TARGET.equals(head.decisionDirection) || head.abortOnly || head.targetGeneration == null
+                    || head.targetGeneration.absent || head.previousGeneration == null || head.previousGeneration.absent
+                    || !head.targetGeneration.generationId.equals(head.activeGenerationId)
+                    || head.previousGeneration.generationId.equals(head.activeGenerationId)) {
+                throw new TxControlException("P7_PREPARED_TARGET_RECEIPT_HEAD_INVALID", "Not a finalized prepared target");
+            }
+            assertSelectedGenerationReceipt(context, controlRoot, head, keys);
+        }
+    }
+
     private static void assertSelectedGenerationReceipt(Context context, File controlRoot,
             ControlRecord decisionRecord, KeyBackend keyBackend) throws TxControlException {
         GenerationRegistration chosen = DIR_TARGET.equals(decisionRecord.decisionDirection)

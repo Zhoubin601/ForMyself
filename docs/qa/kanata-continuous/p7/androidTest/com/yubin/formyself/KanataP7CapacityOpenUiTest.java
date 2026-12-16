@@ -1116,7 +1116,62 @@ public class KanataP7CapacityOpenUiTest {
             assertTrue(after.headRecord.cleanupCompletedParticipants.isEmpty());
             assertTrue(exact.equals(prefs.getAll()));
             assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
+            try (var output = new java.io.DataOutputStream(new java.io.FileOutputStream(
+                    new java.io.File(context.getCacheDir(), "p7-target-retire-cold-test")))) {
+                output.writeInt(android.os.Process.myPid());
+                output.writeUTF(after.headRecord.recordDigest);
+            }
             runReplayStage("COLD_TARGET_FINALIZED_PENDING");
+        } finally {
+            java.util.Arrays.fill(old, '\0');
+            java.util.Arrays.fill(next, '\0');
+            assertTrue(checkpoint.delete());
+        }
+    }
+
+    @Test public void coldFinalizedTargetRetiresPreviousAndKeepsWritersClosed() throws Exception {
+        var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals(34, Build.VERSION.SDK_INT);
+        assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        assertEquals(PACKAGE, context.getPackageName());
+        var checkpoint = new java.io.File(context.getCacheDir(), "p7-target-retire-cold-test");
+        assertTrue(checkpoint.isFile());
+        char[] old = COLD_FIXTURE_PASSWORD.toCharArray();
+        char[] next = COLD_TARGET_PASSWORD.toCharArray();
+        try (var input = new java.io.DataInputStream(new java.io.FileInputStream(checkpoint));
+             var scenario = ActivityScenario.launch(MainActivity.class)) {
+            assertNotEquals(input.readInt(), android.os.Process.myPid());
+            var root = KanataDurableTxControl.effectiveControlRoot(context);
+            var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+            var faults = KanataDurableTxControl.FaultInjector.NONE;
+            KanataDurableWriterCoordinator.initializeFromAuthoritativeState(context, root, keys);
+            var head = KanataDurableTxControl.probe(context, root, keys, faults).headRecord;
+            assertEquals(input.readUTF(), head.recordDigest);
+            assertEquals(-1, input.read());
+            var expected = new KanataDurableTxControl.RotationHeadBinding(head);
+            var previous = KanataDurableTxControl.generationDir(root, head.previousGeneration.generationId);
+            var target = KanataDurableTxControl.generationDir(root, head.targetGeneration.generationId);
+            var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
+            var exact = prefs.getAll();
+            assertTrue(previous.isDirectory() && target.isDirectory());
+            assertFalse(KanataP7UnpublishedRotationSummary.retirePreparedTargetPrevious(context, old, expected));
+            expected.requireMatch(KanataDurableTxControl.probe(context, root, keys, faults).headRecord);
+            assertTrue(previous.isDirectory());
+            assertTrue(KanataP7UnpublishedRotationSummary.retirePreparedTargetPrevious(context, next, expected));
+            var after = KanataDurableTxControl.probe(context, root, keys, faults);
+            assertEquals("BLOCKED_FINALIZED_CLEANUP_PENDING", after.recoveryAction);
+            assertEquals(head.activeGenerationId, after.headRecord.activeGenerationId);
+            assertEquals(java.util.List.of("auth", "passwords"), after.headRecord.cleanupPendingParticipants);
+            assertEquals(java.util.List.of("kanata-sqlite"), after.headRecord.cleanupCompletedParticipants);
+            assertFalse(java.nio.file.Files.exists(previous.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            assertTrue(target.isDirectory());
+            assertFalse(KanataP7UnpublishedRotationSummary.retirePreparedTargetPrevious(context, next, expected));
+            var retry = new KanataDurableTxControl.RotationHeadBinding(after.headRecord);
+            assertTrue(KanataP7UnpublishedRotationSummary.retirePreparedTargetPrevious(context, next, retry));
+            retry.requireMatch(KanataDurableTxControl.probe(context, root, keys, faults).headRecord);
+            assertTrue(exact.equals(prefs.getAll()));
+            assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
+            runReplayStage("COLD_TARGET_PREVIOUS_RETIRED_FENCED");
         } finally {
             java.util.Arrays.fill(old, '\0');
             java.util.Arrays.fill(next, '\0');
