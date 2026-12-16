@@ -85,7 +85,13 @@ public class KanataP7CapacityOpenUiTest {
             assertEquals(input.readUTF(), head.activeGenerationId);
             assertEquals(-1, input.read());
             assertNotNull(KanataP7PersistedAuthProbe.observeVerifiedSlot(context, old));
-            KanataDurableTxControl.verifyGenerationMaterialsOnDisk(root, head.previousGeneration);
+            try (var lock = KanataDurableTxControl.acquireControlLock(root)) {
+                var beforeRead = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+                assertEquals(head.recordDigest, beforeRead.headRecord.recordDigest);
+                KanataDurableTxControl.verifyGenerationMaterialsOnDisk(root, head.previousGeneration);
+                verifySelectedDatabaseReadOnly(context, root, head.previousGeneration, old);
+                KanataDurableTxControl.verifyGenerationMaterialsOnDisk(root, head.previousGeneration);
+            }
             assertEquals(KanataSqlitePlugin.AdmissionState.CLOSED, KanataSqlitePlugin.getAdmissionState());
             assertThrows(KanataDurableTxControl.TxControlException.class,
                 () -> KanataDurableWriterCoordinator.acquireCredentialLease(context, root, "p7-qa-before-replay"));
@@ -96,6 +102,52 @@ public class KanataP7CapacityOpenUiTest {
         } finally {
             java.util.Arrays.fill(old, '\0');
             assertTrue("Owned decision checkpoint was not cleaned up", checkpoint.delete());
+        }
+    }
+
+    // Prove the selected encrypted snapshot is readable before replay. This test never
+    // opens the authoritative database itself and acquires no ordinary writer lease.
+    private static void verifySelectedDatabaseReadOnly(android.content.Context context, java.io.File root,
+            KanataDurableTxControl.GenerationRegistration previous, char[] old) throws Exception {
+        var source = KanataDurableTxControl.generationDbFile(root, previous.generationId);
+        var envelope = KanataDurableTxControl.generationEnvelopeFile(root, previous.generationId);
+        var dir = java.nio.file.Files.createTempDirectory(context.getCacheDir().toPath(), "p7-previous-read-");
+        var copy = dir.resolve("snapshot.db");
+        byte[] kek = null, dek = null, rawKey = null;
+        try {
+            java.nio.file.Files.copy(source.toPath(), copy);
+            assertEquals(previous.dbSha256Hex, KanataDurableTxControl.sha256FileHex(copy.toFile()));
+            assertFalse(new java.io.File(envelope.getPath() + ".bak").exists());
+            assertFalse(new java.io.File(envelope.getPath() + ".new").exists());
+            var header = KanataKeyEnvelope.readHeader(new android.util.AtomicFile(envelope));
+            kek = KanataP7NativeCredentialKdf.derive(old, header.getString("salt"));
+            dek = KanataKeyEnvelope.unwrap(kek, header);
+            assertEquals(32, dek.length);
+            rawKey = KanataKeyEnvelope.rawSqlCipherKey(dek);
+            var flags = net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY
+                    | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
+            var snapshot = net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(
+                    copy.toString(), rawKey, null, flags, (db, error) -> {}, null);
+            try {
+                try (var check = snapshot.rawQuery("PRAGMA integrity_check(1)", new Object[0])) {
+                    assertTrue(check.moveToFirst());
+                    assertEquals("ok", check.getString(0));
+                }
+                try (var messages = snapshot.rawQuery("SELECT 1 FROM messages LIMIT 1", new Object[0])) {
+                    assertFalse("Fresh synthetic store should have no messages", messages.moveToFirst());
+                }
+            } finally {
+                snapshot.close();
+            }
+        } finally {
+            if (kek != null) java.util.Arrays.fill(kek, (byte) 0);
+            if (dek != null) java.util.Arrays.fill(dek, (byte) 0);
+            if (rawKey != null) java.util.Arrays.fill(rawKey, (byte) 0);
+            try (var paths = java.nio.file.Files.list(dir)) {
+                for (var file : paths.toList()) java.nio.file.Files.delete(file);
+            } finally {
+                java.nio.file.Files.delete(dir);
+            }
         }
     }
 
@@ -609,6 +661,9 @@ public class KanataP7CapacityOpenUiTest {
                         ['resolve', 'read', 'ready-check', 'post-load'].map(s => m + '-' + s))
                         .find(s => has('kanata:p7:protected-failure:' + s.replace(/-/, ':'))) ?? 'none';
                     const code = codes.find(c => has('kanata:p7:load-error:' + c)) ?? 'none';
+                    const firstInstall = ['NONCE_GENERATION_FAILED', 'NONCE_INVALID', 'STATUS_FAILED',
+                        'BEGIN_FAILED', 'KDF_FAILED', 'KDF_OUTPUT_INVALID', 'COMMIT_FAILED']
+                        .find(c => has('kanata:p7:first-install-failure:' + c)) ?? 'none';
                     return [
                         Boolean(performance.getEntriesByName('kanata:p7:boot:p7-fresh', 'mark').length),
                         Boolean(performance.getEntriesByName('kanata:p7:boot:blocked', 'mark').length),
@@ -617,14 +672,14 @@ public class KanataP7CapacityOpenUiTest {
                         visible(view),
                         view?.getAttribute('aria-busy') === 'true',
                         dialogs.length !== 0
-                    ].map(v => v ? '1' : '0').join('') + ':' + modal + ':' + failure + ':' + code;
+                    ].map(v => v ? '1' : '0').join('') + ':' + modal + ':' + failure + ':' + code + ':' + firstInstall;
                 })()
                 """, bits::complete);
         });
         String safe = "";
         try {
             String value = bits.get(2, TimeUnit.SECONDS);
-            if (value != null && value.matches("\\\"[01]{7}:(none|other|protected-load-failed|protected-save-failed|enrollment-rejected|unlock-rejected|protected-auth-prompt|protected-auth-choice):(none|(passwords|chat)-(resolve|read|ready-check|post-load)):(none|KANATA_P7_FIRST_INSTALL_(FAILED|UNAVAILABLE|STALE)|P7_SQLITE_(AUTHORITY|SESSION)_UNAVAILABLE|KANATA_ENTRY_IDENTITY_UNAVAILABLE|KANATA_P7_RUNTIME_UNAVAILABLE|KANATA_SQLITE_SESSION_CHANGED|P7_CHAT_LOAD_FAILED)\\\"")) safe = value.substring(1, value.length() - 1);
+            if (value != null && value.matches("\\\"[01]{7}:(none|other|protected-load-failed|protected-save-failed|enrollment-rejected|unlock-rejected|protected-auth-prompt|protected-auth-choice):(none|(passwords|chat)-(resolve|read|ready-check|post-load)):(none|KANATA_P7_FIRST_INSTALL_(FAILED|UNAVAILABLE|STALE)|P7_SQLITE_(AUTHORITY|SESSION)_UNAVAILABLE|KANATA_ENTRY_IDENTITY_UNAVAILABLE|KANATA_P7_RUNTIME_UNAVAILABLE|KANATA_SQLITE_SESSION_CHANGED|P7_CHAT_LOAD_FAILED):(none|NONCE_GENERATION_FAILED|NONCE_INVALID|STATUS_FAILED|BEGIN_FAILED|KDF_FAILED|KDF_OUTPUT_INVALID|COMMIT_FAILED)\\\"")) safe = value.substring(1, value.length() - 1);
         } catch (java.util.concurrent.TimeoutException ignored) {
             // Do not obscure the original timeout.
         }

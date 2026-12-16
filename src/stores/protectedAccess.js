@@ -130,6 +130,10 @@ export const createProtectedAccessStore = (baseRegistry = protectedModules, id =
         if (module === 'chat' && p7Registry) {
           const code = error && typeof error === 'object' && typeof error.code === 'string' && (error.code === 'KANATA_ENTRY_IDENTITY_UNAVAILABLE' || /^(KANATA_P7_|P7_SQLITE_|KANATA_SQLITE_)[A-Z0-9_]+$/.test(error.code)) ? error.code : 'P7_CHAT_LOAD_FAILED'
           markAppPerformance(`kanata:p7:load-error:${code}`)
+          if (code === 'KANATA_P7_FIRST_INSTALL_FAILED' && typeof error?.reason === 'string'
+              && /^(NONCE_GENERATION_FAILED|NONCE_INVALID|STATUS_FAILED|BEGIN_FAILED|KDF_FAILED|KDF_OUTPUT_INVALID|COMMIT_FAILED)$/.test(error.reason)) {
+            markAppPerformance(`kanata:p7:first-install-failure:${error.reason}`)
+          }
         }
         if (session === auth.sessionRevision) {
           status[module] = 'error'
