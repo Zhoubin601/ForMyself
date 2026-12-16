@@ -49,6 +49,13 @@ export function validateCandidate(receipt) {
     [env.abis, env.hardware, env.webViewVersion, env.macProvider, env.gcmProvider]
       .every((v) => typeof v === 'string' && v.length > 0 && v.toLowerCase() !== 'unknown'),
   'n01.ENV_AND_PROVIDERS');
+  // A claim of physical hardware cannot override incompatible or emulator probe fields.
+  // This is a consistency check, not device attestation or a performance approval.
+  const primaryAbi = typeof env.abis === 'string'
+    ? env.abis.trim().replace(/^\[/, '').split(/[\s,\]]/, 1)[0] : '';
+  const emulatorHardware = typeof env.hardware !== 'string' ||
+    /(?:^|[_-])(?:ranchu|goldfish|vbox86|generic|qemu|cuttlefish)(?:$|[_-])/i.test(env.hardware.trim());
+  requireField(primaryAbi === 'arm64-v8a' && !emulatorHardware, 'n01.representative-arm64-consistency');
   const perf = n01.PERF_AND_CANCEL ?? {};
   const warm = typeof perf.pbkdf2_600k_warm_5runs_ms === 'string' &&
     /^\[\d+(?:, \d+){4}\]$/.test(perf.pbkdf2_600k_warm_5runs_ms) &&

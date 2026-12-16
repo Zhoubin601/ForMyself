@@ -91,3 +91,16 @@ test('CLI returns bounded status; malformed receipt never echoes submitted conte
   assert.equal(malformed.status, 2);
   assert.equal(malformed.stderr, 'Invalid calibration receipt JSON\n');
 });
+
+
+test('a physical claim does not override x86 ABI or known emulator hardware', () => {
+  const r = fixture();
+  r.n01.ENV_AND_PROVIDERS.abis = 'x86_64,x86,arm64-v8a';
+  assert.deepEqual(validateCandidate(r).missing, ['n01.representative-arm64-consistency']);
+  r.n01.ENV_AND_PROVIDERS.abis = '[arm64-v8a, armeabi-v7a]';
+  r.n01.ENV_AND_PROVIDERS.hardware = 'ranchu';
+  assert.deepEqual(validateCandidate(r).missing, ['n01.representative-arm64-consistency']);
+  r.n01.ENV_AND_PROVIDERS.hardware = 'test-fixture';
+  assert.equal(validateCandidate(r).candidateReceiptComplete, true);
+  assert.equal(validateCandidate(r).manualReviewRequired, true);
+});

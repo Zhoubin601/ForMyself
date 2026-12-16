@@ -1,0 +1,23 @@
+name: P7 calibration receipt checks
+
+on:
+  push:
+    branches: [Kanata]
+    paths:
+      - '.github/workflows/p7-calibration-receipt-shape.yml'
+      - 'docs/qa/kanata-sqlite-m6/calibration/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  receipt-shape-only:
+    if: github.ref == 'refs/heads/Kanata'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test docs/qa/kanata-sqlite-m6/calibration/validate-candidate.test.mjs

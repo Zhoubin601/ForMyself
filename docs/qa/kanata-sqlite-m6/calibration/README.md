@@ -25,3 +25,8 @@ artifacts, verify that they all correspond to this device/run/source/tuple,
 and review the measurements and functional outcomes against the release
 contract. A zero exit status means only that shape and required fields are
 present. It is not a benchmark pass, tuple approval or release decision.
+
+The receipt consistency check expects ARM64 as the primary ABI for this candidate
+lane and refuses known emulator hardware labels even if `deviceKind` claims
+physical hardware. Matching fields do not establish device provenance, the
+representative resource class, an approved profile or an accepted support matrix.
