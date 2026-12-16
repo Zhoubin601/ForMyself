@@ -213,6 +213,65 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
         }
     }
 
+    /** Separate live-owner probe; never opens/destinations within the active installation. */
+    static void verifyLiveOwnerIsolatedFixture(Context app, Context fixture, byte[] encrypted,
+            KanataP7BoundedDocumentInput.OwnerGuard liveOwner) throws Exception {
+        assertEquals("com.yubin.formyself.p7qa", app.getPackageName());
+        assertEquals("com.yubin.formyself.p7qa.test", fixture.getPackageName());
+        assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        var authority = KanataDurableTxControl.effectiveControlRoot(app);
+        var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        var faults = KanataDurableTxControl.FaultInjector.NONE;
+        liveOwner.assertCurrent();
+        var active = KanataDurableTxControl.probe(app, authority, keys, faults);
+        assertEquals("READY", active.recoveryAction);
+        assertNotNull(active.headRecord);
+        var exactHead = new KanataDurableTxControl.RotationHeadBinding(active.headRecord);
+        JSONObject meta;
+        try (var input = fixture.getAssets().open("node_interop_populated.json")) {
+            meta = new JSONObject(new String(input.readAllBytes(), StandardCharsets.UTF_8));
+        }
+        assertEquals(meta.getLong("packageByteLength"), (long) encrypted.length);
+        var cache = app.getCacheDir().getCanonicalFile().toPath();
+        var controlPath = authority.getCanonicalFile().toPath();
+        assertFalse(cache.startsWith(controlPath) || controlPath.startsWith(cache));
+        Path root = Files.createTempDirectory(cache, "p7-live-proof-isolated-");
+        byte[] dek = new byte[32];
+        byte[] raw = null;
+        try {
+            liveOwner.assertCurrent();
+            new SecureRandom().nextBytes(dek);
+            raw = KanataKeyEnvelope.rawSqlCipherKey(dek);
+            var catalog = KanataM6PortableCatalog.load(fixture);
+            try (var bounded = new KanataP7BoundedDocumentInput(new ByteArrayInputStream(encrypted), encrypted.length, liveOwner)) {
+                var prepared = KanataM6StagingRestoreEngine.prepareStagingFromKpb1(bounded,
+                        meta.getString("password"), catalog, root.resolve("work").toFile(),
+                        root.resolve("stage").toFile(), raw, null, 0, new AtomicBoolean(), null, null);
+                try {
+                    liveOwner.assertCurrent();
+                    assertEquals(50, prepared.footerVerifiers.size());
+                    assertEquals(meta.getString("transcriptHex"), prepared.transcriptHex);
+                    assertTrue(prepared.stagingDbFile.getCanonicalFile().toPath().startsWith(root));
+                    assertRestoredRows(prepared.stagingDbFile, raw);
+                    assertEquals(prepared.stagingSha256Hex,
+                            KanataM6SchemeCExporter.computeFileSha256Hex(prepared.stagingDbFile));
+                    liveOwner.assertCurrent();
+                    exactHead.requireMatch(KanataDurableTxControl.probe(app, authority, keys, faults).headRecord);
+                } finally {
+                    prepared.destroyStaging();
+                }
+            }
+        } finally {
+            Arrays.fill(dek, (byte) 0);
+            if (raw != null) Arrays.fill(raw, (byte) 0);
+            try (var walk = Files.walk(root)) {
+                for (Path child : walk.sorted(Comparator.reverseOrder()).toArray(Path[]::new)) Files.delete(child);
+            }
+        }
+        liveOwner.assertCurrent();
+        exactHead.requireMatch(KanataDurableTxControl.probe(app, authority, keys, faults).headRecord);
+    }
+
     private static void assertRestoredRows(File file, byte[] rawKey) {
         int flags = SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS;
         try (var db = SQLiteDatabase.openDatabase(file.getPath(), rawKey, null, flags, (unused, error) -> {}, null);

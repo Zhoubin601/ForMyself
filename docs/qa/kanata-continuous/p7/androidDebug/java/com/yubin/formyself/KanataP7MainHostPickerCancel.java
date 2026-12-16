@@ -110,10 +110,16 @@ final class KanataP7MainHostPickerCancel implements DefaultLifecycleObserver {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED;
     }
 
-    // No URI or byte array leaves the native diagnostic. The only caller supplies an exact synthetic fixture.
+    @FunctionalInterface
+    interface VerifiedFixtureAction {
+        void run(byte[] encryptedFixture, KanataP7BoundedDocumentInput.OwnerGuard liveOwner) throws Exception;
+    }
+
+    // URI never leaves the native diagnostic. Only the isolated instrumentation can receive exact encrypted fixture bytes.
     boolean verifyFixtureAfterReauth(KanataSqlitePlugin worker,
             KanataSqlitePlugin.P7RestoreReviewOwner previous, KanataSqlitePlugin.P7RestoreReviewOwner fresh,
-            android.net.Uri exactMedia, android.net.Uri exactRaw, byte[] expected) throws Exception {
+            android.net.Uri exactMedia, android.net.Uri exactRaw, byte[] expected,
+            VerifiedFixtureAction action) throws Exception {
         if (Looper.myLooper() == Looper.getMainLooper() || expected.length == 0 || expected.length > 65536
                 || !worker.verifyP7RestoreReviewStoreContinuity(host, previous, fresh).get(5, java.util.concurrent.TimeUnit.SECONDS)) return false;
         final android.net.Uri document;
@@ -143,8 +149,16 @@ final class KanataP7MainHostPickerCancel implements DefaultLifecycleObserver {
         var stream = host.getContentResolver().openInputStream(document);
         if (stream == null) return false;
         try (var bounded = new KanataP7BoundedDocumentInput(stream, expected.length, guard)) {
-            return java.security.MessageDigest.isEqual(expected, bounded.readNBytes(expected.length))
-                    && bounded.read() == -1;
+            byte[] actual = bounded.readNBytes(expected.length);
+            try {
+                if (!java.security.MessageDigest.isEqual(expected, actual) || bounded.read() != -1) return false;
+                guard.assertCurrent();
+                if (action != null) action.run(actual, guard);
+                guard.assertCurrent();
+                return true;
+            } finally {
+                java.util.Arrays.fill(actual, (byte) 0);
+            }
         } finally {
             readSession.close();
         }
