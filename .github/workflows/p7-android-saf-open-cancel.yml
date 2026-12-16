@@ -1,0 +1,19 @@
+name: P7 Android stock OPEN cancellation control
+
+on:
+  push:
+    branches: [Kanata]
+    paths:
+      - '.github/workflows/p7-android-saf-open-cancel.yml'
+      - 'docs/qa/kanata-continuous/p7/androidTest/**/KanataP7SyntheticSafOpenCancelTest.java'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  saf-open-cancel:
+    if: github.ref == 'refs/heads/Kanata'
+    uses: ./.github/workflows/p7-android-smoke.yml
+    with:
+      saf_open_cancel: true
