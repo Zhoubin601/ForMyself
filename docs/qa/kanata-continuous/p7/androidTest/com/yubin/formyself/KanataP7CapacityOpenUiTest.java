@@ -124,6 +124,8 @@ public class KanataP7CapacityOpenUiTest {
             dek = KanataKeyEnvelope.unwrap(kek, header);
             assertEquals(32, dek.length);
             rawKey = KanataKeyEnvelope.rawSqlCipherKey(dek);
+            // The deliberately fenced cold process has never opened the normal store.
+            System.loadLibrary("sqlcipher");
             var flags = net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY
                     | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
             var snapshot = net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(
