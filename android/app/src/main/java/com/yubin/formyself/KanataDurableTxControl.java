@@ -2175,7 +2175,9 @@ public final class KanataDurableTxControl {
                 if (!OsConstants.S_ISREG(after.st_mode) || after.st_nlink != 1
                         || before.st_dev != after.st_dev || before.st_ino != after.st_ino
                         || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
-                Os.unlink(file.getPath());
+                if (!file.delete()) {
+                    throw new IOException("Could not remove the verified P7 prepared payload");
+                }
                 fi.beforeParentDirFsync(receiptKind);
                 fsyncDirectoryStrict(dir);
                 return !fileExists(file) && KanataP7PreviousReplayDatabaseVerifier.writersFenced();
