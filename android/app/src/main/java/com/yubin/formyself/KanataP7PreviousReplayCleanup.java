@@ -12,6 +12,15 @@ final class KanataP7PreviousReplayCleanup {
     private KanataP7PreviousReplayCleanup() {}
 
     static boolean cleanNativePrevious(Context context, char[] oldPassword, RotationHeadBinding expected) {
+        return reconcilePrevious(context, oldPassword, expected, false);
+    }
+
+    static boolean confirmRetainedCredentials(Context context, char[] oldPassword, RotationHeadBinding expected) {
+        return reconcilePrevious(context, oldPassword, expected, true);
+    }
+
+    private static boolean reconcilePrevious(Context context, char[] oldPassword, RotationHeadBinding expected,
+            boolean confirmCredentials) {
         if (context == null || expected == null || oldPassword == null
                 || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()
                 || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
@@ -49,6 +58,17 @@ final class KanataP7PreviousReplayCleanup {
                     }
                 }
             };
+            if (confirmCredentials) {
+                if (!head.cleanupCompletedParticipants.equals(List.of("kanata-sqlite"))
+                        || !head.cleanupPendingParticipants.equals(List.of("auth", "passwords"))) return false;
+                // Abort-only has no target: the authenticated old slots are already selected.
+                // Actual verification above checks the persisted account and both vault slots,
+                // including absent target/rotation markers; no store rewrites are appropriate.
+                var ready = confirmCleanupParticipants(context, root, expected, List.of("auth", "passwords"), keys, guard);
+                return CLEANUP_COMPLETE.equals(ready.cleanupStatus) && ready.cleanupPendingParticipants.isEmpty()
+                        && ready.cleanupCompletedParticipants.equals(head.participants)
+                        && KanataP7PreviousReplayDatabaseVerifier.writersFenced();
+            }
             var cleaned = cleanupNativeRotation(context, root, expected, null, keys, guard).record;
             return CLEANUP_PENDING.equals(cleaned.cleanupStatus)
                     && cleaned.cleanupPendingParticipants.equals(List.of("auth", "passwords"))

@@ -176,6 +176,16 @@ public class KanataP7CapacityOpenUiTest {
                         KanataDurableTxControl.FaultInjector.NONE).headRecord.recordDigest);
                 assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
                 runReplayStage("NATIVE_CLEANUP_FENCED");
+                var cleanupCheckpoint = new java.io.File(context.getCacheDir(), "p7-rotation-cleanup-cold-test");
+                assertTrue(cleanupCheckpoint.createNewFile());
+                try (var file = new java.io.FileOutputStream(cleanupCheckpoint);
+                     var out = new java.io.DataOutputStream(file)) {
+                    out.writeInt(android.os.Process.myPid());
+                    out.writeUTF(partial.headRecord.recordDigest);
+                    KanataP7TestPreviousVault.writeBinding(out, vaultBinding);
+                    out.flush();
+                    file.getFD().sync();
+                }
             }
         } finally {
             java.util.Arrays.fill(old, '\0');
@@ -235,6 +245,55 @@ public class KanataP7CapacityOpenUiTest {
             } finally {
                 java.nio.file.Files.delete(dir);
             }
+        }
+    }
+
+    @Test public void freshProcessCompletesVerifiedPreviousCleanupWithoutOpeningWriters() throws Exception {
+        var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals(PACKAGE, context.getPackageName());
+        assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        assertEquals(34, Build.VERSION.SDK_INT);
+        var checkpoint = new java.io.File(context.getCacheDir(), "p7-rotation-cleanup-cold-test");
+        char[] old = COLD_FIXTURE_PASSWORD.toCharArray();
+        char[] wrong = "Synthetic-P7-Not-The-Old-Password".toCharArray();
+        try (var input = new java.io.DataInputStream(new java.io.FileInputStream(checkpoint))) {
+            runReplayStage("COLD_CREDENTIAL_CLEANUP");
+            assertNotEquals(input.readInt(), android.os.Process.myPid());
+            var root = KanataDurableTxControl.effectiveControlRoot(context);
+            var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+            var state = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            assertTrue(state.blocked);
+            assertEquals("BLOCKED_FINALIZED_CLEANUP_PENDING", state.recoveryAction);
+            var current = state.headRecord;
+            assertEquals(input.readUTF(), current.recordDigest);
+            var vault = KanataP7TestPreviousVault.readBinding(input);
+            assertEquals(-1, input.read());
+            assertEquals(java.util.List.of("kanata-sqlite"), current.cleanupCompletedParticipants);
+            assertEquals(KanataSqlitePlugin.AdmissionState.CLOSED,
+                    KanataSqlitePlugin.initializeAdmissionFromAuthoritativeState(context, root, keys));
+            assertEquals(KanataDurableWriterCoordinator.AdmissionState.CLOSED,
+                    KanataDurableWriterCoordinator.initializeFromAuthoritativeState(context, root, keys));
+            var expected = new KanataDurableTxControl.RotationHeadBinding(current);
+            assertFalse(KanataP7PreviousReplayCleanup.confirmRetainedCredentials(context, wrong, expected));
+            assertEquals(current.recordDigest, KanataDurableTxControl.probe(context, root, keys,
+                    KanataDurableTxControl.FaultInjector.NONE).headRecord.recordDigest);
+            assertTrue(KanataP7PreviousReplayCleanup.confirmRetainedCredentials(context, old, expected));
+            var ready = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            assertFalse(ready.blocked);
+            assertEquals("READY", ready.recoveryAction);
+            assertEquals(current.activeGenerationId, ready.headRecord.activeGenerationId);
+            assertEquals(current.sequence + 1, ready.headRecord.sequence);
+            assertEquals(current.participants, ready.headRecord.cleanupCompletedParticipants);
+            assertTrue(ready.headRecord.cleanupPendingParticipants.isEmpty());
+            assertNotNull(KanataP7PersistedAuthProbe.observeVerifiedSlot(context, old));
+            KanataP7TestPreviousVault.verify(context, COLD_FIXTURE_PASSWORD, vault);
+            KanataDurableTxControl.verifyGenerationMaterialsOnDisk(root, ready.headRecord.previousGeneration);
+            assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
+            runReplayStage("CREDENTIAL_CLEANUP_READY_FENCED");
+        } finally {
+            java.util.Arrays.fill(old, '\0');
+            java.util.Arrays.fill(wrong, '\0');
+            assertTrue(checkpoint.delete());
         }
     }
 
