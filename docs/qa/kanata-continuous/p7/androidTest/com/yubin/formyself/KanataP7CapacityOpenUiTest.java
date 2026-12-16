@@ -1579,7 +1579,7 @@ public class KanataP7CapacityOpenUiTest {
                 worker.get().recheckP7HostRestoreReviewOwner(replacement.get(), previous).get(5, TimeUnit.SECONDS));
         assertEquals(Integer.valueOf(1), worker.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
         runReplayStage("RESTORE_REVIEW_REAUTH_AFTER_NEW_HOST_NO_WRITE");
-        verifyIsolatedSettingsRestorePreview(scenario);
+        verifyIsolatedSettingsRestorePreview(scenario, password);
         verifySameActivityRestoreResume(scenario, replacement.get(), worker.get(), password);
     }
 
@@ -1829,7 +1829,8 @@ public class KanataP7CapacityOpenUiTest {
         return false;
     }
 
-    private static void verifyIsolatedSettingsRestorePreview(ActivityScenario<MainActivity> scenario) throws Exception {
+    private static void verifyIsolatedSettingsRestorePreview(ActivityScenario<MainActivity> scenario,
+            String fixturePassword) throws Exception {
         awaitAction(scenario, "open navigation for isolated settings", """
             const menu = document.querySelector('button[aria-label="打开导航菜单"]');
             if (!menu || !visible(menu) || menu.disabled) return false;
@@ -1862,6 +1863,107 @@ public class KanataP7CapacityOpenUiTest {
                 && !document.querySelector('[data-testid="start-portable-restore-btn"], [data-testid="confirm-portable-restore-btn"]'));
             """);
         runReplayStage("SETTINGS_RESTORE_PREVIEW_NO_LEGACY_PICKER");
+        if (!settingsCanVerifyRestoreIdentity(scenario)) {
+            runReplayStage("SETTINGS_RESTORE_NATIVE_VERIFICATION_WITHOUT_WORKER_BLOCKED");
+            return;
+        }
+        clickSettingsRestoreVerification(scenario);
+        var instrumentation = InstrumentationRegistry.getInstrumentation();
+        assertTrue("Native password dialog could not be cancelled", useNativeRestoreDialog(instrumentation, null));
+        awaitSettingsRestoreOutcome(scenario, "unavailable");
+        runReplayStage("SETTINGS_RESTORE_NATIVE_VERIFICATION_CANCELLED");
+        awaitAction(scenario, "repeat read-only Settings probe after cancellation", """
+            const button = document.querySelector('[data-test="p7-check-restore-readiness"]');
+            if (!button || !visible(button) || button.disabled) return false;
+            button.click();
+            return true;
+            """);
+        awaitSettingsRestoreOutcome(scenario, "reauth");
+        clickSettingsRestoreVerification(scenario);
+        assertTrue("Native synthetic credential confirmation did not complete", useNativeRestoreDialog(instrumentation, fixturePassword));
+        awaitSettingsRestoreOutcome(scenario, "verified");
+        runReplayStage("SETTINGS_RESTORE_NATIVE_VERIFIED_READ_ONLY");
+    }
+
+    private static boolean settingsCanVerifyRestoreIdentity(ActivityScenario<MainActivity> scenario) throws Exception {
+        var outcome = new CompletableFuture<String>();
+        scenario.onActivity(activity -> activity.getBridge().getWebView().evaluateJavascript("""
+            (() => {
+                const state = document.querySelector('[data-test="p7-settings-restore-preview"] [role=status]');
+                const button = document.querySelector('[data-test="p7-verify-restore-identity"]');
+                if (state?.getAttribute('data-test-result') === 'reauth' && button && !button.disabled) return 'ready';
+                if (state?.getAttribute('data-test-result') === 'unavailable' && !button) return 'blocked';
+                return 'unknown';
+            })()
+            """, outcome::complete));
+        String verified = outcome.get(5, TimeUnit.SECONDS);
+        assertTrue("\"ready\"".equals(verified) || "\"blocked\"".equals(verified));
+        return "\"ready\"".equals(verified);
+    }
+
+    private static void clickSettingsRestoreVerification(ActivityScenario<MainActivity> scenario) throws Exception {
+        awaitAction(scenario, "tap actual Settings native verification button", """
+            const button = document.querySelector('[data-test="p7-verify-restore-identity"]');
+            if (!button || !visible(button) || button.disabled) return false;
+            button.click();
+            return true;
+            """);
+    }
+
+    private static void awaitSettingsRestoreOutcome(ActivityScenario<MainActivity> scenario, String state) throws Exception {
+        awaitReadiness(scenario, "settled Settings native verification: " + state, """
+            const settings = document.querySelector('[data-test="p7-settings-restore-preview"][aria-busy=false]');
+            const status = settings?.querySelector('[role=status]');
+            return Boolean(status && visible(status) && status.getAttribute('data-test-result') === '%s'
+                && !settings.querySelector('input[type=file]')
+                && !document.querySelector('[data-testid="confirm-portable-restore-btn"]'));
+            """.formatted(state));
+    }
+
+    private static boolean useNativeRestoreDialog(android.app.Instrumentation instrumentation, String synthetic) {
+        var ui = instrumentation.getUiAutomation();
+        long until = SystemClock.elapsedRealtime() + 8000L;
+        while (SystemClock.elapsedRealtime() < until) {
+            var root = ui.getRootInActiveWindow();
+            if (root == null) {
+                SystemClock.sleep(100L);
+                continue;
+            }
+            var editors = new java.util.ArrayDeque<android.view.accessibility.AccessibilityNodeInfo>();
+            editors.add(root);
+            boolean entered = false;
+            android.view.accessibility.AccessibilityNodeInfo confirm = null;
+            while (!editors.isEmpty()) {
+                var node = editors.removeFirst();
+                for (int i = 0; i < node.getChildCount(); i++) {
+                    var child = node.getChild(i);
+                    if (child != null) editors.add(child);
+                }
+                boolean appNode = PACKAGE.contentEquals(String.valueOf(node.getPackageName())) && node.isVisibleToUser();
+                if (appNode && node.isPassword() && node.isEditable()
+                        && "android.widget.EditText".contentEquals(String.valueOf(node.getClassName()))) {
+                    if (synthetic == null) entered = true;
+                    else {
+                        var parameters = new android.os.Bundle();
+                        parameters.putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, synthetic);
+                        entered = node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, parameters);
+                    }
+                }
+                if (appNode && confirm == null && (synthetic == null ? "取消" : "确认").contentEquals(String.valueOf(node.getText()))
+                        && node.isClickable() && node.isEnabled()) confirm = node;
+                else node.recycle();
+            }
+            if (confirm != null) {
+                try {
+                    if (entered && confirm.performAction(
+                            android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) return true;
+                } finally {
+                    confirm.recycle();
+                }
+            }
+            SystemClock.sleep(100L);
+        }
+        return false;
     }
 
     private static void verifyAuthenticatedMaintenanceDrain(ActivityScenario<MainActivity> scenario,
