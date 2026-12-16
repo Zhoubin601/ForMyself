@@ -684,6 +684,13 @@ public class KanataP7CapacityOpenUiTest {
                     const firstInstall = ['NONCE_GENERATION_FAILED', 'NONCE_INVALID', 'STATUS_FAILED',
                         'BEGIN_FAILED', 'KDF_FAILED', 'KDF_OUTPUT_INVALID', 'COMMIT_FAILED']
                         .find(c => has('kanata:p7:first-install-failure:' + c)) ?? 'none';
+                    const lastApproved = (prefix, approved) => performance.getEntriesByType('mark')
+                        .map(entry => entry.name).reverse().find(name => approved.some(code => name === prefix + code))
+                        ?.slice(prefix.length) ?? 'none';
+                    const authority = lastApproved('kanata:p7:authority-probe:',
+                        ['BRIDGE_UNAVAILABLE', 'INVALID_REPLY', 'IDENTITY_INACTIVE', 'STORE_NOT_READY', 'READY']);
+                    const installStatus = lastApproved('kanata:p7:install-status:',
+                        ['NOT_CONFIGURED', 'ELIGIBLE', 'INELIGIBLE', 'REJECTED']);
                     return [
                         Boolean(performance.getEntriesByName('kanata:p7:boot:p7-fresh', 'mark').length),
                         Boolean(performance.getEntriesByName('kanata:p7:boot:blocked', 'mark').length),
@@ -692,14 +699,14 @@ public class KanataP7CapacityOpenUiTest {
                         visible(view),
                         view?.getAttribute('aria-busy') === 'true',
                         dialogs.length !== 0
-                    ].map(v => v ? '1' : '0').join('') + ':' + modal + ':' + failure + ':' + code + ':' + firstInstall;
+                    ].map(v => v ? '1' : '0').join('') + ':' + modal + ':' + failure + ':' + code + ':' + firstInstall + ':' + authority + ':' + installStatus;
                 })()
                 """, bits::complete);
         });
         String safe = "";
         try {
             String value = bits.get(2, TimeUnit.SECONDS);
-            if (value != null && value.matches("\\\"[01]{7}:(none|other|protected-load-failed|protected-save-failed|enrollment-rejected|unlock-rejected|protected-auth-prompt|protected-auth-choice):(none|(passwords|chat)-(resolve|read|ready-check|post-load)):(none|KANATA_P7_FIRST_INSTALL_(FAILED|UNAVAILABLE|STALE)|P7_SQLITE_(AUTHORITY|SESSION)_UNAVAILABLE|KANATA_ENTRY_IDENTITY_UNAVAILABLE|KANATA_P7_RUNTIME_UNAVAILABLE|KANATA_SQLITE_SESSION_CHANGED|P7_CHAT_LOAD_FAILED|P7_HANDSHAKE_TIMEOUT|P7_ADAPTER_IMPORT_FAILED|INVALID_P7_PROTECTED_RUNTIME):(none|NONCE_GENERATION_FAILED|NONCE_INVALID|STATUS_FAILED|BEGIN_FAILED|KDF_FAILED|KDF_OUTPUT_INVALID|COMMIT_FAILED)\\\"")) safe = value.substring(1, value.length() - 1);
+            if (value != null && value.matches("\\\"[01]{7}:(none|other|protected-load-failed|protected-save-failed|enrollment-rejected|unlock-rejected|protected-auth-prompt|protected-auth-choice):(none|(passwords|chat)-(resolve|read|ready-check|post-load)):(none|KANATA_P7_FIRST_INSTALL_(FAILED|UNAVAILABLE|STALE)|P7_SQLITE_(AUTHORITY|SESSION)_UNAVAILABLE|KANATA_ENTRY_IDENTITY_UNAVAILABLE|KANATA_P7_RUNTIME_UNAVAILABLE|KANATA_SQLITE_SESSION_CHANGED|P7_CHAT_LOAD_FAILED|P7_HANDSHAKE_TIMEOUT|P7_ADAPTER_IMPORT_FAILED|INVALID_P7_PROTECTED_RUNTIME):(none|NONCE_GENERATION_FAILED|NONCE_INVALID|STATUS_FAILED|BEGIN_FAILED|KDF_FAILED|KDF_OUTPUT_INVALID|COMMIT_FAILED):(none|BRIDGE_UNAVAILABLE|INVALID_REPLY|IDENTITY_INACTIVE|STORE_NOT_READY|READY):(none|NOT_CONFIGURED|ELIGIBLE|INELIGIBLE|REJECTED)\\\"")) safe = value.substring(1, value.length() - 1);
         } catch (java.util.concurrent.TimeoutException ignored) {
             // Do not obscure the original timeout.
         }

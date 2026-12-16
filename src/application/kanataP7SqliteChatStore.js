@@ -17,7 +17,10 @@ function failure(code) {
 }
 
 async function probeAuthority() {
-  if (Capacitor.getPlatform() !== 'android' || !Capacitor.isPluginAvailable('KanataRuntimeCapability')) return false
+  if (Capacitor.getPlatform() !== 'android' || !Capacitor.isPluginAvailable('KanataRuntimeCapability')) {
+    performance.mark('kanata:p7:authority-probe:BRIDGE_UNAVAILABLE')
+    return false
+  }
   return retryP7ReadOnlyHandshake(observeAuthorityOnce)
 }
 
@@ -30,9 +33,12 @@ async function observeAuthorityOnce() {
       native.handshake({ nonce }),
       new Promise((_, reject) => { timer = setTimeout(() => reject(failure('P7_HANDSHAKE_TIMEOUT')), 3000) }),
     ])
-    return reply?.nonce === nonce && reply.ok === true && reply.bridgeHandshakeOk === true
-      && reply.platform === 'android' && reply.p7SyntheticIdentityActive === true
-      && reply.p7SqliteBridgeActivated === true
+    const valid = reply?.nonce === nonce && reply.ok === true && reply.bridgeHandshakeOk === true
+      && reply.platform === 'android'
+    const state = !valid ? 'INVALID_REPLY' : reply.p7SyntheticIdentityActive !== true ? 'IDENTITY_INACTIVE'
+      : reply.p7SqliteBridgeActivated !== true ? 'STORE_NOT_READY' : 'READY'
+    performance.mark('kanata:p7:authority-probe:' + state)
+    return state === 'READY'
   } finally {
     clearTimeout(timer)
   }
@@ -86,7 +92,18 @@ export function createKanataP7SqliteChatStore({
   }
 
   async function canInitialize() {
-    return firstInstall ? await firstInstall.eligible().catch(() => false) === true : false
+    if (!firstInstall) {
+      performance.mark('kanata:p7:install-status:NOT_CONFIGURED')
+      return false
+    }
+    try {
+      const eligible = await firstInstall.eligible() === true
+      performance.mark('kanata:p7:install-status:' + (eligible ? 'ELIGIBLE' : 'INELIGIBLE'))
+      return eligible
+    } catch {
+      performance.mark('kanata:p7:install-status:REJECTED')
+      return false
+    }
   }
 
   async function requireResolvable() {

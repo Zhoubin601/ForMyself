@@ -25,6 +25,14 @@ final class KanataP7FirstGenerationPublisher {
             requireUninitialized(context, KanataDurableTxControl.defaultControlRoot(context));
             return true;
         } catch (Exception refused) {
+            String disposition = switch (refused.getMessage() == null ? "" : refused.getMessage()) {
+                case "P7_BOOTSTRAP_OLD_STORAGE_PRESENT" -> "P7_BOOTSTRAP_OLD_STORAGE_PRESENT";
+                case "P7_BOOTSTRAP_ROOT_EXISTS" -> "P7_BOOTSTRAP_ROOT_EXISTS";
+                case "P7_BOOTSTRAP_STATE_UNKNOWN" -> "P7_BOOTSTRAP_STATE_UNKNOWN";
+                default -> "P7_BOOTSTRAP_STATUS_UNVERIFIED";
+            };
+            // This publisher exists only in the P7 synthetic debug source set. Log only fixed outcomes.
+            android.util.Log.w("KanataP7Install", disposition);
             return false;
         }
     }
