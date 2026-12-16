@@ -1450,6 +1450,9 @@ public class KanataP7CapacityOpenUiTest {
             }
             verifyNativePromptAgainstOpenWorker(scenario, host.get(), plugin.get(), password);
             var restoreOwner = verifyRestoreReviewOwner(host.get(), plugin.get(), password);
+            assertFalse("An owner cannot serve as its own post-pause proof",
+                    plugin.get().verifyP7RestoreReviewStoreContinuity(host.get(), restoreOwner, restoreOwner)
+                        .get(5, TimeUnit.SECONDS));
             var observed = plugin.get().observeP7Capacity().get(5, TimeUnit.SECONDS);
             assertEquals(KanataP7CapacitySnapshot.State.ADVISORY_ONLY, observed.state());
             assertNotNull(observed.observedSourceBytes());
@@ -1497,7 +1500,62 @@ public class KanataP7CapacityOpenUiTest {
                 KanataSqlitePlugin.P7SnapshotClose.STORAGE_CLOSED, pin.awaitClosed(5, TimeUnit.SECONDS));
             assertEquals("the old pin cannot be read after backgrounding",
                 Integer.valueOf(-1), plugin.get().readP7SyntheticSnapshot(pin).get(5, TimeUnit.SECONDS));
+            verifyReplacementRestoreOwner(scenario, password, restoreOwner, host.get());
         }
+    }
+
+    private static void verifyReplacementRestoreOwner(ActivityScenario<MainActivity> scenario, String password,
+            KanataSqlitePlugin.P7RestoreReviewOwner previous, MainActivity previousHost) throws Exception {
+        // Exercise the pause/replacement boundary without synthesizing a picker result.
+        // Stock DocumentsUI and its real URI grant are covered by the separate OPEN lane.
+        scenario.moveToState(Lifecycle.State.RESUMED);
+        scenario.recreate();
+        awaitAction(scenario, "reauthenticate after host replacement", """
+            if (!performance.getEntriesByName('kanata:p7:boot:p7-ready', 'mark').length) return false;
+            const input = document.querySelector('input[type=password][placeholder="输入主密码"]');
+            const submit = [...document.querySelectorAll('button.lock-btn')]
+                .find(b => visible(b) && !b.disabled && !b.textContent.includes('初始化'));
+            if (!input || !visible(input) || input.disabled || !submit) return false;
+            input.value = '%s';
+            input.dispatchEvent(new Event('input', {bubbles: true}));
+            submit.click();
+            return true;
+            """.formatted(password));
+        awaitAction(scenario, "navigate after replacement", """
+            const menu = document.querySelector('button[aria-label="打开导航菜单"]');
+            if (!menu || !visible(menu) || menu.disabled) return false;
+            menu.click();
+            return true;
+            """);
+        awaitAction(scenario, "open Kanata after replacement", """
+            const drawer = document.querySelector('aside.drawer.open[aria-label="主导航"]');
+            const entry = [...(drawer?.querySelectorAll('[role=button]') ?? [])]
+                .find(n => visible(n) && n.querySelector('.drawer-item-label')?.textContent.trim() === '彼方 · Kanata');
+            if (!entry || entry.getAttribute('aria-disabled') === 'true') return false;
+            entry.click();
+            return true;
+            """);
+        awaitReadiness(scenario, "ready replacement SQLite worker", """
+            return Boolean(document.querySelector('[data-test="kanata-p7-sqlite-view"][aria-busy=false]'));
+            """);
+        var replacement = new AtomicReference<MainActivity>();
+        var worker = new AtomicReference<KanataSqlitePlugin>();
+        scenario.onActivity(activity -> {
+            assertNotSame(previousHost, activity);
+            replacement.set(activity);
+            var handle = activity.getBridge().getPlugin("KanataSqlite");
+            assertNotNull(handle);
+            worker.set((KanataSqlitePlugin) handle.getInstance());
+        });
+        assertNull(worker.get().recheckP7HostRestoreReviewOwner(replacement.get(), previous)
+                .get(5, TimeUnit.SECONDS));
+        var current = verifyRestoreReviewOwner(replacement.get(), worker.get(), password);
+        assertTrue(worker.get().verifyP7RestoreReviewStoreContinuity(replacement.get(), previous, current)
+                .get(5, TimeUnit.SECONDS));
+        assertNull("Checking the same store did not restore the revoked proof",
+                worker.get().recheckP7HostRestoreReviewOwner(replacement.get(), previous).get(5, TimeUnit.SECONDS));
+        assertEquals(Integer.valueOf(1), worker.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
+        runReplayStage("RESTORE_REVIEW_REAUTH_AFTER_NEW_HOST_NO_WRITE");
     }
 
     private static void verifyAuthenticatedMaintenanceDrain(ActivityScenario<MainActivity> scenario,

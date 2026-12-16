@@ -2428,6 +2428,29 @@ public final class KanataSqlitePlugin extends Plugin {
         });
     }
 
+    /**
+     * Read-only continuity after an Activity/connection has been replaced. The caller still
+     * needs the separately owned picker result and exact staged bytes. This never renews
+     * the old owner or converts it into a permit to open a file or commit a restore.
+     */
+    CompletableFuture<Boolean> verifyP7RestoreReviewStoreContinuity(MainActivity host,
+            P7RestoreReviewOwner beforePause, P7RestoreReviewOwner independentlyReauthenticated) {
+        if (beforePause == null || independentlyReauthenticated == null
+                || beforePause == independentlyReauthenticated) return CompletableFuture.completedFuture(false);
+        return dispatchP7HostProof(host, null, frame -> {
+            if (frame.epoch() != independentlyReauthenticated.connectionEpoch
+                    || !beforePause.auth.stillCurrent() || !independentlyReauthenticated.auth.stillCurrent()) return false;
+            var current = p7RestoreReviewScope(frame);
+            var previous = beforePause.scope;
+            return independentlyReauthenticated.scope.equals(current)
+                    && !current.ownerId().equals(previous.ownerId())
+                    && current.installationId().equals(previous.installationId())
+                    && current.activeGenerationId().equals(previous.activeGenerationId())
+                    && current.headDigest().equals(previous.headDigest())
+                    && beforePause.auth.stillCurrent() && independentlyReauthenticated.auth.stillCurrent();
+        }).thenApply(Boolean.TRUE::equals);
+    }
+
     private record P7MaintenanceSource(File root, long sequence, String digest, long connectionEpoch,
             long lockDevice, long lockInode, String nativeOwnerId, StructStat authorizedDbIdentity) {}
 
