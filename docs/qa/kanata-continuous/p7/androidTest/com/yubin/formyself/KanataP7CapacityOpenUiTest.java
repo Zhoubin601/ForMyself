@@ -1584,6 +1584,7 @@ public class KanataP7CapacityOpenUiTest {
 
     private static void openKanataFromRestoreSettings(ActivityScenario<MainActivity> scenario,
             String password, String stage) throws Exception {
+        String unlockAttempt = UUID.randomUUID().toString();
         awaitAction(scenario, stage + ": unlock if needed and open navigation", """
             const menu = document.querySelector('button[aria-label="打开导航菜单"]');
             if (menu && visible(menu) && !menu.disabled) {
@@ -1593,14 +1594,14 @@ public class KanataP7CapacityOpenUiTest {
             const input = document.querySelector('input[type=password][placeholder="输入主密码"]');
             const submit = [...document.querySelectorAll('button.lock-btn')]
                 .find(b => visible(b) && !b.disabled && !b.textContent.includes('初始化'));
-            if (input && visible(input) && !input.disabled && submit && !window.__p7SameHostUnlockSubmitted) {
-                window.__p7SameHostUnlockSubmitted = true;
+            if (input && visible(input) && !input.disabled && submit && window.__p7SameHostUnlockSubmitted !== '%s') {
+                window.__p7SameHostUnlockSubmitted = '%s';
                 input.value = '%s';
                 input.dispatchEvent(new Event('input', {bubbles:true}));
                 submit.click();
             }
             return false;
-            """.formatted(password));
+            """.formatted(unlockAttempt, unlockAttempt, password));
         awaitAction(scenario, stage + ": open Kanata", """
             const drawer = document.querySelector('aside.drawer.open[aria-label="主导航"]');
             const entry = [...(drawer?.querySelectorAll('[role=button]') ?? [])]
