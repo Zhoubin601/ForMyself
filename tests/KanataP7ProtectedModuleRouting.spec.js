@@ -194,6 +194,20 @@ describe('Kanata P7 pre-mount protected module routing', () => {
     access = useProtectedAccessStore()
   })
 
+  it('does not try a second identity when the first Android lookup is unavailable', async () => {
+    mocks.getPlatform.mockReturnValue('android')
+    mocks.isNativePlatform.mockReturnValue(true)
+    mocks.getAppInfo.mockReset()
+      .mockRejectedValueOnce(new Error('synthetic identity unavailable'))
+      .mockResolvedValue({ id: 'com.yubin.formyself' })
+
+    await expect(access.getRuntimeStore('chat')).rejects.toMatchObject({
+      code: KANATA_ENTRY_IDENTITY_UNAVAILABLE_CODE,
+    })
+    expect(mocks.getAppInfo).toHaveBeenCalledTimes(1)
+    assertNoLegacyKanataCalls()
+  })
+
   it('exact P7 Android (com.yubin.formyself.p7qa) fails closed pre-mount without importing or calling legacy Kanata store or members, and allows retry/error UI', async () => {
     mocks.getPlatform.mockReturnValue('android')
     mocks.isNativePlatform.mockReturnValue(true)

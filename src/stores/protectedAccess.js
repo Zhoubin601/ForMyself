@@ -1,6 +1,4 @@
 import { createDefaultProtectedModules, protectedModules } from '../application/protectedModules.js'
-import { isExactKanataP7Identity } from '../application/kanataP7ProtectedChatRuntime.js'
-import { resolveKanataChatEntryIdentity } from '../platform/runtime/kanataEntryIdentity.js'
 import { assertOrdinaryWriteAllowed } from '../platform/storage/restoreState.js'
 import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
@@ -26,8 +24,8 @@ export const createProtectedAccessStore = (baseRegistry = protectedModules, id =
     return p7Runtime.adapter
   }
   const p7Registry = enableP7Chat ? createDefaultProtectedModules({
-    loadLegacyChatStore: async () => { throw new Error('P7_SQLITE_LEGACY_FALLBACK_BLOCKED') },
-    // Called only after pre-mount routing positively verifies the exact isolated P7 identity.
+    // One router chooses P7 or verified legacy per resolution. Its P7 adapter still
+    // independently checks native authority and the current session before opening.
     p7ChatRuntime: {
       resolve: async () => (await getP7Adapter()).resolve(),
       load: async (store, password) => {
@@ -38,12 +36,7 @@ export const createProtectedAccessStore = (baseRegistry = protectedModules, id =
   }) : null
   const registry = p7Registry ? {
     ...baseRegistry,
-    async resolve(module) {
-      if (module === 'chat' && isExactKanataP7Identity(await resolveKanataChatEntryIdentity())) {
-        return p7Registry.resolve(module)
-      }
-      return baseRegistry.resolve(module)
-    },
+    resolve: module => module === 'chat' ? p7Registry.resolve(module) : baseRegistry.resolve(module),
   } : baseRegistry
   onScopeDispose(() => {
     disposed = true
@@ -132,8 +125,8 @@ export const createProtectedAccessStore = (baseRegistry = protectedModules, id =
         }
         return session === auth.sessionRevision
       } catch (error) {
-        if (module === 'chat' && p7Runtime) {
-          const code = error && typeof error === 'object' && typeof error.code === 'string' && /^(KANATA_P7_|P7_SQLITE_|KANATA_SQLITE_)[A-Z0-9_]+$/.test(error.code) ? error.code : 'P7_CHAT_LOAD_FAILED'
+        if (module === 'chat' && enableP7Chat) {
+          const code = error && typeof error === 'object' && typeof error.code === 'string' && (error.code === 'KANATA_ENTRY_IDENTITY_UNAVAILABLE' || /^(KANATA_P7_|P7_SQLITE_|KANATA_SQLITE_)[A-Z0-9_]+$/.test(error.code)) ? error.code : 'P7_CHAT_LOAD_FAILED'
           markAppPerformance(`kanata:p7:load-error:${code}`)
         }
         if (session === auth.sessionRevision) {

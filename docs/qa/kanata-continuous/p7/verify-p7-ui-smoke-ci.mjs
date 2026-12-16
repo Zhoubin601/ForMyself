@@ -350,6 +350,7 @@ try {
       const p7LoadError = [
         'KANATA_P7_FIRST_INSTALL_FAILED', 'KANATA_P7_FIRST_INSTALL_UNAVAILABLE',
         'KANATA_P7_FIRST_INSTALL_STALE', 'P7_SQLITE_AUTHORITY_UNAVAILABLE',
+        'KANATA_ENTRY_IDENTITY_UNAVAILABLE', 'KANATA_P7_RUNTIME_UNAVAILABLE',
         'P7_SQLITE_SESSION_UNAVAILABLE', 'KANATA_SQLITE_SESSION_CHANGED', 'P7_CHAT_LOAD_FAILED',
       ].find(code => performance.getEntriesByName('kanata:p7:load-error:' + code, 'mark').length > 0)
       return {
