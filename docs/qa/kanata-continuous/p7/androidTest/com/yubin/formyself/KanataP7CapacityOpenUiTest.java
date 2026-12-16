@@ -110,6 +110,23 @@ public class KanataP7CapacityOpenUiTest {
                 () -> KanataDurableWriterCoordinator.acquireCredentialLease(context, root, "p7-qa-before-replay"));
             assertEquals(KanataDurableWriterCoordinator.AdmissionState.CLOSED,
                 KanataDurableWriterCoordinator.getAdmissionState());
+            runReplayStage("DATABASE_RECEIPT");
+            var expected = new KanataDurableTxControl.RotationHeadBinding(head);
+            var stale = new KanataDurableTxControl.RotationHeadBinding(head.txnId, head.ownerId, head.epoch,
+                    head.sequence + 1, head.recordDigest);
+            char[] wrong = "Synthetic-P7-Not-The-Old-Password".toCharArray();
+            try {
+                assertFalse(KanataP7PreviousReplayDatabaseVerifier.verifyAndRecord(context, old, stale));
+                assertFalse(KanataP7PreviousReplayDatabaseVerifier.verifyAndRecord(context, wrong, expected));
+            } finally {
+                java.util.Arrays.fill(wrong, '\0');
+            }
+            var missingReceipt = assertThrows(KanataDurableTxControl.TxControlException.class,
+                    () -> KanataDurableTxControl.assertDecisionGenerationVerified(context, root, head, keys));
+            assertEquals("FINALIZE_UNVERIFIED_GENERATION", missingReceipt.code);
+            assertTrue(KanataP7PreviousReplayDatabaseVerifier.verifyAndRecord(context, old, expected));
+            KanataDurableTxControl.assertDecisionGenerationVerified(context, root, head, keys);
+            runReplayStage("DATABASE_RECEIPT_VERIFIED");
             runReplayStage("UI_LAUNCH");
             try (var scenario = ActivityScenario.launch(MainActivity.class)) {
                 assertEquals(KanataSqlitePlugin.AdmissionState.CLOSED, KanataSqlitePlugin.getAdmissionState());
