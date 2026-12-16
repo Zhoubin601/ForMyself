@@ -4,6 +4,8 @@ on:
   push:
     branches: [Kanata]
     paths:
+      - 'docs/qa/kanata-continuous/p7/androidDebug/**/KanataP7FirstInstallPlugin.java'
+      - 'docs/qa/kanata-continuous/p7/androidDebug/**/KanataP7FirstGenerationPublisher.java'
       - '.github/workflows/p7-android-native-reauth.yml'
       - 'android/app/src/main/java/com/yubin/formyself/KanataSqlitePlugin.java'
       - 'docs/qa/kanata-continuous/p7/androidDebug/**/KanataP7*Credential*.java'

@@ -24,10 +24,10 @@ final class KanataP7FirstGenerationPublisher {
         return observeInitialState(context) == null;
     }
 
-    /** Eligibility only. Re-read the full inventory for a bounded Android preferences write window.
+    /** Read-only eligibility before status or new challenge. Re-read the full inventory for a bounded preferences write window.
      * A persistent backup, any other refusal, or a stale host still fails closed.
      */
-    static boolean canInitializeForStatus(Context context, Runnable requireCurrent) throws InterruptedException {
+    static boolean canInitializeAfterPreferencesSettle(Context context, Runnable requireCurrent) throws InterruptedException {
         for (int attempt = 0; attempt < 3; attempt++) {
             requireCurrent.run();
             String issue = observeInitialState(context);

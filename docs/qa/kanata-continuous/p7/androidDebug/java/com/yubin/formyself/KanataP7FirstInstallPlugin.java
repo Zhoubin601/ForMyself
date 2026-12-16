@@ -73,7 +73,7 @@ public final class KanataP7FirstInstallPlugin extends Plugin {
     @PluginMethod public void status(PluginCall call) {
         submit(call, epoch -> {
             String nonce = nonce(call);
-            boolean eligible = KanataP7FirstGenerationPublisher.canInitializeForStatus(getContext(), () -> requireCurrent(epoch));
+            boolean eligible = KanataP7FirstGenerationPublisher.canInitializeAfterPreferencesSettle(getContext(), () -> requireCurrent(epoch));
             requireCurrent(epoch);
             call.resolve(new JSObject().put("nonce", nonce).put("eligible", eligible));
         });
@@ -85,7 +85,8 @@ public final class KanataP7FirstInstallPlugin extends Plugin {
             if (challenge != null && challenge.epoch == epoch && SystemClock.elapsedRealtime() < challenge.deadline) {
                 throw new IllegalStateException("P7_FIRST_INSTALL_BUSY");
             }
-            if (!KanataP7FirstGenerationPublisher.canInitialize(getContext())) {
+            // One begin call; only the read-only check may wait for a preferences write.
+            if (!KanataP7FirstGenerationPublisher.canInitializeAfterPreferencesSettle(getContext(), () -> requireCurrent(epoch))) {
                 throw new IllegalStateException("P7_FIRST_INSTALL_NOT_FRESH");
             }
             Challenge next = new Challenge(epoch, KanataKeyEnvelope.newHeader());
