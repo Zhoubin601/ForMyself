@@ -28,6 +28,10 @@ final class KanataP7NativeAbortGate {
             try (var lock = acquireControlLock(root)) {
                 var state = probe(context, root, keys, FaultInjector.NONE);
                 var head = state.headRecord;
+                if (head != null && STATE_PREPARED.equals(head.state) && !head.abortOnly) {
+                    return KanataP7UnpublishedRotationSummary.decidePreparedPrevious(
+                            context, root, state, password, auth, hostCurrent, keys);
+                }
                 if (!hostCurrent.getAsBoolean() || !auth.stillCurrent() || !state.initialized || !state.blocked
                         || head == null || state.legacyInventory == null || !state.legacyInventory.clean
                         || state.legacyInventory.orphanOrConflict || !ROTATION_TX_KIND.equals(head.kind)

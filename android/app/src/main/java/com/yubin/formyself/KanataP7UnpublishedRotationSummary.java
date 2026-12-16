@@ -160,6 +160,70 @@ final class KanataP7UnpublishedRotationSummary {
         }
     }
 
+    /** Caller is the isolated native host with both writer gates shut. */
+    static boolean decidePreparedPrevious(Context context, File root, AuthoritativeState state, char[] password,
+            KanataP7PersistedAuthProbe.VerifiedSlotObservation auth,
+            java.util.function.BooleanSupplier hostCurrent, KeyBackend keys) throws Exception {
+        requireIdentity(context);
+        if (!effectiveControlRoot(context).equals(root) || !hostCurrent.getAsBoolean()
+                || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
+        try (var lock = acquireControlLock(root)) {
+            var head = state.headRecord;
+            if (!state.initialized || !state.blocked || !"BLOCKED_ROLLBACK_PREPARED".equals(state.recoveryAction)
+                    || state.installation == null || state.legacyInventory == null || !state.legacyInventory.clean
+                    || state.legacyInventory.orphanOrConflict || head == null || !STATE_PREPARED.equals(head.state)
+                    || !DIR_NONE.equals(head.decisionDirection) || head.abortOnly
+                    || !ROTATION_TX_KIND.equals(head.kind) || !ROTATION_TX_SCOPE.equals(head.scope)
+                    || !head.ownerId.startsWith("native-")
+                    || !head.participants.equals(List.of("auth", "passwords", "kanata-sqlite"))
+                    || head.previousGeneration == null || head.previousGeneration.absent
+                    || head.targetGeneration == null || head.targetGeneration.absent
+                    || !head.activeGenerationId.equals(head.previousGeneration.generationId)
+                    || !head.ownerId.equals(head.payloadOwnerId) || head.epoch != head.payloadEpoch
+                    || head.preparedDigest.isEmpty() || head.payloadId.isEmpty()) return false;
+            var binding = new RotationHeadBinding(head);
+            binding.requireMatch(probe(context, root, keys, FaultInjector.NONE).headRecord);
+            String previousDigest = readPreparedPreviousBinding(context, root, head, keys);
+            java.util.function.BooleanSupplier credentialsCurrent = () -> auth.stillCurrent()
+                    && previousDigest.equals(KanataP7PreviousCredentialBinding.capture(
+                            context, state.installation.installationId, head.txnId));
+            if (!credentialsCurrent.getAsBoolean()) return false;
+            verifyGenerationMaterialsOnDisk(root, head.previousGeneration);
+            KanataP7PreviousReplayDatabaseVerifier.verifyReadOnlyCopy(context, root, head.previousGeneration, password);
+            if (!credentialsCurrent.getAsBoolean() || !hostCurrent.getAsBoolean()) return false;
+            var guard = new FaultInjector() {
+                @Override public void beforeRename(String label) throws java.io.IOException {
+                    if ("head".equals(label) && (!hostCurrent.getAsBoolean()
+                            || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()
+                            || !credentialsCurrent.getAsBoolean())) throw new java.io.IOException("P7_PREPARED_ABORT_NOT_CURRENT");
+                }
+            };
+            var next = compareAndSetTransition(context, root, head.txnId, head.ownerId, head.epoch, head.sequence,
+                    head.recordDigest, STATE_DECISION, DIR_PREVIOUS, false, head.preparedDigest,
+                    head.previousGeneration, head.targetGeneration, head.activeGenerationId,
+                    "", "", "", null, null, null, false, 0L, keys, guard);
+            return DIR_PREVIOUS.equals(next.decisionDirection) && STATE_DECISION.equals(next.state)
+                    && next.activeGenerationId.equals(head.activeGenerationId);
+        }
+    }
+
+    private static String readPreparedPreviousBinding(Context context, File root, ControlRecord head, KeyBackend keys)
+            throws Exception {
+        byte[] raw = readEncryptedPayload(context, root, head.payloadId, head.txnId, PREPARED_ROLE,
+                head.targetGeneration.generationId, keys, FaultInjector.NONE);
+        try {
+            if (raw.length > MAX_CANDIDATE_BYTES || !head.inputDigest.equals(sha256Hex(raw))) throw refused();
+            var body = new JSONObject(new String(raw, StandardCharsets.UTF_8));
+            if (body.length() != 6 || !Integer.valueOf(2).equals(body.opt("version"))
+                    || !(body.opt("gateRecordDigest") instanceof String gateDigest) || !digest(gateDigest)
+                    || !(body.opt("previousCredentialDigest") instanceof String previousDigest)
+                    || !digest(previousDigest)) throw refused();
+            return previousDigest;
+        } finally {
+            Arrays.fill(raw, (byte) 0);
+        }
+    }
+
     private static void verifySameDek(File root, GenerationRegistration previous, GenerationRegistration target,
             char[] previousPassword, char[] targetPassword) throws Exception {
         byte[] previousKek = null, targetKek = null, previousDek = null, targetDek = null;

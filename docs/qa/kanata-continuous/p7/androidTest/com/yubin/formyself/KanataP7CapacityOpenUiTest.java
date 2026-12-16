@@ -677,7 +677,65 @@ public class KanataP7CapacityOpenUiTest {
         assertEquals(gate.inputDigest, KanataP7PreviousCredentialBinding.capture(
                 context, reread.installation.installationId, gate.txnId));
         assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
+        var checkpoint = new java.io.File(context.getCacheDir(), "p7-prepared-decision-cold-test");
+        assertTrue("Prepared cold-start checkpoint must be new", checkpoint.createNewFile());
+        try (var raw = new java.io.FileOutputStream(checkpoint); var out = new java.io.DataOutputStream(raw)) {
+            out.writeInt(android.os.Process.myPid());
+            out.writeLong(prepared.sequence);
+            out.writeUTF(prepared.recordDigest);
+            out.writeUTF(prepared.activeGenerationId);
+            out.flush();
+            raw.getFD().sync();
+        }
         runReplayStage("PREPARED_TARGET_BOUND_OLD_STILL_ACTIVE");
+    }
+
+    @Test public void coldPreparedAcceptsOnlyOldCredentialAndDecidesPrevious() throws Exception {
+        var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals(34, Build.VERSION.SDK_INT);
+        assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        assertEquals(PACKAGE, context.getPackageName());
+        var checkpoint = new java.io.File(context.getCacheDir(), "p7-prepared-decision-cold-test");
+        assertTrue(checkpoint.isFile());
+        char[] current = COLD_FIXTURE_PASSWORD.toCharArray();
+        char[] wrong = "Synthetic-P7-Wrong-Prepared".toCharArray();
+        try (var input = new java.io.DataInputStream(new java.io.FileInputStream(checkpoint));
+             var scenario = ActivityScenario.launch(MainActivity.class)) {
+            assertNotEquals("Requires independent process after PREPARED", input.readInt(), android.os.Process.myPid());
+            var root = KanataDurableTxControl.effectiveControlRoot(context);
+            var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+            var initial = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            var head = initial.headRecord;
+            assertEquals("BLOCKED_ROLLBACK_PREPARED", initial.recoveryAction);
+            assertEquals(input.readLong(), head.sequence);
+            assertEquals(input.readUTF(), head.recordDigest);
+            assertEquals(input.readUTF(), head.activeGenerationId);
+            assertEquals(-1, input.read());
+            var plugin = new AtomicReference<KanataSqlitePlugin>();
+            var host = new AtomicReference<MainActivity>();
+            scenario.onActivity(activity -> {
+                host.set(activity);
+                plugin.set((KanataSqlitePlugin) activity.getBridge().getPlugin("KanataSqlite").getInstance());
+            });
+            assertFalse(plugin.get().decideP7SyntheticAbortToPrevious(host.get(), wrong).get(25, TimeUnit.SECONDS));
+            var stillPrepared = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            new KanataDurableTxControl.RotationHeadBinding(head).requireMatch(stillPrepared.headRecord);
+            assertTrue(plugin.get().decideP7SyntheticAbortToPrevious(host.get(), current).get(25, TimeUnit.SECONDS));
+            var decided = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            assertEquals("BLOCKED_REPLAY_PREVIOUS", decided.recoveryAction);
+            assertEquals(head.sequence + 1L, decided.headRecord.sequence);
+            assertEquals(head.preparedDigest, decided.headRecord.preparedDigest);
+            assertEquals(head.activeGenerationId, decided.headRecord.activeGenerationId);
+            assertEquals(head.targetGeneration.generationId, decided.headRecord.targetGeneration.generationId);
+            assertEquals(KanataDurableTxControl.DIR_PREVIOUS, decided.headRecord.decisionDirection);
+            assertFalse(decided.headRecord.abortOnly);
+            assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
+            runReplayStage("COLD_PREPARED_DECIDED_PREVIOUS");
+        } finally {
+            java.util.Arrays.fill(current, '\0');
+            java.util.Arrays.fill(wrong, '\0');
+            assertTrue(checkpoint.delete());
+        }
     }
 
     private static void verifyOldAbort(Context context, java.io.File root, MainActivity host,
