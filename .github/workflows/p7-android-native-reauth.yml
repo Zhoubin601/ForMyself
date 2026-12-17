@@ -4,6 +4,8 @@ on:
   push:
     branches: [Kanata]
     paths:
+      - 'docs/qa/kanata-continuous/p7/androidDebug/**/KanataP7RestorePreviewPlugin.java'
+      - 'docs/qa/kanata-continuous/p7/androidDebug/**/KanataP7MainHostPickerCancel.java'
       - 'docs/qa/kanata-continuous/p7/run-android-smoke-ci.sh'
       - 'docs/qa/kanata-continuous/p7/androidDebug/**/KanataP7FirstInstallPlugin.java'
       - 'docs/qa/kanata-continuous/p7/androidDebug/**/KanataP7FirstGenerationPublisher.java'
