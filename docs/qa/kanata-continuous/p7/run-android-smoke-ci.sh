@@ -84,17 +84,20 @@ collect_cold_replay_diagnostic() {
   adb -s "$serial" logcat -d -v raw -s KanataP7ReplayProbe:I '*:S' 2>/dev/null \
     | grep -E '^(COLD_ENTER|HEAD|AUTH|CREDENTIAL_BINDING|VAULT|NATIVE_FENCES|DATABASE_RECEIPT|DATABASE_RECEIPT_VERIFIED|UI_LAUNCH|UI_FENCES|FINALIZE_PREVIOUS|CLEANUP_PENDING_FENCED|NATIVE_CLEANUP|NATIVE_CLEANUP_FENCED|COLD_CREDENTIAL_CLEANUP|CREDENTIAL_CLEANUP_READY_FENCED|COLD_ORDINARY_WRITE|COLD_ORDINARY_READBACK|ORDINARY_WRITE_VERIFIED|ORDINARY_READBACK_VERIFIED|GATE_RESTART_ENTER|GATE_RESTART_HOST_STARTED|GATE_RESTART_DURABLE_FENCES_CHECKED|UNPUBLISHED_SUMMARY_PRESERVED_GATE|UNPUBLISHED_CREDENTIAL_CANDIDATE_PRESERVED_GATE|COPY|ENVELOPE|JNI_LOAD|OPEN|INTEGRITY|READ|CLOSE)$' \
     | tee "$art/rotation-replay-stages.txt" || true
+  collect_crash_kind REPLAY rotation-replay
+}
+collect_crash_kind() {
   # Do not retain the crash buffer itself, paths, messages, or app data.
-  local dump
+  local dump label=$1
   dump=$(adb -s "$serial" logcat -d -b crash -v raw 2>/dev/null) || return 0
   {
-    if grep -q 'Fatal signal 11' <<< "$dump"; then echo 'P7_REPLAY_SIGSEGV'; fi
-    if grep -q 'Fatal signal 6' <<< "$dump"; then echo 'P7_REPLAY_SIGABRT'; fi
-    if grep -q 'UnsatisfiedLinkError' <<< "$dump"; then echo 'P7_REPLAY_JNI_LINK'; fi
-    if grep -Eq 'NoSuchMethodError|NoClassDefFoundError' <<< "$dump"; then echo 'P7_REPLAY_RUNTIME_LINK'; fi
-    if grep -q 'SQLite' <<< "$dump"; then echo 'P7_REPLAY_SQLITE_FRAME'; fi
-    if grep -q 'FATAL EXCEPTION' <<< "$dump"; then echo 'P7_REPLAY_JAVA_FATAL'; fi
-  } | tee "$art/rotation-replay-crash-kind.txt"
+    if grep -q 'Fatal signal 11' <<< "$dump"; then echo "P7_${label}_SIGSEGV"; fi
+    if grep -q 'Fatal signal 6' <<< "$dump"; then echo "P7_${label}_SIGABRT"; fi
+    if grep -q 'UnsatisfiedLinkError' <<< "$dump"; then echo "P7_${label}_JNI_LINK"; fi
+    if grep -Eq 'NoSuchMethodError|NoClassDefFoundError' <<< "$dump"; then echo "P7_${label}_RUNTIME_LINK"; fi
+    if grep -q 'SQLite' <<< "$dump"; then echo "P7_${label}_SQLITE_FRAME"; fi
+    if grep -q 'FATAL EXCEPTION' <<< "$dump"; then echo "P7_${label}_JAVA_FATAL"; fi
+  } | tee "$art/$2-crash-kind.txt"
 }
 collect_authority_probe_diagnostic() {
   # Only fixed QA policy reasons; never emit exception text or app records.
@@ -107,6 +110,7 @@ collect_detached_fresh_diagnostic() {
   adb -s "$serial" logcat -d -v raw -s KanataP7FreshProof:I '*:S' 2>/dev/null \
     | grep -E '^DETACHED_(STAGE_SEALED|GENESIS_INSTALLED|AUTH_HEAD_CAPTURED|AUTH_VERIFIED|REOPEN_ADMITTED|SQLITE_READ_OK|PIN_RECHECK_OK)$' \
     | tail -30 | tee "$art/detached-native-auth-stages.txt" || true
+  collect_crash_kind DETACHED detached-native-auth
 }
 trap 'status=$?; if [[ $status -ne 0 ]]; then collect_first_install_refusals; collect_authority_probe_diagnostic; collect_cold_replay_diagnostic; collect_detached_fresh_diagnostic; fi' EXIT
 
