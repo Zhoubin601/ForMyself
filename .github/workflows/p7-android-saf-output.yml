@@ -1,7 +1,11 @@
 name: P7 Android synthetic SAF output
 
 on:
-  # The cloud OPEN callback remains unresolved (49457835801). No automatic retries.
+  push:
+    branches: [Kanata]
+    paths:
+      - 'docs/qa/kanata-continuous/p7/androidTest/com/yubin/formyself/KanataP7SyntheticSafDocumentsUiTest.java'
+      - '.github/workflows/p7-android-saf-output.yml'
   workflow_dispatch:
 
 permissions:

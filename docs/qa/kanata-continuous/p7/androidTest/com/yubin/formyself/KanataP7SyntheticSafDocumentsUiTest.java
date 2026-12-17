@@ -9,15 +9,12 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
-import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Process;
 import android.os.SystemClock;
 import android.provider.DocumentsContract;
-import android.view.InputDevice;
 import android.view.KeyEvent;
-import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 import androidx.test.core.app.ActivityScenario;
@@ -196,7 +193,7 @@ public class KanataP7SyntheticSafDocumentsUiTest {
             accessibility.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
             ui.setServiceInfo(accessibility);
             try {
-                tapExactDocumentOnce(ui, pickerRef.get(), ROOT_TITLE,
+                KanataP7SyntheticSafStockOpenActionTest.activateExactDocumentOnce(ui, pickerRef.get(), ROOT_TITLE,
                     KanataP7SyntheticSafProvider.PUBLIC_HEADER_FIXTURE);
                 var result = hostRef.get().waitForResult(15_000);
                 if (result == null) fail(openTimeoutState(ui, pickerRef.get(), hostRef.get()));
@@ -302,8 +299,8 @@ public class KanataP7SyntheticSafDocumentsUiTest {
                 accessibility.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
                 ui.setServiceInfo(accessibility);
                 try {
-                    tapExactDocumentOnce(ui, pickerRef.get(), "Downloads", filename);
-                    android.util.Log.i("P7SafDownloadsControl", "one owned row action accepted");
+                    KanataP7SyntheticSafStockOpenActionTest.activateExactDocumentOnce(ui, pickerRef.get(), "Downloads", filename);
+                    android.util.Log.i("P7SafDownloadsControl", "one owned accessibility action accepted");
                     var result = hostRef.get().waitForResult(15_000);
                     assertNotNull("Owned row action accepted, but no DocumentsUI callback", result);
                     assertEquals(Activity.RESULT_OK, result.resultCode);
@@ -343,75 +340,6 @@ public class KanataP7SyntheticSafDocumentsUiTest {
         } finally {
             // Delete only the MediaStore entry created by this test, not the picker result.
             assertEquals("Owned synthetic fixture cleanup failed", 1, resolver.delete(seed, null, null));
-        }
-    }
-
-    private static void tapExactDocumentOnce(UiAutomation ui, String pkg, String directoryName, String filename)
-            throws InterruptedException {
-        long deadline = SystemClock.elapsedRealtime() + 20_000;
-        boolean exactDirectory = false, exactFile = false, withinWindow = false, covered = false;
-        while (SystemClock.elapsedRealtime() < deadline) {
-            var root = ui.getRootInActiveWindow();
-            if (root != null && pkg.equals(String.valueOf(root.getPackageName()))) {
-                var directory = find(root, node -> visibleInWindow(node, pkg, root.getWindowId())
-                    && (resource(node, pkg, "breadcrumb_text") || resource(node, pkg, "header_title"))
-                    && directoryName.equals(text(node)));
-                var title = find(root, node -> visibleInWindow(node, pkg, root.getWindowId()) && node.isEnabled()
-                    && (resource(node, "android", "title") || resource(node, pkg, "title"))
-                    && filename.equals(text(node)));
-                exactDirectory |= directory != null;
-                exactFile |= title != null;
-                if (directory != null && title != null) {
-                    var bounds = new Rect();
-                    var window = new Rect();
-                    title.getBoundsInScreen(bounds);
-                    root.getBoundsInScreen(window);
-                    if (!bounds.isEmpty() && window.contains(bounds)) {
-                        withinWindow = true;
-                        int x = bounds.centerX(), y = bounds.centerY();
-                        boolean drawerCoversPoint = find(root, node -> visibleInWindow(node, pkg, root.getWindowId())
-                            && resource(node, pkg, "roots_list") && containsPoint(node, x, y)) != null;
-                        covered |= drawerCoversPoint;
-                        if (!drawerCoversPoint) {
-                            injectTouch(ui, x, y);
-                            return; // Exactly one gesture, no fallback or retry after it.
-                        }
-                    }
-                }
-            }
-            Thread.sleep(200);
-        }
-        fail("No exact document tapped; directory=" + exactDirectory + ", fixture=" + exactFile
-            + ", insidePicker=" + withinWindow + ", drawerCovered=" + covered);
-    }
-
-    private static boolean visibleInWindow(AccessibilityNodeInfo node, String pkg, int windowId) {
-        return ownedNode(node, pkg) && node.getWindowId() == windowId && node.isVisibleToUser();
-    }
-
-    private static boolean containsPoint(AccessibilityNodeInfo node, int x, int y) {
-        var bounds = new Rect();
-        node.getBoundsInScreen(bounds);
-        return bounds.contains(x, y);
-    }
-
-    private static void injectTouch(UiAutomation ui, int x, int y) {
-        long downTime = SystemClock.uptimeMillis();
-        var down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0);
-        down.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-        boolean downAccepted;
-        try {
-            downAccepted = ui.injectInputEvent(down, true);
-        } finally {
-            down.recycle();
-        }
-        assertTrue("Exact document touch down rejected", downAccepted);
-        var up = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y, 0);
-        up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-        try {
-            assertTrue("Exact document touch up rejected", ui.injectInputEvent(up, true));
-        } finally {
-            up.recycle();
         }
     }
 
