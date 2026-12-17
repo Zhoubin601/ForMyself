@@ -2469,10 +2469,11 @@ public final class KanataDurableTxControl {
         File target = new File(new File(controlRoot, PAYLOADS_DIR_NAME), payloadId + ".aead.json");
         byte[] raw = readBoundedFile(target, MAX_CONTROL_FILE_BYTES);
         JSONObject obj = new JSONObject(new String(raw, StandardCharsets.UTF_8));
-        if (obj.optInt("version", -1) != 1
-                || !expectedTxnId.equals(obj.optString("txnId", ""))
-                || !expectedRole.equals(obj.optString("role", ""))
-                || !(expectedGenerationId == null ? "" : expectedGenerationId).equals(obj.optString("generationId", ""))) {
+        if (KanataDurableProtocolVersion.readExact(obj.opt("version")) != 1
+                || !payloadId.equals(obj.opt("payloadId"))
+                || !expectedTxnId.equals(obj.opt("txnId"))
+                || !expectedRole.equals(obj.opt("role"))
+                || !(expectedGenerationId == null ? "" : expectedGenerationId).equals(obj.opt("generationId"))) {
             throw new TxControlException("TX_PAYLOAD_BINDING_MISMATCH", "Payload metadata binding mismatch");
         }
         byte[] iv = Base64.decode(obj.getString("ivBase64"), Base64.NO_WRAP);
