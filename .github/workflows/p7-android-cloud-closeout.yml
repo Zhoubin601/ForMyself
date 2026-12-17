@@ -1,0 +1,46 @@
+name: P7 Android cloud closeout (non-release)
+
+on:
+  push:
+    branches: [Kanata]
+    paths:
+      - '.github/workflows/p7-android-cloud-closeout.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cloud-suite:
+    if: github.ref == 'refs/heads/Kanata'
+    name: ${{ matrix.lane }}
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        lane:
+          - scoped-smoke
+          - native-reauth
+          - stock-open-restore
+          - stock-open-action
+          - stock-open-cancel
+          - create-restore
+          - saf-output
+          - rotation-previous
+          - rotation-target
+          - rotation-cold-gate
+          - rotation-gate
+          - read-query-100k
+    uses: ./.github/workflows/p7-android-smoke.yml
+    with:
+      native_reauth: ${{ matrix.lane == 'native-reauth' }}
+      saf_stock_open_restore: ${{ matrix.lane == 'stock-open-restore' }}
+      saf_stock_open_action: ${{ matrix.lane == 'stock-open-action' }}
+      saf_open_cancel: ${{ matrix.lane == 'stock-open-cancel' }}
+      saf_create_restore: ${{ matrix.lane == 'create-restore' }}
+      saf_output: ${{ matrix.lane == 'saf-output' }}
+      native_rotation_abort: ${{ matrix.lane == 'rotation-previous' }}
+      native_rotation_target: ${{ matrix.lane == 'rotation-target' }}
+      native_rotation_gate_restart: ${{ matrix.lane == 'rotation-cold-gate' }}
+      native_rotation_gate: ${{ matrix.lane == 'rotation-gate' }}
+      read_query_100k: ${{ matrix.lane == 'read-query-100k' }}
