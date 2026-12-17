@@ -1295,9 +1295,17 @@ public final class KanataDurableTxControl {
                 }
             };
             requireCurrent.run();
+            if (!KanataSqlitePlugin.isP7LegacyAndRecoveryInventoryClean(context)) {
+                throw new IOException("P7_BOOTSTRAP_INVENTORY_UNVERIFIED");
+            }
             FaultInjector publishGuard = new FaultInjector() {
-                @Override public void beforeRename(String label) {
-                    if ("installation".equals(label) || "head".equals(label)) requireCurrent.run();
+                @Override public void beforeRename(String label) throws IOException {
+                    if ("installation".equals(label) || "head".equals(label)) {
+                        requireCurrent.run();
+                        if (!KanataSqlitePlugin.isP7LegacyAndRecoveryInventoryClean(context)) {
+                            throw new IOException("P7_BOOTSTRAP_INVENTORY_UNVERIFIED");
+                        }
+                    }
                 }
             };
 
@@ -1319,6 +1327,12 @@ public final class KanataDurableTxControl {
                         Os.rename(from.getPath(), destination.getPath());
                         fsyncDirectoryStrict(from.getParentFile());
                         fsyncDirectoryStrict(destination.getParentFile());
+                        if (!OsConstants.S_ISDIR(lstatMode(destination))) throw new IOException("P7_BOOTSTRAP_STAGE_REJECTED");
+                        for (File material : new File[] { generationDbFile(target, generation.generationId),
+                                generationEnvelopeFile(target, generation.generationId),
+                                generationManifestFile(target, generation.generationId) }) {
+                            if (!OsConstants.S_ISREG(lstatMode(material))) throw new IOException("P7_BOOTSTRAP_STAGE_REJECTED");
+                        }
                         verifyGenerationMaterialsOnDisk(target, generation);
                         requireCurrent.run();
                     });

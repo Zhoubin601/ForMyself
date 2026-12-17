@@ -79,6 +79,7 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
     }
 
     private void verifyAuthenticatedInstallWithoutHeadRemainsFenced() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
         File root = Files.createDirectory(temp.resolve("enrollment-before-head")).toFile();
         String suffix = java.util.UUID.randomUUID().toString().replace("-", "");
         String hmac = "p7-qa-enroll-fault-hmac-" + suffix;
