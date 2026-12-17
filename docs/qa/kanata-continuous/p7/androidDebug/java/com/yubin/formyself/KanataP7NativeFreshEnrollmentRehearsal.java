@@ -93,35 +93,6 @@ final class KanataP7NativeFreshEnrollmentRehearsal {
         }
     }
     static boolean verifyReadback(android.content.Context context, String lane, char[] password) throws Exception {
-        if (!KanataDurableTxControl.verifyQaNativeFreshEnrollment(context, lane, password)) return false;
-        var root = KanataDurableTxControl.qaNativeFreshEnrollmentRoot(context, lane);
-        var state = KanataDurableTxControl.probe(context, root, KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
-                KanataDurableTxControl.FaultInjector.NONE);
-        if (state.headRecord == null || state.blocked) return false;
-        String generation = state.headRecord.activeGenerationId;
-        var keyHeader = KanataKeyEnvelope.readHeader(new android.util.AtomicFile(
-                KanataDurableTxControl.generationEnvelopeFile(root, generation)));
-        byte[] key = null;
-        byte[] dek = null;
-        byte[] rawKey = null;
-        try {
-            key = KanataP7NativeCredentialKdf.derive(password, keyHeader.getString("salt"));
-            dek = KanataKeyEnvelope.unwrap(key, keyHeader);
-            rawKey = KanataKeyEnvelope.rawSqlCipherKey(dek);
-            System.loadLibrary("sqlcipher");
-            int flags = net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY
-                    | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
-            try (var db = net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(
-                    KanataDurableTxControl.generationDbFile(root, generation).getPath(),
-                    rawKey, null, flags, (unused, error) -> {}, null);
-                 var rows = db.rawQuery("SELECT count(*) FROM sqlite_master WHERE type='table'", new Object[0]);
-                 var integrity = db.rawQuery("PRAGMA cipher_integrity_check", new Object[0])) {
-                return rows.moveToFirst() && rows.getInt(0) >= 50 && !integrity.moveToFirst();
-            }
-        } finally {
-            if (key != null) Arrays.fill(key, (byte) 0);
-            if (dek != null) Arrays.fill(dek, (byte) 0);
-            if (rawKey != null) Arrays.fill(rawKey, (byte) 0);
-        }
+        return KanataDurableTxControl.verifyAndReadQaNativeFreshEnrollment(context, lane, password);
     }
 }

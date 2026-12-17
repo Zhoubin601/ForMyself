@@ -23,7 +23,9 @@ public class KanataP7NativeFreshEnrollmentUiTest {
         assertEquals(34, Build.VERSION.SDK_INT);
         assertEquals("com.yubin.formyself.p7qa", context.getPackageName());
         assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
-        String lane = UUID.randomUUID().toString().replace("-", "");
+        String requestedLane = InstrumentationRegistry.getArguments().getString("p7FreshColdLane", "");
+        assertTrue(requestedLane.isEmpty() || requestedLane.matches("[a-f0-9]{32}"));
+        String lane = requestedLane.isEmpty() ? UUID.randomUUID().toString().replace("-", "") : requestedLane;
         var before = KanataDurableTxControl.probe(context, KanataDurableTxControl.defaultControlRoot(context),
                 KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE, KanataDurableTxControl.FaultInjector.NONE);
         var worker = Executors.newSingleThreadExecutor();
@@ -49,7 +51,7 @@ public class KanataP7NativeFreshEnrollmentUiTest {
             char[] correct = "Synthetic-P7-fresh-isolated-4730".toCharArray();
             char[] wrong = "Synthetic-P7-fresh-wrong-8830".toCharArray();
             try {
-                assertFalse(KanataDurableTxControl.verifyQaNativeFreshEnrollment(context, lane, wrong));
+                assertFalse(KanataP7NativeFreshEnrollmentRehearsal.verifyReadback(context, lane, wrong));
                 assertTrue(KanataP7NativeFreshEnrollmentRehearsal.verifyReadback(context, lane, correct));
             } finally {
                 Arrays.fill(correct, '\0');
@@ -64,6 +66,21 @@ public class KanataP7NativeFreshEnrollmentUiTest {
             // Prove the actual read-only authority probe, not just the UI, refuses a missing Auth revision.
             var detached = KanataDurableTxControl.qaNativeFreshEnrollmentRoot(context, lane);
             var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+            if (!requestedLane.isEmpty()) {
+                // Branch only for explicit second adb instrumentation invocation; no credential in this marker.
+                var checkpoint = new android.util.AtomicFile(new java.io.File(context.getCacheDir(), "p7-fresh-origin-" + lane));
+                var output = checkpoint.startWrite();
+                try {
+                    output.write(Integer.toString(android.os.Process.myPid())
+                            .getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                    checkpoint.finishWrite(output);
+                } catch (Exception failed) {
+                    checkpoint.failWrite(output);
+                    throw failed;
+                }
+                marker("P7_NATIVE_FRESH_AUTH_WAITING_COLD_PROCESS");
+                return;
+            }
             var detachedReady = KanataDurableTxControl.probe(context, detached, keys, KanataDurableTxControl.FaultInjector.NONE);
             assertFalse(detachedReady.blocked);
             var auth = new java.io.File(KanataDurableTxControl.generationDir(detached,
@@ -73,9 +90,49 @@ public class KanataP7NativeFreshEnrollmentUiTest {
             assertTrue(detachedRefused.blocked);
             assertEquals("P7_FRESH_AUTH_GENESIS_BINDING_INVALID", detachedRefused.reasonCode);
             assertEquals(detachedReady.headRecord.recordDigest, detachedRefused.headRecord.recordDigest);
+            char[] missingPassword = "Synthetic-P7-fresh-isolated-4730".toCharArray();
+            try {
+                assertFalse(KanataP7NativeFreshEnrollmentRehearsal.verifyReadback(context, lane, missingPassword));
+            } finally { Arrays.fill(missingPassword, '\0'); }
             marker("P7_NATIVE_FRESH_AUTH_MISSING_REVISION_BLOCKED");
         } finally { worker.shutdownNow(); }
     }
+    @Test public void reauthenticatesSameDetachedEnrollmentInNewProcess() throws Exception {
+        String lane = InstrumentationRegistry.getArguments().getString("p7FreshColdLane", "");
+        org.junit.Assume.assumeTrue(lane.matches("[a-f0-9]{32}"));
+        var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals(34, Build.VERSION.SDK_INT);
+        assertEquals("com.yubin.formyself.p7qa", context.getPackageName());
+        var checkpoint = new android.util.AtomicFile(new java.io.File(context.getCacheDir(), "p7-fresh-origin-" + lane));
+        int previous = Integer.parseInt(new String(checkpoint.readFully(), java.nio.charset.StandardCharsets.US_ASCII));
+        assertNotEquals("Expected a separately started app process", previous, android.os.Process.myPid());
+        char[] correct = "Synthetic-P7-fresh-isolated-4730".toCharArray();
+        char[] wrong = "Synthetic-P7-fresh-wrong-8830".toCharArray();
+        try {
+            assertFalse(KanataP7NativeFreshEnrollmentRehearsal.verifyReadback(context, lane, wrong));
+            assertTrue(KanataP7NativeFreshEnrollmentRehearsal.verifyReadback(context, lane, correct));
+            var detached = KanataDurableTxControl.qaNativeFreshEnrollmentRoot(context, lane);
+            var control = KanataDurableTxControl.probe(context, detached,
+                    KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE, KanataDurableTxControl.FaultInjector.NONE);
+            assertNotNull(control.headRecord);
+            var generation = KanataDurableTxControl.generationDir(detached, control.headRecord.activeGenerationId);
+            var backup = new java.io.File(generation, "envelope.json.bak");
+            assertTrue("Own a fresh test sidecar before removing it", backup.createNewFile());
+            try {
+                assertFalse(KanataP7NativeFreshEnrollmentRehearsal.verifyReadback(context, lane, correct));
+                assertTrue("Read-only verification must not recover the envelope backup", backup.isFile());
+            } finally { assertTrue("Clean up only our owned test sidecar", backup.delete()); }
+            assertTrue(KanataP7NativeFreshEnrollmentRehearsal.verifyReadback(context, lane, correct));
+        } finally {
+            Arrays.fill(correct, '\0');
+            Arrays.fill(wrong, '\0');
+        }
+        var current = KanataDurableTxControl.probe(context, KanataDurableTxControl.defaultControlRoot(context),
+                KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE, KanataDurableTxControl.FaultInjector.NONE);
+        assertNull(current.headRecord);
+        marker("P7_NATIVE_FRESH_AUTH_COLD_PROCESS_PINNED_READBACK");
+    }
+
     private static void marker(String value) {
         var status = new android.os.Bundle();
         status.putString("p7_replay_stage", value);

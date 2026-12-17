@@ -106,8 +106,9 @@ trap 'status=$?; if [[ $status -ne 0 ]]; then collect_first_install_refusals; co
 
 run_instrumentation() {
   local class=$1 expected=$2 output="$art/$1.txt"
+  shift 2
   timeout 420 adb -s "$serial" shell am instrument -w -r -e class "com.yubin.formyself.$class" \
-    "$package.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$output" || return 1
+    "$@" "$package.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$output" || return 1
   grep -Fxq 'INSTRUMENTATION_CODE: -1' "$output" || return 1
   grep -Eq "^OK \($expected tests?\)$" "$output" || return 1
   ! grep -Eq '^INSTRUMENTATION_STATUS_CODE: -|^INSTRUMENTATION_(FAILED|ABORTED):|^FAILURES!!!' "$output"
@@ -256,6 +257,19 @@ elif [[ "$mode" == --native-fresh-enrollment ]]; then
   run_instrumentation "$name" 1
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_FRESH_AUTH_DETACHED_READY_READBACK' "$art/$name.txt"
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_FRESH_AUTH_MISSING_REVISION_BLOCKED' "$art/$name.txt"
+  cp "$art/$name.txt" "$art/native-fresh-enrollment-missing-auth-control.txt"
+  # Use another enrollment, not the negative-test fixture above.
+  lane=$(tr -d '-' </proc/sys/kernel/random/uuid)
+  [[ "$lane" =~ ^[a-f0-9]{32}$ ]]
+  run_instrumentation "$name" 1 -e p7FreshColdLane "$lane"
+  grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_FRESH_AUTH_WAITING_COLD_PROCESS' "$art/$name.txt"
+  adb -s "$serial" shell am force-stop "$package"
+  status=0
+  pids=$(adb -s "$serial" shell pidof "$package") || status=$?
+  [[ $status == 1 && -z "$pids" ]]
+  name='KanataP7NativeFreshEnrollmentUiTest#reauthenticatesSameDetachedEnrollmentInNewProcess'
+  run_instrumentation "$name" 1 -e p7FreshColdLane "$lane"
+  grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_FRESH_AUTH_COLD_PROCESS_PINNED_READBACK' "$art/$name.txt"
 elif [[ "$mode" == --native-settings-rotation ]]; then
   name='KanataP7CapacityOpenUiTest#nativeSettingsDialogRunsDurableRotationFixture'
   run_instrumentation "$name" 1

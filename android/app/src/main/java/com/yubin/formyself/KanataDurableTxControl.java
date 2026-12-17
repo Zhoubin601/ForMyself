@@ -1473,6 +1473,114 @@ public final class KanataDurableTxControl {
         }
     }
 
+    private static final class DetachedFreshClaim {
+        final String installation, headDigest, authDigest, generation;
+        final long lockDevice, lockInode;
+
+        DetachedFreshClaim(String installation, String headDigest, String authDigest,
+                String generation, long lockDevice, long lockInode) {
+            this.installation = installation;
+            this.headDigest = headDigest;
+            this.authDigest = authDigest;
+            this.generation = generation;
+            this.lockDevice = lockDevice;
+            this.lockInode = lockInode;
+        }
+
+        boolean same(DetachedFreshClaim other) {
+            return other != null && lockDevice == other.lockDevice && lockInode == other.lockInode
+                    && installation.equals(other.installation) && headDigest.equals(other.headDigest)
+                    && authDigest.equals(other.authDigest) && generation.equals(other.generation);
+        }
+    }
+
+    private static DetachedFreshClaim observeDetachedFreshClaim(Context context, File root,
+            String laneId, KeyBackend keys, StableControlLock lock) throws Exception {
+        StructStat liveLock = Os.lstat(new File(root, LOCK_FILE_NAME).getPath());
+        if (!OsConstants.S_ISREG(liveLock.st_mode) || liveLock.st_dev != lock.dev || liveLock.st_ino != lock.ino
+                || !root.equals(root.getCanonicalFile()) || !root.equals(qaNativeFreshEnrollmentRoot(context, laneId))) return null;
+        var state = probeLocked(context, root, keys, FaultInjector.NONE);
+        if (!state.initialized || state.blocked || !"READY".equals(state.recoveryAction)
+                || state.installation == null || state.headRecord == null
+                || !STATE_FINALIZED.equals(state.headRecord.state) || state.headRecord.sequence != 0L
+                || !"genesis".equals(state.headRecord.kind)
+                || !state.headRecord.inputDigest.matches("[a-f0-9]{64}")
+                || !state.headRecord.recordDigest.matches("[a-f0-9]{64}")) return null;
+        String generation = state.headRecord.activeGenerationId;
+        var registration = state.headRecord.previousGeneration;
+        if (registration == null || registration.absent || !generation.equals(registration.generationId)
+                || registration.dbSha256Hex.isEmpty() || registration.envelopeSha256Hex.isEmpty()) return null;
+        requireQaFreshGenerationFiles(root, registration);
+        // Detached material is sealed. Do not let AtomicFile recover a backup or
+        // SQLite read an unbound journal/WAL during even a read-only proof.
+        File generationDirectory = generationDir(root, generation);
+        for (String name : new String[] { "envelope.json.bak", "envelope.json.new",
+                "kanata.db-wal", "kanata.db-shm", "kanata.db-journal" }) {
+            if (lstatMode(new File(generationDirectory, name)) != 0) return null;
+        }
+        verifyGenerationMaterialsOnDisk(root, registration);
+        return new DetachedFreshClaim(state.installation.installationId, state.headRecord.recordDigest,
+                state.headRecord.inputDigest, generation, lock.dev, lock.ino);
+    }
+
+    /**
+     * One native read-only open, tied to the exact detached Auth/HEAD and stable lock.
+     * No credential or transferable capability leaves this method. Not a live worker or a grant.
+     */
+    static boolean verifyAndReadQaNativeFreshEnrollment(Context context, String laneId, char[] password) throws Exception {
+        File root = qaNativeFreshEnrollmentRoot(context, laneId);
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper() || password == null
+                || password.length < 4 || password.length > 1024 || !OsConstants.S_ISDIR(lstatMode(root))) return false;
+        var keys = AndroidKeyStoreBackend.INSTANCE;
+        DetachedFreshClaim claim;
+        byte[] rawVerifier = null;
+        JSONObject capturedHeader;
+        byte[] kek = null;
+        byte[] dek = null;
+        byte[] rawKey = null;
+        try {
+            try (StableControlLock lock = acquireControlLock(root)) {
+                claim = observeDetachedFreshClaim(context, root, laneId, keys, lock);
+                if (claim == null) return false;
+                capturedHeader = KanataKeyEnvelope.readHeader(new android.util.AtomicFile(
+                        generationEnvelopeFile(root, claim.generation)));
+                String aead = defaultAeadAlias(context) + "-native-fresh-" + laneId;
+                rawVerifier = readQaFreshVerifier(new File(generationDir(root, claim.generation), QA_FRESH_AUTH_FILE),
+                        aead, freshQaAuthAad(claim.installation, claim.generation, laneId), keys);
+                if (!claim.same(observeDetachedFreshClaim(context, root, laneId, keys, lock))) return false;
+            }
+            // Password work is intentionally outside the file lock. The pre-KDF observation authorizes nothing.
+            if (!KanataP7PersistedAuthProbe.verifyValue(new String(rawVerifier, StandardCharsets.US_ASCII), password)) {
+                return false;
+            }
+            Arrays.fill(rawVerifier, (byte) 0);
+            rawVerifier = null;
+            kek = KanataP7NativeCredentialKdf.derive(password, capturedHeader.getString("salt"));
+            dek = KanataKeyEnvelope.unwrap(kek, capturedHeader);
+            rawKey = KanataKeyEnvelope.rawSqlCipherKey(dek);
+            System.loadLibrary("sqlcipher");
+            try (StableControlLock lock = acquireControlLock(root)) {
+                if (!claim.same(observeDetachedFreshClaim(context, root, laneId, keys, lock))) return false;
+                int flags = net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY
+                        | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
+                boolean read;
+                try (var db = net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(
+                        generationDbFile(root, claim.generation).getPath(),
+                        rawKey, null, flags, (unused, error) -> {}, null);
+                     var rows = db.rawQuery("SELECT count(*) FROM sqlite_master WHERE type='table'", new Object[0]);
+                     var integrity = db.rawQuery("PRAGMA cipher_integrity_check", new Object[0])) {
+                    read = rows.moveToFirst() && rows.getInt(0) >= 50 && !integrity.moveToFirst();
+                }
+                return read && claim.same(observeDetachedFreshClaim(context, root, laneId, keys, lock));
+            }
+        } finally {
+            if (rawVerifier != null) Arrays.fill(rawVerifier, (byte) 0);
+            if (kek != null) Arrays.fill(kek, (byte) 0);
+            if (dek != null) Arrays.fill(dek, (byte) 0);
+            if (rawKey != null) Arrays.fill(rawKey, (byte) 0);
+        }
+    }
+
     private static void requireQaFreshGenerationFiles(File root, GenerationRegistration generation) throws Exception {
         if (generation == null || generation.absent) throw new IOException("P7_FRESH_AUTH_GENERATION_MISSING");
         File dir = generationDir(root, generation.generationId);
