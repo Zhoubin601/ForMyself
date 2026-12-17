@@ -139,9 +139,9 @@ public final class KanataP7SyntheticSafStockOpenActionTest {
                     assertEquals(read, result.selection.getFlags() & read);
                     assertEquals(PackageManager.PERMISSION_GRANTED,
                         target.checkUriPermission(selected, Process.myPid(), Process.myUid(), read));
+                    byte[] actual = new byte[expected.length];
                     try (var stream = resolver.openInputStream(selected)) {
                         assertNotNull("OS-granted synthetic file is not readable", stream);
-                        byte[] actual = new byte[expected.length];
                         for (int i = 0; i < actual.length; i++) {
                             int next = stream.read();
                             assertTrue("Premature EOF in exact synthetic fixture", next >= 0);
@@ -165,7 +165,9 @@ public final class KanataP7SyntheticSafStockOpenActionTest {
                                 "native-qa-" + diagnostic, 0, host.pickerCallbackCount(), 0,
                                 "qa-isolated-" + diagnostic, sourceDigest);
                         var review = new KanataP7RestoreStageReview();
-                        var ticket = review.begin(scope);
+                        var source = KanataP7RestoreStageReview.fingerprintOwnedSyntheticSource(actual);
+                        assertNotNull("Exact granted synthetic source did not qualify for review", source);
+                        var ticket = review.begin(scope, source, SystemClock.elapsedRealtime());
                         assertNotNull(ticket);
                         KanataP7BoundedDocumentInput.OwnerGuard grantOwner = () -> {
                             currentRead.assertCurrent();
@@ -179,11 +181,24 @@ public final class KanataP7SyntheticSafStockOpenActionTest {
                         KanataP7AuthenticatedReferenceStagingTest.verifyGrantedReferenceRestore(
                                 target, fixture, selected, grantOwner, true, artifact -> {
                                     grantOwner.assertCurrent();
-                                    var receipt = review.seal(ticket, scope, artifact, SystemClock.elapsedRealtime());
+                                    KanataP7RestoreStageReview.OwnedSyntheticSource recheckedSource;
+                                    try (var stream = resolver.openInputStream(selected)) {
+                                        assertNotNull("Exact owned document cannot be reopened", stream);
+                                        byte[] rechecked = stream.readNBytes(expected.length + 1);
+                                        assertArrayEquals(actual, rechecked);
+                                        assertEquals("Expected exact EOF on recheck", -1, stream.read());
+                                        recheckedSource = KanataP7RestoreStageReview.fingerprintOwnedSyntheticSource(rechecked);
+                                    }
+                                    assertNotNull(recheckedSource);
+                                    grantOwner.assertCurrent();
+                                    var receipt = review.seal(ticket, scope, recheckedSource, artifact,
+                                            SystemClock.elapsedRealtime());
                                     assertNotNull("Verified isolated stage did not publish a review receipt", receipt);
                                     grantOwner.assertCurrent();
-                                    assertTrue(review.takeForReview(receipt.reviewId(), scope, artifact, SystemClock.elapsedRealtime()));
-                                    assertFalse(review.takeForReview(receipt.reviewId(), scope, artifact, SystemClock.elapsedRealtime()));
+                                    assertTrue(review.takeForReview(receipt.reviewId(), scope, recheckedSource, artifact,
+                                            SystemClock.elapsedRealtime()));
+                                    assertFalse(review.takeForReview(receipt.reviewId(), scope, recheckedSource, artifact,
+                                            SystemClock.elapsedRealtime()));
                                     evidence.set(receipt);
                                 });
                         assertNotNull("No stage review from verified isolated restore", evidence.get());
