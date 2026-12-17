@@ -41,13 +41,13 @@ final class KanataP7CredentialFrameStore {
                         && staged.st_nlink == 2 && named.st_nlink == 2) {
                     // Recover only the exact private sibling of an interrupted publication.
                     readVerified(target, ref, named);
-                    Os.unlink(temporary.getPath());
+                    removeStage(temporary);
                     KanataDurableTxControl.fsyncDirectoryStrict(directory);
                     readVerified(target, ref, null);
                     return;
                 }
                 if (staged.st_nlink != 1) throw new IOException("P7_CREDENTIAL_FRAME_STAGE");
-                Os.unlink(temporary.getPath());
+                removeStage(temporary);
             }
             FileDescriptor fd = Os.open(temporary.getPath(), OsConstants.O_WRONLY
                     | OsConstants.O_CREAT | OsConstants.O_EXCL | OsConstants.O_NOFOLLOW, 0600);
@@ -68,7 +68,7 @@ final class KanataP7CredentialFrameStore {
                 if (linkError.errno != OsConstants.EEXIST) throw linkError;
                 // Idempotent only if the existing name already authenticates.
             }
-            Os.unlink(temporary.getPath());
+            removeStage(temporary);
             ownTemp = false;
             KanataDurableTxControl.fsyncDirectoryStrict(directory);
             readVerified(target, ref, null);
@@ -76,9 +76,16 @@ final class KanataP7CredentialFrameStore {
             throw new IOException("P7_CREDENTIAL_FRAME_PUBLISH", failed);
         } finally {
             if (ownTemp) {
-                try { Os.unlink(temporary.getPath()); } catch (ErrnoException ignored) {}
+                // Best effort after an earlier failure; the next publish verifies the stage.
+                temporary.delete();
             }
         }
+    }
+
+    // Android does not expose unlink in its public Os API. File.delete removes
+    // this verified private staging name; it never opens the named file.
+    private static void removeStage(File stage) throws IOException {
+        if (!stage.delete()) throw new IOException("P7_CREDENTIAL_FRAME_STAGE_REMOVE");
     }
 
     static byte[] readLocked(File directory, byte[] canonical, String installation, long epoch,
