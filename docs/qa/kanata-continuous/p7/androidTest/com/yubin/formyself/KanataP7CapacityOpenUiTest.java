@@ -1771,11 +1771,12 @@ public class KanataP7CapacityOpenUiTest {
                         assertNotNull(ticket);
                         try {
                             KanataP7AuthenticatedReferenceStagingTest.verifyLiveOwnerIsolatedFixture(
-                                    host.getApplicationContext(), fixture, bytes, liveOwner, (verified, observed) -> {
+                                    host.getApplicationContext(), fixture, bytes, liveOwner, (consumed, verified, observed) -> {
                                         var sealScope = worker.recheckP7HostRestoreReviewOwner(host, fresh)
                                                 .get(5, TimeUnit.SECONDS);
                                         assertEquals(initial, sealScope);
-                                        var stageSource = KanataP7RestoreStageReview.fingerprintOwnedSyntheticSource(bytes);
+                                        var stageSource = KanataP7RestoreStageReview.verifyConsumedSource(ownedSource, consumed);
+                                        assertNotNull(stageSource);
                                         var receipt = review.seal(ticket, sealScope, stageSource,
                                                 verified, SystemClock.elapsedRealtime());
                                         assertNotNull(receipt);

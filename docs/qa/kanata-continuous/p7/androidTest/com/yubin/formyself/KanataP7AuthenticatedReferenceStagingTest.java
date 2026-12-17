@@ -556,7 +556,8 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
 
     @FunctionalInterface
     interface LiveStageObserver {
-        void observe(KanataP7RestoreStageReview.VerifiedArtifact verified,
+        void observe(KanataP7RestoreSourceSeal.Fingerprint source,
+                KanataP7RestoreStageReview.VerifiedArtifact verified,
                 KanataP7RestoreStageReview.VerifiedArtifact independentlyObserved) throws Exception;
     }
 
@@ -590,7 +591,7 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
             new SecureRandom().nextBytes(dek);
             raw = KanataKeyEnvelope.rawSqlCipherKey(dek);
             var catalog = KanataM6PortableCatalog.load(fixture);
-            try (var bounded = new KanataP7BoundedDocumentInput(new ByteArrayInputStream(encrypted), encrypted.length, liveOwner)) {
+            try (var bounded = new KanataP7RestoreSourceSeal(new ByteArrayInputStream(encrypted), encrypted.length, liveOwner)) {
                 var prepared = KanataM6StagingRestoreEngine.prepareStagingFromKpb1(bounded,
                         meta.getString("password"), catalog, root.resolve("work").toFile(),
                         root.resolve("stage").toFile(), raw, null, 0, new AtomicBoolean(), null, null);
@@ -610,7 +611,7 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
                             KanataM6SchemeCExporter.computeFileSha256Hex(prepared.stagingDbFile),
                             Files.size(prepared.stagingDbFile.toPath()));
                     assertEquals(verified, reread);
-                    observer.observe(verified, reread);
+                    observer.observe(bounded.finish(), verified, reread);
                     liveOwner.assertCurrent();
                 } finally {
                     prepared.destroyStaging();

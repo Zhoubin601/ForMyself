@@ -55,6 +55,13 @@ final class KanataP7RestoreStageReview {
         return new OwnedSyntheticSource(hex.toString(), ownedBytes.length);
     }
 
+    /** Binds the preselected bytes to the exact stream consumed by native staging. */
+    static OwnedSyntheticSource verifyConsumedSource(OwnedSyntheticSource expected,
+            KanataP7RestoreSourceSeal.Fingerprint consumed) {
+        return expected != null && consumed != null && consumed.matches(expected.sha256, expected.bytes)
+                ? expected : null;
+    }
+
     static final class StageTicket {
         private StageTicket() {}
     }
