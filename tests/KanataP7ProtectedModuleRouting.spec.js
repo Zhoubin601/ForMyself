@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   registerPlugin: vi.fn(),
   restorePreviewProbe: vi.fn(),
   verifyRestoreReadOnly: vi.fn(),
+  checkRestorePicker: vi.fn(),
   getAppInfo: vi.fn(),
   kanataModuleImport: vi.fn(),
   useKanataStore: vi.fn(),
@@ -43,7 +44,7 @@ vi.mock('@capacitor/core', () => ({
     isPluginAvailable: (...args) => mocks.isPluginAvailable(...args),
   },
   registerPlugin: (name, ...args) => name === 'KanataP7RestorePreview'
-    ? { probe: mocks.restorePreviewProbe, verifyReadOnly: mocks.verifyRestoreReadOnly }
+    ? { probe: mocks.restorePreviewProbe, verifyReadOnly: mocks.verifyRestoreReadOnly, checkSystemPicker: mocks.checkRestorePicker }
     : mocks.registerPlugin(name, ...args),
 }))
 
@@ -562,6 +563,7 @@ it('exact isolated settings request native status with no parameters and expose 
     .mockResolvedValueOnce({ state: 'NATIVE_REAUTHENTICATION_REQUIRED', canCommit: false })
     .mockResolvedValueOnce({ state: 'NATIVE_REAUTHENTICATION_REQUIRED', canCommit: true })
   mocks.verifyRestoreReadOnly.mockReset().mockResolvedValue({ state: 'VERIFIED_READ_ONLY', canCommit: false })
+  mocks.checkRestorePicker.mockReset().mockResolvedValue({ state: 'PICKER_CANCELLED_READ_ONLY', canCommit: false })
   const { default: SettingsView } = await import('../src/components/SettingsView.vue')
   const wrapper = mount(SettingsView)
   try {
@@ -580,6 +582,11 @@ it('exact isolated settings request native status with no parameters and expose 
     await flushPromises()
     expect(mocks.verifyRestoreReadOnly.mock.calls).toEqual([[]])
     expect(wrapper.get('[role="status"]').attributes('data-test-result')).toBe('verified')
+    expect(mocks.checkRestorePicker).not.toHaveBeenCalled()
+    await wrapper.get('[data-test="p7-check-system-picker"]').trigger('click')
+    await flushPromises()
+    expect(mocks.checkRestorePicker.mock.calls).toEqual([[]])
+    expect(wrapper.get('[role="status"]').attributes('data-test-result')).toBe('picker-cancelled')
     expect(wrapper.findAll('button')).toHaveLength(1)
     await check.trigger('click')
     await flushPromises()
@@ -588,6 +595,7 @@ it('exact isolated settings request native status with no parameters and expose 
     wrapper.unmount()
     mocks.restorePreviewProbe.mockReset()
     mocks.verifyRestoreReadOnly.mockReset()
+    mocks.checkRestorePicker.mockReset()
     mocks.isPluginAvailable.mockReset().mockReturnValue(false)
   }
 })

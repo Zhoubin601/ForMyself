@@ -14,7 +14,7 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
-/** Exact P7 QA only. No picker, exported credentials, reusable session token or commit. */
+/** Exact P7 QA only. Picker probe discards all results; no exported credentials, reusable session token or commit. */
 @CapacitorPlugin(name = "KanataP7RestorePreview")
 public final class KanataP7RestorePreviewPlugin extends Plugin {
     @PluginMethod public void probe(PluginCall call) {
@@ -38,6 +38,14 @@ public final class KanataP7RestorePreviewPlugin extends Plugin {
     private ReadOnlyPrompt pending;
 
     @PluginMethod public void verifyReadOnly(PluginCall call) {
+        startPrompt(call, false);
+    }
+
+    @PluginMethod public void checkSystemPicker(PluginCall call) {
+        startPrompt(call, true);
+    }
+
+    private void startPrompt(PluginCall call, boolean pickerProbe) {
         if (call.getData().length() != 0 || !(getActivity() instanceof MainActivity host)
                 || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
                         BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, host.getPackageName())) {
@@ -56,7 +64,7 @@ public final class KanataP7RestorePreviewPlugin extends Plugin {
                 replyState(call, "UNAVAILABLE");
                 return;
             }
-            var request = new ReadOnlyPrompt(host, worker, call);
+            var request = new ReadOnlyPrompt(host, worker, call, pickerProbe);
             pending = request;
             request.start();
         });
@@ -66,16 +74,20 @@ public final class KanataP7RestorePreviewPlugin extends Plugin {
         private final MainActivity host;
         private final KanataSqlitePlugin worker;
         private final PluginCall call;
+        private final boolean pickerProbe;
         private final Runnable deadline = () -> finish("UNAVAILABLE");
         private java.util.concurrent.ExecutorService executor;
         private KanataP7NativeCredentialAttempt attempt;
         private AlertDialog dialog;
+        private KanataP7MainHostPickerCancel picker;
+        private boolean inPicker;
         private boolean done;
 
-        ReadOnlyPrompt(MainActivity host, KanataSqlitePlugin worker, PluginCall call) {
+        ReadOnlyPrompt(MainActivity host, KanataSqlitePlugin worker, PluginCall call, boolean pickerProbe) {
             this.host = host;
             this.worker = worker;
             this.call = call;
+            this.pickerProbe = pickerProbe;
         }
 
         void start() {
@@ -96,10 +108,7 @@ public final class KanataP7RestorePreviewPlugin extends Plugin {
                                 return current != null && worker.recheckP7HostRestoreReviewOwner(host, current)
                                         .get(5, TimeUnit.SECONDS) != null;
                             });
-                    attempt.whenFinished(outcome -> main.post(() -> finish(
-                            outcome == KanataP7NativeCredentialAttempt.Outcome.VERIFIED
-                                    && host.getLifecycle().getCurrentState() == Lifecycle.State.RESUMED
-                                    ? "VERIFIED_READ_ONLY" : "UNAVAILABLE")));
+                    attempt.whenFinished(outcome -> main.post(() -> handlePromptResult(outcome)));
                     dialog = KanataP7NativeCredentialPrompt.show(host, attempt::submit, () -> finish("UNAVAILABLE"));
                 } catch (RuntimeException refused) {
                     finish("UNAVAILABLE");
@@ -107,7 +116,34 @@ public final class KanataP7RestorePreviewPlugin extends Plugin {
             }));
         }
 
-        @Override public void onPause(LifecycleOwner owner) { finish("UNAVAILABLE"); }
+        private void handlePromptResult(KanataP7NativeCredentialAttempt.Outcome outcome) {
+            if (done) return;
+            if (outcome != KanataP7NativeCredentialAttempt.Outcome.VERIFIED
+                    || host.getLifecycle().getCurrentState() != Lifecycle.State.RESUMED) {
+                finish("UNAVAILABLE");
+                return;
+            }
+            if (!pickerProbe) {
+                finish("VERIFIED_READ_ONLY");
+                return;
+            }
+            // This check deliberately discards all selections. No proof or URI outlives the probe.
+            try {
+                inPicker = true;
+                main.removeCallbacks(deadline);
+                main.postDelayed(deadline, 45_000L);
+                picker = KanataP7MainHostPickerCancel.launch(host);
+                picker.cancelledWithoutSelection().whenComplete((cancelled, error) -> main.post(() ->
+                        finish(error == null && Boolean.TRUE.equals(cancelled)
+                                ? "PICKER_CANCELLED_READ_ONLY" : "UNAVAILABLE")));
+            } catch (RuntimeException refused) {
+                finish("UNAVAILABLE");
+            }
+        }
+
+        @Override public void onPause(LifecycleOwner owner) {
+            if (!inPicker) finish("UNAVAILABLE");
+        }
         @Override public void onDestroy(LifecycleOwner owner) { finish("UNAVAILABLE"); }
 
         private void finish(String state) {
@@ -116,6 +152,7 @@ public final class KanataP7RestorePreviewPlugin extends Plugin {
             main.removeCallbacks(deadline);
             host.getLifecycle().removeObserver(this);
             if (dialog != null) dialog.dismiss();
+            if (picker != null) picker.close();
             if (attempt != null) attempt.close();
             if (executor != null) executor.shutdownNow();
             if (pending == this) pending = null;

@@ -67,6 +67,22 @@ async function verifyReadOnlyRestoreIdentity() {
   }
 }
 
+async function checkSystemPicker() {
+  if (!isolatedP7.value || probing.value || preview.value !== 'verified') return
+  probing.value = true
+  try {
+    const result = await P7RestorePreview.checkSystemPicker()
+    if (!disposed) {
+      preview.value = result && Object.keys(result).sort().join(',') === 'canCommit,state'
+          && result.state === 'PICKER_CANCELLED_READ_ONLY' && result.canCommit === false ? 'picker-cancelled' : 'unavailable'
+    }
+  } catch {
+    if (!disposed) preview.value = 'unavailable'
+  } finally {
+    if (!disposed) probing.value = false
+  }
+}
+
 onBeforeUnmount(() => { disposed = true })
 </script>
 
@@ -80,9 +96,12 @@ onBeforeUnmount(() => { disposed = true })
     <button v-if="preview === 'reauth'" type="button" data-test="p7-verify-restore-identity" :disabled="probing" @click="verifyReadOnlyRestoreIdentity">
       在 Android 中验证身份
     </button>
+    <button v-if="preview === 'verified'" type="button" data-test="p7-check-system-picker" :disabled="probing" @click="checkSystemPicker">
+      测试系统选档（不读取文件）
+    </button>
     <p role="status" :data-test-result="preview">
-      {{ preview === 'reauth' ? '当前库已验证，继续前需在原生界面重新认证。' : preview === 'verified' ? '身份已验证。当前仅完成只读预检。' : preview === 'unavailable' ? '当前环境无法开始隔离恢复。' : '仅检查原生状态。' }}
-      不选择文件，不更改当前库。
+      {{ preview === 'reauth' ? '当前库已验证，继续前需在原生界面重新认证。' : preview === 'picker-cancelled' ? '选档已取消，文件未读取。' : preview === 'verified' ? '身份已验证。当前仅完成只读预检。' : preview === 'unavailable' ? '当前环境无法开始隔离恢复。' : '仅检查原生状态。' }}
+      预检不会读取文件，也不会更改当前库。
     </p>
   </section>
   <section v-else class="fade-in settings-container" :aria-busy="waiting" data-test="settings-storage-boundary">

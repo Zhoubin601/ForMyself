@@ -1515,11 +1515,12 @@ public class KanataP7CapacityOpenUiTest {
                 window.__p7RestorePreviewBridgeCheck = {done: false};
                 const probe = args => cap.nativePromise('KanataP7RestorePreview', 'probe', args);
                 const malformed = cap.nativePromise('KanataP7RestorePreview', 'verifyReadOnly', {ownerId: 'foreign'});
-                Promise.all([probe({}), probe({ownerId: 'foreign'}), malformed]).then(([current, foreign, auth]) => {
+                const invalidPicker = cap.nativePromise('KanataP7RestorePreview', 'checkSystemPicker', {uri: 'foreign'});
+                Promise.all([probe({}), probe({ownerId: 'foreign'}), malformed, invalidPicker]).then(([current, foreign, auth, picker]) => {
                     const safe = (value, state) => value?.state === state && value.canCommit === false
                         && Object.keys(value).sort().join(',') === 'canCommit,state';
                     window.__p7RestorePreviewBridgeCheck.done = safe(current, 'NATIVE_REAUTHENTICATION_REQUIRED')
-                        && safe(foreign, 'UNAVAILABLE') && safe(auth, 'UNAVAILABLE');
+                        && safe(foreign, 'UNAVAILABLE') && safe(auth, 'UNAVAILABLE') && safe(picker, 'UNAVAILABLE');
                 }).catch(() => {});
             }
             return window.__p7RestorePreviewBridgeCheck.done;
@@ -1858,7 +1859,7 @@ public class KanataP7CapacityOpenUiTest {
             const status = settings?.querySelector('[role=status]');
             return Boolean(status && visible(status)
                 && ['reauth', 'unavailable'].includes(status.getAttribute('data-test-result'))
-                && status.textContent.includes('不选择文件，不更改当前库')
+                && status.textContent.includes('预检不会读取文件，也不会更改当前库')
                 && !settings.querySelector('input[type=file]')
                 && !document.querySelector('[data-testid="start-portable-restore-btn"], [data-testid="confirm-portable-restore-btn"]'));
             """);
@@ -1886,6 +1887,22 @@ public class KanataP7CapacityOpenUiTest {
         awaitSettingsRestoreOutcome(scenario, "verified");
         before.requireMatch(readSettingsControlHead(scenario));
         runReplayStage("SETTINGS_RESTORE_NATIVE_VERIFIED_READ_ONLY");
+        awaitAction(scenario, "tap Settings test system picker", """
+            const button = document.querySelector('[data-test="p7-check-system-picker"]');
+            if (!button || !visible(button) || button.disabled) return false;
+            button.click();
+            return true;
+            """);
+        assertTrue("System picker test requires a new native confirmation",
+                useNativeRestoreDialog(instrumentation, fixturePassword));
+        assertTrue("System picker was not opened by the actual Settings button",
+                awaitSystemPicker(instrumentation, "com.android.documentsui", 8000L)
+                    || awaitSystemPicker(instrumentation, "com.google.android.documentsui", 2000L));
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+        assertFalse(awaitSystemPicker(instrumentation, "com.android.documentsui", 300L));
+        assertFalse(awaitSystemPicker(instrumentation, "com.google.android.documentsui", 300L));
+        before.requireMatch(readSettingsControlHead(scenario));
+        runReplayStage("SETTINGS_RESTORE_SYSTEM_PICKER_CANCEL_NO_WRITE");
     }
 
     private static KanataDurableTxControl.ControlRecord readSettingsControlHead(
