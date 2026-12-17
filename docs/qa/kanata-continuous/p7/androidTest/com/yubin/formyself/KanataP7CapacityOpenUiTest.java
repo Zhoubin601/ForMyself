@@ -461,8 +461,10 @@ public class KanataP7CapacityOpenUiTest {
         assertEquals(PACKAGE, context.getPackageName());
         var checkpoint = new java.io.File(context.getCacheDir(), "p7-rotation-gate-cold-test");
         assertTrue("Missing prior process checkpoint", checkpoint.isFile());
+        runReplayStage("GATE_RESTART_ENTER");
         try (var input = new java.io.DataInputStream(new java.io.FileInputStream(checkpoint));
              var scenario = ActivityScenario.launch(MainActivity.class)) {
+            runReplayStage("GATE_RESTART_HOST_STARTED");
             assertNotEquals("Expected a new Android app process", input.readInt(), android.os.Process.myPid());
             var root = KanataDurableTxControl.effectiveControlRoot(context);
             var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
@@ -493,6 +495,7 @@ public class KanataP7CapacityOpenUiTest {
             var after = KanataDurableTxControl.probe(context, root, keys, KanataDurableTxControl.FaultInjector.NONE);
             assertEquals(state.headRecord.sequence, after.headRecord.sequence);
             assertEquals(state.headRecord.recordDigest, after.headRecord.recordDigest);
+            runReplayStage("GATE_RESTART_DURABLE_FENCES_CHECKED");
             verifyUnpublishedRotationSummary(context, root, after.headRecord, vaultBinding);
             if (authenticateAbort) verifyOldAbort(context, root, host.get(), plugin.get(), after, vaultBinding);
             else verifyColdGateCopyRewrap(context, root, after.headRecord, vaultBinding);
