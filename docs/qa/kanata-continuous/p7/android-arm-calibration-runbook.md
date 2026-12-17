@@ -1,0 +1,77 @@
+# P7 Android ARM 真机取证：首轮操作单
+
+状态：**待运行，不是放行**。先跑已有的切实探针，拿到代表设备上的原始证据。等候选组合和补充用例都就绪后，再测正式候选；不能把第一步当作补齐八项。
+
+## 1. 固定同一设备、同一构建
+
+- 用单独授权的代表性 Android ARM64 真机、隔离测试环境和合成数据。记录资源档、SDK、ARM64 主 ABI、WebView、构建 SHA、APK SHA-256、匿名运行号、时间与原始结果。不对外留设备序列号或账户数据。仅凭 ABI 或属性不能证明设备真实或资源档合格，审阅者另查。
+- 构建来源用 `Kanata` 明确 SHA 的独立工作副本，例如当前已验证工具的 `1bf82b8e9132706b53bc8380f231044211e1eb41`。这两个 APK 都用于**探针**，不是 P7 普通安装包。用同一构建产物，禁止安装包覆盖已有 QA 包，禁止清数据、卸载普通包或更改真实数据库。
+- 使用 Node 22、JDK 21、Android SDK 36 / build-tools 35.0.0 的现有 CI 构建配置。在独立副本执行：
+
+```sh
+npm ci
+npm run build
+npx cap sync android
+(cd android && bash ./gradlew --no-daemon -PkanataM2Synthetic=true -PkanataM6Synthetic=true \
+  :app:assembleDebug :app:assembleDebugAndroidTest)
+```
+
+产物分别为 `android/app/build/outputs/apk/debug/app-debug.apk` 与
+`android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk`。
+先检查两个 APK 的身份与测试目标，保留 APK 哈希，再下载或转交 APK。下列步骤只面向获准的测试真机，并且必须显式指定测试设备，不使用 adb 默认设备。
+
+## 2. 首轮只运行 N-01 / N-03
+
+以下 Bash 在项目根目录执行，要求已设置 `SERIAL` 为本次获准的测试设备、`ANDROID_SDK_ROOT` 为 SDK 路径。输出目录必须尚不存在。不要上传带序列号的完整 adb 日志；这里只保留两个探针标签的原始记录和本次测试结果。
+
+```bash
+set -euo pipefail
+: "${SERIAL:?set the approved test device serial locally}"
+: "${ANDROID_SDK_ROOT:?set the SDK path}"
+app=android/app/build/outputs/apk/debug/app-debug.apk
+tests=android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+tool="$ANDROID_SDK_ROOT/build-tools/35.0.0/aapt"
+package=com.yubin.formyself.m2qa
+runner="$package.test/androidx.test.runner.AndroidJUnitRunner"
+d() { adb -s "$SERIAL" "$@"; }
+
+app_badging=$("$tool" dump badging "$app")
+tests_badging=$("$tool" dump badging "$tests")
+tests_manifest=$("$tool" dump xmltree "$tests" AndroidManifest.xml)
+grep -Fq "package: name='$package'" <<< "$app_badging"
+grep -Fq "package: name='$package.test'" <<< "$tests_badging"
+grep -Eq 'A: android:targetPackage[^=]*="com\.yubin\.formyself\.m2qa"([[:space:]]|$)' <<< "$tests_manifest"
+test "$(d shell getprop ro.product.cpu.abi | tr -d '\r')" = arm64-v8a
+test "$(d shell getprop ro.kernel.qemu | tr -d '\r')" != 1
+list=$(d shell pm list packages "$package" | tr -d '\r')
+test -z "$list" # 不覆盖设备上已有的任何同名前缀 QA 包
+out=p7-arm-probe-output
+mkdir "$out"
+git rev-parse HEAD > "$out/source-sha.txt"
+sha256sum "$app" "$tests" > "$out/apk-sha256.txt"
+d install "$app" | tee "$out/install-app.txt"
+d install "$tests" | tee "$out/install-test.txt"
+d logcat -v brief -T 1 -s KanataM6N01:I KanataM6N03:I '*:S' > "$out/probe-log.txt" &
+log_pid=$!
+trap 'kill "$log_pid" 2>/dev/null || true; wait "$log_pid" 2>/dev/null || true' EXIT
+classes=com.yubin.formyself.KanataM6N01CryptoProbeTest,com.yubin.formyself.KanataM6N03BoundedMemoryTest
+d shell am instrument -w -r -e class "$classes" "$runner" | tee "$out/instrumentation.txt"
+grep -Eq 'OK \(4 tests\)' "$out/instrumentation.txt"
+for key in ENV_AND_PROVIDERS PERF_AND_CANCEL F08_STD_VECTORS_AND_WIPE N03_LONG_FIELDS_AND_BOUNDED_MEMORY N03_BRIDGE_AND_WEBVIEW; do
+  grep -Eq "(^|[[:space:]])${key}=" "$out/probe-log.txt" || { echo "Missing record: $key" >&2; exit 1; }
+done
+```
+
+签收经人工核对的两份原始报告：N-01 是 600k 的冷／热／取消测量；N-03 使用合成 profile，历史 `appPlusWebViewVm*` 只代表被采样进程，不是 WebView renderer 或总内存。若缺任一记录、不是 4 项通过、桥接失败或部署身份不符，报告实际失败，不改判。
+
+## 3. 第一轮以外还需补什么
+
+| 候选证据 | 现有证据能重用到哪 | 正式候选仍缺 |
+| --- | --- | --- |
+| 边界与 +1、最坏合法业务行 | N-03 已测合成长字段及分配前拒绝 | 同一经审阅的候选各上限、合法最坏行和越界拒绝的实测 |
+| 暂存核对与重开 | 隔离回归已实测 50 表及重启读回 | 同候选包、同代表真机上的绑定、校验与读回 |
+| 低空间、高 WAL、短读 | 已有隔离引擎及有界读取路径，不能当作本次测量 | 分开记录准确证据，验证失败不发布新库 |
+| 候选 KDF 与取消 | N-01 已有 Android 实现及 600k 探针 | 核实与实际候选完全一致；不一致则补测，不外推时间 |
+| App 与 renderer 内存 | 过去有局部进程采样，不能互相代替 | 在同一候选操作期间分别量峰值并记录采样边界 |
+
+取得八份原始补充文件后，按[校准工具说明](../../kanata-sqlite-m6/calibration/README.md)组装同一次候选的材料并复核哈希；工具通过仍需人工验证来源、参数、判定和真机代表性。直到独立审阅通过，`0x0001` 保持拒绝。普通安装包活动库恢复与改密另有正式验收项，不属于探针成功的结论。
