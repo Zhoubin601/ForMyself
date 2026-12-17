@@ -3,8 +3,12 @@ import {
   isExactKanataP7Identity,
 } from './kanataP7ProtectedChatRuntime.js'
 
+const PRODUCT_PACKAGE = 'com.yubin.formyself'
+const M6_QA_PACKAGE = 'com.yubin.formyself.m2qa'
+
 export const PORTABLE_SETTINGS_ROUTE = Object.freeze({
   LEGACY: 'LEGACY',
+  LEGACY_SYNTHETIC: 'LEGACY_SYNTHETIC',
   NATIVE_AUTH_REQUIRED: 'NATIVE_AUTH_REQUIRED',
   BLOCKED: 'BLOCKED',
 })
@@ -23,13 +27,25 @@ async function bounded(action, timeoutMs) {
 
 /** Native Android Settings only: a P7 status is never a legacy path or a commit permit. */
 export async function resolvePortableSettingsRoute({
-  readIdentity, readPreview, isPreviewRegistered, probe, timeoutMs = 2500,
+  readIdentity, readStorageRoute, isSyntheticRestoreRegistered,
+  readPreview, isPreviewRegistered, probe, timeoutMs = 2500,
 }) {
   const ms = Number.isInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 2500 ? timeoutMs : 2500
   try {
     const identity = await bounded(readIdentity, ms)
     if (isConfirmedLegacyKanataIdentity(identity) && identity.platform === 'android') {
-      return PORTABLE_SETTINGS_ROUTE.LEGACY
+      if (identity.packageId === M6_QA_PACKAGE) {
+        // Existing isolated M6 QA only. Its test plugin cannot prove ordinary product authority.
+        return isSyntheticRestoreRegistered?.() === true
+          ? PORTABLE_SETTINGS_ROUTE.LEGACY_SYNTHETIC : PORTABLE_SETTINGS_ROUTE.BLOCKED
+      }
+      if (identity.packageId !== PRODUCT_PACKAGE || typeof readStorageRoute !== 'function') {
+        return PORTABLE_SETTINGS_ROUTE.BLOCKED
+      }
+      const storage = await bounded(readStorageRoute, ms)
+      return storage && !Array.isArray(storage) && Object.keys(storage).sort().join(',') === 'packageId,state'
+          && storage.packageId === PRODUCT_PACKAGE && storage.state === 'LEGACY'
+        ? PORTABLE_SETTINGS_ROUTE.LEGACY : PORTABLE_SETTINGS_ROUTE.BLOCKED
     }
     if (!isExactKanataP7Identity(identity) || readPreview !== true || isPreviewRegistered() !== true) {
       return PORTABLE_SETTINGS_ROUTE.BLOCKED
@@ -47,6 +63,7 @@ export async function resolvePortableSettingsRoute({
 
 export const PORTABLE_SETTINGS_SELECTION = Object.freeze({
   LEGACY: PORTABLE_SETTINGS_ROUTE.LEGACY,
+  LEGACY_SYNTHETIC: PORTABLE_SETTINGS_ROUTE.LEGACY_SYNTHETIC,
   BLOCKED: PORTABLE_SETTINGS_ROUTE.BLOCKED,
   PICKER_CANCELLED_READ_ONLY: 'PICKER_CANCELLED_READ_ONLY',
   PICKER_SELECTION_DISCARDED: 'PICKER_SELECTION_DISCARDED',
@@ -54,16 +71,18 @@ export const PORTABLE_SETTINGS_SELECTION = Object.freeze({
 
 /** Settings entry. The native picker requests its own fresh password proof and returns only status. */
 export async function runPortableSettingsSelection({
-  readIdentity, isPreviewRegistered, probe, checkSystemPicker, isCurrent,
+  readIdentity, readStorageRoute, isSyntheticRestoreRegistered,
+  isPreviewRegistered, probe, checkSystemPicker, isCurrent,
 }) {
-  const { LEGACY, BLOCKED, PICKER_CANCELLED_READ_ONLY, PICKER_SELECTION_DISCARDED } = PORTABLE_SETTINGS_SELECTION
+  const { LEGACY, LEGACY_SYNTHETIC, BLOCKED, PICKER_CANCELLED_READ_ONLY, PICKER_SELECTION_DISCARDED } = PORTABLE_SETTINGS_SELECTION
   try {
     if (isCurrent() !== true) return BLOCKED
     const route = await resolvePortableSettingsRoute({
-      readIdentity, readPreview: true, isPreviewRegistered, probe,
+      readIdentity, readStorageRoute, isSyntheticRestoreRegistered,
+      readPreview: true, isPreviewRegistered, probe,
     })
     if (isCurrent() !== true) return BLOCKED
-    if (route === PORTABLE_SETTINGS_ROUTE.LEGACY) return LEGACY
+    if (route === LEGACY || route === LEGACY_SYNTHETIC) return route
     if (route !== PORTABLE_SETTINGS_ROUTE.NATIVE_AUTH_REQUIRED) return BLOCKED
     // No JS credentials, delegation tokens, URIs or commit capability cross the bridge.
     const result = await checkSystemPicker()

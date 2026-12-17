@@ -46,6 +46,7 @@ import { appAlert, appConfirm, appToast } from '../../services/uiFeedback'
 
 let retainedPortableSession = null
 const P7RestorePreview = registerPlugin('KanataP7RestorePreview')
+const RuntimeCapability = registerPlugin('KanataRuntimeCapability')
 
 export function useBackupSettings() {
 
@@ -160,25 +161,46 @@ export function useBackupSettings() {
     Capacitor.getPlatform() === 'android' && Capacitor.isNativePlatform()
   const androidPortableDependencies = {
     readIdentity: resolveKanataChatEntryIdentity,
+    readStorageRoute: () => RuntimeCapability.getSettingsStorageRoute(),
+    isSyntheticRestoreRegistered: isSyntheticPortableRestoreBridgeAvailable,
     isPreviewRegistered: () => Capacitor.isPluginAvailable('KanataP7RestorePreview'),
     probe: () => P7RestorePreview.probe(),
   }
-  const checkAndroidPortableEntry = readPreview => resolvePortableSettingsRoute({
-    ...androidPortableDependencies, readPreview,
+  const readLegacyPortableRoute = () => resolvePortableSettingsRoute({
+    ...androidPortableDependencies, readPreview: false,
   })
+  const capturePortableOwner = () => {
+    const session = authStore.sessionRevision
+    return () => !portableEntryDisposed && session === authStore.sessionRevision
+  }
+  const mayUsePortableLegacy = async current => {
+    if (!current()) return false
+    if (!isAndroidPortableEntry()) return true
+    const route = await readLegacyPortableRoute()
+    return current() && (route === PORTABLE_SETTINGS_ROUTE.LEGACY
+      || route === PORTABLE_SETTINGS_ROUTE.LEGACY_SYNTHETIC)
+  }
   const triggerPortableFileSelect = async () => {
-    if (portableRestoreState.busy || checkingPortableEntry) return
+    const isCurrent = capturePortableOwner()
+    if (!isCurrent() || portableRestoreState.busy || checkingPortableEntry) return
     if (isAndroidPortableEntry()) {
       checkingPortableEntry = true
       try {
-        const session = authStore.sessionRevision
-        const isCurrent = () => !portableEntryDisposed && session === authStore.sessionRevision
         const selection = await runPortableSettingsSelection({
           ...androidPortableDependencies,
           checkSystemPicker: () => P7RestorePreview.checkSystemPicker(),
           isCurrent,
         })
         if (!isCurrent()) return
+        if (selection === PORTABLE_SETTINGS_SELECTION.LEGACY_SYNTHETIC) {
+          beginNativeActivityGuard()
+          const picked = await pickNativeBackupDocument()
+          if (picked?.uri && isCurrent()
+              && await readLegacyPortableRoute() === PORTABLE_SETTINGS_ROUTE.LEGACY_SYNTHETIC && isCurrent()) {
+            portableRestore.selectBackupFile({ name: picked.name || 'backup.kpb1', uri: picked.uri })
+          }
+          return
+        }
         if (selection !== PORTABLE_SETTINGS_SELECTION.LEGACY) {
           if (selection === PORTABLE_SETTINGS_SELECTION.PICKER_SELECTION_DISCARDED) {
             void appAlert('原生选档已结束。此预检未读取所选文件，也未更改活动库。')
@@ -187,21 +209,12 @@ export function useBackupSettings() {
           }
           return
         }
+      } catch {
+        // A failed native operation owns this attempt; never fall back to a file input.
+        return
       } finally {
         checkingPortableEntry = false
       }
-    }
-    if (isSyntheticPortableRestoreBridgeAvailable()) {
-      beginNativeActivityGuard()
-      try {
-        const picked = await pickNativeBackupDocument()
-        if (picked && picked.uri) {
-          portableRestore.selectBackupFile({ name: picked.name || 'backup.kpb1', uri: picked.uri })
-        }
-      } catch {
-        // User cancelled SAF picker or picker unavailable
-      }
-      return
     }
     if (!portableFileInputRef.value) return
     beginNativeActivityGuard()
@@ -210,37 +223,37 @@ export function useBackupSettings() {
   const handlePortableFileChange = async event => {
     const file = event?.target?.files?.[0] || null
     if (event?.target) event.target.value = ''
-    if (isAndroidPortableEntry()
-        && await checkAndroidPortableEntry(false) !== PORTABLE_SETTINGS_ROUTE.LEGACY) return
-    portableRestore.selectBackupFile(file)
+    const current = capturePortableOwner()
+    if (isAndroidPortableEntry()) {
+      // M6 QA feeds its file directly from the constrained native picker, not the browser.
+      if (await readLegacyPortableRoute() !== PORTABLE_SETTINGS_ROUTE.LEGACY) return
+    }
+    if (current()) portableRestore.selectBackupFile(file)
   }
   const startPortableRestore = async () => {
-    if (isAndroidPortableEntry()
-        && await checkAndroidPortableEntry(false) !== PORTABLE_SETTINGS_ROUTE.LEGACY) {
-      portableBackupPassword.value = ''
-      return
-    }
+    const current = capturePortableOwner()
     const password = portableBackupPassword.value
-    let localMasterPassword = ''
-    if (portableCoordinator) {
-      if (!await protectedAccess.authenticate()) return
-      localMasterPassword = authStore.savedMasterPwd
-    }
     try {
+      if (!await mayUsePortableLegacy(current)) return
+      let localMasterPassword = ''
+      if (portableCoordinator) {
+        if (!await protectedAccess.authenticate() || !await mayUsePortableLegacy(current)) return
+        localMasterPassword = authStore.savedMasterPwd
+      }
       await portableRestore.startStaging({ backupPassword: password, localMasterPassword })
     } finally {
       portableBackupPassword.value = ''
     }
   }
   const confirmPortableRestore = async () => {
-    if (isAndroidPortableEntry()
-        && await checkAndroidPortableEntry(false) !== PORTABLE_SETTINGS_ROUTE.LEGACY) return false
-    if (!await protectedAccess.authenticate()) return false
+    const current = capturePortableOwner()
+    if (!await mayUsePortableLegacy(current)) return false
+    if (!await protectedAccess.authenticate() || !current()) return false
     const confirmed = await appConfirm(
       '隔离临时库已完成 50 项表摘要、外键与完整性校验。继续将通过全局恢复协调器切换当前彼方数据。',
       { title: '确认提交恢复？', confirmText: '确认切换', destructive: true }
     )
-    if (!confirmed) return false
+    if (!confirmed || !await mayUsePortableLegacy(current)) return false
     try {
       return await portableRestore.confirmCommitRestore({ localMasterPassword: authStore.savedMasterPwd })
     } finally {

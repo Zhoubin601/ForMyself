@@ -12,6 +12,8 @@ const legacy = { status: 'legacy', platform: 'android', packageId: 'com.yubin.fo
 const success = { state: 'NATIVE_REAUTHENTICATION_REQUIRED', canCommit: false }
 const options = extra => ({
   readIdentity: () => exact,
+  readStorageRoute: () => ({ packageId: legacy.packageId, state: 'LEGACY' }),
+  isSyntheticRestoreRegistered: () => false,
   readPreview: true,
   isPreviewRegistered: () => true,
   probe: () => success,
@@ -105,4 +107,54 @@ test('Settings preserves legacy only for confirmed legacy and does not launch na
       return { state: selection.PICKER_CANCELLED_READ_ONLY, canCommit: false }
     },
   })), selection.BLOCKED)
+})
+
+test('ordinary Android restore refuses stale legacy identity without exact native storage agreement', async () => {
+  for (const readStorageRoute of [
+    undefined,
+    () => null,
+    () => { throw new Error('missing plugin method') },
+    () => new Promise(() => {}),
+    () => ({ packageId: legacy.packageId, state: 'UNKNOWN' }),
+    () => ({ packageId: legacy.packageId, state: 'SQLITE_CONFIGURED' }),
+    () => ({ packageId: exact.packageId, state: 'LEGACY' }),
+    () => ({ packageId: legacy.packageId, state: 'LEGACY', extra: true }),
+    () => Object.assign([], { packageId: legacy.packageId, state: 'LEGACY' }),
+  ]) {
+    assert.equal(await resolvePortableSettingsRoute(options({
+      readIdentity: () => legacy, readStorageRoute, timeoutMs: 5,
+      isPreviewRegistered: () => assert.fail('ordinary SQLite must not use the QA plugin'),
+    })), route.BLOCKED)
+  }
+  assert.equal(await resolvePortableSettingsRoute(options({
+    readIdentity: () => ({ ...legacy, packageId: 'com.other.android' }),
+    readStorageRoute: () => assert.fail('unknown package must not reach native route'),
+  })), route.BLOCKED)
+})
+
+test('isolated M6 restore requires both the exact package and its native registration', async () => {
+  const identity = { ...legacy, packageId: 'com.yubin.formyself.m2qa' }
+  assert.equal(await resolvePortableSettingsRoute(options({
+    readIdentity: () => identity, isSyntheticRestoreRegistered: () => false,
+  })), route.BLOCKED)
+  assert.equal(await runPortableSettingsSelection(options({
+    readIdentity: () => identity, isSyntheticRestoreRegistered: () => true,
+    readStorageRoute: () => assert.fail('M6 may not borrow ordinary product authority'),
+    isCurrent: () => true, checkSystemPicker: () => assert.fail('M6 may not borrow P7 picker'),
+  })), selection.LEGACY_SYNTHETIC)
+  assert.equal(await resolvePortableSettingsRoute(options({
+    readIdentity: () => legacy, isSyntheticRestoreRegistered: () => true,
+    readStorageRoute: () => ({ packageId: legacy.packageId, state: 'UNKNOWN' }),
+  })), route.BLOCKED)
+})
+
+test('each ordinary Android route resolution reads the independent native state anew', async () => {
+  let state = 'LEGACY'
+  const deps = options({
+    readIdentity: () => legacy,
+    readStorageRoute: () => ({ packageId: legacy.packageId, state }),
+  })
+  assert.equal(await resolvePortableSettingsRoute(deps), route.LEGACY)
+  state = 'SQLITE_CONFIGURED'
+  assert.equal(await resolvePortableSettingsRoute(deps), route.BLOCKED)
 })
