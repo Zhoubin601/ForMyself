@@ -1765,7 +1765,9 @@ public class KanataP7CapacityOpenUiTest {
                         liveOwner.assertCurrent();
                         var initial = worker.recheckP7HostRestoreReviewOwner(host, fresh).get(5, TimeUnit.SECONDS);
                         assertNotNull(initial);
-                        var ticket = review.begin(initial);
+                        var ownedSource = KanataP7RestoreStageReview.fingerprintOwnedSyntheticSource(bytes);
+                        assertNotNull(ownedSource);
+                        var ticket = review.begin(initial, ownedSource, SystemClock.elapsedRealtime());
                         assertNotNull(ticket);
                         try {
                             KanataP7AuthenticatedReferenceStagingTest.verifyLiveOwnerIsolatedFixture(
@@ -1773,22 +1775,25 @@ public class KanataP7CapacityOpenUiTest {
                                         var sealScope = worker.recheckP7HostRestoreReviewOwner(host, fresh)
                                                 .get(5, TimeUnit.SECONDS);
                                         assertEquals(initial, sealScope);
-                                        var receipt = review.seal(ticket, sealScope, verified, SystemClock.elapsedRealtime());
+                                        var stageSource = KanataP7RestoreStageReview.fingerprintOwnedSyntheticSource(bytes);
+                                        var receipt = review.seal(ticket, sealScope, stageSource,
+                                                verified, SystemClock.elapsedRealtime());
                                         assertNotNull(receipt);
                                         liveOwner.assertCurrent();
                                         var reviewScope = worker.recheckP7HostRestoreReviewOwner(host, fresh)
                                                 .get(5, TimeUnit.SECONDS);
                                         assertEquals(initial, reviewScope);
                                         assertTrue(review.takeForReview(receipt.reviewId(), reviewScope,
-                                                observed, SystemClock.elapsedRealtime()));
+                                                stageSource, observed, SystemClock.elapsedRealtime()));
                                         assertFalse(review.takeForReview(receipt.reviewId(), reviewScope,
-                                                observed, SystemClock.elapsedRealtime()));
+                                                stageSource, observed, SystemClock.elapsedRealtime()));
                                     });
                         } finally {
                             review.revoke();
                         }
                         runReplayStage("RESTORE_REVIEW_MAIN_ACTIVITY_ISOLATED_STAGE_READBACK");
                         runReplayStage("RESTORE_REVIEW_MAIN_ACTIVITY_ONE_SHOT_STAGE_RECEIPT");
+                        runReplayStage("SETTINGS_RESTORE_OWNED_SOURCE_BOUND_TO_STAGE");
                     }));
             assertFalse(picker.verifyFixtureAfterReauth(worker, before, fresh, media, raw, expected, null));
             assertEquals(Integer.valueOf(1), worker.observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));

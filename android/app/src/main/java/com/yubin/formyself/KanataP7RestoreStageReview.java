@@ -1,5 +1,9 @@
 package com.yubin.formyself;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.UUID;
 
 /**
@@ -16,40 +20,80 @@ final class KanataP7RestoreStageReview {
     record VerifiedArtifact(String sha256, long bytes) {}
     record Review(String reviewId) {}
 
+    /** Native-only descriptor of an already-owned, bounded QA source, never a URI or a grant. */
+    static final class OwnedSyntheticSource {
+        private final String sha256;
+        private final int bytes;
+        private OwnedSyntheticSource(String sha256, int bytes) {
+            this.sha256 = sha256;
+            this.bytes = bytes;
+        }
+        private boolean matches(OwnedSyntheticSource other) {
+            return other != null && bytes == other.bytes && sha256.equals(other.sha256);
+        }
+    }
+
+    /**
+     * Parse only a complete in-memory source already read through the native owned-grant path.
+     * This check is not authentication, file admission or a product profile decision.
+     */
+    static OwnedSyntheticSource fingerprintOwnedSyntheticSource(byte[] ownedBytes)
+            throws IOException, NoSuchAlgorithmException {
+        if (!KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
+                BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, BuildConfig.APPLICATION_ID)
+                || ownedBytes == null || ownedBytes.length <= KanataKpb1PublicHeaderAdmission.HEADER_BYTES
+                || ownedBytes.length > 65_536) return null;
+        try (var header = new ByteArrayInputStream(ownedBytes, 0, KanataKpb1PublicHeaderAdmission.HEADER_BYTES)) {
+            if (KanataKpb1PublicHeaderAdmission.inspectAndClose(header)
+                    != KanataKpb1PublicHeaderAdmission.Rejection.SYNTHETIC_PROFILE) return null;
+        }
+        byte[] hash = MessageDigest.getInstance("SHA-256").digest(ownedBytes);
+        var hex = new StringBuilder(64);
+        for (byte b : hash) {
+            hex.append(Character.forDigit((b >>> 4) & 15, 16)).append(Character.forDigit(b & 15, 16));
+        }
+        return new OwnedSyntheticSource(hex.toString(), ownedBytes.length);
+    }
+
     static final class StageTicket {
         private StageTicket() {}
     }
 
-    private record Pending(StageTicket ticket, Scope scope) {}
-    private record Sealed(Review review, Scope scope, VerifiedArtifact artifact, long sealedAt) {}
+    private record Pending(StageTicket ticket, Scope scope, OwnedSyntheticSource source, long beganAt) {}
+    private record Sealed(Review review, Scope scope, OwnedSyntheticSource source, VerifiedArtifact artifact,
+                          long sealedAt) {}
     private Pending pending;
     private Sealed sealed;
 
-    synchronized StageTicket begin(Scope current) {
+    synchronized StageTicket begin(Scope current, OwnedSyntheticSource ownedSource, long nowMs) {
         revoke();
-        if (!valid(current)) return null;
+        if (!valid(current) || ownedSource == null || nowMs < 0) return null;
         StageTicket ticket = new StageTicket();
-        pending = new Pending(ticket, current);
+        pending = new Pending(ticket, current, ownedSource, nowMs);
         return ticket;
     }
 
     /** The artifact must already have been confirmed by the native staging worker. */
-    synchronized Review seal(StageTicket ticket, Scope current, VerifiedArtifact artifact, long nowMs) {
+    synchronized Review seal(StageTicket ticket, Scope current, OwnedSyntheticSource verifiedSource,
+                             VerifiedArtifact artifact, long nowMs) {
         if (pending == null || ticket != pending.ticket()) return null;
         Pending offer = pending;
         pending = null;
-        if (!offer.scope().equals(current) || !valid(artifact) || nowMs < 0) return null;
+        if (!offer.scope().equals(current) || !offer.source().matches(verifiedSource) || !valid(artifact)
+                || nowMs < offer.beganAt() || nowMs - offer.beganAt() > REVIEW_TTL_MS) return null;
         Review review = new Review(UUID.randomUUID().toString());
-        sealed = new Sealed(review, current, artifact, nowMs);
+        sealed = new Sealed(review, current, verifiedSource, artifact, nowMs);
         return review;
     }
 
     /** Consumes a matching ID once. True only permits showing an already-staged result. */
-    synchronized boolean takeForReview(String reviewId, Scope current, VerifiedArtifact observed, long nowMs) {
+    synchronized boolean takeForReview(String reviewId, Scope current, OwnedSyntheticSource observedSource,
+                                       VerifiedArtifact observed, long nowMs) {
         if (sealed == null || !sealed.review().reviewId().equals(reviewId)) return false;
         Sealed offer = sealed;
         sealed = null;
-        return offer.scope().equals(current) && offer.artifact().equals(observed)
+        return offer.scope().equals(current) && offer.source().matches(observedSource)
+                && offer.artifact().equals(observed)
                 && nowMs >= offer.sealedAt() && nowMs - offer.sealedAt() <= REVIEW_TTL_MS;
     }
 
