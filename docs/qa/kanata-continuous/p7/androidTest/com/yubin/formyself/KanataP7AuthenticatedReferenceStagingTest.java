@@ -220,11 +220,33 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
             assertRestorePlan(reopenedPrepared, KanataP7RestoreRecoveryPlan.Phase.PREPARED_NO_TARGET_DECISION);
             assertFalse(Files.exists(authority, LinkOption.NOFOLLOW_LINKS));
 
-            String direction = chooseTarget ? KanataDurableTxControl.DIR_TARGET : KanataDurableTxControl.DIR_PREVIOUS;
-            var chosen = chooseTarget ? target : prior;
-            var boundary = stopBeforeDecision ? reopenedPrepared.headRecord
-                    : moveRestoreHead(app, root, reopenedPrepared.headRecord, KanataDurableTxControl.STATE_DECISION,
-                            direction, null, null, null);
+            var boundary = reopenedPrepared.headRecord;
+            if (!stopBeforeDecision) {
+                var direction = chooseTarget ? KanataP7RestoreDecisionCoordinator.Direction.TARGET
+                        : KanataP7RestoreDecisionCoordinator.Direction.PREVIOUS;
+                var revoked = new AtomicBoolean();
+                var rejected = KanataP7RestoreDecisionCoordinator.offerIsolatedQa(app, root, receipt,
+                        direction, () -> {
+                            ownedDetachedFixture.assertCurrent();
+                            if (revoked.get()) throw new IOException("owner expired");
+                        });
+                revoked.set(true);
+                assertThrows(IOException.class,
+                        () -> KanataP7RestoreDecisionCoordinator.confirmIsolatedQa(app, rejected));
+                revoked.set(false);
+                assertThrows(IOException.class,
+                        () -> KanataP7RestoreDecisionCoordinator.confirmIsolatedQa(app, rejected));
+                assertEquals(receipt.headDigest(),
+                        KanataDurableTxControl.probe(app, root, keys, faults).headRecord.recordDigest);
+                var consent = KanataP7RestoreDecisionCoordinator.offerIsolatedQa(app, root, receipt,
+                        direction, ownedDetachedFixture);
+                boundary = KanataP7RestoreDecisionCoordinator.confirmIsolatedQa(app, consent);
+                assertThrows(IOException.class,
+                        () -> KanataP7RestoreDecisionCoordinator.confirmIsolatedQa(app, consent));
+                var marker = new android.os.Bundle();
+                marker.putString("p7_replay_stage", "P7_NATIVE_RESTORE_DECISION_FENCED_AFTER_CONFIRMATION");
+                InstrumentationRegistry.getInstrumentation().sendStatus(2, marker);
+            }
             if (cold != null) {
                 // Process boundary checkpoint contains only synthetic fixture identifiers, digest, and PID.
                 try (var stream = new java.io.FileOutputStream(cold.resolve(checkpointName(chooseTarget, stopBeforeDecision)).toFile());
@@ -277,11 +299,21 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
                 () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(app, root, keys, faults));
         assertThrows(KanataDurableTxControl.TxControlException.class,
                 () -> KanataDurableTxControl.assertDecisionGenerationVerified(app, root, recovered.headRecord, keys));
+        var decisionHead = new KanataDurableTxControl.RotationHeadBinding(recovered.headRecord);
+        KanataP7BoundedDocumentInput.OwnerGuard currentDetached = () -> {
+            if (!Files.isDirectory(root.toPath(), LinkOption.NOFOLLOW_LINKS)
+                    || Files.exists(KanataDurableTxControl.defaultControlRoot(app).toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("P7_ISOLATED_RESTORE_OWNER_LOST");
+            }
+        };
+        assertThrows(KanataDurableTxControl.TxControlException.class,
+                () -> KanataP7RestoreDecisionCoordinator.finalizeVerifiedIsolatedQa(app, root, decisionHead, currentDetached));
+        decisionHead.requireMatch(KanataDurableTxControl.probe(app, root, keys, faults).headRecord);
         verifyChosenRestoreRows(root, chosen.generationId, targetKek, priorSecret, catalog, seed, chooseTarget);
         KanataDurableTxControl.recordDecisionGenerationVerified(app, root, recovered.headRecord, chosen, keys);
         KanataDurableTxControl.assertDecisionGenerationVerified(app, root, recovered.headRecord, keys);
-        var finalRecord = moveRestoreHead(app, root, recovered.headRecord, KanataDurableTxControl.STATE_FINALIZED,
-                direction, null, null, null);
+        var finalRecord = KanataP7RestoreDecisionCoordinator.finalizeVerifiedIsolatedQa(
+                app, root, decisionHead, currentDetached);
         var finalProbe = KanataDurableTxControl.probe(app, root, keys, faults);
         assertEquals("READY", finalProbe.recoveryAction);
         assertRestorePlan(finalProbe, chooseTarget ? KanataP7RestoreRecoveryPlan.Phase.RECHECK_FINALIZED_TARGET
@@ -386,9 +418,18 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
                 KanataP7IsolatedBootstrap.verifyGenerationReadback(root.toFile(), observed.headRecord.activeGenerationId,
                         priorSecret, catalog, seed);
                 // A retained PREPARED record does not imply user consent to apply the target.
-                // This test explicitly selects the previous generation only after inspecting the blocked state.
-                var decision = moveRestoreHead(app, root.toFile(), observed.headRecord,
-                        KanataDurableTxControl.STATE_DECISION, KanataDurableTxControl.DIR_PREVIOUS, null, null, null);
+                var checkpointReceipt = new KanataP7RestorePrepareCoordinator.PreparedReceipt(
+                        observed.headRecord.installationId, observed.headRecord.txnId, observed.headRecord.ownerId,
+                        observed.headRecord.epoch, digest);
+                var decision = KanataP7RestoreDecisionCoordinator.recoverUnconfirmedIsolatedQa(
+                        app, root.toFile(), checkpointReceipt, () -> {
+                            if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)
+                                    || Files.exists(KanataDurableTxControl.defaultControlRoot(app).toPath(),
+                                            LinkOption.NOFOLLOW_LINKS)) {
+                                throw new IOException("P7_ISOLATED_RESTORE_OWNER_LOST");
+                            }
+                        });
+                assertEquals(KanataDurableTxControl.DIR_PREVIOUS, decision.decisionDirection);
                 decisionDigest = decision.recordDigest;
             }
             finishIsolatedRestore(app, root.toFile(), decisionDigest, priorSecret, targetKek, catalog, seed, target, true);

@@ -93,7 +93,7 @@ final class KanataP7RestorePrepareCoordinator {
                 prepared.epoch, prepared.recordDigest);
     }
 
-    private static Path requireDetachedQaRoot(Context context, File requestedRoot) throws IOException {
+    static Path requireDetachedQaRoot(Context context, File requestedRoot) throws IOException {
         if (context == null || requestedRoot == null || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(
                 BuildConfig.DEBUG, BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC,
                 context.getPackageName())) throw refused();
@@ -119,7 +119,7 @@ final class KanataP7RestorePrepareCoordinator {
         return checkedRoot;
     }
 
-    private static void assertPrivateGeneration(Path root, GenerationRegistration gen) throws Exception {
+    static void assertPrivateGeneration(Path root, GenerationRegistration gen) throws Exception {
         Path parent = root.resolve("generations");
         Path dir = parent.resolve(gen.generationId);
         if (!Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS)
