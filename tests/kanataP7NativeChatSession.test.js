@@ -6,6 +6,9 @@ const read = { type: 'readConversation', worldId: 'world-1', conversationId: 'sh
 const send = { type: 'sendMessage', worldId: 'world-1', conversationId: 'shared-conversation', text: 'synthetic' }
 const live = (revision = 1) => ({ state: 'READY', lease: `fixture-${revision}`, revision })
 const ok = data => ({ state: 'OK', data })
+const preview = ({ worldId, conversationId }, text) => ok({
+  worldId, conversationId, messages: [{ id: 'message', role: 'user', text: String(text) }],
+})
 function deferred() {
   let resolve
   const promise = new Promise(done => { resolve = done })
@@ -16,14 +19,14 @@ test('initial lifecycle, exact chat-only receipt and restricted commands', async
   const seen = []
   const adapter = createKanataP7NativeChatSession({
     async adopt(...args) { seen.push(args); return live() },
-    async execute(scope) { seen.push(scope); return ok(['fixture']) },
+    async execute(scope) { seen.push(scope); return preview(scope.command, 'fixture') },
   })
   assert.equal(await adapter.adopt('chat'), false)
   adapter.resume()
   assert.equal(await adapter.adopt('passwords'), false)
   await assert.rejects(adapter.execute('chat', read), /UNAVAILABLE/)
   assert.equal(await adapter.adopt('chat'), true)
-  assert.deepEqual(await adapter.execute('chat', read), ['fixture'])
+  assert.deepEqual(await adapter.execute('chat', read), preview(read, 'fixture').data)
   for (const [moduleId, cmd] of [['vault', read], ['chat', { ...read, lease: 'forged' }],
     ['chat', { type: 'readConversation', conversationId: 'shared-conversation' }],
     ['chat', { ...read, worldId: '' }], ['chat', { ...read, password: 'synthetic' }], ['chat', { type: 'query', conversationId: 'w' }]]) {
@@ -64,7 +67,7 @@ test('late adoption across suspend/resume and competing adoption cannot resurrec
   const pending = [older.promise, newer.promise]
   const adapter = createKanataP7NativeChatSession({
     adopt: () => pending.shift(),
-    async execute({ session }) { return ok(session.revision) },
+    async execute({ session, command }) { return preview(command, session.revision) },
   })
   adapter.resume()
   const stale = adapter.adopt('chat')
@@ -75,7 +78,7 @@ test('late adoption across suspend/resume and competing adoption cannot resurrec
   assert.equal(await recent, true)
   older.resolve(live(1))
   assert.equal(await stale, false)
-  assert.equal(await adapter.execute('chat', read), 2)
+  assert.equal((await adapter.execute('chat', read)).messages[0].text, '2')
 })
 
 test('in-flight write and read crossing lifecycle are withheld without trashing fresh receipt', async () => {
@@ -86,7 +89,7 @@ test('in-flight write and read crossing lifecycle are withheld without trashing 
     async execute({ session, command }) {
       return session.revision === 1
         ? command.type === 'sendMessage' ? lateWrite.promise : lateRead.promise
-        : ok(session.revision)
+        : preview(command, session.revision)
     },
   })
   adapter.resume()
@@ -100,7 +103,7 @@ test('in-flight write and read crossing lifecycle are withheld without trashing 
   lateWrite.resolve(ok('might have committed'))
   await assert.rejects(readback, /UNAVAILABLE/)
   await assert.rejects(submitted, /SEND_UNCONFIRMED/)
-  assert.equal(await adapter.execute('chat', read), 2)
+  assert.equal((await adapter.execute('chat', read)).messages[0].text, '2')
   adapter.dispose()
   adapter.resume()
   assert.equal(await adapter.adopt('chat'), false)
@@ -111,11 +114,38 @@ test('identical conversation IDs across worlds retain distinct composite scope',
   const commands = []
   const adapter = createKanataP7NativeChatSession({
     async adopt() { return live() },
-    async execute({ command }) { commands.push(command); return ok(command.worldId) },
+    async execute({ command }) { commands.push(command); return preview(command, command.worldId) },
   })
   adapter.resume()
   assert.equal(await adapter.adopt('chat'), true)
-  assert.equal(await adapter.execute('chat', read), 'world-1')
-  assert.equal(await adapter.execute('chat', { ...read, worldId: 'world-2' }), 'world-2')
+  assert.equal((await adapter.execute('chat', read)).worldId, 'world-1')
+  assert.equal((await adapter.execute('chat', { ...read, worldId: 'world-2' })).worldId, 'world-2')
   assert.deepEqual(commands, [read, { ...read, worldId: 'world-2' }])
+})
+
+test('wrong-world, oversized or extra-field native replies are refused before reaching the view', async () => {
+  for (const reply of [preview({ ...read, worldId: 'world-2' }, 'foreign'), preview(read, 'x'.repeat(4097)),
+    ok({ ...preview(read, 'fixture').data, verifier: 'not a chat field' }),
+    ok({ ...preview(read, 'fixture').data, messages: [{ id: '1', role: 'user', text: 'fixture', extras: true }] })]) {
+    const adapter = createKanataP7NativeChatSession({ async adopt() { return live() }, async execute() { return reply } })
+    adapter.resume()
+    await adapter.adopt('chat')
+    await assert.rejects(adapter.execute('chat', read), /UNAVAILABLE/)
+    await assert.rejects(adapter.execute('chat', read), /UNAVAILABLE/)
+  }
+})
+
+test('send accepts only a same-scope acknowledgement with a bounded message ID', async () => {
+  const data = { worldId: send.worldId, conversationId: send.conversationId, messageId: 'created-1' }
+  let seen = 0
+  const adapter = createKanataP7NativeChatSession({
+    async adopt() { return live() },
+    async execute() { seen++; return ok(seen === 1 ? data : { ...data, conversationId: 'other' }) },
+  })
+  adapter.resume()
+  await adapter.adopt('chat')
+  assert.deepEqual(await adapter.execute('chat', send), data)
+  await assert.rejects(adapter.execute('chat', send), /SEND_UNCONFIRMED/)
+  await assert.rejects(adapter.execute('chat', send), /UNAVAILABLE/)
+  assert.equal(seen, 2)
 })

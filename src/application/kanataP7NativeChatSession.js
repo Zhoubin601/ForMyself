@@ -39,6 +39,30 @@ function toCommand(request) {
   throw unavailable()
 }
 
+/** @param {ChatCommand} command @param {unknown} data */
+function resultForCommand(command, data) {
+  if (command.type === 'sendMessage') {
+    if (!exact(data, 'conversationId,messageId,worldId') || data.worldId !== command.worldId
+      || data.conversationId !== command.conversationId || !bounded(data.messageId, 128)) throw unavailable()
+    return { worldId: command.worldId, conversationId: command.conversationId, messageId: data.messageId }
+  }
+  if (!exact(data, 'conversationId,messages,worldId') || data.worldId !== command.worldId
+    || data.conversationId !== command.conversationId || !Array.isArray(data.messages)
+    || data.messages.length > 50) throw unavailable()
+  // This first command returns only a bounded preview, not full transcript metadata
+  // or secrets. Native still has to enforce both scope IDs and its output schema.
+  let units = 0
+  const messages = Array.from(data.messages, row => {
+    if (!exact(row, 'id,role,text') || !bounded(row.id, 128)
+      || (row.role !== 'user' && row.role !== 'assistant') || typeof row.text !== 'string'
+      || row.text.length > 4096) throw unavailable()
+    units += row.text.length
+    if (units > 65536) throw unavailable()
+    return { id: row.id, role: row.role, text: row.text }
+  })
+  return { worldId: command.worldId, conversationId: command.conversationId, messages }
+}
+
 /**
  * Owns at most one receipt from native. No caller can supply a receipt, extend
  * expiry, auto-reopen a revoked connection, or enable a legacy module.
@@ -106,7 +130,7 @@ export function createKanataP7NativeChatSession(native) {
         const result = await native.execute({ session: owner, command })
         if (!resumed || disposed || epoch !== started || session !== owner
           || !exact(result, 'data,state') || result.state !== 'OK') throw unavailable()
-        return result.data
+        return resultForCommand(command, result.data)
       } catch {
         // A late reply must not invalidate a newer independently adopted session.
         if (epoch === started && session === owner) clear()
