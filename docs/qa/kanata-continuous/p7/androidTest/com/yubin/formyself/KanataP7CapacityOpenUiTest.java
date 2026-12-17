@@ -393,6 +393,22 @@ public class KanataP7CapacityOpenUiTest {
                     menu.click();
                     return true;
                     """);
+                // Boot routing and the native writer queue settle independently after cold start.
+                // Observe only: do not reopen either admission or repeat a WebView action.
+                long admissionDeadline = SystemClock.elapsedRealtime() + 10000L;
+                boolean openForChat = false;
+                while (SystemClock.elapsedRealtime() < admissionDeadline) {
+                    if (KanataSqlitePlugin.AdmissionState.OPEN == KanataSqlitePlugin.getAdmissionState()
+                            && KanataDurableWriterCoordinator.AdmissionState.OPEN
+                                    == KanataDurableWriterCoordinator.getAdmissionState()
+                            && KanataSqlitePlugin.isP7AuthoritativeBridgeReady(ctx)) {
+                        openForChat = true;
+                        break;
+                    }
+                    SystemClock.sleep(100);
+                }
+                assertTrue("Cold process did not observe both native admissions and verified authority before navigation",
+                        openForChat);
                 awaitAction(scenario, "open selected Kanata store", """
                     const entry = [...document.querySelectorAll('aside.drawer.open [role=button]')]
                         .find(n => visible(n) && n.querySelector('.drawer-item-label')?.textContent.trim() === '彼方 · Kanata');
