@@ -16,6 +16,8 @@ npx cap sync android
   :app:assembleDebug :app:assembleDebugAndroidTest)
 ```
 
+也可下载 [P7 ARM probe APK handoff](https://github.com/Zhoubin601/ForMyself/actions/workflows/p7-arm-probe-apks.yml) 成功作业的 `p7-arm-probe-apks`，先用附带的源码 SHA、APK 哈希核对，再把 APK 放到下面命令引用的位置。该工件仅完成构建和身份检查，未在设备运行。
+
 产物分别为 `android/app/build/outputs/apk/debug/app-debug.apk` 与
 `android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk`。
 先检查两个 APK 的身份与测试目标，保留 APK 哈希，再下载或转交 APK。下列步骤只面向获准的测试真机，并且必须显式指定测试设备，不使用 adb 默认设备。
@@ -50,7 +52,7 @@ mkdir "$out"
 git rev-parse HEAD > "$out/source-sha.txt"
 sha256sum "$app" "$tests" > "$out/apk-sha256.txt"
 d install "$app" | tee "$out/install-app.txt"
-d install "$tests" | tee "$out/install-test.txt"
+d install -t "$tests" | tee "$out/install-test.txt"
 d logcat -v brief -T 1 -s KanataM6N01:I KanataM6N03:I '*:S' > "$out/probe-log.txt" &
 log_pid=$!
 trap 'kill "$log_pid" 2>/dev/null || true; wait "$log_pid" 2>/dev/null || true' EXIT

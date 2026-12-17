@@ -1,0 +1,74 @@
+name: P7 ARM probe APK handoff
+
+on:
+  push:
+    branches: [Kanata]
+    paths:
+      - '.github/workflows/p7-arm-probe-apks.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-probe-apks:
+    if: github.ref == 'refs/heads/Kanata'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+      - run: npm ci
+      - run: npm run build
+      - run: npx cap sync android
+      - name: Build the isolated probe app and instrumentation pair
+        working-directory: android
+        run: |
+          bash ./gradlew --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx1536m \
+            -Pkotlin.compiler.execution.strategy=in-process \
+            -PkanataM2Synthetic=true -PkanataM6Synthetic=true \
+            :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Verify package identities, ARM64 ABI and test discovery before packaging
+        shell: bash
+        run: |
+          set -euo pipefail
+          aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          apkanalyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+          base=android/app/build/outputs/apk
+          app="$base/debug/app-debug.apk"
+          tests="$base/androidTest/debug/app-debug-androidTest.apk"
+          out=probe-handoff
+          mkdir "$out"
+          "$aapt" dump badging "$app" > "$out/app-badging.txt"
+          "$aapt" dump badging "$tests" > "$out/test-badging.txt"
+          "$aapt" dump xmltree "$tests" AndroidManifest.xml > "$out/test-manifest.txt"
+          grep -q "^package: name='com.yubin.formyself.m2qa'" "$out/app-badging.txt"
+          grep -q "^package: name='com.yubin.formyself.m2qa.test'" "$out/test-badging.txt"
+          grep -Eq 'A: android:targetPackage[^=]*="com\.yubin\.formyself\.m2qa"([[:space:]]|$)' "$out/test-manifest.txt"
+          grep -Eq "^native-code:.*'arm64-v8a'" "$out/app-badging.txt"
+          "$apkanalyzer" dex packages --defined-only "$tests" > "$RUNNER_TEMP/p7-arm-test-dex.txt"
+          grep -Fq 'com.yubin.formyself.KanataM6N01CryptoProbeTest' "$RUNNER_TEMP/p7-arm-test-dex.txt"
+          grep -Fq 'com.yubin.formyself.KanataM6N03BoundedMemoryTest' "$RUNNER_TEMP/p7-arm-test-dex.txt"
+          cp "$app" "$tests" "$out/"
+          git rev-parse HEAD > "$out/source-sha.txt"
+          (cd "$out" && sha256sum app-debug.apk app-debug-androidTest.apk > apk-sha256.txt)
+          printf '%s\n' 'Build and identity check only. No device test was run. Not a P7 release APK.' > "$out/status.txt"
+      - name: Store the isolated ARM probe handoff
+        uses: actions/upload-artifact@v4
+        with:
+          name: p7-arm-probe-apks
+          path: probe-handoff/
+          if-no-files-found: error
+          retention-days: 14
