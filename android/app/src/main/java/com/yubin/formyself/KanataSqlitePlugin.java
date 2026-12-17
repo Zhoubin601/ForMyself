@@ -709,46 +709,47 @@ public final class KanataSqlitePlugin extends Plugin {
                 legacyClean);
     }
 
-    private static AdmissionState evaluateP7AuthoritativeAdmissionState(
-            Context context,
-            File controlRoot,
-            KanataDurableTxControl.KeyBackend keyBackend,
+    private static KanataSqliteActivationPolicy.AdmissionDecision observeP7AuthoritativeAdmission(
+            Context context, File controlRoot, KanataDurableTxControl.KeyBackend keyBackend,
             String expectedActiveGenerationId) {
         if (!isP7IdentityAllowedForContext(context) || controlRoot == null) {
-            return AdmissionState.CLOSED;
+            return KanataSqliteActivationPolicy.AdmissionDecision.refuse("P7_IDENTITY_INVALID");
         }
         try {
             if (!isP7LegacyAndRecoveryInventoryClean(context)) {
-                return AdmissionState.CLOSED;
+                return KanataSqliteActivationPolicy.AdmissionDecision.refuse("LEGACY_OR_RECOVERY_PRESENT");
             }
             KanataDurableTxControl.KeyBackend kb = keyBackend != null
                     ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
             KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
                     context, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
-            return evaluateP7AdmissionDecision(controlRoot, st, expectedActiveGenerationId).open
-                    ? AdmissionState.OPEN
-                    : AdmissionState.CLOSED;
+            return evaluateP7AdmissionDecision(controlRoot, st, expectedActiveGenerationId);
         } catch (Exception failure) {
-            return AdmissionState.CLOSED;
+            return KanataSqliteActivationPolicy.AdmissionDecision.refuse("AUTHORITY_OBSERVATION_FAILED");
         }
     }
 
+    private static AdmissionState evaluateP7AuthoritativeAdmissionState(
+            Context context, File controlRoot, KanataDurableTxControl.KeyBackend keyBackend,
+            String expectedActiveGenerationId) {
+        return observeP7AuthoritativeAdmission(context, controlRoot, keyBackend, expectedActiveGenerationId).open
+                ? AdmissionState.OPEN : AdmissionState.CLOSED;
+    }
+
     static boolean isP7AuthoritativeBridgeReady(Context context) {
-        if (!isP7IdentityAllowedForContext(context)) {
-            return false;
-        }
-        AdmissionState current = ADMISSION.getState();
-        if (current == AdmissionState.CLOSING || current == AdmissionState.CLOSED) {
-            return false;
-        }
+        if (!isP7IdentityAllowedForContext(context)) return false;
         try {
-            File ctrlRoot = KanataDurableTxControl.effectiveControlRoot(context);
-            return evaluateP7AuthoritativeAdmissionState(
-                    context,
-                    ctrlRoot,
-                    KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
-                    null) == AdmissionState.OPEN;
+            AdmissionState current = ADMISSION.getState();
+            if (current == AdmissionState.CLOSING || current == AdmissionState.CLOSED) {
+                android.util.Log.i("KanataP7AuthorityProbe", "IN_MEMORY_FENCE");
+                return false;
+            }
+            var decision = observeP7AuthoritativeAdmission(context, KanataDurableTxControl.effectiveControlRoot(context),
+                    KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE, null);
+            android.util.Log.i("KanataP7AuthorityProbe", decision.reasonCode);
+            return decision.open;
         } catch (Throwable ignored) {
+            android.util.Log.i("KanataP7AuthorityProbe", "AUTHORITY_OBSERVATION_FAILED");
             return false;
         }
     }
