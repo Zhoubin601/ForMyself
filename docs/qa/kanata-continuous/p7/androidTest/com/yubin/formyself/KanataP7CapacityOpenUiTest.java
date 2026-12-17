@@ -1411,14 +1411,8 @@ public class KanataP7CapacityOpenUiTest {
         var exactRoot = KanataDurableTxControl.defaultControlRoot(context);
         assertFalse("Requires fresh isolated install, never clear or reuse existing storage", exactRoot.exists());
         var lockPath = new java.io.File(exactRoot, KanataDurableTxControl.LOCK_FILE_NAME);
-        android.system.StructStat priorEnrollmentLock = null;
-        if (!maintenance && !settingsRotationFixture) {
-            try (var lock = KanataDurableTxControl.acquireControlLock(exactRoot)) {
-                priorEnrollmentLock = android.system.Os.lstat(lockPath.getPath());
-                assertEquals(lock.dev, priorEnrollmentLock.st_dev);
-                assertEquals(lock.ino, priorEnrollmentLock.st_ino);
-            }
-        }
+        var priorEnrollmentLock = new AtomicReference<android.system.StructStat>();
+        boolean preserveExistingEnrollmentLock = !maintenance && !settingsRotationFixture;
         var plugin = new AtomicReference<KanataSqlitePlugin>();
         try (var scenario = ActivityScenario.launch(MainActivity.class)) {
             // The Android accessibility action + physical Enter did not reach the home UI
@@ -1426,6 +1420,33 @@ public class KanataP7CapacityOpenUiTest {
             // instead. No direct API unlock, credentials from disk, DOM dump or test bridge.
             String password = coldCheckpoint ? COLD_FIXTURE_PASSWORD
                 : "Synthetic-P7-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+            if (preserveExistingEnrollmentLock) {
+                scenario.onActivity(activity -> {
+                    var firstInstall = activity.getBridge().getPlugin("KanataP7FirstInstall");
+                    assertNotNull(firstInstall);
+                    var fixture = (KanataP7FirstInstallPlugin) firstInstall.getInstance();
+                    fixture.armFixtureBeforeBegin(() -> {
+                        char[] borrowed = password.toCharArray();
+                        try {
+                            if (KanataP7PersistedAuthProbe.observeVerifiedSlot(context, borrowed) == null
+                                    || !KanataDurableTxControl.onlyVerifiedP7QaUninitializedRootEntries(exactRoot)) {
+                                throw new IllegalStateException("P7_BOOTSTRAP_FIXTURE_AUTH_NOT_READY");
+                            }
+                            try (var lock = KanataDurableTxControl.acquireControlLock(exactRoot)) {
+                                var stat = android.system.Os.lstat(lockPath.getPath());
+                                if (lock.dev != stat.st_dev || lock.ino != stat.st_ino) {
+                                    throw new IllegalStateException("P7_BOOTSTRAP_FIXTURE_NOT_ARMED");
+                                }
+                                priorEnrollmentLock.set(stat);
+                            }
+                        } catch (Exception rejected) {
+                            throw new IllegalStateException("P7_BOOTSTRAP_FIXTURE_AUTH_NOT_READY", rejected);
+                        } finally {
+                            java.util.Arrays.fill(borrowed, '\0');
+                        }
+                    });
+                });
+            }
             awaitAction(scenario, "initial auth submit", """
                 if (!performance.getEntriesByName('kanata:p7:boot:p7-fresh', 'mark').length
                     || performance.getEntriesByName('kanata:p7:boot:blocked', 'mark').length) return false;
@@ -1460,10 +1481,12 @@ public class KanataP7CapacityOpenUiTest {
                 const state = view?.querySelector('[role=status]');
                 return Boolean(state && visible(state) && state.textContent.trim() === '新库中暂无世界。');
                 """);
-            if (priorEnrollmentLock != null) {
+            if (preserveExistingEnrollmentLock) {
+                var snapshot = priorEnrollmentLock.get();
+                assertNotNull("The exact native first-install fixture ran after persisted Auth", snapshot);
                 var bootLock = android.system.Os.lstat(lockPath.getPath());
-                assertEquals(priorEnrollmentLock.st_dev, bootLock.st_dev);
-                assertEquals(priorEnrollmentLock.st_ino, bootLock.st_ino);
+                assertEquals(snapshot.st_dev, bootLock.st_dev);
+                assertEquals(snapshot.st_ino, bootLock.st_ino);
                 runReplayStage("FIRST_INSTALL_VERIFIED_EXISTING_LOCK_INODE_RETAINED");
             }
 

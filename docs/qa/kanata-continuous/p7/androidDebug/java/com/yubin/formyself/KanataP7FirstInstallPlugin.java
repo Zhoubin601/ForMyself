@@ -22,6 +22,16 @@ public final class KanataP7FirstInstallPlugin extends Plugin {
     private volatile boolean foreground = true;
     private volatile boolean destroyed;
     private volatile Challenge challenge;
+    private final java.util.concurrent.atomic.AtomicReference<Runnable> nextFixtureBeforeBegin =
+            new java.util.concurrent.atomic.AtomicReference<>();
+
+    /** Instrumentation-only; no PluginMethod, no production source set. */
+    void armFixtureBeforeBegin(Runnable prepare) {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()
+                || prepare == null || !nextFixtureBeforeBegin.compareAndSet(null, prepare)) {
+            throw new IllegalStateException("P7_BOOTSTRAP_FIXTURE_NOT_ARMED");
+        }
+    }
 
     private static final class Challenge {
         final String token = UUID.randomUUID().toString();
@@ -66,7 +76,8 @@ public final class KanataP7FirstInstallPlugin extends Plugin {
                          "P7_BOOTSTRAP_LOCK_CHANGED", "P7_BOOTSTRAP_OLD_STORAGE_PRESENT",
                          "P7_BOOTSTRAP_PREFS_BACKUP_PRESENT", "P7_BOOTSTRAP_INVENTORY_UNVERIFIED",
                          "P7_BOOTSTRAP_ROTATION_PENDING", "P7_BOOTSTRAP_ROOT_EXISTS",
-                         "P7_BOOTSTRAP_STATE_UNKNOWN" -> { return message; }
+                         "P7_BOOTSTRAP_STATE_UNKNOWN", "P7_BOOTSTRAP_FIXTURE_NOT_ARMED",
+                         "P7_BOOTSTRAP_FIXTURE_AUTH_NOT_READY" -> { return message; }
                     default -> { }
                 }
             }
@@ -103,6 +114,13 @@ public final class KanataP7FirstInstallPlugin extends Plugin {
             String nonce = nonce(call);
             if (challenge != null && challenge.epoch == epoch && SystemClock.elapsedRealtime() < challenge.deadline) {
                 throw new IllegalStateException("P7_FIRST_INSTALL_BUSY");
+            }
+            var fixture = nextFixtureBeforeBegin.getAndSet(null);
+            if (fixture != null) {
+                requireCurrent(epoch);
+                fixture.run();
+                requireCurrent(epoch);
+                Log.w("KanataP7Install", "P7_BOOTSTRAP_FIXTURE_AFTER_AUTH");
             }
             // One begin call; only the read-only check may wait for a preferences write.
             if (!KanataP7FirstGenerationPublisher.canInitializeAfterPreferencesSettle(getContext(), () -> requireCurrent(epoch))) {
@@ -172,6 +190,7 @@ public final class KanataP7FirstInstallPlugin extends Plugin {
         foreground = false;
         lifecycleEpoch.incrementAndGet();
         challenge = null;
+        nextFixtureBeforeBegin.set(null);
         worker.shutdown();
         super.handleOnDestroy();
     }
