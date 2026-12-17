@@ -221,6 +221,7 @@ export const SETTINGS_SECTION_FIELDS = {
     "lockApp",
     "newPwdInput",
     "oldPwdInput",
+    "triggerPasswordChange",
     "triggerBioChangePwd"
   ],
   "SettingsWidgets": [

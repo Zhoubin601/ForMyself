@@ -22,6 +22,15 @@ public final class KanataRuntimeCapabilityPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void getSettingsStorageRoute(PluginCall call) {
+        var out = new JSObject();
+        var context = getContext();
+        out.put("packageId", context == null ? "" : context.getPackageName());
+        out.put("state", KanataP7SettingsStorageRoute.observe(context).name());
+        call.resolve(out);
+    }
+
+    @PluginMethod
     public void handshake(PluginCall call) {
         String nonce = call.getString("nonce", "");
         if (nonce == null || nonce.isEmpty() || nonce.length() > MAX_NONCE_LENGTH) {

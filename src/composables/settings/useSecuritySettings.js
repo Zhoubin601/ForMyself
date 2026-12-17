@@ -1,12 +1,16 @@
+import { Capacitor, registerPlugin } from '@capacitor/core'
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { useAuthStore } from '../../stores/auth'
 import { useSettingsStore } from '../../stores/settings.js'
 import { useProtectedAccessStore } from '../../stores/protectedAccess.js'
 import { appAlert, appToast } from '../../services/uiFeedback'
 import { changeMasterPasswordTransaction } from '../../services/masterPasswordChange.js'
-import { isConfirmedLegacyKanataIdentity } from '../../application/kanataP7ProtectedChatRuntime.js'
+import { beginNativeSettingsRotation, NATIVE_RUNTIME_CAPABILITY_PLUGIN, NATIVE_SETTINGS_ROTATION_PLUGIN, resolveSettingsRotationRoute, SETTINGS_ROTATION_ROUTE } from '../../application/kanataP7SettingsRotation.js'
 import { resolveKanataChatEntryIdentity } from '../../platform/runtime/kanataEntryIdentity.js'
 import { getSharedMasterPasswordRotationCoordinator } from '../../application/masterPasswordRotationCoordinator.js'
+
+const nativeRotation = registerPlugin(NATIVE_SETTINGS_ROTATION_PLUGIN)
+const nativeCapability = registerPlugin(NATIVE_RUNTIME_CAPABILITY_PLUGIN)
 
 export function useSecuritySettings() {
 
@@ -46,8 +50,6 @@ export function useSecuritySettings() {
     drainApplicationStores: () => protectedAccess.flushPendingWrites?.() ?? Promise.resolve(),
   })
   const applyPasswordChange = async () => {
-    if (passwordChangeBusy.value) return false
-    passwordChangeBusy.value = true
     const requestedPassword = newPwdInput.value
     try {
       return await protectedAccess.runOperation(protectedAccess.moduleIds, async (currentPassword, session) => {
@@ -80,8 +82,6 @@ export function useSecuritySettings() {
       const suffix = error.rollbackFailed ? '，且部分数据回滚失败，请立即保留现有应用数据并联系维护者' : ''
       appAlert(`主密码修改失败${suffix}`)
       return false
-    } finally {
-      passwordChangeBusy.value = false
     }
   }
 
@@ -90,45 +90,75 @@ export function useSecuritySettings() {
     isChangingPwd.value = false; isChangingPwdBio.value = false
   }
   watch(() => authStore.sessionRevision, clearPasswordInputs, { flush: 'sync' })
-  onBeforeUnmount(clearPasswordInputs)
+  let disposed = false
+  onBeforeUnmount(() => { disposed = true; clearPasswordInputs() })
 
-  // Current settings transactions are legacy-only. P7's independent
-  // SQLite participant has not joined the same durable rotation yet.
-  // Refuse before reauthentication or any participant can start writing.
-  const canStartSettingsRotation = async () => {
-    let identity
-    try { identity = await resolveKanataChatEntryIdentity() } catch { /* fail closed */ }
-    if (isConfirmedLegacyKanataIdentity(identity)) return true
-    void appAlert('当前存储环境暂不支持安全修改主密码，原密码未更改。')
-    return false
+  const rotationRoute = () => resolveSettingsRotationRoute({
+    readIdentity: resolveKanataChatEntryIdentity,
+    readStorageRoute: () => nativeCapability.getSettingsStorageRoute(),
+    isNativeRegistered: () => Capacitor.isPluginAvailable(NATIVE_SETTINGS_ROTATION_PLUGIN),
+    probe: () => nativeRotation.probe(),
+  })
+  const withPasswordAction = async action => {
+    if (disposed || passwordChangeBusy.value) return
+    const revision = authStore.sessionRevision
+    const current = () => !disposed && authStore.sessionRevision === revision
+    passwordChangeBusy.value = true
+    try {
+      const route = await rotationRoute()
+      if (current()) await action(route, current)
+    } finally {
+      passwordChangeBusy.value = false
+    }
   }
-
-  const changeMasterPassword = async () => {
-    if (passwordChangeBusy.value || !await canStartSettingsRotation()) return
-    if (!await authStore.unlockWithPassword(oldPwdInput.value, { unlockApp: false })) return appAlert('原密码错误')
-    const err = await authStore.validatePasswordChange(oldPwdInput.value, newPwdInput.value, confirmNewPwdInput.value)
-    if (err) return appAlert(err)
-    if (!await applyPasswordChange()) return
-    oldPwdInput.value = ''; newPwdInput.value = ''; confirmNewPwdInput.value = ''; isChangingPwd.value = false
-  }
-
-  const triggerBioChangePwd = async () => {
-    if (passwordChangeBusy.value || !await canStartSettingsRotation()) return
-    if (await authStore.authorizeBiometricPasswordChange()) {
+  const unavailable = () => appAlert('当前存储环境暂不支持安全修改主密码。')
+  const startPasswordChange = biometric => withPasswordAction(async (route, current) => {
+    if (route === SETTINGS_ROTATION_ROUTE.NATIVE) {
+      clearPasswordInputs()
+      const result = await beginNativeSettingsRotation(() => nativeRotation.begin())
+      if (!current()) return
+      if (result === 'COMPLETED') appToast('主密码已重设', { tone: 'success' })
+      else if (result === 'RECOVERY_PENDING') void appAlert('改密尚未完成，请先完成应用恢复。')
+      else if (result === 'UNKNOWN') void appAlert('未能确认改密结果，请先核对当前安全状态。')
+      return
+    }
+    if (route !== SETTINGS_ROTATION_ROUTE.LEGACY) return unavailable()
+    if (!biometric) {
+      isChangingPwd.value = true
+      return
+    }
+    const allowed = await authStore.authorizeBiometricPasswordChange()
+    if (!current()) return
+    if (allowed) {
       isChangingPwd.value = false; isChangingPwdBio.value = true; newPwdInput.value = ''; confirmNewPwdInput.value = ''
     } else {
       appAlert('身份验证已取消或安全凭据已失效')
     }
-  }
+  })
+  const triggerPasswordChange = () => startPasswordChange(false)
+  const triggerBioChangePwd = () => startPasswordChange(true)
 
-  const changeMasterPasswordBio = async () => {
-    if (passwordChangeBusy.value || !await canStartSettingsRotation()) return
+  // A legacy form opened before a route/owner change is never forwarded to
+  // Android or sent to the legacy mutation after the native route takes over.
+  const changeMasterPassword = () => withPasswordAction(async (route, current) => {
+    if (route !== SETTINGS_ROTATION_ROUTE.LEGACY) { clearPasswordInputs(); return unavailable() }
+    if (!current() || !isChangingPwd.value) return
+    const verified = await authStore.unlockWithPassword(oldPwdInput.value, { unlockApp: false })
+    if (!current()) return
+    if (!verified) return appAlert('原密码错误')
+    const err = await authStore.validatePasswordChange(oldPwdInput.value, newPwdInput.value, confirmNewPwdInput.value)
+    if (!current()) return
+    if (err) return appAlert(err)
+    if (await applyPasswordChange() && current()) clearPasswordInputs()
+  })
+
+  const changeMasterPasswordBio = () => withPasswordAction(async (route, current) => {
+    if (route !== SETTINGS_ROTATION_ROUTE.LEGACY) { clearPasswordInputs(); return unavailable() }
+    if (!current() || !isChangingPwdBio.value) return
     const err = authStore.validateBiometricPasswordChange(newPwdInput.value, confirmNewPwdInput.value)
     if (err) return appAlert(err)
-    if (!await applyPasswordChange()) return
-    newPwdInput.value = ''; confirmNewPwdInput.value = ''; isChangingPwdBio.value = false
-  }
-
+    if (await applyPasswordChange() && current()) clearPasswordInputs()
+  })
 
   const lockApp = () => { authStore.lockApp() }
 
@@ -153,6 +183,7 @@ export function useSecuritySettings() {
     confirmNewPwdInput,
     passwordChangeBusy,
     changeMasterPassword,
+    triggerPasswordChange,
     triggerBioChangePwd,
     changeMasterPasswordBio,
     enableBiometricUnlock,

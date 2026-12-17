@@ -124,8 +124,8 @@ public final class KanataDurableTxControl {
     };
 
     private static final String ANDROID_KEYSTORE = "AndroidKeyStore";
-    private static final String CONTROL_ROOT_NAME = "kanata-tx-control-v1";
-    private static final String LOCK_FILE_NAME = "control.lock";
+    static final String CONTROL_ROOT_NAME = "kanata-tx-control-v1";
+    static final String LOCK_FILE_NAME = "control.lock";
     private static final String INSTALLATION_FILE_NAME = "installation.json";
     private static final String HEAD_FILE_NAME = "head.json";
     private static final String RECORDS_DIR_NAME = "records";

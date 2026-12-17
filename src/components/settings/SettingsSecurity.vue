@@ -1,7 +1,7 @@
 <script setup>
 import { toRefs } from 'vue'
 const props = defineProps({ model: { type: Object, required: true } })
-const { authStore, settingsStore, passwordChangeBusy, isUpdatingEntryVerification, updateEntryVerification, autoLockLabel, autoLockPickerOpen, changeMasterPassword, changeMasterPasswordBio, confirmNewPwdInput, enableBiometricUnlock, isChangingPwd, isChangingPwdBio, isGeneralSection, lockApp, newPwdInput, oldPwdInput, triggerBioChangePwd } = toRefs(props.model)
+const { authStore, settingsStore, passwordChangeBusy, isUpdatingEntryVerification, updateEntryVerification, autoLockLabel, autoLockPickerOpen, changeMasterPassword, changeMasterPasswordBio, confirmNewPwdInput, enableBiometricUnlock, isChangingPwd, isChangingPwdBio, isGeneralSection, lockApp, newPwdInput, oldPwdInput, triggerPasswordChange, triggerBioChangePwd } = toRefs(props.model)
 </script>
 
 <template>
@@ -16,8 +16,8 @@ const { authStore, settingsStore, passwordChangeBusy, isUpdatingEntryVerificatio
       </div>
       <div v-if="!isChangingPwd && !isChangingPwdBio" class="ios-list">
         <button v-if="authStore.needsBiometricSetup" class="list-item text-link" style="text-align: left;" @click="enableBiometricUnlock">启用指纹快捷解锁</button>
-        <button v-if="authStore.biometricCredentialReady" class="list-item text-link" style="text-align: left;" @click="triggerBioChangePwd">指纹生物识别修改密码</button>
-        <button class="list-item text-link" style="text-align: left;" @click="isChangingPwd = true">传统密码验证修改</button>
+        <button v-if="authStore.biometricCredentialReady" class="list-item text-link" style="text-align: left;" :disabled="passwordChangeBusy" @click="triggerBioChangePwd">指纹生物识别修改密码</button>
+        <button class="list-item text-link" style="text-align: left;" :disabled="passwordChangeBusy" @click="triggerPasswordChange">传统密码验证修改</button>
         <button class="list-item text-link destructive" style="text-align: left;" @click="lockApp">安全锁定当前空间</button>
       </div>
 

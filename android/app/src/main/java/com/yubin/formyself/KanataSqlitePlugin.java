@@ -1162,7 +1162,9 @@ public final class KanataSqlitePlugin extends Plugin {
         }
     }
 
-    private File root() { return new File(getContext().getNoBackupFilesDir(), "kanata-sqlite-v1"); }
+    static final String FALLBACK_ROOT_NAME = "kanata-sqlite-v1";
+
+    private File root() { return new File(getContext().getNoBackupFilesDir(), FALLBACK_ROOT_NAME); }
     private File dbFile() {
         if (activeTarget != null) {
             if (isP7ExactIsolatedIdentity() && !activeTarget.authoritative()) {
