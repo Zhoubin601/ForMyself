@@ -1,0 +1,47 @@
+name: P7 ARM Windows preflight dry-run
+
+on:
+  push:
+    branches: [Kanata]
+    paths:
+      - '.github/workflows/p7-arm-windows-dry-run.yml'
+      - 'docs/qa/kanata-continuous/p7/run-arm-probes-windows.ps1'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  windows-dry-run:
+    if: github.ref == 'refs/heads/Kanata'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact artifact offline and reject tampered archive
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'p7-arm-probe-apks.zip'
+          $url = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/17109556957/zip"
+          curl.exe --fail --silent --show-error --location --max-time 90 `
+            -H "Authorization: Bearer $env:GH_TOKEN" -o $zip $url
+          if ($LASTEXITCODE -ne 0) { throw 'Probe artifact download failed' }
+          $script = './docs/qa/kanata-continuous/p7/run-arm-probes-windows.ps1'
+          $windowsPS = (Get-Command powershell.exe -CommandType Application).Source
+          $passDir = Join-Path $env:RUNNER_TEMP 'p7-pass'
+          & $windowsPS -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script -ArtifactZip $zip -EvidenceDirectory $passDir
+          if ($LASTEXITCODE -ne 0) { throw 'Offline Windows PowerShell 5.1 preflight failed' }
+          $wrong = Join-Path $env:RUNNER_TEMP 'wrong.zip'
+          Set-Content -LiteralPath $wrong -Value 'not the authentic archive'
+          $failDir = Join-Path $env:RUNNER_TEMP 'p7-fail'
+          $rejected = $false
+          try { & $script -ArtifactZip $wrong -EvidenceDirectory $failDir }
+          catch { $rejected = $_.Exception.Message -like '*Unexpected probe ZIP SHA-256*' }
+          if (!$rejected -or (Test-Path -LiteralPath $failDir)) { throw 'Tampered artifact was not rejected early' }
+          Write-Output 'P7_ARM_WINDOWS_OFFLINE_DRY_RUN_PASSED'

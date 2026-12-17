@@ -66,6 +66,16 @@ done
 
 签收经人工核对的两份原始报告：N-01 是 600k 的冷／热／取消测量；N-03 使用合成 profile，历史 `appPlusWebViewVm*` 只代表被采样进程，不是 WebView renderer 或总内存。若缺任一记录、不是 4 项通过、桥接失败或部署身份不符，报告实际失败，不改判。
 
+### Windows 的三步检查
+
+固定工件：[p7-arm-probe-apks.zip](https://github.com/Zhoubin601/ForMyself/actions/runs/50041991539/artifacts/17109556957)。[Windows 脚本](./run-arm-probes-windows.ps1) 固定源码、ZIP 和两份 APK 的 SHA-256。不要手动解压后绕过整包校验，也不要把 ADB 序列号或包含序列号的错误日志放进 Chat、邮件或 GitHub。
+
+1. 先离线执行 `./run-arm-probes-windows.ps1 -ArtifactZip <ZIP路径> -EvidenceDirectory <新目录>`，这一步不会调用 ADB。
+2. 设备和电脑获得分别授权后，插线并由设备操作者确认 **仅这台电脑** 的 USB 调试提示。用新的输出目录，追加 `-CheckDevice -Serial <本地显示的测试设备标识>`。ARM64、系统版本或包冲突有问题就停，不装、不覆盖。
+3. 第二步通过后才用新的输出目录换成 `-Run -Serial <本地标识>`。它仅在隔离 QA 包里运行这两个类；四项和五种原始记录齐全才报本次成功。12 分钟仍未结束会标记未完成并只停止该次隔离 App。不自动重跑、不卸载、不清数据。测试完由设备操作者决定是否关闭 USB 调试和移除隔离包。`*.local.txt` 不属于上传证据。
+
+Windows 干跑验证离线包检查和坏包拒绝，不连接设备；真正的设备预检和测试仍要在获准真机执行。
+
 ## 3. 第一轮以外还需补什么
 
 | 候选证据 | 现有证据能重用到哪 | 正式候选仍缺 |
