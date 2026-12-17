@@ -56,6 +56,10 @@ on:
         description: Verify durable P7 rotation startup fencing across actual processes
         type: boolean
         default: false
+      native_first_run_absent:
+        description: Verify exact unconfigured full-vault absence through isolated promotion
+        type: boolean
+        default: false
       native_rotation_gate:
         description: Exercise native-only synthetic rotation gate publication and background refusal
         type: boolean
@@ -73,7 +77,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ inputs.saf_stock_open_restore && 'p7-android-saf-stock-open-restore' || inputs.saf_stock_open_action && 'p7-android-saf-stock-open-action' || inputs.saf_open_cancel && 'p7-android-saf-open-cancel' || inputs.saf_create_restore && 'p7-android-saf-create-restore' || inputs.saf_output && 'p7-android-saf-output' || inputs.read_query_100k && 'p7-android-read-query-100k' || inputs.native_rotation_abort && 'p7-android-native-rotation-abort' || inputs.native_rotation_target && 'p7-android-native-rotation-target' || inputs.native_rotation_gate_restart && 'p7-android-native-rotation-gate-restart' || inputs.native_rotation_gate && 'p7-android-native-rotation-gate' || inputs.native_settings_rotation && 'p7-android-native-settings-rotation' || inputs.native_reauth && 'p7-android-native-reauth' || 'p7-android-smoke' }}
+  group: ${{ inputs.saf_stock_open_restore && 'p7-android-saf-stock-open-restore' || inputs.saf_stock_open_action && 'p7-android-saf-stock-open-action' || inputs.saf_open_cancel && 'p7-android-saf-open-cancel' || inputs.saf_create_restore && 'p7-android-saf-create-restore' || inputs.saf_output && 'p7-android-saf-output' || inputs.read_query_100k && 'p7-android-read-query-100k' || inputs.native_rotation_abort && 'p7-android-native-rotation-abort' || inputs.native_rotation_target && 'p7-android-native-rotation-target' || inputs.native_rotation_gate_restart && 'p7-android-native-rotation-gate-restart' || inputs.native_first_run_absent && 'p7-android-native-first-run-absent' || inputs.native_rotation_gate && 'p7-android-native-rotation-gate' || inputs.native_settings_rotation && 'p7-android-native-settings-rotation' || inputs.native_reauth && 'p7-android-native-reauth' || 'p7-android-smoke' }}
   cancel-in-progress: false
 
 jobs:
@@ -132,12 +136,12 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -memory 3072 -cores 2 -accel on
-          script: bash docs/qa/kanata-continuous/p7/run-android-smoke-ci.sh ${{ inputs.saf_stock_open_restore && '--saf-stock-open-restore' || inputs.saf_stock_open_action && '--saf-stock-open-action' || inputs.saf_open_cancel && '--saf-open-cancel' || inputs.saf_create_restore && '--saf-create-restore' || inputs.saf_output && '--saf-output' || inputs.read_query_100k && '--read-query-100k' || inputs.native_rotation_abort && '--native-rotation-abort' || inputs.native_rotation_target && '--native-rotation-target' || inputs.native_rotation_gate_restart && '--native-rotation-gate-restart' || inputs.native_rotation_gate && '--native-rotation-gate' || inputs.native_settings_rotation && '--native-settings-rotation' || inputs.native_reauth && '--native-reauth' || '' }}
+          script: bash docs/qa/kanata-continuous/p7/run-android-smoke-ci.sh ${{ inputs.saf_stock_open_restore && '--saf-stock-open-restore' || inputs.saf_stock_open_action && '--saf-stock-open-action' || inputs.saf_open_cancel && '--saf-open-cancel' || inputs.saf_create_restore && '--saf-create-restore' || inputs.saf_output && '--saf-output' || inputs.read_query_100k && '--read-query-100k' || inputs.native_rotation_abort && '--native-rotation-abort' || inputs.native_rotation_target && '--native-rotation-target' || inputs.native_rotation_gate_restart && '--native-rotation-gate-restart' || inputs.native_first_run_absent && '--native-first-run-absent' || inputs.native_rotation_gate && '--native-rotation-gate' || inputs.native_settings_rotation && '--native-settings-rotation' || inputs.native_reauth && '--native-reauth' || '' }}
       - name: Preserve scoped smoke output, not a P7 acceptance certificate
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.saf_stock_open_restore && 'p7-android-api34-saf-stock-open-restore' || inputs.saf_stock_open_action && 'p7-android-api34-saf-stock-open-action' || inputs.saf_open_cancel && 'p7-android-api34-saf-open-cancel' || inputs.saf_create_restore && 'p7-android-api34-saf-create-restore' || inputs.saf_output && 'p7-android-api34-saf-output' || inputs.read_query_100k && 'p7-android-api34-read-query-100k' || inputs.native_rotation_abort && 'p7-android-api34-native-rotation-abort' || inputs.native_rotation_target && 'p7-android-api34-native-rotation-target' || inputs.native_rotation_gate_restart && 'p7-android-api34-native-rotation-gate-restart' || inputs.native_rotation_gate && 'p7-android-api34-native-rotation-gate' || inputs.native_settings_rotation && 'p7-android-api34-native-settings-rotation' || inputs.native_reauth && 'p7-android-api34-native-reauth' || 'p7-android-api34-smoke' }}
+          name: ${{ inputs.saf_stock_open_restore && 'p7-android-api34-saf-stock-open-restore' || inputs.saf_stock_open_action && 'p7-android-api34-saf-stock-open-action' || inputs.saf_open_cancel && 'p7-android-api34-saf-open-cancel' || inputs.saf_create_restore && 'p7-android-api34-saf-create-restore' || inputs.saf_output && 'p7-android-api34-saf-output' || inputs.read_query_100k && 'p7-android-api34-read-query-100k' || inputs.native_rotation_abort && 'p7-android-api34-native-rotation-abort' || inputs.native_rotation_target && 'p7-android-api34-native-rotation-target' || inputs.native_rotation_gate_restart && 'p7-android-api34-native-rotation-gate-restart' || inputs.native_first_run_absent && 'p7-android-api34-native-first-run-absent' || inputs.native_rotation_gate && 'p7-android-api34-native-rotation-gate' || inputs.native_settings_rotation && 'p7-android-api34-native-settings-rotation' || inputs.native_reauth && 'p7-android-api34-native-reauth' || 'p7-android-api34-smoke' }}
           path: |
             p7-smoke-artifacts/*.txt
             p7-smoke-artifacts/*.json

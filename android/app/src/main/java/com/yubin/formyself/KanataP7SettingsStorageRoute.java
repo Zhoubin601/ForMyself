@@ -5,6 +5,8 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import java.io.File;
+import java.io.IOException;
+
 
 /** Independent, read-only route observation: this never grants native rotation. */
 final class KanataP7SettingsStorageRoute {
@@ -45,16 +47,32 @@ final class KanataP7SettingsStorageRoute {
                 if (e.errno == OsConstants.ENOENT) return true;
                 return false;
             }
-            if (!absent(new File(noBackup, KanataSqlitePlugin.FALLBACK_ROOT_NAME))) return false;
+            if (hasUnfinishedEnrollment(noBackup)
+                    || !absent(new File(noBackup, KanataSqlitePlugin.FALLBACK_ROOT_NAME))) return false;
             File control = new File(noBackup, KanataDurableTxControl.CONTROL_ROOT_NAME);
-            if (absent(control)) return true;
+            if (absent(control)) return !hasUnfinishedEnrollment(noBackup);
             if (!OsConstants.S_ISDIR(Os.lstat(control.getPath()).st_mode)) return false;
             if (!onlyKnownUninitializedEntries(control.list())) return false;
             File controlLock = new File(control, KanataDurableTxControl.LOCK_FILE_NAME);
-            return absent(controlLock) || OsConstants.S_ISREG(Os.lstat(controlLock.getPath()).st_mode);
+            return (absent(controlLock) || OsConstants.S_ISREG(Os.lstat(controlLock.getPath()).st_mode))
+                    && !hasUnfinishedEnrollment(noBackup);
         } catch (Exception | LinkageError refused) {
             return false;
         }
+    }
+
+    /**
+     * A detached publication stage can exist before the ordinary authority path changes.
+     * Treat even an unknown type/symlink with a reserved name as unfinished; never follow,
+     * repair or clear it. Callers must still use native fencing before actual publication.
+     */
+    static boolean hasUnfinishedEnrollment(File noBackup) throws IOException {
+        String[] children = noBackup.list();
+        if (children == null) throw new IOException("P7_ENROLLMENT_DIRECTORY_UNAVAILABLE");
+        for (String name : children) {
+            if (".kanata-p7-bootstrap.lock".equals(name) || name.startsWith(".kanata-p7-stage-")) return true;
+        }
+        return false;
     }
 
     /** Acquiring a native writer lock may create a lock-only root in an ordinary legacy install. */

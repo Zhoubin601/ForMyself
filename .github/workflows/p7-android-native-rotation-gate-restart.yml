@@ -24,4 +24,4 @@ jobs:
     if: github.ref == 'refs/heads/Kanata'
     uses: ./.github/workflows/p7-android-smoke.yml
     with:
-      native_rotation_gate: true
+      native_first_run_absent: true
