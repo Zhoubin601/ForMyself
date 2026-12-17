@@ -716,7 +716,10 @@ public final class KanataSqlitePlugin extends Plugin {
             return KanataSqliteActivationPolicy.AdmissionDecision.refuse("P7_IDENTITY_INVALID");
         }
         try {
-            if (!isP7LegacyAndRecoveryInventoryClean(context)) {
+            P7LegacyInventoryState inventory = observeP7LegacyAndRecoveryInventory(context);
+            if (inventory != P7LegacyInventoryState.CLEAN) {
+                // Fixed enum only: no file paths, preference names, values, or exception text.
+                android.util.Log.i("KanataP7AuthorityProbe", "INVENTORY_" + inventory.name());
                 return KanataSqliteActivationPolicy.AdmissionDecision.refuse("LEGACY_OR_RECOVERY_PRESENT");
             }
             KanataDurableTxControl.KeyBackend kb = keyBackend != null
