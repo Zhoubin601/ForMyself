@@ -100,8 +100,17 @@ final class KanataP7UnpublishedRotationSummary {
     static ControlRecord prepareVerifiedCandidate(Context context, RecoveryCapability capability,
             RotationHeadBinding expected, char[] previousPassword, char[] targetPassword,
             SealedSummary candidate, GenerationRegistration target, KeyBackend keys) throws Exception {
+        return prepareVerifiedCandidate(context, capability, expected, previousPassword, targetPassword,
+                candidate, target, keys, () -> true);
+    }
+
+    static ControlRecord prepareVerifiedCandidate(Context context, RecoveryCapability capability,
+            RotationHeadBinding expected, char[] previousPassword, char[] targetPassword,
+            SealedSummary candidate, GenerationRegistration target, KeyBackend keys,
+            java.util.function.BooleanSupplier ownerCurrent) throws Exception {
         requireIdentity(context);
-        if (candidate == null || !digest(candidate.summaryDigest()) || target == null || target.absent) throw refused();
+        if (!ownerCurrent.getAsBoolean() || candidate == null || !digest(candidate.summaryDigest())
+                || target == null || target.absent) throw refused();
         File root = effectiveControlRoot(context);
         try (var lock = acquireControlLock(root)) {
             var oldAuth = KanataP7PersistedAuthProbe.observeVerifiedSlot(context, previousPassword);
@@ -147,9 +156,17 @@ final class KanataP7UnpublishedRotationSummary {
                 requireCurrentGate(context, root, capability, expected, oldAuth, keys);
                 verifyGenerationMaterialsOnDisk(root, old);
                 verifyGenerationMaterialsOnDisk(root, target);
+                var guard = new FaultInjector() {
+                    @Override public void beforeRename(String label) throws java.io.IOException {
+                        if ("head".equals(label) && (!ownerCurrent.getAsBoolean() || !oldAuth.stillCurrent()
+                                || !KanataP7PreviousReplayDatabaseVerifier.writersFenced())) {
+                            throw new java.io.IOException("P7_SETTINGS_PREPARED_OWNER_LOST");
+                        }
+                    }
+                };
                 return compareAndSetTransition(context, root, gate.txnId, gate.ownerId, gate.epoch, gate.sequence,
                         gate.recordDigest, STATE_PREPARED, DIR_NONE, false, "", old, target, old.generationId,
-                        candidate.summaryDigest(), payload, "", null, null, null, false, 0L, keys, FaultInjector.NONE);
+                        candidate.summaryDigest(), payload, "", null, null, null, false, 0L, keys, guard);
             } finally {
                 Arrays.fill(raw, (byte) 0);
                 if (readback != null) Arrays.fill(readback, (byte) 0);
@@ -496,13 +513,29 @@ final class KanataP7UnpublishedRotationSummary {
         return reconcileDecidedTarget(context, password, expected, TargetStep.CONFIRM_CREDENTIALS);
     }
 
+    static boolean replayPreparedSettingsTargetCredentials(Context context, char[] password,
+            RotationHeadBinding expected, java.util.function.BooleanSupplier ownerCurrent) {
+        return reconcileDecidedTarget(context, password, expected, TargetStep.PROMOTE, ownerCurrent);
+    }
+
+    static boolean recordPreparedSettingsTargetVerification(Context context, char[] password,
+            RotationHeadBinding expected, java.util.function.BooleanSupplier ownerCurrent) {
+        return reconcileDecidedTarget(context, password, expected, TargetStep.VERIFY, ownerCurrent);
+    }
+
     private enum TargetStep { PROMOTE, VERIFY, FINALIZE, RETIRE_PREVIOUS, CONFIRM_CREDENTIALS }
 
     private static boolean reconcileDecidedTarget(Context context, char[] password, RotationHeadBinding expected,
             TargetStep step) {
+        return reconcileDecidedTarget(context, password, expected, step, () -> true);
+    }
+
+    private static boolean reconcileDecidedTarget(Context context, char[] password, RotationHeadBinding expected,
+            TargetStep step, java.util.function.BooleanSupplier ownerCurrent) {
         try {
             requireIdentity(context);
-            if (expected == null || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
+            if (expected == null || !ownerCurrent.getAsBoolean()
+                    || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
             File root = effectiveControlRoot(context);
             var keys = AndroidKeyStoreBackend.INSTANCE;
             try (var lock = acquireControlLock(root)) {
@@ -560,7 +593,8 @@ final class KanataP7UnpublishedRotationSummary {
                                 || !KanataP7PersistedAuthProbe.verifyPersisted(context, password)
                                 || !KanataP7PreviousVaultReplayProbe.decryptsExistingSlots(context, password)) return false;
                         java.util.function.BooleanSupplier current = () ->
-                                KanataP7PreviousReplayDatabaseVerifier.writersFenced() && exactTarget.getAsBoolean()
+                                ownerCurrent.getAsBoolean()
+                                && KanataP7PreviousReplayDatabaseVerifier.writersFenced() && exactTarget.getAsBoolean()
                                 && actual.equals(KanataP7PreviousCredentialBinding.capture(
                                         context, state.installation.installationId, head.txnId));
                         if (!current.getAsBoolean()) return false;
@@ -598,9 +632,9 @@ final class KanataP7UnpublishedRotationSummary {
                         var editor = prefs.edit().putString(authKey, auth);
                         if (!vault.absent()) editor.putString(recordsKey, vault.records())
                                 .putString(categoriesKey, vault.categories());
-                        if (!editor.commit()) return false;
+                        if (!ownerCurrent.getAsBoolean() || !editor.commit()) return false;
                     }
-                    return exactTarget.getAsBoolean()
+                    return ownerCurrent.getAsBoolean() && exactTarget.getAsBoolean()
                             && KanataP7PersistedAuthProbe.verifyPersisted(context, password)
                             && KanataP7PreviousVaultReplayProbe.decryptsExistingSlots(context, password)
                             && KanataP7PreviousReplayDatabaseVerifier.writersFenced();

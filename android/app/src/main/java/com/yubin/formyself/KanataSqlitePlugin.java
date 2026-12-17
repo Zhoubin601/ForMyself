@@ -2475,7 +2475,7 @@ public final class KanataSqlitePlugin extends Plugin {
     CompletableFuture<Boolean> rehearseP7MaintenanceDrain(MainActivity host,
             KanataP7CredentialBridgeAssembly.Offer offer, byte[] candidate,
             KanataP7PersistedAuthProbe.VerifiedSlotObservation auth) {
-        return finishP7Maintenance(host, offer, candidate, auth, null);
+        return finishP7Maintenance(host, offer, candidate, auth, null, () -> true);
     }
 
     /** Isolated native-only start. Writes only GATE, not a new credential or a write capability. */
@@ -2496,9 +2496,22 @@ public final class KanataSqlitePlugin extends Plugin {
     CompletableFuture<P7RotationGateCheckpoint> beginP7SyntheticRotationGateCheckpoint(MainActivity host,
             KanataP7CredentialBridgeAssembly.Offer offer, byte[] candidate,
             KanataP7PersistedAuthProbe.VerifiedSlotObservation auth) {
+        return beginP7SyntheticRotationGateCheckpoint(host, offer, candidate, auth, () -> true);
+    }
+
+    CompletableFuture<P7RotationGateCheckpoint> beginP7SyntheticRotationGateCheckpoint(MainActivity host,
+            KanataP7CredentialBridgeAssembly.Offer offer, byte[] candidate,
+            KanataP7PersistedAuthProbe.VerifiedSlotObservation auth, java.util.function.BooleanSupplier ownerCurrent) {
         var verified = new AtomicReference<P7RotationGateCheckpoint>();
-        return finishP7Maintenance(host, offer, candidate, auth, verified)
+        return finishP7Maintenance(host, offer, candidate, auth, verified, ownerCurrent)
                 .thenApply(ok -> Boolean.TRUE.equals(ok) ? verified.get() : null);
+    }
+
+    /** The host lifecycle does not change when only the writer gates close. */
+    java.util.function.BooleanSupplier pinP7SettingsRotationHost(MainActivity host) {
+        long lifecycle = p7HostLifecycle.get();
+        boolean eligible = p7WorkerHostCurrent(host);
+        return () -> eligible && lifecycle == p7HostLifecycle.get() && p7WorkerHostCurrent(host);
     }
 
     /** Evidence of a fenced GATE, not a write lease, password result or permission to decide. */
@@ -2545,9 +2558,9 @@ public final class KanataSqlitePlugin extends Plugin {
     private CompletableFuture<Boolean> finishP7Maintenance(MainActivity host,
             KanataP7CredentialBridgeAssembly.Offer offer, byte[] candidate,
             KanataP7PersistedAuthProbe.VerifiedSlotObservation auth,
-            AtomicReference<P7RotationGateCheckpoint> checkpoint) {
+            AtomicReference<P7RotationGateCheckpoint> checkpoint, java.util.function.BooleanSupplier ownerCurrent) {
         boolean persistGate = checkpoint != null;
-        if (!p7WorkerHostCurrent(host) || !hasP7ProofPurpose(offer, "rotation-prepare") || auth == null
+        if (ownerCurrent == null || !ownerCurrent.getAsBoolean() || !p7WorkerHostCurrent(host) || !hasP7ProofPurpose(offer, "rotation-prepare") || auth == null
                 || candidate == null || candidate.length != 32) {
             return CompletableFuture.completedFuture(false);
         }
@@ -2555,7 +2568,7 @@ public final class KanataSqlitePlugin extends Plugin {
         Context appContext = host.getApplicationContext();
         byte[] owned = candidate.clone();
         return dispatchP7HostProof(host, owned, frame -> {
-            if (p7MaintenanceDrainStarted.get() || !auth.stillCurrent()
+            if (!ownerCurrent.getAsBoolean() || p7MaintenanceDrainStarted.get() || !auth.stillCurrent()
                     || !p7CredentialExchangeUnderVerifiedWorkerLock().verifyNativeCurrentCredentialProof(
                             offer.request(), offer.challengeId(), owned).verified()
                     || !auth.stillCurrent()) return null;
@@ -2574,7 +2587,7 @@ public final class KanataSqlitePlugin extends Plugin {
             // dispatchP7HostProof releases the ordinary operation lease before completing its
             // future. This continuation must not run on the SQLite worker, where drain queues close.
             if (Thread.currentThread() == p7VerifiedConnectionThread || source == null
-                    || !p7WorkerHostCurrent(host) || lifecycle != p7HostLifecycle.get()
+                    || !ownerCurrent.getAsBoolean() || !p7WorkerHostCurrent(host) || lifecycle != p7HostLifecycle.get()
                     || source.connectionEpoch() != epoch.get() || !auth.stillCurrent()
                     || !p7MaintenanceDrainStarted.compareAndSet(false, true)) return false;
             try {
@@ -2587,7 +2600,7 @@ public final class KanataSqlitePlugin extends Plugin {
                     if (lock.dev != source.lockDevice() || lock.ino != source.lockInode()) return false;
                     var state = KanataDurableTxControl.probe(appContext, source.root(), keys,
                             KanataDurableTxControl.FaultInjector.NONE);
-                    if (!p7MaintenanceHostFenced(host, lifecycle, auth)
+                    if (!ownerCurrent.getAsBoolean() || !p7MaintenanceHostFenced(host, lifecycle, auth)
                             || !state.initialized || state.blocked || !"READY".equals(state.recoveryAction)
                             || state.headRecord == null || state.headRecord.sequence != source.sequence()
                             || !source.digest().equals(state.headRecord.recordDigest)) return false;
@@ -2636,7 +2649,7 @@ public final class KanataSqlitePlugin extends Plugin {
                         @Override public void beforeRename(String label) throws IOException {
                             if (!"head".equals(label)) return;
                             try {
-                                if (p7MaintenanceHostFenced(host, lifecycle, auth)
+                                if (ownerCurrent.getAsBoolean() && p7MaintenanceHostFenced(host, lifecycle, auth)
                                         && sameP7FileSnapshot(closedImage, stat(db))
                                         && p7RotationDbHasNoJournal(db)
                                         && oldCredentials.equals(KanataP7PreviousCredentialBinding.capture(
@@ -2659,7 +2672,7 @@ public final class KanataSqlitePlugin extends Plugin {
                     // Same stable control lock as publication, before exposing any checkpoint.
                     receipt.requireStillPublished(KanataDurableTxControl.probe(
                             appContext, source.root(), keys, KanataDurableTxControl.FaultInjector.NONE));
-                    if (!p7MaintenanceHostFenced(host, lifecycle, auth)
+                    if (!ownerCurrent.getAsBoolean() || !p7MaintenanceHostFenced(host, lifecycle, auth)
                             || !oldCredentials.equals(KanataP7PreviousCredentialBinding.capture(
                                     appContext, installationId, txnId))) return false;
                     checkpoint.set(receipt);

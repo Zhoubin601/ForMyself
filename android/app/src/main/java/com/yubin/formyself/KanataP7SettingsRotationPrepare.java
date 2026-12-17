@@ -29,7 +29,14 @@ final class KanataP7SettingsRotationPrepare {
     static KanataP7UnpublishedRotationSummary.SealedSummary sealFromCurrentCredentialSlots(
             Context context, RotationHeadBinding gateBinding, char[] currentPassword, char[] newPassword)
             throws Exception {
+        return sealFromCurrentCredentialSlots(context, gateBinding, currentPassword, newPassword, () -> true);
+    }
+
+    static KanataP7UnpublishedRotationSummary.SealedSummary sealFromCurrentCredentialSlots(
+            Context context, RotationHeadBinding gateBinding, char[] currentPassword, char[] newPassword,
+            java.util.function.BooleanSupplier ownerCurrent) throws Exception {
         requireRequest(context, gateBinding, currentPassword, newPassword);
+        if (!ownerCurrent.getAsBoolean()) throw refused();
         File root = effectiveControlRoot(context);
         if (!OsConstants.S_ISDIR(Os.lstat(root.getPath()).st_mode)) throw refused();
         var keys = AndroidKeyStoreBackend.INSTANCE;
@@ -44,7 +51,8 @@ final class KanataP7SettingsRotationPrepare {
             var vault = KanataP7PreviousVaultReplayProbe.rewrapVerifiedSlots(context, currentPassword, newPassword, oldAuth);
             var reread = probe(context, root, keys, FaultInjector.NONE);
             requireGate(reread, gateBinding);
-            if (!KanataP7PreviousReplayDatabaseVerifier.bindingCurrent(context, reread, oldAuth)) throw refused();
+            if (!ownerCurrent.getAsBoolean()
+                    || !KanataP7PreviousReplayDatabaseVerifier.bindingCurrent(context, reread, oldAuth)) throw refused();
             var lease = issueRecoveryCapability(context, root, gate.txnId, "kanata-sqlite",
                     OP_EXCLUSIVE_TX_WRITE, gate.activeGenerationId, gate.ownerId, gate.epoch, 90000L, keys);
             return KanataP7UnpublishedRotationSummary.sealVerifiedCandidate(context, lease, gateBinding,
@@ -55,8 +63,15 @@ final class KanataP7SettingsRotationPrepare {
     static ControlRecord prepareSealedCandidate(Context context, RotationHeadBinding gateBinding,
             char[] currentPassword, char[] newPassword,
             KanataP7UnpublishedRotationSummary.SealedSummary candidate) throws Exception {
+        return prepareSealedCandidate(context, gateBinding, currentPassword, newPassword, candidate, () -> true);
+    }
+
+    static ControlRecord prepareSealedCandidate(Context context, RotationHeadBinding gateBinding,
+            char[] currentPassword, char[] newPassword,
+            KanataP7UnpublishedRotationSummary.SealedSummary candidate,
+            java.util.function.BooleanSupplier ownerCurrent) throws Exception {
         requireRequest(context, gateBinding, currentPassword, newPassword);
-        if (candidate == null) throw refused();
+        if (candidate == null || !ownerCurrent.getAsBoolean()) throw refused();
         File root = effectiveControlRoot(context);
         if (!OsConstants.S_ISDIR(Os.lstat(root.getPath()).st_mode)) throw refused();
         var keys = AndroidKeyStoreBackend.INSTANCE;
@@ -77,11 +92,12 @@ final class KanataP7SettingsRotationPrepare {
                 sealGenerationDirectory(root, target, FaultInjector.NONE);
                 var stillGate = probe(context, root, keys, FaultInjector.NONE);
                 requireGate(stillGate, gateBinding);
-                if (!KanataP7PreviousReplayDatabaseVerifier.bindingCurrent(context, stillGate, auth)) throw refused();
+                if (!ownerCurrent.getAsBoolean()
+                        || !KanataP7PreviousReplayDatabaseVerifier.bindingCurrent(context, stillGate, auth)) throw refused();
                 var lease = issueRecoveryCapability(context, root, gate.txnId, "kanata-sqlite",
                         OP_EXCLUSIVE_TX_WRITE, gate.activeGenerationId, gate.ownerId, gate.epoch, 90000L, keys);
                 var publication = KanataP7UnpublishedRotationSummary.prepareVerifiedCandidate(
-                        context, lease, gateBinding, currentPassword, newPassword, candidate, target, keys);
+                        context, lease, gateBinding, currentPassword, newPassword, candidate, target, keys, ownerCurrent);
                 var readback = probe(context, root, keys, FaultInjector.NONE);
                 requirePreparedReadback(gate, publication, readback, target, candidate.summaryDigest());
                 return readback.headRecord;
