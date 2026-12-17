@@ -1515,12 +1515,14 @@ public class KanataP7CapacityOpenUiTest {
                 window.__p7RestorePreviewBridgeCheck = {done: false};
                 const probe = args => cap.nativePromise('KanataP7RestorePreview', 'probe', args);
                 const malformed = cap.nativePromise('KanataP7RestorePreview', 'verifyReadOnly', {ownerId: 'foreign'});
-                const invalidPicker = cap.nativePromise('KanataP7RestorePreview', 'checkSystemPicker', {uri: 'foreign'});
-                Promise.all([probe({}), probe({ownerId: 'foreign'}), malformed, invalidPicker]).then(([current, foreign, auth, picker]) => {
+                const invalidPicker = payload => cap.nativePromise('KanataP7RestorePreview', 'checkSystemPicker', payload);
+                Promise.all([probe({}), probe({ownerId: 'foreign'}), malformed,
+                    invalidPicker({uri: 'foreign'}), invalidPicker({allowRead: true})])
+                    .then(([current, foreign, auth, picker, allowRead]) => {
                     const safe = (value, state) => value?.state === state && value.canCommit === false
                         && Object.keys(value).sort().join(',') === 'canCommit,state';
                     window.__p7RestorePreviewBridgeCheck.done = safe(current, 'NATIVE_REAUTHENTICATION_REQUIRED')
-                        && safe(foreign, 'UNAVAILABLE') && safe(auth, 'UNAVAILABLE') && safe(picker, 'UNAVAILABLE');
+                        && safe(foreign, 'UNAVAILABLE') && safe(auth, 'UNAVAILABLE') && safe(picker, 'UNAVAILABLE') && safe(allowRead, 'UNAVAILABLE');
                 }).catch(() => {});
             }
             return window.__p7RestorePreviewBridgeCheck.done;

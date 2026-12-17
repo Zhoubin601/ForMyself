@@ -20,7 +20,8 @@ import java.util.concurrent.CompletableFuture;
 final class KanataP7MainHostPickerCancel implements DefaultLifecycleObserver {
     private final MainActivity host;
     private final String packageName;
-    private final CompletableFuture<Boolean> cancelled = new CompletableFuture<>();
+    enum NoReadResult { CANCELLED, SELECTION_DISCARDED, UNAVAILABLE }
+    private final CompletableFuture<NoReadResult> noRead = new CompletableFuture<>();
     private ActivityResultLauncher<Intent> launcher;
     private boolean paused;
     private final KanataP7PickerReadSession readSession = new KanataP7PickerReadSession();
@@ -82,10 +83,19 @@ final class KanataP7MainHostPickerCancel implements DefaultLifecycleObserver {
                     diagnostic.selected.complete(valid);
                     return;
                 }
-                diagnostic.cancelled.complete(diagnostic.paused && result.getResultCode() == Activity.RESULT_CANCELED
+                // No file is opened, no grant retained, and no document metadata stored on this route.
+                boolean cancel = diagnostic.paused && result.getResultCode() == Activity.RESULT_CANCELED
                         && (data == null || (data.getData() == null && data.getClipData() == null
                         && (data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                            | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)) == 0)));
+                            | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)) == 0));
+                var returned = data == null ? null : data.getData();
+                boolean discard = diagnostic.paused && result.getResultCode() == Activity.RESULT_OK && returned != null
+                        && "content".equals(returned.getScheme())
+                        && (data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0
+                        && (data.getClipData() == null || (data.getClipData().getItemCount() == 1
+                            && returned.equals(data.getClipData().getItemAt(0).getUri())));
+                diagnostic.noRead.complete(cancel ? NoReadResult.CANCELLED
+                        : discard ? NoReadResult.SELECTION_DISCARDED : NoReadResult.UNAVAILABLE);
             });
             diagnostic.launcher.launch(intent.setPackage(diagnostic.packageName));
             return diagnostic;
@@ -99,7 +109,8 @@ final class KanataP7MainHostPickerCancel implements DefaultLifecycleObserver {
     }
 
     String packageName() { return packageName; }
-    CompletableFuture<Boolean> cancelledWithoutSelection() { return cancelled.copy(); }
+    CompletableFuture<Boolean> cancelledWithoutSelection() { return noRead.thenApply(result -> result == NoReadResult.CANCELLED); }
+    CompletableFuture<NoReadResult> probeWithoutReading() { return noRead.copy(); }
     CompletableFuture<Boolean> selectedNativeDocument() { return selected.copy(); }
 
     private boolean canRead(android.net.Uri value) {
@@ -180,6 +191,6 @@ final class KanataP7MainHostPickerCancel implements DefaultLifecycleObserver {
         readSession.close();
         synchronized (this) { uri = null; }
         selected.complete(false);
-        cancelled.complete(false);
+        noRead.complete(NoReadResult.UNAVAILABLE);
     }
 }

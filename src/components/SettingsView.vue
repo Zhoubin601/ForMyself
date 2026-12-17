@@ -73,8 +73,9 @@ async function checkSystemPicker() {
   try {
     const result = await P7RestorePreview.checkSystemPicker()
     if (!disposed) {
-      preview.value = result && Object.keys(result).sort().join(',') === 'canCommit,state'
-          && result.state === 'PICKER_CANCELLED_READ_ONLY' && result.canCommit === false ? 'picker-cancelled' : 'unavailable'
+      const valid = result && Object.keys(result).sort().join(',') === 'canCommit,state' && result.canCommit === false
+      preview.value = valid && result.state === 'PICKER_CANCELLED_READ_ONLY' ? 'picker-cancelled'
+        : valid && result.state === 'PICKER_SELECTION_DISCARDED' ? 'picker-discarded' : 'unavailable'
     }
   } catch {
     if (!disposed) preview.value = 'unavailable'
@@ -100,7 +101,7 @@ onBeforeUnmount(() => { disposed = true })
       测试系统选档（不读取文件）
     </button>
     <p role="status" :data-test-result="preview">
-      {{ preview === 'reauth' ? '当前库已验证，继续前需在原生界面重新认证。' : preview === 'picker-cancelled' ? '选档已取消，文件未读取。' : preview === 'verified' ? '身份已验证。当前仅完成只读预检。' : preview === 'unavailable' ? '当前环境无法开始隔离恢复。' : '仅检查原生状态。' }}
+      {{ preview === 'reauth' ? '当前库已验证，继续前需在原生界面重新认证。' : preview === 'picker-cancelled' ? '选档已取消，文件未读取。' : preview === 'picker-discarded' ? '已选中文件，但本次测试未读取文件。' : preview === 'verified' ? '身份已验证。当前仅完成只读预检。' : preview === 'unavailable' ? '当前环境无法开始隔离恢复。' : '仅检查原生状态。' }}
       预检不会读取文件，也不会更改当前库。
     </p>
   </section>

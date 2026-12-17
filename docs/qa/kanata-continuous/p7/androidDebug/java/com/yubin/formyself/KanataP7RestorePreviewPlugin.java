@@ -133,9 +133,12 @@ public final class KanataP7RestorePreviewPlugin extends Plugin {
                 main.removeCallbacks(deadline);
                 main.postDelayed(deadline, 45_000L);
                 picker = KanataP7MainHostPickerCancel.launch(host);
-                picker.cancelledWithoutSelection().whenComplete((cancelled, error) -> main.post(() ->
-                        finish(error == null && Boolean.TRUE.equals(cancelled)
-                                ? "PICKER_CANCELLED_READ_ONLY" : "UNAVAILABLE")));
+                picker.probeWithoutReading().whenComplete((outcome, error) -> main.post(() ->
+                        finish(error != null || outcome == null ? "UNAVAILABLE" : switch (outcome) {
+                            case CANCELLED -> "PICKER_CANCELLED_READ_ONLY";
+                            case SELECTION_DISCARDED -> "PICKER_SELECTION_DISCARDED";
+                            case UNAVAILABLE -> "UNAVAILABLE";
+                        })));
             } catch (RuntimeException refused) {
                 finish("UNAVAILABLE");
             }
