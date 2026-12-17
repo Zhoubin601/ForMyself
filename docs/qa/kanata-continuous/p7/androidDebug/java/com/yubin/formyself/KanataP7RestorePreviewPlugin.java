@@ -14,7 +14,7 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
-/** Exact P7 QA only. Picker probe discards all results; no exported credentials, reusable session token or commit. */
+/** Exact P7 QA only. The standard picker discards; instrumentation can test an isolated, owned fixture. */
 @CapacitorPlugin(name = "KanataP7RestorePreview")
 public final class KanataP7RestorePreviewPlugin extends Plugin {
     @PluginMethod public void probe(PluginCall call) {
@@ -36,16 +36,57 @@ public final class KanataP7RestorePreviewPlugin extends Plugin {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private ReadOnlyPrompt pending;
+    private FixtureRun armedFixture;
+
+    // Only in-process instrumentation can arm an owned synthetic fixture; no JS path or URI enters.
+    static final class FixtureRun {
+        final MainActivity host;
+        final java.util.concurrent.CompletableFuture<KanataP7MainHostPickerCancel> launched =
+                new java.util.concurrent.CompletableFuture<>();
+        final java.util.concurrent.CompletableFuture<Boolean> staged = new java.util.concurrent.CompletableFuture<>();
+
+        FixtureRun(MainActivity host) { this.host = host; }
+    }
+
+    FixtureRun armOwnedFixtureForInstrumentation(MainActivity host) {
+        if (Looper.myLooper() != Looper.getMainLooper() || host != getActivity()
+                || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
+                        BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, host.getPackageName())
+                || host.getLifecycle().getCurrentState() != Lifecycle.State.RESUMED
+                || armedFixture != null || pending != null) {
+            throw new IllegalStateException("P7_FIXTURE_UNAVAILABLE");
+        }
+        armedFixture = new FixtureRun(host);
+        return armedFixture;
+    }
+
+    void disarmOwnedFixtureForInstrumentation(FixtureRun run) {
+        if (Looper.myLooper() != Looper.getMainLooper() || run == null) return;
+        if (armedFixture == run) armedFixture = null;
+        run.launched.complete(null);
+        run.staged.complete(false);
+        if (pending != null && pending.fixture == run) pending.finish("UNAVAILABLE");
+    }
+
+    @PluginMethod public void probeOwnedFixture(PluginCall call) {
+        main.post(() -> replyState(call, call.getData().length() == 0 && armedFixture != null
+                && armedFixture.host == getActivity() && !armedFixture.staged.isDone()
+                ? "FIXTURE_AVAILABLE" : "UNAVAILABLE"));
+    }
+
+    @PluginMethod public void stageOwnedFixture(PluginCall call) {
+        startPrompt(call, true, true);
+    }
 
     @PluginMethod public void verifyReadOnly(PluginCall call) {
-        startPrompt(call, false);
+        startPrompt(call, false, false);
     }
 
     @PluginMethod public void checkSystemPicker(PluginCall call) {
-        startPrompt(call, true);
+        startPrompt(call, true, false);
     }
 
-    private void startPrompt(PluginCall call, boolean pickerProbe) {
+    private void startPrompt(PluginCall call, boolean pickerProbe, boolean stageFixture) {
         if (call.getData().length() != 0 || !(getActivity() instanceof MainActivity host)
                 || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
                         BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, host.getPackageName())) {
@@ -64,7 +105,16 @@ public final class KanataP7RestorePreviewPlugin extends Plugin {
                 replyState(call, "UNAVAILABLE");
                 return;
             }
-            var request = new ReadOnlyPrompt(host, worker, call, pickerProbe);
+            FixtureRun fixture = null;
+            if (stageFixture) {
+                fixture = armedFixture;
+                if (fixture == null || fixture.host != host || fixture.staged.isDone()) {
+                    replyState(call, "UNAVAILABLE");
+                    return;
+                }
+                armedFixture = null;
+            }
+            var request = new ReadOnlyPrompt(host, worker, call, pickerProbe, fixture);
             pending = request;
             request.start();
         });
@@ -75,6 +125,7 @@ public final class KanataP7RestorePreviewPlugin extends Plugin {
         private final KanataSqlitePlugin worker;
         private final PluginCall call;
         private final boolean pickerProbe;
+        private final FixtureRun fixture;
         private final Runnable deadline = () -> finish("UNAVAILABLE");
         private java.util.concurrent.ExecutorService executor;
         private KanataP7NativeCredentialAttempt attempt;
@@ -83,11 +134,12 @@ public final class KanataP7RestorePreviewPlugin extends Plugin {
         private boolean inPicker;
         private boolean done;
 
-        ReadOnlyPrompt(MainActivity host, KanataSqlitePlugin worker, PluginCall call, boolean pickerProbe) {
+        ReadOnlyPrompt(MainActivity host, KanataSqlitePlugin worker, PluginCall call, boolean pickerProbe, FixtureRun fixture) {
             this.host = host;
             this.worker = worker;
             this.call = call;
             this.pickerProbe = pickerProbe;
+            this.fixture = fixture;
         }
 
         void start() {
@@ -132,6 +184,22 @@ public final class KanataP7RestorePreviewPlugin extends Plugin {
                 inPicker = true;
                 main.removeCallbacks(deadline);
                 main.postDelayed(deadline, 45_000L);
+                if (fixture != null) {
+                    main.removeCallbacks(deadline);
+                    main.postDelayed(deadline, 90_000L);
+                    picker = KanataP7MainHostPickerCancel.launchForFixture(host);
+                    if (!fixture.launched.complete(picker)) {
+                        finish("UNAVAILABLE");
+                        return;
+                    }
+                    picker.selectedNativeDocument().whenComplete((selected, failed) -> main.post(() -> {
+                        if (failed != null || !Boolean.TRUE.equals(selected)) finish("UNAVAILABLE");
+                    }));
+                    fixture.staged.whenComplete((verified, failed) -> main.post(() ->
+                            finish(failed == null && Boolean.TRUE.equals(verified)
+                                    ? "FIXTURE_STAGED_NO_COMMIT" : "UNAVAILABLE")));
+                    return;
+                }
                 picker = KanataP7MainHostPickerCancel.launchSettingsNoRead(host);
                 picker.probeWithoutReading().whenComplete((pickerOutcome, error) -> main.post(() ->
                         finish(error != null || pickerOutcome == null ? "UNAVAILABLE" : switch (pickerOutcome) {
@@ -159,6 +227,10 @@ public final class KanataP7RestorePreviewPlugin extends Plugin {
             if (attempt != null) attempt.close();
             if (executor != null) executor.shutdownNow();
             if (pending == this) pending = null;
+            if (fixture != null) {
+                fixture.launched.complete(null);
+                fixture.staged.complete(false);
+            }
             replyState(call, state);
         }
     }

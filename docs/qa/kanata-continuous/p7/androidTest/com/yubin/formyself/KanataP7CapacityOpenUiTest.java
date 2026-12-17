@@ -1519,13 +1519,16 @@ public class KanataP7CapacityOpenUiTest {
                 const probe = args => cap.nativePromise('KanataP7RestorePreview', 'probe', args);
                 const malformed = cap.nativePromise('KanataP7RestorePreview', 'verifyReadOnly', {ownerId: 'foreign'});
                 const invalidPicker = payload => cap.nativePromise('KanataP7RestorePreview', 'checkSystemPicker', payload);
+                const fixtureProbe = cap.nativePromise('KanataP7RestorePreview', 'probeOwnedFixture', {});
+                const unarmed = cap.nativePromise('KanataP7RestorePreview', 'stageOwnedFixture', {});
                 Promise.all([probe({}), probe({ownerId: 'foreign'}), malformed,
-                    invalidPicker({uri: 'foreign'}), invalidPicker({allowRead: true})])
-                    .then(([current, foreign, auth, picker, allowRead]) => {
+                    invalidPicker({uri: 'foreign'}), invalidPicker({allowRead: true}), fixtureProbe, unarmed])
+                    .then(([current, foreign, auth, picker, allowRead, fixture, stage]) => {
                     const safe = (value, state) => value?.state === state && value.canCommit === false
                         && Object.keys(value).sort().join(',') === 'canCommit,state';
                     window.__p7RestorePreviewBridgeCheck.done = safe(current, 'NATIVE_REAUTHENTICATION_REQUIRED')
-                        && safe(foreign, 'UNAVAILABLE') && safe(auth, 'UNAVAILABLE') && safe(picker, 'UNAVAILABLE') && safe(allowRead, 'UNAVAILABLE');
+                        && safe(foreign, 'UNAVAILABLE') && safe(auth, 'UNAVAILABLE') && safe(picker, 'UNAVAILABLE')
+                        && safe(allowRead, 'UNAVAILABLE') && safe(fixture, 'UNAVAILABLE') && safe(stage, 'UNAVAILABLE');
                 }).catch(() => {});
             }
             return window.__p7RestorePreviewBridgeCheck.done;
@@ -1664,6 +1667,7 @@ public class KanataP7CapacityOpenUiTest {
         var resolver = host.getContentResolver();
         var downloads = android.os.Environment.DIRECTORY_DOWNLOADS;
         String title = "p7-host-owned-" + UUID.randomUUID() + ".kpb1";
+        var activeHead = currentSettingsHead(scenario);
         byte[] expected;
         try (var source = fixture.getAssets().open("node_interop_populated.kpb1")) {
             expected = source.readNBytes(65537);
@@ -1679,6 +1683,8 @@ public class KanataP7CapacityOpenUiTest {
                 android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
         assertNotNull(seed);
         var holder = new AtomicReference<KanataP7MainHostPickerCancel>();
+        var preview = new AtomicReference<KanataP7RestorePreviewPlugin>();
+        var fixtureRun = new AtomicReference<KanataP7RestorePreviewPlugin.FixtureRun>();
         var ui = instrumentation.getUiAutomation();
         var service = ui.getServiceInfo();
         int priorFlags = service.flags;
@@ -1699,6 +1705,13 @@ public class KanataP7CapacityOpenUiTest {
                 assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED, host.checkUriPermission(candidate,
                         android.os.Process.myPid(), android.os.Process.myUid(), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION));
             }
+            scenario.onActivity(activity -> {
+                assertSame(host, activity);
+                var bridge = (KanataP7RestorePreviewPlugin) activity.getBridge()
+                        .getPlugin("KanataP7RestorePreview").getInstance();
+                preview.set(bridge);
+                fixtureRun.set(bridge.armOwnedFixtureForInstrumentation(activity));
+            });
             awaitAction(scenario, "navigate before real picker", """
                 const menu = document.querySelector('button[aria-label="打开导航菜单"]');
                 if (!menu || !visible(menu) || menu.disabled) return false;
@@ -1713,11 +1726,30 @@ public class KanataP7CapacityOpenUiTest {
                 entry.click();
                 return true;
                 """);
-            scenario.onActivity(activity -> {
-                assertSame(host, activity);
-                holder.set(KanataP7MainHostPickerCancel.launchForFixture(activity));
-            });
-            var picker = holder.get();
+            awaitAction(scenario, "start owned isolated fixture from actual Settings", """
+                const button = document.querySelector('[data-test="p7-stage-owned-fixture"]');
+                const cap = window.Capacitor;
+                if (!button || !visible(button) || button.disabled || typeof cap?.nativePromise !== 'function') return false;
+                const native = cap.nativePromise;
+                cap.nativePromise = function(plugin, method, args) {
+                    const result = native.call(this, plugin, method, args);
+                    if (plugin === 'KanataP7RestorePreview' && method === 'stageOwnedFixture') {
+                        cap.nativePromise = native;
+                        result.then(value => {
+                            window.__p7FixtureStage = Object.keys(value ?? {}).sort().join(',') === 'canCommit,state'
+                                && value.canCommit === false && value.state === 'FIXTURE_STAGED_NO_COMMIT';
+                        }).catch(() => { window.__p7FixtureStage = false; });
+                    }
+                    return result;
+                };
+                button.click();
+                return true;
+                """);
+            assertTrue("Settings staging requires native confirmation before picker",
+                    useNativeRestoreDialog(instrumentation, password));
+            var picker = fixtureRun.get().launched.get(12, TimeUnit.SECONDS);
+            assertNotNull("Settings did not launch the stock owned-fixture picker", picker);
+            holder.set(picker);
             service.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
             ui.setServiceInfo(service);
             KanataP7SyntheticSafStockOpenActionTest.activateExactDocumentOnce(ui, picker.packageName(), "Downloads", title);
@@ -1760,6 +1792,12 @@ public class KanataP7CapacityOpenUiTest {
                     }));
             assertFalse(picker.verifyFixtureAfterReauth(worker, before, fresh, media, raw, expected, null));
             assertEquals(Integer.valueOf(1), worker.observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
+            activeHead.requireMatch(readSettingsControlHead(scenario));
+            assertTrue(fixtureRun.get().staged.complete(true));
+            awaitReadiness(scenario, "Settings bridge returns only the isolated stage status", """
+                return window.__p7FixtureStage === true;
+                """);
+            runReplayStage("SETTINGS_RESTORE_OWNED_FIXTURE_STAGED_NO_COMMIT");
             runReplayStage("RESTORE_REVIEW_MAIN_ACTIVITY_REAL_GRANT_AFTER_FRESH_OWNER");
             return fresh;
         } finally {
@@ -1772,6 +1810,8 @@ public class KanataP7CapacityOpenUiTest {
                     instrumentation.runOnMainSync(picker::close);
                 }
             } finally {
+                if (preview.get() != null) instrumentation.runOnMainSync(() ->
+                        preview.get().disarmOwnedFixtureForInstrumentation(fixtureRun.get()));
                 service.flags = priorFlags;
                 ui.setServiceInfo(service);
                 resolver.delete(seed, null, null);

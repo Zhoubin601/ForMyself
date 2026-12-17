@@ -13,6 +13,7 @@ const waiting = shallowRef(true)
 const isolatedP7 = shallowRef(false)
 const probing = shallowRef(false)
 const preview = shallowRef('')
+const fixtureAvailable = shallowRef(false)
 const P7RestorePreview = registerPlugin('KanataP7RestorePreview')
 let disposed = false
 
@@ -40,6 +41,10 @@ onMounted(async () => {
     if (disposed) return
     if (isExactKanataP7Identity(identity)) {
       isolatedP7.value = true
+      if (Capacitor.isPluginAvailable('KanataP7RestorePreview')) {
+        const fixture = await P7RestorePreview.probeOwnedFixture()
+        if (!disposed) fixtureAvailable.value = fixture?.state === 'FIXTURE_AVAILABLE' && fixture.canCommit === false
+      }
       return
     }
     if (!isConfirmedLegacyKanataIdentity(identity)) return
@@ -84,6 +89,23 @@ async function checkSystemPicker() {
   }
 }
 
+async function stageSyntheticFixture() {
+  if (!isolatedP7.value || probing.value || !fixtureAvailable.value) return
+  fixtureAvailable.value = false
+  probing.value = true
+  try {
+    const result = await P7RestorePreview.stageOwnedFixture()
+    if (!disposed) {
+      preview.value = result && Object.keys(result).sort().join(',') === 'canCommit,state'
+          && result.state === 'FIXTURE_STAGED_NO_COMMIT' && result.canCommit === false ? 'fixture-staged' : 'unavailable'
+    }
+  } catch {
+    if (!disposed) preview.value = 'unavailable'
+  } finally {
+    if (!disposed) probing.value = false
+  }
+}
+
 onBeforeUnmount(() => { disposed = true })
 </script>
 
@@ -100,8 +122,11 @@ onBeforeUnmount(() => { disposed = true })
     <button v-if="preview === 'verified'" type="button" data-test="p7-check-system-picker" :disabled="probing" @click="checkSystemPicker">
       测试系统选档（不读取文件）
     </button>
+    <button v-if="fixtureAvailable" type="button" data-test="p7-stage-owned-fixture" :disabled="probing" @click="stageSyntheticFixture">
+      测试隔离暂存（仅测试备份）
+    </button>
     <p role="status" :data-test-result="preview">
-      {{ preview === 'reauth' ? '当前库已验证，继续前需在原生界面重新认证。' : preview === 'picker-cancelled' ? '选档已取消，文件未读取。' : preview === 'picker-discarded' ? '已选中文件，但本次测试未读取文件。' : preview === 'verified' ? '身份已验证。当前仅完成只读预检。' : preview === 'unavailable' ? '当前环境无法开始隔离恢复。' : '仅检查原生状态。' }}
+      {{ preview === 'fixture-staged' ? '测试备份已完成隔离暂存和读回，当前库未更改。' : preview === 'reauth' ? '当前库已验证，继续前需在原生界面重新认证。' : preview === 'picker-cancelled' ? '选档已取消，文件未读取。' : preview === 'picker-discarded' ? '已选中文件，但本次测试未读取文件。' : preview === 'verified' ? '身份已验证。当前仅完成只读预检。' : preview === 'unavailable' ? '当前环境无法开始隔离恢复。' : '仅检查原生状态。' }}
       预检不会读取文件，也不会更改当前库。
     </p>
   </section>
