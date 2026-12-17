@@ -1229,7 +1229,8 @@ public final class KanataDurableTxControl {
      */
     @FunctionalInterface
     private interface BeforeGenesis {
-        void materialize() throws Exception;
+        // Empty for existing QA generation-only initialization; native fresh Auth returns its exact frame digest.
+        String materialize() throws Exception;
     }
 
     /** Existing callers keep their original semantics and cannot register an enrollment callback. */
@@ -1335,6 +1336,7 @@ public final class KanataDurableTxControl {
                         }
                         verifyGenerationMaterialsOnDisk(target, generation);
                         requireCurrent.run();
+                        return "";
                     });
             requireCurrent.run();
             if (!opened.initialized || opened.blocked || !"READY".equals(opened.recoveryAction)
@@ -1344,6 +1346,151 @@ public final class KanataDurableTxControl {
             android.util.Log.w("KanataP7Install", "P7_FIRST_INSTALL_STABLE_LOCK_HEAD_LAST");
             return opened;
         }
+    }
+
+    private static final String QA_FRESH_AUTH_FILE = "p7-native-fresh-auth.v1";
+    private static final byte[] QA_FRESH_AUTH_DOMAIN =
+            "ForMyself/P7QaNativeFreshAuth/v1\0".getBytes(StandardCharsets.UTF_8);
+
+    private static void requireQaNativeFreshEnrollment(Context context) throws IOException {
+        if (context == null || context.isDeviceProtectedStorage()
+                || !KanataSqliteActivationPolicy.P7_PACKAGE_NAME.equals(BuildConfig.APPLICATION_ID)
+                || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
+                    BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, context.getPackageName())) {
+            throw new IOException("P7_FRESH_AUTH_IDENTITY_REJECTED");
+        }
+    }
+
+    static File qaNativeFreshEnrollmentRoot(Context context, String laneId) throws IOException {
+        requireQaNativeFreshEnrollment(context);
+        if (laneId == null || !laneId.matches("[a-f0-9]{32}")) throw new IOException("P7_FRESH_AUTH_LANE_INVALID");
+        return new File(context.getNoBackupFilesDir().getCanonicalFile(), "p7-native-fresh-auth-" + laneId);
+    }
+
+    private static byte[] freshQaAuthAad(String install, String gen, String lane) {
+        byte[] tail = (install + "\0" + gen + "\0" + lane).getBytes(StandardCharsets.UTF_8);
+        byte[] result = Arrays.copyOf(QA_FRESH_AUTH_DOMAIN, QA_FRESH_AUTH_DOMAIN.length + tail.length);
+        System.arraycopy(tail, 0, result, QA_FRESH_AUTH_DOMAIN.length, tail.length);
+        return result;
+    }
+
+    /** QA-only detached first-install: Auth verifier and genesis are published under the same stable lock. */
+    static void installQaNativeFreshEnrollment(Context context, String laneId, File stage,
+            GenerationRegistration generation, byte[] verifier, Runnable requireForeground) throws Exception {
+        File root = qaNativeFreshEnrollmentRoot(context, laneId);
+        File parent = root.getParentFile();
+        if (stage == null || verifier == null || verifier.length > 256 || verifier.length == 0
+                || requireForeground == null || generation == null || generation.absent
+                || !stage.getName().matches("\\.kanata-p7-stage-[0-9]+")
+                || !stage.getCanonicalFile().equals(new File(parent, stage.getName()))
+                || !OsConstants.S_ISDIR(lstatMode(stage))
+                || !onlyVerifiedP7QaUninitializedRootEntries(root)) throw new IOException("P7_FRESH_AUTH_STAGE_INVALID");
+        File source = generationDir(stage, generation.generationId);
+        if (!OsConstants.S_ISDIR(lstatMode(source.getParentFile())) || !OsConstants.S_ISDIR(lstatMode(source))) {
+            throw new IOException("P7_FRESH_AUTH_STAGE_INVALID");
+        }
+        requireQaFreshGenerationFiles(stage, generation);
+        verifyGenerationMaterialsOnDisk(stage, generation);
+        var keys = AndroidKeyStoreBackend.INSTANCE;
+        String hmac = defaultHmacAlias(context) + "-native-fresh-" + laneId;
+        String aead = defaultAeadAlias(context) + "-native-fresh-" + laneId;
+        try (StableControlLock lock = acquireControlLock(root)) {
+            if (!onlyVerifiedP7QaUninitializedRootEntries(root)) throw new IOException("P7_FRESH_AUTH_LANE_OCCUPIED");
+            Runnable current = () -> {
+                requireForeground.run();
+                try {
+                    var identity = Os.lstat(new File(root, LOCK_FILE_NAME).getPath());
+                    if (!OsConstants.S_ISREG(identity.st_mode) || identity.st_ino != lock.ino || identity.st_dev != lock.dev) {
+                        throw new IllegalStateException("P7_FRESH_AUTH_LOCK_CHANGED");
+                    }
+                } catch (ErrnoException refused) { throw new IllegalStateException("P7_FRESH_AUTH_LOCK_CHANGED", refused); }
+            };
+            FaultInjector fences = new FaultInjector() {
+                @Override public void beforeRename(String label) {
+                    if ("installation".equals(label) || "head".equals(label)) current.run();
+                }
+            };
+            current.run();
+            var finalState = initializeControlRootWithMaterial(context, root, hmac, aead,
+                    generation.generationId, generation, keys, fences, () -> {
+                        current.run();
+                        var fenced = probeLocked(context, root, keys, FaultInjector.NONE);
+                        if (!fenced.blocked || !"TX_CONTROL_HEAD_MISSING".equals(fenced.reasonCode)
+                                || fenced.installation == null || !hmac.equals(fenced.installation.hmacKeyAlias)
+                                || !aead.equals(fenced.installation.aeadKeyAlias)) throw new IOException("P7_FRESH_AUTH_NOT_FENCED");
+                        File dest = generationDir(root, generation.generationId);
+                        if (lstatMode(dest) != 0 || !OsConstants.S_ISDIR(lstatMode(dest.getParentFile()))) {
+                            throw new IOException("P7_FRESH_AUTH_STAGE_INVALID");
+                        }
+                        Os.rename(source.getPath(), dest.getPath());
+                        fsyncDirectoryStrict(source.getParentFile());
+                        fsyncDirectoryStrict(dest.getParentFile());
+                        requireQaFreshGenerationFiles(root, generation);
+                        verifyGenerationMaterialsOnDisk(root, generation);
+                        byte[] aad = freshQaAuthAad(fenced.installation.installationId, generation.generationId, laneId);
+                        File auth = new File(dest, QA_FRESH_AUTH_FILE);
+                        if (lstatMode(auth) != 0) throw new IOException("P7_FRESH_AUTH_ARTIFACT_PRESENT");
+                        var encrypted = keys.aeadEncrypt(aead, verifier, aad);
+                        var frame = new JSONObject()
+                                .put("iv", Base64.encodeToString(encrypted.iv, Base64.NO_WRAP))
+                                .put("ciphertext", Base64.encodeToString(encrypted.ciphertext, Base64.NO_WRAP));
+                        writeAtomicDurableVerified(auth, frame.toString().getBytes(StandardCharsets.US_ASCII),
+                                "p7-fresh-auth", fences);
+                        byte[] readback = readQaFreshVerifier(auth, aead, aad, keys);
+                        try {
+                            if (!MessageDigest.isEqual(readback, verifier)) throw new IOException("P7_FRESH_AUTH_READBACK_MISMATCH");
+                        } finally { Arrays.fill(readback, (byte) 0); }
+                        current.run();
+                        return sha256Hex(readBoundedFile(auth, 2048));
+                    });
+            if (!finalState.initialized || finalState.blocked || finalState.headRecord == null
+                    || !generation.generationId.equals(finalState.headRecord.activeGenerationId)) {
+                throw new IOException("P7_FRESH_AUTH_NOT_READY");
+            }
+        }
+    }
+
+    /** Independent native readback of the detached enrolled slot; never authorizes live writers. */
+    static boolean verifyQaNativeFreshEnrollment(Context context, String laneId, char[] password) throws Exception {
+        File root = qaNativeFreshEnrollmentRoot(context, laneId);
+        if (!OsConstants.S_ISDIR(lstatMode(root))) return false;
+        var keys = AndroidKeyStoreBackend.INSTANCE;
+        try (StableControlLock ignored = acquireControlLock(root)) {
+            var state = probeLocked(context, root, keys, FaultInjector.NONE);
+            if (!state.initialized || state.blocked || !"READY".equals(state.recoveryAction)
+                    || state.installation == null || state.headRecord == null
+                    || !STATE_FINALIZED.equals(state.headRecord.state) || state.headRecord.sequence != 0L) return false;
+            String gen = state.headRecord.activeGenerationId;
+            String aead = defaultAeadAlias(context) + "-native-fresh-" + laneId;
+            if (!aead.equals(state.installation.aeadKeyAlias)
+                    || !(defaultHmacAlias(context) + "-native-fresh-" + laneId).equals(state.installation.hmacKeyAlias)) return false;
+            requireQaFreshGenerationFiles(root, state.headRecord.previousGeneration);
+            verifyGenerationMaterialsOnDisk(root, state.headRecord.previousGeneration);
+            byte[] plain = readQaFreshVerifier(new File(generationDir(root, gen), QA_FRESH_AUTH_FILE), aead,
+                    freshQaAuthAad(state.installation.installationId, gen, laneId), keys);
+            try { return KanataP7PersistedAuthProbe.verifyValue(new String(plain, StandardCharsets.US_ASCII), password); }
+            finally { Arrays.fill(plain, (byte) 0); }
+        }
+    }
+
+    private static void requireQaFreshGenerationFiles(File root, GenerationRegistration generation) throws Exception {
+        if (generation == null || generation.absent) throw new IOException("P7_FRESH_AUTH_GENERATION_MISSING");
+        File dir = generationDir(root, generation.generationId);
+        if (!OsConstants.S_ISDIR(lstatMode(dir.getParentFile())) || !OsConstants.S_ISDIR(lstatMode(dir))) {
+            throw new IOException("P7_FRESH_AUTH_GENERATION_MISSING");
+        }
+        for (File entry : new File[]{generationDbFile(root, generation.generationId),
+                generationEnvelopeFile(root, generation.generationId), generationManifestFile(root, generation.generationId)}) {
+            if (!OsConstants.S_ISREG(lstatMode(entry))) throw new IOException("P7_FRESH_AUTH_GENERATION_MISSING");
+        }
+    }
+
+    private static byte[] readQaFreshVerifier(File auth, String alias, byte[] aad, KeyBackend keys) throws Exception {
+        if (!OsConstants.S_ISREG(lstatMode(auth))) throw new IOException("P7_FRESH_AUTH_ARTIFACT_MISSING");
+        var frame = new JSONObject(new String(readBoundedFile(auth, 2048), StandardCharsets.US_ASCII));
+        if (frame.length() != 2) throw new IOException("P7_FRESH_AUTH_ARTIFACT_INVALID");
+        return keys.aeadDecrypt(alias, Base64.decode(frame.getString("iv"), Base64.NO_WRAP),
+                Base64.decode(frame.getString("ciphertext"), Base64.NO_WRAP), aad);
     }
 
     static boolean onlyVerifiedP7QaUninitializedRootEntries(File root) throws ErrnoException {
@@ -1411,7 +1558,7 @@ public final class KanataDurableTxControl {
             byte[] installEnvelope = buildAuthenticatedEnvelope(
                     kb, fi, hmacAlias, installationId, "installation", installCanonical);
             writeAtomicDurableVerified(installFile, installEnvelope, "installation", fi);
-            if (beforeGenesis != null) beforeGenesis.materialize();
+            String genesisInputDigest = beforeGenesis == null ? "" : beforeGenesis.materialize();
 
             String activeGenId = initialActiveGenerationId == null ? "" : initialActiveGenerationId;
             ControlRecord genesis = new ControlRecord(
@@ -1431,7 +1578,7 @@ public final class KanataDurableTxControl {
                     initialActiveGen,
                     null,
                     activeGenId,
-                    "",
+                    genesisInputDigest,
                     "",
                     "initialized",
                     nowMs,
@@ -3264,6 +3411,30 @@ public final class KanataDurableTxControl {
         } catch (Exception e) {
             return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
                     "TX_CONTROL_RECORD_CORRUPT", installation, null, legacy);
+        }
+
+        // A detached native-fresh QA genesis authenticates the exact sealed Auth frame.
+        // Existing control roots omit that digest and never enter this isolated branch.
+        if (controlRoot.getName().startsWith("p7-native-fresh-auth-")
+                || (headRecord.sequence == 0 && "genesis".equals(headRecord.kind)
+                    && !headRecord.inputDigest.isEmpty())) {
+            try {
+                String lane = controlRoot.getName().replaceFirst("^p7-native-fresh-auth-", "");
+                File expectedRoot = qaNativeFreshEnrollmentRoot(context, lane);
+                File frame = new File(generationDir(controlRoot, headRecord.activeGenerationId), QA_FRESH_AUTH_FILE);
+                if (!controlRoot.getAbsoluteFile().equals(expectedRoot)
+                        || !installation.aeadKeyAlias.equals(defaultAeadAlias(context) + "-native-fresh-" + lane)
+                        || !installation.hmacKeyAlias.equals(defaultHmacAlias(context) + "-native-fresh-" + lane)
+                        || headRecord.sequence != 0L || !"genesis".equals(headRecord.kind)
+                        || !headRecord.inputDigest.matches("[a-f0-9]{64}")
+                        || !OsConstants.S_ISREG(lstatMode(frame))
+                        || !headRecord.inputDigest.equals(sha256Hex(readBoundedFile(frame, 2048)))) {
+                    throw new IOException("P7_FRESH_AUTH_GENESIS_BINDING_INVALID");
+                }
+            } catch (Exception refused) {
+                return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
+                        "P7_FRESH_AUTH_GENESIS_BINDING_INVALID", installation, headRecord, legacy);
+            }
         }
 
         // Check legacy conflict vs new control state (H-05 / G-04).

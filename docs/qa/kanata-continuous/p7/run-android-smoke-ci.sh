@@ -6,7 +6,7 @@ set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REF:-} == refs/heads/Kanata &&
    ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
 
-[[ $# -eq 0 || ($# -eq 1 && (${1:-} == --read-query-100k || ${1:-} == --saf-output || ${1:-} == --saf-create-restore || ${1:-} == --saf-stock-open-restore || ${1:-} == --saf-stock-open-action || ${1:-} == --saf-open-cancel || ${1:-} == --native-rotation-abort || ${1:-} == --native-rotation-gate-restart || ${1:-} == --native-rotation-target || ${1:-} == --native-rotation-gate || ${1:-} == --native-first-run-absent || ${1:-} == --native-settings-rotation || ${1:-} == --native-reauth)) ]]
+[[ $# -eq 0 || ($# -eq 1 && (${1:-} == --read-query-100k || ${1:-} == --saf-output || ${1:-} == --saf-create-restore || ${1:-} == --saf-stock-open-restore || ${1:-} == --saf-stock-open-action || ${1:-} == --saf-open-cancel || ${1:-} == --native-rotation-abort || ${1:-} == --native-rotation-gate-restart || ${1:-} == --native-rotation-target || ${1:-} == --native-rotation-gate || ${1:-} == --native-first-run-absent || ${1:-} == --native-settings-rotation || ${1:-} == --native-fresh-enrollment || ${1:-} == --native-reauth)) ]]
 mode=${1:-}
 package=com.yubin.formyself.p7qa
 app=android/app/build/outputs/apk/debug/app-debug.apk
@@ -251,6 +251,11 @@ elif [[ "$mode" == --native-first-run-absent ]]; then
   run_instrumentation "$name" 1
   grep -Eq '^INSTRUMENTATION_STATUS: p7_replay_stage=SETTINGS_ROTATION_FIRST_UNLOCK_VAULT_(CATEGORY_DEFAULT_ONLY|PAIRED_DEFAULTS|RECORD_DEFAULT_ONLY|NEITHER)$' "$art/$name.txt"
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=SETTINGS_ROTATION_FIRST_RUN_VAULT_ABSENCE_PRESERVED' "$art/$name.txt"
+elif [[ "$mode" == --native-fresh-enrollment ]]; then
+  name='KanataP7NativeFreshEnrollmentUiTest#createsAndReopensSameDetachedAuthenticatedEnrollment'
+  run_instrumentation "$name" 1
+  grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_FRESH_AUTH_DETACHED_READY_READBACK' "$art/$name.txt"
+  grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_FRESH_AUTH_MISSING_REVISION_BLOCKED' "$art/$name.txt"
 elif [[ "$mode" == --native-settings-rotation ]]; then
   name='KanataP7CapacityOpenUiTest#nativeSettingsDialogRunsDurableRotationFixture'
   run_instrumentation "$name" 1

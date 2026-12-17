@@ -1,0 +1,21 @@
+name: P7 Android native fresh enrollment (detached)
+
+on:
+  push:
+    branches: [Kanata]
+    paths:
+      - '.github/workflows/p7-android-native-fresh-enrollment.yml'
+      - 'android/app/src/main/java/com/yubin/formyself/KanataDurableTxControl.java'
+      - 'docs/qa/kanata-continuous/p7/androidDebug/**/KanataP7NativeFreshEnrollmentRehearsal.java'
+      - 'docs/qa/kanata-continuous/p7/androidTest/**/KanataP7NativeFreshEnrollmentUiTest.java'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-fresh-enrollment:
+    if: github.ref == 'refs/heads/Kanata'
+    uses: ./.github/workflows/p7-android-smoke.yml
+    with:
+      native_fresh_enrollment: true
