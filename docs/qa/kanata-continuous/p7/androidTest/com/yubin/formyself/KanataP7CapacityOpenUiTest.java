@@ -1459,6 +1459,11 @@ public class KanataP7CapacityOpenUiTest {
                 submit.click();
                 return true;
                 """.formatted(password));
+            // Wait for the WebView to answer a read-only readiness check before issuing the single navigation tap.
+            awaitReadiness(scenario, "home navigation ready", """
+                const menu = document.querySelector('button[aria-label="打开导航菜单"]');
+                return Boolean(menu && visible(menu) && !menu.disabled);
+                """);
             awaitAction(scenario, "home navigation", """
                 const menu = document.querySelector('button[aria-label="打开导航菜单"]');
                 if (!menu || !visible(menu) || menu.disabled) return false;
@@ -1476,7 +1481,7 @@ public class KanataP7CapacityOpenUiTest {
                 entry.click();
                 return true;
                 """);
-            awaitAction(scenario, "ready empty SQLite view", """
+            awaitReadiness(scenario, "ready empty SQLite view", """
                 const view = document.querySelector('[data-test="kanata-p7-sqlite-view"][aria-busy=false]');
                 const state = view?.querySelector('[role=status]');
                 return Boolean(state && visible(state) && state.textContent.trim() === '新库中暂无世界。');
