@@ -5,6 +5,9 @@ on:
     branches: [Kanata]
     paths:
       - '.github/workflows/p7-android-native-fresh-enrollment.yml'
+      - 'docs/qa/kanata-continuous/p7/run-android-smoke-ci.sh'
+      - 'android/app/src/main/java/com/yubin/formyself/KanataDurableProtocolVersion.java'
+      - 'android/app/src/main/java/com/yubin/formyself/KanataP7CredentialEpochRef.java'
       - 'android/app/src/main/java/com/yubin/formyself/KanataDurableTxControl.java'
       - 'docs/qa/kanata-continuous/p7/androidDebug/**/KanataP7NativeFreshEnrollmentRehearsal.java'
       - 'docs/qa/kanata-continuous/p7/androidTest/**/KanataP7NativeFreshEnrollmentUiTest.java'
