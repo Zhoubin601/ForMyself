@@ -671,6 +671,8 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     const beforeVault = env.preferences.get(STORAGE_KEYS.passwordVault)
 
     const security = useSecuritySettings()
+    await security.triggerPasswordChange()
+    expect(security.isChangingPwd.value).toBe(true)
     security.oldPwdInput.value = 'Wrong-Old-Password'
     security.newPwdInput.value = NEW_PWD
     security.confirmNewPwdInput.value = NEW_PWD
@@ -746,6 +748,8 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
 
     // T04: Real session invalidation / expired revision during changeMasterPassword blocks mutation and keeps NEW_PWD intact!
     const security = useSecuritySettings()
+    await security.triggerPasswordChange()
+    expect(security.isChangingPwd.value).toBe(true)
     security.oldPwdInput.value = NEW_PWD
     security.newPwdInput.value = 'Another-New-Pwd-2028!'
     security.confirmNewPwdInput.value = 'Another-New-Pwd-2028!'

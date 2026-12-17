@@ -173,16 +173,49 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
                     prepared.datasetIdentity, countOwnedFixtureRows(db, rawKey), prepared.footerVerifiers.size());
             KanataDurableTxControl.sealGenerationDirectory(root, target, faults);
 
-            // PREPARED is not a decision. A fresh on-disk probe must still identify the previous library.
-            var gate = moveRestoreHead(app, root, initial, KanataDurableTxControl.STATE_GATE, "",
-                    prior, null, target.dbSha256Hex);
+            // Verify authoritative scope/materials before the native writer may prepare the detached root.
+            var initialHead = new KanataDurableTxControl.RotationHeadBinding(initial);
+            var verified = new KanataP7RestoreStageReview.VerifiedArtifact(
+                    prepared.stagingSha256Hex, Files.size(prepared.stagingDbFile.toPath()));
+            KanataP7BoundedDocumentInput.OwnerGuard ownedDetachedFixture = () -> {
+                if (!Files.isDirectory(root.toPath(), LinkOption.NOFOLLOW_LINKS)
+                        || Files.exists(authority, LinkOption.NOFOLLOW_LINKS)) {
+                    throw new IOException("P7_ISOLATED_RESTORE_OWNER_LOST");
+                }
+            };
+            assertThrows(IOException.class, () -> KanataP7RestorePrepareCoordinator.prepareIsolatedQa(
+                    app, KanataDurableTxControl.defaultControlRoot(app), initialHead, target, verified,
+                    ownedDetachedFixture));
+            assertThrows(IOException.class, () -> KanataP7RestorePrepareCoordinator.prepareIsolatedQa(
+                    app, root, initialHead, target, new KanataP7RestoreStageReview.VerifiedArtifact(
+                            verified.sha256(), verified.bytes() + 1), ownedDetachedFixture));
+            assertThrows(IOException.class, () -> KanataP7RestorePrepareCoordinator.prepareIsolatedQa(
+                    app, root, initialHead, target, verified, () -> { throw new IOException("revoked"); }));
+            // Even a symlink whose destination is the owned detached root cannot name it.
+            var alias = root.toPath().resolveSibling("p7-isolated-switch-"
+                    + java.util.UUID.randomUUID().toString().replace("-", ""));
+            Files.createSymbolicLink(alias, root.toPath());
+            try {
+                assertThrows(IOException.class, () -> KanataP7RestorePrepareCoordinator.prepareIsolatedQa(
+                        app, alias.toFile(), initialHead, target, verified, ownedDetachedFixture));
+            } finally {
+                Files.delete(alias);
+            }
+            initialHead.requireMatch(KanataDurableTxControl.probe(app, root, keys, faults).headRecord);
+
+            // Native durable preparation returns only after re-reading a fenced PREPARED HEAD.
+            var receipt = KanataP7RestorePrepareCoordinator.prepareIsolatedQa(
+                    app, root, initialHead, target, verified, ownedDetachedFixture);
             assertThrows(KanataDurableTxControl.TxControlException.class,
                     () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(app, root, keys, faults));
-            var ready = moveRestoreHead(app, root, gate, KanataDurableTxControl.STATE_PREPARED, "",
-                    prior, target, target.dbSha256Hex);
             var reopenedPrepared = KanataDurableTxControl.probe(app, root, keys, faults);
             assertTrue(reopenedPrepared.blocked);
-            assertEquals(ready.recordDigest, reopenedPrepared.headRecord.recordDigest);
+            assertEquals(receipt.headDigest(), reopenedPrepared.headRecord.recordDigest);
+            assertEquals(receipt.installationId(), reopenedPrepared.installation.installationId);
+            assertEquals(receipt.txnId(), reopenedPrepared.headRecord.txnId);
+            var stageMarker = new android.os.Bundle();
+            stageMarker.putString("p7_replay_stage", "P7_NATIVE_RESTORE_PREPARED_READBACK_NO_DECISION");
+            InstrumentationRegistry.getInstrumentation().sendStatus(2, stageMarker);
             assertEquals(prior.generationId, reopenedPrepared.headRecord.activeGenerationId);
             assertRestorePlan(reopenedPrepared, KanataP7RestoreRecoveryPlan.Phase.PREPARED_NO_TARGET_DECISION);
             assertFalse(Files.exists(authority, LinkOption.NOFOLLOW_LINKS));

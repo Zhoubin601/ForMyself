@@ -111,7 +111,7 @@ export function useSecuritySettings() {
       passwordChangeBusy.value = false
     }
   }
-  const unavailable = () => appAlert('当前存储环境暂不支持安全修改主密码。')
+  const unavailable = () => appAlert('当前存储环境暂不支持安全修改主密码，原密码未更改。')
   const startPasswordChange = biometric => withPasswordAction(async (route, current) => {
     if (route === SETTINGS_ROTATION_ROUTE.NATIVE) {
       clearPasswordInputs()
