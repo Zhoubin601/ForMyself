@@ -62,6 +62,7 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
     }
 
     @Test public void authenticatedPackageReopensDisposableSqlCipherDatabase() throws Exception {
+        verifyAuthenticatedInstallWithoutHeadRemainsFenced();
         var meta = metadata();
         byte[] input = fixture(meta);
         var staged = stage(input, meta);
@@ -75,6 +76,33 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
         assertRestoredRows(file, rawKey);
         staged.destroyStaging();
         assertFalse(file.exists());
+    }
+
+    private void verifyAuthenticatedInstallWithoutHeadRemainsFenced() throws Exception {
+        File root = Files.createDirectory(temp.resolve("enrollment-before-head")).toFile();
+        String suffix = java.util.UUID.randomUUID().toString().replace("-", "");
+        String hmac = "p7-qa-enroll-fault-hmac-" + suffix;
+        String aead = "p7-qa-enroll-fault-aead-" + suffix;
+        var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        var faults = new KanataDurableTxControl.FaultInjector() {
+            @Override public void beforeRename(String label) throws IOException {
+                if ("head".equals(label)) throw new IOException("P7_QA_INTERRUPT_BEFORE_HEAD");
+            }
+        };
+        try {
+            assertThrows(KanataDurableTxControl.TxControlException.class, () ->
+                    KanataDurableTxControl.initializeControlRoot(app, root, hmac, aead, "", null, keys, faults));
+            var blocked = KanataDurableTxControl.probe(app, root, keys, KanataDurableTxControl.FaultInjector.NONE);
+            assertTrue(blocked.blocked);
+            assertNotNull(blocked.installation);
+            assertNull(blocked.headRecord);
+            assertEquals("TX_CONTROL_HEAD_MISSING", blocked.reasonCode);
+            assertThrows(KanataDurableTxControl.TxControlException.class, () ->
+                    KanataDurableTxControl.assertOrdinaryWriteAllowed(app, root, keys,
+                            KanataDurableTxControl.FaultInjector.NONE));
+        } finally {
+            deleteFixtureAliases(hmac, aead);
+        }
     }
 
     @Test public void referenceRestoreReconcilesLostInstallReceiptAndReopens() throws Exception {

@@ -263,7 +263,9 @@ elif [[ "$mode" == --native-settings-rotation ]]; then
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=SETTINGS_ROTATION_OBSERVED_FIRST_UNLOCK_CATEGORY_ONLY' "$art/$name.txt"
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=SETTINGS_ROTATION_NATIVE_DIALOG_CATEGORY_ONLY_VERIFIED_FENCED' "$art/$name.txt"
 elif [[ "$mode" == --native-reauth ]]; then
-  run_instrumentation 'KanataP7CapacityOpenUiTest#observesLiveCapacityAndVerifiesSnapshotDuringSend' 1
+  name='KanataP7CapacityOpenUiTest#observesLiveCapacityAndVerifiesSnapshotDuringSend'
+  run_instrumentation "$name" 1
+  grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=FIRST_INSTALL_VERIFIED_EXISTING_LOCK_INODE_RETAINED' "$art/$name.txt"
   # Each drain permanently fences its isolated process. Only the exact p7qa app on
   # the checked emulator was installed above; never touch another app or device.
   for test in drainsBothLiveWriterGatesOnlyAfterReauthentication stoppingActivityDuringDrainRefusesCompletionWithoutChangingReady; do

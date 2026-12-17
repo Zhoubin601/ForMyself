@@ -8,10 +8,6 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.channels.FileLock;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
-import java.nio.file.NoSuchFileException;
-import java.nio.file.attribute.BasicFileAttributes;
 
 /** P7-only first-install coordinator. Not exposed to JavaScript. Never replaces a control root. */
 final class KanataP7FirstGenerationPublisher {
@@ -87,20 +83,17 @@ final class KanataP7FirstGenerationPublisher {
             KanataP7FirstGenerationStage.Staged staged = KanataP7FirstGenerationStage.build(context, freshHeader, kek);
             require(base.equals(staged.root.getCanonicalFile().getParentFile()), "P7_BOOTSTRAP_STAGE_REJECTED");
             KanataDurableTxControl.GenerationRegistration registration = staged.registration;
-            KanataDurableTxControl.AuthoritativeState state = KanataDurableTxControl.initializeControlRoot(
-                    context, staged.root, KanataDurableTxControl.defaultHmacAlias(context),
-                    KanataDurableTxControl.defaultAeadAlias(context), registration.generationId, registration, KEYS, NO_FAULTS);
-            verifyReady(state, registration);
             KanataP7FirstGenerationStage.verifySealedMaterial(staged.root, registration);
             KanataDurableTxControl.fsyncDirectoryStrict(staged.root);
-
             requireUninitialized(context, target);
             assertCurrent.run();
-            // Same private parent and filesystem. No REPLACE_EXISTING: refusal preserves any existing path.
-            Files.move(staged.root.toPath(), target.toPath());
-            KanataDurableTxControl.fsyncDirectoryStrict(base);
-            verifyReady(KanataDurableTxControl.probe(context, target, KEYS, NO_FAULTS), registration);
+            var state = KanataDurableTxControl.publishP7QaFirstGeneration(
+                    context, staged.root, registration, assertCurrent);
+            verifyReady(state, registration);
             KanataP7FirstGenerationStage.verifySealedMaterial(target, registration);
+            // This call owns the emptied stage; never scavenge a foreign or partial stage.
+            File moved = KanataDurableTxControl.generationDir(staged.root, registration.generationId);
+            if (moved.getParentFile().delete()) staged.root.delete();
             // Startup probed the missing root and left the live bridge closed. Reopen only for this verified generation.
             KanataSqlitePlugin.reopenAfterVerifiedFinalized(context, target, registration.generationId, KEYS);
         }
@@ -114,15 +107,11 @@ final class KanataP7FirstGenerationPublisher {
             case LEGACY_PRESENT -> throw new IllegalStateException("P7_BOOTSTRAP_OLD_STORAGE_PRESENT");
             case UNVERIFIED -> throw new IllegalStateException("P7_BOOTSTRAP_INVENTORY_UNVERIFIED");
         }
-        // Treat every existing type, including empty directories and symlinks, as a refusal.
-        try {
-            Files.readAttributes(root.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            throw new IllegalStateException("P7_BOOTSTRAP_ROOT_EXISTS");
-        } catch (NoSuchFileException expected) {
-            KanataDurableTxControl.AuthoritativeState state = KanataDurableTxControl.probe(context, root, KEYS, NO_FAULTS);
-            require(!state.initialized && !state.blocked && "UNINITIALIZED".equals(state.recoveryAction),
-                    "P7_BOOTSTRAP_STATE_UNKNOWN");
-        }
+        require(KanataDurableTxControl.onlyVerifiedP7QaUninitializedRootEntries(root),
+                "P7_BOOTSTRAP_ROOT_EXISTS");
+        KanataDurableTxControl.AuthoritativeState state = KanataDurableTxControl.probe(context, root, KEYS, NO_FAULTS);
+        require(!state.initialized && !state.blocked && "UNINITIALIZED".equals(state.recoveryAction),
+                "P7_BOOTSTRAP_STATE_UNKNOWN");
     }
 
     private static void verifyReady(KanataDurableTxControl.AuthoritativeState state,

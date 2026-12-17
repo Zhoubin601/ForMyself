@@ -1227,6 +1227,12 @@ public final class KanataDurableTxControl {
      * G-04 strict rule: NEVER silently re-initialize an already registered or partially damaged root!
      * Only allowed when neither installation.json nor head.json nor records/ entries exist.
      */
+    @FunctionalInterface
+    private interface BeforeGenesis {
+        void materialize() throws Exception;
+    }
+
+    /** Existing callers keep their original semantics and cannot register an enrollment callback. */
     public static AuthoritativeState initializeControlRoot(
             Context context,
             File controlRoot,
@@ -1236,6 +1242,118 @@ public final class KanataDurableTxControl {
             GenerationRegistration initialActiveGen,
             KeyBackend keyBackend,
             FaultInjector faults) throws TxControlException {
+        return initializeControlRootWithMaterial(context, controlRoot, hmacAlias, aeadAlias,
+                initialActiveGenerationId, initialActiveGen, keyBackend, faults, null);
+    }
+
+    /**
+     * Isolated QA first enrollment only. The stage is not a control authority and carries
+     * no installation key alias. Retain the actual target control.lock inode. Once an
+     * authenticated install record exists, any failure before HEAD is durably blocked.
+     * The ordinary package has no caller or permission to perform this transfer.
+     */
+    static AuthoritativeState publishP7QaFirstGeneration(Context context, File stage,
+            GenerationRegistration generation, Runnable assertCurrent) throws Exception {
+        if (context == null || stage == null || generation == null || generation.absent || assertCurrent == null
+                || context.isDeviceProtectedStorage()
+                || !KanataSqliteActivationPolicy.P7_PACKAGE_NAME.equals(BuildConfig.APPLICATION_ID)
+                || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
+                    BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, context.getPackageName())) {
+            throw new IOException("P7_BOOTSTRAP_IDENTITY_REJECTED");
+        }
+        File base = context.getNoBackupFilesDir().getCanonicalFile();
+        File target = defaultControlRoot(context);
+        if (!base.equals(stage.getParentFile().getCanonicalFile())
+                || !base.equals(target.getParentFile().getCanonicalFile())
+                || !stage.getName().matches("\\.kanata-p7-stage-[0-9]+")
+                || !stage.getCanonicalFile().equals(new File(base, stage.getName()))
+                || !OsConstants.S_ISDIR(lstatMode(stage))) throw new IOException("P7_BOOTSTRAP_STAGE_REJECTED");
+        File from = generationDir(stage, generation.generationId);
+        if (!OsConstants.S_ISDIR(lstatMode(from.getParentFile()))
+                || !OsConstants.S_ISDIR(lstatMode(from))) throw new IOException("P7_BOOTSTRAP_STAGE_REJECTED");
+        for (File material : new File[] { generationDbFile(stage, generation.generationId),
+                generationEnvelopeFile(stage, generation.generationId),
+                generationManifestFile(stage, generation.generationId) }) {
+            if (!OsConstants.S_ISREG(lstatMode(material))) throw new IOException("P7_BOOTSTRAP_STAGE_REJECTED");
+        }
+        verifyGenerationMaterialsOnDisk(stage, generation);
+        assertCurrent.run();
+
+        if (!onlyVerifiedP7QaUninitializedRootEntries(target)) throw new IOException("P7_BOOTSTRAP_ROOT_EXISTS");
+        try (StableControlLock rootLock = acquireControlLock(target)) {
+            if (!onlyVerifiedP7QaUninitializedRootEntries(target)) throw new IOException("P7_BOOTSTRAP_ROOT_EXISTS");
+            File targetLock = new File(target, LOCK_FILE_NAME);
+            Runnable requireCurrent = () -> {
+                assertCurrent.run();
+                try {
+                    var now = Os.lstat(targetLock.getPath());
+                    if (!OsConstants.S_ISREG(now.st_mode) || now.st_dev != rootLock.dev || now.st_ino != rootLock.ino) {
+                        throw new IllegalStateException("P7_BOOTSTRAP_LOCK_CHANGED");
+                    }
+                } catch (ErrnoException rejected) {
+                    throw new IllegalStateException("P7_BOOTSTRAP_LOCK_CHANGED", rejected);
+                }
+            };
+            requireCurrent.run();
+            FaultInjector publishGuard = new FaultInjector() {
+                @Override public void beforeRename(String label) {
+                    if ("installation".equals(label) || "head".equals(label)) requireCurrent.run();
+                }
+            };
+
+            var opened = initializeControlRootWithMaterial(context, target, defaultHmacAlias(context),
+                    defaultAeadAlias(context), generation.generationId, generation,
+                    AndroidKeyStoreBackend.INSTANCE, publishGuard, () -> {
+                        requireCurrent.run();
+                        var preHead = probeLocked(context, target, AndroidKeyStoreBackend.INSTANCE, FaultInjector.NONE);
+                        if (!preHead.blocked || !"TX_CONTROL_HEAD_MISSING".equals(preHead.reasonCode)) {
+                            throw new IOException("P7_BOOTSTRAP_PREHEAD_NOT_FENCED");
+                        }
+                        if (!preHead.legacyInventory.clean) throw new IOException("P7_BOOTSTRAP_OLD_STORAGE_PRESENT");
+                        File destination = generationDir(target, generation.generationId);
+                        if (lstatMode(destination) != 0 || !OsConstants.S_ISDIR(lstatMode(destination.getParentFile()))) {
+                            throw new IOException("P7_BOOTSTRAP_STAGE_REJECTED");
+                        }
+                        // Both directories are app-private children of the same checked no-backup root.
+                        // The stable writer lock excludes other eligible target publishers.
+                        Os.rename(from.getPath(), destination.getPath());
+                        fsyncDirectoryStrict(from.getParentFile());
+                        fsyncDirectoryStrict(destination.getParentFile());
+                        verifyGenerationMaterialsOnDisk(target, generation);
+                        requireCurrent.run();
+                    });
+            requireCurrent.run();
+            if (!opened.initialized || opened.blocked || !"READY".equals(opened.recoveryAction)
+                    || opened.headRecord == null || !generation.generationId.equals(opened.headRecord.activeGenerationId)) {
+                throw new IOException("P7_BOOTSTRAP_NOT_FINALIZED");
+            }
+            android.util.Log.w("KanataP7Install", "P7_FIRST_INSTALL_STABLE_LOCK_HEAD_LAST");
+            return opened;
+        }
+    }
+
+    static boolean onlyVerifiedP7QaUninitializedRootEntries(File root) throws ErrnoException {
+        int rootMode = lstatMode(root);
+        if (rootMode == 0) return true;
+        if (!OsConstants.S_ISDIR(rootMode)) return false;
+        String[] entries = root.list();
+        if (entries == null) return false;
+        for (String entry : entries) {
+            if (!LOCK_FILE_NAME.equals(entry)
+                    || !OsConstants.S_ISREG(lstatMode(new File(root, entry)))) return false;
+        }
+        return true;
+    }
+
+    private static AuthoritativeState initializeControlRootWithMaterial(
+            Context context,
+            File controlRoot,
+            String hmacAlias,
+            String aeadAlias,
+            String initialActiveGenerationId,
+            GenerationRegistration initialActiveGen,
+            KeyBackend keyBackend,
+            FaultInjector faults, BeforeGenesis beforeGenesis) throws TxControlException {
         FaultInjector fi = faults != null ? faults : FaultInjector.NONE;
         KeyBackend kb = keyBackend != null ? keyBackend : AndroidKeyStoreBackend.INSTANCE;
         try (StableControlLock ignored = acquireControlLock(controlRoot)) {
@@ -1279,6 +1397,7 @@ public final class KanataDurableTxControl {
             byte[] installEnvelope = buildAuthenticatedEnvelope(
                     kb, fi, hmacAlias, installationId, "installation", installCanonical);
             writeAtomicDurableVerified(installFile, installEnvelope, "installation", fi);
+            if (beforeGenesis != null) beforeGenesis.materialize();
 
             String activeGenId = initialActiveGenerationId == null ? "" : initialActiveGenerationId;
             ControlRecord genesis = new ControlRecord(
