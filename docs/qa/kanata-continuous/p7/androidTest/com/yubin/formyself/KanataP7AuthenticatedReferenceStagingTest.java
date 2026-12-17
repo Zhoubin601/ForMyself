@@ -184,6 +184,7 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
             assertTrue(reopenedPrepared.blocked);
             assertEquals(ready.recordDigest, reopenedPrepared.headRecord.recordDigest);
             assertEquals(prior.generationId, reopenedPrepared.headRecord.activeGenerationId);
+            assertRestorePlan(reopenedPrepared, KanataP7RestoreRecoveryPlan.Phase.PREPARED_NO_TARGET_DECISION);
             assertFalse(Files.exists(authority, LinkOption.NOFOLLOW_LINKS));
 
             String direction = chooseTarget ? KanataDurableTxControl.DIR_TARGET : KanataDurableTxControl.DIR_PREVIOUS;
@@ -226,6 +227,8 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
         assertNotNull(recovered.headRecord);
         assertEquals(decisionDigest, recovered.headRecord.recordDigest);
         assertEquals(direction, recovered.headRecord.decisionDirection);
+        assertRestorePlan(recovered, chooseTarget ? KanataP7RestoreRecoveryPlan.Phase.VERIFY_DECIDED_TARGET
+                : KanataP7RestoreRecoveryPlan.Phase.VERIFY_DECIDED_PREVIOUS);
         var prior = recovered.headRecord.previousGeneration;
         var chosen = chooseTarget ? recovered.headRecord.targetGeneration : prior;
         assertNotNull(chosen);
@@ -248,6 +251,8 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
                 direction, null, null, null);
         var finalProbe = KanataDurableTxControl.probe(app, root, keys, faults);
         assertEquals("READY", finalProbe.recoveryAction);
+        assertRestorePlan(finalProbe, chooseTarget ? KanataP7RestoreRecoveryPlan.Phase.RECHECK_FINALIZED_TARGET
+                : KanataP7RestoreRecoveryPlan.Phase.RECHECK_FINALIZED_PREVIOUS);
         assertEquals(finalRecord.recordDigest, finalProbe.headRecord.recordDigest);
         assertEquals(chosen.generationId, finalProbe.headRecord.activeGenerationId);
         KanataDurableTxControl.assertOrdinaryWriteAllowed(app, root, keys, faults);
@@ -342,6 +347,7 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
                 assertEquals(KanataDurableTxControl.DIR_NONE, observed.headRecord.decisionDirection);
                 assertEquals(observed.headRecord.previousGeneration.generationId, observed.headRecord.activeGenerationId);
                 assertNotEquals(observed.headRecord.targetGeneration.generationId, observed.headRecord.activeGenerationId);
+                assertRestorePlan(observed, KanataP7RestoreRecoveryPlan.Phase.PREPARED_NO_TARGET_DECISION);
                 assertThrows(KanataDurableTxControl.TxControlException.class,
                         () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(app, root.toFile(), keys, faults));
                 KanataP7IsolatedBootstrap.verifyGenerationReadback(root.toFile(), observed.headRecord.activeGenerationId,
@@ -371,6 +377,25 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
                 if (entries.findAny().isEmpty()) Files.delete(cold);
             }
         }
+    }
+
+    private static void assertRestorePlan(KanataDurableTxControl.AuthoritativeState observed,
+            KanataP7RestoreRecoveryPlan.Phase expected) {
+        var h = observed.headRecord;
+        assertEquals(expected, KanataP7RestoreRecoveryPlan.classify(observed, h.installationId, h.txnId,
+                h.ownerId, h.epoch, h.recordDigest));
+        assertEquals(KanataP7RestoreRecoveryPlan.Phase.REFUSE,
+                KanataP7RestoreRecoveryPlan.classify(observed, "unrelated-installation", h.txnId,
+                        h.ownerId, h.epoch, h.recordDigest));
+        assertEquals(KanataP7RestoreRecoveryPlan.Phase.REFUSE,
+                KanataP7RestoreRecoveryPlan.classify(observed, h.installationId, h.txnId,
+                        h.ownerId + "-other", h.epoch, h.recordDigest));
+        assertEquals(KanataP7RestoreRecoveryPlan.Phase.REFUSE,
+                KanataP7RestoreRecoveryPlan.classify(observed, h.installationId, h.txnId,
+                        h.ownerId, h.epoch + 1, h.recordDigest));
+        assertEquals(KanataP7RestoreRecoveryPlan.Phase.REFUSE,
+                KanataP7RestoreRecoveryPlan.classify(observed, h.installationId, h.txnId,
+                        h.ownerId, h.epoch, "0".repeat(64)));
     }
 
     private static long countOwnedFixtureRows(File dbFile, byte[] rawKey) {
@@ -426,8 +451,8 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
                 gate ? "p7-restore-instrumentation" : current.ownerId, current.epoch,
                 current.sequence, current.recordDigest, next, direction, false, current.preparedDigest,
                 prior, target, current.activeGenerationId, inputDigest, null, null,
-                gate ? "p7-isolated-reference-restore" : null,
-                gate ? "qa-fixture-only" : null, gate ? java.util.List.of("kanata-sqlite") : null, false, 0L,
+                gate ? KanataP7RestoreRecoveryPlan.KIND : null,
+                gate ? KanataP7RestoreRecoveryPlan.SCOPE : null, gate ? java.util.List.of("kanata-sqlite") : null, false, 0L,
                 KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE, KanataDurableTxControl.FaultInjector.NONE);
     }
 
