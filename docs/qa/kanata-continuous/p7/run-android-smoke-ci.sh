@@ -268,15 +268,22 @@ elif [[ "$mode" == --native-fresh-enrollment ]]; then
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_FRESH_AUTH_DETACHED_READY_READBACK' "$art/$name.txt"
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_FRESH_AUTH_MISSING_REVISION_BLOCKED' "$art/$name.txt"
   cp "$art/$name.txt" "$art/native-fresh-enrollment-missing-auth-control.txt"
+  # Each instrumentation invocation owns a new process. In particular, do not
+  # start the second enrollment while the negative control's runner is exiting.
+  stop_detached_test_process() {
+    local status pids
+    adb -s "$serial" shell am force-stop "$package" || return 1
+    status=0
+    pids=$(adb -s "$serial" shell pidof "$package") || status=$?
+    [[ $status == 1 && -z "$pids" ]]
+  }
+  stop_detached_test_process
   # Use another enrollment, not the negative-test fixture above.
   lane=$(tr -d '-' </proc/sys/kernel/random/uuid)
   [[ "$lane" =~ ^[a-f0-9]{32}$ ]]
   run_instrumentation "$name" 1 -e p7FreshColdLane "$lane"
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_FRESH_AUTH_WAITING_COLD_PROCESS' "$art/$name.txt"
-  adb -s "$serial" shell am force-stop "$package"
-  status=0
-  pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-  [[ $status == 1 && -z "$pids" ]]
+  stop_detached_test_process
   name='KanataP7NativeFreshEnrollmentUiTest#reauthenticatesSameDetachedEnrollmentInNewProcess'
   run_instrumentation "$name" 1 -e p7FreshColdLane "$lane"
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_FRESH_AUTH_COLD_PROCESS_PINNED_READBACK' "$art/$name.txt"
