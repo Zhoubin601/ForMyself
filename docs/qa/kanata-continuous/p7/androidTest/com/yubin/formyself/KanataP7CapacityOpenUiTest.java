@@ -2135,10 +2135,14 @@ public class KanataP7CapacityOpenUiTest {
             assertEquals("READY", previous.recoveryAction);
             var vaultBinding = coldCheckpoint ? KanataP7TestPreviousVault.seed(ctx, root, fixturePassword) : null;
             java.util.concurrent.CompletableFuture<Boolean> drain;
+            var checkpointReceipt = new AtomicReference<KanataSqlitePlugin.P7RotationGateCheckpoint>();
             try (var heldWriter = KanataDurableWriterCoordinator.acquireCredentialLease(
                     ctx, root, "p7-qa-drain-held-credential")) {
-                drain = persistGate ? plugin.beginP7SyntheticRotationGate(host, offer, key, auth)
-                    : plugin.rehearseP7MaintenanceDrain(host, offer, key, auth);
+                drain = persistGate ? plugin.beginP7SyntheticRotationGateCheckpoint(host, offer, key, auth)
+                    .thenApply(receipt -> {
+                        checkpointReceipt.set(receipt);
+                        return receipt != null;
+                    }) : plugin.rehearseP7MaintenanceDrain(host, offer, key, auth);
                 long until = android.os.SystemClock.elapsedRealtime() + 5000;
                 while (KanataDurableWriterCoordinator.getAdmissionState()
                         == KanataDurableWriterCoordinator.AdmissionState.OPEN
@@ -2165,6 +2169,11 @@ public class KanataP7CapacityOpenUiTest {
                     KanataDurableTxControl.FaultInjector.NONE);
             assertTrue("Current persisted Auth remains unchanged", auth.stillCurrent());
             if (persistGate && !stopDuringDrain) {
+                var receipt = checkpointReceipt.get();
+                assertNotNull("Expected a native, authenticated GATE checkpoint", receipt);
+                receipt.requireStillPublished(after);
+                assertThrows(java.io.IOException.class, () -> receipt.requireStillPublished(previous));
+                runReplayStage("SETTINGS_ROTATION_GATE_NATIVE_CHECKPOINT_VERIFIED");
                 assertEquals("BLOCKED_ABORT_GATE", after.recoveryAction);
                 assertTrue(after.blocked);
                 assertEquals(KanataDurableTxControl.STATE_GATE, after.headRecord.state);
@@ -2181,9 +2190,9 @@ public class KanataP7CapacityOpenUiTest {
                     try (var raw = new java.io.FileOutputStream(checkpoint);
                          var out = new java.io.DataOutputStream(raw)) {
                         out.writeInt(android.os.Process.myPid());
-                        out.writeLong(after.headRecord.sequence);
-                        out.writeUTF(after.headRecord.recordDigest);
-                        out.writeUTF(after.headRecord.activeGenerationId);
+                        out.writeLong(receipt.binding().sequence);
+                        out.writeUTF(receipt.binding().recordDigest);
+                        out.writeUTF(receipt.previousGenerationId());
                         KanataP7TestPreviousVault.writeBinding(out, vaultBinding);
                         out.flush();
                         raw.getFD().sync();

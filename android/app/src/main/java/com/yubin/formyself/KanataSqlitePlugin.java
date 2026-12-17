@@ -2475,19 +2475,78 @@ public final class KanataSqlitePlugin extends Plugin {
     CompletableFuture<Boolean> rehearseP7MaintenanceDrain(MainActivity host,
             KanataP7CredentialBridgeAssembly.Offer offer, byte[] candidate,
             KanataP7PersistedAuthProbe.VerifiedSlotObservation auth) {
-        return finishP7Maintenance(host, offer, candidate, auth, false);
+        return finishP7Maintenance(host, offer, candidate, auth, null);
     }
 
     /** Isolated native-only start. Writes only GATE, not a new credential or a write capability. */
     CompletableFuture<Boolean> beginP7SyntheticRotationGate(MainActivity host,
             KanataP7CredentialBridgeAssembly.Offer offer, byte[] candidate,
             KanataP7PersistedAuthProbe.VerifiedSlotObservation auth) {
-        return finishP7Maintenance(host, offer, candidate, auth, true);
+        return beginP7SyntheticRotationGateCheckpoint(host, offer, candidate, auth)
+                .thenApply(java.util.Objects::nonNull);
+    }
+
+    /**
+     * Prepare boundary for the native Settings rotation runner. A checkpoint is
+     * returned only after the old credential, both writer fences, durable GATE
+     * publication and authenticated readback pass. Null means no confirmed
+     * checkpoint (the caller must not infer no mutation and retry blindly).
+     * This worker remains locked to the exact isolated Android identity.
+     */
+    CompletableFuture<P7RotationGateCheckpoint> beginP7SyntheticRotationGateCheckpoint(MainActivity host,
+            KanataP7CredentialBridgeAssembly.Offer offer, byte[] candidate,
+            KanataP7PersistedAuthProbe.VerifiedSlotObservation auth) {
+        var verified = new AtomicReference<P7RotationGateCheckpoint>();
+        return finishP7Maintenance(host, offer, candidate, auth, verified)
+                .thenApply(ok -> Boolean.TRUE.equals(ok) ? verified.get() : null);
+    }
+
+    /** Evidence of a fenced GATE, not a write lease, password result or permission to decide. */
+    static final class P7RotationGateCheckpoint {
+        private final KanataDurableTxControl.RotationHeadBinding binding;
+        private final String installationId;
+        private final String previousGenerationId;
+
+        private P7RotationGateCheckpoint(KanataDurableTxControl.ControlRecord publication) {
+            this.binding = new KanataDurableTxControl.RotationHeadBinding(publication);
+            this.installationId = publication.installationId;
+            this.previousGenerationId = publication.activeGenerationId;
+        }
+
+        KanataDurableTxControl.RotationHeadBinding binding() { return binding; }
+        String previousGenerationId() { return previousGenerationId; }
+
+        void requireStillPublished(KanataDurableTxControl.AuthoritativeState observed)
+                throws IOException, KanataDurableTxControl.TxControlException {
+            if (observed == null || !observed.initialized || !observed.blocked
+                    || !"BLOCKED_ABORT_GATE".equals(observed.recoveryAction)
+                    || observed.installation == null || !installationId.equals(observed.installation.installationId)
+                    || observed.legacyInventory == null || !observed.legacyInventory.clean
+                    || observed.headRecord == null) {
+                throw new IOException("P7_ROTATION_GATE_READBACK_UNCONFIRMED");
+            }
+            var head = observed.headRecord;
+            binding.requireMatch(head);
+            if (!installationId.equals(head.installationId) || !previousGenerationId.equals(head.activeGenerationId)
+                    || !KanataDurableTxControl.STATE_GATE.equals(head.state)
+                    || !KanataDurableTxControl.DIR_NONE.equals(head.decisionDirection) || head.abortOnly
+                    || !KanataDurableTxControl.ROTATION_TX_KIND.equals(head.kind)
+                    || !KanataDurableTxControl.ROTATION_TX_SCOPE.equals(head.scope)
+                    || !java.util.List.of("auth", "passwords", "kanata-sqlite").equals(head.participants)
+                    || head.previousGeneration == null || head.previousGeneration.absent
+                    || !previousGenerationId.equals(head.previousGeneration.generationId)
+                    || head.targetGeneration != null || !head.payloadId.isEmpty()
+                    || head.inputDigest == null || !head.inputDigest.matches("[a-f0-9]{64}")) {
+                throw new IOException("P7_ROTATION_GATE_READBACK_UNCONFIRMED");
+            }
+        }
     }
 
     private CompletableFuture<Boolean> finishP7Maintenance(MainActivity host,
             KanataP7CredentialBridgeAssembly.Offer offer, byte[] candidate,
-            KanataP7PersistedAuthProbe.VerifiedSlotObservation auth, boolean persistGate) {
+            KanataP7PersistedAuthProbe.VerifiedSlotObservation auth,
+            AtomicReference<P7RotationGateCheckpoint> checkpoint) {
+        boolean persistGate = checkpoint != null;
         if (!p7WorkerHostCurrent(host) || !hasP7ProofPurpose(offer, "rotation-prepare") || auth == null
                 || candidate == null || candidate.length != 32) {
             return CompletableFuture.completedFuture(false);
@@ -2596,10 +2655,18 @@ public final class KanataSqlitePlugin extends Plugin {
                             oldCredentials, "", "", KanataDurableTxControl.ROTATION_TX_KIND,
                             KanataDurableTxControl.ROTATION_TX_SCOPE, java.util.List.of("auth", "passwords", "kanata-sqlite"),
                             false, 0L, keys, publicationGuard);
-                    return KanataDurableTxControl.STATE_GATE.equals(gate.state);
+                    var receipt = new P7RotationGateCheckpoint(gate);
+                    // Same stable control lock as publication, before exposing any checkpoint.
+                    receipt.requireStillPublished(KanataDurableTxControl.probe(
+                            appContext, source.root(), keys, KanataDurableTxControl.FaultInjector.NONE));
+                    if (!p7MaintenanceHostFenced(host, lifecycle, auth)
+                            || !oldCredentials.equals(KanataP7PreviousCredentialBinding.capture(
+                                    appContext, installationId, txnId))) return false;
+                    checkpoint.set(receipt);
+                    return true;
                 }
             } catch (Exception | LinkageError refused) {
-                return false; // Do not reopen a partially drained process.
+                return false; // Do not reopen a partially drained or unconfirmed process.
             }
         });
     }
