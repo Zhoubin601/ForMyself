@@ -120,8 +120,8 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
         var meta = metadata();
         var prepared = stage(fixture(meta), meta);
         try {
-            proveIsolatedRestoreDirection(app, prepared, true);
-            proveIsolatedRestoreDirection(app, prepared, false);
+            proveIsolatedRestoreDirection(app, prepared, true, null);
+            proveIsolatedRestoreDirection(app, prepared, false, null);
         } finally {
             prepared.destroyStaging();
         }
@@ -131,18 +131,17 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
     // Only the test makes decisions on independently keyed, private cache control roots.
     // No live installation, process-wide writer admission, product API or bridge is involved.
     private void proveIsolatedRestoreDirection(Context app,
-            KanataM6StagingRestoreEngine.PreparedStagingArtifact prepared, boolean chooseTarget) throws Exception {
+            KanataM6StagingRestoreEngine.PreparedStagingArtifact prepared, boolean chooseTarget, Path cold) throws Exception {
         String suffix = java.util.UUID.randomUUID().toString().replace("-", "");
-        var root = Files.createDirectory(temp.resolve("p7-isolated-switch-" + suffix)).toFile();
+        var root = Files.createDirectory((cold == null ? temp : cold).resolve("p7-isolated-switch-" + suffix)).toFile();
         assertFalse(root.getCanonicalFile().toPath().startsWith(authority.toFile().getCanonicalFile().toPath()));
         var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
         var faults = KanataDurableTxControl.FaultInjector.NONE;
         String hmac = "p7-qa-restore-hmac-" + suffix;
         String aead = "p7-qa-restore-aead-" + suffix;
-        byte[] priorSecret = new byte[32];
-        byte[] targetKek = new byte[32];
-        new SecureRandom().nextBytes(priorSecret);
-        new SecureRandom().nextBytes(targetKek);
+        byte[] priorSecret = fixtureSecret("previous", suffix, cold != null);
+        byte[] targetKek = fixtureSecret("target", suffix, cold != null);
+        boolean retainedForCold = false;
         try {
             var catalog = KanataP7IsolatedBootstrap.NormalCatalog.loadFromAssets(app);
             var seed = new KanataP7IsolatedBootstrap.FixtureSeed("p7-prior-" + suffix, "world-" + suffix,
@@ -189,48 +188,150 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
             var chosen = chooseTarget ? target : prior;
             var decision = moveRestoreHead(app, root, reopenedPrepared.headRecord, KanataDurableTxControl.STATE_DECISION,
                     direction, null, null, null);
-            // Simulate losing the caller's callback at DECISION: independently re-read the authenticated head.
-            var recovered = KanataDurableTxControl.probe(app, root, keys, faults);
-            assertTrue(recovered.blocked);
-            assertEquals(decision.recordDigest, recovered.headRecord.recordDigest);
-            assertEquals(direction, recovered.headRecord.decisionDirection);
-            String otherDirection = chooseTarget ? KanataDurableTxControl.DIR_PREVIOUS : KanataDurableTxControl.DIR_TARGET;
-            assertEquals("CAS_DIRECTION_IRREVERSIBLE",
-                    assertThrows(KanataDurableTxControl.TxControlException.class,
-                            () -> moveRestoreHead(app, root, recovered.headRecord, KanataDurableTxControl.STATE_DECISION,
-                                    otherDirection, null, null, null)).code);
-            assertEquals(recovered.headRecord.recordDigest,
-                    KanataDurableTxControl.probe(app, root, keys, faults).headRecord.recordDigest);
-            assertEquals(chosen.generationId, recovered.headRecord.activeGenerationId);
-            assertThrows(KanataDurableTxControl.TxControlException.class,
-                    () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(app, root, keys, faults));
-            assertThrows(KanataDurableTxControl.TxControlException.class,
-                    () -> KanataDurableTxControl.assertDecisionGenerationVerified(app, root, recovered.headRecord, keys));
-            verifyChosenRestoreRows(root, chosen.generationId, targetKek, priorSecret, catalog, seed, chooseTarget);
-            KanataDurableTxControl.recordDecisionGenerationVerified(app, root, recovered.headRecord, chosen, keys);
-            KanataDurableTxControl.assertDecisionGenerationVerified(app, root, recovered.headRecord, keys);
-            var finalRecord = moveRestoreHead(app, root, recovered.headRecord, KanataDurableTxControl.STATE_FINALIZED,
-                    direction, null, null, null);
-            var finalProbe = KanataDurableTxControl.probe(app, root, keys, faults);
-            assertEquals("READY", finalProbe.recoveryAction);
-            assertEquals(finalRecord.recordDigest, finalProbe.headRecord.recordDigest);
-            assertEquals(chosen.generationId, finalProbe.headRecord.activeGenerationId);
-            KanataDurableTxControl.assertOrdinaryWriteAllowed(app, root, keys, faults);
-            verifyChosenRestoreRows(root, finalProbe.headRecord.activeGenerationId, targetKek, priorSecret,
-                    catalog, seed, chooseTarget);
-            // Old materials are retained in this trial regardless of the selected direction.
-            KanataDurableTxControl.verifyGenerationMaterialsOnDisk(root, prior);
-            var marker = new android.os.Bundle();
-            marker.putString("p7_replay_stage", chooseTarget ? "ISOLATED_RESTORE_TARGET_READY_READBACK"
-                    : "ISOLATED_RESTORE_PREVIOUS_READY_READBACK");
-            InstrumentationRegistry.getInstrumentation().sendStatus(2, marker);
+            if (cold != null) {
+                // Process boundary checkpoint contains only synthetic fixture identifiers, digest, and PID.
+                try (var stream = new java.io.FileOutputStream(cold.resolve(checkpointName(chooseTarget)).toFile());
+                     var record = new java.io.DataOutputStream(stream)) {
+                    record.writeInt(android.os.Process.myPid());
+                    record.writeUTF(suffix);
+                    record.writeUTF(decision.recordDigest);
+                    record.flush();
+                    stream.getFD().sync();
+                }
+                KanataDurableTxControl.fsyncDirectoryStrict(cold.toFile());
+                retainedForCold = true;
+                return;
+            }
+
+            finishIsolatedRestore(app, root, decision.recordDigest, priorSecret, targetKek, catalog, seed,
+                    chooseTarget, false);
         } finally {
             Arrays.fill(priorSecret, (byte) 0);
             Arrays.fill(targetKek, (byte) 0);
-            var store = java.security.KeyStore.getInstance("AndroidKeyStore");
-            store.load(null);
-            store.deleteEntry(hmac);
-            store.deleteEntry(aead);
+            if (!retainedForCold) deleteFixtureAliases(hmac, aead);
+        }
+    }
+
+    private static void finishIsolatedRestore(Context app, File root, String decisionDigest, byte[] priorSecret,
+            byte[] targetKek, KanataP7IsolatedBootstrap.NormalCatalog catalog, KanataP7IsolatedBootstrap.FixtureSeed seed,
+            boolean chooseTarget, boolean cold) throws Exception {
+        var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        var faults = KanataDurableTxControl.FaultInjector.NONE;
+        String direction = chooseTarget ? KanataDurableTxControl.DIR_TARGET : KanataDurableTxControl.DIR_PREVIOUS;
+        var recovered = KanataDurableTxControl.probe(app, root, keys, faults);
+        assertTrue(recovered.blocked);
+        assertNotNull(recovered.headRecord);
+        assertEquals(decisionDigest, recovered.headRecord.recordDigest);
+        assertEquals(direction, recovered.headRecord.decisionDirection);
+        var prior = recovered.headRecord.previousGeneration;
+        var chosen = chooseTarget ? recovered.headRecord.targetGeneration : prior;
+        assertNotNull(chosen);
+        assertEquals(chosen.generationId, recovered.headRecord.activeGenerationId);
+        String otherDirection = chooseTarget ? KanataDurableTxControl.DIR_PREVIOUS : KanataDurableTxControl.DIR_TARGET;
+        assertEquals("CAS_DIRECTION_IRREVERSIBLE",
+                assertThrows(KanataDurableTxControl.TxControlException.class,
+                        () -> moveRestoreHead(app, root, recovered.headRecord, KanataDurableTxControl.STATE_DECISION,
+                                otherDirection, null, null, null)).code);
+        assertEquals(recovered.headRecord.recordDigest,
+                KanataDurableTxControl.probe(app, root, keys, faults).headRecord.recordDigest);
+        assertThrows(KanataDurableTxControl.TxControlException.class,
+                () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(app, root, keys, faults));
+        assertThrows(KanataDurableTxControl.TxControlException.class,
+                () -> KanataDurableTxControl.assertDecisionGenerationVerified(app, root, recovered.headRecord, keys));
+        verifyChosenRestoreRows(root, chosen.generationId, targetKek, priorSecret, catalog, seed, chooseTarget);
+        KanataDurableTxControl.recordDecisionGenerationVerified(app, root, recovered.headRecord, chosen, keys);
+        KanataDurableTxControl.assertDecisionGenerationVerified(app, root, recovered.headRecord, keys);
+        var finalRecord = moveRestoreHead(app, root, recovered.headRecord, KanataDurableTxControl.STATE_FINALIZED,
+                direction, null, null, null);
+        var finalProbe = KanataDurableTxControl.probe(app, root, keys, faults);
+        assertEquals("READY", finalProbe.recoveryAction);
+        assertEquals(finalRecord.recordDigest, finalProbe.headRecord.recordDigest);
+        assertEquals(chosen.generationId, finalProbe.headRecord.activeGenerationId);
+        KanataDurableTxControl.assertOrdinaryWriteAllowed(app, root, keys, faults);
+        verifyChosenRestoreRows(root, finalProbe.headRecord.activeGenerationId, targetKek, priorSecret,
+                catalog, seed, chooseTarget);
+        KanataDurableTxControl.verifyGenerationMaterialsOnDisk(root, prior);
+        var marker = new android.os.Bundle();
+        marker.putString("p7_replay_stage", (cold ? "COLD_" : "") + (chooseTarget
+                ? "ISOLATED_RESTORE_TARGET_READY_READBACK" : "ISOLATED_RESTORE_PREVIOUS_READY_READBACK"));
+        InstrumentationRegistry.getInstrumentation().sendStatus(2, marker);
+    }
+
+    private static String checkpointName(boolean target) { return target ? "target.checkpoint" : "previous.checkpoint"; }
+
+    private static byte[] fixtureSecret(String role, String suffix, boolean cold) throws Exception {
+        if (cold) {
+            // Test-only keys are derived from public fixture identifiers, never from an account or device credential.
+            return MessageDigest.getInstance("SHA-256").digest(
+                    ("kanata-p7-isolated-process-fixture/" + role + "/" + suffix).getBytes(StandardCharsets.US_ASCII));
+        }
+        byte[] key = new byte[32];
+        new SecureRandom().nextBytes(key);
+        return key;
+    }
+
+    private static void deleteFixtureAliases(String hmac, String aead) throws Exception {
+        var store = java.security.KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        store.deleteEntry(hmac);
+        store.deleteEntry(aead);
+    }
+
+    static Path coldWorkDirectory(Context app) throws Exception {
+        assertTrue(KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(
+                BuildConfig.DEBUG, BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, app.getPackageName()));
+        assertFalse(Files.exists(KanataDurableTxControl.defaultControlRoot(app).toPath(), LinkOption.NOFOLLOW_LINKS));
+        return app.getCacheDir().getCanonicalFile().toPath().resolve("p7-reference-cold-restore");
+    }
+
+    void prepareAcrossProcessRestart(Context app) throws Exception {
+        Path cold = Files.createDirectory(coldWorkDirectory(app));
+        var meta = metadata();
+        var staged = stage(fixture(meta), meta);
+        try {
+            proveIsolatedRestoreDirection(app, staged, true, cold);
+            proveIsolatedRestoreDirection(app, staged, false, cold);
+        } finally {
+            staged.destroyStaging();
+        }
+    }
+
+    static void resumeAcrossProcessRestart(Context app, boolean target) throws Exception {
+        Path cold = coldWorkDirectory(app);
+        assertTrue(Files.isDirectory(cold, LinkOption.NOFOLLOW_LINKS));
+        Path checkpoint = cold.resolve(checkpointName(target));
+        assertTrue(Files.isRegularFile(checkpoint, LinkOption.NOFOLLOW_LINKS));
+        String suffix;
+        String digest;
+        try (var stream = new java.io.DataInputStream(Files.newInputStream(checkpoint, LinkOption.NOFOLLOW_LINKS))) {
+            assertNotEquals("Expected a different OS process", stream.readInt(), android.os.Process.myPid());
+            suffix = stream.readUTF();
+            digest = stream.readUTF();
+            assertEquals(-1, stream.read());
+        }
+        assertTrue(suffix.matches("[a-f0-9]{32}"));
+        assertTrue(digest.matches("[a-f0-9]{64}"));
+        Path root = cold.resolve("p7-isolated-switch-" + suffix);
+        assertTrue(Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS));
+        var catalog = KanataP7IsolatedBootstrap.NormalCatalog.loadFromAssets(app);
+        var seed = new KanataP7IsolatedBootstrap.FixtureSeed("p7-prior-" + suffix, "world-" + suffix,
+                "Previous fixture world", "identity-" + suffix, "Previous fixture identity", 1734192000000L);
+        byte[] priorSecret = fixtureSecret("previous", suffix, true);
+        byte[] targetKek = fixtureSecret("target", suffix, true);
+        try {
+            finishIsolatedRestore(app, root.toFile(), digest, priorSecret, targetKek, catalog, seed, target, true);
+            assertFalse(Files.exists(KanataDurableTxControl.defaultControlRoot(app).toPath(), LinkOption.NOFOLLOW_LINKS));
+        } finally {
+            Arrays.fill(priorSecret, (byte) 0);
+            Arrays.fill(targetKek, (byte) 0);
+            deleteFixtureAliases("p7-qa-restore-hmac-" + suffix, "p7-qa-restore-aead-" + suffix);
+            try (var walk = Files.walk(root)) {
+                for (Path entry : walk.sorted(Comparator.reverseOrder()).toArray(Path[]::new)) Files.delete(entry);
+            }
+            Files.delete(checkpoint);
+            try (var entries = Files.list(cold)) {
+                if (entries.findAny().isEmpty()) Files.delete(cold);
+            }
         }
     }
 
@@ -262,6 +363,7 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
             KanataP7IsolatedBootstrap.verifyGenerationReadback(root, generation, priorSecret, catalog, seed);
             return;
         }
+        System.loadLibrary("sqlcipher");
         var envelope = new android.util.AtomicFile(KanataDurableTxControl.generationEnvelopeFile(root, generation));
         byte[] reopenedDek = KanataKeyEnvelope.unwrap(targetKek, KanataKeyEnvelope.readHeader(envelope));
         byte[] raw = null;
