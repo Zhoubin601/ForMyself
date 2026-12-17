@@ -35,14 +35,18 @@ final class KanataP7MainHostPickerCancel implements DefaultLifecycleObserver {
     }
 
     static KanataP7MainHostPickerCancel launch(MainActivity host) {
-        return launch(host, false);
+        return launch(host, false, false);
     }
 
     static KanataP7MainHostPickerCancel launchForFixture(MainActivity host) {
-        return launch(host, true);
+        return launch(host, true, true);
     }
 
-    private static KanataP7MainHostPickerCancel launch(MainActivity host, boolean selectionAllowed) {
+    static KanataP7MainHostPickerCancel launchSettingsNoRead(MainActivity host) {
+        return launch(host, false, true);
+    }
+
+    private static KanataP7MainHostPickerCancel launch(MainActivity host, boolean selectionAllowed, boolean showDownloads) {
         if (Looper.myLooper() != Looper.getMainLooper()
                 || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
                     BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, host.getPackageName())
@@ -51,7 +55,7 @@ final class KanataP7MainHostPickerCancel implements DefaultLifecycleObserver {
         }
         var intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        if (selectionAllowed) intent.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+        if (showDownloads) intent.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
                 android.provider.DocumentsContract.buildRootUri("com.android.providers.downloads.documents", "downloads"));
         var resolved = host.getPackageManager().resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY);
         if (resolved == null || !KanataP7SafDocumentsUiHost.isDocumentsUiPackage(resolved.activityInfo.packageName)

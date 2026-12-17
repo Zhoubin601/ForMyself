@@ -1889,22 +1889,72 @@ public class KanataP7CapacityOpenUiTest {
         awaitSettingsRestoreOutcome(scenario, "verified");
         before.requireMatch(readSettingsControlHead(scenario));
         runReplayStage("SETTINGS_RESTORE_NATIVE_VERIFIED_READ_ONLY");
-        awaitAction(scenario, "tap Settings test system picker", """
-            const button = document.querySelector('[data-test="p7-check-system-picker"]');
-            if (!button || !visible(button) || button.disabled) return false;
-            button.click();
-            return true;
-            """);
-        assertTrue("System picker test requires a new native confirmation",
-                useNativeRestoreDialog(instrumentation, fixturePassword));
-        assertTrue("System picker was not opened by the actual Settings button",
-                awaitSystemPicker(instrumentation, "com.android.documentsui", 8000L)
-                    || awaitSystemPicker(instrumentation, "com.google.android.documentsui", 2000L));
-        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
-        assertFalse(awaitSystemPicker(instrumentation, "com.android.documentsui", 300L));
-        assertFalse(awaitSystemPicker(instrumentation, "com.google.android.documentsui", 300L));
-        before.requireMatch(readSettingsControlHead(scenario));
-        runReplayStage("SETTINGS_RESTORE_SYSTEM_PICKER_CANCEL_NO_WRITE");
+        verifySettingsDiscardsSyntheticDocument(scenario, fixturePassword, before);
+    }
+
+    private static void verifySettingsDiscardsSyntheticDocument(ActivityScenario<MainActivity> scenario,
+            String password, KanataDurableTxControl.RotationHeadBinding before) throws Exception {
+        var instrument = InstrumentationRegistry.getInstrumentation();
+        var resolver = instrument.getTargetContext().getContentResolver();
+        String title = "p7-no-read-" + UUID.randomUUID() + ".kpb1";
+        var entry = new android.content.ContentValues();
+        entry.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, title);
+        entry.put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
+        entry.put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/");
+        entry.put(android.provider.MediaStore.Downloads.IS_PENDING, 1);
+        var seed = resolver.insert(android.provider.MediaStore.Downloads.getContentUri(
+                android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY), entry);
+        assertNotNull(seed);
+        var ui = instrument.getUiAutomation();
+        var service = ui.getServiceInfo();
+        int priorFlags = service.flags;
+        try {
+            try (var out = resolver.openOutputStream(seed, "w")) {
+                assertNotNull(out);
+                out.write("deliberately not a backup; no bytes should be parsed".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            }
+            var published = new android.content.ContentValues();
+            published.put(android.provider.MediaStore.Downloads.IS_PENDING, 0);
+            assertEquals(1, resolver.update(seed, published, null, null));
+            awaitAction(scenario, "tap Settings no-read picker and observe fixed result", """
+                const button = document.querySelector('[data-test="p7-check-system-picker"]');
+                const cap = window.Capacitor;
+                if (!button || !visible(button) || button.disabled || typeof cap?.nativePromise !== 'function') return false;
+                const native = cap.nativePromise;
+                cap.nativePromise = function(plugin, method, args) {
+                    const result = native.call(this, plugin, method, args);
+                    if (plugin === 'KanataP7RestorePreview' && method === 'checkSystemPicker') {
+                        cap.nativePromise = native;
+                        result.then(value => {
+                            window.__p7SettingsPickerDiscarded = (Object.keys(value ?? {}).sort().join(',') === 'canCommit,state'
+                                && value.canCommit === false && value.state === 'PICKER_SELECTION_DISCARDED');
+                        }).catch(() => { window.__p7SettingsPickerDiscarded = false; });
+                    }
+                    return result;
+                };
+                button.click();
+                return true;
+                """);
+            assertTrue("Actual no-read Settings picker requires fresh native confirmation", useNativeRestoreDialog(instrument, password));
+            String browser = awaitSystemPicker(instrument, "com.android.documentsui", 6000L) ? "com.android.documentsui"
+                    : awaitSystemPicker(instrument, "com.google.android.documentsui", 4000L) ? "com.google.android.documentsui" : null;
+            assertNotNull("System picker didn't appear", browser);
+            service.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+            ui.setServiceInfo(service);
+            KanataP7SyntheticSafStockOpenActionTest.activateExactDocumentOnce(ui, browser, "Downloads", title);
+            awaitReadiness(scenario, "selected document result exposes only discarded status", """
+                return window.__p7SettingsPickerDiscarded === true;
+                """);
+            before.requireMatch(readSettingsControlHead(scenario));
+            runReplayStage("SETTINGS_RESTORE_SELECTED_DOCUMENT_DISCARDED_NO_WRITE");
+        } finally {
+            try {
+                service.flags = priorFlags;
+                ui.setServiceInfo(service);
+            } finally {
+                resolver.delete(seed, null, null);
+            }
+        }
     }
 
     private static KanataDurableTxControl.ControlRecord readSettingsControlHead(
