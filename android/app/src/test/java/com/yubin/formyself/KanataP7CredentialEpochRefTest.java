@@ -1,6 +1,8 @@
 package com.yubin.formyself;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.assertThrows;
 
 import java.nio.charset.StandardCharsets;
@@ -32,6 +34,24 @@ public final class KanataP7CredentialEpochRefTest {
                 .replace(Long.toString(Long.MAX_VALUE), "9223372036854775808").getBytes(StandardCharsets.US_ASCII);
         assertThrows(IllegalArgumentException.class,
                 () -> KanataP7CredentialEpochRef.decodeBound(overflow, install, Long.MAX_VALUE, generation));
+    }
+
+    @Test public void requiresExactBoundedFrameAndAuthenticatedContext() {
+        byte[] immutableFixture = new byte[] {97, 98, 99};
+        byte[] ref = KanataP7CredentialEpochRef.encode("install-1", 42, "gen-7",
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assertTrue(KanataP7CredentialEpochRef.matchesBoundEncryptedFrame(
+                ref, "install-1", 42, "gen-7", immutableFixture, 3));
+        assertFalse(KanataP7CredentialEpochRef.matchesBoundEncryptedFrame(
+                ref, "install-1", 43, "gen-7", immutableFixture, 3));
+        assertFalse(KanataP7CredentialEpochRef.matchesBoundEncryptedFrame(
+                ref, "install-1", 42, "gen-7", immutableFixture, 2));
+        assertFalse(KanataP7CredentialEpochRef.matchesBoundEncryptedFrame(
+                ref, "install-1", 42, "gen-7", null, 3));
+        assertFalse(KanataP7CredentialEpochRef.matchesBoundEncryptedFrame(
+                ref, "install-1", 42, "gen-7", new byte[] {97, 98, 100}, 3));
+        assertFalse(KanataP7CredentialEpochRef.matchesBoundEncryptedFrame(
+                null, "install-1", 42, "gen-7", immutableFixture, 3));
     }
 
     @Test public void refusesMissingUnknownAndNoncanonical() {

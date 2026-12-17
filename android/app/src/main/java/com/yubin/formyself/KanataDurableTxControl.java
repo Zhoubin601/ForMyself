@@ -3541,7 +3541,8 @@ public final class KanataDurableTxControl {
                         || headRecord.sequence != 0L || !"genesis".equals(headRecord.kind)
                         || !headRecord.inputDigest.matches("[a-f0-9]{64}")
                         || !OsConstants.S_ISREG(lstatMode(frame))
-                        || !headRecord.inputDigest.equals(sha256Hex(readBoundedFile(frame, 2048)))) {
+                        || !KanataP7CredentialEpochRef.matchesEncryptedFrameDigest(
+                                headRecord.inputDigest, readBoundedFile(frame, 2048), 2048)) {
                     throw new IOException("P7_FRESH_AUTH_GENESIS_BINDING_INVALID");
                 }
             } catch (Exception refused) {
