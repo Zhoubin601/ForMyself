@@ -1526,39 +1526,50 @@ public final class KanataSqlitePlugin extends Plugin {
                 require(!pending.create() && verifiedTarget.authoritative(), "STATE_UNKNOWN");
             }
             byte[] kek = new byte[32];
-            byte[] dek = null;
             try {
                 KanataKeyEnvelope.decodeKek(call.getString("kek"), kek);
                 call.getData().remove("kek");
-                AdmissionManager.ConnectionLease connLease =
-                        ADMISSION.tryRegisterConnectionLease(opLease.acquiredBarrierEpoch);
-                require(connLease != null, "ADMISSION_CLOSED");
-                connectionLease = connLease;
-                activeTarget = verifiedTarget;
-                if (pending.create()) {
-                    if (!verifiedTarget.rootDir().mkdirs() && !verifiedTarget.rootDir().isDirectory()) throw new IOException();
-                    KanataKeyEnvelope.writeVerified(marker(), new byte[] { 1 });
-                    dek = KanataKeyEnvelope.create(verifiedTarget.env(), pending.header(), kek);
-                } else dek = KanataKeyEnvelope.unwrap(kek, pending.header());
-                rawKey = KanataKeyEnvelope.rawSqlCipherKey(dek);
-                openStorage(pending.create());
-                require(ADMISSION.isStillOpenForEpoch(opLease.acquiredBarrierEpoch), "ADMISSION_CLOSED");
-                front(requestedEpoch, "LEASE_REVOKED");
-                creating = pending.create();
-                owner = new Owner(pending.identity(), requestedEpoch, UUID.randomUUID().toString());
-                if (BuildConfig.KANATA_P7_SYNTHETIC && isP7ExactIsolatedIdentity()) {
-                    p7VerifiedConnectionThread = Thread.currentThread();
-                }
-                return new JSObject().put("lease", owner.lease())
+                var opened = openVerifiedConnection(pending, verifiedTarget, requestedEpoch, opLease, kek);
+                return new JSObject().put("lease", opened.lease())
                     .put("activeGenerationId", verifiedTarget.activeGenerationId());
             } catch (Exception | LinkageError failure) {
                 closeStorage();
                 throw failure;
             } finally {
                 Arrays.fill(kek, (byte) 0);
-                if (dek != null) Arrays.fill(dek, (byte) 0);
             }
         });
+    }
+
+    // Only on the existing worker, after the challenge and inventory checks above.
+    // The caller owns the KEK and must wipe it and close incomplete storage on failure.
+    private Owner openVerifiedConnection(Challenge pending, StorageTarget verifiedTarget, long requestedEpoch,
+            AdmissionManager.OperationLease opLease, byte[] kek) throws Exception {
+        byte[] dek = null;
+        try {
+            AdmissionManager.ConnectionLease connLease =
+                    ADMISSION.tryRegisterConnectionLease(opLease.acquiredBarrierEpoch);
+            require(connLease != null, "ADMISSION_CLOSED");
+            connectionLease = connLease;
+            activeTarget = verifiedTarget;
+            if (pending.create()) {
+                if (!verifiedTarget.rootDir().mkdirs() && !verifiedTarget.rootDir().isDirectory()) throw new IOException();
+                KanataKeyEnvelope.writeVerified(marker(), new byte[] { 1 });
+                dek = KanataKeyEnvelope.create(verifiedTarget.env(), pending.header(), kek);
+            } else dek = KanataKeyEnvelope.unwrap(kek, pending.header());
+            rawKey = KanataKeyEnvelope.rawSqlCipherKey(dek);
+            openStorage(pending.create());
+            require(ADMISSION.isStillOpenForEpoch(opLease.acquiredBarrierEpoch), "ADMISSION_CLOSED");
+            front(requestedEpoch, "LEASE_REVOKED");
+            creating = pending.create();
+            owner = new Owner(pending.identity(), requestedEpoch, UUID.randomUUID().toString());
+            if (BuildConfig.KANATA_P7_SYNTHETIC && isP7ExactIsolatedIdentity()) {
+                p7VerifiedConnectionThread = Thread.currentThread();
+            }
+            return owner;
+        } finally {
+            if (dek != null) Arrays.fill(dek, (byte) 0);
+        }
     }
 
     private void openStorage(boolean create) {
