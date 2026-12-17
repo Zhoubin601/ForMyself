@@ -1784,6 +1784,7 @@ public class KanataP7CapacityOpenUiTest {
                                                 stageSource, observed, SystemClock.elapsedRealtime()));
                                         assertFalse(review.takeForReview(receipt.reviewId(), reviewScope,
                                                 stageSource, observed, SystemClock.elapsedRealtime()));
+                                        return true; // Explicit test consent for this single owned detached generation.
                                     });
                         } finally {
                             review.revoke();

@@ -133,9 +133,30 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
     private void proveIsolatedRestoreDirection(Context app,
             KanataM6StagingRestoreEngine.PreparedStagingArtifact prepared, boolean chooseTarget, Path cold,
             boolean stopBeforeDecision) throws Exception {
+        var verified = new KanataP7RestoreStageReview.VerifiedArtifact(
+                prepared.stagingSha256Hex, Files.size(prepared.stagingDbFile.toPath()));
+        runDetachedRestoreDirection(app, temp, authority, dek, rawKey, prepared, verified,
+                () -> {
+                    if (Files.exists(authority, LinkOption.NOFOLLOW_LINKS)) {
+                        throw new IOException("P7_ISOLATED_RESTORE_OWNER_LOST");
+                    }
+                }, chooseTarget, cold, stopBeforeDecision);
+    }
+
+    private static void runDetachedRestoreDirection(Context app, Path isolatedBase, Path authority,
+            byte[] dek, byte[] rawKey, KanataM6StagingRestoreEngine.PreparedStagingArtifact prepared,
+            KanataP7RestoreStageReview.VerifiedArtifact verified,
+            KanataP7BoundedDocumentInput.OwnerGuard actualOwner,
+            boolean chooseTarget, Path cold, boolean stopBeforeDecision) throws Exception {
         assertFalse(stopBeforeDecision && (cold == null || chooseTarget));
+        actualOwner.assertCurrent();
+        var source = prepared.stagingDbFile.toPath();
+        assertTrue(Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS));
+        assertTrue(source.toRealPath().startsWith(isolatedBase.toRealPath()));
+        assertEquals(verified.sha256(), prepared.stagingSha256Hex);
+        assertEquals(verified.bytes(), Files.size(source));
         String suffix = java.util.UUID.randomUUID().toString().replace("-", "");
-        var root = Files.createDirectory((cold == null ? temp : cold).resolve("p7-isolated-switch-" + suffix)).toFile();
+        var root = Files.createDirectory((cold == null ? isolatedBase : cold).resolve("p7-isolated-switch-" + suffix)).toFile();
         assertFalse(root.getCanonicalFile().toPath().startsWith(authority.toFile().getCanonicalFile().toPath()));
         var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
         var faults = KanataDurableTxControl.FaultInjector.NONE;
@@ -158,7 +179,9 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
             Files.createDirectory(restoredDir.toPath());
             var db = KanataDurableTxControl.generationDbFile(root, id);
             var envelope = KanataDurableTxControl.generationEnvelopeFile(root, id);
-            Files.copy(prepared.stagingDbFile.toPath(), db.toPath());
+            actualOwner.assertCurrent();
+            Files.copy(source, db.toPath());
+            assertEquals(verified.bytes(), Files.size(db.toPath()));
             byte[] wrapped = KanataKeyEnvelope.rewrap(new android.util.AtomicFile(envelope),
                     KanataKeyEnvelope.newHeader(), dek, targetKek);
             try {
@@ -166,7 +189,7 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
             } finally {
                 Arrays.fill(wrapped, (byte) 0);
             }
-            assertEquals(prepared.stagingSha256Hex, KanataDurableTxControl.sha256FileHex(db));
+            assertEquals(verified.sha256(), KanataDurableTxControl.sha256FileHex(db));
             var target = new KanataDurableTxControl.GenerationRegistration(id, false, "generations/" + id,
                     prepared.stagingSha256Hex, KanataDurableTxControl.sha256FileHex(envelope),
                     catalog.computeSchemaFingerprintHex(), prior.cipherProfile, prior.kekBindingDomain,
@@ -175,11 +198,9 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
 
             // Verify authoritative scope/materials before the native writer may prepare the detached root.
             var initialHead = new KanataDurableTxControl.RotationHeadBinding(initial);
-            var verified = new KanataP7RestoreStageReview.VerifiedArtifact(
-                    prepared.stagingSha256Hex, Files.size(prepared.stagingDbFile.toPath()));
             KanataP7BoundedDocumentInput.OwnerGuard ownedDetachedFixture = () -> {
-                if (!Files.isDirectory(root.toPath(), LinkOption.NOFOLLOW_LINKS)
-                        || Files.exists(authority, LinkOption.NOFOLLOW_LINKS)) {
+                actualOwner.assertCurrent();
+                if (!Files.isDirectory(root.toPath(), LinkOption.NOFOLLOW_LINKS)) {
                     throw new IOException("P7_ISOLATED_RESTORE_OWNER_LOST");
                 }
             };
@@ -218,7 +239,7 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
             InstrumentationRegistry.getInstrumentation().sendStatus(2, stageMarker);
             assertEquals(prior.generationId, reopenedPrepared.headRecord.activeGenerationId);
             assertRestorePlan(reopenedPrepared, KanataP7RestoreRecoveryPlan.Phase.PREPARED_NO_TARGET_DECISION);
-            assertFalse(Files.exists(authority, LinkOption.NOFOLLOW_LINKS));
+            ownedDetachedFixture.assertCurrent();
 
             var boundary = reopenedPrepared.headRecord;
             if (!stopBeforeDecision) {
@@ -263,7 +284,8 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
             }
 
             finishIsolatedRestore(app, root, boundary.recordDigest, priorSecret, targetKek, catalog, seed,
-                    chooseTarget, false);
+                    chooseTarget, false, ownedDetachedFixture);
+            ownedDetachedFixture.assertCurrent();
         } finally {
             Arrays.fill(priorSecret, (byte) 0);
             Arrays.fill(targetKek, (byte) 0);
@@ -274,6 +296,18 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
     private static void finishIsolatedRestore(Context app, File root, String decisionDigest, byte[] priorSecret,
             byte[] targetKek, KanataP7IsolatedBootstrap.NormalCatalog catalog, KanataP7IsolatedBootstrap.FixtureSeed seed,
             boolean chooseTarget, boolean cold) throws Exception {
+        finishIsolatedRestore(app, root, decisionDigest, priorSecret, targetKek, catalog, seed, chooseTarget, cold,
+                () -> {
+                    if (Files.exists(KanataDurableTxControl.defaultControlRoot(app).toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                        throw new IOException("P7_ISOLATED_RESTORE_OWNER_LOST");
+                    }
+                });
+    }
+
+    private static void finishIsolatedRestore(Context app, File root, String decisionDigest, byte[] priorSecret,
+            byte[] targetKek, KanataP7IsolatedBootstrap.NormalCatalog catalog, KanataP7IsolatedBootstrap.FixtureSeed seed,
+            boolean chooseTarget, boolean cold, KanataP7BoundedDocumentInput.OwnerGuard actualOwner) throws Exception {
+        actualOwner.assertCurrent();
         var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
         var faults = KanataDurableTxControl.FaultInjector.NONE;
         String direction = chooseTarget ? KanataDurableTxControl.DIR_TARGET : KanataDurableTxControl.DIR_PREVIOUS;
@@ -301,8 +335,8 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
                 () -> KanataDurableTxControl.assertDecisionGenerationVerified(app, root, recovered.headRecord, keys));
         var decisionHead = new KanataDurableTxControl.RotationHeadBinding(recovered.headRecord);
         KanataP7BoundedDocumentInput.OwnerGuard currentDetached = () -> {
-            if (!Files.isDirectory(root.toPath(), LinkOption.NOFOLLOW_LINKS)
-                    || Files.exists(KanataDurableTxControl.defaultControlRoot(app).toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            actualOwner.assertCurrent();
+            if (!Files.isDirectory(root.toPath(), LinkOption.NOFOLLOW_LINKS)) {
                 throw new IOException("P7_ISOLATED_RESTORE_OWNER_LOST");
             }
         };
@@ -310,6 +344,7 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
                 () -> KanataP7RestoreDecisionCoordinator.finalizeVerifiedIsolatedQa(app, root, decisionHead, currentDetached));
         decisionHead.requireMatch(KanataDurableTxControl.probe(app, root, keys, faults).headRecord);
         verifyChosenRestoreRows(root, chosen.generationId, targetKek, priorSecret, catalog, seed, chooseTarget);
+        currentDetached.assertCurrent();
         KanataDurableTxControl.recordDecisionGenerationVerified(app, root, recovered.headRecord, chosen, keys);
         KanataDurableTxControl.assertDecisionGenerationVerified(app, root, recovered.headRecord, keys);
         var finalRecord = KanataP7RestoreDecisionCoordinator.finalizeVerifiedIsolatedQa(
@@ -324,6 +359,7 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
         verifyChosenRestoreRows(root, finalProbe.headRecord.activeGenerationId, targetKek, priorSecret,
                 catalog, seed, chooseTarget);
         KanataDurableTxControl.verifyGenerationMaterialsOnDisk(root, prior);
+        actualOwner.assertCurrent();
         var marker = new android.os.Bundle();
         marker.putString("p7_replay_stage", (cold ? "COLD_" : "") + (chooseTarget
                 ? "ISOLATED_RESTORE_TARGET_READY_READBACK" : "ISOLATED_RESTORE_PREVIOUS_READY_READBACK"));
@@ -630,12 +666,12 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
 
     @FunctionalInterface
     interface LiveStageObserver {
-        void observe(KanataP7RestoreSourceSeal.Fingerprint source,
+        boolean confirmDetachedTargetAfterReview(KanataP7RestoreSourceSeal.Fingerprint source,
                 KanataP7RestoreStageReview.VerifiedArtifact verified,
                 KanataP7RestoreStageReview.VerifiedArtifact independentlyObserved) throws Exception;
     }
 
-    /** Separate live-owner probe; never opens/destinations within the active installation. */
+    /** Settings-owned test only: completes the explicitly confirmed staged generation in a detached root. */
     static void verifyLiveOwnerIsolatedFixture(Context app, Context fixture, byte[] encrypted,
             KanataP7BoundedDocumentInput.OwnerGuard liveOwner, LiveStageObserver observer) throws Exception {
         assertEquals("com.yubin.formyself.p7qa", app.getPackageName());
@@ -657,7 +693,7 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
         var cache = app.getCacheDir().getCanonicalFile().toPath();
         var controlPath = authority.getCanonicalFile().toPath();
         assertFalse(cache.startsWith(controlPath) || controlPath.startsWith(cache));
-        Path root = Files.createTempDirectory(cache, "p7-live-proof-isolated-");
+        Path root = Files.createTempDirectory(cache, "p7-reference-stage-");
         byte[] dek = new byte[32];
         byte[] raw = null;
         try {
@@ -685,8 +721,23 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
                             KanataM6SchemeCExporter.computeFileSha256Hex(prepared.stagingDbFile),
                             Files.size(prepared.stagingDbFile.toPath()));
                     assertEquals(verified, reread);
-                    observer.observe(bounded.finish(), verified, reread);
-                    liveOwner.assertCurrent();
+                    assertTrue("Detached target requires explicit test confirmation after exact stage review",
+                            observer.confirmDetachedTargetAfterReview(bounded.finish(), verified, reread));
+                    var activeOwner = (KanataP7BoundedDocumentInput.OwnerGuard) () -> {
+                        liveOwner.assertCurrent();
+                        try {
+                            exactHead.requireMatch(KanataDurableTxControl.probe(app, authority, keys, faults).headRecord);
+                        } catch (Exception failure) {
+                            throw new IOException("P7_SETTINGS_ACTIVE_HEAD_CHANGED", failure);
+                        }
+                        liveOwner.assertCurrent();
+                    };
+                    runDetachedRestoreDirection(app, root, controlPath, dek, raw, prepared, verified,
+                            activeOwner, true, null, false);
+                    activeOwner.assertCurrent();
+                    var integrated = new android.os.Bundle();
+                    integrated.putString("p7_replay_stage", "SETTINGS_RESTORE_OWNED_STAGE_DETACHED_TARGET_READY_READBACK");
+                    InstrumentationRegistry.getInstrumentation().sendStatus(2, integrated);
                 } finally {
                     prepared.destroyStaging();
                 }
