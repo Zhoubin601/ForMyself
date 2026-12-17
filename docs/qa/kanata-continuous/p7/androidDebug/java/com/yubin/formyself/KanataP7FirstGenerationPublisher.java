@@ -28,14 +28,26 @@ final class KanataP7FirstGenerationPublisher {
      * A persistent backup, any other refusal, or a stale host still fails closed.
      */
     static boolean canInitializeAfterPreferencesSettle(Context context, Runnable requireCurrent) throws InterruptedException {
-        for (int attempt = 0; attempt < 3; attempt++) {
+        // Auth's SharedPreferences.apply() can resolve before the atomic preferences file settles.
+        // This is a QA-only, read-only wait. All durable predicates are observed again, and no
+        // backup is ever removed or treated as clean just because its time budget expires.
+        final long deadline = android.os.SystemClock.elapsedRealtime() + 1_800L;
+        while (true) {
             requireCurrent.run();
             String issue = observeInitialState(context);
-            if (issue == null) return true;
-            if (!"P7_BOOTSTRAP_PREFS_BACKUP_PRESENT".equals(issue) || attempt == 2) return false;
-            Thread.sleep(120L);
+            if (issue == null) {
+                requireCurrent.run();
+                android.util.Log.w("KanataP7Install", "P7_BOOTSTRAP_ELIGIBILITY_VERIFIED");
+                return true;
+            }
+            if (!"P7_BOOTSTRAP_PREFS_BACKUP_PRESENT".equals(issue)) return false;
+            long remaining = deadline - android.os.SystemClock.elapsedRealtime();
+            if (remaining <= 0L) {
+                android.util.Log.w("KanataP7Install", "P7_BOOTSTRAP_PREFS_REMAINED_BUSY");
+                return false;
+            }
+            Thread.sleep(Math.min(120L, remaining));
         }
-        return false;
     }
 
     private static String observeInitialState(Context context) {
