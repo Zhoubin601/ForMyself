@@ -3,8 +3,8 @@ param([Parameter(Mandatory = $true)][string]$ArtifactZip)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted'
-        -or $env:RUNNER_OS -ne 'Windows' -or !$env:RUNNER_TEMP) {
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+        $env:RUNNER_OS -ne 'Windows' -or !$env:RUNNER_TEMP) {
     throw 'The fake-adb rehearsal is only for disposable GitHub-hosted Windows CI.'
 }
 $scratch = Join-Path $env:RUNNER_TEMP ('p7-arm-rehearsal-' + [Guid]::NewGuid().ToString('N'))
