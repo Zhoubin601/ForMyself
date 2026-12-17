@@ -4,7 +4,10 @@ import { createFullBackupRuntime } from '../../application/fullBackupRuntime.js'
 import { backupFailureGuidance } from '../../application/backupErrors.js'
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { resolveKanataChatEntryIdentity } from '../../platform/runtime/kanataEntryIdentity.js'
-import { PORTABLE_SETTINGS_ROUTE, resolvePortableSettingsRoute } from '../../application/kanataP7RestorePreviewSettings.js'
+import {
+  PORTABLE_SETTINGS_ROUTE, PORTABLE_SETTINGS_SELECTION,
+  resolvePortableSettingsRoute, runPortableSettingsSelection,
+} from '../../application/kanataP7RestorePreviewSettings.js'
 import { getCurrentInstance, onBeforeUnmount, ref, watch } from 'vue'
 import { subscribeBackupCapabilityResume } from '../../platform/runtime/backupCapabilityProbe.js'
 import { createKanataPortableRestoreRuntime } from '../../application/kanataPortableRestoreRuntime.js'
@@ -131,7 +134,9 @@ export function useBackupSettings() {
     }
   })
 
+  let portableEntryDisposed = false
   const cleanupPortableRestore = () => {
+    portableEntryDisposed = true
     stopSectionWatch()
     unsubscribeCapabilityResume()
     portableBackupPassword.value = ''
@@ -153,23 +158,33 @@ export function useBackupSettings() {
   let checkingPortableEntry = false
   const isAndroidPortableEntry = () =>
     Capacitor.getPlatform() === 'android' && Capacitor.isNativePlatform()
-  const checkAndroidPortableEntry = readPreview => resolvePortableSettingsRoute({
+  const androidPortableDependencies = {
     readIdentity: resolveKanataChatEntryIdentity,
-    readPreview,
     isPreviewRegistered: () => Capacitor.isPluginAvailable('KanataP7RestorePreview'),
     probe: () => P7RestorePreview.probe(),
+  }
+  const checkAndroidPortableEntry = readPreview => resolvePortableSettingsRoute({
+    ...androidPortableDependencies, readPreview,
   })
   const triggerPortableFileSelect = async () => {
     if (portableRestoreState.busy || checkingPortableEntry) return
     if (isAndroidPortableEntry()) {
       checkingPortableEntry = true
       try {
-        const route = await checkAndroidPortableEntry(true)
-        if (route !== PORTABLE_SETTINGS_ROUTE.LEGACY) {
-          const text = route === PORTABLE_SETTINGS_ROUTE.NATIVE_AUTH_REQUIRED
-            ? '隔离恢复预检：当前库已验证。后续需在原生界面重新认证，本次不会选档或切换活动库。'
-            : '当前环境无法开始隔离恢复，未选档，也未更改活动库。'
-          void appAlert(text)
+        const session = authStore.sessionRevision
+        const isCurrent = () => !portableEntryDisposed && session === authStore.sessionRevision
+        const selection = await runPortableSettingsSelection({
+          ...androidPortableDependencies,
+          checkSystemPicker: () => P7RestorePreview.checkSystemPicker(),
+          isCurrent,
+        })
+        if (!isCurrent()) return
+        if (selection !== PORTABLE_SETTINGS_SELECTION.LEGACY) {
+          if (selection === PORTABLE_SETTINGS_SELECTION.PICKER_SELECTION_DISCARDED) {
+            void appAlert('原生选档已结束。此预检未读取所选文件，也未更改活动库。')
+          } else if (selection === PORTABLE_SETTINGS_SELECTION.BLOCKED) {
+            void appAlert('原生恢复预检不可用或未完成，未更改活动库。')
+          }
           return
         }
       } finally {

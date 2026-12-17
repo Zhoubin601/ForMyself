@@ -2,7 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   PORTABLE_SETTINGS_ROUTE as route,
+  PORTABLE_SETTINGS_SELECTION as selection,
   resolvePortableSettingsRoute,
+  runPortableSettingsSelection,
 } from '../src/application/kanataP7RestorePreviewSettings.js'
 
 const exact = { status: 'p7-unavailable', platform: 'android', packageId: 'com.yubin.formyself.p7qa', isP7Qa: true }
@@ -47,4 +49,60 @@ test('Settings refuses unknown, malformed or misleading package and a timed-out 
   assert.equal(await resolvePortableSettingsRoute(options({
     readIdentity: () => Promise.reject(new Error('unavailable')),
   })), route.BLOCKED)
+})
+
+test('Settings native picker runs once with no browser input after exact native proof', async () => {
+  for (const state of [selection.PICKER_CANCELLED_READ_ONLY, selection.PICKER_SELECTION_DISCARDED]) {
+    const order = []
+    const result = await runPortableSettingsSelection(options({
+      isCurrent: () => true,
+      probe: () => { order.push('probe'); return success },
+      checkSystemPicker: (...args) => {
+        assert.deepEqual(args, [])
+        order.push('native-picker')
+        return { state, canCommit: false }
+      },
+    }))
+    assert.equal(result, state)
+    assert.deepEqual(order, ['probe', 'native-picker'])
+  }
+})
+
+test('Settings never falls through from a native error or invalid result into legacy', async () => {
+  for (const native of [
+    () => null,
+    () => { throw new Error('native unavailable') },
+    () => ({ state: 'UNAVAILABLE', canCommit: false }),
+    () => ({ state: selection.LEGACY, canCommit: false }),
+    () => ({ state: selection.PICKER_SELECTION_DISCARDED, canCommit: true }),
+    () => ({ state: selection.PICKER_SELECTION_DISCARDED, canCommit: false, uri: 'unexpected' }),
+  ]) {
+    assert.equal(await runPortableSettingsSelection(options({
+      isCurrent: () => true, checkSystemPicker: native,
+    })), selection.BLOCKED)
+  }
+})
+
+test('Settings preserves legacy only for confirmed legacy and does not launch native on stale or unknown scope', async () => {
+  const never = () => assert.fail('native picker must not launch')
+  assert.equal(await runPortableSettingsSelection(options({
+    readIdentity: () => legacy, isCurrent: () => true, checkSystemPicker: never,
+  })), selection.LEGACY)
+  for (const extra of [
+    { readIdentity: () => null, isCurrent: () => true },
+    { isPreviewRegistered: () => false, isCurrent: () => true },
+    { isCurrent: () => false },
+  ]) {
+    assert.equal(await runPortableSettingsSelection(options({
+      ...extra, checkSystemPicker: never,
+    })), selection.BLOCKED)
+  }
+  let current = true
+  assert.equal(await runPortableSettingsSelection(options({
+    isCurrent: () => current,
+    checkSystemPicker: async () => {
+      current = false
+      return { state: selection.PICKER_CANCELLED_READ_ONLY, canCommit: false }
+    },
+  })), selection.BLOCKED)
 })

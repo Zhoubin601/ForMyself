@@ -44,3 +44,35 @@ export async function resolvePortableSettingsRoute({
   }
   return PORTABLE_SETTINGS_ROUTE.BLOCKED
 }
+
+export const PORTABLE_SETTINGS_SELECTION = Object.freeze({
+  LEGACY: PORTABLE_SETTINGS_ROUTE.LEGACY,
+  BLOCKED: PORTABLE_SETTINGS_ROUTE.BLOCKED,
+  PICKER_CANCELLED_READ_ONLY: 'PICKER_CANCELLED_READ_ONLY',
+  PICKER_SELECTION_DISCARDED: 'PICKER_SELECTION_DISCARDED',
+})
+
+/** Settings entry. The native picker requests its own fresh password proof and returns only status. */
+export async function runPortableSettingsSelection({
+  readIdentity, isPreviewRegistered, probe, checkSystemPicker, isCurrent,
+}) {
+  const { LEGACY, BLOCKED, PICKER_CANCELLED_READ_ONLY, PICKER_SELECTION_DISCARDED } = PORTABLE_SETTINGS_SELECTION
+  try {
+    if (isCurrent() !== true) return BLOCKED
+    const route = await resolvePortableSettingsRoute({
+      readIdentity, readPreview: true, isPreviewRegistered, probe,
+    })
+    if (isCurrent() !== true) return BLOCKED
+    if (route === PORTABLE_SETTINGS_ROUTE.LEGACY) return LEGACY
+    if (route !== PORTABLE_SETTINGS_ROUTE.NATIVE_AUTH_REQUIRED) return BLOCKED
+    // No JS credentials, delegation tokens, URIs or commit capability cross the bridge.
+    const result = await checkSystemPicker()
+    if (isCurrent() !== true || !result || Object.keys(result).sort().join(',') !== 'canCommit,state'
+        || result.canCommit !== false) return BLOCKED
+    if (result.state === PICKER_CANCELLED_READ_ONLY) return PICKER_CANCELLED_READ_ONLY
+    if (result.state === PICKER_SELECTION_DISCARDED) return PICKER_SELECTION_DISCARDED
+  } catch {
+    // A missing method, thrown error or native refusal never routes to the legacy picker.
+  }
+  return BLOCKED
+}
