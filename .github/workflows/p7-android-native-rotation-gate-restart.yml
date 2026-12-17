@@ -20,3 +20,8 @@ jobs:
     uses: ./.github/workflows/p7-android-smoke.yml
     with:
       native_rotation_gate_restart: true
+  native-first-run-vault:
+    if: github.ref == 'refs/heads/Kanata'
+    uses: ./.github/workflows/p7-android-smoke.yml
+    with:
+      native_rotation_gate: true
