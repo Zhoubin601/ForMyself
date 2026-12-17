@@ -1,0 +1,119 @@
+// @ts-check
+
+// This is an unregistered UI adapter, not a native authorization check. Production
+// must bind the private native transport to the exact Android host/package, real
+// Auth owner, authoritative store generation, current lease and expiry. Each
+// operation must recheck that binding under native admission, including at commit.
+// The JS adapter cannot authorize an operation or abort a commit already in flight.
+
+const unavailable = () => new Error('P7_NATIVE_CHAT_UNAVAILABLE')
+const unconfirmed = () => new Error('P7_NATIVE_CHAT_SEND_UNCONFIRMED')
+const CHAT = 'chat'
+
+/** @typedef {{state: 'READY', lease: string, revision: number}} LiveSession */
+/** @typedef {{type: 'readConversation', conversationId: string} | {type: 'sendMessage', conversationId: string, text: string}} ChatCommand */
+/** @typedef {{adopt(): Promise<unknown>, execute(input: {session: LiveSession, command: ChatCommand}): Promise<unknown>}} NativeChatTransport */
+
+/** @param {unknown} data @param {string} keys @returns {data is Record<string, unknown>} */
+const exact = (data, keys) => Boolean(data && typeof data === 'object' && !Array.isArray(data)
+  && Object.keys(data).sort().join(',') === keys)
+
+/** @param {unknown} text @param {number} max @returns {text is string} */
+const bounded = (text, max) => typeof text === 'string' && text.trim().length > 0 && text.length <= max
+
+/** @param {unknown} data @returns {data is LiveSession} */
+const isReady = data => exact(data, 'lease,revision,state') && data.state === 'READY'
+  && bounded(data.lease, 256) && typeof data.revision === 'number' && Number.isSafeInteger(data.revision)
+  && data.revision >= 0
+
+/** @param {unknown} request @returns {ChatCommand} */
+function toCommand(request) {
+  if (!exact(request, 'conversationId,type') && !exact(request, 'conversationId,text,type')) throw unavailable()
+  if (!bounded(request.conversationId, 128)) throw unavailable()
+  if (request.type === 'readConversation' && exact(request, 'conversationId,type')) {
+    return { type: 'readConversation', conversationId: request.conversationId }
+  }
+  if (request.type === 'sendMessage' && exact(request, 'conversationId,text,type') && bounded(request.text, 16000)) {
+    return { type: 'sendMessage', conversationId: request.conversationId, text: request.text }
+  }
+  throw unavailable()
+}
+
+/**
+ * Owns at most one receipt from native. No caller can supply a receipt, extend
+ * expiry, auto-reopen a revoked connection, or enable a legacy module.
+ * The composition owns lifecycle callbacks; native must independently observe
+ * lifecycle too. Resume enables a fresh adopt attempt, never the previous lease.
+ * Transport failures drop the receipt and are not retried.
+ * @param {NativeChatTransport} native
+ */
+export function createKanataP7NativeChatSession(native) {
+  if (!native || typeof native.adopt !== 'function' || typeof native.execute !== 'function') throw unavailable()
+  /** @type {LiveSession | null} */
+  let session = null
+  /** @type {object} */
+  let epoch = {}
+  let resumed = false
+  let disposed = false
+
+  function clear() {
+    epoch = {}
+    session = null
+  }
+
+  function suspend() {
+    resumed = false
+    clear()
+  }
+
+  return Object.freeze({
+    suspend,
+    resume() {
+      if (disposed || resumed) return
+      clear()
+      resumed = true
+    },
+    dispose() {
+      disposed = true
+      suspend()
+    },
+
+    /** @param {unknown} moduleId */
+    async adopt(moduleId) {
+      if (moduleId !== CHAT || !resumed || disposed) return false
+      clear()
+      const started = epoch
+      try {
+        const candidate = await native.adopt()
+        if (!resumed || disposed || epoch !== started || !isReady(candidate)) return false
+        // Take an immutable, exact snapshot. Callers never receive the receipt.
+        session = Object.freeze({ state: 'READY', lease: candidate.lease, revision: candidate.revision })
+        return true
+      } catch {
+        return false
+      }
+    },
+
+    /** @param {unknown} moduleId @param {unknown} request */
+    async execute(moduleId, request) {
+      if (moduleId !== CHAT || !resumed || disposed || !session) throw unavailable()
+      const command = toCommand(request)
+      const started = epoch
+      const owner = session
+      try {
+        // Pass the same native receipt; there is no raw SQL, key, password or path.
+        // Native must reject stale/missing/paused/expired capability before work.
+        const result = await native.execute({ session: owner, command })
+        if (!resumed || disposed || epoch !== started || session !== owner
+          || !exact(result, 'data,state') || result.state !== 'OK') throw unavailable()
+        return result.data
+      } catch {
+        // A late reply must not invalidate a newer independently adopted session.
+        if (epoch === started && session === owner) clear()
+        // After dispatch a write might have committed. Do not claim it failed
+        // before execution or resend it automatically; reconcile via readback.
+        throw command.type === 'sendMessage' ? unconfirmed() : unavailable()
+      }
+    },
+  })
+}
