@@ -31,6 +31,7 @@ import { getRouteFromAppUrl } from '../services/appDeepLink'
 import { refreshHomeWidget } from '../services/homeWidget'
 import { syncScheduleNotifications } from '../features/schedule/scheduleNotificationService'
 import { appAlert, appToast } from '../services/uiFeedback'
+import { submitMasterPasswordSetup } from '../services/masterPasswordSetup.js'
 import { dispatchBackAction } from '../services/backNavigation'
 import { afterInteractivePaint, afterNextPaint, afterTwoPaints, markAppPerformance, measureAppPerformance } from '../services/appPerformance.js'
 import { notifyBackupCapabilityResume, probeBackupRuntimeCapability } from '../platform/runtime/backupCapabilityProbe.js'
@@ -515,8 +516,11 @@ export function useAppController() {
   }
 
   const setMasterPassword = async () => {
-    const ok = await runUnlock(() => authStore.setMasterPassword(pwdInput.value))
-    if (!ok) appAlert('安全主密码请勿少于 4 位数', { title: '主密码太短' })
+    if (isUnlocking.value) return
+    const status = await submitMasterPasswordSetup(pwdInput.value,
+      password => runUnlock(() => authStore.setMasterPassword(password)))
+    if (status === 'TOO_SHORT') appAlert('安全主密码请勿少于 4 位数', { title: '主密码太短' })
+    if (status === 'REJECTED') appAlert('安全初始化未完成，请稍后重试。', { title: '暂时无法初始化' })
   }
 
   const dismissBiometricSetup = () => {
