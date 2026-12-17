@@ -11,6 +11,7 @@ on:
       - 'docs/qa/kanata-continuous/p7/androidDebug/**/KanataP7FirstGenerationPublisher.java'
       - '.github/workflows/p7-android-native-reauth.yml'
       - 'android/app/src/main/java/com/yubin/formyself/KanataSqlitePlugin.java'
+      - 'android/app/src/main/java/com/yubin/formyself/KanataDurableTxControl.java'
       - 'docs/qa/kanata-continuous/p7/androidDebug/**/KanataP7*Credential*.java'
       - 'docs/qa/kanata-continuous/p7/androidTest/**/KanataP7CapacityOpenUiTest.java'
       - 'docs/qa/kanata-continuous/p7/androidTest/**/KanataP7SyntheticSafStockOpenActionTest.java'
