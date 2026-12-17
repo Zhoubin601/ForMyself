@@ -246,6 +246,10 @@ elif [[ "$mode" == --native-rotation-gate ]]; then
   adb -s "$serial" uninstall "$package"
   adb -s "$serial" install "$app"
   run_instrumentation 'KanataP7CapacityOpenUiTest#stoppingLiveHostBeforeGateKeepsAuthoritativeReady' 1
+  # This runner owns the checked emulator's isolated p7qa install; first-run means a new fixture.
+  adb -s "$serial" uninstall "$package"
+  adb -s "$serial" install "$app"
+  run_instrumentation 'KanataP7CapacityOpenUiTest#nativeFirstRunRotationPreservesAbsentVaultThroughPromotion' 1
 elif [[ "$mode" == --native-reauth ]]; then
   run_instrumentation 'KanataP7CapacityOpenUiTest#observesLiveCapacityAndVerifiesSnapshotDuringSend' 1
   # Each drain permanently fences its isolated process. Only the exact p7qa app on

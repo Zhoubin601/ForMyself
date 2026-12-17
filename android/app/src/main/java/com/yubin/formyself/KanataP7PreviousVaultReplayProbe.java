@@ -35,6 +35,9 @@ final class KanataP7PreviousVaultReplayProbe {
             utf8 = passwordBytes(password);
             var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
             var snapshot = prefs.getAll();
+            var layout = persistedLayout(snapshot);
+            if (layout == KanataP7RotationVaultLayout.Layout.ABSENT) return true;
+            if (layout != KanataP7RotationVaultLayout.Layout.POPULATED) return false;
             records = decodedArrayDigest(snapshot.get(RECORDS), utf8, false);
             categories = decodedArrayDigest(snapshot.get(CATEGORIES), utf8, true);
             return records != null && categories != null;
@@ -64,6 +67,10 @@ final class KanataP7PreviousVaultReplayProbe {
             targetKey = passwordBytes(targetPassword);
             var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
             var snapshot = prefs.getAll();
+            var layout = persistedLayout(snapshot);
+            int candidateVersion = KanataP7RotationVaultLayout.candidateVersion(targetRecords, targetCategories);
+            if (!KanataP7RotationVaultLayout.isSameLayout(layout, candidateVersion)) return false;
+            if (layout == KanataP7RotationVaultLayout.Layout.ABSENT) return true;
             Object previousRecords = snapshot.get(RECORDS);
             Object previousCategories = snapshot.get(CATEGORIES);
             if (!(previousRecords instanceof String oldRecords) || !(previousCategories instanceof String oldCategories)
@@ -81,6 +88,11 @@ final class KanataP7PreviousVaultReplayProbe {
         } finally {
             clear(previousKey, targetKey, r1, r2, c1, c2);
         }
+    }
+
+    private static KanataP7RotationVaultLayout.Layout persistedLayout(java.util.Map<String, ?> values) {
+        return KanataP7RotationVaultLayout.persisted(values.containsKey(RECORDS), values.get(RECORDS),
+                values.containsKey(CATEGORIES), values.get(CATEGORIES));
     }
 
     private static byte[] passwordBytes(char[] password) throws Exception {
@@ -120,6 +132,16 @@ final class KanataP7PreviousVaultReplayProbe {
             target = passwordBytes(nextPassword);
             var slots = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,
                     Context.MODE_PRIVATE).getAll();
+            var layout = persistedLayout(slots);
+            if (layout == KanataP7RotationVaultLayout.Layout.ABSENT) {
+                if (!oldAuth.stillCurrent() || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) {
+                    throw new java.io.IOException("P7_CANDIDATE_VAULT_UNAVAILABLE");
+                }
+                return new EncryptedCandidate(null, null);
+            }
+            if (layout != KanataP7RotationVaultLayout.Layout.POPULATED) {
+                throw new java.io.IOException("P7_CANDIDATE_VAULT_SLOT_INVALID");
+            }
             String records = rewrapSlot(slots.get(RECORDS), previous, target);
             String categories = rewrapSlot(slots.get(CATEGORIES), previous, target);
             if (!oldAuth.stillCurrent() || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) {

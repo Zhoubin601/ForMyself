@@ -21,7 +21,6 @@ final class KanataP7UnpublishedRotationSummary {
     // A QA staging limit below the existing AEAD JSON envelope cap, not a release limit.
     static final String PREPARED_ROLE = "p7-rotation-prepared-credentials-v2";
     private static final int MAX_CANDIDATE_BYTES = 128 * 1024;
-    private static final int MAX_VAULT_SLOT_CHARS = 60 * 1024;
 
     record SealedSummary(String payloadId, String summaryDigest) {}
 
@@ -59,9 +58,8 @@ final class KanataP7UnpublishedRotationSummary {
             RotationHeadBinding expected, char[] previousPassword, char[] targetPassword,
             String targetAuth, String records, String categories, KeyBackend keys) throws Exception {
         requireIdentity(context);
-        if (previousPassword == null || targetPassword == null || targetAuth == null
-                || records == null || categories == null || records.length() > MAX_VAULT_SLOT_CHARS
-                || categories.length() > MAX_VAULT_SLOT_CHARS) throw refused();
+        int layoutVersion = KanataP7RotationVaultLayout.candidateVersion(records, categories);
+        if (previousPassword == null || targetPassword == null || targetAuth == null || layoutVersion == 0) throw refused();
         File root = effectiveControlRoot(context);
         try (var lock = acquireControlLock(root)) {
             var previousAuth = KanataP7PersistedAuthProbe.observeVerifiedSlot(context, previousPassword);
@@ -71,9 +69,11 @@ final class KanataP7UnpublishedRotationSummary {
                     || !KanataP7PreviousVaultReplayProbe.sameCandidateContents(
                             context, previousPassword, targetPassword, records, categories)) throw refused();
             var before = requireCurrentGate(context, root, capability, expected, previousAuth, keys);
-            var raw = new JSONObject().put("version", 2).put("gateRecordDigest", gate.recordDigest)
+            var raw = new JSONObject().put("version", layoutVersion).put("gateRecordDigest", gate.recordDigest)
                     .put("previousCredentialDigest", gate.inputDigest).put("authVerifier", targetAuth)
-                    .put("vaultRecords", records).put("vaultCategories", categories).toString().getBytes(StandardCharsets.UTF_8);
+                    .put("vaultRecords", records == null ? JSONObject.NULL : records)
+                    .put("vaultCategories", categories == null ? JSONObject.NULL : categories)
+                    .toString().getBytes(StandardCharsets.UTF_8);
             byte[] observed = null;
             try {
                 if (raw.length > MAX_CANDIDATE_BYTES) throw refused();
@@ -125,17 +125,14 @@ final class KanataP7UnpublishedRotationSummary {
             try {
                 if (raw.length > MAX_CANDIDATE_BYTES || !candidate.summaryDigest().equals(sha256Hex(raw))) throw refused();
                 var staged = new JSONObject(new String(raw, StandardCharsets.UTF_8));
-                if (staged.length() != 6 || !Integer.valueOf(2).equals(staged.opt("version"))
-                        || !gate.recordDigest.equals(staged.opt("gateRecordDigest"))
+                var vault = readVaultCandidate(staged);
+                if (vault == null || !gate.recordDigest.equals(staged.opt("gateRecordDigest"))
                         || !gate.inputDigest.equals(staged.opt("previousCredentialDigest"))
                         || !(staged.opt("authVerifier") instanceof String verifier)
-                        || !(staged.opt("vaultRecords") instanceof String records)
-                        || !(staged.opt("vaultCategories") instanceof String categories)
-                        || records.length() > MAX_VAULT_SLOT_CHARS || categories.length() > MAX_VAULT_SLOT_CHARS
                         || !KanataP7PersistedAuthProbe.verifyValue(verifier, targetPassword)
                         || KanataP7PersistedAuthProbe.verifyValue(verifier, previousPassword)
                         || !KanataP7PreviousVaultReplayProbe.sameCandidateContents(
-                                context, previousPassword, targetPassword, records, categories)) throw refused();
+                                context, previousPassword, targetPassword, vault.records(), vault.categories())) throw refused();
                 verifyGenerationMaterialsOnDisk(root, old);
                 verifyGenerationMaterialsOnDisk(root, target);
                 verifySameDek(root, old, target, previousPassword, targetPassword);
@@ -366,6 +363,28 @@ final class KanataP7UnpublishedRotationSummary {
         }
     }
 
+    private record VaultCandidate(String records, String categories) {
+        private boolean absent() { return records == null; }
+    }
+
+    /**
+     * v2 is unchanged: a populated encrypted pair. v3 expresses authenticated
+     * prior/target absence with two explicit JSON nulls, never missing fields.
+     * Older implementations fail closed on v3 rather than publish fake slots.
+     */
+    private static VaultCandidate readVaultCandidate(JSONObject body) {
+        if (body.length() != 6 || !body.has("vaultRecords") || !body.has("vaultCategories")) return null;
+        Object records = body.opt("vaultRecords"), categories = body.opt("vaultCategories");
+        if (Integer.valueOf(KanataP7RotationVaultLayout.POPULATED_VERSION).equals(body.opt("version"))
+                && records instanceof String r && categories instanceof String c
+                && KanataP7RotationVaultLayout.candidateVersion(r, c) == KanataP7RotationVaultLayout.POPULATED_VERSION) {
+            return new VaultCandidate(r, c);
+        }
+        if (Integer.valueOf(KanataP7RotationVaultLayout.ABSENT_VERSION).equals(body.opt("version"))
+                && records == JSONObject.NULL && categories == JSONObject.NULL) return new VaultCandidate(null, null);
+        return null;
+    }
+
     private static String readPreparedPreviousBinding(Context context, File root, ControlRecord head, KeyBackend keys)
             throws Exception {
         byte[] raw = readEncryptedPayload(context, root, head.payloadId, head.txnId, PREPARED_ROLE,
@@ -373,7 +392,7 @@ final class KanataP7UnpublishedRotationSummary {
         try {
             if (raw.length > MAX_CANDIDATE_BYTES || !head.inputDigest.equals(sha256Hex(raw))) throw refused();
             var body = new JSONObject(new String(raw, StandardCharsets.UTF_8));
-            if (body.length() != 6 || !Integer.valueOf(2).equals(body.opt("version"))
+            if (readVaultCandidate(body) == null
                     || !(body.opt("gateRecordDigest") instanceof String gateDigest) || !digest(gateDigest)
                     || !(body.opt("previousCredentialDigest") instanceof String previousDigest)
                     || !digest(previousDigest)) throw refused();
@@ -417,16 +436,13 @@ final class KanataP7UnpublishedRotationSummary {
                     if (raw.length > MAX_CANDIDATE_BYTES || !head.inputDigest.equals(sha256Hex(raw))) return false;
                     var body = new JSONObject(new String(raw, StandardCharsets.UTF_8));
                     String previous = body.optString("previousCredentialDigest", "");
-                    if (body.length() != 6 || !Integer.valueOf(2).equals(body.opt("version"))
-                            || !digest(previous) || !digest(body.optString("gateRecordDigest", ""))
+                    var vault = readVaultCandidate(body);
+                    if (vault == null || !digest(previous) || !digest(body.optString("gateRecordDigest", ""))
                             || !(body.opt("authVerifier") instanceof String auth)
-                            || !(body.opt("vaultRecords") instanceof String records)
-                            || !(body.opt("vaultCategories") instanceof String categories)
-                            || records.length() > MAX_VAULT_SLOT_CHARS || categories.length() > MAX_VAULT_SLOT_CHARS
                             || !KanataP7PersistedAuthProbe.verifyValue(auth, newPassword)
                             || KanataP7PersistedAuthProbe.verifyValue(auth, oldPassword)
                             || !KanataP7PreviousVaultReplayProbe.sameCandidateContents(
-                                    context, oldPassword, newPassword, records, categories)) return false;
+                                    context, oldPassword, newPassword, vault.records(), vault.categories())) return false;
                     java.util.function.BooleanSupplier live = () -> hostCurrent.getAsBoolean()
                             && oldAuth.stillCurrent() && KanataP7PreviousReplayDatabaseVerifier.writersFenced()
                             && previous.equals(KanataP7PreviousCredentialBinding.capture(
@@ -514,12 +530,9 @@ final class KanataP7UnpublishedRotationSummary {
                     if (raw.length > MAX_CANDIDATE_BYTES || !head.inputDigest.equals(sha256Hex(raw))) return false;
                     var body = new JSONObject(new String(raw, StandardCharsets.UTF_8));
                     String previous = body.optString("previousCredentialDigest", "");
-                    if (body.length() != 6 || !Integer.valueOf(2).equals(body.opt("version"))
-                            || !digest(previous) || !digest(body.optString("gateRecordDigest", ""))
+                    var vault = readVaultCandidate(body);
+                    if (vault == null || !digest(previous) || !digest(body.optString("gateRecordDigest", ""))
                             || !(body.opt("authVerifier") instanceof String auth)
-                            || !(body.opt("vaultRecords") instanceof String records)
-                            || !(body.opt("vaultCategories") instanceof String categories)
-                            || records.length() > MAX_VAULT_SLOT_CHARS || categories.length() > MAX_VAULT_SLOT_CHARS
                             || !KanataP7PersistedAuthProbe.verifyValue(auth, password)) return false;
                     var prefs = context.getSharedPreferences(
                             KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
@@ -527,8 +540,9 @@ final class KanataP7UnpublishedRotationSummary {
                     String recordsKey = "my_password_vault_encrypted";
                     String categoriesKey = "my_password_vault_categories_encrypted";
                     java.util.function.BooleanSupplier exactTarget = () -> auth.equals(prefs.getString(authKey, null))
-                            && records.equals(prefs.getString(recordsKey, null))
-                            && categories.equals(prefs.getString(categoriesKey, null));
+                            && (vault.absent() ? !prefs.contains(recordsKey) && !prefs.contains(categoriesKey)
+                                : vault.records().equals(prefs.getString(recordsKey, null))
+                                && vault.categories().equals(prefs.getString(categoriesKey, null)));
                     boolean alreadyApplied = exactTarget.getAsBoolean();
                     String actual = KanataP7PreviousCredentialBinding.capture(context, state.installation.installationId, head.txnId);
                     // Even a retry refuses legacy or foreign staging slots, not just conflicting active bytes.
@@ -577,8 +591,15 @@ final class KanataP7UnpublishedRotationSummary {
                                 && pending.cleanupCompletedParticipants.isEmpty() && current.getAsBoolean();
                     }
                     // All fixed credentials use the same Android preferences file: publish once as an atomic group.
-                    if (!alreadyApplied && !prefs.edit().putString(authKey, auth)
-                            .putString(recordsKey, records).putString(categoriesKey, categories).commit()) return false;
+                    if (!alreadyApplied) {
+                        // An absent pair is authenticated absence, never a pair of
+                        // synthetic empty ciphertexts. Commit only the new verifier.
+                        if (vault.absent() && (prefs.contains(recordsKey) || prefs.contains(categoriesKey))) return false;
+                        var editor = prefs.edit().putString(authKey, auth);
+                        if (!vault.absent()) editor.putString(recordsKey, vault.records())
+                                .putString(categoriesKey, vault.categories());
+                        if (!editor.commit()) return false;
+                    }
                     return exactTarget.getAsBoolean()
                             && KanataP7PersistedAuthProbe.verifyPersisted(context, password)
                             && KanataP7PreviousVaultReplayProbe.decryptsExistingSlots(context, password)

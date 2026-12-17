@@ -43,6 +43,10 @@ public class KanataP7CapacityOpenUiTest {
         exerciseLiveApp(true, false, true, false);
     }
 
+    @Test public void nativeFirstRunRotationPreservesAbsentVaultThroughPromotion() throws Exception {
+        exerciseLiveApp(true, false, true, false, true);
+    }
+
     @Test public void stoppingLiveHostBeforeGateKeepsAuthoritativeReady() throws Exception {
         exerciseLiveApp(true, true, true, false);
     }
@@ -1372,8 +1376,12 @@ public class KanataP7CapacityOpenUiTest {
     }
 
     private static void exerciseLiveApp(boolean maintenance, boolean stopDuringDrain, boolean persistGate,
-            boolean coldCheckpoint)
-            throws Exception {
+            boolean coldCheckpoint) throws Exception {
+        exerciseLiveApp(maintenance, stopDuringDrain, persistGate, coldCheckpoint, false);
+    }
+
+    private static void exerciseLiveApp(boolean maintenance, boolean stopDuringDrain, boolean persistGate,
+            boolean coldCheckpoint, boolean absentVault) throws Exception {
         var instrumentation = InstrumentationRegistry.getInstrumentation();
         var context = instrumentation.getTargetContext();
         assertEquals(34, Build.VERSION.SDK_INT);
@@ -1436,6 +1444,7 @@ public class KanataP7CapacityOpenUiTest {
             scenario.onActivity(host::set);
             if (maintenance) {
                 verifyAuthenticatedMaintenanceDrain(scenario, host.get(), plugin.get(), password, stopDuringDrain, persistGate, coldCheckpoint);
+                if (absentVault) verifyAbsentVaultNativePromotion(scenario, context, password);
                 return;
             }
             verifyNativePromptAgainstOpenWorker(scenario, host.get(), plugin.get(), password);
@@ -2099,6 +2108,50 @@ public class KanataP7CapacityOpenUiTest {
             SystemClock.sleep(100L);
         }
         return false;
+    }
+
+    private static void verifyAbsentVaultNativePromotion(ActivityScenario<MainActivity> scenario,
+            Context context, String previousPassword) throws Exception {
+        var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
+        String records = "my_password_vault_encrypted", categories = "my_password_vault_categories_encrypted";
+        assertFalse("First run must not seed either vault slot", prefs.contains(records) || prefs.contains(categories));
+        var root = KanataDurableTxControl.effectiveControlRoot(context);
+        var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        var faults = KanataDurableTxControl.FaultInjector.NONE;
+        var gate = KanataDurableTxControl.probe(context, root, keys, faults).headRecord;
+        var binding = new KanataDurableTxControl.RotationHeadBinding(gate);
+        char[] old = previousPassword.toCharArray(), next = COLD_TARGET_PASSWORD.toCharArray();
+        try {
+            var candidate = KanataP7SettingsRotationPrepare.sealFromCurrentCredentialSlots(context, binding, old, next);
+            var prepared = KanataP7SettingsRotationPrepare.prepareSealedCandidate(context, binding, old, next, candidate);
+            assertTrue(KanataP7PersistedAuthProbe.verifyPersisted(context, old));
+            assertFalse(prefs.contains(records) || prefs.contains(categories));
+            byte[] payload = KanataDurableTxControl.readEncryptedPayload(context, root, prepared.payloadId,
+                    prepared.txnId, KanataP7UnpublishedRotationSummary.PREPARED_ROLE,
+                    prepared.targetGeneration.generationId, keys, faults);
+            try {
+                var json = new org.json.JSONObject(new String(payload, java.nio.charset.StandardCharsets.UTF_8));
+                assertEquals(3, json.getInt("version"));
+                assertSame(org.json.JSONObject.NULL, json.get("vaultRecords"));
+                assertSame(org.json.JSONObject.NULL, json.get("vaultCategories"));
+            } finally { java.util.Arrays.fill(payload, (byte) 0); }
+            assertTrue(KanataP7UnpublishedRotationSummary.decidePreparedTarget(context,
+                    new KanataDurableTxControl.RotationHeadBinding(prepared), old, next,
+                    () -> scenario.getState() == Lifecycle.State.RESUMED));
+            var decided = KanataDurableTxControl.probe(context, root, keys, faults).headRecord;
+            var decidedBinding = new KanataDurableTxControl.RotationHeadBinding(decided);
+            assertTrue(KanataP7UnpublishedRotationSummary.replayPreparedTargetCredentials(
+                    context, next, decidedBinding));
+            assertTrue(KanataP7PersistedAuthProbe.verifyPersisted(context, next));
+            assertFalse(KanataP7PersistedAuthProbe.verifyPersisted(context, old));
+            assertFalse("Promoting Auth must not create placeholder vault data", prefs.contains(records) || prefs.contains(categories));
+            assertTrue(KanataP7UnpublishedRotationSummary.recordPreparedTargetVerification(context, next, decidedBinding));
+            assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
+            runReplayStage("SETTINGS_ROTATION_FIRST_RUN_VAULT_ABSENCE_PRESERVED");
+        } finally {
+            java.util.Arrays.fill(old, '\0');
+            java.util.Arrays.fill(next, '\0');
+        }
     }
 
     private static void verifyAuthenticatedMaintenanceDrain(ActivityScenario<MainActivity> scenario,

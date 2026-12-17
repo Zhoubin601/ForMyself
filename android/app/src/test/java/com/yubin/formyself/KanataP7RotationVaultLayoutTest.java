@@ -1,0 +1,29 @@
+package com.yubin.formyself;
+
+import org.junit.Test;
+import static org.junit.Assert.*;
+import static com.yubin.formyself.KanataP7RotationVaultLayout.*;
+
+public final class KanataP7RotationVaultLayoutTest {
+    @Test public void absentIsAnExplicitVersionAndNeverInferredFromOneMissingSlot() {
+        assertEquals(Layout.ABSENT, persisted(false, null, false, null));
+        assertEquals(Layout.INVALID, persisted(true, "records", false, null));
+        assertEquals(Layout.INVALID, persisted(false, null, true, "categories"));
+        assertEquals(Layout.INVALID, persisted(true, null, true, null));
+        assertEquals(Layout.INVALID, persisted(true, "", true, ""));
+        assertEquals(Layout.POPULATED, persisted(true, "records", true, "categories"));
+        assertEquals(ABSENT_VERSION, candidateVersion(null, null));
+        assertEquals(POPULATED_VERSION, candidateVersion("records", "categories"));
+        assertEquals(0, candidateVersion("records", null));
+        assertEquals(0, candidateVersion(null, "categories"));
+        assertEquals(0, candidateVersion("", ""));
+    }
+    @Test public void targetCannotMaterializeOrDropPreviouslyAuthenticatedSlots() {
+        assertTrue(isSameLayout(Layout.ABSENT, ABSENT_VERSION));
+        assertTrue(isSameLayout(Layout.POPULATED, POPULATED_VERSION));
+        assertFalse(isSameLayout(Layout.ABSENT, POPULATED_VERSION));
+        assertFalse(isSameLayout(Layout.POPULATED, ABSENT_VERSION));
+        assertFalse(isSameLayout(Layout.INVALID, ABSENT_VERSION));
+        assertFalse(isSameLayout(Layout.INVALID, POPULATED_VERSION));
+    }
+}
