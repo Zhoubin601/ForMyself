@@ -652,14 +652,11 @@ public class KanataP7CapacityOpenUiTest {
             KanataDurableTxControl.ControlRecord gate, KanataDurableTxControl.RotationHeadBinding expected,
             char[] old, char[] next, KanataDurableTxControl.GenerationRegistration prior) throws Exception {
         var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
-        var lease = KanataDurableTxControl.issueRecoveryCapability(context, root, gate.txnId, "kanata-sqlite",
-                KanataDurableTxControl.OP_EXCLUSIVE_TX_WRITE, gate.activeGenerationId, gate.ownerId, gate.epoch,
-                90000L, keys);
-        String auth = KanataP7StagedNativeRewrapTest.fixtureVerifier(next).toString();
-        String records = KanataP7TestPreviousVault.wrap(KanataP7TestPreviousVault.SAMPLE_RECORD, new String(next));
-        String cats = KanataP7TestPreviousVault.wrap(KanataP7TestPreviousVault.SAMPLE_CATEGORIES, new String(next));
-        var candidate = KanataP7UnpublishedRotationSummary.sealVerifiedCandidate(
-                context, lease, expected, old, next, auth, records, cats, keys);
+        assertThrows(java.io.IOException.class,
+                () -> KanataP7SettingsRotationPrepare.sealFromCurrentCredentialSlots(
+                        context, expected, old, old));
+        var candidate = KanataP7SettingsRotationPrepare.sealFromCurrentCredentialSlots(context, expected, old, next);
+        runReplayStage("SETTINGS_ROTATION_NATIVE_CREDENTIAL_CANDIDATE_SEALED");
         var incorrect = new KanataP7UnpublishedRotationSummary.SealedSummary(candidate.payloadId(), "0".repeat(64));
         assertThrows(KanataDurableTxControl.TxControlException.class,
                 () -> KanataP7SettingsRotationPrepare.prepareSealedCandidate(

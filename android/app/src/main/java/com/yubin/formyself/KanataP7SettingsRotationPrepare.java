@@ -26,15 +26,37 @@ import static com.yubin.formyself.KanataDurableTxControl.*;
 final class KanataP7SettingsRotationPrepare {
     private KanataP7SettingsRotationPrepare() {}
 
+    static KanataP7UnpublishedRotationSummary.SealedSummary sealFromCurrentCredentialSlots(
+            Context context, RotationHeadBinding gateBinding, char[] currentPassword, char[] newPassword)
+            throws Exception {
+        requireRequest(context, gateBinding, currentPassword, newPassword);
+        File root = effectiveControlRoot(context);
+        if (!OsConstants.S_ISDIR(Os.lstat(root.getPath()).st_mode)) throw refused();
+        var keys = AndroidKeyStoreBackend.INSTANCE;
+        try (var lock = acquireControlLock(root)) {
+            var state = probe(context, root, keys, FaultInjector.NONE);
+            var gate = requireGate(state, gateBinding);
+            var oldAuth = KanataP7PersistedAuthProbe.observeVerifiedSlot(context, currentPassword);
+            if (oldAuth == null || !KanataP7PreviousReplayDatabaseVerifier.bindingCurrent(context, state, oldAuth)) {
+                throw refused();
+            }
+            var verifier = KanataP7PersistedAuthProbe.buildNativeCandidateVerifier(newPassword);
+            var vault = KanataP7PreviousVaultReplayProbe.rewrapVerifiedSlots(context, currentPassword, newPassword, oldAuth);
+            var reread = probe(context, root, keys, FaultInjector.NONE);
+            requireGate(reread, gateBinding);
+            if (!KanataP7PreviousReplayDatabaseVerifier.bindingCurrent(context, reread, oldAuth)) throw refused();
+            var lease = issueRecoveryCapability(context, root, gate.txnId, "kanata-sqlite",
+                    OP_EXCLUSIVE_TX_WRITE, gate.activeGenerationId, gate.ownerId, gate.epoch, 90000L, keys);
+            return KanataP7UnpublishedRotationSummary.sealVerifiedCandidate(context, lease, gateBinding,
+                    currentPassword, newPassword, verifier, vault.records(), vault.categories(), keys);
+        }
+    }
+
     static ControlRecord prepareSealedCandidate(Context context, RotationHeadBinding gateBinding,
             char[] currentPassword, char[] newPassword,
             KanataP7UnpublishedRotationSummary.SealedSummary candidate) throws Exception {
-        if (context == null || Looper.myLooper() == Looper.getMainLooper()
-                || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
-                        BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, context.getPackageName())
-                || gateBinding == null || candidate == null
-                || !boundedPassword(currentPassword) || !boundedPassword(newPassword)
-                || Arrays.equals(currentPassword, newPassword) || !writersFenced()) throw refused();
+        requireRequest(context, gateBinding, currentPassword, newPassword);
+        if (candidate == null) throw refused();
         File root = effectiveControlRoot(context);
         if (!OsConstants.S_ISDIR(Os.lstat(root.getPath()).st_mode)) throw refused();
         var keys = AndroidKeyStoreBackend.INSTANCE;
@@ -156,6 +178,16 @@ final class KanataP7SettingsRotationPrepare {
                 || !gate.previousGeneration.generationId.equals(ready.previousGeneration.generationId)
                 || ready.targetGeneration == null || !target.generationId.equals(ready.targetGeneration.generationId)
                 || !candidateDigest.equals(ready.inputDigest) || ready.payloadId.isEmpty()) throw refused();
+    }
+
+    private static void requireRequest(Context context, RotationHeadBinding gateBinding,
+            char[] currentPassword, char[] newPassword) throws IOException {
+        if (context == null || Looper.myLooper() == Looper.getMainLooper()
+                || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
+                        BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, context.getPackageName())
+                || gateBinding == null
+                || !boundedPassword(currentPassword) || !boundedPassword(newPassword)
+                || Arrays.equals(currentPassword, newPassword) || !writersFenced()) throw refused();
     }
 
     private static boolean boundedPassword(char[] password) {

@@ -80,26 +80,64 @@ final class KanataP7PersistedAuthProbe {
         if (raw == null || raw.length() > 256 || password == null || password.length < 4 || password.length > 1024) return false;
         var match = CANONICAL.matcher(raw);
         if (!match.matches()) return false;
+        byte[] actual = null;
+        byte[] expected = hex(match.group(2));
+        try {
+            actual = derive(password, hex(match.group(1)));
+            return actual != null && MessageDigest.isEqual(expected, actual);
+        } catch (Exception refused) {
+            return false;
+        } finally {
+            Arrays.fill(expected, (byte) 0);
+            if (actual != null) Arrays.fill(actual, (byte) 0);
+        }
+    }
+
+    /** Generate the existing canonical verifier format for native AEAD candidate sealing only. */
+    static String buildNativeCandidateVerifier(char[] password) throws Exception {
+        if (Looper.myLooper() == Looper.getMainLooper() || password == null
+                || password.length < 4 || password.length > 1024) {
+            throw new java.io.IOException("P7_CANDIDATE_PASSWORD_INVALID");
+        }
+        byte[] salt = new byte[16];
+        byte[] verifier = null;
+        try {
+            new java.security.SecureRandom().nextBytes(salt);
+            verifier = derive(password, salt.clone());
+            if (verifier == null || verifier.length != 32) throw new java.io.IOException("P7_CANDIDATE_VERIFIER_INVALID");
+            return "{\"version\":1,\"algorithm\":\"PBKDF2-HMAC-SHA256\",\"iterations\":210000,\"salt\":\""
+                    + lowerHex(salt) + "\",\"verifier\":\"" + lowerHex(verifier) + "\"}";
+        } finally {
+            Arrays.fill(salt, (byte) 0);
+            if (verifier != null) Arrays.fill(verifier, (byte) 0);
+        }
+    }
+
+    private static byte[] derive(char[] password, byte[] salt) throws Exception {
         char[] input = password.clone();
         for (int i = 0; i < input.length; i++) {
             if (Character.isHighSurrogate(input[i]) && i + 1 < input.length
                     && Character.isLowSurrogate(input[i + 1])) { i++; continue; }
             if (Character.isSurrogate(input[i])) input[i] = '\uFFFD';
         }
-        var spec = new PBEKeySpec(input, hex(match.group(1)), 210_000, 256);
-        byte[] actual = null;
-        byte[] expected = hex(match.group(2));
+        PBEKeySpec spec = null;
         try {
-            actual = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
-            return actual != null && MessageDigest.isEqual(expected, actual);
-        } catch (Exception refused) {
-            return false;
+            spec = new PBEKeySpec(input, salt, 210_000, 256);
+            return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
         } finally {
-            spec.clearPassword();
+            if (spec != null) spec.clearPassword();
             Arrays.fill(input, '\0');
-            Arrays.fill(expected, (byte) 0);
-            if (actual != null) Arrays.fill(actual, (byte) 0);
+            Arrays.fill(salt, (byte) 0);
         }
+    }
+
+    private static String lowerHex(byte[] value) {
+        StringBuilder out = new StringBuilder(value.length * 2);
+        for (byte b : value) {
+            out.append(Character.forDigit((b >>> 4) & 15, 16));
+            out.append(Character.forDigit(b & 15, 16));
+        }
+        return out.toString();
     }
 
     private static byte[] hex(String value) {

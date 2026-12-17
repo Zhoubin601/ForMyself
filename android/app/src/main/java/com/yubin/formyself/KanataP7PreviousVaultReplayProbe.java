@@ -12,9 +12,9 @@ import javax.crypto.Cipher;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
-/** Read-only compatibility reader for already persisted CryptoJS/OpenSSL vault slots.
+/** Compatibility reader and unpublished candidate builder for existing CryptoJS/OpenSSL vault slots.
  * Call only on the isolated P7 replay path with an authenticated digest and blocked writers.
- * Never writes CBC ciphertext or treats its decryption alone as authentication.
+ * Never writes live preferences or treats CBC decryption alone as authentication.
  */
 final class KanataP7PreviousVaultReplayProbe {
     private static final String RECORDS = "my_password_vault_encrypted";
@@ -98,27 +98,70 @@ final class KanataP7PreviousVaultReplayProbe {
         for (byte[] buffer : buffers) if (buffer != null) Arrays.fill(buffer, (byte) 0);
     }
 
-    private static byte[] decodedArrayDigest(Object value, byte[] password, boolean categories) throws Exception {
-        // No authority over missing slots. Scope this closeout route to populated paired state.
-        if (!(value instanceof String encoded) || encoded.isEmpty() || encoded.length() > MAX_SYNTHETIC_SLOT_BASE64) return null;
-        byte[] bytes = Base64.decode(encoded, Base64.NO_WRAP);
-        byte[] material = new byte[48], prior = new byte[0], plaintext = null;
+    /** The two encrypted compatibility slots. Never plaintext and never preference writes. */
+    record EncryptedCandidate(String records, String categories) {}
+
+    /**
+     * Re-encode the existing authenticated previous slots with fresh salts for
+     * the unpublished AEAD candidate. The durable caller checks the old
+     * credential digest under its control lock before and after this method.
+     */
+    static EncryptedCandidate rewrapVerifiedSlots(Context context, char[] oldPassword, char[] nextPassword,
+            KanataP7PersistedAuthProbe.VerifiedSlotObservation oldAuth) throws Exception {
+        if (context == null || context.isDeviceProtectedStorage() || oldAuth == null || !oldAuth.stillCurrent()
+                || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
+                    BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, context.getPackageName())
+                || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) {
+            throw new java.io.IOException("P7_CANDIDATE_VAULT_UNAVAILABLE");
+        }
+        byte[] previous = null, target = null;
         try {
-            if (bytes.length < 32 || (bytes.length - 16) % 16 != 0 || !Base64.encodeToString(bytes, Base64.NO_WRAP).equals(encoded)) return null;
-            for (int i = 0; i < SALTED.length; i++) if (bytes[i] != SALTED[i]) return null;
-            // CryptoJS passphrase encoding uses EVP_BytesToKey MD5 for existing data only.
-            var digest = MessageDigest.getInstance("MD5");
-            for (int i = 0; i < material.length; i += 16) {
-                digest.update(prior);
-                digest.update(password);
-                digest.update(bytes, 8, 8);
-                Arrays.fill(prior, (byte) 0);
-                prior = digest.digest();
-                System.arraycopy(prior, 0, material, i, 16);
+            previous = passwordBytes(oldPassword);
+            target = passwordBytes(nextPassword);
+            var slots = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,
+                    Context.MODE_PRIVATE).getAll();
+            String records = rewrapSlot(slots.get(RECORDS), previous, target);
+            String categories = rewrapSlot(slots.get(CATEGORIES), previous, target);
+            if (!oldAuth.stillCurrent() || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) {
+                throw new java.io.IOException("P7_CANDIDATE_VAULT_UNAVAILABLE");
             }
+            return new EncryptedCandidate(records, categories);
+        } finally {
+            clear(previous, target);
+        }
+    }
+
+    private static String rewrapSlot(Object value, byte[] previous, byte[] target) throws Exception {
+        if (!(value instanceof String encoded) || encoded.length() > 60 * 1024) {
+            throw new java.io.IOException("P7_CANDIDATE_VAULT_SLOT_INVALID");
+        }
+        byte[] plain = null, material = null, ciphertext = null, framed = null, salt = new byte[8];
+        try {
+            plain = decryptSlot(encoded, previous);
+            if (plain == null) throw new java.io.IOException("P7_CANDIDATE_VAULT_SLOT_INVALID");
+            new java.security.SecureRandom().nextBytes(salt);
+            material = opensslMaterial(target, salt, 0);
             var cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
-            cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(material, 0, 32, "AES"), new IvParameterSpec(material, 32, 16));
-            plaintext = cipher.doFinal(bytes, 16, bytes.length - 16);
+            cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(material, 0, 32, "AES"),
+                    new IvParameterSpec(material, 32, 16));
+            ciphertext = cipher.doFinal(plain);
+            framed = new byte[16 + ciphertext.length];
+            System.arraycopy(SALTED, 0, framed, 0, 8);
+            System.arraycopy(salt, 0, framed, 8, 8);
+            System.arraycopy(ciphertext, 0, framed, 16, ciphertext.length);
+            String result = Base64.encodeToString(framed, Base64.NO_WRAP);
+            if (result.length() > 60 * 1024) throw new java.io.IOException("P7_CANDIDATE_VAULT_SLOT_INVALID");
+            return result;
+        } finally {
+            clear(plain, material, ciphertext, framed, salt);
+        }
+    }
+
+    private static byte[] decodedArrayDigest(Object value, byte[] password, boolean categories) throws Exception {
+        byte[] plaintext = null;
+        try {
+            plaintext = decryptSlot(value, password);
+            if (plaintext == null) return null;
             var parser = new JSONTokener(StandardCharsets.UTF_8.newDecoder()
                     .decode(java.nio.ByteBuffer.wrap(plaintext)).toString());
             if (!(parser.nextValue() instanceof JSONArray items) || parser.nextClean() != 0) return null;
@@ -128,10 +171,46 @@ final class KanataP7PreviousVaultReplayProbe {
             }
             return MessageDigest.getInstance("SHA-256").digest(plaintext);
         } finally {
-            Arrays.fill(bytes, (byte) 0);
-            Arrays.fill(material, (byte) 0);
-            Arrays.fill(prior, (byte) 0);
-            if (plaintext != null) Arrays.fill(plaintext, (byte) 0);
+            clear(plaintext);
+        }
+    }
+
+    private static byte[] decryptSlot(Object value, byte[] password) throws Exception {
+        if (!(value instanceof String encoded) || encoded.isEmpty() || encoded.length() > MAX_SYNTHETIC_SLOT_BASE64) return null;
+        byte[] bytes = Base64.decode(encoded, Base64.NO_WRAP);
+        byte[] material = null;
+        try {
+            if (bytes.length < 32 || (bytes.length - 16) % 16 != 0 || !Base64.encodeToString(bytes, Base64.NO_WRAP).equals(encoded)) return null;
+            for (int i = 0; i < SALTED.length; i++) if (bytes[i] != SALTED[i]) return null;
+            material = opensslMaterial(password, bytes, 8);
+            var cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
+            cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(material, 0, 32, "AES"),
+                    new IvParameterSpec(material, 32, 16));
+            return cipher.doFinal(bytes, 16, bytes.length - 16);
+        } finally {
+            clear(bytes, material);
+        }
+    }
+
+    private static byte[] opensslMaterial(byte[] password, byte[] salt, int offset) throws Exception {
+        byte[] material = new byte[48], prior = new byte[0];
+        try {
+            // Compatibility with the existing CryptoJS passphrase slot format only.
+            var digest = MessageDigest.getInstance("MD5");
+            for (int i = 0; i < material.length; i += 16) {
+                digest.update(prior);
+                digest.update(password);
+                digest.update(salt, offset, 8);
+                Arrays.fill(prior, (byte) 0);
+                prior = digest.digest();
+                System.arraycopy(prior, 0, material, i, 16);
+            }
+            return material;
+        } catch (Exception failure) {
+            clear(material);
+            throw failure;
+        } finally {
+            clear(prior);
         }
     }
 }
