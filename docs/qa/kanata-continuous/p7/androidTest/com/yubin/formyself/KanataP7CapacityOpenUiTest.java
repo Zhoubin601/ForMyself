@@ -51,6 +51,10 @@ public class KanataP7CapacityOpenUiTest {
         exerciseLiveApp(false, false, false, false, false, true);
     }
 
+    @Test public void nativeSettingsDialogPreservesFreshCategoryOnlyVault() throws Exception {
+        exerciseLiveApp(false, false, false, false, false, true, true);
+    }
+
     @Test public void stoppingLiveHostBeforeGateKeepsAuthoritativeReady() throws Exception {
         exerciseLiveApp(true, true, true, false);
     }
@@ -1391,6 +1395,13 @@ public class KanataP7CapacityOpenUiTest {
 
     private static void exerciseLiveApp(boolean maintenance, boolean stopDuringDrain, boolean persistGate,
             boolean coldCheckpoint, boolean absentVault, boolean settingsRotationFixture) throws Exception {
+        exerciseLiveApp(maintenance, stopDuringDrain, persistGate, coldCheckpoint, absentVault,
+                settingsRotationFixture, false);
+    }
+
+    private static void exerciseLiveApp(boolean maintenance, boolean stopDuringDrain, boolean persistGate,
+            boolean coldCheckpoint, boolean absentVault, boolean settingsRotationFixture, boolean categoryOnlyVault)
+            throws Exception {
         var instrumentation = InstrumentationRegistry.getInstrumentation();
         var context = instrumentation.getTargetContext();
         assertEquals(34, Build.VERSION.SDK_INT);
@@ -1452,7 +1463,7 @@ public class KanataP7CapacityOpenUiTest {
             var host = new AtomicReference<MainActivity>();
             scenario.onActivity(host::set);
             if (settingsRotationFixture) {
-                verifyDurableSettingsDialogFixture(scenario, context, password);
+                verifyDurableSettingsDialogFixture(scenario, context, password, categoryOnlyVault);
                 return;
             }
             if (maintenance) {
@@ -1525,7 +1536,7 @@ public class KanataP7CapacityOpenUiTest {
     }
 
     private static void verifyDurableSettingsDialogFixture(ActivityScenario<MainActivity> scenario,
-            Context context, String previousPassword) throws Exception {
+            Context context, String previousPassword, boolean categoryOnlyVault) throws Exception {
         var root = KanataDurableTxControl.effectiveControlRoot(context);
         var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
         var faults = KanataDurableTxControl.FaultInjector.NONE;
@@ -1534,7 +1545,23 @@ public class KanataP7CapacityOpenUiTest {
         var readyBinding = new KanataDurableTxControl.RotationHeadBinding(ready.headRecord);
         var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
         String records = "my_password_vault_encrypted", categories = "my_password_vault_categories_encrypted";
-        KanataP7TestPreviousVault.seed(context, root, previousPassword);
+        if (categoryOnlyVault) {
+            // Observe what the actual first-launch Vue route wrote. Never seed,
+            // clear, or convert either slot for the v4 scenario.
+            long deadline = SystemClock.elapsedRealtime() + 15_000L;
+            while (!prefs.contains(categories) && SystemClock.elapsedRealtime() < deadline) {
+                assertFalse("Fresh category-only scenario must never create a record slot", prefs.contains(records));
+                SystemClock.sleep(50L);
+            }
+            assertFalse("Expected true first launch without a record slot", prefs.contains(records));
+            assertTrue("Expected actual first-unlock default categories", prefs.contains(categories)
+                    && KanataP7TestPreviousVault.EMPTY_INSTALL_CATEGORIES.equals(
+                            KanataP7TestPreviousVault.unwrap(prefs.getString(categories, ""), previousPassword)));
+            readyBinding.requireMatch(KanataDurableTxControl.probe(context, root, keys, faults).headRecord);
+            runReplayStage("SETTINGS_ROTATION_OBSERVED_FIRST_UNLOCK_CATEGORY_ONLY");
+        } else {
+            KanataP7TestPreviousVault.seed(context, root, previousPassword);
+        }
         awaitAction(scenario, "open navigation for durable Settings fixture", """
             const menu = document.querySelector('button[aria-label="打开导航菜单"]');
             if (!menu || !visible(menu) || menu.disabled) return false;
@@ -1586,10 +1613,40 @@ public class KanataP7CapacityOpenUiTest {
         try {
             assertTrue(KanataP7PersistedAuthProbe.verifyPersisted(context, next));
             assertFalse(KanataP7PersistedAuthProbe.verifyPersisted(context, old));
-            assertEquals(KanataP7TestPreviousVault.SAMPLE_RECORD,
-                    KanataP7TestPreviousVault.unwrap(prefs.getString(records, ""), replacementPassword));
-            assertEquals(KanataP7TestPreviousVault.SAMPLE_CATEGORIES,
-                    KanataP7TestPreviousVault.unwrap(prefs.getString(categories, ""), replacementPassword));
+            if (categoryOnlyVault) {
+                assertFalse("Auth + categories promotion must not create a record slot", prefs.contains(records));
+                String verifiedCategories = prefs.getString(categories, null);
+                assertNotNull(verifiedCategories);
+                assertTrue("Default categories changed while rewrapping",
+                        KanataP7TestPreviousVault.EMPTY_INSTALL_CATEGORIES.equals(
+                                KanataP7TestPreviousVault.unwrap(verifiedCategories, replacementPassword)));
+                byte[] payload = KanataDurableTxControl.readEncryptedPayload(context, root, decided.payloadId,
+                        decided.txnId, KanataP7UnpublishedRotationSummary.PREPARED_ROLE,
+                        decided.activeGenerationId, keys, faults);
+                try {
+                    var body = new org.json.JSONObject(new String(payload, java.nio.charset.StandardCharsets.UTF_8));
+                    assertEquals(4, body.getInt("version"));
+                    assertSame(org.json.JSONObject.NULL, body.get("vaultRecords"));
+                    assertTrue("Published category ciphertext differs from active category slot",
+                            verifiedCategories.equals(body.getString("vaultCategories")));
+                } finally {
+                    java.util.Arrays.fill(payload, (byte) 0);
+                }
+                var binding = new KanataDurableTxControl.RotationHeadBinding(decided);
+                assertFalse("Old password must not be allowed to replay v4",
+                        KanataP7UnpublishedRotationSummary.replayPreparedTargetCredentials(context, old, binding));
+                assertTrue("Same-decided replay must be idempotent",
+                        KanataP7UnpublishedRotationSummary.replayPreparedTargetCredentials(context, next, binding));
+                assertFalse(prefs.contains(records));
+                assertTrue("Replay should not re-encrypt or rewrite the active category slot",
+                        verifiedCategories.equals(prefs.getString(categories, null)));
+                runReplayStage("SETTINGS_ROTATION_NATIVE_DIALOG_CATEGORY_ONLY_VERIFIED_FENCED");
+            } else {
+                assertEquals(KanataP7TestPreviousVault.SAMPLE_RECORD,
+                        KanataP7TestPreviousVault.unwrap(prefs.getString(records, ""), replacementPassword));
+                assertEquals(KanataP7TestPreviousVault.SAMPLE_CATEGORIES,
+                        KanataP7TestPreviousVault.unwrap(prefs.getString(categories, ""), replacementPassword));
+            }
             verifySelectedDatabaseReadOnly(context, root, decided.targetGeneration, next);
             new KanataDurableTxControl.RotationHeadBinding(decided).requireMatch(
                     KanataDurableTxControl.probe(context, root, keys, faults).headRecord);

@@ -37,9 +37,11 @@ final class KanataP7PreviousVaultReplayProbe {
             var snapshot = prefs.getAll();
             var layout = persistedLayout(snapshot);
             if (layout == KanataP7RotationVaultLayout.Layout.ABSENT) return true;
-            if (layout != KanataP7RotationVaultLayout.Layout.POPULATED) return false;
-            records = decodedArrayDigest(snapshot.get(RECORDS), utf8, false);
+            if (layout != KanataP7RotationVaultLayout.Layout.POPULATED
+                    && layout != KanataP7RotationVaultLayout.Layout.CATEGORY_ONLY) return false;
             categories = decodedArrayDigest(snapshot.get(CATEGORIES), utf8, true);
+            if (layout == KanataP7RotationVaultLayout.Layout.CATEGORY_ONLY) return categories != null;
+            records = decodedArrayDigest(snapshot.get(RECORDS), utf8, false);
             return records != null && categories != null;
         } catch (Exception refused) {
             return false;
@@ -73,16 +75,20 @@ final class KanataP7PreviousVaultReplayProbe {
             if (layout == KanataP7RotationVaultLayout.Layout.ABSENT) return true;
             Object previousRecords = snapshot.get(RECORDS);
             Object previousCategories = snapshot.get(CATEGORIES);
-            if (!(previousRecords instanceof String oldRecords) || !(previousCategories instanceof String oldCategories)
-                    || oldRecords.length() > 60 * 1024 || oldCategories.length() > 60 * 1024
-                    || targetRecords == null || targetCategories == null || targetRecords.equals(previousRecords)
+            if (!(previousCategories instanceof String oldCategories)
+                    || oldCategories.length() > 60 * 1024 || targetCategories == null
                     || targetCategories.equals(previousCategories)) return false;
-            r1 = decodedArrayDigest(previousRecords, previousKey, false);
-            r2 = decodedArrayDigest(targetRecords, targetKey, false);
             c1 = decodedArrayDigest(previousCategories, previousKey, true);
             c2 = decodedArrayDigest(targetCategories, targetKey, true);
-            return r1 != null && r2 != null && c1 != null && c2 != null
-                    && MessageDigest.isEqual(r1, r2) && MessageDigest.isEqual(c1, c2);
+            if (c1 == null || c2 == null || !MessageDigest.isEqual(c1, c2)) return false;
+            // The absent records slot is authenticated by the old credential digest
+            // and may not be materialized even as an encrypted empty list.
+            if (layout == KanataP7RotationVaultLayout.Layout.CATEGORY_ONLY) return true;
+            if (!(previousRecords instanceof String oldRecords) || oldRecords.length() > 60 * 1024
+                    || targetRecords == null || targetRecords.equals(previousRecords)) return false;
+            r1 = decodedArrayDigest(previousRecords, previousKey, false);
+            r2 = decodedArrayDigest(targetRecords, targetKey, false);
+            return r1 != null && r2 != null && MessageDigest.isEqual(r1, r2);
         } catch (Exception refused) {
             return false;
         } finally {
@@ -139,10 +145,12 @@ final class KanataP7PreviousVaultReplayProbe {
                 }
                 return new EncryptedCandidate(null, null);
             }
-            if (layout != KanataP7RotationVaultLayout.Layout.POPULATED) {
+            if (layout != KanataP7RotationVaultLayout.Layout.POPULATED
+                    && layout != KanataP7RotationVaultLayout.Layout.CATEGORY_ONLY) {
                 throw new java.io.IOException("P7_CANDIDATE_VAULT_SLOT_INVALID");
             }
-            String records = rewrapSlot(slots.get(RECORDS), previous, target);
+            String records = layout == KanataP7RotationVaultLayout.Layout.CATEGORY_ONLY ? null
+                    : rewrapSlot(slots.get(RECORDS), previous, target);
             String categories = rewrapSlot(slots.get(CATEGORIES), previous, target);
             if (!oldAuth.stillCurrent() || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) {
                 throw new java.io.IOException("P7_CANDIDATE_VAULT_UNAVAILABLE");

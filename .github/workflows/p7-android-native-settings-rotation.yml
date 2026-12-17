@@ -6,6 +6,10 @@ on:
     paths:
       - '.github/workflows/p7-android-native-settings-rotation.yml'
       - 'src/components/SettingsView.vue'
+      - 'android/app/src/main/java/com/yubin/formyself/KanataP7RotationVaultLayout.java'
+      - 'android/app/src/main/java/com/yubin/formyself/KanataP7UnpublishedRotationSummary.java'
+      - 'docs/qa/kanata-continuous/p7/androidTest/com/yubin/formyself/KanataP7CapacityOpenUiTest.java'
+      - 'docs/qa/kanata-continuous/p7/run-android-smoke-ci.sh'
       - 'android/app/src/main/java/com/yubin/formyself/KanataP7NativeSettingsRotationRunner.java'
       - 'docs/qa/kanata-continuous/p7/androidDebug/**/KanataP7SettingsCredentialRehearsalPlugin.java'
   workflow_dispatch:

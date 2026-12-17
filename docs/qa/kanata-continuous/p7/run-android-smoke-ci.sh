@@ -254,6 +254,13 @@ elif [[ "$mode" == --native-settings-rotation ]]; then
   name='KanataP7CapacityOpenUiTest#nativeSettingsDialogRunsDurableRotationFixture'
   run_instrumentation "$name" 1
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=SETTINGS_ROTATION_NATIVE_DIALOG_DURABLE_TARGET_VERIFIED_FENCED' "$art/$name.txt"
+  # Start a separate fresh synthetic install; observe default categories, do not seed that fixture.
+  adb -s "$serial" uninstall "$package"
+  adb -s "$serial" install "$app"
+  name='KanataP7CapacityOpenUiTest#nativeSettingsDialogPreservesFreshCategoryOnlyVault'
+  run_instrumentation "$name" 1
+  grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=SETTINGS_ROTATION_OBSERVED_FIRST_UNLOCK_CATEGORY_ONLY' "$art/$name.txt"
+  grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=SETTINGS_ROTATION_NATIVE_DIALOG_CATEGORY_ONLY_VERIFIED_FENCED' "$art/$name.txt"
 elif [[ "$mode" == --native-reauth ]]; then
   run_instrumentation 'KanataP7CapacityOpenUiTest#observesLiveCapacityAndVerifiesSnapshotDuringSend' 1
   # Each drain permanently fences its isolated process. Only the exact p7qa app on

@@ -21,7 +21,7 @@ final class KanataP7TestPreviousVault {
     private static final String CATEGORIES = "my_password_vault_categories_encrypted";
     private static final String TARGET_RECORDS = "my_password_vault_encrypted_target_v1";
     private static final String TARGET_CATEGORIES = "my_password_vault_categories_encrypted_target_v1";
-    private static final String EMPTY_INSTALL_CATEGORIES = "[\"社交\",\"工作\",\"学习\",\"财务\",\"购物\",\"娱乐\",\"未分类\"]";
+    static final String EMPTY_INSTALL_CATEGORIES = "[\"社交\",\"工作\",\"学习\",\"财务\",\"购物\",\"娱乐\",\"未分类\"]";
     static final String SAMPLE_RECORD = "[{\"id\":\"p7-previous-vault\",\"appName\":\"synthetic\","
             + "\"account\":\"test-only\",\"password\":\"synthetic-fixture\",\"category\":\"synthetic\","
             + "\"favorite\":false,\"extraFields\":[]}]";

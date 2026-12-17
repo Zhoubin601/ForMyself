@@ -381,13 +381,15 @@ final class KanataP7UnpublishedRotationSummary {
     }
 
     private record VaultCandidate(String records, String categories) {
-        private boolean absent() { return records == null; }
+        private boolean recordsAbsent() { return records == null; }
+        private boolean categoriesAbsent() { return categories == null; }
     }
 
     /**
      * v2 is unchanged: a populated encrypted pair. v3 expresses authenticated
      * prior/target absence with two explicit JSON nulls, never missing fields.
-     * Older implementations fail closed on v3 rather than publish fake slots.
+     * v4 preserves only authenticated categories and an explicit null record slot.
+     * Older implementations fail closed on unfamiliar versions.
      */
     private static VaultCandidate readVaultCandidate(JSONObject body) {
         if (body.length() != 6 || !body.has("vaultRecords") || !body.has("vaultCategories")) return null;
@@ -399,6 +401,11 @@ final class KanataP7UnpublishedRotationSummary {
         }
         if (Integer.valueOf(KanataP7RotationVaultLayout.ABSENT_VERSION).equals(body.opt("version"))
                 && records == JSONObject.NULL && categories == JSONObject.NULL) return new VaultCandidate(null, null);
+        if (Integer.valueOf(KanataP7RotationVaultLayout.CATEGORY_ONLY_VERSION).equals(body.opt("version"))
+                && records == JSONObject.NULL && categories instanceof String c
+                && KanataP7RotationVaultLayout.candidateVersion(null, c) == KanataP7RotationVaultLayout.CATEGORY_ONLY_VERSION) {
+            return new VaultCandidate(null, c);
+        }
         return null;
     }
 
@@ -573,9 +580,10 @@ final class KanataP7UnpublishedRotationSummary {
                     String recordsKey = "my_password_vault_encrypted";
                     String categoriesKey = "my_password_vault_categories_encrypted";
                     java.util.function.BooleanSupplier exactTarget = () -> auth.equals(prefs.getString(authKey, null))
-                            && (vault.absent() ? !prefs.contains(recordsKey) && !prefs.contains(categoriesKey)
-                                : vault.records().equals(prefs.getString(recordsKey, null))
-                                && vault.categories().equals(prefs.getString(categoriesKey, null)));
+                            && (vault.recordsAbsent() ? !prefs.contains(recordsKey)
+                                : vault.records().equals(prefs.getString(recordsKey, null)))
+                            && (vault.categoriesAbsent() ? !prefs.contains(categoriesKey)
+                                : vault.categories().equals(prefs.getString(categoriesKey, null)));
                     boolean alreadyApplied = exactTarget.getAsBoolean();
                     String actual = KanataP7PreviousCredentialBinding.capture(context, state.installation.installationId, head.txnId);
                     // Even a retry refuses legacy or foreign staging slots, not just conflicting active bytes.
@@ -626,13 +634,18 @@ final class KanataP7UnpublishedRotationSummary {
                     }
                     // All fixed credentials use the same Android preferences file: publish once as an atomic group.
                     if (!alreadyApplied) {
-                        // An absent pair is authenticated absence, never a pair of
-                        // synthetic empty ciphertexts. Commit only the new verifier.
-                        if (vault.absent() && (prefs.contains(recordsKey) || prefs.contains(categoriesKey))) return false;
+                        // Authenticated absent keys stay absent. Never synthesize empty
+                        // ciphertexts, remove unexpected values, or repair a mixed partial write.
                         var editor = prefs.edit().putString(authKey, auth);
-                        if (!vault.absent()) editor.putString(recordsKey, vault.records())
-                                .putString(categoriesKey, vault.categories());
-                        if (!ownerCurrent.getAsBoolean() || !editor.commit()) return false;
+                        if (!vault.recordsAbsent()) editor.putString(recordsKey, vault.records());
+                        if (!vault.categoriesAbsent()) editor.putString(categoriesKey, vault.categories());
+                        if (!ownerCurrent.getAsBoolean()
+                                || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()
+                                || (vault.recordsAbsent() && prefs.contains(recordsKey))
+                                || (vault.categoriesAbsent() && prefs.contains(categoriesKey))
+                                || !actual.equals(KanataP7PreviousCredentialBinding.capture(
+                                        context, state.installation.installationId, head.txnId))
+                                || !editor.commit()) return false;
                     }
                     return ownerCurrent.getAsBoolean() && exactTarget.getAsBoolean()
                             && KanataP7PersistedAuthProbe.verifyPersisted(context, password)

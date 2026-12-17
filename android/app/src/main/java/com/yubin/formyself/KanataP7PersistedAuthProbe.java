@@ -29,19 +29,40 @@ final class KanataP7PersistedAuthProbe {
      */
     static final class VerifiedSlotObservation {
         private final SharedPreferences preferences;
-        private final byte[] fingerprint;
+        private final KanataP7AuthSlotIdentity.Domain domain;
+        private final KanataP7AuthSlotIdentity slot;
 
-        private VerifiedSlotObservation(SharedPreferences preferences, byte[] fingerprint) {
+        private VerifiedSlotObservation(SharedPreferences preferences, KanataP7AuthSlotIdentity.Domain domain,
+                byte[] fingerprint) {
             this.preferences = preferences;
-            this.fingerprint = fingerprint;
+            this.domain = domain;
+            this.slot = new KanataP7AuthSlotIdentity(domain, fingerprint);
         }
 
-        boolean stillCurrent() {
+        boolean stillCurrent() { return stillCurrentIn(domain); }
+
+        boolean stillCurrentFor(Context host) {
+            try { return stillCurrentIn(slotDomain(host)); }
+            catch (Exception refused) { return false; }
+        }
+
+        boolean sameCurrentSlotFor(Context host, VerifiedSlotObservation independentlyVerified) {
+            if (independentlyVerified == null || independentlyVerified == this) return false;
+            try {
+                var actual = slotDomain(host);
+                return slot.sameVerifiedSlot(actual, independentlyVerified.slot)
+                        && stillCurrentIn(actual) && independentlyVerified.stillCurrentIn(actual);
+            } catch (Exception refused) {
+                return false;
+            }
+        }
+
+        private boolean stillCurrentIn(KanataP7AuthSlotIdentity.Domain actual) {
             if (Looper.myLooper() == Looper.getMainLooper()) return false;
             try {
                 String current = stableSlot(preferences);
                 return current != null && current.length() <= 256 && CANONICAL.matcher(current).matches()
-                        && MessageDigest.isEqual(fingerprint, fingerprint(current));
+                        && slot.matches(actual, fingerprint(current));
             } catch (Exception refused) {
                 return false;
             }
@@ -58,10 +79,16 @@ final class KanataP7PersistedAuthProbe {
                     Context.MODE_PRIVATE);
             String before = stableSlot(prefs);
             if (!verifyValue(before, password) || !before.equals(stableSlot(prefs))) return null;
-            return new VerifiedSlotObservation(prefs, fingerprint(before));
+            return new VerifiedSlotObservation(prefs, slotDomain(context), fingerprint(before));
         } catch (Exception refused) {
             return null;
         }
+    }
+
+    private static KanataP7AuthSlotIdentity.Domain slotDomain(Context context) throws java.io.IOException {
+        if (context == null || context.isDeviceProtectedStorage()) throw new java.io.IOException("P7_AUTH_SLOT_DOMAIN_INVALID");
+        return new KanataP7AuthSlotIdentity.Domain(context.getPackageName(), context.getDataDir().getCanonicalPath(),
+                KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, ACTIVE);
     }
 
     private static byte[] fingerprint(String value) throws java.security.NoSuchAlgorithmException {

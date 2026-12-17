@@ -2417,9 +2417,9 @@ public final class KanataSqlitePlugin extends Plugin {
                 || candidate == null || candidate.length != 32) return CompletableFuture.completedFuture(null);
         byte[] owned = candidate.clone();
         return dispatchP7HostProof(host, owned, frame -> {
-            if (!auth.stillCurrent() || !p7CredentialExchangeUnderVerifiedWorkerLock()
+            if (!auth.stillCurrentFor(host) || !p7CredentialExchangeUnderVerifiedWorkerLock()
                     .verifyNativeCurrentCredentialProof(offer.request(), offer.challengeId(), owned).verified()
-                    || !auth.stillCurrent()) return null;
+                    || !auth.stillCurrentFor(host)) return null;
             return new P7RestoreReviewOwner(p7RestoreReviewScope(frame), auth, frame.epoch());
         });
     }
@@ -2428,9 +2428,9 @@ public final class KanataSqlitePlugin extends Plugin {
             MainActivity host, P7RestoreReviewOwner previous) {
         if (previous == null) return CompletableFuture.completedFuture(null);
         return dispatchP7HostProof(host, null, frame -> {
-            if (frame.epoch() != previous.connectionEpoch || !previous.auth.stillCurrent()) return null;
+            if (frame.epoch() != previous.connectionEpoch || !previous.auth.stillCurrentFor(host)) return null;
             var current = p7RestoreReviewScope(frame);
-            return previous.scope.equals(current) && previous.auth.stillCurrent() ? current : null;
+            return previous.scope.equals(current) && previous.auth.stillCurrentFor(host) ? current : null;
         });
     }
 
@@ -2445,7 +2445,7 @@ public final class KanataSqlitePlugin extends Plugin {
                 || beforePause == independentlyReauthenticated) return CompletableFuture.completedFuture(false);
         return dispatchP7HostProof(host, null, frame -> {
             if (frame.epoch() != independentlyReauthenticated.connectionEpoch
-                    || !beforePause.auth.stillCurrent() || !independentlyReauthenticated.auth.stillCurrent()) return false;
+                    || !beforePause.auth.sameCurrentSlotFor(host, independentlyReauthenticated.auth)) return false;
             var current = p7RestoreReviewScope(frame);
             var previous = beforePause.scope;
             return independentlyReauthenticated.scope.equals(current)
@@ -2453,7 +2453,7 @@ public final class KanataSqlitePlugin extends Plugin {
                     && current.installationId().equals(previous.installationId())
                     && current.activeGenerationId().equals(previous.activeGenerationId())
                     && current.headDigest().equals(previous.headDigest())
-                    && beforePause.auth.stillCurrent() && independentlyReauthenticated.auth.stillCurrent();
+                    && beforePause.auth.sameCurrentSlotFor(host, independentlyReauthenticated.auth);
         }).thenApply(Boolean.TRUE::equals);
     }
 
