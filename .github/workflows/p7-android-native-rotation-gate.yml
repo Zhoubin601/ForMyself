@@ -5,6 +5,8 @@ on:
     branches: [Kanata]
     paths:
       - '.github/workflows/p7-android-native-rotation-gate.yml'
+      - 'android/app/src/main/java/com/yubin/formyself/KanataP7RotationVaultLayout.java'
+      - 'android/app/src/main/java/com/yubin/formyself/KanataP7SettingsRotationPrepare.java'
   workflow_dispatch:
 
 permissions:
