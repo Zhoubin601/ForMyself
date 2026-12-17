@@ -1872,17 +1872,47 @@ public class KanataP7CapacityOpenUiTest {
         assertTrue("Native password dialog could not be cancelled", useNativeRestoreDialog(instrumentation, null));
         awaitSettingsRestoreOutcome(scenario, "unavailable");
         runReplayStage("SETTINGS_RESTORE_NATIVE_VERIFICATION_CANCELLED");
-        awaitAction(scenario, "repeat read-only Settings probe after cancellation", """
+        var before = currentSettingsHead(scenario);
+        repeatSettingsRestoreProbe(scenario);
+        clickSettingsRestoreVerification(scenario);
+        assertTrue("Native wrong synthetic credential confirmation did not complete",
+                useNativeRestoreDialog(instrumentation, fixturePassword + "-wrong"));
+        awaitSettingsRestoreOutcome(scenario, "unavailable");
+        before.requireMatch(readSettingsControlHead(scenario));
+        runReplayStage("SETTINGS_RESTORE_NATIVE_WRONG_PASSWORD_NO_WRITE");
+        repeatSettingsRestoreProbe(scenario);
+        clickSettingsRestoreVerification(scenario);
+        assertTrue("Native synthetic credential confirmation did not complete", useNativeRestoreDialog(instrumentation, fixturePassword));
+        awaitSettingsRestoreOutcome(scenario, "verified");
+        before.requireMatch(readSettingsControlHead(scenario));
+        runReplayStage("SETTINGS_RESTORE_NATIVE_VERIFIED_READ_ONLY");
+    }
+
+    private static KanataDurableTxControl.ControlRecord readSettingsControlHead(
+            ActivityScenario<MainActivity> scenario) throws Exception {
+        var ctx = new AtomicReference<Context>();
+        scenario.onActivity(activity -> ctx.set(activity.getApplicationContext()));
+        var app = ctx.get();
+        var view = KanataDurableTxControl.probe(app, KanataDurableTxControl.effectiveControlRoot(app),
+                KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE, KanataDurableTxControl.FaultInjector.NONE);
+        assertEquals("READY", view.recoveryAction);
+        assertNotNull(view.headRecord);
+        return view.headRecord;
+    }
+
+    private static KanataDurableTxControl.RotationHeadBinding currentSettingsHead(
+            ActivityScenario<MainActivity> scenario) throws Exception {
+        return new KanataDurableTxControl.RotationHeadBinding(readSettingsControlHead(scenario));
+    }
+
+    private static void repeatSettingsRestoreProbe(ActivityScenario<MainActivity> scenario) throws Exception {
+        awaitAction(scenario, "repeat read-only Settings probe after a completed prompt", """
             const button = document.querySelector('[data-test="p7-check-restore-readiness"]');
             if (!button || !visible(button) || button.disabled) return false;
             button.click();
             return true;
             """);
         awaitSettingsRestoreOutcome(scenario, "reauth");
-        clickSettingsRestoreVerification(scenario);
-        assertTrue("Native synthetic credential confirmation did not complete", useNativeRestoreDialog(instrumentation, fixturePassword));
-        awaitSettingsRestoreOutcome(scenario, "verified");
-        runReplayStage("SETTINGS_RESTORE_NATIVE_VERIFIED_READ_ONLY");
     }
 
     private static boolean settingsCanVerifyRestoreIdentity(ActivityScenario<MainActivity> scenario) throws Exception {
