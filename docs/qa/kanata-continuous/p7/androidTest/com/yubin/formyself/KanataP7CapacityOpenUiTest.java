@@ -523,8 +523,11 @@ public class KanataP7CapacityOpenUiTest {
         var expected = new KanataDurableTxControl.RotationHeadBinding(gate);
         char[] password = COLD_FIXTURE_PASSWORD.toCharArray();
         try {
+            // Use only the same fixed stage labels retained for cold QA failures.
+            runReplayStage("AUTH");
             var proof = KanataP7PersistedAuthProbe.observeVerifiedSlot(context, password);
             assertNotNull(proof);
+            runReplayStage("CREDENTIAL_BINDING");
             var lease = KanataDurableTxControl.issueRecoveryCapability(context, root, gate.txnId,
                     "kanata-sqlite", KanataDurableTxControl.OP_EXCLUSIVE_TX_WRITE, gate.activeGenerationId,
                     gate.ownerId, gate.epoch, 30000L, keys);
@@ -545,6 +548,7 @@ public class KanataP7CapacityOpenUiTest {
                     () -> KanataDurableTxControl.readEncryptedPayload(context, root, sealed.payloadId(), gate.txnId,
                             KanataDurableTxControl.P7_JS_ROTATION_SUMMARY_ROLE, gate.activeGenerationId, keys,
                             KanataDurableTxControl.FaultInjector.NONE)).code);
+            runReplayStage("VAULT");
             var next = ("Synthetic-P7-Candidate-" + UUID.randomUUID()).toCharArray();
             try {
                 String nextAuth = KanataP7StagedNativeRewrapTest.fixtureVerifier(next).toString();
@@ -559,6 +563,7 @@ public class KanataP7CapacityOpenUiTest {
                                 context, lease, expected, password, password, nextAuth, records, cats, keys));
                 var candidate = KanataP7UnpublishedRotationSummary.sealVerifiedCandidate(
                         context, lease, expected, password, next, nextAuth, records, cats, keys);
+                runReplayStage("READ");
                 byte[] readback = KanataDurableTxControl.readEncryptedPayload(context, root, candidate.payloadId(),
                         gate.txnId, KanataP7UnpublishedRotationSummary.CANDIDATE_ROLE, gate.activeGenerationId, keys,
                         KanataDurableTxControl.FaultInjector.NONE);
