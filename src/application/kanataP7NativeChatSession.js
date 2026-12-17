@@ -11,7 +11,7 @@ const unconfirmed = () => new Error('P7_NATIVE_CHAT_SEND_UNCONFIRMED')
 const CHAT = 'chat'
 
 /** @typedef {{state: 'READY', lease: string, revision: number}} LiveSession */
-/** @typedef {{type: 'readConversation', conversationId: string} | {type: 'sendMessage', conversationId: string, text: string}} ChatCommand */
+/** @typedef {{type: 'readConversation', worldId: string, conversationId: string} | {type: 'sendMessage', worldId: string, conversationId: string, text: string}} ChatCommand */
 /** @typedef {{adopt(): Promise<unknown>, execute(input: {session: LiveSession, command: ChatCommand}): Promise<unknown>}} NativeChatTransport */
 
 /** @param {unknown} data @param {string} keys @returns {data is Record<string, unknown>} */
@@ -28,13 +28,13 @@ const isReady = data => exact(data, 'lease,revision,state') && data.state === 'R
 
 /** @param {unknown} request @returns {ChatCommand} */
 function toCommand(request) {
-  if (!exact(request, 'conversationId,type') && !exact(request, 'conversationId,text,type')) throw unavailable()
-  if (!bounded(request.conversationId, 128)) throw unavailable()
-  if (request.type === 'readConversation' && exact(request, 'conversationId,type')) {
-    return { type: 'readConversation', conversationId: request.conversationId }
+  if (!exact(request, 'conversationId,type,worldId') && !exact(request, 'conversationId,text,type,worldId')) throw unavailable()
+  if (!bounded(request.worldId, 128) || !bounded(request.conversationId, 128)) throw unavailable()
+  if (request.type === 'readConversation' && exact(request, 'conversationId,type,worldId')) {
+    return { type: 'readConversation', worldId: request.worldId, conversationId: request.conversationId }
   }
-  if (request.type === 'sendMessage' && exact(request, 'conversationId,text,type') && bounded(request.text, 16000)) {
-    return { type: 'sendMessage', conversationId: request.conversationId, text: request.text }
+  if (request.type === 'sendMessage' && exact(request, 'conversationId,text,type,worldId') && bounded(request.text, 16000)) {
+    return { type: 'sendMessage', worldId: request.worldId, conversationId: request.conversationId, text: request.text }
   }
   throw unavailable()
 }

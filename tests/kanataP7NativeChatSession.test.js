@@ -2,8 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createKanataP7NativeChatSession } from '../src/application/kanataP7NativeChatSession.js'
 
-const read = { type: 'readConversation', conversationId: 'world-1' }
-const send = { type: 'sendMessage', conversationId: 'world-1', text: 'synthetic' }
+const read = { type: 'readConversation', worldId: 'world-1', conversationId: 'shared-conversation' }
+const send = { type: 'sendMessage', worldId: 'world-1', conversationId: 'shared-conversation', text: 'synthetic' }
 const live = (revision = 1) => ({ state: 'READY', lease: `fixture-${revision}`, revision })
 const ok = data => ({ state: 'OK', data })
 function deferred() {
@@ -25,7 +25,8 @@ test('initial lifecycle, exact chat-only receipt and restricted commands', async
   assert.equal(await adapter.adopt('chat'), true)
   assert.deepEqual(await adapter.execute('chat', read), ['fixture'])
   for (const [moduleId, cmd] of [['vault', read], ['chat', { ...read, lease: 'forged' }],
-    ['chat', { ...read, password: 'synthetic' }], ['chat', { type: 'query', conversationId: 'w' }]]) {
+    ['chat', { type: 'readConversation', conversationId: 'shared-conversation' }],
+    ['chat', { ...read, worldId: '' }], ['chat', { ...read, password: 'synthetic' }], ['chat', { type: 'query', conversationId: 'w' }]]) {
     await assert.rejects(adapter.execute(moduleId, cmd), /UNAVAILABLE/)
   }
   assert.deepEqual(seen, [[], { session: live(), command: read }])
@@ -104,4 +105,17 @@ test('in-flight write and read crossing lifecycle are withheld without trashing 
   adapter.resume()
   assert.equal(await adapter.adopt('chat'), false)
   await assert.rejects(adapter.execute('chat', read), /UNAVAILABLE/)
+})
+
+test('identical conversation IDs across worlds retain distinct composite scope', async () => {
+  const commands = []
+  const adapter = createKanataP7NativeChatSession({
+    async adopt() { return live() },
+    async execute({ command }) { commands.push(command); return ok(command.worldId) },
+  })
+  adapter.resume()
+  assert.equal(await adapter.adopt('chat'), true)
+  assert.equal(await adapter.execute('chat', read), 'world-1')
+  assert.equal(await adapter.execute('chat', { ...read, worldId: 'world-2' }), 'world-2')
+  assert.deepEqual(commands, [read, { ...read, worldId: 'world-2' }])
 })
