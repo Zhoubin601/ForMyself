@@ -53,14 +53,14 @@ git rev-parse HEAD > "$out/source-sha.txt"
 sha256sum "$app" "$tests" > "$out/apk-sha256.txt"
 d install "$app" | tee "$out/install-app.txt"
 d install -t "$tests" | tee "$out/install-test.txt"
-d logcat -v brief -T 1 -s KanataM6N01:I KanataM6N03:I '*:S' > "$out/probe-log.txt" &
+d logcat -v raw -T 1 -s KanataM6N01:I KanataM6N03:I '*:S' > "$out/probe-log.txt" &
 log_pid=$!
 trap 'kill "$log_pid" 2>/dev/null || true; wait "$log_pid" 2>/dev/null || true' EXIT
 classes=com.yubin.formyself.KanataM6N01CryptoProbeTest,com.yubin.formyself.KanataM6N03BoundedMemoryTest
 d shell am instrument -w -r -e class "$classes" "$runner" | tee "$out/instrumentation.txt"
 grep -Eq 'OK \(4 tests\)' "$out/instrumentation.txt"
 for key in ENV_AND_PROVIDERS PERF_AND_CANCEL F08_STD_VECTORS_AND_WIPE N03_LONG_FIELDS_AND_BOUNDED_MEMORY N03_BRIDGE_AND_WEBVIEW; do
-  grep -Eq "(^|[[:space:]])${key}=" "$out/probe-log.txt" || { echo "Missing record: $key" >&2; exit 1; }
+  grep -Eq "^${key}=" "$out/probe-log.txt" || { echo "Missing record: $key" >&2; exit 1; }
 done
 ```
 
@@ -71,10 +71,12 @@ done
 固定工件：[p7-arm-probe-apks.zip](https://github.com/Zhoubin601/ForMyself/actions/runs/50041991539/artifacts/17109556957)。[Windows 脚本](./run-arm-probes-windows.ps1) 固定源码、ZIP 和两份 APK 的 SHA-256。不要手动解压后绕过整包校验，也不要把 ADB 序列号或包含序列号的错误日志放进 Chat、邮件或 GitHub。
 
 1. 先离线执行 `./run-arm-probes-windows.ps1 -ArtifactZip <ZIP路径> -EvidenceDirectory <新目录>`，这一步不会调用 ADB。
-2. 设备和电脑获得分别授权后，插线并由设备操作者确认 **仅这台电脑** 的 USB 调试提示。用新的输出目录，追加 `-CheckDevice -Serial <本地显示的测试设备标识>`。ARM64、系统版本或包冲突有问题就停，不装、不覆盖。
+2. 先用 `Get-Command adb.exe -CommandType Application` 和 `adb version` 确认 PATH 解析到你认可的 Android SDK `platform-tools`；找不到则先在本机配置路径，不联网、不自动装 SDK。设备和电脑获得分别授权后，插线并由设备操作者确认 **仅这台电脑** 的 USB 调试提示。用新的输出目录，追加 `-CheckDevice -Serial <本地显示的测试设备标识>`。ARM64、系统版本或包冲突有问题就停，不装、不覆盖。
 3. 第二步通过后才用新的输出目录换成 `-Run -Serial <本地标识>`。它仅在隔离 QA 包里运行这两个类；四项和五种原始记录齐全才报本次成功。12 分钟仍未结束会标记未完成并只停止该次隔离 App。不自动重跑、不卸载、不清数据。测试完由设备操作者决定是否关闭 USB 调试和移除隔离包。`*.local.txt` 不属于上传证据。
 
-Windows 干跑验证离线包检查和坏包拒绝，不连接设备；真正的设备预检和测试仍要在获准真机执行。
+如第二个 APK 安装失败或连接中断，第一包可能保留；再次运行会按原规则拒绝已有 QA 包。保留本次证据目录，不自动重跑或清理。只由获准的设备操作者用 `adb -s <本地标识> shell pm list packages com.yubin.formyself.m2qa` 核对；在确认可丢弃这些隔离合成数据并另行批准后，才可手动移除准确出现的 `com.yubin.formyself.m2qa.test`、`com.yubin.formyself.m2qa` 两个 QA 包。不得清数据、覆盖 APK、移除 `com.yubin.formyself` 或其他包。重新通过 `-CheckDevice` 并使用新证据目录后才重试；发现不明包或不愿清理则停止，不绕过检测。
+
+Windows CI 另用模拟 `adb.exe` 演练无安装预检、第二包失败后的拒绝和四项五记录成功路径。这是主机脚本演练，不连接设备，不是 ARM 真机证据；真正的设备预检和测试仍要在获准真机执行。
 
 真机运行完毕后，不修改两份原始日志。可在任意装有 Node 22 的机器离线核对其中是否只有一轮四项通过的记录和五种不重复、可解析的探针数据：
 

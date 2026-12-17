@@ -1,0 +1,21 @@
+name: P7 Android native Settings rotation
+
+on:
+  push:
+    branches: [Kanata]
+    paths:
+      - '.github/workflows/p7-android-native-settings-rotation.yml'
+      - 'src/components/SettingsView.vue'
+      - 'android/app/src/main/java/com/yubin/formyself/KanataP7NativeSettingsRotationRunner.java'
+      - 'docs/qa/kanata-continuous/p7/androidDebug/**/KanataP7SettingsCredentialRehearsalPlugin.java'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-settings-rotation:
+    if: github.ref == 'refs/heads/Kanata'
+    uses: ./.github/workflows/p7-android-smoke.yml
+    with:
+      native_settings_rotation: true

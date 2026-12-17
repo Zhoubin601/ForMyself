@@ -15,6 +15,7 @@ on:
       - 'docs/qa/kanata-continuous/p7/androidTest/**/KanataP7CapacityOpenUiTest.java'
       - 'docs/qa/kanata-continuous/p7/androidTest/**/KanataP7SyntheticSafStockOpenActionTest.java'
       - 'android/app/src/main/java/com/yubin/formyself/KanataP7RestoreStageReview.java'
+      - 'android/app/src/main/java/com/yubin/formyself/KanataP7OwnedRestoreDocument.java'
       - 'docs/qa/kanata-continuous/p7/androidTest/**/KanataP7CredentialBridgeAssemblyTest.java'
       - 'android/app/src/main/java/com/yubin/formyself/KanataP7PersistedAuthProbe.java'
   workflow_dispatch:

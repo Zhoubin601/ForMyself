@@ -47,6 +47,10 @@ public class KanataP7CapacityOpenUiTest {
         exerciseLiveApp(true, false, true, false, true);
     }
 
+    @Test public void nativeSettingsDialogRunsDurableRotationFixture() throws Exception {
+        exerciseLiveApp(false, false, false, false, false, true);
+    }
+
     @Test public void stoppingLiveHostBeforeGateKeepsAuthoritativeReady() throws Exception {
         exerciseLiveApp(true, true, true, false);
     }
@@ -1382,6 +1386,11 @@ public class KanataP7CapacityOpenUiTest {
 
     private static void exerciseLiveApp(boolean maintenance, boolean stopDuringDrain, boolean persistGate,
             boolean coldCheckpoint, boolean absentVault) throws Exception {
+        exerciseLiveApp(maintenance, stopDuringDrain, persistGate, coldCheckpoint, absentVault, false);
+    }
+
+    private static void exerciseLiveApp(boolean maintenance, boolean stopDuringDrain, boolean persistGate,
+            boolean coldCheckpoint, boolean absentVault, boolean settingsRotationFixture) throws Exception {
         var instrumentation = InstrumentationRegistry.getInstrumentation();
         var context = instrumentation.getTargetContext();
         assertEquals(34, Build.VERSION.SDK_INT);
@@ -1442,7 +1451,17 @@ public class KanataP7CapacityOpenUiTest {
             });
             var host = new AtomicReference<MainActivity>();
             scenario.onActivity(host::set);
+            if (settingsRotationFixture) {
+                verifyDurableSettingsDialogFixture(scenario, context, password);
+                return;
+            }
             if (maintenance) {
+                if (absentVault) {
+                    assertTrue(persistGate && !stopDuringDrain && !coldCheckpoint);
+                    var root = KanataDurableTxControl.effectiveControlRoot(context);
+                    String previousLayout = KanataP7TestPreviousVault.establishAbsentPair(context, root, password);
+                    runReplayStage("SETTINGS_ROTATION_FIRST_UNLOCK_VAULT_" + previousLayout);
+                }
                 verifyAuthenticatedMaintenanceDrain(scenario, host.get(), plugin.get(), password, stopDuringDrain, persistGate, coldCheckpoint);
                 if (absentVault) verifyAbsentVaultNativePromotion(scenario, context, password);
                 return;
@@ -1503,6 +1522,91 @@ public class KanataP7CapacityOpenUiTest {
                 Integer.valueOf(-1), plugin.get().readP7SyntheticSnapshot(pin).get(5, TimeUnit.SECONDS));
             verifyReplacementRestoreOwner(scenario, password, restoreOwner, host.get());
         }
+    }
+
+    private static void verifyDurableSettingsDialogFixture(ActivityScenario<MainActivity> scenario,
+            Context context, String previousPassword) throws Exception {
+        var root = KanataDurableTxControl.effectiveControlRoot(context);
+        var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        var faults = KanataDurableTxControl.FaultInjector.NONE;
+        var ready = KanataDurableTxControl.probe(context, root, keys, faults);
+        assertEquals("READY", ready.recoveryAction);
+        var readyBinding = new KanataDurableTxControl.RotationHeadBinding(ready.headRecord);
+        var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
+        String records = "my_password_vault_encrypted", categories = "my_password_vault_categories_encrypted";
+        KanataP7TestPreviousVault.seed(context, root, previousPassword);
+        awaitAction(scenario, "open navigation for durable Settings fixture", """
+            const menu = document.querySelector('button[aria-label="打开导航菜单"]');
+            if (!menu || !visible(menu) || menu.disabled) return false;
+            menu.click();
+            return true;
+            """);
+        awaitAction(scenario, "open Settings for armed-only durable fixture", """
+            const drawer = document.querySelector('aside.drawer.open[aria-label="主导航"]');
+            const entry = [...(drawer?.querySelectorAll('[role=button]') ?? [])]
+                .find(n => visible(n) && n.querySelector('.drawer-item-label')?.textContent.trim() === '通用配置');
+            if (!entry || entry.getAttribute('aria-disabled') === 'true') return false;
+            entry.click();
+            return true;
+            """);
+        clickDurableSettingsFixture(scenario);
+        awaitReadiness(scenario, "unarmed durable action must refuse", """
+            return document.querySelector('[data-test="p7-native-rotation-fixture-result"]')
+                ?.dataset.testResult === 'not-started';
+            """);
+        readyBinding.requireMatch(KanataDurableTxControl.probe(context, root, keys, faults).headRecord);
+        scenario.onActivity(activity -> {
+            var plugin = (KanataP7SettingsCredentialRehearsalPlugin) activity.getBridge()
+                    .getPlugin("KanataP7SettingsCredentialRehearsal").getInstance();
+            assertTrue("Only native instrumentation can arm the isolated fixture", plugin.armDurableForInstrumentation(activity));
+            assertFalse("Cannot arm a second time", plugin.armDurableForInstrumentation(activity));
+        });
+        clickDurableSettingsFixture(scenario);
+        String replacementPassword = "Synthetic-P7-Target-" + UUID.randomUUID();
+        assertTrue("Expected secure native dialog; no rotation passwords supplied to WebView",
+                KanataP7SettingsCredentialDialogActions.submit(
+                        InstrumentationRegistry.getInstrumentation(), previousPassword, replacementPassword));
+        awaitUi(scenario, "runner reply must not claim transaction complete", """
+            const result = document.querySelector('[data-test="p7-native-rotation-fixture-result"]');
+            return result?.dataset.testResult === 'verified-fenced'
+                && !document.querySelector('input[type=password]');
+            """, true, 180000L);
+        var replay = KanataDurableTxControl.probe(context, root, keys, faults);
+        assertTrue(replay.blocked);
+        assertEquals("BLOCKED_REPLAY_TARGET", replay.recoveryAction);
+        var decided = replay.headRecord;
+        assertNotNull(decided);
+        assertEquals(KanataDurableTxControl.STATE_DECISION, decided.state);
+        assertEquals(KanataDurableTxControl.DIR_TARGET, decided.decisionDirection);
+        assertNotNull(decided.targetGeneration);
+        assertNotEquals(ready.headRecord.activeGenerationId, decided.activeGenerationId);
+        assertEquals(decided.targetGeneration.generationId, decided.activeGenerationId);
+        assertTrue(KanataP7PreviousReplayDatabaseVerifier.writersFenced());
+        char[] old = previousPassword.toCharArray(), next = replacementPassword.toCharArray();
+        try {
+            assertTrue(KanataP7PersistedAuthProbe.verifyPersisted(context, next));
+            assertFalse(KanataP7PersistedAuthProbe.verifyPersisted(context, old));
+            assertEquals(KanataP7TestPreviousVault.SAMPLE_RECORD,
+                    KanataP7TestPreviousVault.unwrap(prefs.getString(records, ""), replacementPassword));
+            assertEquals(KanataP7TestPreviousVault.SAMPLE_CATEGORIES,
+                    KanataP7TestPreviousVault.unwrap(prefs.getString(categories, ""), replacementPassword));
+            verifySelectedDatabaseReadOnly(context, root, decided.targetGeneration, next);
+            new KanataDurableTxControl.RotationHeadBinding(decided).requireMatch(
+                    KanataDurableTxControl.probe(context, root, keys, faults).headRecord);
+        } finally {
+            java.util.Arrays.fill(old, '\0');
+            java.util.Arrays.fill(next, '\0');
+        }
+        runReplayStage("SETTINGS_ROTATION_NATIVE_DIALOG_DURABLE_TARGET_VERIFIED_FENCED");
+    }
+
+    private static void clickDurableSettingsFixture(ActivityScenario<MainActivity> scenario) throws Exception {
+        awaitAction(scenario, "open native durable fixture dialog from Settings", """
+            const button = document.querySelector('[data-test="p7-native-rotation-fixture"]');
+            if (!button || !visible(button) || button.disabled) return false;
+            button.click();
+            return true;
+            """);
     }
 
     private static void verifyIsolatedRestorePreviewBridge(ActivityScenario<MainActivity> scenario) throws Exception {
@@ -2212,7 +2316,8 @@ public class KanataP7CapacityOpenUiTest {
             Context context, String previousPassword) throws Exception {
         var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
         String records = "my_password_vault_encrypted", categories = "my_password_vault_categories_encrypted";
-        assertFalse("First run must not seed either vault slot", prefs.contains(records) || prefs.contains(categories));
+        assertFalse("The explicit pre-GATE unconfigured fixture must still have both vault slots absent",
+                prefs.contains(records) || prefs.contains(categories));
         var root = KanataDurableTxControl.effectiveControlRoot(context);
         var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
         var faults = KanataDurableTxControl.FaultInjector.NONE;
@@ -2568,6 +2673,11 @@ public class KanataP7CapacityOpenUiTest {
 
     private static void awaitUi(ActivityScenario<MainActivity> scenario, String stage,
                                 String action, boolean readOnly) throws Exception {
+        awaitUi(scenario, stage, action, readOnly, 25000L);
+    }
+
+    private static void awaitUi(ActivityScenario<MainActivity> scenario, String stage,
+                                String action, boolean readOnly, long timeoutMillis) throws Exception {
         String script = """
             (() => {
                 if (location.origin !== 'https://localhost') return false;
@@ -2575,7 +2685,7 @@ public class KanataP7CapacityOpenUiTest {
                 %s
             })()
             """.formatted(action);
-        long deadline = SystemClock.elapsedRealtime() + 25000L;
+        long deadline = SystemClock.elapsedRealtime() + timeoutMillis;
         while (SystemClock.elapsedRealtime() < deadline) {
             var result = new CompletableFuture<String>();
             scenario.onActivity(activity -> {

@@ -35,6 +35,42 @@ final class KanataP7TestPreviousVault {
         return context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
     }
 
+    /**
+     * Establish a genuinely absent pair in an owned fresh .p7qa fixture before
+     * taking a GATE offer. The first unlock may write only default categories;
+     * it is not already the absent-vault scenario and may not be promoted.
+     */
+    static String establishAbsentPair(Context context, File root, String password) throws Exception {
+        var store = prefs(context);
+        var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        var faults = KanataDurableTxControl.FaultInjector.NONE;
+        char[] current = password.toCharArray();
+        try (var admitted = KanataDurableWriterCoordinator.acquireCredentialLease(context, root, "p7-qa-absent-vault-fixture")) {
+            var before = KanataDurableTxControl.probe(context, root, keys, faults);
+            assertTrue(before.initialized);
+            assertFalse(before.blocked);
+            assertEquals("READY", before.recoveryAction);
+            assertEquals(KanataDurableTxControl.STATE_FINALIZED, before.headRecord.state);
+            assertTrue(KanataP7PersistedAuthProbe.verifyPersisted(context, current));
+            assertNoTargets(store);
+            assertFalse(store.contains("my_password_vault"));
+            requireFreshSlot(store, RECORDS, password, "[]");
+            requireFreshSlot(store, CATEGORIES, password, EMPTY_INSTALL_CATEGORIES);
+            boolean recordsPresent = store.contains(RECORDS);
+            boolean categoriesPresent = store.contains(CATEGORIES);
+            assertTrue(store.edit().remove(RECORDS).remove(CATEGORIES).commit());
+            assertFalse(store.contains(RECORDS) || store.contains(CATEGORIES));
+            assertTrue(KanataP7PersistedAuthProbe.verifyPersisted(context, current));
+            var stillReady = KanataDurableTxControl.probe(context, root, keys, faults);
+            new KanataDurableTxControl.RotationHeadBinding(before.headRecord).requireMatch(stillReady.headRecord);
+            assertEquals("READY", stillReady.recoveryAction);
+            return recordsPresent ? (categoriesPresent ? "PAIRED_DEFAULTS" : "RECORD_DEFAULT_ONLY")
+                    : (categoriesPresent ? "CATEGORY_DEFAULT_ONLY" : "NEITHER");
+        } finally {
+            java.util.Arrays.fill(current, '\0');
+        }
+    }
+
     static Binding seed(Context context, File root, String password) throws Exception {
         var store = prefs(context);
         try (var admitted = KanataDurableWriterCoordinator.acquireCredentialLease(context, root, "p7-qa-seed-vault")) {

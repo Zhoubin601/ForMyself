@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/p7-arm-windows-dry-run.yml'
       - 'docs/qa/kanata-continuous/p7/run-arm-probes-windows.ps1'
+      - 'docs/qa/kanata-continuous/p7/test-arm-probes-windows-host.ps1'
   workflow_dispatch:
 
 permissions:
@@ -45,3 +46,8 @@ jobs:
           catch { $rejected = $_.Exception.Message -like '*Unexpected probe ZIP SHA-256*' }
           if (!$rejected -or (Test-Path -LiteralPath $failDir)) { throw 'Tampered artifact was not rejected early' }
           Write-Output 'P7_ARM_WINDOWS_OFFLINE_DRY_RUN_PASSED'
+      - name: Rehearse explicit device commands using only fake adb.exe
+        shell: powershell
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'p7-arm-probe-apks.zip'
+          ./docs/qa/kanata-continuous/p7/test-arm-probes-windows-host.ps1 -ArtifactZip $zip

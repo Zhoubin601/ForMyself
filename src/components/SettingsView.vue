@@ -17,6 +17,7 @@ const fixtureAvailable = shallowRef(false)
 const P7RestorePreview = registerPlugin('KanataP7RestorePreview')
 const P7SettingsCredentialRehearsal = registerPlugin('KanataP7SettingsCredentialRehearsal')
 const credentialRehearsal = shallowRef('')
+const rotationFixture = shallowRef('')
 const credentialRehearsalAvailable = shallowRef(false)
 let disposed = false
 
@@ -127,6 +128,23 @@ async function rehearseNativeCredentials() {
   }
 }
 
+async function runNativeRotationFixture() {
+  if (disposed || !isolatedP7.value || probing.value || !credentialRehearsalAvailable.value) return
+  probing.value = true
+  rotationFixture.value = ''
+  try {
+    const result = await P7SettingsCredentialRehearsal.beginDurableFixture()
+    if (disposed) return
+    const valid = result && Object.keys(result).sort().join(',') === 'scope,state' && result.scope === 'SYNTHETIC_ONLY'
+    rotationFixture.value = valid && result.state === 'TARGET_REPLAY_VERIFIED_FENCED' ? 'verified-fenced'
+      : valid && result.state === 'NOT_STARTED' ? 'not-started' : 'needs-reconciliation'
+  } catch {
+    if (!disposed) rotationFixture.value = 'needs-reconciliation'
+  } finally {
+    if (!disposed) probing.value = false
+  }
+}
+
 onBeforeUnmount(() => { disposed = true })
 </script>
 
@@ -154,6 +172,15 @@ onBeforeUnmount(() => { disposed = true })
         :data-test-result="credentialRehearsal" aria-live="polite">
       {{ credentialRehearsal === 'verified-current-no-write' ? '已验证当前密码；新密码未保存。'
         : credentialRehearsal === 'cancelled-no-write' ? '已取消，未更改密码。' : '原生凭据未通过验证，未更改密码。' }}
+    </p>
+    <button v-if="credentialRehearsalAvailable" type="button"
+        data-test="p7-native-rotation-fixture" :disabled="probing" @click="runNativeRotationFixture">
+      运行隔离改密事务（仅限已授权的测试数据）
+    </button>
+    <p v-if="rotationFixture" data-test="p7-native-rotation-fixture-result"
+        :data-test-result="rotationFixture" aria-live="polite">
+      {{ rotationFixture === 'verified-fenced' ? '已核对测试目标数据；写入仍关闭，事务未收尾。'
+        : rotationFixture === 'not-started' ? '隔离事务未开始。' : '测试结果待核对，请不要直接重试。' }}
     </p>
     <p role="status" :data-test-result="preview">
       {{ preview === 'fixture-staged' ? '测试备份已完成隔离暂存和读回，当前库未更改。' : preview === 'reauth' ? '当前库已验证，继续前需在原生界面重新认证。' : preview === 'picker-cancelled' ? '选档已取消，文件未读取。' : preview === 'picker-discarded' ? '已选中文件，但本次测试未读取文件。' : preview === 'verified' ? '身份已验证。当前仅完成只读预检。' : preview === 'unavailable' ? '当前环境无法开始隔离恢复。' : '仅检查原生状态。' }}

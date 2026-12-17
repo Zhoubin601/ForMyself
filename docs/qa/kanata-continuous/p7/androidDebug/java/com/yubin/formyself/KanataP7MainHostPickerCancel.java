@@ -24,14 +24,14 @@ final class KanataP7MainHostPickerCancel implements DefaultLifecycleObserver {
     private final CompletableFuture<NoReadResult> noRead = new CompletableFuture<>();
     private ActivityResultLauncher<Intent> launcher;
     private boolean paused;
-    private final KanataP7PickerReadSession readSession = new KanataP7PickerReadSession();
-    private KanataP7PickerReadSession.Ticket ticket;
-    private android.net.Uri uri;
+    private final KanataP7OwnedRestoreDocument ownedDocument;
     private final CompletableFuture<Boolean> selected = new CompletableFuture<>();
 
     private KanataP7MainHostPickerCancel(MainActivity host, String packageName) {
         this.host = host;
         this.packageName = packageName;
+        this.ownedDocument = new KanataP7OwnedRestoreDocument(host,
+                uri -> "com.android.providers.downloads.documents".equals(uri.getAuthority()));
     }
 
     static KanataP7MainHostPickerCancel launch(MainActivity host) {
@@ -66,25 +66,19 @@ final class KanataP7MainHostPickerCancel implements DefaultLifecycleObserver {
         var diagnostic = new KanataP7MainHostPickerCancel(host, resolved.activityInfo.packageName);
         host.getLifecycle().addObserver(diagnostic);
         try {
+            final KanataP7PickerReadSession.Ticket selectionTicket;
             if (selectionAllowed) {
-                diagnostic.readSession.onForeground();
-                diagnostic.ticket = diagnostic.readSession.begin();
+                diagnostic.ownedDocument.onForeground();
+                selectionTicket = diagnostic.ownedDocument.begin();
+            } else {
+                selectionTicket = null;
             }
             diagnostic.launcher = host.getActivityResultRegistry().register("p7-picker-cancel-" + UUID.randomUUID(),
                     new ActivityResultContracts.StartActivityForResult(), result -> {
                 Intent data = result.getData();
                 if (selectionAllowed) {
-                    var document = data == null ? null : data.getData();
-                    boolean valid = diagnostic.paused && result.getResultCode() == Activity.RESULT_OK
-                            && data != null && diagnostic.canRead(document)
-                            && (data.getClipData() == null || (data.getClipData().getItemCount() == 1
-                                && document.equals(data.getClipData().getItemAt(0).getUri())))
-                            && (data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0;
-                    synchronized (diagnostic) {
-                        diagnostic.uri = valid ? document : null;
-                        diagnostic.readSession.acceptMatchingResult(diagnostic.ticket, valid);
-                    }
-                    diagnostic.selected.complete(valid);
+                    diagnostic.selected.complete(diagnostic.ownedDocument.acceptResult(selectionTicket,
+                            result.getResultCode(), data));
                     return;
                 }
                 // No file is opened, no grant retained, and no document metadata stored on this route.
@@ -117,14 +111,6 @@ final class KanataP7MainHostPickerCancel implements DefaultLifecycleObserver {
     CompletableFuture<NoReadResult> probeWithoutReading() { return noRead.copy(); }
     CompletableFuture<Boolean> selectedNativeDocument() { return selected.copy(); }
 
-    private boolean canRead(android.net.Uri value) {
-        return value != null && "content".equals(value.getScheme())
-                && "com.android.providers.downloads.documents".equals(value.getAuthority())
-                && android.provider.DocumentsContract.isDocumentUri(host, value)
-                && host.checkUriPermission(value, android.os.Process.myPid(), android.os.Process.myUid(),
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED;
-    }
-
     @FunctionalInterface
     interface VerifiedFixtureAction {
         void run(byte[] encryptedFixture, KanataP7BoundedDocumentInput.OwnerGuard liveOwner) throws Exception;
@@ -137,18 +123,9 @@ final class KanataP7MainHostPickerCancel implements DefaultLifecycleObserver {
             VerifiedFixtureAction action) throws Exception {
         if (Looper.myLooper() == Looper.getMainLooper() || expected.length == 0 || expected.length > 65536
                 || !worker.verifyP7RestoreReviewStoreContinuity(host, previous, fresh).get(5, java.util.concurrent.TimeUnit.SECONDS)) return false;
-        final android.net.Uri document;
-        final KanataP7BoundedDocumentInput.OwnerGuard lifecycle;
-        synchronized (this) {
-            document = uri;
-            if (document == null || !(document.equals(exactMedia) || document.equals(exactRaw))) return false;
-            lifecycle = readSession.claim(ticket);
-            uri = null;
-        }
-        KanataP7BoundedDocumentInput.OwnerGuard guard = () -> {
-            lifecycle.assertCurrent();
+        KanataP7BoundedDocumentInput.OwnerGuard workerOwner = () -> {
             try {
-                if (!canRead(document) || worker.recheckP7HostRestoreReviewOwner(host, fresh)
+                if (worker.recheckP7HostRestoreReviewOwner(host, fresh)
                         .get(5, java.util.concurrent.TimeUnit.SECONDS) == null) {
                     throw new java.io.IOException("P7_PICKER_OWNER_LOST");
                 }
@@ -158,31 +135,27 @@ final class KanataP7MainHostPickerCancel implements DefaultLifecycleObserver {
             } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failure) {
                 throw new java.io.IOException("P7_PICKER_OWNER_CHECK_FAILED");
             }
-            lifecycle.assertCurrent();
         };
-        guard.assertCurrent();
-        var stream = host.getContentResolver().openInputStream(document);
-        if (stream == null) return false;
-        try (var bounded = new KanataP7BoundedDocumentInput(stream, expected.length, guard)) {
-            byte[] actual = bounded.readNBytes(expected.length);
-            try {
-                if (!java.security.MessageDigest.isEqual(expected, actual) || bounded.read() != -1) return false;
-                guard.assertCurrent();
-                if (action != null) action.run(actual, guard);
-                guard.assertCurrent();
-                return true;
-            } finally {
-                java.util.Arrays.fill(actual, (byte) 0);
-            }
-        } finally {
-            readSession.close();
-        }
+        return ownedDocument.withOwnedRead(
+                document -> document.equals(exactMedia) || document.equals(exactRaw),
+                expected.length, workerOwner, (bounded, guard) -> {
+                    byte[] actual = bounded.readNBytes(expected.length);
+                    try {
+                        if (!java.security.MessageDigest.isEqual(expected, actual) || bounded.read() != -1) return false;
+                        guard.assertCurrent();
+                        if (action != null) action.run(actual, guard);
+                        guard.assertCurrent();
+                        return true;
+                    } finally {
+                        java.util.Arrays.fill(actual, (byte) 0);
+                    }
+                });
     }
 
-    @Override public void onResume(LifecycleOwner owner) { readSession.onForeground(); }
+    @Override public void onResume(LifecycleOwner owner) { ownedDocument.onForeground(); }
     @Override public void onPause(LifecycleOwner owner) {
         paused = true;
-        readSession.onBackground();
+        ownedDocument.onBackground();
     }
     @Override public void onDestroy(LifecycleOwner owner) { close(); }
 
@@ -192,8 +165,7 @@ final class KanataP7MainHostPickerCancel implements DefaultLifecycleObserver {
             launcher.unregister();
             launcher = null;
         }
-        readSession.close();
-        synchronized (this) { uri = null; }
+        ownedDocument.close();
         selected.complete(false);
         noRead.complete(NoReadResult.UNAVAILABLE);
     }

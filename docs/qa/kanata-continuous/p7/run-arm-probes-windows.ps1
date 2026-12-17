@@ -53,7 +53,9 @@ if ($Serial -cnotmatch '^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,79}$' -or $Serial -match '
     throw 'Specify the approved physical test device explicitly; no default device.'
 }
 
-$adb = (Get-Command adb.exe -CommandType Application -ErrorAction Stop).Source
+$adbCommand = Get-Command adb.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (!$adbCommand) { throw 'adb.exe not found on PATH. Use Android SDK Platform-Tools and verify adb version before connecting.' }
+$adb = $adbCommand.Source
 function Invoke-Adb([string[]]$Arguments) {
     # The device identifier is private; do not print ADB failures or the command.
     $result = @(& $adb -s $Serial @Arguments 2>$null)
@@ -68,7 +70,7 @@ if ((Invoke-Adb @('shell','getprop','ro.product.cpu.abi')) -ne 'arm64-v8a' -or
 $sdk = (Invoke-Adb @('shell','getprop','ro.build.version.sdk'))
 if ($sdk -notmatch '^[0-9]{2,3}$' -or [int]$sdk -lt 24) { throw 'Unsupported Android SDK. Nothing installed.' }
 if (Invoke-Adb @('shell','pm','list','packages',$appId)) {
-    throw 'An isolated QA package is already present. Nothing overwritten or removed.'
+    throw 'An isolated QA package is already present. Nothing overwritten or removed. Before retrying, an authorized operator must inspect and, if approved, remove only the exact leftover .m2qa QA packages; see the runbook.'
 }
 if (!$Run) {
     Write-Output "P7_ARM_DEVICE_PREFLIGHT_OK: ARM64, SDK $sdk, no conflicting QA package. Nothing installed."
@@ -81,7 +83,11 @@ try {
         $installArgs = @('install')
         if ($apk -eq 'app-debug-androidTest.apk') { $installArgs += '-t' }
         $installArgs += (Join-Path $unpacked $apk)
-        if ((Invoke-Adb $installArgs) -notcontains 'Success') { throw 'Isolated APK install did not report success.' }
+        try {
+            if ((Invoke-Adb $installArgs) -notcontains 'Success') { throw 'Install did not report success.' }
+        } catch {
+            throw "Could not confirm isolated APK install ($apk). One or both QA packages may remain; no automatic cleanup. Use the runbook before retrying."
+        }
     }
     $logPath = Join-Path $out 'probe-log.txt'
     $instrumentPath = Join-Path $out 'instrumentation.txt'
