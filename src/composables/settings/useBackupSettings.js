@@ -6,7 +6,7 @@ import { Capacitor, registerPlugin } from '@capacitor/core'
 import { resolveKanataChatEntryIdentity } from '../../platform/runtime/kanataEntryIdentity.js'
 import {
   PORTABLE_SETTINGS_ROUTE, PORTABLE_SETTINGS_SELECTION,
-  resolvePortableSettingsRoute, runPortableSettingsSelection,
+  resolvePortableSettingsRoute, runPortableSettingsSelection, runPortableLegacySettingsAction,
 } from '../../application/kanataP7RestorePreviewSettings.js'
 import { getCurrentInstance, onBeforeUnmount, ref, watch } from 'vue'
 import { subscribeBackupCapabilityResume } from '../../platform/runtime/backupCapabilityProbe.js'
@@ -267,16 +267,23 @@ export function useBackupSettings() {
     portableBackupPassword.value = ''
     await portableRestore.cancelRestore()
   }
-  const retryPortableRestoreSync = () => portableRestore.retrySync()
-  const retryPortableRestoreCleanup = () => portableRestore.retryCleanup()
-  const reverifyUnconfirmedTask = taskId => portableRestore.reverifyUnconfirmed(taskId)
+  const runLegacyMaintenance = (action, denied, isCurrent = capturePortableOwner()) =>
+    runPortableLegacySettingsAction({
+      isCurrent, isAndroid: isAndroidPortableEntry, readRoute: readLegacyPortableRoute, action, denied,
+    })
+  const retryPortableRestoreSync = () => runLegacyMaintenance(() => portableRestore.retrySync(), false)
+  const retryPortableRestoreCleanup = () => runLegacyMaintenance(() => portableRestore.retryCleanup(), false)
+  const reverifyUnconfirmedTask = taskId =>
+    runLegacyMaintenance(() => portableRestore.reverifyUnconfirmed(taskId), null)
   const manualCleanupUnconfirmedTask = async taskId => {
+    const isCurrent = capturePortableOwner()
+    if (!await mayUsePortableLegacy(isCurrent)) return null
     const confirmed = await appConfirm(
       `确认对未确认记录 ${taskId} 执行受控人工核验与安全清理？无法证明安全时系统仍将保持保护状态且不会删除任何材料。`,
       { title: '人工核验与清理', confirmText: '确认核验清理', destructive: true }
     )
     if (!confirmed) return null
-    return portableRestore.manualCleanupUnconfirmed(taskId, { confirmed: true })
+    return runLegacyMaintenance(() => portableRestore.manualCleanupUnconfirmed(taskId, { confirmed: true }), null, isCurrent)
   }
 
   // --- 数据导出/导入 ---

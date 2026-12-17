@@ -5,6 +5,7 @@ import {
   PORTABLE_SETTINGS_SELECTION as selection,
   resolvePortableSettingsRoute,
   runPortableSettingsSelection,
+  runPortableLegacySettingsAction,
 } from '../src/application/kanataP7RestorePreviewSettings.js'
 
 const exact = { status: 'p7-unavailable', platform: 'android', packageId: 'com.yubin.formyself.p7qa', isP7Qa: true }
@@ -157,4 +158,33 @@ test('each ordinary Android route resolution reads the independent native state 
   assert.equal(await resolvePortableSettingsRoute(deps), route.LEGACY)
   state = 'SQLITE_CONFIGURED'
   assert.equal(await resolvePortableSettingsRoute(deps), route.BLOCKED)
+})
+
+test('retained legacy maintenance refuses P7, missing authority and session changes', async () => {
+  let calls = 0
+  let current = true
+  const params = {
+    isAndroid: () => true,
+    isCurrent: () => current,
+    action: () => ++calls,
+    denied: null,
+  }
+  for (const state of [route.BLOCKED, route.NATIVE_AUTH_REQUIRED, undefined]) {
+    assert.equal(await runPortableLegacySettingsAction({ ...params, readRoute: () => state }), null)
+  }
+  assert.equal(await runPortableLegacySettingsAction({
+    ...params, readRoute: () => { throw new Error('unavailable') },
+  }), null)
+  assert.equal(await runPortableLegacySettingsAction({
+    ...params, readRoute: async () => { current = false; return route.LEGACY },
+  }), null)
+  assert.equal(calls, 0)
+  current = true
+  for (const state of [route.LEGACY, route.LEGACY_SYNTHETIC]) {
+    assert.ok(await runPortableLegacySettingsAction({ ...params, readRoute: () => state }))
+  }
+  assert.ok(await runPortableLegacySettingsAction({
+    ...params, isAndroid: () => false, readRoute: () => assert.fail('web must not probe Android'),
+  }))
+  assert.equal(calls, 3)
 })

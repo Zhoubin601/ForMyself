@@ -95,3 +95,18 @@ export async function runPortableSettingsSelection({
   }
   return BLOCKED
 }
+
+/** Do not dispatch a retained legacy operation from a stale or nonlegacy Settings route. */
+export async function runPortableLegacySettingsAction({
+  isCurrent, isAndroid, readRoute, action, denied = false,
+}) {
+  if (isCurrent() !== true) return denied
+  if (isAndroid()) {
+    let route
+    try { route = await readRoute() } catch { return denied }
+    if (route !== PORTABLE_SETTINGS_ROUTE.LEGACY
+        && route !== PORTABLE_SETTINGS_ROUTE.LEGACY_SYNTHETIC) return denied
+  }
+  if (isCurrent() !== true) return denied
+  return action()
+}
