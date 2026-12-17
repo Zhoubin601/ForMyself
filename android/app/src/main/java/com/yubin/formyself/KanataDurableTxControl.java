@@ -3471,14 +3471,13 @@ public final class KanataDurableTxControl {
         try {
             JSONObject headJson = readAndVerifyAuthenticatedEnvelope(
                     headFile, kb, fi, installation.hmacKeyAlias, installation.installationId, "head");
-            Object rawVersion = headJson.get("protocolVersion");
-            double version = rawVersion instanceof Number ? ((Number) rawVersion).doubleValue() : -1;
+            int version = KanataDurableProtocolVersion.readExact(headJson.opt("protocolVersion"));
             if (version != PROTOCOL_VERSION && !(BuildConfig.KANATA_M2_SYNTHETIC
                     && version == UNFINISHED_SYNTHETIC_ROTATION_HEAD_VERSION)) {
                 return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
                         "TX_CONTROL_UNSUPPORTED_VERSION", installation, null, legacy);
             }
-            headVersion = (int) version;
+            headVersion = version;
             if (!installation.installationId.equals(headJson.getString("installationId"))) {
                 return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
                         "TX_CONTROL_INSTALLATION_MISMATCH", installation, null, legacy);
@@ -3506,7 +3505,7 @@ public final class KanataDurableTxControl {
             }
             JSONObject recJson = verifyAuthenticatedEnvelopeBytes(
                     fullRecordBytes, kb, fi, installation.hmacKeyAlias, installation.installationId, "record");
-            int recVer = recJson.getInt("protocolVersion");
+            int recVer = KanataDurableProtocolVersion.readExact(recJson.opt("protocolVersion"));
             if (recVer < MIN_SUPPORTED_VERSION || recVer > MAX_SUPPORTED_VERSION) {
                 return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
                         "TX_CONTROL_UNSUPPORTED_VERSION", installation, null, legacy);
