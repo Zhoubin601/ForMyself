@@ -160,6 +160,18 @@ try {
     if (!$rejected) { throw 'The fifth marker was required for simulated success.' }
     Assert-Trace $missing "$readOnly,install-app,install-test,logcat,instrument"
     Write-Output 'P7_ARM_HOST_FAKE_ADB_REHEARSAL_PASSED: simulation only; no Android device evidence.'
+} catch {
+    # Print only generated fixture verbs, never process arguments or redirected stderr.
+    foreach ($name in @('state-partial', 'state-success', 'state-missing')) {
+        $trace = Join-Path (Join-Path $fakeDir $name) 'calls.txt'
+        if (Test-Path -LiteralPath $trace -PathType Leaf) {
+            $verbs = @(Get-Content -LiteralPath $trace | Where-Object {
+                $_ -cmatch '^(get-state|abi|qemu|sdk|packages|install-app|install-test|install-test-failed|logcat|instrument|unexpected)$'
+            })
+            Write-Output ("HOST_FAKE_ADB_TRACE " + $name + ': ' + ($verbs -join ','))
+        }
+    }
+    throw
 } finally {
     $env:PATH = $oldPath
     $env:P7_FAKE_ADB_STATE = $oldState

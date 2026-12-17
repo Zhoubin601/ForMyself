@@ -97,12 +97,17 @@ try {
     if ($log.HasExited) { throw 'Probe log capture failed before the tests started.' }
     $instrument = Start-Process -FilePath $adb -ArgumentList @('-s',$Serial,'shell','am','instrument','-w','-r','-e','class',$classes,$runner) `
         -RedirectStandardOutput $instrumentPath -RedirectStandardError (Join-Path $out 'instrumentation-stderr.local.txt') -PassThru -NoNewWindow
+    # Keep the process handle open until ExitCode is read on Windows PowerShell 5.1.
+    # Without acquiring it, a fast exit can leave the PowerShell wrapper with no exit code.
+    $null = $instrument.Handle
     if (!$instrument.WaitForExit(720000)) {
         $instrument.Kill()
         Invoke-Adb @('shell','am','force-stop',$appId) | Out-Null
         throw 'Probe timeout. Keep the logs local and report the incomplete run; do not repeat automatically.'
     }
-    if ($instrument.ExitCode -ne 0) { throw 'Instrumentation execution failed.' }
+    $exitCode = $instrument.ExitCode
+    if ($null -eq $exitCode) { throw 'Instrumentation execution could not be confirmed (missing exit code).' }
+    if ($exitCode -ne 0) { throw "Instrumentation execution failed (exit $exitCode)." }
     $text = Get-Content -Raw -LiteralPath $instrumentPath
     if ($text -notmatch '(?m)^OK \(4 tests\)\s*$' -or $text -match 'INSTRUMENTATION_FAILED|FAILURES!!!') {
         throw 'Instrumentation did not pass all four tests.'
