@@ -15,6 +15,9 @@ const probing = shallowRef(false)
 const preview = shallowRef('')
 const fixtureAvailable = shallowRef(false)
 const P7RestorePreview = registerPlugin('KanataP7RestorePreview')
+const P7SettingsCredentialRehearsal = registerPlugin('KanataP7SettingsCredentialRehearsal')
+const credentialRehearsal = shallowRef('')
+const credentialRehearsalAvailable = shallowRef(false)
 let disposed = false
 
 async function checkRestoreReadiness() {
@@ -41,6 +44,7 @@ onMounted(async () => {
     if (disposed) return
     if (isExactKanataP7Identity(identity)) {
       isolatedP7.value = true
+      credentialRehearsalAvailable.value = Capacitor.isPluginAvailable('KanataP7SettingsCredentialRehearsal')
       if (Capacitor.isPluginAvailable('KanataP7RestorePreview')) {
         const fixture = await P7RestorePreview.probeOwnedFixture()
         if (!disposed) fixtureAvailable.value = fixture?.state === 'FIXTURE_AVAILABLE' && fixture.canCommit === false
@@ -106,6 +110,23 @@ async function stageSyntheticFixture() {
   }
 }
 
+async function rehearseNativeCredentials() {
+  if (disposed || !isolatedP7.value || probing.value || !credentialRehearsalAvailable.value) return
+  probing.value = true
+  credentialRehearsal.value = ''
+  try {
+    const result = await P7SettingsCredentialRehearsal.begin()
+    if (disposed) return
+    const valid = result && Object.keys(result).sort().join(',') === 'canCommit,state' && result.canCommit === false
+    credentialRehearsal.value = valid && result.state === 'VERIFIED_CURRENT_ONLY_NO_WRITE' ? 'verified-current-no-write'
+      : valid && result.state === 'CANCELLED_NO_WRITE' ? 'cancelled-no-write' : 'unavailable'
+  } catch {
+    if (!disposed) credentialRehearsal.value = 'unavailable'
+  } finally {
+    if (!disposed) probing.value = false
+  }
+}
+
 onBeforeUnmount(() => { disposed = true })
 </script>
 
@@ -125,6 +146,15 @@ onBeforeUnmount(() => { disposed = true })
     <button v-if="fixtureAvailable" type="button" data-test="p7-stage-owned-fixture" :disabled="probing" @click="stageSyntheticFixture">
       测试隔离暂存（仅测试备份）
     </button>
+    <button v-if="credentialRehearsalAvailable" type="button"
+        data-test="p7-native-rotation-credential-rehearsal" :disabled="probing" @click="rehearseNativeCredentials">
+      原生改密凭据演练（仅测试，不写入）
+    </button>
+    <p v-if="credentialRehearsal" data-test="p7-native-rotation-credential-result"
+        :data-test-result="credentialRehearsal" aria-live="polite">
+      {{ credentialRehearsal === 'verified-current-no-write' ? '已验证当前密码；新密码未保存。'
+        : credentialRehearsal === 'cancelled-no-write' ? '已取消，未更改密码。' : '原生凭据未通过验证，未更改密码。' }}
+    </p>
     <p role="status" :data-test-result="preview">
       {{ preview === 'fixture-staged' ? '测试备份已完成隔离暂存和读回，当前库未更改。' : preview === 'reauth' ? '当前库已验证，继续前需在原生界面重新认证。' : preview === 'picker-cancelled' ? '选档已取消，文件未读取。' : preview === 'picker-discarded' ? '已选中文件，但本次测试未读取文件。' : preview === 'verified' ? '身份已验证。当前仅完成只读预检。' : preview === 'unavailable' ? '当前环境无法开始隔离恢复。' : '仅检查原生状态。' }}
       预检不会读取文件，也不会更改当前库。

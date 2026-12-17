@@ -1934,7 +1934,104 @@ public class KanataP7CapacityOpenUiTest {
         awaitSettingsRestoreOutcome(scenario, "verified");
         before.requireMatch(readSettingsControlHead(scenario));
         runReplayStage("SETTINGS_RESTORE_NATIVE_VERIFIED_READ_ONLY");
+        verifySettingsCredentialRehearsal(scenario, fixturePassword, before);
         verifySettingsDiscardsSyntheticDocument(scenario, fixturePassword, before);
+        verifySettingsCredentialPause(scenario, fixturePassword, before);
+    }
+
+    private static void verifySettingsCredentialRehearsal(ActivityScenario<MainActivity> scenario,
+            String synthetic, KanataDurableTxControl.RotationHeadBinding before) throws Exception {
+        var instrument = InstrumentationRegistry.getInstrumentation();
+        awaitAction(scenario, "malformed isolated credential bridge arguments are refused", """
+            const cap = window.Capacitor;
+            if (!cap?.isPluginAvailable?.('KanataP7SettingsCredentialRehearsal')
+                || typeof cap.nativePromise !== 'function') return false;
+            if (!window.__p7MalformedRotationCredential) {
+                window.__p7MalformedRotationCredential = 'pending';
+                cap.nativePromise('KanataP7SettingsCredentialRehearsal','begin',{password:'synthetic-rejected-argument'})
+                    .then(result => {
+                        window.__p7MalformedRotationCredential = result?.state === 'UNAVAILABLE'
+                            && result.canCommit === false && Object.keys(result).sort().join(',') === 'canCommit,state';
+                    }).catch(() => { window.__p7MalformedRotationCredential = false; });
+            }
+            return window.__p7MalformedRotationCredential === true;
+            """);
+        clickSettingsCredentialRehearsal(scenario);
+        assertTrue("Native rotation credential dialog did not open or cancel",
+                KanataP7SettingsCredentialDialogActions.cancel(instrument));
+        awaitSettingsCredentialRehearsal(scenario, "cancelled-no-write");
+        before.requireMatch(readSettingsControlHead(scenario));
+        runReplayStage("SETTINGS_ROTATION_NATIVE_DIALOG_CANCELLED_NO_WRITE");
+
+        String replacement = synthetic + "-new-ui-only";
+        clickSettingsCredentialRehearsal(scenario);
+        assertTrue("Native rotation dialog did not take wrong synthetic credentials",
+                KanataP7SettingsCredentialDialogActions.submit(instrument, synthetic + "-wrong", replacement));
+        awaitSettingsCredentialRehearsal(scenario, "unavailable");
+        before.requireMatch(readSettingsControlHead(scenario));
+        runReplayStage("SETTINGS_ROTATION_NATIVE_DIALOG_WRONG_OLD_NO_WRITE");
+
+        clickSettingsCredentialRehearsal(scenario);
+        assertTrue("Native rotation dialog did not take synthetic credentials",
+                KanataP7SettingsCredentialDialogActions.submit(instrument, synthetic, replacement));
+        awaitSettingsCredentialRehearsal(scenario, "verified-current-no-write");
+        before.requireMatch(readSettingsControlHead(scenario));
+        runReplayStage("SETTINGS_ROTATION_NATIVE_DIALOG_CURRENT_PROOF_NO_WRITE");
+    }
+
+    private static void verifySettingsCredentialPause(ActivityScenario<MainActivity> scenario, String synthetic,
+            KanataDurableTxControl.RotationHeadBinding before) throws Exception {
+        openKanataFromRestoreSettings(scenario, synthetic, "before credential dialog pause");
+        awaitAction(scenario, "open navigation for Settings credential pause", """
+            const menu = document.querySelector('button[aria-label="打开导航菜单"]');
+            if (!menu || !visible(menu) || menu.disabled) return false;
+            menu.click();
+            return true;
+            """);
+        awaitAction(scenario, "open actual Settings for credential pause", """
+            const drawer = document.querySelector('aside.drawer.open[aria-label="主导航"]');
+            const entry = [...(drawer?.querySelectorAll('[role=button]') ?? [])]
+                .find(n => visible(n) && n.querySelector('.drawer-item-label')?.textContent.trim() === '通用配置');
+            if (!entry || entry.getAttribute('aria-disabled') === 'true') return false;
+            entry.click();
+            return true;
+            """);
+        clickSettingsCredentialRehearsal(scenario);
+        var instrument = InstrumentationRegistry.getInstrumentation();
+        assertTrue("Expected actual foreground credential dialog before pause",
+                KanataP7SettingsCredentialDialogActions.awaitVisible(instrument));
+        var original = new AtomicReference<MainActivity>();
+        scenario.onActivity(original::set);
+        scenario.moveToState(Lifecycle.State.CREATED);
+        scenario.moveToState(Lifecycle.State.RESUMED);
+        scenario.onActivity(activity -> {
+            assertSame(original.get(), activity);
+            var plugin = (KanataP7SettingsCredentialRehearsalPlugin) activity.getBridge()
+                    .getPlugin("KanataP7SettingsCredentialRehearsal").getInstance();
+            assertFalse("The old native dialog request survived backgrounding",
+                    plugin.hasPendingRehearsalForInstrumentation());
+        });
+        before.requireMatch(readSettingsControlHead(scenario));
+        runReplayStage("SETTINGS_ROTATION_NATIVE_DIALOG_PAUSE_REVOKED_NO_WRITE");
+    }
+
+    private static void clickSettingsCredentialRehearsal(ActivityScenario<MainActivity> scenario) throws Exception {
+        awaitAction(scenario, "open native rotation credential rehearsal from actual Settings", """
+            const button = document.querySelector('[data-test="p7-native-rotation-credential-rehearsal"]');
+            if (!button || !visible(button) || button.disabled) return false;
+            button.click();
+            return true;
+            """);
+    }
+
+    private static void awaitSettingsCredentialRehearsal(ActivityScenario<MainActivity> scenario,
+            String expected) throws Exception {
+        awaitReadiness(scenario, "check status-only native credential rehearsal", """
+            const settings = document.querySelector('[data-test="p7-settings-restore-preview"][aria-busy=false]');
+            const status = settings?.querySelector('[data-test="p7-native-rotation-credential-result"]');
+            return Boolean(status && visible(status) && status.getAttribute('data-test-result') === '%s'
+                && !settings.querySelector('input[type=password]'));
+            """.formatted(expected));
     }
 
     private static void verifySettingsDiscardsSyntheticDocument(ActivityScenario<MainActivity> scenario,

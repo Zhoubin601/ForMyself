@@ -40,6 +40,12 @@ public class MainActivity extends BridgeActivity {
             } catch (ReflectiveOperationException ignored) {
                 // No restore preview capability in non-isolated builds.
             }
+            try {
+                registerPlugin(Class.forName("com.yubin.formyself.KanataP7SettingsCredentialRehearsalPlugin")
+                        .asSubclass(com.getcapacitor.Plugin.class));
+            } catch (ReflectiveOperationException ignored) {
+                // The isolated credential rehearsal never registers in an ordinary APK.
+            }
         }
         super.onCreate(savedInstanceState);
         WebSettings webSettings = getBridge().getWebView().getSettings();
