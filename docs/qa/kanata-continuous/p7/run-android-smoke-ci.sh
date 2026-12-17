@@ -270,11 +270,14 @@ else
   run_instrumentation KanataP7ConnectionOwnerPinTest 4
   run_instrumentation KanataP7StagedRowStatementTest 2
   run_instrumentation KanataP7AuthenticatedReferenceStagingTest 4
-  run_instrumentation 'KanataP7ReferenceRestoreColdTest#publishBothDirectionsWithoutFinalizing' 1
+  run_instrumentation 'KanataP7ReferenceRestoreColdTest#publishPendingRestoreCheckpoints' 1
   adb -s "$serial" shell am force-stop "$package"
   run_instrumentation 'KanataP7ReferenceRestoreColdTest#separateProcessReplaysTarget' 1
   adb -s "$serial" shell am force-stop "$package"
+
   run_instrumentation 'KanataP7ReferenceRestoreColdTest#separateProcessReplaysPrevious' 1
+  adb -s "$serial" shell am force-stop "$package"
+  run_instrumentation 'KanataP7ReferenceRestoreColdTest#separateProcessPreparedKeepsPreviousUntilExplicitAbort' 1
   run_instrumentation KanataP7RestoreStageReviewTest 4
   timeout 420 node docs/qa/kanata-continuous/p7/verify-p7-ui-smoke-ci.mjs "$serial"
 fi

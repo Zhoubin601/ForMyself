@@ -120,8 +120,8 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
         var meta = metadata();
         var prepared = stage(fixture(meta), meta);
         try {
-            proveIsolatedRestoreDirection(app, prepared, true, null);
-            proveIsolatedRestoreDirection(app, prepared, false, null);
+            proveIsolatedRestoreDirection(app, prepared, true, null, false);
+            proveIsolatedRestoreDirection(app, prepared, false, null, false);
         } finally {
             prepared.destroyStaging();
         }
@@ -131,7 +131,9 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
     // Only the test makes decisions on independently keyed, private cache control roots.
     // No live installation, process-wide writer admission, product API or bridge is involved.
     private void proveIsolatedRestoreDirection(Context app,
-            KanataM6StagingRestoreEngine.PreparedStagingArtifact prepared, boolean chooseTarget, Path cold) throws Exception {
+            KanataM6StagingRestoreEngine.PreparedStagingArtifact prepared, boolean chooseTarget, Path cold,
+            boolean stopBeforeDecision) throws Exception {
+        assertFalse(stopBeforeDecision && (cold == null || chooseTarget));
         String suffix = java.util.UUID.randomUUID().toString().replace("-", "");
         var root = Files.createDirectory((cold == null ? temp : cold).resolve("p7-isolated-switch-" + suffix)).toFile();
         assertFalse(root.getCanonicalFile().toPath().startsWith(authority.toFile().getCanonicalFile().toPath()));
@@ -186,15 +188,16 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
 
             String direction = chooseTarget ? KanataDurableTxControl.DIR_TARGET : KanataDurableTxControl.DIR_PREVIOUS;
             var chosen = chooseTarget ? target : prior;
-            var decision = moveRestoreHead(app, root, reopenedPrepared.headRecord, KanataDurableTxControl.STATE_DECISION,
-                    direction, null, null, null);
+            var boundary = stopBeforeDecision ? reopenedPrepared.headRecord
+                    : moveRestoreHead(app, root, reopenedPrepared.headRecord, KanataDurableTxControl.STATE_DECISION,
+                            direction, null, null, null);
             if (cold != null) {
                 // Process boundary checkpoint contains only synthetic fixture identifiers, digest, and PID.
-                try (var stream = new java.io.FileOutputStream(cold.resolve(checkpointName(chooseTarget)).toFile());
+                try (var stream = new java.io.FileOutputStream(cold.resolve(checkpointName(chooseTarget, stopBeforeDecision)).toFile());
                      var record = new java.io.DataOutputStream(stream)) {
                     record.writeInt(android.os.Process.myPid());
                     record.writeUTF(suffix);
-                    record.writeUTF(decision.recordDigest);
+                    record.writeUTF(boundary.recordDigest);
                     record.flush();
                     stream.getFD().sync();
                 }
@@ -203,7 +206,7 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
                 return;
             }
 
-            finishIsolatedRestore(app, root, decision.recordDigest, priorSecret, targetKek, catalog, seed,
+            finishIsolatedRestore(app, root, boundary.recordDigest, priorSecret, targetKek, catalog, seed,
                     chooseTarget, false);
         } finally {
             Arrays.fill(priorSecret, (byte) 0);
@@ -257,7 +260,10 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
         InstrumentationRegistry.getInstrumentation().sendStatus(2, marker);
     }
 
-    private static String checkpointName(boolean target) { return target ? "target.checkpoint" : "previous.checkpoint"; }
+
+    private static String checkpointName(boolean target, boolean prepared) {
+        return prepared ? "prepared.checkpoint" : target ? "target.checkpoint" : "previous.checkpoint";
+    }
 
     private static byte[] fixtureSecret(String role, String suffix, boolean cold) throws Exception {
         if (cold) {
@@ -289,17 +295,21 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
         var meta = metadata();
         var staged = stage(fixture(meta), meta);
         try {
-            proveIsolatedRestoreDirection(app, staged, true, cold);
-            proveIsolatedRestoreDirection(app, staged, false, cold);
+
+            proveIsolatedRestoreDirection(app, staged, true, cold, false);
+            proveIsolatedRestoreDirection(app, staged, false, cold, false);
+            proveIsolatedRestoreDirection(app, staged, false, cold, true);
         } finally {
             staged.destroyStaging();
         }
     }
 
-    static void resumeAcrossProcessRestart(Context app, boolean target) throws Exception {
+
+    static void resumeAcrossProcessRestart(Context app, boolean target, boolean wasPrepared) throws Exception {
+        assertFalse(wasPrepared && target);
         Path cold = coldWorkDirectory(app);
         assertTrue(Files.isDirectory(cold, LinkOption.NOFOLLOW_LINKS));
-        Path checkpoint = cold.resolve(checkpointName(target));
+        Path checkpoint = cold.resolve(checkpointName(target, wasPrepared));
         assertTrue(Files.isRegularFile(checkpoint, LinkOption.NOFOLLOW_LINKS));
         String suffix;
         String digest;
@@ -319,7 +329,35 @@ public final class KanataP7AuthenticatedReferenceStagingTest {
         byte[] priorSecret = fixtureSecret("previous", suffix, true);
         byte[] targetKek = fixtureSecret("target", suffix, true);
         try {
-            finishIsolatedRestore(app, root.toFile(), digest, priorSecret, targetKek, catalog, seed, target, true);
+
+            String decisionDigest = digest;
+            if (wasPrepared) {
+                var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+                var faults = KanataDurableTxControl.FaultInjector.NONE;
+                var observed = KanataDurableTxControl.probe(app, root.toFile(), keys, faults);
+                assertTrue(observed.blocked);
+                assertNotNull(observed.headRecord);
+                assertEquals(KanataDurableTxControl.STATE_PREPARED, observed.headRecord.state);
+                assertEquals(digest, observed.headRecord.recordDigest);
+                assertEquals(KanataDurableTxControl.DIR_NONE, observed.headRecord.decisionDirection);
+                assertEquals(observed.headRecord.previousGeneration.generationId, observed.headRecord.activeGenerationId);
+                assertNotEquals(observed.headRecord.targetGeneration.generationId, observed.headRecord.activeGenerationId);
+                assertThrows(KanataDurableTxControl.TxControlException.class,
+                        () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(app, root.toFile(), keys, faults));
+                KanataP7IsolatedBootstrap.verifyGenerationReadback(root.toFile(), observed.headRecord.activeGenerationId,
+                        priorSecret, catalog, seed);
+                // A retained PREPARED record does not imply user consent to apply the target.
+                // This test explicitly selects the previous generation only after inspecting the blocked state.
+                var decision = moveRestoreHead(app, root.toFile(), observed.headRecord,
+                        KanataDurableTxControl.STATE_DECISION, KanataDurableTxControl.DIR_PREVIOUS, null, null, null);
+                decisionDigest = decision.recordDigest;
+            }
+            finishIsolatedRestore(app, root.toFile(), decisionDigest, priorSecret, targetKek, catalog, seed, target, true);
+            if (wasPrepared) {
+                var marker = new android.os.Bundle();
+                marker.putString("p7_replay_stage", "COLD_ISOLATED_PREPARED_DID_NOT_PUBLISH_TARGET");
+                InstrumentationRegistry.getInstrumentation().sendStatus(2, marker);
+            }
             assertFalse(Files.exists(KanataDurableTxControl.defaultControlRoot(app).toPath(), LinkOption.NOFOLLOW_LINKS));
         } finally {
             Arrays.fill(priorSecret, (byte) 0);

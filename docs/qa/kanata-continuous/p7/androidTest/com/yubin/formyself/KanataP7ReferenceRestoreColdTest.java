@@ -8,7 +8,7 @@ import org.junit.runner.RunWith;
 /** Test APK only: force-stop the isolated app between durable decision and authenticated replay. */
 @RunWith(AndroidJUnit4.class)
 public final class KanataP7ReferenceRestoreColdTest {
-    @Test public void publishBothDirectionsWithoutFinalizing() throws Exception {
+    @Test public void publishPendingRestoreCheckpoints() throws Exception {
         var app = InstrumentationRegistry.getInstrumentation().getTargetContext();
         var owned = new KanataP7AuthenticatedReferenceStagingTest();
         owned.preparePrivateFixture();
@@ -21,11 +21,16 @@ public final class KanataP7ReferenceRestoreColdTest {
 
     @Test public void separateProcessReplaysTarget() throws Exception {
         KanataP7AuthenticatedReferenceStagingTest.resumeAcrossProcessRestart(
-                InstrumentationRegistry.getInstrumentation().getTargetContext(), true);
+                InstrumentationRegistry.getInstrumentation().getTargetContext(), true, false);
     }
 
     @Test public void separateProcessReplaysPrevious() throws Exception {
         KanataP7AuthenticatedReferenceStagingTest.resumeAcrossProcessRestart(
-                InstrumentationRegistry.getInstrumentation().getTargetContext(), false);
+                InstrumentationRegistry.getInstrumentation().getTargetContext(), false, false);
+    }
+
+    @Test public void separateProcessPreparedKeepsPreviousUntilExplicitAbort() throws Exception {
+        KanataP7AuthenticatedReferenceStagingTest.resumeAcrossProcessRestart(
+                InstrumentationRegistry.getInstrumentation().getTargetContext(), false, true);
     }
 }
