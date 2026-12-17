@@ -102,7 +102,13 @@ collect_authority_probe_diagnostic() {
     | grep -E '^(READY|IN_MEMORY_FENCE|AUTHORITY_OBSERVATION_FAILED|INVENTORY_LEGACY_PRESENT|INVENTORY_ROTATION_PENDING|INVENTORY_PREFERENCES_BACKUP_PRESENT|INVENTORY_UNVERIFIED|P7_IDENTITY_INVALID|LEGACY_OR_RECOVERY_PRESENT|TX_CONTROL_BLOCKED|TX_CONTROL_UNINITIALIZED|RECOVERY_ACTION_NOT_READY|HEAD_NOT_FINALIZED|ROTATION_CLEANUP_PENDING|EMPTY_OR_INVALID_GENERATION|ACTIVE_GENERATION_MISMATCH|GENERATION_ROUTE_UNVERIFIED)$' \
     | tail -24 | tee "$art/authority-probe-decisions.txt" || true
 }
-trap 'status=$?; if [[ $status -ne 0 ]]; then collect_first_install_refusals; collect_authority_probe_diagnostic; collect_cold_replay_diagnostic; fi' EXIT
+collect_detached_fresh_diagnostic() {
+  [[ "$mode" == --native-fresh-enrollment ]] || return 0
+  adb -s "$serial" logcat -d -v raw -s KanataP7FreshProof:I '*:S' 2>/dev/null \
+    | grep -E '^DETACHED_(STAGE_SEALED|GENESIS_INSTALLED|AUTH_HEAD_CAPTURED|AUTH_VERIFIED|REOPEN_ADMITTED|SQLITE_READ_OK|PIN_RECHECK_OK)$' \
+    | tail -30 | tee "$art/detached-native-auth-stages.txt" || true
+}
+trap 'status=$?; if [[ $status -ne 0 ]]; then collect_first_install_refusals; collect_authority_probe_diagnostic; collect_cold_replay_diagnostic; collect_detached_fresh_diagnostic; fi' EXIT
 
 run_instrumentation() {
   local class=$1 expected=$2 output="$art/$1.txt"

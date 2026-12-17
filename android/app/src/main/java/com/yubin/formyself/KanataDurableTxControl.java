@@ -1542,6 +1542,7 @@ public final class KanataDurableTxControl {
             try (StableControlLock lock = acquireControlLock(root)) {
                 claim = observeDetachedFreshClaim(context, root, laneId, keys, lock);
                 if (claim == null) return false;
+                android.util.Log.i("KanataP7FreshProof", "DETACHED_AUTH_HEAD_CAPTURED");
                 capturedHeader = KanataKeyEnvelope.readHeader(new android.util.AtomicFile(
                         generationEnvelopeFile(root, claim.generation)));
                 String aead = defaultAeadAlias(context) + "-native-fresh-" + laneId;
@@ -1555,12 +1556,14 @@ public final class KanataDurableTxControl {
             }
             Arrays.fill(rawVerifier, (byte) 0);
             rawVerifier = null;
+            android.util.Log.i("KanataP7FreshProof", "DETACHED_AUTH_VERIFIED");
             kek = KanataP7NativeCredentialKdf.derive(password, capturedHeader.getString("salt"));
             dek = KanataKeyEnvelope.unwrap(kek, capturedHeader);
             rawKey = KanataKeyEnvelope.rawSqlCipherKey(dek);
             System.loadLibrary("sqlcipher");
             try (StableControlLock lock = acquireControlLock(root)) {
                 if (!claim.same(observeDetachedFreshClaim(context, root, laneId, keys, lock))) return false;
+                android.util.Log.i("KanataP7FreshProof", "DETACHED_REOPEN_ADMITTED");
                 int flags = net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY
                         | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
                 boolean read;
@@ -1571,7 +1574,10 @@ public final class KanataDurableTxControl {
                      var integrity = db.rawQuery("PRAGMA cipher_integrity_check", new Object[0])) {
                     read = rows.moveToFirst() && rows.getInt(0) >= 50 && !integrity.moveToFirst();
                 }
-                return read && claim.same(observeDetachedFreshClaim(context, root, laneId, keys, lock));
+                if (read) android.util.Log.i("KanataP7FreshProof", "DETACHED_SQLITE_READ_OK");
+                boolean current = read && claim.same(observeDetachedFreshClaim(context, root, laneId, keys, lock));
+                if (current) android.util.Log.i("KanataP7FreshProof", "DETACHED_PIN_RECHECK_OK");
+                return current;
             }
         } finally {
             if (rawVerifier != null) Arrays.fill(rawVerifier, (byte) 0);

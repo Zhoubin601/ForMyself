@@ -44,6 +44,16 @@ final class KanataP7FirstGenerationStage {
     }
 
     static Staged build(Context context, JSONObject freshHeader, byte[] kek) throws Exception {
+        return build(context, freshHeader, kek, false);
+    }
+
+    // Only the detached no-writer lane needs a genuinely sidecar-free read-only DB.
+    static Staged buildDetachedReadOnly(Context context, JSONObject freshHeader, byte[] kek) throws Exception {
+        return build(context, freshHeader, kek, true);
+    }
+
+    private static Staged build(Context context, JSONObject freshHeader, byte[] kek, boolean detachedReadOnly)
+            throws Exception {
         require(context != null && BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC
                 && !BuildConfig.KANATA_M2_SYNTHETIC
                 && "com.yubin.formyself.p7qa".equals(context.getPackageName()), "P7_BOOTSTRAP_IDENTITY_REJECTED");
@@ -71,7 +81,12 @@ final class KanataP7FirstGenerationStage {
             String cipher;
             try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getPath(), rawKey, null, flags, (unused, error) -> {}, null)) {
                 db.setForeignKeyConstraintsEnabled(true);
-                require(db.enableWriteAheadLogging(), "P7_STAGE_WAL_FAILED");
+                if (detachedReadOnly) {
+                    require("delete".equalsIgnoreCase(scalar(db, "PRAGMA journal_mode=DELETE")),
+                            "P7_STAGE_DETACHED_JOURNAL_FAILED");
+                } else {
+                    require(db.enableWriteAheadLogging(), "P7_STAGE_WAL_FAILED");
+                }
                 db.rawExecSQL("PRAGMA synchronous=FULL");
                 require("1".equals(scalar(db, sql.getString("foreignKeys"))), "P7_STAGE_FOREIGN_KEYS_DISABLED");
                 require("0".equals(scalar(db, sql.getString("applicationId")))
@@ -100,9 +115,14 @@ final class KanataP7FirstGenerationStage {
                 cipher = scalar(db, "PRAGMA cipher_version");
                 require(!cipher.isEmpty(), "P7_STAGE_CIPHER_MISSING");
                 noRows(db, "PRAGMA cipher_integrity_check");
-                try (Cursor row = db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", new Object[0])) {
-                    require(row.moveToFirst() && row.getInt(0) == 0 && row.getInt(1) >= 0
-                            && row.getInt(1) == row.getInt(2), "P7_STAGE_CHECKPOINT_FAILED");
+                if (detachedReadOnly) {
+                    require("delete".equalsIgnoreCase(scalar(db, "PRAGMA journal_mode")),
+                            "P7_STAGE_DETACHED_JOURNAL_FAILED");
+                } else {
+                    try (Cursor row = db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", new Object[0])) {
+                        require(row.moveToFirst() && row.getInt(0) == 0 && row.getInt(1) >= 0
+                                && row.getInt(1) == row.getInt(2), "P7_STAGE_CHECKPOINT_FAILED");
+                    }
                 }
             }
             int readFlags = SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS;
@@ -113,8 +133,12 @@ final class KanataP7FirstGenerationStage {
             File wal = new File(dbFile.getPath() + "-wal");
             File shm = new File(dbFile.getPath() + "-shm");
             File journal = new File(dbFile.getPath() + "-journal");
-            require(!journal.exists() && (!wal.exists() || (wal.length() == 0L && wal.delete()))
-                    && (!shm.exists() || shm.delete()), "P7_STAGE_SIDECAR_UNEXPECTED");
+            if (detachedReadOnly) {
+                require(!journal.exists() && !wal.exists() && !shm.exists(), "P7_STAGE_SIDECAR_UNEXPECTED");
+            } else {
+                require(!journal.exists() && (!wal.exists() || (wal.length() == 0L && wal.delete()))
+                        && (!shm.exists() || shm.delete()), "P7_STAGE_SIDECAR_UNEXPECTED");
+            }
             KanataDurableTxControl.GenerationRegistration registration = new KanataDurableTxControl.GenerationRegistration(
                     generation, false, "generations/" + generation,
                     KanataDurableTxControl.sha256FileHex(dbFile), KanataDurableTxControl.sha256FileHex(envelope),

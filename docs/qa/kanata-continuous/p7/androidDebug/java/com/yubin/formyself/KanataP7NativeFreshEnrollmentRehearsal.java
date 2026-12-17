@@ -68,11 +68,13 @@ final class KanataP7NativeFreshEnrollmentRehearsal {
                         verifier = KanataP7PersistedAuthProbe.buildNativeCandidateVerifier(password)
                                 .getBytes(StandardCharsets.US_ASCII);
                         requireCurrent.run();
-                        var staged = KanataP7FirstGenerationStage.build(app, header, kek);
+                        var staged = KanataP7FirstGenerationStage.buildDetachedReadOnly(app, header, kek);
+                        android.util.Log.i("KanataP7FreshProof", "DETACHED_STAGE_SEALED");
                         requireCurrent.run();
                         KanataP7FirstGenerationStage.verifySealedMaterial(staged.root, staged.registration);
                         KanataDurableTxControl.installQaNativeFreshEnrollment(app, lane, staged.root,
                                 staged.registration, verifier, requireCurrent);
+                        android.util.Log.i("KanataP7FreshProof", "DETACHED_GENESIS_INSTALLED");
                         ready = verifyReadback(app, lane, password);
                     } catch (Exception | LinkageError denied) {
                         // Bounded outcome only; any pre-HEAD authority is left fenced for diagnosis.
