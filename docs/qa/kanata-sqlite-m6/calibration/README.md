@@ -30,3 +30,22 @@ The receipt consistency check expects ARM64 as the primary ABI for this candidat
 lane and refuses known emulator hardware labels even if `deviceKind` claims
 physical hardware. Matching fields do not establish device provenance, the
 representative resource class, an approved profile or an accepted support matrix.
+
+## Check the retained files before review
+
+Keep a separate, read-only directory for this run's **synthetic** artifacts.
+Name the eight files `exactCandidateBoundaries.evidence`,
+`worstLegalBusinessRow.evidence`, `stagingBindAndReopen.evidence`,
+`lowSpace.evidence`, `highWal.evidence`, `shortRead.evidence`,
+`candidateKdfAndCancel.evidence`, and `processMemory.evidence`. The extension
+does not change the raw bytes; do not rewrite the files during review.
+Do not include user data, passwords, or device serials.
+
+    node docs/qa/kanata-sqlite-m6/calibration/verify-candidate-artifacts.mjs ./artifacts < candidate.json
+
+This checks the receipt shape and the SHA-256 of each retained supplemental file.
+A missing, empty, or different file fails the check. It does not check provenance
+or whether the observations meet release criteria. Retain the unedited N-01 and
+N-03 logs too; a reviewer must compare them to the receipt and confirm they and
+all eight files are from the same candidate and representative device. No output
+from these scripts permits enabling profile `0x0001`.

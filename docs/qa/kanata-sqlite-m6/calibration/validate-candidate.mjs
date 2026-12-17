@@ -13,10 +13,10 @@ const limits = [
   'iterations', 'frameBytes', 'maxDataFrames', 'maxPlaintextBytes',
   'maxPackageBytes', 'maxTextBytes', 'maxRowBytes', 'maxRows',
 ];
-const supplementNames = [
+export const supplementNames = Object.freeze([
   'exactCandidateBoundaries', 'worstLegalBusinessRow', 'stagingBindAndReopen',
   'lowSpace', 'highWal', 'shortRead', 'candidateKdfAndCancel', 'processMemory',
-];
+]);
 const impl = 'zero_alloc_java_sha256_midstate';
 const positive = (x) => Number.isSafeInteger(x) && x > 0;
 const nonnegative = (x) => Number.isSafeInteger(x) && x >= 0;

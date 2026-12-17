@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { validateCandidate } from './validate-candidate.mjs';
+import { supplementNames, validateCandidate } from './validate-candidate.mjs';
+import { verifyCandidateArtifacts } from './verify-candidate-artifacts.mjs';
 
 function fixture() {
   const run = {
@@ -103,4 +108,35 @@ test('a physical claim does not override x86 ABI or known emulator hardware', ()
   r.n01.ENV_AND_PROVIDERS.hardware = 'test-fixture';
   assert.equal(validateCandidate(r).candidateReceiptComplete, true);
   assert.equal(validateCandidate(r).manualReviewRequired, true);
+});
+
+test('retained artifact bytes must match all eight hashes and still require manual review', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'p7-receipt-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const receipt = fixture();
+  for (const name of supplementNames) {
+    const synthetic = 'synthetic evidence for ' + name;
+    writeFileSync(join(directory, name + '.evidence'), synthetic);
+    receipt.supplements[name].artifactSha256 = createHash('sha256').update(synthetic).digest('hex');
+  }
+  const exact = await verifyCandidateArtifacts(receipt, directory);
+  assert.equal(exact.artifactHashesMatch, true);
+  assert.equal(exact.manualReviewRequired, true);
+
+  writeFileSync(join(directory, 'lowSpace.evidence'), 'different synthetic evidence');
+  writeFileSync(join(directory, 'highWal.evidence'), '');
+  unlinkSync(join(directory, 'shortRead.evidence'));
+  const invalid = await verifyCandidateArtifacts(receipt, directory);
+  assert.equal(invalid.candidateReceiptComplete, true);
+  assert.equal(invalid.artifactHashesMatch, false);
+  assert.deepEqual(invalid.artifacts.filter(({ state }) => state !== 'sha256-match'), [
+    { name: 'lowSpace', state: 'sha256-mismatch' },
+    { name: 'highWal', state: 'not-nonempty-file' },
+    { name: 'shortRead', state: 'missing-or-unreadable' },
+  ]);
+
+  receipt.deviceKind = 'emulator';
+  const emulator = await verifyCandidateArtifacts(receipt, directory);
+  assert.equal(emulator.artifactHashesMatch, false);
+  assert.deepEqual(emulator.artifacts, []);
 });
