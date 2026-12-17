@@ -42,8 +42,7 @@ public final class KanataP7FirstInstallPlugin extends Plugin {
                     requireCurrent(epoch);
                     action.run(epoch);
                 } catch (Exception | LinkageError denied) {
-                    String reason = denied.getMessage();
-                    Log.w("KanataP7Install", reason != null && reason.matches("^P7_[A-Z0-9_]{1,80}$") ? reason : "P7_NATIVE_BOOTSTRAP_FAILED");
+                    Log.w("KanataP7Install", safeBootstrapRefusal(denied));
                     call.reject("P7_FIRST_INSTALL_REJECTED", "P7_FIRST_INSTALL_REJECTED");
                 } finally {
                     call.getData().remove("kek");
@@ -53,6 +52,26 @@ public final class KanataP7FirstInstallPlugin extends Plugin {
             call.getData().remove("kek");
             call.reject("P7_FIRST_INSTALL_REJECTED", "P7_FIRST_INSTALL_REJECTED");
         }
+    }
+
+    private static String safeBootstrapRefusal(Throwable denied) {
+        for (int depth = 0; denied != null && depth < 4; depth++, denied = denied.getCause()) {
+            String message = denied.getMessage();
+            if (message != null) {
+                switch (message) {
+                    case "P7_FIRST_INSTALL_INACTIVE", "P7_FIRST_INSTALL_BUSY", "P7_FIRST_INSTALL_NOT_FRESH",
+                         "P7_FIRST_INSTALL_BAD_CHALLENGE", "P7_FIRST_INSTALL_REVOKED", "P7_NONCE_INVALID",
+                         "P7_BOOTSTRAP_IDENTITY_REJECTED", "P7_BOOTSTRAP_STAGE_REJECTED",
+                         "P7_BOOTSTRAP_PREHEAD_NOT_FENCED", "P7_BOOTSTRAP_NOT_FINALIZED",
+                         "P7_BOOTSTRAP_LOCK_CHANGED", "P7_BOOTSTRAP_OLD_STORAGE_PRESENT",
+                         "P7_BOOTSTRAP_PREFS_BACKUP_PRESENT", "P7_BOOTSTRAP_INVENTORY_UNVERIFIED",
+                         "P7_BOOTSTRAP_ROTATION_PENDING", "P7_BOOTSTRAP_ROOT_EXISTS",
+                         "P7_BOOTSTRAP_STATE_UNKNOWN" -> { return message; }
+                    default -> { }
+                }
+            }
+        }
+        return "P7_NATIVE_BOOTSTRAP_FAILED";
     }
 
     private void requireCurrent(long epoch) {
@@ -89,6 +108,7 @@ public final class KanataP7FirstInstallPlugin extends Plugin {
             if (!KanataP7FirstGenerationPublisher.canInitializeAfterPreferencesSettle(getContext(), () -> requireCurrent(epoch))) {
                 throw new IllegalStateException("P7_FIRST_INSTALL_NOT_FRESH");
             }
+            Log.w("KanataP7Install", "P7_BOOTSTRAP_BEGIN_ELIGIBLE");
             Challenge next = new Challenge(epoch, KanataKeyEnvelope.newHeader());
             requireCurrent(epoch);
             challenge = next;
@@ -119,6 +139,7 @@ public final class KanataP7FirstInstallPlugin extends Plugin {
             try {
                 KanataKeyEnvelope.decodeKek(call.getString("kek", ""), kek);
                 call.getData().remove("kek");
+                Log.w("KanataP7Install", "P7_BOOTSTRAP_COMMIT_ENTERED");
                 KanataP7FirstGenerationPublisher.initialize(getContext(), current.header, kek, () -> {
                     requireCurrent(epoch);
                     if (challenge != current || SystemClock.elapsedRealtime() >= current.deadline) {
