@@ -483,6 +483,7 @@ export function createMasterPasswordRotationCoordinator({
    *   sessionRevision?: number,
    *   transactionId?: string,
    *   onPhase?: (phase: string, detail?: Record<string, unknown>) => void,
+   *   confirmLegacyEntry?: () => Promise<boolean>,
    *   faultInjector?: Record<string, () => Promise<void> | void>,
    * }} request
    */
@@ -493,6 +494,7 @@ export function createMasterPasswordRotationCoordinator({
     sessionRevision,
     transactionId,
     onPhase,
+    confirmLegacyEntry,
     faultInjector,
   }) => {
     if (inFlight) {
@@ -618,6 +620,14 @@ export function createMasterPasswordRotationCoordinator({
       const nextEpoch = ++epochCounter
       const durableControl = {
         async enterGate(ctx) {
+          // A Settings legacy submit may wait during the coordinator's own probes.
+          // At the last point before the writer fence, require the original route
+          // and never allow this entry to borrow the isolated native bridge.
+          if (confirmLegacyEntry && (bridge || await confirmLegacyEntry() !== true || resolveNativeBridge())) {
+            throw Object.assign(new Error('ROTATION_LEGACY_ENTRY_CHANGED'), {
+              code: 'ROTATION_LEGACY_ENTRY_CHANGED',
+            })
+          }
           restoreState.blocked = true
           restoreState.busy = true
           restoreState.message = '正在安全更新主密码与密钥封装...'

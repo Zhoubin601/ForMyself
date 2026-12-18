@@ -73,6 +73,7 @@ export function useSecuritySettings() {
               currentPassword,
               newPassword: requestedPassword,
               sessionRevision: session,
+              confirmLegacyEntry: stillOwnsLegacyChange,
             })
           : await changeMasterPasswordTransaction({
               currentPassword,
@@ -88,6 +89,10 @@ export function useSecuritySettings() {
         return true
       })
     } catch (error) {
+      if (error.code === 'ROTATION_LEGACY_ENTRY_CHANGED') {
+        if (current()) { clearPasswordInputs(); void unavailable() }
+        return false
+      }
       const suffix = error.rollbackFailed ? '，且部分数据回滚失败，请立即保留现有应用数据并联系维护者' : ''
       appAlert(`主密码修改失败${suffix}`)
       return false

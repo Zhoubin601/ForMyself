@@ -591,6 +591,20 @@ describe('M6-04 主密码与密钥轮换全矩阵回归（T01～T20）', () => {
     })
   }
 
+  it('does not fence writers or publish a transaction when the Settings legacy entry expires', async () => {
+    const auth = useAuthStore()
+    await auth.setMasterPassword(OLD_PWD)
+    const access = useProtectedAccessStore()
+    expect(await access.ensureModules()).toBe(true)
+    const coordinator = buildCoordinator(auth, access)
+    await expect(coordinator.rotate({
+      currentPassword: OLD_PWD, newPassword: NEW_PWD,
+      confirmLegacyEntry: async () => false,
+    })).rejects.toMatchObject({ code: 'ROTATION_LEGACY_ENTRY_CHANGED' })
+    expect(env.preferences.get(STORAGE_KEYS.masterPasswordRotationTx)).toBeUndefined()
+    expect(env.preferences.get(STORAGE_KEYS.masterPasswordVerifierTarget)).toBeUndefined()
+  })
+
   it('P7 constituent evidence: Auth and Vault replay stored targets after independent store restarts', async () => {
     const auth = useAuthStore()
     await auth.setMasterPassword(OLD_PWD)
