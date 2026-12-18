@@ -2047,7 +2047,11 @@ public class KanataP7CapacityOpenUiTest {
             try {
                 var picker = holder.get();
                 if (picker != null) {
-                    if (awaitSystemPicker(instrumentation, picker.packageName(), 500L)) {
+                    // The accessibility root can still describe the departed picker after
+                    // delivery. Never send Back into the host after a terminal picker result.
+                    if (!picker.selectedNativeDocument().isDone()
+                            && awaitSystemPicker(instrumentation, picker.packageName(), 500L)
+                            && !picker.selectedNativeDocument().isDone()) {
                         instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
                     }
                     instrumentation.runOnMainSync(picker::close);
@@ -2082,7 +2086,9 @@ public class KanataP7CapacityOpenUiTest {
                     picker.cancelledWithoutSelection().get(10, TimeUnit.SECONDS));
         } finally {
             try {
-                if (awaitSystemPicker(instrument, picker.packageName(), 500L)) {
+                if (!picker.cancelledWithoutSelection().isDone()
+                        && awaitSystemPicker(instrument, picker.packageName(), 500L)
+                        && !picker.cancelledWithoutSelection().isDone()) {
                     instrument.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
                 }
             } finally {
