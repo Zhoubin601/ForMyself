@@ -489,6 +489,9 @@ public class KanataP7CapacityOpenUiTest {
         assertEquals(PACKAGE, context.getPackageName());
         var checkpoint = new java.io.File(context.getCacheDir(), "p7-rotation-gate-cold-test");
         assertTrue("Missing prior process checkpoint", checkpoint.isFile());
+        var exitDiagnostic = new android.os.Bundle();
+        exitDiagnostic.putInt("p7_exit_probe_pid", android.os.Process.myPid());
+        InstrumentationRegistry.getInstrumentation().sendStatus(1, exitDiagnostic);
         runReplayStage("GATE_RESTART_ENTER");
         try (var input = new java.io.DataInputStream(new java.io.FileInputStream(checkpoint));
              var scenario = ActivityScenario.launch(MainActivity.class)) {

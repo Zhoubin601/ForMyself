@@ -124,6 +124,30 @@ run_instrumentation() {
   ! grep -Eq '^INSTRUMENTATION_STATUS_CODE: -|^INSTRUMENTATION_(FAILED|ABORTED):|^FAILURES!!!' "$output"
 }
 
+# Keep only an exact same-package/PID, bounded exit category; never the raw dump.
+run_with_exit_category() {
+  local name=$1 label=$2
+  shift 2
+  local fresh_start fresh_host_start fresh_host_stop fresh_stop fresh_pid
+  fresh_start=$(adb -s "$serial" shell date "'+%Y-%m-%d %H:%M:%S.%3N %z'" | tr -d '\r') || fresh_start=
+  fresh_host_start=$(date +%s%3N)
+  if ! run_instrumentation "$name" 1 "$@"; then
+    fresh_host_stop=$(date +%s%3N)
+    fresh_stop=$(adb -s "$serial" shell date "'+%Y-%m-%d %H:%M:%S.%3N %z'" | tr -d '\r') || fresh_stop=
+    fresh_pid=$(sed -nE 's/^INSTRUMENTATION_STATUS: p7_exit_probe_pid=([1-9][0-9]*)$/\1/p' "$art/$name.txt")
+    adb -s "$serial" shell dumpsys activity exit-info "$package" 2>/dev/null \
+      | node --input-type=module -e '
+        import { readFileSync } from "node:fs";
+        import { classifyP7ExitInfo } from "./docs/qa/kanata-continuous/p7/p7-ui-exit-info.mjs";
+        const [pid, start, stop, elapsed, label] = process.argv.slice(1);
+        console.log("P7_" + label + "_EXIT_" + classifyP7ExitInfo(readFileSync(0, "utf8"),
+          pid, start, stop, Number(elapsed)));
+      ' "$fresh_pid" "$fresh_start" "$fresh_stop" "$((fresh_host_stop - fresh_host_start))" "$label" \
+      | tee "$art/$label-exit-category.txt" || true
+    return 1
+  fi
+}
+
 if [[ "$mode" == --saf-stock-open-restore ]]; then
   run_instrumentation 'KanataP7SyntheticSafStockOpenActionTest#restoresReferenceBackupThroughStockOpenAndReopens' 1
 elif [[ "$mode" == --saf-stock-open-action ]]; then
@@ -215,7 +239,7 @@ elif [[ "$mode" == --native-rotation-gate-restart || "$mode" == --native-rotatio
     [[ $status == 1 && -z "$pids" ]]
     run_instrumentation 'KanataP7CapacityOpenUiTest#independentlyReopenedPreviousReadsOrdinaryWrite' 1
   else
-    run_instrumentation 'KanataP7CapacityOpenUiTest#freshProcessBlocksOrdinaryWritersAtSameGate' 1
+    run_with_exit_category 'KanataP7CapacityOpenUiTest#freshProcessBlocksOrdinaryWritersAtSameGate' ROTATION_GATE
     adb -s "$serial" shell am force-stop "$package"
     status=0
     pids=$(adb -s "$serial" shell pidof "$package") || status=$?
@@ -281,24 +305,7 @@ elif [[ "$mode" == --native-fresh-enrollment ]]; then
   # Use another enrollment, not the negative-test fixture above.
   lane=$(tr -d '-' </proc/sys/kernel/random/uuid)
   [[ "$lane" =~ ^[a-f0-9]{32}$ ]]
-  # Preserve only an exact same-package/PID, device-clock-bounded exit category.
-  fresh_start=$(adb -s "$serial" shell date "'+%Y-%m-%d %H:%M:%S.%3N %z'" | tr -d '\r') || fresh_start=
-  fresh_host_start=$(date +%s%3N)
-  if ! run_instrumentation "$name" 1 -e p7FreshColdLane "$lane"; then
-    fresh_host_stop=$(date +%s%3N)
-    fresh_stop=$(adb -s "$serial" shell date "'+%Y-%m-%d %H:%M:%S.%3N %z'" | tr -d '\r') || fresh_stop=
-    fresh_pid=$(sed -nE 's/^INSTRUMENTATION_STATUS: p7_fresh_pid=([1-9][0-9]*)$/\1/p' "$art/$name.txt")
-    adb -s "$serial" shell dumpsys activity exit-info "$package" 2>/dev/null \
-      | node --input-type=module -e '
-        import { readFileSync } from "node:fs";
-        import { classifyP7ExitInfo } from "./docs/qa/kanata-continuous/p7/p7-ui-exit-info.mjs";
-        const [pid, start, stop, elapsed] = process.argv.slice(1);
-        console.log("P7_DETACHED_EXIT_" + classifyP7ExitInfo(readFileSync(0, "utf8"),
-          pid, start, stop, Number(elapsed)));
-      ' "$fresh_pid" "$fresh_start" "$fresh_stop" "$((fresh_host_stop - fresh_host_start))" \
-      | tee "$art/detached-exit-category.txt" || true
-    exit 1
-  fi
+  run_with_exit_category "$name" DETACHED -e p7FreshColdLane "$lane"
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_FRESH_AUTH_WAITING_COLD_PROCESS' "$art/$name.txt"
   stop_detached_test_process
   name='KanataP7NativeFreshEnrollmentUiTest#reauthenticatesSameDetachedEnrollmentInNewProcess'
