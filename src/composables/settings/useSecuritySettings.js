@@ -49,8 +49,7 @@ export function useSecuritySettings() {
     getProtectedParticipants: () => protectedAccess.rotationParticipants(),
     drainApplicationStores: () => protectedAccess.flushPendingWrites?.() ?? Promise.resolve(),
   })
-  const applyPasswordChange = async current => {
-    const requestedPassword = newPwdInput.value
+  const applyPasswordChange = async (current, requestedPassword) => {
     try {
       return await protectedAccess.runOperation(protectedAccess.moduleIds, async (currentPassword, session) => {
         const stillOwnsLegacyChange = async () => current() && session === authStore.sessionRevision
@@ -153,21 +152,27 @@ export function useSecuritySettings() {
   const changeMasterPassword = () => withPasswordAction(async (route, current) => {
     if (route !== SETTINGS_ROTATION_ROUTE.LEGACY) { clearPasswordInputs(); return unavailable() }
     if (!current() || !isChangingPwd.value) return
-    const verified = await authStore.unlockWithPassword(oldPwdInput.value, { unlockApp: false })
-    if (!current()) return
+    const previous = oldPwdInput.value, proposed = newPwdInput.value, confirmation = confirmNewPwdInput.value
+    const sameForm = () => current() && isChangingPwd.value && oldPwdInput.value === previous
+      && newPwdInput.value === proposed && confirmNewPwdInput.value === confirmation
+    const verified = await authStore.unlockWithPassword(previous, { unlockApp: false })
+    if (!sameForm()) return
     if (!verified) return appAlert('原密码错误')
-    const err = await authStore.validatePasswordChange(oldPwdInput.value, newPwdInput.value, confirmNewPwdInput.value)
-    if (!current()) return
+    const err = await authStore.validatePasswordChange(previous, proposed, confirmation)
+    if (!sameForm()) return
     if (err) return appAlert(err)
-    if (await applyPasswordChange(current) && current()) clearPasswordInputs()
+    if (await applyPasswordChange(sameForm, proposed) && sameForm()) clearPasswordInputs()
   })
 
   const changeMasterPasswordBio = () => withPasswordAction(async (route, current) => {
     if (route !== SETTINGS_ROTATION_ROUTE.LEGACY) { clearPasswordInputs(); return unavailable() }
     if (!current() || !isChangingPwdBio.value) return
-    const err = authStore.validateBiometricPasswordChange(newPwdInput.value, confirmNewPwdInput.value)
+    const proposed = newPwdInput.value, confirmation = confirmNewPwdInput.value
+    const sameForm = () => current() && isChangingPwdBio.value && newPwdInput.value === proposed
+      && confirmNewPwdInput.value === confirmation
+    const err = authStore.validateBiometricPasswordChange(proposed, confirmation)
     if (err) return appAlert(err)
-    if (await applyPasswordChange(current) && current()) clearPasswordInputs()
+    if (await applyPasswordChange(sameForm, proposed) && sameForm()) clearPasswordInputs()
   })
 
   const lockApp = () => { authStore.lockApp() }

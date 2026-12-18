@@ -146,6 +146,27 @@ describe('Settings Android password rotation entry', () => {
     wrapper.unmount()
   })
 
+  it('does not submit a form edited while legacy password validation is pending', async () => {
+    let finishValidation
+    mock.auth.validatePasswordChange = vi.fn(() => new Promise(resolve => { finishValidation = resolve }))
+    mock.unlock.mockResolvedValue(true)
+    const wrapper = settings()
+    await click(wrapper, '传统密码验证修改')
+    await flushPromises()
+    await wrapper.get('input[placeholder="原主密码"]').setValue('original')
+    await wrapper.get('input[placeholder="新主密码"]').setValue('proposed')
+    await wrapper.get('input[placeholder="确认新主密码"]').setValue('proposed')
+    await click(wrapper, '保存')
+    await flushPromises()
+    expect(mock.auth.validatePasswordChange).toHaveBeenCalledWith('original', 'proposed', 'proposed')
+    await wrapper.get('input[placeholder="新主密码"]').setValue('changed')
+    finishValidation('')
+    await flushPromises()
+    expect(mock.protectedOperation).not.toHaveBeenCalled()
+    expect(mock.rotate).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('rechecks storage ownership after awaiting protected participants and before mutating', async () => {
     const wrapper = settings()
     await click(wrapper, '传统密码验证修改')
