@@ -1585,8 +1585,12 @@ public final class KanataDurableTxControl {
                 if (!ownerCurrent.getAsBoolean()) return false;
                 try (var db = nativeKey.openPinnedReadOnly(generationDbFile(root, expectedGeneration));
                      var schema = db.rawQuery("SELECT count(*) FROM sqlite_master WHERE type='table'", new Object[0]);
-                     var integrity = db.rawQuery("PRAGMA cipher_integrity_check", new Object[0])) {
-                    if (!schema.moveToFirst() || schema.getInt(0) < 50 || integrity.moveToFirst()) return false;
+                     var integrity = db.rawQuery("PRAGMA cipher_integrity_check", new Object[0]);
+                     var structure = db.rawQuery("PRAGMA quick_check(1)", new Object[0])) {
+                    // Check both encrypted pages and SQLite's logical structure before accepting readback.
+                    if (!schema.moveToFirst() || schema.getInt(0) < 50 || integrity.moveToFirst()
+                            || !structure.moveToFirst() || !"ok".equals(structure.getString(0))
+                            || structure.moveToNext()) return false;
                 }
                 return ownerCurrent.getAsBoolean() && matchesQaSuccessorSnapshot(earlier,
                         readQaSuccessorAuthLocked(context, root, lock, lane, expectedGeneration, keys))
