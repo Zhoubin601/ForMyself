@@ -57,6 +57,17 @@ final class KanataP7PersistedAuthProbe {
             }
         }
 
+        // Allows the fenced native caller to verify Auth and Vault from the same preference snapshot.
+        boolean matchesSnapshotFor(Context host, java.util.Map<String, ?> snapshot) {
+            if (Looper.myLooper() == Looper.getMainLooper()) return false;
+            try {
+                String current = stableSlotFromSnapshot(snapshot);
+                return isCanonicalNativeVerifier(current) && slot.matches(slotDomain(host), fingerprint(current));
+            } catch (Exception refused) {
+                return false;
+            }
+        }
+
         private boolean stillCurrentIn(KanataP7AuthSlotIdentity.Domain actual) {
             if (Looper.myLooper() == Looper.getMainLooper()) return false;
             try {

@@ -126,7 +126,7 @@ final class KanataP7PreviousVaultReplayProbe {
      */
     static EncryptedCandidate rewrapVerifiedSlots(Context context, char[] oldPassword, char[] nextPassword,
             KanataP7PersistedAuthProbe.VerifiedSlotObservation oldAuth) throws Exception {
-        if (context == null || context.isDeviceProtectedStorage() || oldAuth == null || !oldAuth.stillCurrent()
+        if (context == null || context.isDeviceProtectedStorage() || oldAuth == null || !oldAuth.stillCurrentFor(context)
                 || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
                     BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, context.getPackageName())
                 || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) {
@@ -139,6 +139,9 @@ final class KanataP7PreviousVaultReplayProbe {
             var preferences = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,
                     Context.MODE_PRIVATE);
             var slots = preferences.getAll();
+            if (!oldAuth.matchesSnapshotFor(context, slots)) {
+                throw new java.io.IOException("P7_CANDIDATE_VAULT_UNAVAILABLE");
+            }
             var layout = persistedLayout(slots);
             String records;
             String categories;
@@ -156,8 +159,10 @@ final class KanataP7PreviousVaultReplayProbe {
             // The credential proof covers Auth, not mutable vault values. Re-read both
             // slots together after rewrapping; neither a layout match nor a current
             // Auth observation alone proves that these are still the selected bytes.
-            if (!oldAuth.stillCurrent() || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()
-                    || !sameVaultSlots(slots, preferences.getAll())) {
+            var currentSlots = preferences.getAll();
+            if (!KanataP7PreviousReplayDatabaseVerifier.writersFenced()
+                    || !oldAuth.matchesSnapshotFor(context, currentSlots)
+                    || !sameVaultSlots(slots, currentSlots)) {
                 throw new java.io.IOException("P7_CANDIDATE_VAULT_UNAVAILABLE");
             }
             return new EncryptedCandidate(records, categories);
