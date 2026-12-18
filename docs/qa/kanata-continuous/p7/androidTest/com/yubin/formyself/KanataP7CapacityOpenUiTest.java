@@ -1991,10 +1991,10 @@ public class KanataP7CapacityOpenUiTest {
             KanataP7SyntheticSafStockOpenActionTest.activateExactDocumentOnce(ui, picker.packageName(), "Downloads", title);
             assertTrue(picker.selectedNativeDocument().get(15, TimeUnit.SECONDS));
             assertNull(worker.recheckP7HostRestoreReviewOwner(host, before).get(5, TimeUnit.SECONDS));
-            assertFalse(picker.verifyFixtureAfterReauth(worker, before, before, media, raw, expected, null));
+            assertFalse(picker.verifyFixtureAfterReauth(worker, before, media, raw, expected, null));
             openKanataFromRestoreSettings(scenario, password, "after selecting real system document");
             var fresh = verifyRestoreReviewOwnerViaNativePrompt(scenario, host, worker, password);
-            assertTrue(picker.verifyFixtureAfterReauth(worker, before, fresh, media, raw, expected,
+            assertTrue(picker.verifyFixtureAfterReauth(worker, fresh, media, raw, expected,
                     (bytes, liveOwner) -> {
                         runReplayStage("RESTORE_REVIEW_MAIN_ACTIVITY_REAL_GRANT_AFTER_FRESH_OWNER");
                         var review = new KanataP7RestoreStageReview();
@@ -2033,7 +2033,7 @@ public class KanataP7CapacityOpenUiTest {
                         runReplayStage("RESTORE_REVIEW_MAIN_ACTIVITY_ONE_SHOT_STAGE_RECEIPT");
                         runReplayStage("SETTINGS_RESTORE_OWNED_SOURCE_BOUND_TO_STAGE");
                     }));
-            assertFalse(picker.verifyFixtureAfterReauth(worker, before, fresh, media, raw, expected, null));
+            assertFalse(picker.verifyFixtureAfterReauth(worker, fresh, media, raw, expected, null));
             assertEquals(Integer.valueOf(1), worker.observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
             activeHead.requireMatch(readSettingsControlHead(scenario));
             assertTrue(fixtureRun.get().staged.complete(true));

@@ -25,28 +25,34 @@ final class KanataP7MainHostPickerCancel implements DefaultLifecycleObserver {
     private ActivityResultLauncher<Intent> launcher;
     private boolean paused;
     private final KanataP7OwnedRestoreDocument ownedDocument;
+    private final KanataSqlitePlugin.P7RestoreReviewOwner ownerAtLaunch;
     private final CompletableFuture<Boolean> selected = new CompletableFuture<>();
 
-    private KanataP7MainHostPickerCancel(MainActivity host, String packageName) {
+    private KanataP7MainHostPickerCancel(MainActivity host, String packageName,
+            KanataSqlitePlugin.P7RestoreReviewOwner ownerAtLaunch) {
         this.host = host;
         this.packageName = packageName;
+        this.ownerAtLaunch = ownerAtLaunch;
         this.ownedDocument = new KanataP7OwnedRestoreDocument(host,
                 uri -> "com.android.providers.downloads.documents".equals(uri.getAuthority()));
     }
 
     static KanataP7MainHostPickerCancel launch(MainActivity host) {
-        return launch(host, false, false);
+        return launch(host, null, false);
     }
 
-    static KanataP7MainHostPickerCancel launchForFixture(MainActivity host) {
-        return launch(host, true, true);
+    static KanataP7MainHostPickerCancel launchForFixture(MainActivity host,
+            KanataSqlitePlugin.P7RestoreReviewOwner ownerAtLaunch) {
+        return launch(host, java.util.Objects.requireNonNull(ownerAtLaunch), true);
     }
 
     static KanataP7MainHostPickerCancel launchSettingsNoRead(MainActivity host) {
-        return launch(host, false, true);
+        return launch(host, null, true);
     }
 
-    private static KanataP7MainHostPickerCancel launch(MainActivity host, boolean selectionAllowed, boolean showDownloads) {
+    private static KanataP7MainHostPickerCancel launch(MainActivity host,
+            KanataSqlitePlugin.P7RestoreReviewOwner ownerAtLaunch, boolean showDownloads) {
+        boolean selectionAllowed = ownerAtLaunch != null;
         if (Looper.myLooper() != Looper.getMainLooper()
                 || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
                     BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, host.getPackageName())
@@ -63,7 +69,7 @@ final class KanataP7MainHostPickerCancel implements DefaultLifecycleObserver {
                     & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0) {
             throw new IllegalStateException("P7_PICKER_SYSTEM_HANDLER_UNAVAILABLE");
         }
-        var diagnostic = new KanataP7MainHostPickerCancel(host, resolved.activityInfo.packageName);
+        var diagnostic = new KanataP7MainHostPickerCancel(host, resolved.activityInfo.packageName, ownerAtLaunch);
         host.getLifecycle().addObserver(diagnostic);
         try {
             final KanataP7PickerReadSession.Ticket selectionTicket;
@@ -118,11 +124,11 @@ final class KanataP7MainHostPickerCancel implements DefaultLifecycleObserver {
 
     // URI never leaves the native diagnostic. Only the isolated instrumentation can receive exact encrypted fixture bytes.
     boolean verifyFixtureAfterReauth(KanataSqlitePlugin worker,
-            KanataSqlitePlugin.P7RestoreReviewOwner previous, KanataSqlitePlugin.P7RestoreReviewOwner fresh,
+            KanataSqlitePlugin.P7RestoreReviewOwner fresh,
             android.net.Uri exactMedia, android.net.Uri exactRaw, byte[] expected,
             VerifiedFixtureAction action) throws Exception {
         if (Looper.myLooper() == Looper.getMainLooper() || expected.length == 0 || expected.length > 65536
-                || !worker.verifyP7RestoreReviewStoreContinuity(host, previous, fresh).get(5, java.util.concurrent.TimeUnit.SECONDS)) return false;
+                || !worker.verifyP7RestoreReviewStoreContinuity(host, ownerAtLaunch, fresh).get(5, java.util.concurrent.TimeUnit.SECONDS)) return false;
         KanataP7BoundedDocumentInput.OwnerGuard workerOwner = () -> {
             try {
                 if (worker.recheckP7HostRestoreReviewOwner(host, fresh)

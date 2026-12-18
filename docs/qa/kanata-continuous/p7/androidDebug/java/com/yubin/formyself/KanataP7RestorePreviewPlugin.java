@@ -194,11 +194,11 @@ public final class KanataP7RestorePreviewPlugin extends Plugin {
                     finish("VERIFIED_READ_ONLY");
                     return;
                 }
-                openPicker();
+                openPicker(owner);
             }));
         }
 
-        private void openPicker() {
+        private void openPicker(KanataSqlitePlugin.P7RestoreReviewOwner owner) {
             // The ordinary probe deliberately discards all selections. No proof or URI reaches JS.
             try {
                 inPicker = true;
@@ -207,7 +207,7 @@ public final class KanataP7RestorePreviewPlugin extends Plugin {
                 if (fixture != null) {
                     main.removeCallbacks(deadline);
                     main.postDelayed(deadline, 90_000L);
-                    picker = KanataP7MainHostPickerCancel.launchForFixture(host);
+                    picker = KanataP7MainHostPickerCancel.launchForFixture(host, owner);
                     if (!fixture.launched.complete(picker)) {
                         finish("UNAVAILABLE");
                         return;
