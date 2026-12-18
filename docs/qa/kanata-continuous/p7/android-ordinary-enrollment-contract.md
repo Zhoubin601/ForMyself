@@ -6,7 +6,8 @@
 
 - `MainActivity` 只在准确的隔离包身份下注册 `KanataP7FirstInstallPlugin`。该插件还会从 JS 收入 KEK；普通包的原生注册不能直接复用它。
 - `KanataSqliteActivationPolicy.isSqliteBridgeDispatchActivated` 仅批准 M2/M6 或 P7 QA。普通 `getSettingsStorageRoute` 的 `LEGACY` 是尚未发现 SQLite 权威的路由，不是已批准迁移，更不是已绑定账号的 SQLite 证明。
-- `KanataP7FirstGenerationPublisher` 在 QA 要求目标目录完全不存在，再改名私有暂存根。普通旧包的原生写者可能已经建过**只有 control.lock 的目录**。不能删除、改名或绕开那个锁 inode 来套用 QA 的首装逻辑。
+- P7 QA 已实测原位首装：保留真实 `control.lock` inode，在已认证安装记录落盘后、发布 HEAD 前放置已验证的 generation；该窗口故障后保持拒绝。普通旧包也可能有只含 `control.lock` 的目录，不能为复用测试代码而移除或绕开它。
+- 隔离原生后继凭据已在 [Android API 34 CI](https://github.com/Zhoubin601/ForMyself/actions/runs/50341478981/job/155294921664) 通过重开验证：凭据框架与认证 HEAD/记录配对，使用同一隔离 generation 实际打开 SQLCipher，检查加密页与 SQLite 结构，并在返回前重新核对锁、代次和会话。该调用交回布尔结果，关闭数据库；**不产生可用于普通 Auth 或 Settings 的连接租约**。
 - `KanataP7PersistedAuthProbe` 可在同包同凭据加密存储中核对独立验证观察；`KanataSqlitePlugin` 上的 P7 主机所有者仍只属于 QA。普通包的主密码槽是本 App 的单一验证记录，不存在可直接拿来信任的 JS 用户 ID。
 - 独立的正式 KPB1 `0x0001` 参数审核不因普通首装成功而放行。
 
