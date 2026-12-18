@@ -131,6 +131,8 @@ public final class KanataP7RestorePreviewPlugin extends Plugin {
         private KanataP7NativeCredentialAttempt attempt;
         private AlertDialog dialog;
         private KanataP7MainHostPickerCancel picker;
+        private final java.util.concurrent.atomic.AtomicReference<KanataSqlitePlugin.P7RestoreReviewOwner>
+                verifiedOwner = new java.util.concurrent.atomic.AtomicReference<>();
         private boolean inPicker;
         private boolean done;
 
@@ -157,8 +159,7 @@ public final class KanataP7RestorePreviewPlugin extends Plugin {
                             (challenge, candidate, auth) -> {
                                 var current = worker.finishP7HostRestoreReviewProof(host, challenge, candidate, auth)
                                         .get(5, TimeUnit.SECONDS);
-                                return current != null && worker.recheckP7HostRestoreReviewOwner(host, current)
-                                        .get(5, TimeUnit.SECONDS) != null;
+                                return current != null && verifiedOwner.compareAndSet(null, current);
                             });
                     attempt.whenFinished(outcome -> main.post(() -> handlePromptResult(outcome)));
                     dialog = KanataP7NativeCredentialPrompt.show(host, attempt::submit, () -> finish("UNAVAILABLE"));
@@ -175,11 +176,30 @@ public final class KanataP7RestorePreviewPlugin extends Plugin {
                 finish("UNAVAILABLE");
                 return;
             }
-            if (!pickerProbe) {
-                finish("VERIFIED_READ_ONLY");
+            // Recheck after the native dialog-to-controller handoff, not only while deriving
+            // the credential on the background thread. A stale owner cannot start this picker.
+            var owner = verifiedOwner.getAndSet(null);
+            if (owner == null) {
+                finish("UNAVAILABLE");
                 return;
             }
-            // This check deliberately discards all selections. No proof or URI outlives the probe.
+            worker.recheckP7HostRestoreReviewOwner(host, owner).whenComplete((scope, error) -> main.post(() -> {
+                if (done) return;
+                if (error != null || scope == null || host.getLifecycle().getCurrentState() != Lifecycle.State.RESUMED
+                        || host.isFinishing() || host.isDestroyed()) {
+                    finish("UNAVAILABLE");
+                    return;
+                }
+                if (!pickerProbe) {
+                    finish("VERIFIED_READ_ONLY");
+                    return;
+                }
+                openPicker();
+            }));
+        }
+
+        private void openPicker() {
+            // The ordinary probe deliberately discards all selections. No proof or URI reaches JS.
             try {
                 inPicker = true;
                 main.removeCallbacks(deadline);
@@ -225,6 +245,7 @@ public final class KanataP7RestorePreviewPlugin extends Plugin {
             if (dialog != null) dialog.dismiss();
             if (picker != null) picker.close();
             if (attempt != null) attempt.close();
+            verifiedOwner.set(null);
             if (executor != null) executor.shutdownNow();
             if (pending == this) pending = null;
             if (fixture != null) {
