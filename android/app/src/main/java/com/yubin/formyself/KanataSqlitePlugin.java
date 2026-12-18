@@ -716,17 +716,19 @@ public final class KanataSqlitePlugin extends Plugin {
             return KanataSqliteActivationPolicy.AdmissionDecision.refuse("P7_IDENTITY_INVALID");
         }
         try {
-            P7LegacyInventoryState inventory = observeP7LegacyAndRecoveryInventory(context);
-            if (inventory != P7LegacyInventoryState.CLEAN) {
-                // Fixed enum only: no file paths, preference names, values, or exception text.
-                android.util.Log.i("KanataP7AuthorityProbe", "INVENTORY_" + inventory.name());
-                return KanataSqliteActivationPolicy.AdmissionDecision.refuse("LEGACY_OR_RECOVERY_PRESENT");
-            }
             KanataDurableTxControl.KeyBackend kb = keyBackend != null
                     ? keyBackend : KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
-            KanataDurableTxControl.AuthoritativeState st = KanataDurableTxControl.probe(
-                    context, controlRoot, kb, KanataDurableTxControl.FaultInjector.NONE);
-            return evaluateP7AdmissionDecision(controlRoot, st, expectedActiveGenerationId);
+            // Native ordinary preference commits use this same stable control lock. Do not
+            // treat SharedPreferences' transient .bak during such a commit as an orphan.
+            return KanataDurableTxControl.observeExistingUnderControlLock(context, controlRoot, kb, st -> {
+                P7LegacyInventoryState inventory = observeP7LegacyAndRecoveryInventory(context);
+                if (inventory != P7LegacyInventoryState.CLEAN) {
+                    // Fixed enum only: no file paths, preference names, values, or exception text.
+                    android.util.Log.i("KanataP7AuthorityProbe", "INVENTORY_" + inventory.name());
+                    return KanataSqliteActivationPolicy.AdmissionDecision.refuse("LEGACY_OR_RECOVERY_PRESENT");
+                }
+                return evaluateP7AdmissionDecision(controlRoot, st, expectedActiveGenerationId);
+            }, KanataSqliteActivationPolicy.AdmissionDecision.refuse("TX_CONTROL_UNINITIALIZED"));
         } catch (Exception failure) {
             return KanataSqliteActivationPolicy.AdmissionDecision.refuse("AUTHORITY_OBSERVATION_FAILED");
         }

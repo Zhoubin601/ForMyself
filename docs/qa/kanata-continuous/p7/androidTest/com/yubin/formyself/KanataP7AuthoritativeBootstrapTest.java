@@ -131,6 +131,42 @@ public final class KanataP7AuthoritativeBootstrapTest {
                 .getBytes(StandardCharsets.UTF_8);
         java.nio.file.Files.write(path, primaryOnly);
         KanataSqlitePlugin.verifyRecoveryPreferenceInventory(preferences, true);
+        File backup = new File(testRoot, "CapacitorStorage.xml.bak");
+        var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        assertFalse(KanataDurableTxControl.observeExistingUnderControlLock(
+                ctx, controlRoot, keys, state -> true, false));
+        assertFalse("Read-only observation cannot create a root", controlRoot.exists());
+
+        var worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            java.util.concurrent.Future<Boolean> observation;
+            try (var lock = KanataDurableTxControl.acquireControlLock(controlRoot)) {
+                java.nio.file.Files.write(backup.toPath(), primaryOnly);
+                var started = new java.util.concurrent.CountDownLatch(1);
+                observation = worker.submit(() -> {
+                    started.countDown();
+                    return KanataDurableTxControl.observeExistingUnderControlLock(ctx, controlRoot, keys, state -> {
+                        KanataSqlitePlugin.verifyRecoveryPreferenceInventory(preferences, true);
+                        return true;
+                    }, false);
+                });
+                assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                org.junit.Assert.assertThrows(java.util.concurrent.TimeoutException.class,
+                        () -> observation.get(150, java.util.concurrent.TimeUnit.MILLISECONDS));
+                assertTrue(backup.delete());
+            }
+            assertTrue(observation.get(5, java.util.concurrent.TimeUnit.SECONDS));
+            java.nio.file.Files.write(backup.toPath(), primaryOnly);
+            org.junit.Assert.assertThrows(Exception.class, () ->
+                    KanataDurableTxControl.observeExistingUnderControlLock(ctx, controlRoot, keys, state -> {
+                        KanataSqlitePlugin.verifyRecoveryPreferenceInventory(preferences, true);
+                        return true;
+                    }, false));
+            assertArrayEquals(primaryOnly, java.nio.file.Files.readAllBytes(backup.toPath()));
+            assertTrue(backup.delete());
+        } finally {
+            worker.shutdownNow();
+        }
         for (String key : new String[] { "my_kanata_recovery_encrypted_v1", "my_master_password_rotation_tx_v1",
                 "my_master_password_verifier_target_v1", "my_password_vault_encrypted_target_v1",
                 "my_password_vault_categories_encrypted_target_v1" }) {

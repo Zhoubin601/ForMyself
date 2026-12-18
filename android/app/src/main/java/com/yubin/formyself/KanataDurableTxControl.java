@@ -1067,8 +1067,13 @@ public final class KanataDurableTxControl {
      * uninitialized production APKs can check existence without creating directories.
      */
     public static StableControlLock acquireControlLock(File controlRoot) throws TxControlException {
+        return acquireControlLock(controlRoot, true);
+    }
+
+    private static StableControlLock acquireControlLock(File controlRoot, boolean create)
+            throws TxControlException {
         try {
-            ensureDirectoryWithParentSync(controlRoot, FaultInjector.NONE);
+            if (create) ensureDirectoryWithParentSync(controlRoot, FaultInjector.NONE);
             File lockFile = new File(controlRoot, LOCK_FILE_NAME);
             String key = lockFile.getCanonicalPath();
             ReentrantLock procLock = PROCESS_LOCKS.computeIfAbsent(key, k -> new ReentrantLock(true));
@@ -1087,8 +1092,13 @@ public final class KanataDurableTxControl {
             FileChannel ch = null;
             FileLock fl = null;
             try {
-                raf = new RandomAccessFile(lockFile, "rw");
-                ch = raf.getChannel();
+                if (create) {
+                    raf = new RandomAccessFile(lockFile, "rw");
+                    ch = raf.getChannel();
+                } else {
+                    ch = FileChannel.open(lockFile.toPath(), java.nio.file.StandardOpenOption.READ,
+                            java.nio.file.StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                }
                 fl = ch.lock();
                 StructStat st = Os.lstat(lockFile.getPath());
                 return new StableControlLock(lockFile, st.st_dev, st.st_ino, procLock, raf, ch, fl);
@@ -1891,6 +1901,32 @@ public final class KanataDurableTxControl {
         }
         try (StableControlLock ignored = acquireControlLock(controlRoot)) {
             return probeLocked(context, controlRoot, kb, fi);
+        }
+    }
+
+    @FunctionalInterface
+    interface ExistingControlObservation<T> {
+        T observe(AuthoritativeState state) throws Exception;
+    }
+
+    /**
+     * Inspect a verified existing control root and associated inventory in one read-only
+     * operation. The callback must not acquire writer admission or mutate preferences.
+     * No control root or lock file is created for an uninitialized installation.
+     */
+    static <T> T observeExistingUnderControlLock(Context context, File root, KeyBackend keys,
+            ExistingControlObservation<T> observation, T absent) throws Exception {
+        if (!OsConstants.S_ISDIR(lstatMode(root))) return absent;
+        File expected = new File(root, LOCK_FILE_NAME);
+        if (!OsConstants.S_ISREG(lstatMode(expected))) return absent;
+        StructStat before = Os.lstat(expected.getPath());
+        try (StableControlLock lock = acquireControlLock(root, false)) {
+            if (lock.dev != before.st_dev || lock.ino != before.st_ino) return absent;
+            AuthoritativeState state = probeLocked(context, root, keys, FaultInjector.NONE);
+            T result = observation.observe(state);
+            StructStat after = Os.lstat(expected.getPath());
+            return OsConstants.S_ISREG(after.st_mode)
+                    && after.st_dev == lock.dev && after.st_ino == lock.ino ? result : absent;
         }
     }
 
