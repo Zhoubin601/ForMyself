@@ -409,13 +409,25 @@ public class KanataP7CapacityOpenUiTest {
                 }
                 assertTrue("Cold process did not observe both native admissions and verified authority before navigation",
                         openForChat);
-                awaitAction(scenario, "open selected Kanata store", """
+                // Check that the renderer can see the enabled route before dispatching.
+                awaitReadiness(scenario, "enabled selected Kanata store entry", """
                     const entry = [...document.querySelectorAll('aside.drawer.open [role=button]')]
                         .find(n => visible(n) && n.querySelector('.drawer-item-label')?.textContent.trim() === '彼方 · Kanata');
-                    if (!entry || entry.getAttribute('aria-disabled') === 'true') return false;
-                    entry.click();
-                    return true;
+                    return Boolean(entry && entry.getAttribute('aria-disabled') !== 'true');
                     """);
+                try {
+                    awaitAction(scenario, "open selected Kanata store", """
+                        const entry = [...document.querySelectorAll('aside.drawer.open [role=button]')]
+                            .find(n => visible(n) && n.querySelector('.drawer-item-label')?.textContent.trim() === '彼方 · Kanata');
+                        if (!entry || entry.getAttribute('aria-disabled') === 'true') return false;
+                        entry.click();
+                        return true;
+                        """);
+                } catch (UiActionCallbackTimeout lostNavigationCallback) {
+                    // Navigation can already have committed in the renderer. Never dispatch a second click.
+                    // A missing callback is not a pass: the independent view & subsequent data assertions remain required.
+                    runReplayStage("ORDINARY_NAVIGATION_CALLBACK_LOST");
+                }
                 awaitReadiness(scenario, "ready selected store", """
                     return Boolean(document.querySelector('[data-test="kanata-p7-sqlite-view"][aria-busy=false]'));
                     """);
@@ -2783,6 +2795,12 @@ public class KanataP7CapacityOpenUiTest {
         return pin;
     }
 
+    private static final class UiActionCallbackTimeout extends AssertionError {
+        UiActionCallbackTimeout(String stage, Throwable cause) {
+            super("P7 UI action callback timed out: " + stage, cause);
+        }
+    }
+
     private static void awaitAction(ActivityScenario<MainActivity> scenario, String stage,
                                     String action) throws Exception {
         awaitUi(scenario, stage, action, false);
@@ -2827,7 +2845,7 @@ public class KanataP7CapacityOpenUiTest {
             try {
                 if ("true".equals(result.get(5, TimeUnit.SECONDS))) return;
             } catch (java.util.concurrent.TimeoutException noCallback) {
-                if (!readOnly) throw new AssertionError("P7 UI action callback timed out: " + stage, noCallback);
+                if (!readOnly) throw new UiActionCallbackTimeout(stage, noCallback);
             }
             Thread.sleep(200);
         }
