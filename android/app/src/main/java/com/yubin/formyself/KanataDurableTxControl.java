@@ -1513,14 +1513,30 @@ public final class KanataDurableTxControl {
         }
     }
 
+    // A credential check may span an unlocked password derivation. Pin the pair of private
+    // files in addition to the authenticated HEAD; equal bytes alone do not prove continuity.
+    private record P7CredentialFilePin(long device, long inode, long size) {
+        static P7CredentialFilePin capture(File file) throws Exception {
+            StructStat stat = Os.lstat(file.getPath());
+            if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_nlink != 1 || stat.st_size <= 0) {
+                throw new IOException("P7_CREDENTIAL_FILE_UNAVAILABLE");
+            }
+            return new P7CredentialFilePin(stat.st_dev, stat.st_ino, stat.st_size);
+        }
+    }
+
     private static final class QaSuccessorAuthSnapshot {
         final long dev, ino;
+        final P7CredentialFilePin database, envelope;
         final String digest, installationId;
         final JSONObject header;
         final byte[] plaintext;
 
         QaSuccessorAuthSnapshot(StableControlLock lock, String digest, String installationId,
-                JSONObject header, byte[] plaintext) {
+                JSONObject header, byte[] plaintext, P7CredentialFilePin database,
+                P7CredentialFilePin envelope) {
+            this.database = database;
+            this.envelope = envelope;
             this.installationId = installationId;
             this.header = header;
             this.dev = lock.dev;
@@ -1575,6 +1591,8 @@ public final class KanataDurableTxControl {
             return earlier.dev == current.dev && earlier.ino == current.ino
                     && earlier.installationId.equals(current.installationId)
                     && earlier.digest.equals(current.digest)
+                    && earlier.database.equals(current.database)
+                    && earlier.envelope.equals(current.envelope)
                     && MessageDigest.isEqual(earlier.plaintext, current.plaintext);
         } finally { current.wipe(); }
     }
@@ -1615,12 +1633,18 @@ public final class KanataDurableTxControl {
                 "kanata.db-wal", "kanata.db-shm", "kanata.db-journal"}) {
             if (lstatMode(new File(generationDirectory, sidecar)) != 0) return null;
         }
+        File dbFile = generationDbFile(root, expectedGeneration);
+        File envelopeFile = generationEnvelopeFile(root, expectedGeneration);
+        var dbPin = P7CredentialFilePin.capture(dbFile);
+        var envelopePin = P7CredentialFilePin.capture(envelopeFile);
         verifyGenerationMaterialsOnDisk(root, registration);
-        JSONObject header = KanataKeyEnvelope.readHeader(new android.util.AtomicFile(
-                generationEnvelopeFile(root, expectedGeneration)));
+        JSONObject header = KanataKeyEnvelope.readHeader(new android.util.AtomicFile(envelopeFile));
+        if (!dbPin.equals(P7CredentialFilePin.capture(dbFile))
+                || !envelopePin.equals(P7CredentialFilePin.capture(envelopeFile))) return null;
         byte[] plaintext = KanataP7CredentialEnvelope.readAndOpenLocked(new File(root, "qa-credential-frames"),
                 ref, install.installationId, 1L, expectedGeneration, install.aeadKeyAlias, keys);
-        return new QaSuccessorAuthSnapshot(lock, digest, install.installationId, header, plaintext);
+        return new QaSuccessorAuthSnapshot(lock, digest, install.installationId, header, plaintext,
+                dbPin, envelopePin);
     }
 
     /** Independent native readback of the detached enrolled slot; never authorizes live writers. */
