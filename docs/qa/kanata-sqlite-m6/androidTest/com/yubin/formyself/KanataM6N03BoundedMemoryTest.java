@@ -86,7 +86,9 @@ public class KanataM6N03BoundedMemoryTest {
         Context instrCtx = InstrumentationRegistry.getInstrumentation().getContext();
         assertEquals("com.yubin.formyself.m2qa", targetCtx.getPackageName());
         assertTrue(BuildConfig.KANATA_M2_SYNTHETIC);
+        Log.i(TAG, "N03_PHASE=LOAD_SQLCIPHER");
         System.loadLibrary("sqlcipher");
+        Log.i(TAG, "N03_PHASE=LOAD_CATALOG");
 
         KanataM6PortableCatalog catalog = KanataM6PortableCatalog.load(instrCtx);
         File dir = new File(targetCtx.getCacheDir(), "m6-n03-cw-" + UUID.randomUUID());
@@ -98,6 +100,7 @@ public class KanataM6N03BoundedMemoryTest {
         File outKpb = new File(dir, "n03_long.kpb1");
         File targetDbFile = new File(dir, "target.db");
 
+        Log.i(TAG, "N03_PHASE=CREATE_SYNTHETIC_KEYS");
         byte[] rawKey = randomRawKey();
         byte[] targetKey = randomRawKey();
 
@@ -130,6 +133,7 @@ public class KanataM6N03BoundedMemoryTest {
             String auditNext = "{\"id\":\"m-262145\",\"worldId\":\"w1\",\"conversationId\":\"c1\",\"senderId\":\"id-1\",\"senderType\":\"user\",\"role\":\"user\",\"createdAt\":101,\"revision\":2,\"senderNameSnapshot\":\"u\",\"status\":\"complete\",\"content\":\""
                     + repeatChar('N', 1_800_000) + "\"}";
 
+            Log.i(TAG, "N03_PHASE=OPEN_SYNTHETIC_SQLCIPHER");
             try (SQLiteDatabase db = SQLiteDatabase.openDatabase(
                     dbFile.getPath(), rawKey, null, FLAGS_RW | SQLiteDatabase.CREATE_IF_NECESSARY, (d, e) -> {}, null)) {
                 catalog.initSchema(db, 5, true);
@@ -331,6 +335,7 @@ public class KanataM6N03BoundedMemoryTest {
     public void probeCapacitorBridgeControlBoundsAndWebViewMemory() throws Exception {
         Context targetCtx = InstrumentationRegistry.getInstrumentation().getTargetContext();
         Context instrCtx = InstrumentationRegistry.getInstrumentation().getContext();
+        Log.i(TAG, "N03_PHASE=BRIDGE_LOAD_SQLCIPHER");
         System.loadLibrary("sqlcipher");
         KanataM6PortableCatalog catalog = KanataM6PortableCatalog.load(instrCtx);
 
@@ -352,6 +357,7 @@ public class KanataM6N03BoundedMemoryTest {
             KanataM6SyntheticPortablePlugin.registerSyntheticSource(
                     "src-n03", srcDbFile.getAbsolutePath(), rawKey, bridgePw, spoolDir, workDir);
 
+            Log.i(TAG, "N03_PHASE=BRIDGE_LAUNCH");
             try (ActivityScenario<KanataM6BridgeActivity> scenario = ActivityScenario.launch(KanataM6BridgeActivity.class)) {
                 CountDownLatch jsDone = new CountDownLatch(1);
                 AtomicReference<String> jsResult = new AtomicReference<>();
