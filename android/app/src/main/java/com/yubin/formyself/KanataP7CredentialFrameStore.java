@@ -19,6 +19,12 @@ final class KanataP7CredentialFrameStore {
     // scanning for a frame. A successful return is required before publishing HEAD.
     static void publishLocked(File directory, byte[] canonical, String installation, long epoch,
             String generation, byte[] ciphertext) throws IOException {
+        publishLocked(directory, canonical, installation, epoch, generation, ciphertext,
+                KanataDurableTxControl.FaultInjector.NONE);
+    }
+
+    static void publishLocked(File directory, byte[] canonical, String installation, long epoch,
+            String generation, byte[] ciphertext, KanataDurableTxControl.FaultInjector fault) throws IOException {
         if (ciphertext == null || ciphertext.length == 0 || ciphertext.length > MAX_FRAME_BYTES) {
             throw new IOException("P7_CREDENTIAL_FRAME_SIZE");
         }
@@ -31,22 +37,18 @@ final class KanataP7CredentialFrameStore {
         File temporary = new File(directory, "." + ref.encryptedFrameDigest + ".pending");
         boolean ownTemp = false;
         try {
+            // Only this store writes to this private directory, under the same stable lock.
+            // Android app sandboxes may deny hard links; check before rename under that lock.
+            if (statIfPresent(target) != null) {
+                readVerified(target, ref);
+                KanataDurableTxControl.fsyncDirectoryStrict(directory);
+                readVerified(target, ref);
+                return;
+            }
             var staged = statIfPresent(temporary);
             if (staged != null) {
-                if (!OsConstants.S_ISREG(staged.st_mode) || (staged.st_mode & 0077) != 0) {
-                    throw new IOException("P7_CREDENTIAL_FRAME_STAGE");
-                }
-                var named = statIfPresent(target);
-                if (named != null && staged.st_dev == named.st_dev && staged.st_ino == named.st_ino
-                        && staged.st_nlink == 2 && named.st_nlink == 2) {
-                    // Recover only the exact private sibling of an interrupted publication.
-                    readVerified(target, ref, named);
-                    removeStage(temporary);
-                    KanataDurableTxControl.fsyncDirectoryStrict(directory);
-                    readVerified(target, ref, null);
-                    return;
-                }
-                if (staged.st_nlink != 1) throw new IOException("P7_CREDENTIAL_FRAME_STAGE");
+                if (!OsConstants.S_ISREG(staged.st_mode) || (staged.st_mode & 0077) != 0
+                        || staged.st_nlink != 1) throw new IOException("P7_CREDENTIAL_FRAME_STAGE");
                 removeStage(temporary);
             }
             FileDescriptor fd = Os.open(temporary.getPath(), OsConstants.O_WRONLY
@@ -62,16 +64,12 @@ final class KanataP7CredentialFrameStore {
             } finally {
                 Os.close(fd);
             }
-            try {
-                Os.link(temporary.getPath(), target.getPath());
-            } catch (ErrnoException linkError) {
-                if (linkError.errno != OsConstants.EEXIST) throw linkError;
-                // Idempotent only if the existing name already authenticates.
-            }
-            removeStage(temporary);
+            if (statIfPresent(target) != null) throw new IOException("P7_CREDENTIAL_FRAME_NAME_CHANGED");
+            Os.rename(temporary.getPath(), target.getPath());
             ownTemp = false;
+            fault.beforeParentDirFsync("p7-credential-frame");
             KanataDurableTxControl.fsyncDirectoryStrict(directory);
-            readVerified(target, ref, null);
+            readVerified(target, ref);
         } catch (ErrnoException failed) {
             throw new IOException("P7_CREDENTIAL_FRAME_PUBLISH", failed);
         } finally {
@@ -91,7 +89,7 @@ final class KanataP7CredentialFrameStore {
     static byte[] readLocked(File directory, byte[] canonical, String installation, long epoch,
             String generation) throws IOException {
         var ref = KanataP7CredentialEpochRef.decodeBound(canonical, installation, epoch, generation);
-        return readVerified(target(directory, ref), ref, null);
+        return readVerified(target(directory, ref), ref);
     }
 
     private static android.system.StructStat statIfPresent(File file) throws ErrnoException {
@@ -116,8 +114,7 @@ final class KanataP7CredentialFrameStore {
         return new File(dir, ref.encryptedFrameDigest + ".frame");
     }
 
-    private static byte[] readVerified(File target, KanataP7CredentialEpochRef ref,
-            android.system.StructStat interruptedLink) throws IOException {
+    private static byte[] readVerified(File target, KanataP7CredentialEpochRef ref) throws IOException {
         try {
             var named = Os.lstat(target.getPath());
             if (!OsConstants.S_ISREG(named.st_mode)) throw new IOException("P7_CREDENTIAL_FRAME_STAT");
@@ -128,9 +125,7 @@ final class KanataP7CredentialFrameStore {
                 if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_size <= 0
                         || stat.st_size > MAX_FRAME_BYTES
                         || stat.st_dev != named.st_dev || stat.st_ino != named.st_ino
-                        || stat.st_nlink != (interruptedLink == null ? 1 : 2)
-                        || (interruptedLink != null && (stat.st_dev != interruptedLink.st_dev
-                                || stat.st_ino != interruptedLink.st_ino))
+                        || stat.st_nlink != 1
                         || (stat.st_mode & 0077) != 0) {
                     throw new IOException("P7_CREDENTIAL_FRAME_STAT");
                 }

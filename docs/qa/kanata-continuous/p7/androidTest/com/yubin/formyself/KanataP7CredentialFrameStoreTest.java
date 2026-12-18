@@ -31,23 +31,27 @@ public class KanataP7CredentialFrameStoreTest {
         try {
             assertThrows(IOException.class, () ->
                     KanataP7CredentialFrameStore.readLocked(directory, binding, "inst", 2, "gen"));
+            var failedSync = new KanataDurableTxControl.FaultInjector() {
+                @Override public void beforeParentDirFsync(String label) throws IOException {
+                    assertEquals("p7-credential-frame", label);
+                    throw new IOException("synthetic directory sync interruption");
+                }
+            };
+            assertThrows(IOException.class, () -> KanataP7CredentialFrameStore.publishLocked(
+                    directory, binding, "inst", 2, "gen", frame, failedSync));
+            assertTrue(named.isFile());
+            assertFalse(new File(directory, "." + digest + ".pending").exists());
+            long initialInode = Os.stat(named.getPath()).st_ino;
             KanataP7CredentialFrameStore.publishLocked(directory, binding, "inst", 2, "gen", frame);
-            KanataP7CredentialFrameStore.publishLocked(directory, binding, "inst", 2, "gen", frame);
+            assertEquals(initialInode, Os.stat(named.getPath()).st_ino);
             assertArrayEquals(frame, KanataP7CredentialFrameStore.readLocked(directory, binding, "inst", 2, "gen"));
             assertThrows(IllegalArgumentException.class, () ->
                     KanataP7CredentialFrameStore.readLocked(directory, binding, "inst", 3, "gen"));
-            // Model interruption after linking the final name and before unlinking the stage.
-            File pending = new File(directory, "." + digest + ".pending");
-            Os.link(named.getPath(), pending.getPath());
-            assertThrows(IOException.class, () ->
-                    KanataP7CredentialFrameStore.readLocked(directory, binding, "inst", 2, "gen"));
-            KanataP7CredentialFrameStore.publishLocked(directory, binding, "inst", 2, "gen", frame);
-            assertFalse(pending.exists());
-            assertArrayEquals(frame, KanataP7CredentialFrameStore.readLocked(directory, binding, "inst", 2, "gen"));
             try (var out = new FileOutputStream(named)) { out.write(42); }
             assertThrows(IOException.class, () ->
                     KanataP7CredentialFrameStore.publishLocked(directory, binding, "inst", 2, "gen", frame));
             assertEquals(1, named.length());
+            try (var in = new java.io.FileInputStream(named)) { assertEquals(42, in.read()); }
         } finally {
             assertTrue(!named.exists() || named.delete());
             assertTrue(directory.delete());
