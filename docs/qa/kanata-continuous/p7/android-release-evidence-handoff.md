@@ -52,3 +52,15 @@
 - [聊天会话边界的 Node 测试](https://github.com/Zhoubin601/ForMyself/actions/runs/50118458533/job/154533908304) 五项通过，使用注入的模拟原生端，不证明普通 Android 安装包已接通。
 
 下一步仍须在普通版连接原生权威。事务不得用最近一次 Web 密码或首次建库记录代替当前凭据：对后续改密，选择并认证整个「库代次、Auth 修订、密码库修订」；恢复到活动库时，除非有单独批准的迁移协议，沿用此安装的当前凭据修订。旧数据迁移、新库、取消/强停和新进程写入回读分别取证。**正式签核仍为 NO-GO。**
+
+
+## 2026-12-18 10:45（北京时间）：凭据持久化与隔离复验
+
+| 已核验 | 证据 | 限制 |
+| --- | --- | --- |
+| 冷启动首次建库：缺凭据拒绝、独立进程重新验证并读回 | [`6322b0a` 的三段测试](https://github.com/Zhoubin601/ForMyself/actions/runs/50195230232/job/154802391932)，[`60e221c` 复验](https://github.com/Zhoubin601/ForMyself/actions/runs/50207861738) | 早先仍有进程退出记录，不能只凭复验确定根因；这里不是普通安装根。 |
+| 凭据密文：落盘中断后认回同一文件；冲突文件不覆盖 | [`570c1a4` 的 Android 专项](https://github.com/Zhoubin601/ForMyself/actions/runs/50190640149/job/154786770021) | 文件操作在约定的同一稳定锁和私有目录内，不是跨进程授权。 |
+| 原生密钥：拒绝不同安装、凭据或 SQLite 库代次；成对校验 v3 凭据引用 | [`1d37cdf` AndroidKeyStore 专项](https://github.com/Zhoubin601/ForMyself/actions/runs/50199535375/job/154817074480)，[`60e221c` v3 配对专项](https://github.com/Zhoubin601/ForMyself/actions/runs/50207861644/job/154844734642) | 只证明受限测试的写读边界；普通控制状态仍不接受 v3，没有发布正式凭据代次。 |
+| 改密冷启动：原库和新库路径复测 | [`60e221c` 原库](https://github.com/Zhoubin601/ForMyself/actions/runs/50207861709)、[新库](https://github.com/Zhoubin601/ForMyself/actions/runs/50207861688)、[冷启动写入屏障](https://github.com/Zhoubin601/ForMyself/actions/runs/50207861740) | 保留 [`1d37cdf` 在认证阶段的进程崩溃](https://github.com/Zhoubin601/ForMyself/actions/runs/50199535383/job/154817075334)。同版本复跑通过不是根因结论；另一次首轮密码库测试的模拟器启动错误已独立复跑通过。 |
+
+**普通版尚未验收。** 先在同一稳定锁内验证「密文已持久化 → 经认证的不可变记录 → 原子发布当前指针」的顺序及中断恢复，再接普通版原生会话，不允许回用 Web 密码或测试桥。正式恢复切到活动库和正式改密各须强停后重启、读回并验证普通写入。ARM 真机校准仍未执行。以上缺口不改为性能例外，P7 保持 NO-GO。
