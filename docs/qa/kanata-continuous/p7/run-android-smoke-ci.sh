@@ -151,6 +151,27 @@ run_with_exit_category() {
   fi
 }
 
+# Called only after the ephemeral emulator and exact isolated package checks above.
+# ADB transport failure is not evidence of process exit. Require a remote sentinel
+# and a successful call, with a bounded observation window and no test replay.
+require_isolated_process_exit() {
+  local proof attempt
+  timeout 8 adb -s "$serial" shell am force-stop "$package" || {
+    echo 'P7_ISOLATED_FORCE_STOP_FAILED' >&2
+    return 1
+  }
+  for ((attempt=0; attempt<12; attempt++)); do
+    if proof=$(timeout 2 adb -s "$serial" shell \
+        'pidof com.yubin.formyself.p7qa >/dev/null; test $? -eq 1 && printf "%s" P7_PROCESS_ABSENT') &&
+        [[ "$proof" == P7_PROCESS_ABSENT ]]; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  echo 'P7_ISOLATED_PROCESS_EXIT_UNCONFIRMED' >&2
+  return 1
+}
+
 if [[ "$mode" == --saf-stock-open-restore ]]; then
   run_instrumentation 'KanataP7SyntheticSafStockOpenActionTest#restoresReferenceBackupThroughStockOpenAndReopens' 1
 elif [[ "$mode" == --saf-stock-open-action ]]; then
@@ -172,111 +193,51 @@ elif [[ "$mode" == --saf-output ]]; then
   exit "$diagnostic_failed"
 elif [[ "$mode" == --native-rotation-target ]]; then
   run_instrumentation 'KanataP7CapacityOpenUiTest#publishesGateAndRecordsColdStartCheckpoint' 1
-  adb -s "$serial" shell am force-stop "$package"
-  status=0
-  pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-  [[ $status == 1 && -z "$pids" ]]
+  require_isolated_process_exit
   run_instrumentation 'KanataP7CapacityOpenUiTest#freshProcessBlocksOrdinaryWritersAtSameGate' 1
-  adb -s "$serial" shell am force-stop "$package"
-  status=0
-  pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-  [[ $status == 1 && -z "$pids" ]]
+  require_isolated_process_exit
   run_instrumentation 'KanataP7CapacityOpenUiTest#coldPreparedSelectsTargetButLeavesCredentialsAndWritersUnchanged' 1
-  adb -s "$serial" shell am force-stop "$package"
-  status=0
-  pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-  [[ $status == 1 && -z "$pids" ]]
+  require_isolated_process_exit
   run_instrumentation 'KanataP7CapacityOpenUiTest#coldDecidedTargetPromotesExactCredentialsWithoutOpeningWriters' 1
-  adb -s "$serial" shell am force-stop "$package"
-  status=0
-  pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-  [[ $status == 1 && -z "$pids" ]]
+  require_isolated_process_exit
   run_instrumentation 'KanataP7CapacityOpenUiTest#coldPromotedTargetVerifiesNewStoreAndFinalizesPending' 1
-  adb -s "$serial" shell am force-stop "$package"
-  status=0
-  pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-  [[ $status == 1 && -z "$pids" ]]
+  require_isolated_process_exit
   run_instrumentation 'KanataP7CapacityOpenUiTest#coldFinalizedTargetRetiresPreviousAndKeepsWritersClosed' 1
-  adb -s "$serial" shell am force-stop "$package"
-  status=0
-  pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-  [[ $status == 1 && -z "$pids" ]]
+  require_isolated_process_exit
   run_instrumentation 'KanataP7CapacityOpenUiTest#coldTargetConfirmsInstalledCredentialsWithoutReopeningWriters' 1
-  adb -s "$serial" shell am force-stop "$package"
-  status=0
-  pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-  [[ $status == 1 && -z "$pids" ]]
+  require_isolated_process_exit
   run_instrumentation 'KanataP7CapacityOpenUiTest#coldReadyTargetAcceptsOrdinaryWrite' 1
-  adb -s "$serial" shell am force-stop "$package"
-  status=0
-  pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-  [[ $status == 1 && -z "$pids" ]]
+  require_isolated_process_exit
   run_instrumentation 'KanataP7CapacityOpenUiTest#independentlyReopenedTargetReadsOrdinaryWrite' 1
 elif [[ "$mode" == --native-rotation-gate-restart || "$mode" == --native-rotation-abort ]]; then
   run_instrumentation 'KanataP7CapacityOpenUiTest#publishesGateAndRecordsColdStartCheckpoint' 1
   # Stop only the exact isolated package on this ephemeral emulator; preserve its storage.
-  adb -s "$serial" shell am force-stop "$package"
-  status=0
-  pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-  [[ $status == 1 && -z "$pids" ]]
+  require_isolated_process_exit
   if [[ "$mode" == --native-rotation-abort ]]; then
     run_instrumentation 'KanataP7CapacityOpenUiTest#freshProcessDecidesPreviousOnlyWithOldPassword' 1
-    adb -s "$serial" shell am force-stop "$package"
-    status=0
-    pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-    [[ $status == 1 && -z "$pids" ]]
+    require_isolated_process_exit
     run_instrumentation 'KanataP7CapacityOpenUiTest#freshProcessPreservesDecidedPreviousUntilReplay' 1
-    adb -s "$serial" shell am force-stop "$package"
-    status=0
-    pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-    [[ $status == 1 && -z "$pids" ]]
+    require_isolated_process_exit
     run_instrumentation 'KanataP7CapacityOpenUiTest#freshProcessCompletesVerifiedPreviousCleanupWithoutOpeningWriters' 1
-    adb -s "$serial" shell am force-stop "$package"
-    status=0
-    pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-    [[ $status == 1 && -z "$pids" ]]
+    require_isolated_process_exit
     run_instrumentation 'KanataP7CapacityOpenUiTest#coldReadyPreviousAcceptsOrdinaryWrite' 1
-    adb -s "$serial" shell am force-stop "$package"
-    status=0
-    pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-    [[ $status == 1 && -z "$pids" ]]
+    require_isolated_process_exit
     run_instrumentation 'KanataP7CapacityOpenUiTest#independentlyReopenedPreviousReadsOrdinaryWrite' 1
   else
     run_with_exit_category 'KanataP7CapacityOpenUiTest#freshProcessBlocksOrdinaryWritersAtSameGate' ROTATION_GATE
-    adb -s "$serial" shell am force-stop "$package"
-    status=0
-    pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-    [[ $status == 1 && -z "$pids" ]]
+    require_isolated_process_exit
     run_instrumentation 'KanataP7CapacityOpenUiTest#coldPreparedAcceptsOnlyOldCredentialAndDecidesPrevious' 1
-    adb -s "$serial" shell am force-stop "$package"
-    status=0
-    pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-    [[ $status == 1 && -z "$pids" ]]
+    require_isolated_process_exit
     run_instrumentation 'KanataP7CapacityOpenUiTest#coldPreparedPreviousReplaysOriginalAndRecordsVerification' 1
-    adb -s "$serial" shell am force-stop "$package"
-    status=0
-    pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-    [[ $status == 1 && -z "$pids" ]]
+    require_isolated_process_exit
     run_instrumentation 'KanataP7CapacityOpenUiTest#coldPreparedPreviousFinalizesWithCleanupStillPending' 1
-    adb -s "$serial" shell am force-stop "$package"
-    status=0
-    pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-    [[ $status == 1 && -z "$pids" ]]
+    require_isolated_process_exit
     run_instrumentation 'KanataP7CapacityOpenUiTest#coldPreparedPreviousRetiresOnlyTargetAndKeepsCredentialFences' 1
-    adb -s "$serial" shell am force-stop "$package"
-    status=0
-    pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-    [[ $status == 1 && -z "$pids" ]]
+    require_isolated_process_exit
     run_instrumentation 'KanataP7CapacityOpenUiTest#coldPreparedPreviousConfirmsRetainedCredentialsWithoutOpeningWriters' 1
-    adb -s "$serial" shell am force-stop "$package"
-    status=0
-    pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-    [[ $status == 1 && -z "$pids" ]]
+    require_isolated_process_exit
     run_instrumentation 'KanataP7CapacityOpenUiTest#coldReadyPreviousAcceptsOrdinaryWrite' 1
-    adb -s "$serial" shell am force-stop "$package"
-    status=0
-    pids=$(adb -s "$serial" shell pidof "$package") || status=$?
-    [[ $status == 1 && -z "$pids" ]]
+    require_isolated_process_exit
     run_instrumentation 'KanataP7CapacityOpenUiTest#independentlyReopenedPreviousReadsOrdinaryWrite' 1
   fi
 elif [[ "$mode" == --native-rotation-gate ]]; then
