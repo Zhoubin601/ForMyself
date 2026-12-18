@@ -6,7 +6,7 @@ set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REF:-} == refs/heads/Kanata &&
    ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
 
-[[ $# -eq 0 || ($# -eq 1 && (${1:-} == --read-query-100k || ${1:-} == --saf-output || ${1:-} == --saf-create-restore || ${1:-} == --saf-stock-open-restore || ${1:-} == --saf-stock-open-action || ${1:-} == --saf-open-cancel || ${1:-} == --native-rotation-abort || ${1:-} == --native-rotation-gate-restart || ${1:-} == --native-rotation-target || ${1:-} == --native-rotation-gate || ${1:-} == --native-first-run-absent || ${1:-} == --native-settings-rotation || ${1:-} == --native-fresh-enrollment || ${1:-} == --native-reauth)) ]]
+[[ $# -eq 0 || ($# -eq 1 && (${1:-} == --read-query-100k || ${1:-} == --saf-output || ${1:-} == --saf-create-restore || ${1:-} == --saf-stock-open-restore || ${1:-} == --saf-stock-open-action || ${1:-} == --saf-open-cancel || ${1:-} == --native-rotation-abort || ${1:-} == --native-rotation-gate-restart || ${1:-} == --native-rotation-target || ${1:-} == --native-rotation-gate || ${1:-} == --native-first-run-absent || ${1:-} == --native-settings-rotation || ${1:-} == --native-fresh-enrollment || ${1:-} == --native-credential-successor || ${1:-} == --native-reauth)) ]]
 mode=${1:-}
 package=com.yubin.formyself.p7qa
 app=android/app/build/outputs/apk/debug/app-debug.apk
@@ -106,7 +106,7 @@ collect_authority_probe_diagnostic() {
     | tail -24 | tee "$art/authority-probe-decisions.txt" || true
 }
 collect_detached_fresh_diagnostic() {
-  [[ "$mode" == --native-fresh-enrollment ]] || return 0
+  [[ "$mode" == --native-fresh-enrollment || "$mode" == --native-credential-successor ]] || return 0
   adb -s "$serial" logcat -d -v raw -s KanataP7FreshProof:I '*:S' 2>/dev/null \
     | grep -E '^DETACHED_(STAGE_SEALED|GENESIS_INSTALLED|AUTH_HEAD_CAPTURED|AUTH_VERIFIED|REOPEN_ADMITTED|SQLITE_READ_OK|PIN_RECHECK_OK)$' \
     | tail -30 | tee "$art/detached-native-auth-stages.txt" || true
@@ -311,10 +311,10 @@ elif [[ "$mode" == --native-fresh-enrollment ]]; then
   name='KanataP7NativeFreshEnrollmentUiTest#reauthenticatesSameDetachedEnrollmentInNewProcess'
   run_instrumentation "$name" 1 -e p7FreshColdLane "$lane"
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_FRESH_AUTH_COLD_PROCESS_PINNED_READBACK' "$art/$name.txt"
-  # Separate fixture and new process: do not count this as ordinary enrollment evidence.
-  stop_detached_test_process
+elif [[ "$mode" == --native-credential-successor ]]; then
+  # Run the successor proof on a new emulator, independent of the three-round fresh-enrollment job.
   name='KanataP7NativeFreshEnrollmentUiTest#createsAndReopensSameDetachedAuthenticatedEnrollment'
-  run_instrumentation "$name" 1 -e p7CredentialSuccessor true
+  run_with_exit_category "$name" DETACHED_SUCCESSOR -e p7CredentialSuccessor true
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_QA_CREDENTIAL_SUCCESSOR_READBACK' "$art/$name.txt"
   cp "$art/$name.txt" "$art/native-credential-successor-proof.txt"
 elif [[ "$mode" == --native-settings-rotation ]]; then

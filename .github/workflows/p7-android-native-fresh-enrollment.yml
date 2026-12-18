@@ -22,3 +22,8 @@ jobs:
     uses: ./.github/workflows/p7-android-smoke.yml
     with:
       native_fresh_enrollment: true
+  native-credential-successor:
+    if: github.ref == 'refs/heads/Kanata'
+    uses: ./.github/workflows/p7-android-smoke.yml
+    with:
+      native_credential_successor: true
