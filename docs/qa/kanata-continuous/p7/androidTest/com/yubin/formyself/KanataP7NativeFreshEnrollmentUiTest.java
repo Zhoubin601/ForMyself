@@ -99,8 +99,19 @@ public class KanataP7NativeFreshEnrollmentUiTest {
                 assertEquals(detachedReady.headRecord.recordDigest, unchanged.headRecord.recordDigest);
                 assertFalse(KanataDurableTxControl.verifyQaCredentialSuccessor(context, lane,
                         detachedReady.headRecord.activeGenerationId));
-                KanataDurableTxControl.publishQaCredentialSuccessor(context, lane,
+                // An interruption after the authoritative file is synced must not be
+                // interpreted as a request to create another successor or restore v1.
+                var interruptAfterPublish = new KanataDurableTxControl.FaultInjector() {
+                    @Override public void afterRenameBeforeReadback(String label) throws java.io.IOException {
+                        if ("qa-credential-head".equals(label)) throw new java.io.IOException("SYNTHETIC_ACK_LOST");
+                    }
+                };
+                assertThrows(KanataDurableTxControl.TxControlException.class, () ->
+                        KanataDurableTxControl.publishQaCredentialSuccessor(context, lane, interruptAfterPublish));
+                var exactV3 = KanataDurableTxControl.probe(context, detached, keys,
                         KanataDurableTxControl.FaultInjector.NONE);
+                assertTrue(exactV3.blocked);
+                assertEquals("TX_CONTROL_UNSUPPORTED_VERSION", exactV3.reasonCode);
                 assertTrue(KanataDurableTxControl.verifyQaCredentialSuccessor(context, lane,
                         detachedReady.headRecord.activeGenerationId));
                 assertThrows(IllegalArgumentException.class, () ->
