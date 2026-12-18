@@ -2388,10 +2388,10 @@ public final class KanataSqlitePlugin extends Plugin {
         }
         byte[] ownedCandidate = candidate.clone();
         return dispatchP7HostProof(host, ownedCandidate, ignored ->
-                auth.stillCurrent()
+                auth.stillCurrentFor(host)
                 && p7CredentialExchangeUnderVerifiedWorkerLock().verifyNativeCurrentCredentialProof(
                         offer.request(), offer.challengeId(), ownedCandidate).verified()
-                && auth.stillCurrent()).thenApply(Boolean.TRUE::equals);
+                && auth.stillCurrentFor(host)).thenApply(Boolean.TRUE::equals);
     }
 
     private static boolean hasP7ProofPurpose(KanataP7CredentialBridgeAssembly.Offer offer, String purpose) {
@@ -2581,10 +2581,10 @@ public final class KanataSqlitePlugin extends Plugin {
         Context appContext = host.getApplicationContext();
         byte[] owned = candidate.clone();
         return dispatchP7HostProof(host, owned, frame -> {
-            if (!ownerCurrent.getAsBoolean() || p7MaintenanceDrainStarted.get() || !auth.stillCurrent()
+            if (!ownerCurrent.getAsBoolean() || p7MaintenanceDrainStarted.get() || !auth.stillCurrentFor(host)
                     || !p7CredentialExchangeUnderVerifiedWorkerLock().verifyNativeCurrentCredentialProof(
                             offer.request(), offer.challengeId(), owned).verified()
-                    || !auth.stillCurrent()) return null;
+                    || !auth.stillCurrentFor(host)) return null;
             var head = frame.head().headRecord;
             var nativeBinding = offer.request().binding();
             StructStat dbIdentity = null;
@@ -2601,7 +2601,7 @@ public final class KanataSqlitePlugin extends Plugin {
             // future. This continuation must not run on the SQLite worker, where drain queues close.
             if (Thread.currentThread() == p7VerifiedConnectionThread || source == null
                     || !ownerCurrent.getAsBoolean() || !p7WorkerHostCurrent(host) || lifecycle != p7HostLifecycle.get()
-                    || source.connectionEpoch() != epoch.get() || !auth.stillCurrent()
+                    || source.connectionEpoch() != epoch.get() || !auth.stillCurrentFor(host)
                     || !p7MaintenanceDrainStarted.compareAndSet(false, true)) return false;
             try {
                 closeAdmission();
@@ -2715,7 +2715,7 @@ public final class KanataSqlitePlugin extends Plugin {
 
     private boolean p7MaintenanceHostFenced(MainActivity host, long lifecycle,
             KanataP7PersistedAuthProbe.VerifiedSlotObservation auth) {
-        return lifecycle == p7HostLifecycle.get() && p7WorkerHostCurrent(host) && auth.stillCurrent()
+        return lifecycle == p7HostLifecycle.get() && p7WorkerHostCurrent(host) && auth.stillCurrentFor(host)
                 && getAdmissionState() == AdmissionState.CLOSED && getActiveOperationCount() == 0
                 && getActiveConnectionCount() == 0 && getActiveTransactionCount() == 0
                 && KanataDurableWriterCoordinator.getAdmissionState()
