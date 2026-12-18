@@ -49,16 +49,26 @@ export function useSecuritySettings() {
     getProtectedParticipants: () => protectedAccess.rotationParticipants(),
     drainApplicationStores: () => protectedAccess.flushPendingWrites?.() ?? Promise.resolve(),
   })
-  const applyPasswordChange = async () => {
+  const applyPasswordChange = async current => {
     const requestedPassword = newPwdInput.value
     try {
       return await protectedAccess.runOperation(protectedAccess.moduleIds, async (currentPassword, session) => {
-        if (session !== authStore.sessionRevision) return false
+        const stillOwnsLegacyChange = async () => current() && session === authStore.sessionRevision
+          && await rotationRoute() === SETTINGS_ROTATION_ROUTE.LEGACY
+          && current() && session === authStore.sessionRevision
+        if (!current() || session !== authStore.sessionRevision) return false
         const dualSlotParticipants = typeof protectedAccess.rotationParticipants === 'function'
           ? await protectedAccess.rotationParticipants()
           : []
         const canUseDualSlot = dualSlotParticipants.length === protectedAccess.moduleIds.length
           && typeof authStore.preparePasswordRotation === 'function'
+        const reencryptors = canUseDualSlot ? null : await protectedAccess.reencryptors()
+        // The protected-operation and participant lookups are asynchronous. Revalidate
+        // immediately before dispatching any write, and never send legacy inputs to native.
+        if (!await stillOwnsLegacyChange()) {
+          if (current()) { clearPasswordInputs(); void unavailable() }
+          return false
+        }
         const result = canUseDualSlot
           ? await rotationCoordinator.rotate({
               currentPassword,
@@ -68,7 +78,7 @@ export function useSecuritySettings() {
           : await changeMasterPasswordTransaction({
               currentPassword,
               newPassword: requestedPassword,
-              reencryptors: await protectedAccess.reencryptors(),
+              reencryptors,
               commit: password => authStore.commitPasswordChange(password, session)
             })
         if (result.biometricAttempted && !result.biometricReady) {
@@ -149,7 +159,7 @@ export function useSecuritySettings() {
     const err = await authStore.validatePasswordChange(oldPwdInput.value, newPwdInput.value, confirmNewPwdInput.value)
     if (!current()) return
     if (err) return appAlert(err)
-    if (await applyPasswordChange() && current()) clearPasswordInputs()
+    if (await applyPasswordChange(current) && current()) clearPasswordInputs()
   })
 
   const changeMasterPasswordBio = () => withPasswordAction(async (route, current) => {
@@ -157,7 +167,7 @@ export function useSecuritySettings() {
     if (!current() || !isChangingPwdBio.value) return
     const err = authStore.validateBiometricPasswordChange(newPwdInput.value, confirmNewPwdInput.value)
     if (err) return appAlert(err)
-    if (await applyPasswordChange() && current()) clearPasswordInputs()
+    if (await applyPasswordChange(current) && current()) clearPasswordInputs()
   })
 
   const lockApp = () => { authStore.lockApp() }

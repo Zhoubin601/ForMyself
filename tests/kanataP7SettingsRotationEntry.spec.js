@@ -14,6 +14,8 @@ const mock = vi.hoisted(() => ({
   unlock: vi.fn(),
   biometric: vi.fn(),
   rotate: vi.fn(),
+  protectedOperation: vi.fn(),
+  participants: vi.fn(),
   alert: vi.fn(),
   toast: vi.fn(),
   auth: null,
@@ -34,8 +36,8 @@ vi.mock('../src/stores/settings.js', () => ({ useSettingsStore: () => ({ require
 vi.mock('../src/stores/protectedAccess.js', () => ({
   useProtectedAccessStore: () => ({
     moduleIds: [],
-    rotationParticipants: async () => [],
-    runOperation: vi.fn(),
+    rotationParticipants: mock.participants,
+    runOperation: mock.protectedOperation,
   }),
 }))
 vi.mock('../src/services/uiFeedback', () => ({ appAlert: mock.alert, appToast: mock.toast }))
@@ -78,8 +80,11 @@ beforeEach(() => {
   }))
   mock.probe.mockResolvedValue(ready)
   mock.begin.mockResolvedValue({ state: 'CANCELLED' })
+  mock.participants.mockResolvedValue([])
+  mock.protectedOperation.mockResolvedValue(false)
   mock.auth = reactive({
     sessionRevision: 1, biometricCredentialReady: true, unlockWithPassword: mock.unlock,
+    validatePasswordChange: async () => '', preparePasswordRotation: vi.fn(),
     authorizeBiometricPasswordChange: mock.biometric,
   })
 })
@@ -138,6 +143,28 @@ describe('Settings Android password rotation entry', () => {
     expect(mock.unlock).not.toHaveBeenCalled()
     expect(mock.begin).not.toHaveBeenCalled()
     expect(mock.rotate).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('rechecks storage ownership after awaiting protected participants and before mutating', async () => {
+    const wrapper = settings()
+    await click(wrapper, '传统密码验证修改')
+    await flushPromises()
+    await wrapper.get('input[placeholder="原主密码"]').setValue('synthetic-input')
+    mock.unlock.mockResolvedValue(true)
+    mock.protectedOperation.mockImplementation(async (_modules, operation) => operation('synthetic-current', 1))
+    let resolveParticipants
+    mock.participants.mockReturnValue(new Promise(resolve => { resolveParticipants = resolve }))
+    await click(wrapper, '保存')
+    await flushPromises()
+    expect(mock.participants).toHaveBeenCalledTimes(1)
+    nativeConfigured.value = true
+    mock.registered.mockReturnValue(true)
+    resolveParticipants([])
+    await flushPromises()
+    expect(mock.rotate).not.toHaveBeenCalled()
+    expect(mock.begin).not.toHaveBeenCalled()
+    expect(wrapper.find('input[type="password"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
