@@ -2764,17 +2764,18 @@ public final class KanataSqlitePlugin extends Plugin {
             return answer;
         }
         long requestedEpoch = epoch.get();
+        long requestedHostLifecycle = p7HostLifecycle.get();
         try {
             worker.execute(() -> {
                 T result = null;
                 AdmissionManager.OperationLease lease = null;
                 try {
                     if (!answer.isCancelled() && p7WorkerHostCurrent(host) && ready
+                            && p7HostLifecycle.get() == requestedHostLifecycle
                             && epoch.get() == requestedEpoch && Thread.currentThread() == p7VerifiedConnectionThread) {
                         lease = ADMISSION.tryAcquireOperationLease(getContext(), "p7-native-readonly-reauthentication");
                         if (lease != null) {
                             result = withP7CredentialWorkerLease(requestedEpoch, lease, proof);
-                            if (!p7WorkerHostCurrent(host)) result = null;
                         }
                     }
                 } catch (Exception | LinkageError refused) {
@@ -2782,6 +2783,12 @@ public final class KanataSqlitePlugin extends Plugin {
                 } finally {
                     if (lease != null) lease.release();
                     if (ownedCandidate != null) Arrays.fill(ownedCandidate, (byte) 0);
+                }
+                // Do not hand off proof from a previous foreground/connection epoch after release.
+                if (result != null && (epoch.get() != requestedEpoch
+                        || p7HostLifecycle.get() != requestedHostLifecycle || !p7WorkerHostCurrent(host))) {
+                    if (p7CredentialAssembly != null) p7CredentialAssembly.invalidate();
+                    result = null;
                 }
                 answer.complete(result);
             });
