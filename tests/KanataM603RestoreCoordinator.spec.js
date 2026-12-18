@@ -508,6 +508,12 @@ describe('M6-03 Work Package F: SettingsBackup UI state, cancel, coordinator com
     await nextTick()
     await wrapper.get('[data-testid="start-portable-restore-btn"]').trigger('click')
     await vi.waitFor(() => expect(rt.state.phase).toBe('awaiting_confirmation'))
+    // Returning to capability-ready is not consent from a still-current Settings view.
+    expect(await rt.confirmCommitRestore({
+      localMasterPassword: MASTER_PW, mayDispatch: async () => false,
+    })).toBe(false)
+    expect(rt.state.phase).toBe('awaiting_confirmation')
+    expect(rt.state.completionResult).toBeNull()
     expect(wrapper.get('[data-testid="staged-summary"]').text()).toContain('kds-0123456789abcdef')
     expect(wrapper.find('[data-testid="restore-completion-box"]').exists()).toBe(false)
 

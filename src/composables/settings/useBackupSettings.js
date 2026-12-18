@@ -256,7 +256,8 @@ export function useBackupSettings() {
     }
   }
   const confirmPortableRestore = async () => {
-    const current = capturePortableOwner()
+    const ownsSession = capturePortableOwner()
+    const current = portableEntryScope.capture(() => ownsSession() && settingsStore.settingsSection === 'data')
     if (!await mayUsePortableLegacy(current)) return false
     if (!await protectedAccess.authenticate() || !current()) return false
     const confirmed = await appConfirm(
@@ -265,7 +266,10 @@ export function useBackupSettings() {
     )
     if (!confirmed || !await mayUsePortableLegacy(current)) return false
     try {
-      return await portableRestore.confirmCommitRestore({ localMasterPassword: authStore.savedMasterPwd })
+      return await portableRestore.confirmCommitRestore({
+        localMasterPassword: authStore.savedMasterPwd,
+        mayDispatch: () => mayUsePortableLegacy(current),
+      })
     } finally {
       if (restoreState.blocked && retainedPortableSession?.runtime === portableRestore) {
         retainedPortableSession = null

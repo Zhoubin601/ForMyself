@@ -380,9 +380,9 @@ export function createKanataPortableRestoreRuntime({
    * Step 2: Hand authentically registered staging descriptor to RestoreCoordinator.
    * Only marks `succeeded` when actual Coordinator commit resolves with committed === true!
    * F04: Decouples post-FINALIZED cleanup failure (`cleanupError`) from committed business success.
-   * @param {{ localMasterPassword: string }} params
+   * @param {{ localMasterPassword: string, mayDispatch?: () => boolean | Promise<boolean> }} params
    */
-  const confirmCommitRestore = async ({ localMasterPassword }) => {
+  const confirmCommitRestore = async ({ localMasterPassword, mayDispatch = () => true }) => {
     if (disposed || state.busy || activeCommitInFlight || !coordinator || !pendingStagedDescriptor) return false
     const myOp = ++opSeq
     const descriptorToCommit = pendingStagedDescriptor
@@ -400,6 +400,16 @@ export function createKanataPortableRestoreRuntime({
         setPhase('failed', 0)
         return false
       }
+      // Cancellation or a new Settings owner can arrive while refreshing capability.
+      // Do not let the old confirmation reach the coordinator after that handoff.
+      if (disposed || myOp !== opSeq || pendingStagedDescriptor !== descriptorToCommit) return false
+      if (await mayDispatch() !== true) {
+        if (!disposed && myOp === opSeq && pendingStagedDescriptor === descriptorToCommit) {
+          setPhase('awaiting_confirmation', 80)
+        }
+        return false
+      }
+      if (disposed || myOp !== opSeq || pendingStagedDescriptor !== descriptorToCommit) return false
       const result = await coordinator.commitStagedRestore(descriptorToCommit, localMasterPassword)
       if (!result || result.committed !== true) {
         throw Object.assign(new Error('COORDINATOR_COMMIT_NOT_CONFIRMED'), { code: 'IO_FAILED' })
