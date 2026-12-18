@@ -69,6 +69,18 @@ export const PORTABLE_SETTINGS_SELECTION = Object.freeze({
   PICKER_SELECTION_DISCARDED: 'PICKER_SELECTION_DISCARDED',
 })
 
+/** View ownership only. This cannot grant native authority or survive a view/session change. */
+export function createPortableSettingsEntryScope() {
+  let epoch = 0
+  return {
+    invalidate() { epoch += 1 },
+    capture(isEligible) {
+      const started = epoch
+      return () => started === epoch && isEligible() === true
+    },
+  }
+}
+
 /** Settings entry. The native picker requests its own fresh password proof and returns only status. */
 export async function runPortableSettingsSelection({
   readIdentity, readStorageRoute, isSyntheticRestoreRegistered,

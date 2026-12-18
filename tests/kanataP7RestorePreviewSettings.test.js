@@ -5,6 +5,7 @@ import {
   PORTABLE_SETTINGS_SELECTION as selection,
   resolvePortableSettingsRoute,
   runPortableSettingsSelection,
+  createPortableSettingsEntryScope,
   runPortableLegacySettingsAction,
 } from '../src/application/kanataP7RestorePreviewSettings.js'
 
@@ -106,6 +107,31 @@ test('Settings preserves legacy only for confirmed legacy and does not launch na
     checkSystemPicker: async () => {
       current = false
       return { state: selection.PICKER_CANCELLED_READ_ONLY, canCommit: false }
+    },
+  })), selection.BLOCKED)
+})
+
+test('leaving and re-entering Settings cannot renew an in-flight native picker request', async () => {
+  const view = createPortableSettingsEntryScope()
+  let finish, entered
+  const enteredProbe = new Promise(resolve => { entered = resolve })
+  const nativeProbe = new Promise(resolve => { finish = resolve })
+  const operation = runPortableSettingsSelection(options({
+    isCurrent: view.capture(() => true),
+    probe: () => { entered(); return nativeProbe },
+    checkSystemPicker: () => assert.fail('a departed Settings request cannot launch the picker'),
+  }))
+  await enteredProbe
+  view.invalidate()
+  view.invalidate()
+  finish({ state: 'NATIVE_REAUTHENTICATION_REQUIRED', canCommit: false })
+  assert.equal(await operation, selection.BLOCKED)
+  assert.equal(await runPortableSettingsSelection(options({
+    isCurrent: view.capture(() => true),
+    checkSystemPicker: async () => {
+      view.invalidate()
+      view.invalidate()
+      return { state: selection.PICKER_SELECTION_DISCARDED, canCommit: false }
     },
   })), selection.BLOCKED)
 })

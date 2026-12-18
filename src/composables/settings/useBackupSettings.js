@@ -7,6 +7,7 @@ import { resolveKanataChatEntryIdentity } from '../../platform/runtime/kanataEnt
 import {
   PORTABLE_SETTINGS_ROUTE, PORTABLE_SETTINGS_SELECTION,
   resolvePortableSettingsRoute, runPortableSettingsSelection, runPortableLegacySettingsAction,
+  createPortableSettingsEntryScope,
 } from '../../application/kanataP7RestorePreviewSettings.js'
 import { getCurrentInstance, onBeforeUnmount, ref, watch } from 'vue'
 import { subscribeBackupCapabilityResume } from '../../platform/runtime/backupCapabilityProbe.js'
@@ -118,6 +119,12 @@ export function useBackupSettings() {
     })
   }
   const portableRestoreState = portableRestore.state
+  const portableEntryScope = createPortableSettingsEntryScope()
+  const stopPortableEntryScope = watch(
+    () => settingsStore.settingsSection,
+    () => portableEntryScope.invalidate(),
+    { flush: 'sync' }
+  )
   const stopSectionWatch = watch(
     () => settingsStore.settingsSection,
     section => {
@@ -138,6 +145,7 @@ export function useBackupSettings() {
   let portableEntryDisposed = false
   const cleanupPortableRestore = () => {
     portableEntryDisposed = true
+    stopPortableEntryScope()
     stopSectionWatch()
     unsubscribeCapabilityResume()
     portableBackupPassword.value = ''
@@ -181,7 +189,9 @@ export function useBackupSettings() {
       || route === PORTABLE_SETTINGS_ROUTE.LEGACY_SYNTHETIC)
   }
   const triggerPortableFileSelect = async () => {
-    const isCurrent = capturePortableOwner()
+    const ownsSession = capturePortableOwner()
+    const isCurrent = portableEntryScope.capture(() =>
+      ownsSession() && settingsStore.settingsSection === 'data')
     if (!isCurrent() || portableRestoreState.busy || checkingPortableEntry) return
     if (isAndroidPortableEntry()) {
       checkingPortableEntry = true
