@@ -17,6 +17,7 @@ import {
   probeBackupRuntimeCapability,
 } from '../src/platform/runtime/backupCapabilityProbe.js'
 import { createKanataPortableRestoreRuntime } from '../src/application/kanataPortableRestoreRuntime.js'
+import { createPortableSettingsEntryScope } from '../src/application/kanataP7RestorePreviewSettings.js'
 import SettingsBackup from '../src/components/settings/SettingsBackup.vue'
 
 const MASTER_PW = 'M603-Local-Master-Pw-Synthetic'
@@ -462,9 +463,11 @@ describe('M6-03 Work Package F: SettingsBackup UI state, cancel, coordinator com
       },
     })
 
+    let delayedCapability = null
+    const commitStagedRestore = vi.fn((...args) => h.coordinator.commitStagedRestore(...args))
     const rt = createKanataPortableRestoreRuntime({
-      probeCapability: async () => currentCap,
-      coordinator: h.coordinator,
+      probeCapability: async () => delayedCapability ?? currentCap,
+      coordinator: { ...h.coordinator, commitStagedRestore },
     })
     await rt.refreshCapability()
     await rt.refreshUnconfirmed()
@@ -508,18 +511,37 @@ describe('M6-03 Work Package F: SettingsBackup UI state, cancel, coordinator com
     await nextTick()
     await wrapper.get('[data-testid="start-portable-restore-btn"]').trigger('click')
     await vi.waitFor(() => expect(rt.state.phase).toBe('awaiting_confirmation'))
-    // Returning to capability-ready is not consent from a still-current Settings view.
-    expect(await rt.confirmCommitRestore({
-      localMasterPassword: MASTER_PW, mayDispatch: async () => false,
-    })).toBe(false)
-    expect(rt.state.phase).toBe('awaiting_confirmation')
-    expect(rt.state.completionResult).toBeNull()
+    // Hold the real runtime capability refresh. Re-entering Data or switching the
+    // current session must not renew the old Settings confirmation.
+    const visit = createPortableSettingsEntryScope()
+    let section = 'data', owner = 1
+    for (const change of [
+      () => { section = 'security'; visit.invalidate(); section = 'data'; visit.invalidate() },
+      () => { owner++ },
+    ]) {
+      let finishRefresh
+      delayedCapability = new Promise(resolve => { finishRefresh = resolve })
+      const originalOwner = owner
+      const owned = visit.capture(() => section === 'data' && owner === originalOwner)
+      const pending = rt.confirmCommitRestore({
+        localMasterPassword: MASTER_PW, mayDispatch: owned,
+      })
+      expect(rt.state.capabilityLoading).toBe(true)
+      change()
+      finishRefresh(currentCap)
+      expect(await pending).toBe(false)
+      delayedCapability = null
+      expect(commitStagedRestore).not.toHaveBeenCalled()
+      expect(rt.state.phase).toBe('awaiting_confirmation')
+      expect(rt.state.completionResult).toBeNull()
+    }
     expect(wrapper.get('[data-testid="staged-summary"]').text()).toContain('kds-0123456789abcdef')
     expect(wrapper.find('[data-testid="restore-completion-box"]').exists()).toBe(false)
 
     await wrapper.get('[data-testid="confirm-portable-restore-btn"]').trigger('click')
     await vi.waitFor(() => expect(rt.state.phase).toBe('succeeded'))
     expect(wrapper.get('[data-testid="restore-completion-box"]').text()).toContain('50/50')
+    expect(commitStagedRestore).toHaveBeenCalledTimes(1)
 
     // Simulate WebView 52.0 on API 24 -> UI blocks restore clearly
     currentCap = evaluateBackupCapability({
