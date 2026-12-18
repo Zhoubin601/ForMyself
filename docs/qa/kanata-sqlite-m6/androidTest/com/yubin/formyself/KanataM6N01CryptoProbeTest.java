@@ -568,16 +568,20 @@ public class KanataM6N01CryptoProbeTest {
         // Also cross-check single short Mac("HmacSHA256") call for provider capture without triggering Scudo OOM.
         AtomicReference<String> macProvider = new AtomicReference<>();
         AtomicReference<String> gcmProvider = new AtomicReference<>();
+        Log.i(TAG, "N01_PHASE=BYTE_SAFE_SHORT");
         byte[] macShortCheck = pbkdf2HmacSha256ByteSafe(pwBytes, kekSalt, 1000, 32, null, macProvider);
+        Log.i(TAG, "N01_PHASE=ZERO_ALLOC_SHORT");
         byte[] zeroShortCheck = pbkdf2HmacSha256ZeroAlloc(pwBytes, kekSalt, 1000, 32, null);
         assertArrayEquals("Zero-alloc PBKDF2 must match JCA Mac PBKDF2 bit-for-bit", macShortCheck, zeroShortCheck);
 
         long t0 = SystemClock.elapsedRealtimeNanos();
+        Log.i(TAG, "N01_PHASE=ZERO_ALLOC_600K_COLD");
         byte[] derivedKek = pbkdf2HmacSha256ZeroAlloc(pwBytes, kekSalt, 600000, 32, null);
         long pbkdf2ColdMs = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000L;
 
         env.put("macProvider", macProvider.get());
 
+        Log.i(TAG, "N01_PHASE=FIRST_VECTOR");
         for (String pkgKey : new String[] { "emptyPackage", "populatedPackage" }) {
             JSONObject pkgObj = vectors.getJSONObject(pkgKey);
             byte[] pkgBytes = hexToBytes(pkgObj.getString("packageHex"));
@@ -738,6 +742,7 @@ public class KanataM6N01CryptoProbeTest {
 
         // 6. Performance & resource benchmark across candidate iterations (informational only)
         JSONObject perf = new JSONObject();
+        Log.i(TAG, "N01_PHASE=PERFORMANCE_BATCH");
         perf.put("impl", "zero_alloc_java_sha256_midstate");
         perf.put("pbkdf2_600k_cold_ms", pbkdf2ColdMs);
         int[] candidates = new int[] { 100_000, 210_000, 300_000, 600_000 };
@@ -784,6 +789,7 @@ public class KanataM6N01CryptoProbeTest {
         AtomicBoolean cancelled = new AtomicBoolean(false);
         CountDownLatch started = new CountDownLatch(1);
         CountDownLatch finished = new CountDownLatch(1);
+        Log.i(TAG, "N01_PHASE=CANCELLATION");
         AtomicLong cancelTriggerNs = new AtomicLong();
         AtomicLong cancelFinishNs = new AtomicLong();
         AtomicReference<Throwable> cancelError = new AtomicReference<>();

@@ -5,6 +5,7 @@ on:
     branches: [Kanata]
     paths:
       - '.github/workflows/p7-arm-probe-apks.yml'
+      - 'docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM6N01CryptoProbeTest.java'
   workflow_dispatch:
 
 permissions:
