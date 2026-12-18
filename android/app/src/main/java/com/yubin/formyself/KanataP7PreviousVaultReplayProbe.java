@@ -136,29 +136,42 @@ final class KanataP7PreviousVaultReplayProbe {
         try {
             previous = passwordBytes(oldPassword);
             target = passwordBytes(nextPassword);
-            var slots = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,
-                    Context.MODE_PRIVATE).getAll();
+            var preferences = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,
+                    Context.MODE_PRIVATE);
+            var slots = preferences.getAll();
             var layout = persistedLayout(slots);
+            String records;
+            String categories;
             if (layout == KanataP7RotationVaultLayout.Layout.ABSENT) {
-                if (!oldAuth.stillCurrent() || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) {
-                    throw new java.io.IOException("P7_CANDIDATE_VAULT_UNAVAILABLE");
-                }
-                return new EncryptedCandidate(null, null);
-            }
-            if (layout != KanataP7RotationVaultLayout.Layout.POPULATED
-                    && layout != KanataP7RotationVaultLayout.Layout.CATEGORY_ONLY) {
+                records = null;
+                categories = null;
+            } else if (layout == KanataP7RotationVaultLayout.Layout.POPULATED
+                    || layout == KanataP7RotationVaultLayout.Layout.CATEGORY_ONLY) {
+                records = layout == KanataP7RotationVaultLayout.Layout.CATEGORY_ONLY ? null
+                        : rewrapSlot(slots.get(RECORDS), previous, target);
+                categories = rewrapSlot(slots.get(CATEGORIES), previous, target);
+            } else {
                 throw new java.io.IOException("P7_CANDIDATE_VAULT_SLOT_INVALID");
             }
-            String records = layout == KanataP7RotationVaultLayout.Layout.CATEGORY_ONLY ? null
-                    : rewrapSlot(slots.get(RECORDS), previous, target);
-            String categories = rewrapSlot(slots.get(CATEGORIES), previous, target);
-            if (!oldAuth.stillCurrent() || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) {
+            // The credential proof covers Auth, not mutable vault values. Re-read both
+            // slots together after rewrapping; neither a layout match nor a current
+            // Auth observation alone proves that these are still the selected bytes.
+            if (!oldAuth.stillCurrent() || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()
+                    || !sameVaultSlots(slots, preferences.getAll())) {
                 throw new java.io.IOException("P7_CANDIDATE_VAULT_UNAVAILABLE");
             }
             return new EncryptedCandidate(records, categories);
         } finally {
             clear(previous, target);
         }
+    }
+
+    static boolean sameVaultSlots(java.util.Map<String, ?> captured, java.util.Map<String, ?> current) {
+        if (captured == null || current == null) return false;
+        var layout = persistedLayout(captured);
+        return layout != KanataP7RotationVaultLayout.Layout.INVALID && layout == persistedLayout(current)
+                && java.util.Objects.equals(captured.get(RECORDS), current.get(RECORDS))
+                && java.util.Objects.equals(captured.get(CATEGORIES), current.get(CATEGORIES));
     }
 
     private static String rewrapSlot(Object value, byte[] previous, byte[] target) throws Exception {
