@@ -20,6 +20,21 @@ public final class KanataP7RotationVaultLayoutTest {
         assertEquals(0, candidateVersion(null, ""));
         assertEquals(0, candidateVersion("", ""));
     }
+    @Test public void independentVaultObservationRequiresTheSameEncryptedSlots() {
+        var r = "my_password_vault_encrypted";
+        var c = "my_password_vault_categories_encrypted";
+        assertTrue(KanataP7PreviousVaultReplayProbe.sameVaultSlots(java.util.Map.of(), java.util.Map.of()));
+        assertFalse(KanataP7PreviousVaultReplayProbe.sameVaultSlots(java.util.Map.of(), java.util.Map.of(c, "fixture")));
+        assertTrue(KanataP7PreviousVaultReplayProbe.sameVaultSlots(
+                java.util.Map.of(c, "fixture"), java.util.Map.of(c, "fixture", "unrelated", "setting")));
+        assertFalse(KanataP7PreviousVaultReplayProbe.sameVaultSlots(
+                java.util.Map.of(c, "fixture"), java.util.Map.of(c, "changed")));
+        assertFalse(KanataP7PreviousVaultReplayProbe.sameVaultSlots(
+                java.util.Map.of(r, "old", c, "fixture"), java.util.Map.of(r, "new", c, "fixture")));
+        assertFalse(KanataP7PreviousVaultReplayProbe.sameVaultSlots(
+                java.util.Map.of(r, "records-only"), java.util.Map.of(r, "records-only")));
+    }
+
     @Test public void targetCannotMaterializeOrDropPreviouslyAuthenticatedSlots() {
         assertTrue(isSameLayout(Layout.ABSENT, ABSENT_VERSION));
         assertTrue(isSameLayout(Layout.POPULATED, POPULATED_VERSION));
