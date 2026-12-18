@@ -344,6 +344,7 @@ else
   run_instrumentation KanataP7StagedNativeRewrapTest 3
   run_instrumentation KanataP7CredentialFrameStoreTest 1
   run_instrumentation KanataP7CredentialEnvelopeTest 1
+  run_instrumentation KanataP7CredentialHeadBindingTest 1
   run_instrumentation KanataP7ActiveEnvelopeProofTest 7
   run_instrumentation KanataP7CredentialBridgeAssemblyTest 15
   run_instrumentation KanataP7NativeCredentialPromptTest 3
