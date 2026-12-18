@@ -1468,9 +1468,19 @@ public final class KanataDurableTxControl {
             File frames = new File(root, "qa-credential-frames");
             if (lstatMode(frames) == 0) { Os.mkdir(frames.getPath(), 0700); fsyncDirectoryStrict(root); }
             fsyncDirectoryStrict(root);
-            byte[] proof = { 11, 25, 31 };
-            byte[] ref = KanataP7CredentialEnvelope.sealAndStageLocked(frames, install.installationId,
-                    1L, original.activeGenerationId, install.aeadKeyAlias, keys, proof);
+            byte[] verifier = readQaFreshVerifier(new File(generationDir(root, original.activeGenerationId),
+                    QA_FRESH_AUTH_FILE), install.aeadKeyAlias,
+                    freshQaAuthAad(install.installationId, original.activeGenerationId, lane), keys);
+            byte[] material = null;
+            byte[] ref;
+            try {
+                material = KanataP7CredentialAuthMaterial.encodeVerifier(verifier);
+                ref = KanataP7CredentialEnvelope.sealAndStageLocked(frames, install.installationId,
+                        1L, original.activeGenerationId, install.aeadKeyAlias, keys, material);
+            } finally {
+                Arrays.fill(verifier, (byte) 0);
+                if (material != null) Arrays.fill(material, (byte) 0);
+            }
             var record = original.toCanonicalJson().put("sequence", 1L)
                     .put("kind", "qa-native-credential-successor");
             KanataP7CredentialHeadBinding.bindBody(record, ref, install.installationId,
@@ -1493,42 +1503,76 @@ public final class KanataDurableTxControl {
         }
     }
 
-    // The independent active generation is supplied by a previously authenticated v1 checkpoint.
-    // This diagnostic returns a boolean only, and never makes the root eligible for ordinary use.
-    static boolean verifyQaCredentialSuccessor(Context context, String lane, String expectedGeneration)
-            throws Exception {
+    private static final class QaSuccessorAuthSnapshot {
+        final long dev, ino;
+        final String digest;
+        final byte[] plaintext;
+
+        QaSuccessorAuthSnapshot(StableControlLock lock, String digest, byte[] plaintext) {
+            this.dev = lock.dev;
+            this.ino = lock.ino;
+            this.digest = digest;
+            this.plaintext = plaintext;
+        }
+
+        void wipe() { Arrays.fill(plaintext, (byte) 0); }
+    }
+
+    // The expected database generation comes from the independently authenticated v1 checkpoint.
+    // This diagnostic returns only a boolean; it does not make ordinary readers or writers eligible.
+    static boolean verifyQaCredentialSuccessor(Context context, String lane, String expectedGeneration,
+            char[] password) throws Exception {
         if (android.os.Build.VERSION.SDK_INT != 34) throw new IOException("P7_QA_SUCCESSOR_API");
         File root = qaNativeFreshEnrollmentRoot(context, lane);
         if (!root.equals(root.getCanonicalFile()) || !OsConstants.S_ISDIR(lstatMode(root))) {
             throw new IOException("P7_QA_SUCCESSOR_ROOT");
         }
         var keys = AndroidKeyStoreBackend.INSTANCE;
-        try (StableControlLock ignored = acquireControlLock(root)) {
-            if (!root.equals(root.getCanonicalFile())) throw new IOException("P7_QA_SUCCESSOR_ROOT");
-            var blocked = probeLocked(context, root, keys, FaultInjector.NONE);
-            var install = blocked.installation;
-            if (!blocked.blocked || !"TX_CONTROL_UNSUPPORTED_VERSION".equals(blocked.reasonCode)
-                    || install == null || !install.hmacKeyAlias.equals(defaultHmacAlias(context) + "-native-fresh-" + lane)
-                    || !install.aeadKeyAlias.equals(defaultAeadAlias(context) + "-native-fresh-" + lane)) return false;
-            var head = readAndVerifyAuthenticatedEnvelope(new File(root, HEAD_FILE_NAME), keys, FaultInjector.NONE,
-                    install.hmacKeyAlias, install.installationId, "head");
-            Object rawDigest = head.opt("recordDigest");
-            if (!(rawDigest instanceof String) || !((String) rawDigest).matches("[a-f0-9]{64}")) return false;
-            String digest = (String) rawDigest;
-            File recordFile = new File(new File(root, RECORDS_DIR_NAME), digest + ".json");
-            if (!OsConstants.S_ISREG(lstatMode(recordFile))) return false;
-            byte[] bytes = readBoundedFile(recordFile, MAX_CONTROL_FILE_BYTES);
-            if (!digest.equals(sha256Hex(bytes))) return false;
-            var record = verifyAuthenticatedEnvelopeBytes(bytes, keys, FaultInjector.NONE,
-                    install.hmacKeyAlias, install.installationId, "record");
-            if (!"qa-native-credential-successor".equals(record.opt("kind"))) return false;
-            byte[] ref = KanataP7CredentialHeadBinding.requirePair(head, record, install.installationId,
-                    1L, expectedGeneration, 1L, digest);
-            byte[] plaintext = KanataP7CredentialEnvelope.readAndOpenLocked(new File(root, "qa-credential-frames"),
-                    ref, install.installationId, 1L, expectedGeneration, install.aeadKeyAlias, keys);
-            try { return MessageDigest.isEqual(plaintext, new byte[]{ 11, 25, 31 }); }
-            finally { Arrays.fill(plaintext, (byte) 0); }
+        QaSuccessorAuthSnapshot earlier;
+        try (StableControlLock lock = acquireControlLock(root)) {
+            earlier = readQaSuccessorAuthLocked(context, root, lock, lane, expectedGeneration, keys);
         }
+        if (earlier == null) return false;
+        try {
+            // Password KDF never holds up control readers/writers.
+            if (!KanataP7CredentialAuthMaterial.verifyPassword(earlier.plaintext, password)) return false;
+            try (StableControlLock lock = acquireControlLock(root)) {
+                if (earlier.dev != lock.dev || earlier.ino != lock.ino) return false;
+                var current = readQaSuccessorAuthLocked(context, root, lock, lane, expectedGeneration, keys);
+                if (current == null) return false;
+                try {
+                    return earlier.digest.equals(current.digest)
+                            && MessageDigest.isEqual(earlier.plaintext, current.plaintext);
+                } finally { current.wipe(); }
+            }
+        } finally { earlier.wipe(); }
+    }
+
+    private static QaSuccessorAuthSnapshot readQaSuccessorAuthLocked(Context context, File root,
+            StableControlLock lock, String lane, String expectedGeneration, KeyBackend keys) throws Exception {
+        if (!root.equals(root.getCanonicalFile())) throw new IOException("P7_QA_SUCCESSOR_ROOT");
+        var blocked = probeLocked(context, root, keys, FaultInjector.NONE);
+        var install = blocked.installation;
+        if (!blocked.blocked || !"TX_CONTROL_UNSUPPORTED_VERSION".equals(blocked.reasonCode)
+                || install == null || !install.hmacKeyAlias.equals(defaultHmacAlias(context) + "-native-fresh-" + lane)
+                || !install.aeadKeyAlias.equals(defaultAeadAlias(context) + "-native-fresh-" + lane)) return null;
+        var head = readAndVerifyAuthenticatedEnvelope(new File(root, HEAD_FILE_NAME), keys, FaultInjector.NONE,
+                install.hmacKeyAlias, install.installationId, "head");
+        Object rawDigest = head.opt("recordDigest");
+        if (!(rawDigest instanceof String) || !((String) rawDigest).matches("[a-f0-9]{64}")) return null;
+        String digest = (String) rawDigest;
+        File recordFile = new File(new File(root, RECORDS_DIR_NAME), digest + ".json");
+        if (!OsConstants.S_ISREG(lstatMode(recordFile))) return null;
+        byte[] bytes = readBoundedFile(recordFile, MAX_CONTROL_FILE_BYTES);
+        if (!digest.equals(sha256Hex(bytes))) return null;
+        var record = verifyAuthenticatedEnvelopeBytes(bytes, keys, FaultInjector.NONE,
+                install.hmacKeyAlias, install.installationId, "record");
+        if (!"qa-native-credential-successor".equals(record.opt("kind"))) return null;
+        byte[] ref = KanataP7CredentialHeadBinding.requirePair(head, record, install.installationId,
+                1L, expectedGeneration, 1L, digest);
+        byte[] plaintext = KanataP7CredentialEnvelope.readAndOpenLocked(new File(root, "qa-credential-frames"),
+                ref, install.installationId, 1L, expectedGeneration, install.aeadKeyAlias, keys);
+        return new QaSuccessorAuthSnapshot(lock, digest, plaintext);
     }
 
     /** Independent native readback of the detached enrolled slot; never authorizes live writers. */

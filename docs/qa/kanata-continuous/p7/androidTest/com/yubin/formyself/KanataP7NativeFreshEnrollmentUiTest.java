@@ -97,26 +97,36 @@ public class KanataP7NativeFreshEnrollmentUiTest {
                 var unchanged = KanataDurableTxControl.probe(context, detached, keys,
                         KanataDurableTxControl.FaultInjector.NONE);
                 assertEquals(detachedReady.headRecord.recordDigest, unchanged.headRecord.recordDigest);
-                assertFalse(KanataDurableTxControl.verifyQaCredentialSuccessor(context, lane,
-                        detachedReady.headRecord.activeGenerationId));
-                // An interruption after the authoritative file is synced must not be
-                // interpreted as a request to create another successor or restore v1.
-                var interruptAfterPublish = new KanataDurableTxControl.FaultInjector() {
-                    @Override public void afterRenameBeforeReadback(String label) throws java.io.IOException {
-                        if ("qa-credential-head".equals(label)) throw new java.io.IOException("SYNTHETIC_ACK_LOST");
-                    }
-                };
-                assertThrows(KanataDurableTxControl.TxControlException.class, () ->
-                        KanataDurableTxControl.publishQaCredentialSuccessor(context, lane, interruptAfterPublish));
-                var exactV3 = KanataDurableTxControl.probe(context, detached, keys,
-                        KanataDurableTxControl.FaultInjector.NONE);
-                assertTrue(exactV3.blocked);
-                assertEquals("TX_CONTROL_UNSUPPORTED_VERSION", exactV3.reasonCode);
-                assertTrue(KanataDurableTxControl.verifyQaCredentialSuccessor(context, lane,
-                        detachedReady.headRecord.activeGenerationId));
-                assertThrows(IllegalArgumentException.class, () ->
-                        KanataDurableTxControl.verifyQaCredentialSuccessor(context, lane, "other-generation"));
-                marker("P7_QA_CREDENTIAL_SUCCESSOR_READBACK");
+                char[] enrolled = "Synthetic-P7-fresh-isolated-4730".toCharArray();
+                char[] incorrect = "Synthetic-P7-fresh-wrong-8830".toCharArray();
+                try {
+                    assertFalse(KanataDurableTxControl.verifyQaCredentialSuccessor(context, lane,
+                            detachedReady.headRecord.activeGenerationId, enrolled));
+                    // An interruption after the authoritative file is synced must not be
+                    // interpreted as a request to create another successor or restore v1.
+                    var interruptAfterPublish = new KanataDurableTxControl.FaultInjector() {
+                        @Override public void afterRenameBeforeReadback(String label) throws java.io.IOException {
+                            if ("qa-credential-head".equals(label)) throw new java.io.IOException("SYNTHETIC_ACK_LOST");
+                        }
+                    };
+                    assertThrows(KanataDurableTxControl.TxControlException.class, () ->
+                            KanataDurableTxControl.publishQaCredentialSuccessor(context, lane, interruptAfterPublish));
+                    var exactV3 = KanataDurableTxControl.probe(context, detached, keys,
+                            KanataDurableTxControl.FaultInjector.NONE);
+                    assertTrue(exactV3.blocked);
+                    assertEquals("TX_CONTROL_UNSUPPORTED_VERSION", exactV3.reasonCode);
+                    assertTrue(KanataDurableTxControl.verifyQaCredentialSuccessor(context, lane,
+                            detachedReady.headRecord.activeGenerationId, enrolled));
+                    assertFalse(KanataDurableTxControl.verifyQaCredentialSuccessor(context, lane,
+                            detachedReady.headRecord.activeGenerationId, incorrect));
+                    assertThrows(IllegalArgumentException.class, () ->
+                            KanataDurableTxControl.verifyQaCredentialSuccessor(context, lane, "other-generation", enrolled));
+                    assertThrows(java.io.IOException.class, () ->
+                            KanataP7CredentialAuthMaterial.verifyPassword(new byte[]{11, 25, 31}, enrolled));
+                } finally {
+                    Arrays.fill(enrolled, '\0');
+                    Arrays.fill(incorrect, '\0');
+                }                marker("P7_QA_CREDENTIAL_SUCCESSOR_READBACK");
                 return;
             }
             var auth = new java.io.File(KanataDurableTxControl.generationDir(detached,

@@ -103,6 +103,10 @@ final class KanataP7PersistedAuthProbe {
     }
 
     /** QA probe is deliberately bounded to 1024 UTF-16 units; this is not a product password limit. */
+    static boolean isCanonicalNativeVerifier(String raw) {
+        return raw != null && raw.length() <= 256 && CANONICAL.matcher(raw).matches();
+    }
+
     static boolean verifyValue(String raw, char[] password) {
         if (raw == null || raw.length() > 256 || password == null || password.length < 4 || password.length > 1024) return false;
         var match = CANONICAL.matcher(raw);
