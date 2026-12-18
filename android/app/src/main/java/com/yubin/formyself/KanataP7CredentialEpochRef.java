@@ -92,7 +92,7 @@ final class KanataP7CredentialEpochRef {
         }
     }
 
-    private static void requireContext(String installation, long epoch, String generation) {
+    static void requireContext(String installation, long epoch, String generation) {
         if (!matches(ID, installation) || epoch <= 0 || !matches(ID, generation)) throw invalid();
     }
 
