@@ -579,6 +579,7 @@ public class KanataM6N01CryptoProbeTest {
         byte[] derivedKek = pbkdf2HmacSha256ZeroAlloc(pwBytes, kekSalt, 600000, 32, null);
         long pbkdf2ColdMs = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000L;
 
+        Log.i(TAG, "N01_PHASE=ZERO_ALLOC_600K_COLD_RETURNED");
         env.put("macProvider", macProvider.get());
 
         Log.i(TAG, "N01_PHASE=FIRST_VECTOR");

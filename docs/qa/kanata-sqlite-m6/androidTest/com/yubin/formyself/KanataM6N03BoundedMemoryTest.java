@@ -136,9 +136,12 @@ public class KanataM6N03BoundedMemoryTest {
             Log.i(TAG, "N03_PHASE=OPEN_SYNTHETIC_SQLCIPHER");
             try (SQLiteDatabase db = SQLiteDatabase.openDatabase(
                     dbFile.getPath(), rawKey, null, FLAGS_RW | SQLiteDatabase.CREATE_IF_NECESSARY, (d, e) -> {}, null)) {
+                Log.i(TAG, "N03_PHASE=SYNTHETIC_SQLCIPHER_OPENED");
                 catalog.initSchema(db, 5, true);
+                Log.i(TAG, "N03_PHASE=SYNTHETIC_SCHEMA_READY");
                 db.beginTransactionNonExclusive();
                 try {
+                    Log.i(TAG, "N03_PHASE=SYNTHETIC_INSERT_BEGIN");
                     db.execSQL("INSERT INTO dataset_metadata VALUES(1, 'u1', 2, '{}')");
                     db.execSQL("INSERT INTO worlds VALUES('w1', '合成世界📦', 'rules', 1, 'UTC', 100, 100, 1, 0, 1, 'daily', NULL, 'id-1', '{}')");
                     db.execSQL("INSERT INTO world_identities VALUES('id-1', 'w1', 'u1', ?, 'bg', 1, '{}')",
@@ -167,6 +170,7 @@ public class KanataM6N03BoundedMemoryTest {
                     db.endTransaction();
                 }
 
+                Log.i(TAG, "N03_PHASE=SYNTHETIC_INSERT_COMMITTED");
                 // Empirical check: does SQLCipher bindString strip leading U+FEFF BOM on INSERT?
                 try (Cursor c = db.rawQuery(
                         "SELECT length(CAST(content AS BLOB)), hex(substr(CAST(content AS BLOB), 1, 12)) FROM messages WHERE id='m-2mib'",
