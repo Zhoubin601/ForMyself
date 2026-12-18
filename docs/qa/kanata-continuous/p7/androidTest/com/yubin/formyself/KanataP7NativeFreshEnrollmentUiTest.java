@@ -23,6 +23,9 @@ public class KanataP7NativeFreshEnrollmentUiTest {
         assertEquals(34, Build.VERSION.SDK_INT);
         assertEquals("com.yubin.formyself.p7qa", context.getPackageName());
         assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        var started = new android.os.Bundle();
+        started.putInt("p7_fresh_pid", android.os.Process.myPid());
+        InstrumentationRegistry.getInstrumentation().sendStatus(1, started);
         String requestedLane = InstrumentationRegistry.getArguments().getString("p7FreshColdLane", "");
         assertTrue(requestedLane.isEmpty() || requestedLane.matches("[a-f0-9]{32}"));
         String lane = requestedLane.isEmpty() ? UUID.randomUUID().toString().replace("-", "") : requestedLane;

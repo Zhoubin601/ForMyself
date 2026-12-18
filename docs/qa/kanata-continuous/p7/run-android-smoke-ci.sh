@@ -281,7 +281,24 @@ elif [[ "$mode" == --native-fresh-enrollment ]]; then
   # Use another enrollment, not the negative-test fixture above.
   lane=$(tr -d '-' </proc/sys/kernel/random/uuid)
   [[ "$lane" =~ ^[a-f0-9]{32}$ ]]
-  run_instrumentation "$name" 1 -e p7FreshColdLane "$lane"
+  # Preserve only an exact same-package/PID, device-clock-bounded exit category.
+  fresh_start=$(adb -s "$serial" shell date "'+%Y-%m-%d %H:%M:%S.%3N %z'" | tr -d '\r') || fresh_start=
+  fresh_host_start=$(date +%s%3N)
+  if ! run_instrumentation "$name" 1 -e p7FreshColdLane "$lane"; then
+    fresh_host_stop=$(date +%s%3N)
+    fresh_stop=$(adb -s "$serial" shell date "'+%Y-%m-%d %H:%M:%S.%3N %z'" | tr -d '\r') || fresh_stop=
+    fresh_pid=$(sed -nE 's/^INSTRUMENTATION_STATUS: p7_fresh_pid=([1-9][0-9]*)$/\1/p' "$art/$name.txt")
+    adb -s "$serial" shell dumpsys activity exit-info "$package" 2>/dev/null \
+      | node --input-type=module -e '
+        import { readFileSync } from "node:fs";
+        import { classifyP7ExitInfo } from "./docs/qa/kanata-continuous/p7/p7-ui-exit-info.mjs";
+        const [pid, start, stop, elapsed] = process.argv.slice(1);
+        console.log("P7_DETACHED_EXIT_" + classifyP7ExitInfo(readFileSync(0, "utf8"),
+          pid, start, stop, Number(elapsed)));
+      ' "$fresh_pid" "$fresh_start" "$fresh_stop" "$((fresh_host_stop - fresh_host_start))" \
+      | tee "$art/detached-exit-category.txt" || true
+    exit 1
+  fi
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_FRESH_AUTH_WAITING_COLD_PROCESS' "$art/$name.txt"
   stop_detached_test_process
   name='KanataP7NativeFreshEnrollmentUiTest#reauthenticatesSameDetachedEnrollmentInNewProcess'
