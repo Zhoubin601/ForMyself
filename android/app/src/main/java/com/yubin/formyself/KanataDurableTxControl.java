@@ -1660,9 +1660,6 @@ public final class KanataDurableTxControl {
         DetachedFreshClaim claim;
         byte[] rawVerifier = null;
         JSONObject capturedHeader;
-        byte[] kek = null;
-        byte[] dek = null;
-        byte[] rawKey = null;
         try {
             try (StableControlLock lock = acquireControlLock(root)) {
                 claim = observeDetachedFreshClaim(context, root, laneId, keys, lock);
@@ -1682,19 +1679,12 @@ public final class KanataDurableTxControl {
             Arrays.fill(rawVerifier, (byte) 0);
             rawVerifier = null;
             android.util.Log.i("KanataP7FreshProof", "DETACHED_AUTH_VERIFIED");
-            kek = KanataP7NativeCredentialKdf.derive(password, capturedHeader.getString("salt"));
-            dek = KanataKeyEnvelope.unwrap(kek, capturedHeader);
-            rawKey = KanataKeyEnvelope.rawSqlCipherKey(dek);
-            System.loadLibrary("sqlcipher");
-            try (StableControlLock lock = acquireControlLock(root)) {
+            try (var nativeKey = KanataP7NativeReadOnlyOpenKey.deriveOutsideLock(password, capturedHeader);
+                 StableControlLock lock = acquireControlLock(root)) {
                 if (!claim.same(observeDetachedFreshClaim(context, root, laneId, keys, lock))) return false;
                 android.util.Log.i("KanataP7FreshProof", "DETACHED_REOPEN_ADMITTED");
-                int flags = net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY
-                        | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
                 boolean read;
-                try (var db = net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(
-                        generationDbFile(root, claim.generation).getPath(),
-                        rawKey, null, flags, (unused, error) -> {}, null);
+                try (var db = nativeKey.openPinnedReadOnly(generationDbFile(root, claim.generation));
                      var rows = db.rawQuery("SELECT count(*) FROM sqlite_master WHERE type='table'", new Object[0]);
                      var integrity = db.rawQuery("PRAGMA cipher_integrity_check", new Object[0])) {
                     read = rows.moveToFirst() && rows.getInt(0) >= 50 && !integrity.moveToFirst();
@@ -1706,9 +1696,6 @@ public final class KanataDurableTxControl {
             }
         } finally {
             if (rawVerifier != null) Arrays.fill(rawVerifier, (byte) 0);
-            if (kek != null) Arrays.fill(kek, (byte) 0);
-            if (dek != null) Arrays.fill(dek, (byte) 0);
-            if (rawKey != null) Arrays.fill(rawKey, (byte) 0);
         }
     }
 
