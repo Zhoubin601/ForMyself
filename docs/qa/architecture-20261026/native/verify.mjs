@@ -117,15 +117,36 @@ const coldStart = async () => {
   }
   return attach()
 }
+// UIAutomator can observe a transient null WebView while the first native view is attaching.
+const waitForNativeWebViewBounds = async () => {
+  const deadline = performance.now() + 15000
+  let lastError
+  do {
+    try {
+      const remaining = Math.max(1, Math.ceil(deadline - performance.now()))
+      const native = await bounded(device.info({pkg,clazz:'android.webkit.WebView'}), 'Native WebView bounds', remaining)
+      const bounds = native?.bounds
+      if (!bounds || ![bounds.x,bounds.y,bounds.width,bounds.height].every(Number.isFinite)
+          || bounds.width <= 0 || bounds.height <= 0) throw Error('Invalid Native WebView bounds')
+      return native
+    } catch (error) {
+      // Retry read-only discovery for this exact Android null-view error only.
+      if (!/NullPointerException.*UiObject2\.getClassName\(\)/s.test(String(error))) throw error
+      lastError = error
+      if (performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 150))
+    }
+  } while (performance.now() < deadline)
+  throw Error('Native WebView bounds unavailable during UIAutomator startup', {cause:lastError})
+}
 const tapButton = async (page, name, scope = page) => {
   name=name.trim()
   const button=scope.getByRole('button',{name,exact:true})
   await button.waitFor({state:'visible'})
   await button.scrollIntoViewIfNeeded()
+  const native=await waitForNativeWebViewBounds()
   if (!await button.isEnabled()) throw Error('Disabled native test button: '+name)
   const box=await button.boundingBox()
   if(!box)throw Error('No visible button bounds: '+name)
-  const native=await bounded(device.info({pkg,clazz:'android.webkit.WebView'}),'Native WebView bounds',15000)
   const viewport=await page.evaluate(()=>({width:innerWidth,height:innerHeight,dpr:devicePixelRatio}))
   const scaleX=native.bounds.width/viewport.width,scaleY=native.bounds.height/viewport.height
   if(Math.abs(scaleX-scaleY)>0.15)throw Error('Inconsistent WebView coordinate scale: '+JSON.stringify({native,viewport}))
