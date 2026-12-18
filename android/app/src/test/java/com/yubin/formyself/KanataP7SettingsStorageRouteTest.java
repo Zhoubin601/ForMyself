@@ -35,6 +35,13 @@ public final class KanataP7SettingsStorageRouteTest {
         assertFalse(KanataP7SettingsStorageRoute.onlyKnownUninitializedEntries(new String[] {"generations"}));
     }
 
+    @Test public void ambiguousLockCannotQualifyAsAnOrdinaryUninitializedRoot() {
+        assertTrue(KanataP7SettingsStorageRoute.isPrivateUninitializedLock(true, 1));
+        assertFalse(KanataP7SettingsStorageRoute.isPrivateUninitializedLock(false, 1));
+        assertFalse(KanataP7SettingsStorageRoute.isPrivateUninitializedLock(true, 0));
+        assertFalse(KanataP7SettingsStorageRoute.isPrivateUninitializedLock(true, 2));
+    }
+
     @Test public void configuredAndAmbiguousAreNeverClassifiedLegacy() {
         assertEquals(LEGACY, KanataP7SettingsStorageRoute.classify(false, true));
         assertEquals(UNKNOWN, KanataP7SettingsStorageRoute.classify(false, false));

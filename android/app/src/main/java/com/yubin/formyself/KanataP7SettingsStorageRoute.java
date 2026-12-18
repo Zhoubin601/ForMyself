@@ -54,8 +54,13 @@ final class KanataP7SettingsStorageRoute {
             if (!OsConstants.S_ISDIR(Os.lstat(control.getPath()).st_mode)) return false;
             if (!onlyKnownUninitializedEntries(control.list())) return false;
             File controlLock = new File(control, KanataDurableTxControl.LOCK_FILE_NAME);
-            return (absent(controlLock) || OsConstants.S_ISREG(Os.lstat(controlLock.getPath()).st_mode))
-                    && !hasUnfinishedEnrollment(noBackup);
+            try {
+                var identity = Os.lstat(controlLock.getPath());
+                if (!isPrivateUninitializedLock(OsConstants.S_ISREG(identity.st_mode), identity.st_nlink)) return false;
+            } catch (ErrnoException e) {
+                if (e.errno != OsConstants.ENOENT) return false;
+            }
+            return !hasUnfinishedEnrollment(noBackup);
         } catch (Exception | LinkageError refused) {
             return false;
         }
@@ -82,6 +87,11 @@ final class KanataP7SettingsStorageRoute {
             if (!KanataDurableTxControl.LOCK_FILE_NAME.equals(entry)) return false;
         }
         return true;
+    }
+
+    // A suspicious lock entry is not evidence that the ordinary store is safely legacy.
+    static boolean isPrivateUninitializedLock(boolean regular, long linkCount) {
+        return regular && linkCount == 1;
     }
 
     private static boolean absent(File file) {
