@@ -86,6 +86,17 @@ node docs/qa/kanata-continuous/p7/verify-arm-first-probes.mjs <Windows证据目�
 
 检查只输出固定字段名和两份原始文件的 SHA-256，不输出探针内容。不得拿这一结果替代设备来源、同一测量条件、补充证据或发布批准。文件检查无需再次连接真机。
 
+### 单项超时时的定位（不纳入签核）
+
+[隔离诊断工件](https://github.com/Zhoubin601/ForMyself/actions/runs/50279000053/artifacts/17218243480) 源码 `a939a112388eb61bd1c202fafc100c955d8c5012`，工件 ZIP 摘要 `2930d66e70b2ca0346fc910be125d4b4f0be431c20fbad4e4ad3033ef4a9fe36`。此构建只补阶段标记，和上文 Windows 正式首轮脚本固定的是不同工件；不能把新工件送入旧固定脚本、跳过校验或把部分结果报为通过。重新连接或替换已装的两个隔离包需按本轮范围另行授权；本节不触发设备操作。
+
+| 探针 | 阶段标记 | 能说明什么 |
+| --- | --- | --- |
+| N-01 | `ZERO_ALLOC_600K_COLD` → `ZERO_ALLOC_600K_COLD_RETURNED` → `FIRST_VECTOR` | 第一条只有开始；第二条才证明冷 KDF 调用返回；第三条也不是向量测试通过。 |
+| N-03 | `OPEN_SYNTHETIC_SQLCIPHER` → `SYNTHETIC_SQLCIPHER_OPENED` → `SYNTHETIC_SCHEMA_READY` → `SYNTHETIC_INSERT_BEGIN` → `SYNTHETIC_INSERT_COMMITTED` | 分清开库、建表和插入是否返回；插入返回不等于长字段、内存或 WebView 判定通过。 |
+
+如果安排短诊断，只跑一个能区分阶段的单项，时间上限与结束处理事先定好；只保留该次标签、退出状态和构建标识。不能从最后一个开始标记推断是死锁、设备故障或性能门槛不达标。没有明确新假设时，不在同一设备反复运行相同包。
+
 ## 3. 第一轮以外还需补什么
 
 | 候选证据 | 现有证据能重用到哪 | 正式候选仍缺 |
