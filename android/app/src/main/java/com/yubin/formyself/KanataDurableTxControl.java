@@ -1505,10 +1505,14 @@ public final class KanataDurableTxControl {
 
     private static final class QaSuccessorAuthSnapshot {
         final long dev, ino;
-        final String digest;
+        final String digest, installationId;
+        final JSONObject header;
         final byte[] plaintext;
 
-        QaSuccessorAuthSnapshot(StableControlLock lock, String digest, byte[] plaintext) {
+        QaSuccessorAuthSnapshot(StableControlLock lock, String digest, String installationId,
+                JSONObject header, byte[] plaintext) {
+            this.installationId = installationId;
+            this.header = header;
             this.dev = lock.dev;
             this.ino = lock.ino;
             this.digest = digest;
@@ -1524,6 +1528,8 @@ public final class KanataDurableTxControl {
             char[] password) throws Exception {
         if (android.os.Build.VERSION.SDK_INT != 34) throw new IOException("P7_QA_SUCCESSOR_API");
         File root = qaNativeFreshEnrollmentRoot(context, lane);
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+                || password == null || password.length < 4 || password.length > 1024) return false;
         if (!root.equals(root.getCanonicalFile()) || !OsConstants.S_ISDIR(lstatMode(root))) {
             throw new IOException("P7_QA_SUCCESSOR_ROOT");
         }
@@ -1536,21 +1542,38 @@ public final class KanataDurableTxControl {
         try {
             // Password KDF never holds up control readers/writers.
             if (!KanataP7CredentialAuthMaterial.verifyPassword(earlier.plaintext, password)) return false;
-            try (StableControlLock lock = acquireControlLock(root)) {
+            try (var nativeKey = KanataP7NativeReadOnlyOpenKey.deriveOutsideLock(password, earlier.header);
+                 StableControlLock lock = acquireControlLock(root)) {
                 if (earlier.dev != lock.dev || earlier.ino != lock.ino) return false;
-                var current = readQaSuccessorAuthLocked(context, root, lock, lane, expectedGeneration, keys);
-                if (current == null) return false;
-                try {
-                    return earlier.digest.equals(current.digest)
-                            && MessageDigest.isEqual(earlier.plaintext, current.plaintext);
-                } finally { current.wipe(); }
+                if (!matchesQaSuccessorSnapshot(earlier,
+                        readQaSuccessorAuthLocked(context, root, lock, lane, expectedGeneration, keys))) return false;
+                try (var db = nativeKey.openPinnedReadOnly(generationDbFile(root, expectedGeneration));
+                     var schema = db.rawQuery("SELECT count(*) FROM sqlite_master WHERE type='table'", new Object[0]);
+                     var integrity = db.rawQuery("PRAGMA cipher_integrity_check", new Object[0])) {
+                    if (!schema.moveToFirst() || schema.getInt(0) < 50 || integrity.moveToFirst()) return false;
+                }
+                return matchesQaSuccessorSnapshot(earlier,
+                        readQaSuccessorAuthLocked(context, root, lock, lane, expectedGeneration, keys));
             }
         } finally { earlier.wipe(); }
     }
 
+    private static boolean matchesQaSuccessorSnapshot(QaSuccessorAuthSnapshot earlier,
+            QaSuccessorAuthSnapshot current) {
+        if (current == null) return false;
+        try {
+            return earlier.dev == current.dev && earlier.ino == current.ino
+                    && earlier.installationId.equals(current.installationId)
+                    && earlier.digest.equals(current.digest)
+                    && MessageDigest.isEqual(earlier.plaintext, current.plaintext);
+        } finally { current.wipe(); }
+    }
+
     private static QaSuccessorAuthSnapshot readQaSuccessorAuthLocked(Context context, File root,
             StableControlLock lock, String lane, String expectedGeneration, KeyBackend keys) throws Exception {
-        if (!root.equals(root.getCanonicalFile())) throw new IOException("P7_QA_SUCCESSOR_ROOT");
+        StructStat liveLock = Os.lstat(new File(root, LOCK_FILE_NAME).getPath());
+        if (!root.equals(root.getCanonicalFile()) || !OsConstants.S_ISREG(liveLock.st_mode)
+                || liveLock.st_dev != lock.dev || liveLock.st_ino != lock.ino) return null;
         var blocked = probeLocked(context, root, keys, FaultInjector.NONE);
         var install = blocked.installation;
         if (!blocked.blocked || !"TX_CONTROL_UNSUPPORTED_VERSION".equals(blocked.reasonCode)
@@ -1570,9 +1593,24 @@ public final class KanataDurableTxControl {
         if (!"qa-native-credential-successor".equals(record.opt("kind"))) return null;
         byte[] ref = KanataP7CredentialHeadBinding.requirePair(head, record, install.installationId,
                 1L, expectedGeneration, 1L, digest);
+        // In this detached successor format the retained v1 registration is the active database.
+        var selected = ControlRecord.fromCanonicalJson(record, digest);
+        var registration = selected.previousGeneration;
+        if (!STATE_FINALIZED.equals(selected.state) || registration == null || registration.absent
+                || !expectedGeneration.equals(registration.generationId)
+                || registration.dbSha256Hex.isEmpty() || registration.envelopeSha256Hex.isEmpty()) return null;
+        requireQaFreshGenerationFiles(root, registration);
+        File generationDirectory = generationDir(root, expectedGeneration);
+        for (String sidecar : new String[]{"envelope.json.bak", "envelope.json.new",
+                "kanata.db-wal", "kanata.db-shm", "kanata.db-journal"}) {
+            if (lstatMode(new File(generationDirectory, sidecar)) != 0) return null;
+        }
+        verifyGenerationMaterialsOnDisk(root, registration);
+        JSONObject header = KanataKeyEnvelope.readHeader(new android.util.AtomicFile(
+                generationEnvelopeFile(root, expectedGeneration)));
         byte[] plaintext = KanataP7CredentialEnvelope.readAndOpenLocked(new File(root, "qa-credential-frames"),
                 ref, install.installationId, 1L, expectedGeneration, install.aeadKeyAlias, keys);
-        return new QaSuccessorAuthSnapshot(lock, digest, plaintext);
+        return new QaSuccessorAuthSnapshot(lock, digest, install.installationId, header, plaintext);
     }
 
     /** Independent native readback of the detached enrolled slot; never authorizes live writers. */

@@ -117,6 +117,15 @@ public class KanataP7NativeFreshEnrollmentUiTest {
                     assertEquals("TX_CONTROL_UNSUPPORTED_VERSION", exactV3.reasonCode);
                     assertTrue(KanataDurableTxControl.verifyQaCredentialSuccessor(context, lane,
                             detachedReady.headRecord.activeGenerationId, enrolled));
+                    var envelopeBackup = new java.io.File(KanataDurableTxControl.generationDir(detached,
+                            detachedReady.headRecord.activeGenerationId), "envelope.json.bak");
+                    assertTrue(envelopeBackup.createNewFile());
+                    try {
+                        assertFalse(KanataDurableTxControl.verifyQaCredentialSuccessor(context, lane,
+                                detachedReady.headRecord.activeGenerationId, enrolled));
+                    } finally {
+                        assertTrue(envelopeBackup.delete());
+                    }
                     assertFalse(KanataDurableTxControl.verifyQaCredentialSuccessor(context, lane,
                             detachedReady.headRecord.activeGenerationId, incorrect));
                     assertThrows(IllegalArgumentException.class, () ->
