@@ -12,6 +12,9 @@
         android:networkSecurityConfig="@xml/debug_network_security_config"
         tools:replace="android:allowBackup,android:fullBackupContent,android:dataExtractionRules">
         <activity
+            android:name="com.yubin.formyself.KanataP7NativeEnrollmentHost"
+            android:exported="false" />
+        <activity
             android:name="com.yubin.formyself.KanataP7SafDocumentsUiHost"
             android:configChanges="keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize"
             android:exported="false" />

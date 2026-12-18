@@ -33,7 +33,7 @@ public class KanataP7NativeFreshEnrollmentUiTest {
                 KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE, KanataDurableTxControl.FaultInjector.NONE);
         var worker = Executors.newSingleThreadExecutor();
         try {
-            try (var ui = ActivityScenario.launch(MainActivity.class)) {
+            try (var ui = ActivityScenario.launch(KanataP7NativeEnrollmentHost.class)) {
                 var cancelled = new CompletableFuture<Boolean>();
                 String rejectedLane = UUID.randomUUID().toString().replace("-", "");
                 ui.onActivity(activity -> KanataP7NativeFreshEnrollmentRehearsal.show(activity, rejectedLane,
