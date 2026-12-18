@@ -335,6 +335,15 @@ elif [[ "$mode" == --native-reauth ]]; then
   name='KanataP7CapacityOpenUiTest#observesLiveCapacityAndVerifiesSnapshotDuringSend'
   run_instrumentation "$name" 1
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=FIRST_INSTALL_VERIFIED_EXISTING_LOCK_INODE_RETAINED' "$art/$name.txt"
+  # These are separate assertions: a green wrapper alone is not proof of the Settings flow.
+  for marker in SETTINGS_RESTORE_NATIVE_WRONG_PASSWORD_NO_WRITE \
+      SETTINGS_RESTORE_SELECTED_DOCUMENT_DISCARDED_NO_WRITE \
+      RESTORE_REVIEW_MAIN_ACTIVITY_REAL_GRANT_AFTER_FRESH_OWNER \
+      SETTINGS_RESTORE_OWNED_SOURCE_BOUND_TO_STAGE \
+      SETTINGS_RESTORE_OWNED_STAGE_DETACHED_TARGET_READY_READBACK \
+      SETTINGS_RESTORE_OWNED_FIXTURE_STAGED_NO_COMMIT; do
+    grep -Fxq "INSTRUMENTATION_STATUS: p7_replay_stage=$marker" "$art/$name.txt"
+  done
   # Each drain permanently fences its isolated process. Only the exact p7qa app on
   # the checked emulator was installed above; never touch another app or device.
   for test in drainsBothLiveWriterGatesOnlyAfterReauthentication stoppingActivityDuringDrainRefusesCompletionWithoutChangingReady; do
@@ -363,11 +372,14 @@ else
   run_instrumentation 'KanataP7ReferenceRestoreColdTest#publishPendingRestoreCheckpoints' 1
   adb -s "$serial" shell am force-stop "$package"
   run_instrumentation 'KanataP7ReferenceRestoreColdTest#separateProcessReplaysTarget' 1
+  grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=COLD_ISOLATED_RESTORE_TARGET_READY_READBACK' "$art/KanataP7ReferenceRestoreColdTest#separateProcessReplaysTarget.txt"
   adb -s "$serial" shell am force-stop "$package"
 
   run_instrumentation 'KanataP7ReferenceRestoreColdTest#separateProcessReplaysPrevious' 1
+  grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=COLD_ISOLATED_RESTORE_PREVIOUS_READY_READBACK' "$art/KanataP7ReferenceRestoreColdTest#separateProcessReplaysPrevious.txt"
   adb -s "$serial" shell am force-stop "$package"
   run_instrumentation 'KanataP7ReferenceRestoreColdTest#separateProcessPreparedKeepsPreviousUntilExplicitAbort' 1
+  grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=COLD_ISOLATED_PREPARED_DID_NOT_PUBLISH_TARGET' "$art/KanataP7ReferenceRestoreColdTest#separateProcessPreparedKeepsPreviousUntilExplicitAbort.txt"
   run_instrumentation KanataP7RestoreStageReviewTest 5
   timeout 420 node docs/qa/kanata-continuous/p7/verify-p7-ui-smoke-ci.mjs "$serial"
 fi
