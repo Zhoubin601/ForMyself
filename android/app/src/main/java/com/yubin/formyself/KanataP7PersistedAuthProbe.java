@@ -97,9 +97,16 @@ final class KanataP7PersistedAuthProbe {
     }
 
     private static String stableSlot(SharedPreferences prefs) {
-        if (prefs.contains("my_master_password") || prefs.contains("my_master_password_verifier_target_v1")
-                || prefs.contains("my_master_password_rotation_tx_v1")) return null;
-        return prefs.getString(ACTIVE, null);
+        // Read the active slot and the transition flags from the same in-process snapshot.
+        return stableSlotFromSnapshot(prefs.getAll());
+    }
+
+    static String stableSlotFromSnapshot(java.util.Map<String, ?> snapshot) {
+        if (snapshot == null || snapshot.containsKey("my_master_password")
+                || snapshot.containsKey("my_master_password_verifier_target_v1")
+                || snapshot.containsKey("my_master_password_rotation_tx_v1")) return null;
+        Object active = snapshot.get(ACTIVE);
+        return active instanceof String ? (String) active : null;
     }
 
     /** QA probe is deliberately bounded to 1024 UTF-16 units; this is not a product password limit. */
