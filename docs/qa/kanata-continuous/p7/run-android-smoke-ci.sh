@@ -132,6 +132,9 @@ run_with_exit_category() {
   fresh_start=$(adb -s "$serial" shell date "'+%Y-%m-%d %H:%M:%S.%3N %z'" | tr -d '\r') || fresh_start=
   fresh_host_start=$(date +%s%3N)
   if ! run_instrumentation "$name" 1 "$@"; then
+    # A normal assertion failure may itself cause a runner shutdown. Do not
+    # label that teardown as a crash; classify only a reported process exit.
+    grep -Eq '^INSTRUMENTATION_RESULT: shortMsg=Process crashed\.$' "$art/$name.txt" || return 1
     fresh_host_stop=$(date +%s%3N)
     fresh_stop=$(adb -s "$serial" shell date "'+%Y-%m-%d %H:%M:%S.%3N %z'" | tr -d '\r') || fresh_stop=
     fresh_pid=$(sed -nE 's/^INSTRUMENTATION_STATUS: p7_exit_probe_pid=([1-9][0-9]*)$/\1/p' "$art/$name.txt")
