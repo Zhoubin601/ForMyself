@@ -88,3 +88,12 @@
 | N-03 | 已输出 `LOAD_SQLCIPHER`、`LOAD_CATALOG`、`CREATE_SYNTHETIC_KEYS`，最后是 `OPEN_SYNTHETIC_SQLCIPHER` | 超时，缺长字段测试及 WebView 测试证明；最后阶段标记不等于已证明具体调用卡死 |
 
 两次隔离测试均确认停止；原始文件保留在授权主机，不上传。本次未获得完整校准证据，不再重复同一诊断包。优先在云端缩小等待范围，再决定是否另开真机短测。P7 正式入口与正式参数仍保持 NO-GO。
+
+
+## 2026-12-18 13:45（北京时间）：原生凭据与数据库绑定专项
+
+- [独立 Android 测试](https://github.com/Zhoubin601/ForMyself/actions/runs/50230940859/job/154920536127) 已通过，构建 `4341b7f057f69be20720b3125b083d00f35f63dd`。发布前中断保留旧状态，发布后应答中断能按已认证版本读回；同一原生凭据重开被固定的 SQLCipher 代次并做完整性检查。异常信封备份、错误密码或错误代次仍拒绝。这是隔离真实读库，不是普通安装包开库授权。
+- [同提交新密码冷启动](https://github.com/Zhoubin601/ForMyself/actions/runs/50230940814/job/154920535977) 仍未过：密钥与库状态走完持久阶段，普通聊天页在解析运行时得到 `KANATA_P7_RUNTIME_UNAVAILABLE / STORE_NOT_READY`，未成功写入。这轮不计通过，不放宽界面或原生准入断言。
+- [同一真机诊断源码在云端的 API34 x86 回归](https://github.com/Zhoubin601/ForMyself/actions/runs/50224984002/job/154901257172) 通过；它不能代替真机 ARM 两次未完成的结果，也不足以断言真机超时原因。
+
+下一步分开修冷启动的运行时选择及正式恢复会话的绑定。未开启普通包的 v3 准入、正式切库或 `0x0001`，仍为 NO-GO。
