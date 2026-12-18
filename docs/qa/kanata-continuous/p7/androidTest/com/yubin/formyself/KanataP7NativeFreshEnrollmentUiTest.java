@@ -86,6 +86,28 @@ public class KanataP7NativeFreshEnrollmentUiTest {
             }
             var detachedReady = KanataDurableTxControl.probe(context, detached, keys, KanataDurableTxControl.FaultInjector.NONE);
             assertFalse(detachedReady.blocked);
+            if ("true".equals(InstrumentationRegistry.getArguments().getString("p7CredentialSuccessor"))) {
+                var interrupt = new KanataDurableTxControl.FaultInjector() {
+                    @Override public void beforeRename(String label) throws java.io.IOException {
+                        if ("qa-credential-head".equals(label)) throw new java.io.IOException("SYNTHETIC_INTERRUPT");
+                    }
+                };
+                assertThrows(KanataDurableTxControl.TxControlException.class, () ->
+                        KanataDurableTxControl.publishQaCredentialSuccessor(context, lane, interrupt));
+                var unchanged = KanataDurableTxControl.probe(context, detached, keys,
+                        KanataDurableTxControl.FaultInjector.NONE);
+                assertEquals(detachedReady.headRecord.recordDigest, unchanged.headRecord.recordDigest);
+                assertFalse(KanataDurableTxControl.verifyQaCredentialSuccessor(context, lane,
+                        detachedReady.headRecord.activeGenerationId));
+                KanataDurableTxControl.publishQaCredentialSuccessor(context, lane,
+                        KanataDurableTxControl.FaultInjector.NONE);
+                assertTrue(KanataDurableTxControl.verifyQaCredentialSuccessor(context, lane,
+                        detachedReady.headRecord.activeGenerationId));
+                assertThrows(IllegalArgumentException.class, () ->
+                        KanataDurableTxControl.verifyQaCredentialSuccessor(context, lane, "other-generation"));
+                marker("P7_QA_CREDENTIAL_SUCCESSOR_READBACK");
+                return;
+            }
             var auth = new java.io.File(KanataDurableTxControl.generationDir(detached,
                     detachedReady.headRecord.activeGenerationId), "p7-native-fresh-auth.v1");
             assertTrue(auth.delete());

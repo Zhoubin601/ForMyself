@@ -1450,6 +1450,87 @@ public final class KanataDurableTxControl {
         }
     }
 
+    // Isolated successor proof: never admitted by the ordinary authoritative reader.
+    static void publishQaCredentialSuccessor(Context context, String lane, FaultInjector fault) throws Exception {
+        if (android.os.Build.VERSION.SDK_INT != 34) throw new IOException("P7_QA_SUCCESSOR_API");
+        File root = qaNativeFreshEnrollmentRoot(context, lane);
+        if (!root.equals(root.getCanonicalFile()) || !OsConstants.S_ISDIR(lstatMode(root))) {
+            throw new IOException("P7_QA_SUCCESSOR_ROOT");
+        }
+        var keys = AndroidKeyStoreBackend.INSTANCE;
+        try (StableControlLock lock = acquireControlLock(root)) {
+            var state = probeLocked(context, root, keys, FaultInjector.NONE);
+            if (!state.initialized || state.blocked || state.headRecord == null
+                    || state.installation == null || state.headRecord.sequence != 0
+                    || !root.equals(root.getCanonicalFile())) throw new IOException("P7_QA_SUCCESSOR_BASE");
+            var original = state.headRecord;
+            var install = state.installation;
+            File frames = new File(root, "qa-credential-frames");
+            if (lstatMode(frames) == 0) { Os.mkdir(frames.getPath(), 0700); fsyncDirectoryStrict(root); }
+            fsyncDirectoryStrict(root);
+            byte[] proof = { 11, 25, 31 };
+            byte[] ref = KanataP7CredentialEnvelope.sealAndStageLocked(frames, install.installationId,
+                    1L, original.activeGenerationId, install.aeadKeyAlias, keys, proof);
+            var record = original.toCanonicalJson().put("sequence", 1L)
+                    .put("kind", "qa-native-credential-successor");
+            KanataP7CredentialHeadBinding.bindBody(record, ref, install.installationId,
+                    1L, original.activeGenerationId, 1L);
+            byte[] encoded = buildAuthenticatedEnvelope(keys, fault, install.hmacKeyAlias,
+                    install.installationId, "record", record);
+            String digest = sha256Hex(encoded);
+            writeAtomicDurableVerified(new File(new File(root, RECORDS_DIR_NAME), digest + ".json"),
+                    encoded, "qa-credential-record", fault);
+            var head = new JSONObject().put("activeGenerationId", original.activeGenerationId)
+                    .put("installationId", install.installationId).put("protocolVersion", PROTOCOL_VERSION)
+                    .put("recordDigest", digest).put("sequence", 1L).put("updatedAtMs", original.updatedAtMs);
+            KanataP7CredentialHeadBinding.bindBody(head, ref, install.installationId,
+                    1L, original.activeGenerationId, 1L);
+            var lockStat = Os.lstat(new File(root, LOCK_FILE_NAME).getPath());
+            if (!OsConstants.S_ISREG(lockStat.st_mode) || lockStat.st_dev != lock.dev
+                    || lockStat.st_ino != lock.ino) throw new IOException("P7_QA_SUCCESSOR_LOCK");
+            writeAtomicDurableVerified(new File(root, HEAD_FILE_NAME), buildAuthenticatedEnvelope(keys,
+                    fault, install.hmacKeyAlias, install.installationId, "head", head), "qa-credential-head", fault);
+        }
+    }
+
+    // The independent active generation is supplied by a previously authenticated v1 checkpoint.
+    // This diagnostic returns a boolean only, and never makes the root eligible for ordinary use.
+    static boolean verifyQaCredentialSuccessor(Context context, String lane, String expectedGeneration)
+            throws Exception {
+        if (android.os.Build.VERSION.SDK_INT != 34) throw new IOException("P7_QA_SUCCESSOR_API");
+        File root = qaNativeFreshEnrollmentRoot(context, lane);
+        if (!root.equals(root.getCanonicalFile()) || !OsConstants.S_ISDIR(lstatMode(root))) {
+            throw new IOException("P7_QA_SUCCESSOR_ROOT");
+        }
+        var keys = AndroidKeyStoreBackend.INSTANCE;
+        try (StableControlLock ignored = acquireControlLock(root)) {
+            if (!root.equals(root.getCanonicalFile())) throw new IOException("P7_QA_SUCCESSOR_ROOT");
+            var blocked = probeLocked(context, root, keys, FaultInjector.NONE);
+            var install = blocked.installation;
+            if (!blocked.blocked || !"TX_CONTROL_UNSUPPORTED_VERSION".equals(blocked.reasonCode)
+                    || install == null || !install.hmacKeyAlias.equals(defaultHmacAlias(context) + "-native-fresh-" + lane)
+                    || !install.aeadKeyAlias.equals(defaultAeadAlias(context) + "-native-fresh-" + lane)) return false;
+            var head = readAndVerifyAuthenticatedEnvelope(new File(root, HEAD_FILE_NAME), keys, FaultInjector.NONE,
+                    install.hmacKeyAlias, install.installationId, "head");
+            Object rawDigest = head.opt("recordDigest");
+            if (!(rawDigest instanceof String) || !((String) rawDigest).matches("[a-f0-9]{64}")) return false;
+            String digest = (String) rawDigest;
+            File recordFile = new File(new File(root, RECORDS_DIR_NAME), digest + ".json");
+            if (!OsConstants.S_ISREG(lstatMode(recordFile))) return false;
+            byte[] bytes = readBoundedFile(recordFile, MAX_CONTROL_FILE_BYTES);
+            if (!digest.equals(sha256Hex(bytes))) return false;
+            var record = verifyAuthenticatedEnvelopeBytes(bytes, keys, FaultInjector.NONE,
+                    install.hmacKeyAlias, install.installationId, "record");
+            if (!"qa-native-credential-successor".equals(record.opt("kind"))) return false;
+            byte[] ref = KanataP7CredentialHeadBinding.requirePair(head, record, install.installationId,
+                    1L, expectedGeneration, 1L, digest);
+            byte[] plaintext = KanataP7CredentialEnvelope.readAndOpenLocked(new File(root, "qa-credential-frames"),
+                    ref, install.installationId, 1L, expectedGeneration, install.aeadKeyAlias, keys);
+            try { return MessageDigest.isEqual(plaintext, new byte[]{ 11, 25, 31 }); }
+            finally { Arrays.fill(plaintext, (byte) 0); }
+        }
+    }
+
     /** Independent native readback of the detached enrolled slot; never authorizes live writers. */
     static boolean verifyQaNativeFreshEnrollment(Context context, String laneId, char[] password) throws Exception {
         File root = qaNativeFreshEnrollmentRoot(context, laneId);

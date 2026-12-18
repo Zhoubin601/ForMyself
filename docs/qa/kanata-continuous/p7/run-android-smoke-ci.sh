@@ -311,6 +311,12 @@ elif [[ "$mode" == --native-fresh-enrollment ]]; then
   name='KanataP7NativeFreshEnrollmentUiTest#reauthenticatesSameDetachedEnrollmentInNewProcess'
   run_instrumentation "$name" 1 -e p7FreshColdLane "$lane"
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_FRESH_AUTH_COLD_PROCESS_PINNED_READBACK' "$art/$name.txt"
+  # Separate fixture and new process: do not count this as ordinary enrollment evidence.
+  stop_detached_test_process
+  name='KanataP7NativeFreshEnrollmentUiTest#createsAndReopensSameDetachedAuthenticatedEnrollment'
+  run_instrumentation "$name" 1 -e p7CredentialSuccessor true
+  grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_QA_CREDENTIAL_SUCCESSOR_READBACK' "$art/$name.txt"
+  cp "$art/$name.txt" "$art/native-credential-successor-proof.txt"
 elif [[ "$mode" == --native-settings-rotation ]]; then
   name='KanataP7CapacityOpenUiTest#nativeSettingsDialogRunsDurableRotationFixture'
   run_instrumentation "$name" 1
