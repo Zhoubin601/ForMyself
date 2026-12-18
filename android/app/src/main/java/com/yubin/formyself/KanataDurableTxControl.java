@@ -1552,10 +1552,18 @@ public final class KanataDurableTxControl {
     // This diagnostic returns only a boolean; it does not make ordinary readers or writers eligible.
     static boolean verifyQaCredentialSuccessor(Context context, String lane, String expectedGeneration,
             char[] password) throws Exception {
+        return verifyQaCredentialSuccessor(context, lane, expectedGeneration, password, () -> true);
+    }
+
+    // Only a cheap in-memory lifecycle check is permitted under the lock.
+    // This remains a detached proof; it does not grant ordinary authority.
+    static boolean verifyQaCredentialSuccessor(Context context, String lane, String expectedGeneration,
+            char[] password, java.util.function.BooleanSupplier ownerCurrent) throws Exception {
         if (android.os.Build.VERSION.SDK_INT != 34) throw new IOException("P7_QA_SUCCESSOR_API");
         File root = qaNativeFreshEnrollmentRoot(context, lane);
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
-                || password == null || password.length < 4 || password.length > 1024) return false;
+                || password == null || password.length < 4 || password.length > 1024
+                || ownerCurrent == null || !ownerCurrent.getAsBoolean()) return false;
         if (!root.equals(root.getCanonicalFile()) || !OsConstants.S_ISDIR(lstatMode(root))) {
             throw new IOException("P7_QA_SUCCESSOR_ROOT");
         }
@@ -1567,19 +1575,22 @@ public final class KanataDurableTxControl {
         if (earlier == null) return false;
         try {
             // Password KDF never holds up control readers/writers.
-            if (!KanataP7CredentialAuthMaterial.verifyPassword(earlier.plaintext, password)) return false;
+            if (!ownerCurrent.getAsBoolean() || !KanataP7CredentialAuthMaterial.verifyPassword(earlier.plaintext, password)
+                    || !ownerCurrent.getAsBoolean()) return false;
             try (var nativeKey = KanataP7NativeReadOnlyOpenKey.deriveOutsideLock(password, earlier.header);
                  StableControlLock lock = acquireControlLock(root)) {
-                if (earlier.dev != lock.dev || earlier.ino != lock.ino) return false;
+                if (!ownerCurrent.getAsBoolean() || earlier.dev != lock.dev || earlier.ino != lock.ino) return false;
                 if (!matchesQaSuccessorSnapshot(earlier,
                         readQaSuccessorAuthLocked(context, root, lock, lane, expectedGeneration, keys))) return false;
+                if (!ownerCurrent.getAsBoolean()) return false;
                 try (var db = nativeKey.openPinnedReadOnly(generationDbFile(root, expectedGeneration));
                      var schema = db.rawQuery("SELECT count(*) FROM sqlite_master WHERE type='table'", new Object[0]);
                      var integrity = db.rawQuery("PRAGMA cipher_integrity_check", new Object[0])) {
                     if (!schema.moveToFirst() || schema.getInt(0) < 50 || integrity.moveToFirst()) return false;
                 }
-                return matchesQaSuccessorSnapshot(earlier,
-                        readQaSuccessorAuthLocked(context, root, lock, lane, expectedGeneration, keys));
+                return ownerCurrent.getAsBoolean() && matchesQaSuccessorSnapshot(earlier,
+                        readQaSuccessorAuthLocked(context, root, lock, lane, expectedGeneration, keys))
+                        && ownerCurrent.getAsBoolean();
             }
         } finally { earlier.wipe(); }
     }

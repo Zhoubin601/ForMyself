@@ -115,6 +115,11 @@ public class KanataP7NativeFreshEnrollmentUiTest {
                             KanataDurableTxControl.FaultInjector.NONE);
                     assertTrue(exactV3.blocked);
                     assertEquals("TX_CONTROL_UNSUPPORTED_VERSION", exactV3.reasonCode);
+                    var lifecycleChecks = new java.util.concurrent.atomic.AtomicInteger();
+                    assertFalse(KanataDurableTxControl.verifyQaCredentialSuccessor(context, lane,
+                            detachedReady.headRecord.activeGenerationId, enrolled,
+                            () -> lifecycleChecks.incrementAndGet() < 3));
+                    assertEquals(3, lifecycleChecks.get());
                     assertTrue(KanataDurableTxControl.verifyQaCredentialSuccessor(context, lane,
                             detachedReady.headRecord.activeGenerationId, enrolled));
                     var envelopeBackup = new java.io.File(KanataDurableTxControl.generationDir(detached,
