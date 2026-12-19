@@ -1,0 +1,70 @@
+name: P7 Android ordinary enrollment refusal
+on:
+  push:
+    branches: [Kanata]
+    paths:
+      - '.github/workflows/p7-android-ordinary-enrollment-fence.yml'
+      - 'android/app/src/**/KanataP7OrdinaryEnrollmentFenceTest.java'
+      - 'android/app/src/main/java/**/KanataDurable*.java'
+      - 'android/app/src/main/java/**/KanataP7SettingsStorageRoute.java'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  disposable-ordinary-api34:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+      - run: npm ci
+      - run: npm run build
+      - run: npx cap sync android
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -accel on
+          script: >-
+            cd android &&
+            bash ./gradlew --no-daemon --max-workers=2 :app:connectedDebugAndroidTest
+            -Pandroid.testInstrumentationRunnerArguments.class=com.yubin.formyself.KanataP7OrdinaryEnrollmentFenceTest
+            -Pandroid.testInstrumentationRunnerArguments.p7DisposableOrdinaryEmulator=true
+      - name: Verify the scoped assertion actually ran
+        run: |
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as E
+          cases = []
+          for path in pathlib.Path('android/app/build/outputs/androidTest-results/connected').rglob('TEST-*.xml'):
+              cases.extend(case for case in E.parse(path).iter('testcase')
+                           if case.get('name') == 'unfinishedEnrollmentBlocksOrdinaryWritesBeforeAnyHeadExists')
+          assert len(cases) == 1, 'Expected exactly one ordinary marker assertion'
+          assert all(cases[0].find(tag) is None for tag in ('failure', 'error', 'skipped')), 'Ordinary marker assertion did not pass'
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p7-ordinary-enrollment-fence-test
+          path: android/app/build/outputs/androidTest-results/connected/
