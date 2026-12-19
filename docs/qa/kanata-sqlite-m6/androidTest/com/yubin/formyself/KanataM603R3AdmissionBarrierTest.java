@@ -695,6 +695,7 @@ public class KanataM603R3AdmissionBarrierTest {
             KanataSqlitePlugin.closeAdmission();
             assertEquals(KanataSqlitePlugin.AdmissionState.CLOSING, KanataSqlitePlugin.getAdmissionState());
             long epochWhileClosing = KanataSqlitePlugin.getAdmissionBarrierEpoch();
+            assertFalse(KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(epochWhileClosing));
 
             // Repeated closeAdmission() while CLOSING must be idempotent
             KanataSqlitePlugin.closeAdmission();
@@ -729,6 +730,8 @@ public class KanataM603R3AdmissionBarrierTest {
             assertEquals(0, KanataSqlitePlugin.getActiveOperationCount());
             assertEquals(0, KanataSqlitePlugin.getActiveConnectionCount());
             assertEquals(0, KanataSqlitePlugin.getActiveTransactionCount());
+            assertTrue(KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(epochWhileClosing));
+            assertFalse(KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(epochWhileClosing - 1));
             assertEquals("Uncommitted transaction must have been rolled back on drain",
                     1L, readConversationRevisionDirect(controlRoot, initGen.generationId, "c2"));
 

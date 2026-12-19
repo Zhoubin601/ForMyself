@@ -198,6 +198,17 @@ public final class KanataSqlitePlugin extends Plugin {
             finally { stateLock.unlock(); }
         }
 
+        boolean isClosedAndDrainedAt(long expectedEpoch) {
+            stateLock.lock();
+            try {
+                return state == AdmissionState.CLOSED && barrierEpoch == expectedEpoch
+                        && activeOperations.isEmpty() && activeConnections.isEmpty()
+                        && activeTransactions.isEmpty();
+            } finally {
+                stateLock.unlock();
+            }
+        }
+
         public int getActiveOperationCount() {
             stateLock.lock();
             try { return activeOperations.size(); }
@@ -897,6 +908,10 @@ public final class KanataSqlitePlugin extends Plugin {
 
     public static long getAdmissionBarrierEpoch() {
         return ADMISSION.getBarrierEpoch();
+    }
+
+    static boolean isSqliteAdmissionClosedAndDrainedAt(long expectedEpoch) {
+        return ADMISSION.isClosedAndDrainedAt(expectedEpoch);
     }
 
     static AdmissionManager admissionManagerForSyntheticTest() {
@@ -2623,6 +2638,7 @@ public final class KanataSqlitePlugin extends Plugin {
             try {
                 closeAdmission();
                 KanataDurableWriterCoordinator.closeAdmission();
+                long sqliteBarrierEpoch = getAdmissionBarrierEpoch();
                 drainAndRevokeAllInstances();
                 KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
                 long writerBarrierEpoch = KanataDurableWriterCoordinator.getBarrierEpoch();
@@ -2631,7 +2647,7 @@ public final class KanataSqlitePlugin extends Plugin {
                     if (lock.dev != source.lockDevice() || lock.ino != source.lockInode()) return false;
                     var state = KanataDurableTxControl.probe(appContext, source.root(), keys,
                             KanataDurableTxControl.FaultInjector.NONE);
-                    if (!ownerCurrent.getAsBoolean() || !p7MaintenanceHostFenced(host, lifecycle, writerBarrierEpoch, auth)
+                    if (!ownerCurrent.getAsBoolean() || !p7MaintenanceHostFenced(host, lifecycle, sqliteBarrierEpoch, writerBarrierEpoch, auth)
                             || !state.initialized || state.blocked || !"READY".equals(state.recoveryAction)
                             || state.headRecord == null || state.headRecord.sequence != source.sequence()
                             || !source.digest().equals(state.headRecord.recordDigest)) return false;
@@ -2680,7 +2696,7 @@ public final class KanataSqlitePlugin extends Plugin {
                         @Override public void beforeRename(String label) throws IOException {
                             if (!"head".equals(label)) return;
                             try {
-                                if (ownerCurrent.getAsBoolean() && p7MaintenanceHostFenced(host, lifecycle, writerBarrierEpoch, auth)
+                                if (ownerCurrent.getAsBoolean() && p7MaintenanceHostFenced(host, lifecycle, sqliteBarrierEpoch, writerBarrierEpoch, auth)
                                         && sameP7FileSnapshot(closedImage, stat(db))
                                         && p7RotationDbHasNoJournal(db)
                                         && oldCredentials.equals(KanataP7PreviousCredentialBinding.capture(
@@ -2703,7 +2719,7 @@ public final class KanataSqlitePlugin extends Plugin {
                     // Same stable control lock as publication, before exposing any checkpoint.
                     receipt.requireStillPublished(KanataDurableTxControl.probe(
                             appContext, source.root(), keys, KanataDurableTxControl.FaultInjector.NONE));
-                    if (!ownerCurrent.getAsBoolean() || !p7MaintenanceHostFenced(host, lifecycle, writerBarrierEpoch, auth)
+                    if (!ownerCurrent.getAsBoolean() || !p7MaintenanceHostFenced(host, lifecycle, sqliteBarrierEpoch, writerBarrierEpoch, auth)
                             || !oldCredentials.equals(KanataP7PreviousCredentialBinding.capture(
                                     appContext, installationId, txnId))) return false;
                     checkpoint.set(receipt);
@@ -2731,11 +2747,10 @@ public final class KanataSqlitePlugin extends Plugin {
                 && stat(new File(db.getPath() + "-journal")) == null;
     }
 
-    private boolean p7MaintenanceHostFenced(MainActivity host, long lifecycle, long writerBarrierEpoch,
-            KanataP7PersistedAuthProbe.VerifiedSlotObservation auth) {
+    private boolean p7MaintenanceHostFenced(MainActivity host, long lifecycle, long sqliteBarrierEpoch,
+            long writerBarrierEpoch, KanataP7PersistedAuthProbe.VerifiedSlotObservation auth) {
         return lifecycle == p7HostLifecycle.get() && p7WorkerHostCurrent(host) && auth.stillCurrentFor(host)
-                && getAdmissionState() == AdmissionState.CLOSED && getActiveOperationCount() == 0
-                && getActiveConnectionCount() == 0 && getActiveTransactionCount() == 0
+                && isSqliteAdmissionClosedAndDrainedAt(sqliteBarrierEpoch)
                 && KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerBarrierEpoch);
     }
 
