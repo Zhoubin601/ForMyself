@@ -185,6 +185,14 @@ public final class KanataDurableWriterCoordinator {
         finally { STATE_LOCK.unlock(); }
     }
 
+    /** In-process observation only. Durable callers still need their control-lock and HEAD checks. */
+    static boolean isClosedAndDrainedAt(long expectedEpoch) {
+        STATE_LOCK.lock();
+        try {
+            return state == AdmissionState.CLOSED && barrierEpoch == expectedEpoch && ACTIVE_LEASES.isEmpty();
+        } finally { STATE_LOCK.unlock(); }
+    }
+
     private static int safeLstatMode(File f) throws ErrnoException {
         try {
             StructStat st = Os.lstat(f.getPath());

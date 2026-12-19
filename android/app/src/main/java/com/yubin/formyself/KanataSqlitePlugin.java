@@ -2608,12 +2608,13 @@ public final class KanataSqlitePlugin extends Plugin {
                 KanataDurableWriterCoordinator.closeAdmission();
                 drainAndRevokeAllInstances();
                 KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+                long writerBarrierEpoch = KanataDurableWriterCoordinator.getBarrierEpoch();
                 var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
                 try (var lock = KanataDurableTxControl.acquireControlLock(source.root())) {
                     if (lock.dev != source.lockDevice() || lock.ino != source.lockInode()) return false;
                     var state = KanataDurableTxControl.probe(appContext, source.root(), keys,
                             KanataDurableTxControl.FaultInjector.NONE);
-                    if (!ownerCurrent.getAsBoolean() || !p7MaintenanceHostFenced(host, lifecycle, auth)
+                    if (!ownerCurrent.getAsBoolean() || !p7MaintenanceHostFenced(host, lifecycle, writerBarrierEpoch, auth)
                             || !state.initialized || state.blocked || !"READY".equals(state.recoveryAction)
                             || state.headRecord == null || state.headRecord.sequence != source.sequence()
                             || !source.digest().equals(state.headRecord.recordDigest)) return false;
@@ -2662,7 +2663,7 @@ public final class KanataSqlitePlugin extends Plugin {
                         @Override public void beforeRename(String label) throws IOException {
                             if (!"head".equals(label)) return;
                             try {
-                                if (ownerCurrent.getAsBoolean() && p7MaintenanceHostFenced(host, lifecycle, auth)
+                                if (ownerCurrent.getAsBoolean() && p7MaintenanceHostFenced(host, lifecycle, writerBarrierEpoch, auth)
                                         && sameP7FileSnapshot(closedImage, stat(db))
                                         && p7RotationDbHasNoJournal(db)
                                         && oldCredentials.equals(KanataP7PreviousCredentialBinding.capture(
@@ -2685,7 +2686,7 @@ public final class KanataSqlitePlugin extends Plugin {
                     // Same stable control lock as publication, before exposing any checkpoint.
                     receipt.requireStillPublished(KanataDurableTxControl.probe(
                             appContext, source.root(), keys, KanataDurableTxControl.FaultInjector.NONE));
-                    if (!ownerCurrent.getAsBoolean() || !p7MaintenanceHostFenced(host, lifecycle, auth)
+                    if (!ownerCurrent.getAsBoolean() || !p7MaintenanceHostFenced(host, lifecycle, writerBarrierEpoch, auth)
                             || !oldCredentials.equals(KanataP7PreviousCredentialBinding.capture(
                                     appContext, installationId, txnId))) return false;
                     checkpoint.set(receipt);
@@ -2713,14 +2714,12 @@ public final class KanataSqlitePlugin extends Plugin {
                 && stat(new File(db.getPath() + "-journal")) == null;
     }
 
-    private boolean p7MaintenanceHostFenced(MainActivity host, long lifecycle,
+    private boolean p7MaintenanceHostFenced(MainActivity host, long lifecycle, long writerBarrierEpoch,
             KanataP7PersistedAuthProbe.VerifiedSlotObservation auth) {
         return lifecycle == p7HostLifecycle.get() && p7WorkerHostCurrent(host) && auth.stillCurrentFor(host)
                 && getAdmissionState() == AdmissionState.CLOSED && getActiveOperationCount() == 0
                 && getActiveConnectionCount() == 0 && getActiveTransactionCount() == 0
-                && KanataDurableWriterCoordinator.getAdmissionState()
-                        == KanataDurableWriterCoordinator.AdmissionState.CLOSED
-                && KanataDurableWriterCoordinator.getActiveLeaseCount() == 0;
+                && KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerBarrierEpoch);
     }
 
     /** No Web bridge: authenticate the old credential while both ordinary writers remain fenced. */
