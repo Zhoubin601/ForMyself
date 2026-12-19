@@ -1722,6 +1722,43 @@ public final class KanataDurableTxControl {
         }
     }
 
+    /**
+     * Reserved for ordinary enrollment orchestration, after separately checking release
+     * approval and native user intent. A marker is a write veto, not an Auth record.
+     * No failure here authorizes deleting it or restoring regular writes.
+     */
+    private static void createOrdinaryEnrollmentIntentLocked(Context context, StableControlLock lock,
+            long sqliteEpoch, long writerEpoch) throws Exception {
+        if (!observeOrdinaryFreshInputsLocked(context, lock, sqliteEpoch, writerEpoch)) {
+            throw new IOException("P7_ORDINARY_ENROLLMENT_PREFLIGHT_REFUSED");
+        }
+        File noBackup = new File(context.getDataDir().getCanonicalFile(), "no_backup");
+        File root = new File(noBackup, CONTROL_ROOT_NAME);
+        persistP7EnrollmentIntentSentinel(noBackup);
+        if (lock.fileLock == null || !lock.fileLock.isValid()
+                || !isP7CredentialControlLockCurrent(root, lock)
+                || !KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
+                || !KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch)) {
+            throw new IOException("P7_ORDINARY_ENROLLMENT_FENCE_CHANGED");
+        }
+    }
+
+    /** Native transaction primitive; takes no credential data and never overwrites evidence. */
+    static void persistP7EnrollmentIntentSentinel(File directory) throws Exception {
+        if (directory == null || !OsConstants.S_ISDIR(lstatMode(directory))) {
+            throw new IOException("P7_ORDINARY_ENROLLMENT_DIRECTORY_UNVERIFIED");
+        }
+        File marker = new File(directory, KanataP7SettingsStorageRoute.ORDINARY_ENROLLMENT_INTENT);
+        FileDescriptor descriptor = Os.open(marker.getPath(), OsConstants.O_WRONLY | OsConstants.O_CREAT
+                | OsConstants.O_EXCL | OsConstants.O_NOFOLLOW | OsConstants.O_CLOEXEC, 0600);
+        try {
+            Os.fsync(descriptor);
+        } finally {
+            Os.close(descriptor);
+        }
+        fsyncDirectoryStrict(directory);
+    }
+
     private static boolean ordinaryFreshDiskAndWriterFence(File root, File noBackup, StableControlLock lock,
             long sqliteEpoch, long writerEpoch) throws Exception {
         // A recursive handle has no FileLock of its own. Enrollment must be

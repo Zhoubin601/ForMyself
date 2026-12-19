@@ -14,6 +14,26 @@ import static org.junit.Assert.assertTrue;
 
 @RunWith(AndroidJUnit4.class)
 public final class KanataP7OrdinaryPreferenceInventoryTest {
+    @Test public void intentSentinelIsExclusiveAndExistingEvidenceSurvivesRefusal() throws Exception {
+        var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals("com.yubin.formyself.p7qa", context.getPackageName());
+        Path sandbox = Files.createTempDirectory(context.getCacheDir().toPath(), "p7-intent-sentinel-");
+        Path marker = sandbox.resolve(KanataP7SettingsStorageRoute.ORDINARY_ENROLLMENT_INTENT);
+        try {
+            KanataDurableTxControl.persistP7EnrollmentIntentSentinel(sandbox.toFile());
+            assertTrue(KanataP7SettingsStorageRoute.hasUnfinishedEnrollment(sandbox.toFile()));
+            assertEquals(0L, Files.size(marker));
+            byte[] oldEvidence = "synthetic evidence".getBytes(StandardCharsets.UTF_8);
+            Files.write(marker, oldEvidence);
+            assertThrows(android.system.ErrnoException.class,
+                    () -> KanataDurableTxControl.persistP7EnrollmentIntentSentinel(sandbox.toFile()));
+            org.junit.Assert.assertArrayEquals(oldEvidence, Files.readAllBytes(marker));
+        } finally {
+            Files.deleteIfExists(marker);
+            Files.deleteIfExists(sandbox);
+        }
+    }
+
     @Test public void ordinaryFileScanRefusesOldChatAndUnknownArtifactsWithoutChangingThem() throws Exception {
         var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         assertEquals("com.yubin.formyself.p7qa", context.getPackageName());
