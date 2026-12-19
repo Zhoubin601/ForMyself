@@ -1438,7 +1438,21 @@ public final class KanataSqlitePlugin extends Plugin {
     // Presence alone is a refusal: P7 must not replay or erase cross-layer rotation state using
     // an older coordinator, including an orphaned prepared slot without a control record.
     static void verifyRecoveryPreferenceInventory(File preferences, boolean p7) throws Exception {
+        verifyRecoveryPreferenceInventory(preferences, p7, false);
+    }
+
+    // One input to ordinary fresh-only enrollment, not a claim that the install is fresh.
+    // The caller must hold the ordinary publication lock with both writer lanes closed/drained.
+    static void requireOrdinaryFreshPreferences(File preferences) throws Exception {
+        verifyRecoveryPreferenceInventory(preferences, true, true);
+    }
+
+    private static void verifyRecoveryPreferenceInventory(File preferences, boolean p7,
+            boolean ordinaryFreshOnly) throws Exception {
         require(!exists(new File(preferences.getPath() + ".bak")), p7 ? "PREFERENCES_BACKUP_PRESENT" : "STATE_UNKNOWN");
+        if (ordinaryFreshOnly) {
+            require(!exists(new File(preferences.getPath() + ".new")), "PREFERENCES_BACKUP_PRESENT");
+        }
         int fileMode = mode(preferences);
         if (fileMode == 0) return;
         require(OsConstants.S_ISREG(fileMode), "STATE_UNKNOWN");
@@ -1450,6 +1464,9 @@ public final class KanataSqlitePlugin extends Plugin {
                 if (event == XmlPullParser.START_TAG && parser.getDepth() == 2) {
                     String key = parser.getAttributeValue(null, "name");
                     require(key != null, "STATE_UNKNOWN");
+                    if (ordinaryFreshOnly && KanataP7OrdinaryPreferenceKeys.requiresMigration(key)) {
+                        throw new Refusal("P7_ORDINARY_LEGACY_PREFERENCES_PRESENT");
+                    }
                     switch (key) {
                         case "my_kanata_recovery_encrypted_v1":
                             throw new Refusal("LEGACY_PRESENT");
