@@ -1678,6 +1678,49 @@ public final class KanataDurableTxControl {
                 ? new P7AuthenticatedCredentialBodies(head, record, digest) : null;
     }
 
+    /**
+     * Read-only, ordinary fresh-install evidence before staging or publication begins.
+     * Caller must separately check release approval and a live native user action. This
+     * method neither takes a lock nor drains/reopens writers, and a true result does not
+     * authorize publication or replace a later fenced transaction-bound check.
+     */
+    static boolean observeOrdinaryFreshInputsLocked(Context context, StableControlLock lock,
+            long sqliteEpoch, long writerEpoch) {
+        if (context == null || lock == null || context.isDeviceProtectedStorage()
+                || !"com.yubin.formyself".equals(context.getPackageName())
+                || !"com.yubin.formyself".equals(BuildConfig.APPLICATION_ID)
+                || BuildConfig.KANATA_M2_SYNTHETIC || BuildConfig.KANATA_P7_SYNTHETIC) return false;
+        try {
+            var data = context.getDataDir();
+            if (data == null || !data.isAbsolute()) return false;
+            data = data.getCanonicalFile();
+            File noBackup = new File(data, "no_backup");
+            if (!OsConstants.S_ISDIR(lstatMode(noBackup))) return false;
+            File root = new File(noBackup, CONTROL_ROOT_NAME);
+            if (!ordinaryFreshDiskAndWriterFence(root, noBackup, lock, sqliteEpoch, writerEpoch)) return false;
+
+            KanataSqlitePlugin.requireOrdinaryFreshChatFiles(new File(data, "files"));
+            File preferencesDir = new File(data, "shared_prefs");
+            int preferencesMode = lstatMode(preferencesDir);
+            if (preferencesMode != 0 && !OsConstants.S_ISDIR(preferencesMode)) return false;
+            KanataSqlitePlugin.requireOrdinaryFreshPreferences(new File(preferencesDir, "CapacitorStorage.xml"));
+
+            return ordinaryFreshDiskAndWriterFence(root, noBackup, lock, sqliteEpoch, writerEpoch);
+        } catch (Exception | LinkageError unverified) {
+            return false;
+        }
+    }
+
+    private static boolean ordinaryFreshDiskAndWriterFence(File root, File noBackup, StableControlLock lock,
+            long sqliteEpoch, long writerEpoch) throws Exception {
+        return isP7CredentialControlLockCurrent(root, lock)
+                && KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
+                && KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch)
+                && lstatMode(new File(noBackup, KanataSqlitePlugin.FALLBACK_ROOT_NAME)) == 0
+                && !KanataP7SettingsStorageRoute.hasUnfinishedEnrollment(noBackup)
+                && KanataP7SettingsStorageRoute.onlyKnownUninitializedEntries(root.list());
+    }
+
     private static boolean isP7CredentialControlLockCurrent(File root, StableControlLock lock) throws Exception {
         if (lock == null || lock.closed || !lock.processLock.isHeldByCurrentThread()
                 || !root.equals(root.getCanonicalFile())) return false;
