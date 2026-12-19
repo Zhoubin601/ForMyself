@@ -11,6 +11,7 @@ import java.io.IOException;
 /** Independent, read-only route observation: this never grants native rotation. */
 final class KanataP7SettingsStorageRoute {
     private static final String PRODUCT_PACKAGE = "com.yubin.formyself";
+    static final String ORDINARY_ENROLLMENT_INTENT = ".kanata-p7-enrollment.pending";
     enum State { UNKNOWN, LEGACY, SQLITE_CONFIGURED }
 
     private KanataP7SettingsStorageRoute() {}
@@ -71,11 +72,32 @@ final class KanataP7SettingsStorageRoute {
      * Treat even an unknown type/symlink with a reserved name as unfinished; never follow,
      * repair or clear it. Callers must still use native fencing before actual publication.
      */
+    // An in-progress marker is a refusal by presence, not recovery authorization.
+    // Never follow or remove it, even when it is malformed.
+    static boolean blocksOrdinaryWritesForEnrollment(Context context) {
+        if (context == null || !PRODUCT_PACKAGE.equals(context.getPackageName())
+                || !PRODUCT_PACKAGE.equals(BuildConfig.APPLICATION_ID)
+                || BuildConfig.KANATA_P7_SYNTHETIC || BuildConfig.KANATA_M2_SYNTHETIC) return false;
+        try {
+            if (context.isDeviceProtectedStorage()) return true;
+            File data = context.getDataDir();
+            if (data == null || !data.isAbsolute()) return true;
+            File noBackup = new File(data, "no_backup");
+            if (absent(noBackup)) return false;
+            if (!OsConstants.S_ISDIR(Os.lstat(noBackup.getPath()).st_mode)) return true;
+            return !absent(new File(noBackup, ORDINARY_ENROLLMENT_INTENT));
+        } catch (Exception | LinkageError unverified) {
+            return true;
+        }
+    }
+
     static boolean hasUnfinishedEnrollment(File noBackup) throws IOException {
         String[] children = noBackup.list();
         if (children == null) throw new IOException("P7_ENROLLMENT_DIRECTORY_UNAVAILABLE");
         for (String name : children) {
-            if (".kanata-p7-bootstrap.lock".equals(name) || name.startsWith(".kanata-p7-stage-")) return true;
+            if (ORDINARY_ENROLLMENT_INTENT.equals(name)
+                    || ".kanata-p7-bootstrap.lock".equals(name)
+                    || name.startsWith(".kanata-p7-stage-")) return true;
         }
         return false;
     }

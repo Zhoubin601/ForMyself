@@ -14,6 +14,10 @@ public final class KanataP7SettingsStorageRouteTest {
     @Test public void detachedBootstrapArtifactsBlockLegacyBeforeCanonicalRootExists() throws Exception {
         var parent = privateFiles.newFolder().toPath();
         assertFalse(KanataP7SettingsStorageRoute.hasUnfinishedEnrollment(parent.toFile()));
+        var intent = Files.createFile(parent.resolve(KanataP7SettingsStorageRoute.ORDINARY_ENROLLMENT_INTENT));
+        assertTrue(KanataP7SettingsStorageRoute.hasUnfinishedEnrollment(parent.toFile()));
+        assertTrue(Files.isRegularFile(intent));
+        Files.delete(intent);
         Files.createDirectory(parent.resolve("other-cache"));
         assertFalse(KanataP7SettingsStorageRoute.hasUnfinishedEnrollment(parent.toFile()));
         var bootstrap = Files.createFile(parent.resolve(".kanata-p7-bootstrap.lock"));

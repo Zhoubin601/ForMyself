@@ -1128,11 +1128,19 @@ public final class KanataDurableTxControl {
      * When the durable control root has NOT been initialized (standard unactivated legacy APK),
      * runs legacyCheckOnly without creating directories or Keystore keys.
      */
+    private static void requireNoOrdinaryEnrollmentIntent(Context context) throws TxControlException {
+        if (KanataP7SettingsStorageRoute.blocksOrdinaryWritesForEnrollment(context)) {
+            throw TxControlException.withExactCodeMessage("RESTORE_RECOVERY_REQUIRED",
+                    "P7_ORDINARY_ENROLLMENT_PENDING");
+        }
+    }
+
     public static <T> T executeOrdinaryWriteUnderFence(
             Context context,
             File controlRoot,
             boolean blockOnLegacyPending,
             LockedWork<T> work) throws Exception {
+        requireNoOrdinaryEnrollmentIntent(context);
         LegacyInventory legacy = inspectLegacyRestoreArtifacts(context);
         if (legacy.orphanOrConflict) {
             throw TxControlException.withExactCodeMessage("RESTORE_RECOVERY_REQUIRED",
@@ -1145,6 +1153,7 @@ public final class KanataDurableTxControl {
             throw new TxControlException("TX_CONTROL_BLOCKED", "Unable to inspect control root", e);
         }
         if (rootMode == 0) {
+            requireNoOrdinaryEnrollmentIntent(context);
             if (blockOnLegacyPending && !legacy.clean) {
                 throw TxControlException.withExactCodeMessage("RESTORE_RECOVERY_REQUIRED",
                         "Legacy restore pending: " + legacy.status);
@@ -1155,6 +1164,7 @@ public final class KanataDurableTxControl {
             throw new TxControlException("TX_CONTROL_CORRUPT", "Control root is not a directory");
         }
         try (StableControlLock ignored = acquireControlLock(controlRoot)) {
+            requireNoOrdinaryEnrollmentIntent(context);
             AuthoritativeState state = probeLocked(context, controlRoot, AndroidKeyStoreBackend.INSTANCE, FaultInjector.NONE);
             if (state.blocked) {
                 throw TxControlException.withExactCodeMessage("RESTORE_RECOVERY_REQUIRED",
@@ -1205,6 +1215,7 @@ public final class KanataDurableTxControl {
             File controlRoot,
             KeyBackend keyBackend,
             FaultInjector faults) throws TxControlException {
+        requireNoOrdinaryEnrollmentIntent(context);
         LegacyInventory legacy = inspectLegacyRestoreArtifacts(context);
         if (!legacy.clean) {
             throw TxControlException.withExactCodeMessage("RESTORE_RECOVERY_REQUIRED",

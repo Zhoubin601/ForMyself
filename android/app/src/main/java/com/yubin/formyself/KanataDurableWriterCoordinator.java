@@ -213,6 +213,9 @@ public final class KanataDurableWriterCoordinator {
             KanataDurableTxControl.KeyBackend keyBackend,
             String expectedActiveGenerationId) {
         try {
+            if (KanataP7SettingsStorageRoute.blocksOrdinaryWritesForEnrollment(context)) {
+                return AdmissionState.CLOSED;
+            }
             File root = controlRoot != null ? controlRoot : KanataDurableTxControl.effectiveControlRoot(context);
             KanataDurableTxControl.LegacyInventory legacy = KanataDurableTxControl.inspectLegacyRestoreArtifacts(context);
             if (legacy.orphanOrConflict) {
