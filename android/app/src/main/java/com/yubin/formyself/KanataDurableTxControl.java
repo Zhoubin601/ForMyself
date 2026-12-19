@@ -1128,7 +1128,7 @@ public final class KanataDurableTxControl {
      * When the durable control root has NOT been initialized (standard unactivated legacy APK),
      * runs legacyCheckOnly without creating directories or Keystore keys.
      */
-    private static void requireNoOrdinaryEnrollmentIntent(Context context) throws TxControlException {
+    static void requireNoOrdinaryEnrollmentIntent(Context context) throws TxControlException {
         if (KanataP7SettingsStorageRoute.blocksOrdinaryWritesForEnrollment(context)) {
             throw TxControlException.withExactCodeMessage("RESTORE_RECOVERY_REQUIRED",
                     "P7_ORDINARY_ENROLLMENT_PENDING");

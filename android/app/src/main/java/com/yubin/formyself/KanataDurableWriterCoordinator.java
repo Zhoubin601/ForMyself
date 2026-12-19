@@ -333,6 +333,9 @@ public final class KanataDurableWriterCoordinator {
         String boundActiveGen = "";
         long boundEpoch = 0L;
         try {
+            // This lease gates SecureCredentials directly, rather than executing the
+            // ordinary write wrapper. Check the same durable enrollment refusal here.
+            KanataDurableTxControl.requireNoOrdinaryEnrollmentIntent(context);
             KanataDurableTxControl.LegacyInventory legacy = KanataDurableTxControl.inspectLegacyRestoreArtifacts(context);
             if (legacy.orphanOrConflict) {
                 throw KanataDurableTxControl.TxControlException.withExactCodeMessage(
