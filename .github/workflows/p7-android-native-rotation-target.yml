@@ -5,6 +5,8 @@ on:
     branches: [Kanata]
     paths:
       - '.github/workflows/p7-android-native-rotation-target.yml'
+      - 'android/app/src/main/java/com/yubin/formyself/KanataSqlitePlugin.java'
+      - 'android/app/src/main/java/com/yubin/formyself/KanataDurableWriterCoordinator.java'
       - 'android/app/src/main/java/com/yubin/formyself/KanataP7UnpublishedRotationSummary.java'
       - 'docs/qa/kanata-continuous/p7/androidTest/com/yubin/formyself/KanataP7CapacityOpenUiTest.java'
       - 'android/app/src/main/java/com/yubin/formyself/KanataDurableTxControl.java'
