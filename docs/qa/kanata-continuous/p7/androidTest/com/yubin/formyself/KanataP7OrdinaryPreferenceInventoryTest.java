@@ -14,6 +14,33 @@ import static org.junit.Assert.assertTrue;
 
 @RunWith(AndroidJUnit4.class)
 public final class KanataP7OrdinaryPreferenceInventoryTest {
+    @Test public void ordinaryFileScanRefusesOldChatAndUnknownArtifactsWithoutChangingThem() throws Exception {
+        var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals("com.yubin.formyself.p7qa", context.getPackageName());
+        Path sandbox = Files.createTempDirectory(context.getCacheDir().toPath(), "p7-fresh-chat-files-");
+        Path files = sandbox.resolve("files");
+        Path chat = files.resolve("formyself");
+        try {
+            KanataSqlitePlugin.requireOrdinaryFreshChatFiles(files.toFile());
+            Files.createDirectories(chat);
+            KanataSqlitePlugin.requireOrdinaryFreshChatFiles(files.toFile());
+            for (String name : new String[] {"warm-home-v1.bak", "kanata-v1.rotation-target.enc", "unrecognized"}) {
+                Path marker = Files.createFile(chat.resolve(name));
+                try {
+                    assertThrows(RuntimeException.class,
+                            () -> KanataSqlitePlugin.requireOrdinaryFreshChatFiles(files.toFile()));
+                    assertTrue(Files.isRegularFile(marker));
+                } finally {
+                    Files.deleteIfExists(marker);
+                }
+            }
+        } finally {
+            Files.deleteIfExists(chat);
+            Files.deleteIfExists(files);
+            Files.deleteIfExists(sandbox);
+        }
+    }
+
     @Test public void ordinaryFreshScanUsesAndroidParserWithoutPromotingLegacyInstall() throws Exception {
         var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         assertEquals("com.yubin.formyself.p7qa", context.getPackageName());

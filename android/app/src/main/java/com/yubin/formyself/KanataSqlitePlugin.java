@@ -1358,6 +1358,24 @@ public final class KanataSqlitePlugin extends Plugin {
         CLEAN, LEGACY_PRESENT, ROTATION_PENDING, PREFERENCES_BACKUP_PRESENT, UNVERIFIED
     }
 
+    // Native files are a separate input to ordinary fresh-only enrollment. No positive
+    // result here can authorize enrollment or replace the locked preferences check.
+    static void requireOrdinaryFreshChatFiles(File privateFilesDir) throws Exception {
+        require(privateFilesDir != null, "STATE_UNKNOWN");
+        int parentMode = mode(privateFilesDir);
+        if (parentMode == 0) return;
+        require(OsConstants.S_ISDIR(parentMode), "STATE_UNKNOWN");
+        File chatRoot = new File(privateFilesDir, "formyself");
+        int chatMode = mode(chatRoot);
+        if (chatMode == 0) return;
+        require(OsConstants.S_ISDIR(chatMode), "STATE_UNKNOWN");
+        String[] entries = chatRoot.list();
+        require(entries != null, "STATE_UNKNOWN");
+        // Includes older warm-home files and orphaned rotation targets, even if the
+        // active Kanata file is missing. Unknown entries are not proof of freshness.
+        require(entries.length == 0, "P7_ORDINARY_LEGACY_CHAT_FILES_PRESENT");
+    }
+
     static boolean isP7LegacyAndRecoveryInventoryClean(Context context) {
         return observeP7LegacyAndRecoveryInventory(context) == P7LegacyInventoryState.CLEAN;
     }
