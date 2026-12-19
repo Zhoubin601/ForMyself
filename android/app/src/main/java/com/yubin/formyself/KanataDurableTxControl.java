@@ -1622,7 +1622,7 @@ public final class KanataDurableTxControl {
         if (!blocked.blocked || !"TX_CONTROL_UNSUPPORTED_VERSION".equals(blocked.reasonCode)
                 || install == null || !install.hmacKeyAlias.equals(defaultHmacAlias(context) + "-native-fresh-" + lane)
                 || !install.aeadKeyAlias.equals(defaultAeadAlias(context) + "-native-fresh-" + lane)) return null;
-        var pair = readP7AuthenticatedCredentialBodiesLocked(root, install, keys);
+        var pair = readP7AuthenticatedCredentialBodiesLocked(root, lock, install, keys);
         if (pair == null) return null;
         var head = pair.head();
         var record = pair.record();
@@ -1661,7 +1661,8 @@ public final class KanataDurableTxControl {
     // Authenticates envelopes and their immutable reference only. The caller holds the
     // verified stable lock and must independently admit the install, protocol, and generation.
     private static P7AuthenticatedCredentialBodies readP7AuthenticatedCredentialBodiesLocked(
-            File root, InstallationRegistry install, KeyBackend keys) throws Exception {
+            File root, StableControlLock lock, InstallationRegistry install, KeyBackend keys) throws Exception {
+        if (!isP7CredentialControlLockCurrent(root, lock)) return null;
         var head = readAndVerifyAuthenticatedEnvelope(new File(root, HEAD_FILE_NAME), keys, FaultInjector.NONE,
                 install.hmacKeyAlias, install.installationId, "head");
         Object rawDigest = head.opt("recordDigest");
@@ -1673,7 +1674,18 @@ public final class KanataDurableTxControl {
         if (!digest.equals(sha256Hex(bytes))) return null;
         var record = verifyAuthenticatedEnvelopeBytes(bytes, keys, FaultInjector.NONE,
                 install.hmacKeyAlias, install.installationId, "record");
-        return new P7AuthenticatedCredentialBodies(head, record, digest);
+        return isP7CredentialControlLockCurrent(root, lock)
+                ? new P7AuthenticatedCredentialBodies(head, record, digest) : null;
+    }
+
+    private static boolean isP7CredentialControlLockCurrent(File root, StableControlLock lock) throws Exception {
+        if (lock == null || lock.closed || !lock.processLock.isHeldByCurrentThread()
+                || !root.equals(root.getCanonicalFile())) return false;
+        File path = new File(root, LOCK_FILE_NAME);
+        if (!path.getCanonicalFile().equals(lock.lockFile.getCanonicalFile())) return false;
+        StructStat actual = Os.lstat(path.getPath());
+        return OsConstants.S_ISREG(actual.st_mode) && actual.st_dev == lock.dev
+                && actual.st_ino == lock.ino && actual.st_nlink == 1;
     }
 
     /** Independent native readback of the detached enrolled slot; never authorizes live writers. */
