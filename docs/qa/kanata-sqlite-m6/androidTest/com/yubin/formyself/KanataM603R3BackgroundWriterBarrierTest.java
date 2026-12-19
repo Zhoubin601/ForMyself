@@ -589,8 +589,18 @@ public class KanataM603R3BackgroundWriterBarrierTest {
         assertEquals("Coordinator must stay CLOSED after drain timeout",
                 KanataDurableWriterCoordinator.AdmissionState.CLOSED,
                 KanataDurableWriterCoordinator.getAdmissionState());
+        long fencedEpoch = KanataDurableWriterCoordinator.getBarrierEpoch();
+        assertFalse("Closed is not proof of drain while a lease remains",
+                KanataDurableWriterCoordinator.isClosedAndDrainedAt(fencedEpoch));
         stuck.release();
         assertEquals(0, KanataDurableWriterCoordinator.getActiveLeaseCount());
+        assertTrue("The same epoch may be observed only after the lease is released",
+                KanataDurableWriterCoordinator.isClosedAndDrainedAt(fencedEpoch));
+        KanataDurableWriterCoordinator.markClosed();
+        assertFalse("A later barrier invalidates an older drained observation",
+                KanataDurableWriterCoordinator.isClosedAndDrainedAt(fencedEpoch));
+        assertTrue(KanataDurableWriterCoordinator.isClosedAndDrainedAt(
+                KanataDurableWriterCoordinator.getBarrierEpoch()));
         assertEquals("Releasing stuck lease must NOT auto-reopen CLOSED coordinator",
                 KanataDurableWriterCoordinator.AdmissionState.CLOSED,
                 KanataDurableWriterCoordinator.getAdmissionState());
