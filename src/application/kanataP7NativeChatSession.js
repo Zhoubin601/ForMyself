@@ -77,12 +77,15 @@ export function createKanataP7NativeChatSession(native) {
   let session = null
   /** @type {object} */
   let epoch = {}
+  /** @type {{epoch: object, result: Promise<boolean>} | null} */
+  let adopting = null
   let resumed = false
   let disposed = false
 
   function clear() {
     epoch = {}
     session = null
+    adopting = null
   }
 
   function suspend() {
@@ -105,17 +108,25 @@ export function createKanataP7NativeChatSession(native) {
     /** @param {unknown} moduleId */
     async adopt(moduleId) {
       if (moduleId !== CHAT || !resumed || disposed) return false
+      if (adopting?.epoch === epoch) return adopting.result
       clear()
       const started = epoch
-      try {
-        const candidate = await native.adopt()
-        if (!resumed || disposed || epoch !== started || !isReady(candidate)) return false
-        // Take an immutable, exact snapshot. Callers never receive the receipt.
-        session = Object.freeze({ state: 'READY', lease: candidate.lease, revision: candidate.revision })
-        return true
-      } catch {
-        return false
-      }
+      const result = Promise.resolve().then(async () => {
+        if (!resumed || disposed || epoch !== started) return false
+        try {
+          const candidate = await native.adopt()
+          if (!resumed || disposed || epoch !== started || !isReady(candidate)) return false
+          // Take an immutable, exact snapshot. Callers never receive the receipt.
+          session = Object.freeze({ state: 'READY', lease: candidate.lease, revision: candidate.revision })
+          return true
+        } catch {
+          return false
+        }
+      }).finally(() => {
+        if (adopting?.epoch === started) adopting = null
+      })
+      adopting = { epoch: started, result }
+      return result
     },
 
     /** @param {unknown} moduleId @param {unknown} request */

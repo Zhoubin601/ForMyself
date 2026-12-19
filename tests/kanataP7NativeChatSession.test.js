@@ -71,6 +71,7 @@ test('late adoption across suspend/resume and competing adoption cannot resurrec
   })
   adapter.resume()
   const stale = adapter.adopt('chat')
+  await Promise.resolve() // Dispatch the older prompt before revoking its lifecycle.
   adapter.suspend()
   adapter.resume()
   const recent = adapter.adopt('chat')
@@ -148,4 +149,21 @@ test('send accepts only a same-scope acknowledgement with a bounded message ID',
   await assert.rejects(adapter.execute('chat', send), /SEND_UNCONFIRMED/)
   await assert.rejects(adapter.execute('chat', send), /UNAVAILABLE/)
   assert.equal(seen, 2)
+})
+
+test('ordinary composition can share one in-flight native prompt without reusing it across lifecycle', async () => {
+  let calls = 0
+  const prompt = deferred()
+  const adapter = createKanataP7NativeChatSession({
+    adopt() { calls++; return prompt.promise },
+    async execute({ command }) { return preview(command, 'native') },
+  })
+  adapter.resume()
+  const first = adapter.adopt('chat')
+  const second = adapter.adopt('chat')
+  await Promise.resolve()
+  assert.equal(calls, 1)
+  prompt.resolve(live())
+  assert.deepEqual(await Promise.all([first, second]), [true, true])
+  assert.equal((await adapter.execute('chat', read)).messages[0].text, 'native')
 })
