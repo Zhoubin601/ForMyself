@@ -1832,16 +1832,9 @@ public final class KanataDurableTxControl {
         if (!OsConstants.S_ISREG(liveLock.st_mode) || liveLock.st_dev != lock.dev || liveLock.st_ino != lock.ino
                 || !root.equals(root.getCanonicalFile()) || !root.equals(qaNativeFreshEnrollmentRoot(context, laneId))) return null;
         var state = probeLocked(context, root, keys, FaultInjector.NONE);
-        if (!state.initialized || state.blocked || !"READY".equals(state.recoveryAction)
-                || state.installation == null || state.headRecord == null
-                || !STATE_FINALIZED.equals(state.headRecord.state) || state.headRecord.sequence != 0L
-                || !"genesis".equals(state.headRecord.kind)
-                || !state.headRecord.inputDigest.matches("[a-f0-9]{64}")
-                || !state.headRecord.recordDigest.matches("[a-f0-9]{64}")) return null;
-        String generation = state.headRecord.activeGenerationId;
-        var registration = state.headRecord.previousGeneration;
-        if (registration == null || registration.absent || !generation.equals(registration.generationId)
-                || registration.dbSha256Hex.isEmpty() || registration.envelopeSha256Hex.isEmpty()) return null;
+        var registration = authenticatedCredentialGenesisRegistration(state, context.getPackageName());
+        if (registration == null) return null;
+        String generation = registration.generationId;
         requireQaFreshGenerationFiles(root, registration);
         // Detached material is sealed. Do not let AtomicFile recover a backup or
         // SQLite read an unbound journal/WAL during even a read-only proof.
@@ -1853,6 +1846,26 @@ public final class KanataDurableTxControl {
         verifyGenerationMaterialsOnDisk(root, registration);
         return new DetachedFreshClaim(state.installation.installationId, state.headRecord.recordDigest,
                 state.headRecord.inputDigest, generation, lock.dev, lock.ino);
+    }
+
+    // Input must come from probeLocked with filesystem identity independently pinned.
+    // V1 genesis is deliberately separate from the positive-sequence v3 successor.
+    // This predicate does not validate the credential frame or grant a session.
+    private static GenerationRegistration authenticatedCredentialGenesisRegistration(
+            AuthoritativeState state, String expectedPackage) {
+        if (!state.initialized || state.blocked || !"READY".equals(state.recoveryAction)
+                || state.installation == null || !expectedPackage.equals(state.installation.packageName)
+                || state.headRecord == null) return null;
+        var head = state.headRecord;
+        if (!STATE_FINALIZED.equals(head.state) || head.sequence != 0L || head.epoch != 0L
+                || !"genesis".equals(head.kind) || !DIR_NONE.equals(head.decisionDirection)
+                || !head.inputDigest.matches("[a-f0-9]{64}")
+                || !head.recordDigest.matches("[a-f0-9]{64}")) return null;
+        var registration = head.previousGeneration;
+        return registration != null && !registration.absent
+                && registration.generationId.equals(head.activeGenerationId)
+                && !registration.dbSha256Hex.isEmpty() && !registration.envelopeSha256Hex.isEmpty()
+                ? registration : null;
     }
 
     /**
