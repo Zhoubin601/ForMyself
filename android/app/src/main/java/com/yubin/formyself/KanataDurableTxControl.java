@@ -1622,17 +1622,11 @@ public final class KanataDurableTxControl {
         if (!blocked.blocked || !"TX_CONTROL_UNSUPPORTED_VERSION".equals(blocked.reasonCode)
                 || install == null || !install.hmacKeyAlias.equals(defaultHmacAlias(context) + "-native-fresh-" + lane)
                 || !install.aeadKeyAlias.equals(defaultAeadAlias(context) + "-native-fresh-" + lane)) return null;
-        var head = readAndVerifyAuthenticatedEnvelope(new File(root, HEAD_FILE_NAME), keys, FaultInjector.NONE,
-                install.hmacKeyAlias, install.installationId, "head");
-        Object rawDigest = head.opt("recordDigest");
-        if (!(rawDigest instanceof String) || !((String) rawDigest).matches("[a-f0-9]{64}")) return null;
-        String digest = (String) rawDigest;
-        File recordFile = new File(new File(root, RECORDS_DIR_NAME), digest + ".json");
-        if (!OsConstants.S_ISREG(lstatMode(recordFile))) return null;
-        byte[] bytes = readBoundedFile(recordFile, MAX_CONTROL_FILE_BYTES);
-        if (!digest.equals(sha256Hex(bytes))) return null;
-        var record = verifyAuthenticatedEnvelopeBytes(bytes, keys, FaultInjector.NONE,
-                install.hmacKeyAlias, install.installationId, "record");
+        var pair = readP7AuthenticatedCredentialBodiesLocked(root, install, keys);
+        if (pair == null) return null;
+        var head = pair.head();
+        var record = pair.record();
+        String digest = pair.digest();
         if (!"qa-native-credential-successor".equals(record.opt("kind"))) return null;
         byte[] ref = KanataP7CredentialHeadBinding.requirePair(head, record, install.installationId,
                 1L, expectedGeneration, 1L, digest);
@@ -1660,6 +1654,26 @@ public final class KanataDurableTxControl {
                 ref, install.installationId, 1L, expectedGeneration, install.aeadKeyAlias, keys);
         return new QaSuccessorAuthSnapshot(lock, digest, install.installationId, header, plaintext,
                 dbPin, envelopePin);
+    }
+
+    private record P7AuthenticatedCredentialBodies(JSONObject head, JSONObject record, String digest) {}
+
+    // Authenticates envelopes and their immutable reference only. The caller holds the
+    // verified stable lock and must independently admit the install, protocol, and generation.
+    private static P7AuthenticatedCredentialBodies readP7AuthenticatedCredentialBodiesLocked(
+            File root, InstallationRegistry install, KeyBackend keys) throws Exception {
+        var head = readAndVerifyAuthenticatedEnvelope(new File(root, HEAD_FILE_NAME), keys, FaultInjector.NONE,
+                install.hmacKeyAlias, install.installationId, "head");
+        Object rawDigest = head.opt("recordDigest");
+        if (!(rawDigest instanceof String) || !((String) rawDigest).matches("[a-f0-9]{64}")) return null;
+        String digest = (String) rawDigest;
+        File recordFile = new File(new File(root, RECORDS_DIR_NAME), digest + ".json");
+        if (!OsConstants.S_ISREG(lstatMode(recordFile))) return null;
+        byte[] bytes = readBoundedFile(recordFile, MAX_CONTROL_FILE_BYTES);
+        if (!digest.equals(sha256Hex(bytes))) return null;
+        var record = verifyAuthenticatedEnvelopeBytes(bytes, keys, FaultInjector.NONE,
+                install.hmacKeyAlias, install.installationId, "record");
+        return new P7AuthenticatedCredentialBodies(head, record, digest);
     }
 
     /** Independent native readback of the detached enrolled slot; never authorizes live writers. */
