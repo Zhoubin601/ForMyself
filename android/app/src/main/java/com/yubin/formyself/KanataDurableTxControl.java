@@ -1713,7 +1713,10 @@ public final class KanataDurableTxControl {
 
     private static boolean ordinaryFreshDiskAndWriterFence(File root, File noBackup, StableControlLock lock,
             long sqliteEpoch, long writerEpoch) throws Exception {
-        return isP7CredentialControlLockCurrent(root, lock)
+        // A recursive handle has no FileLock of its own. Enrollment must be
+        // rooted in the exact still-held outer cross-process lock, not recursion.
+        return lock.fileLock != null && lock.fileLock.isValid()
+                && isP7CredentialControlLockCurrent(root, lock)
                 && KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
                 && KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch)
                 && lstatMode(new File(noBackup, KanataSqlitePlugin.FALLBACK_ROOT_NAME)) == 0
