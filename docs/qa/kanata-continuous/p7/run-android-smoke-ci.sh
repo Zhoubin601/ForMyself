@@ -207,8 +207,12 @@ elif [[ "$mode" == --native-rotation-target ]]; then
   run_instrumentation 'KanataP7CapacityOpenUiTest#coldTargetConfirmsInstalledCredentialsWithoutReopeningWriters' 1
   require_isolated_process_exit
   run_instrumentation 'KanataP7CapacityOpenUiTest#coldReadyTargetAcceptsOrdinaryWrite' 1
+  grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=TARGET_ORDINARY_WRITE_VERIFIED' \
+    "$art/KanataP7CapacityOpenUiTest#coldReadyTargetAcceptsOrdinaryWrite.txt"
   require_isolated_process_exit
   run_instrumentation 'KanataP7CapacityOpenUiTest#independentlyReopenedTargetReadsOrdinaryWrite' 1
+  grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=TARGET_ORDINARY_READBACK_VERIFIED' \
+    "$art/KanataP7CapacityOpenUiTest#independentlyReopenedTargetReadsOrdinaryWrite.txt"
 elif [[ "$mode" == --native-rotation-gate-restart || "$mode" == --native-rotation-abort ]]; then
   run_instrumentation 'KanataP7CapacityOpenUiTest#publishesGateAndRecordsColdStartCheckpoint' 1
   # Stop only the exact isolated package on this ephemeral emulator; preserve its storage.
@@ -221,8 +225,12 @@ elif [[ "$mode" == --native-rotation-gate-restart || "$mode" == --native-rotatio
     run_instrumentation 'KanataP7CapacityOpenUiTest#freshProcessCompletesVerifiedPreviousCleanupWithoutOpeningWriters' 1
     require_isolated_process_exit
     run_instrumentation 'KanataP7CapacityOpenUiTest#coldReadyPreviousAcceptsOrdinaryWrite' 1
+    grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=ORDINARY_WRITE_VERIFIED' \
+      "$art/KanataP7CapacityOpenUiTest#coldReadyPreviousAcceptsOrdinaryWrite.txt"
     require_isolated_process_exit
     run_instrumentation 'KanataP7CapacityOpenUiTest#independentlyReopenedPreviousReadsOrdinaryWrite' 1
+    grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=ORDINARY_READBACK_VERIFIED' \
+      "$art/KanataP7CapacityOpenUiTest#independentlyReopenedPreviousReadsOrdinaryWrite.txt"
   else
     run_with_exit_category 'KanataP7CapacityOpenUiTest#freshProcessBlocksOrdinaryWritersAtSameGate' ROTATION_GATE
     require_isolated_process_exit
@@ -237,8 +245,12 @@ elif [[ "$mode" == --native-rotation-gate-restart || "$mode" == --native-rotatio
     run_instrumentation 'KanataP7CapacityOpenUiTest#coldPreparedPreviousConfirmsRetainedCredentialsWithoutOpeningWriters' 1
     require_isolated_process_exit
     run_instrumentation 'KanataP7CapacityOpenUiTest#coldReadyPreviousAcceptsOrdinaryWrite' 1
+    grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=ORDINARY_WRITE_VERIFIED' \
+      "$art/KanataP7CapacityOpenUiTest#coldReadyPreviousAcceptsOrdinaryWrite.txt"
     require_isolated_process_exit
     run_instrumentation 'KanataP7CapacityOpenUiTest#independentlyReopenedPreviousReadsOrdinaryWrite' 1
+    grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=ORDINARY_READBACK_VERIFIED' \
+      "$art/KanataP7CapacityOpenUiTest#independentlyReopenedPreviousReadsOrdinaryWrite.txt"
   fi
 elif [[ "$mode" == --native-rotation-gate ]]; then
   run_instrumentation 'KanataP7CapacityOpenUiTest#nativeProofAndDrainPublishOnlyDurableRotationGate' 1
