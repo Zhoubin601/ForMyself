@@ -227,6 +227,29 @@ public class KanataM6N03BoundedMemoryTest {
                     null, null, cancelled,
                     new KanataM6SchemeCExporter.SpoolHooks() {
                         private final AtomicBoolean firstQueued = new AtomicBoolean();
+                        private final AtomicBoolean firstSpoolWrite = new AtomicBoolean();
+                        private final AtomicBoolean firstRowRead = new AtomicBoolean();
+                        private final AtomicBoolean firstRowEncoded = new AtomicBoolean();
+
+                        @Override
+                        public void onTaskTempFileCreated(String taskId, File tmpSpool) {
+                            Log.i(TAG, "N03_PHASE=EXPORT_TEMP_READY");
+                        }
+
+                        @Override
+                        public void beforeKdf() {
+                            Log.i(TAG, "N03_PHASE=EXPORT_SNAPSHOT_PINNED");
+                        }
+
+                        @Override
+                        public void afterDbRead(int tableId, long rowIndex) {
+                            if (firstRowRead.compareAndSet(false, true)) Log.i(TAG, "N03_PHASE=EXPORT_FIRST_ROW_READ");
+                        }
+
+                        @Override
+                        public void afterRowEncoded(int tableId, KanataM6BoundedRowReader.EncodedRow row) {
+                            if (firstRowEncoded.compareAndSet(false, true)) Log.i(TAG, "N03_PHASE=EXPORT_FIRST_ROW_ENCODED");
+                        }
 
                         @Override
                         public void onFrameQueued(int inFlightFrames, int maxRowBytes) {
@@ -237,6 +260,7 @@ public class KanataM6N03BoundedMemoryTest {
                         }
                         @Override
                         public void beforeSpoolWrite(long totalWrittenSoFar, byte[] chunk) {
+                            if (firstSpoolWrite.compareAndSet(false, true)) Log.i(TAG, "N03_PHASE=EXPORT_FIRST_SPOOL_WRITE");
                             // Inject mild backpressure delay on early frames
                             if (totalWrittenSoFar < 512_000L) {
                                 SystemClock.sleep(1);
