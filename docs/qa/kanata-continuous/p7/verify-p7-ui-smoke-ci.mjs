@@ -238,6 +238,23 @@ try {
   await container.getByText('新库中暂无世界。', { exact: true }).waitFor()
   receipts.stages.push(stage)
 
+  if (!readQuery) {
+    // No fixture writes have run yet: a new process must recognize the
+    // app-created empty store as ready instead of offering initialization again.
+    stage = 'cold-reopen-before-fixture'
+    const firstPid = views.at(-1)?.pid
+    detail = 'release-first-install-webview'
+    await releaseTransport()
+    detail = 'stop-first-install-process'
+    await stop()
+    page = await attach()
+    assert.notEqual(views.at(-1)?.pid, firstPid)
+    container = await openChat(page, password, false)
+    detail = 'verify-empty-store-after-cold-reopen'
+    await container.getByText('新库中暂无世界。', { exact: true }).waitFor()
+    receipts.stages.push(stage)
+  }
+
   stage = 'seed-empty-database'
   detail = 'release-pre-seed-webview'
   await releaseTransport()
