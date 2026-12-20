@@ -120,6 +120,8 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         File marker = new File(context.getNoBackupFilesDir(), KanataP7SettingsStorageRoute.ORDINARY_ENROLLMENT_INTENT);
         File root = KanataDurableTxControl.defaultControlRoot(context);
         assertTrue("The previous process must have left its intent in place", marker.isFile());
+        byte[] retainedIntent = java.nio.file.Files.readAllBytes(marker.toPath());
+        var originalIntent = android.system.Os.lstat(marker.getPath());
         assertArrayEquals(new String[] { "control.lock" }, root.list());
         assertEquals(KanataP7SettingsStorageRoute.State.UNKNOWN, KanataP7SettingsStorageRoute.observe(context));
         assertThrows(KanataDurableTxControl.TxControlException.class,
@@ -129,7 +131,19 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
                     fail("A cold process must not resume ordinary writes while enrollment is pending");
                     return null;
                 }));
-        assertTrue("Cold refusal must preserve the intent", marker.isFile());
+        var refusal = assertThrows(KanataDurableTxControl.TxControlException.class,
+                () -> KanataDurableWriterCoordinator.acquireCredentialLease(context, root, "p7-enrollment-cold-fixture"));
+        if (!"WRITER_ADMISSION_CLOSED".equals(refusal.code)) {
+            assertEquals("RESTORE_RECOVERY_REQUIRED", refusal.code);
+            assertEquals("P7_ORDINARY_ENROLLMENT_PENDING", refusal.detail);
+        }
+        assertEquals("A cold refusal must not leave any writer lease", 0,
+                KanataDurableWriterCoordinator.getActiveLeaseCount());
+        var finalIntent = android.system.Os.lstat(marker.getPath());
+        assertEquals(originalIntent.st_dev, finalIntent.st_dev);
+        assertEquals(originalIntent.st_ino, finalIntent.st_ino);
+        assertArrayEquals("Cold refusal must not rewrite the intent",
+                retainedIntent, java.nio.file.Files.readAllBytes(marker.toPath()));
         assertArrayEquals(new String[] { "control.lock" }, root.list());
         reportPhase("ordinaryFenceColdPid");
     }
