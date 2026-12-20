@@ -73,6 +73,22 @@ describe('P7 boot waits for the writer barrier', () => {
     expect(admission.reopenAfterVerifiedReady).not.toHaveBeenCalled()
   })
 
+  it('does not request writer admission for unknown or failed boot results', async () => {
+    const admission = { reopenAfterVerifiedReady: vi.fn() }
+    for (const unexpected of [undefined, null, 'ready']) {
+      expect(await settleAndroidRecoveryBootRoute(admission, async () => unexpected)).toBe('blocked')
+    }
+    const fails = vi.fn().mockRejectedValue(new Error('Native probe unavailable'))
+    expect(await settleAndroidRecoveryBootRoute(admission, fails)).toBe('blocked')
+    expect(admission.reopenAfterVerifiedReady).not.toHaveBeenCalled()
+  })
+
+  it('returns blocked without retrying a rejected writer admission', async () => {
+    const admission = { reopenAfterVerifiedReady: vi.fn().mockRejectedValue(new Error('Writer not available')) }
+    expect(await settleAndroidRecoveryBootRoute(admission, async () => 'p7-ready')).toBe('blocked')
+    expect(admission.reopenAfterVerifiedReady).toHaveBeenCalledTimes(1)
+  })
+
   it.each(['p7-ready', 'p7-fresh'])('holds %s until writer admission responds', async route => {
     let finish
     const held = new Promise(resolve => { finish = resolve })

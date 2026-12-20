@@ -76,10 +76,16 @@ export async function resolveAndroidRecoveryBootRoute({
  * @param {typeof resolveAndroidRecoveryBootRoute} [resolveRoute]
  */
 export async function settleAndroidRecoveryBootRoute(admission, resolveRoute = resolveAndroidRecoveryBootRoute) {
-  const route = await resolveRoute()
-  if (route === 'blocked' || route === 'legacy') return route
-  const result = await admission.reopenAfterVerifiedReady(() => ({
-    allowed: true, reason: route === 'p7-fresh' ? 'P7_BOOT_FRESH' : 'P7_BOOT_READY',
-  }))
-  return result?.reopened === true ? route : /** @type {const} */ ('blocked')
+  try {
+    const route = await resolveRoute()
+    if (route === 'legacy') return route
+    if (route !== 'p7-ready' && route !== 'p7-fresh') return /** @type {const} */ ('blocked')
+    const result = await admission.reopenAfterVerifiedReady(() => ({
+      allowed: true, reason: route === 'p7-fresh' ? 'P7_BOOT_FRESH' : 'P7_BOOT_READY',
+    }))
+    if (result?.reopened === true) return route
+  } catch {
+    // A failed boot probe or admission call is not a usable storage route.
+  }
+  return /** @type {const} */ ('blocked')
 }
