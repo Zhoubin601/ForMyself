@@ -171,6 +171,7 @@ public class KanataM6N03BoundedMemoryTest {
                 }
 
                 Log.i(TAG, "N03_PHASE=SYNTHETIC_INSERT_COMMITTED");
+                Log.i(TAG, "N03_PHASE=SOURCE_BLOB_METADATA_BEGIN");
                 // Empirical check: does SQLCipher bindString strip leading U+FEFF BOM on INSERT?
                 try (Cursor c = db.rawQuery(
                         "SELECT length(CAST(content AS BLOB)), hex(substr(CAST(content AS BLOB), 1, 12)) FROM messages WHERE id='m-2mib'",
@@ -180,7 +181,9 @@ public class KanataM6N03BoundedMemoryTest {
                     cwReport.put("src_m2mib_headHex", c.getString(1));
                 }
 
+                Log.i(TAG, "N03_PHASE=SOURCE_BLOB_METADATA_DONE");
                 // 1. Empirical probe of direct CursorWindow getString() on > 2 MiB composite row & embedded NUL!
+                Log.i(TAG, "N03_PHASE=CURSOR_SMALL_TEXT_BEGIN");
                 try (Cursor c = db.rawQuery("SELECT content FROM messages WHERE id='m-262144'", new Object[0])) {
                     assertTrue(c.moveToFirst());
                     String direct = c.getString(0);
@@ -190,6 +193,8 @@ public class KanataM6N03BoundedMemoryTest {
                     cwReport.put("directGetString_262144_error", t.getClass().getSimpleName() + ":" + t.getMessage());
                 }
 
+                Log.i(TAG, "N03_PHASE=CURSOR_SMALL_TEXT_RETURNED");
+                Log.i(TAG, "N03_PHASE=CURSOR_COMPOSITE_BEGIN");
                 try (Cursor c = db.rawQuery("SELECT definition_json, raw_data_json FROM card_versions WHERE id='cv-1'", new Object[0])) {
                     c.moveToFirst();
                     String s0 = c.getString(0);
@@ -199,6 +204,8 @@ public class KanataM6N03BoundedMemoryTest {
                     cwReport.put("directCursorWindow_3_9MiB_row", "FAILED:" + t.getClass().getSimpleName() + ":" + t.getMessage());
                 }
 
+                Log.i(TAG, "N03_PHASE=CURSOR_COMPOSITE_RETURNED");
+                Log.i(TAG, "N03_PHASE=CURSOR_LARGE_TEXT_BEGIN");
                 try (Cursor c = db.rawQuery("SELECT content FROM messages WHERE id='m-2mib'", new Object[0])) {
                     c.moveToFirst();
                     String s0 = c.getString(0);
@@ -206,19 +213,24 @@ public class KanataM6N03BoundedMemoryTest {
                 } catch (Throwable t) {
                     cwReport.put("directCursorWindow_2MiB_text", "FAILED:" + t.getClass().getSimpleName() + ":" + t.getMessage());
                 }
+                Log.i(TAG, "N03_PHASE=CURSOR_LARGE_TEXT_RETURNED");
             }
 
             // 2. Full Scheme C bounded export & isolated target import with slow spool backpressure!
             AtomicBoolean cancelled = new AtomicBoolean(false);
             long rssBefore = readProcStatusKiB("VmRSS:");
             long natBefore = Debug.getNativeHeapAllocatedSize();
+            Log.i(TAG, "N03_PHASE=EXPORT_BEGIN");
             KanataM6SchemeCExporter.ExportMetrics em = KanataM6SchemeCExporter.exportToSpool(
                     dbFile.getPath(), rawKey, "n03-pass-\ufeff📦", catalog,
                     new KanataM6SnapshotOwner.WriteGate(), spoolDir, outKpb,
                     null, null, cancelled,
                     new KanataM6SchemeCExporter.SpoolHooks() {
+                        private final AtomicBoolean firstQueued = new AtomicBoolean();
+
                         @Override
                         public void onFrameQueued(int inFlightFrames, int maxRowBytes) {
+                            if (firstQueued.compareAndSet(false, true)) Log.i(TAG, "N03_PHASE=EXPORT_FIRST_FRAME_QUEUED");
                             assertTrue("In-flight DATA frames must be <= 2, got " + inFlightFrames, inFlightFrames <= 2);
                             assertTrue("Max row body must be <= 4 MiB, got " + maxRowBytes,
                                     maxRowBytes <= KanataM6PortableCrypto.MAX_ROW_BODY_BYTES);
@@ -231,6 +243,7 @@ public class KanataM6N03BoundedMemoryTest {
                             }
                         }
                     });
+            Log.i(TAG, "N03_PHASE=EXPORT_DONE");
             assertTrue("Expected multi-frame 64 KiB DATA stream (>150 frames), got " + em.dataFrameCount,
                     em.dataFrameCount > 150);
             assertTrue("In-flight frame cap violated: " + em.maxInFlightFrames, em.maxInFlightFrames <= 2);
@@ -248,13 +261,16 @@ public class KanataM6N03BoundedMemoryTest {
             cwReport.put("schemeC_peakJavaHeapBytes", em.peakJavaHeapBytes);
 
             // Import into isolated Schema 005 SQLCipher target and verify exact byte-for-byte restoration!
+            Log.i(TAG, "N03_PHASE=IMPORT_BEGIN");
             try (FileInputStream fis = new FileInputStream(outKpb)) {
                 KanataM6SchemeCImporter.ImportResult ir = KanataM6SchemeCImporter.importAndVerifyToIsolatedTarget(
                         fis, "n03-pass-\ufeff📦", catalog, dir, targetDbFile, targetKey, cancelled);
+                Log.i(TAG, "N03_PHASE=IMPORT_DONE");
                 assertEquals(em.dataFrameCount, ir.dataFrameCount);
                 assertEquals(em.transcriptHex, ir.transcriptHex);
             }
 
+            Log.i(TAG, "N03_PHASE=TARGET_READBACK_BEGIN");
             try (SQLiteDatabase tdb = SQLiteDatabase.openDatabase(
                     targetDbFile.getPath(), targetKey, null, FLAGS_RO, (d, e) -> {}, null)) {
                 assertEquals(edge262144, readTextViaBlob(tdb, "messages", "content", "id='m-262144'"));
@@ -273,6 +289,7 @@ public class KanataM6N03BoundedMemoryTest {
                 assertEquals(auditNext, readTextViaBlob(tdb, "message_audits", "next_json", "id='ma-1'"));
             }
             cwReport.put("targetExactRoundtripVerified", true);
+            Log.i(TAG, "N03_PHASE=TARGET_READBACK_DONE");
 
             // 3. Pre-allocation over-limit rejection: 2 MiB + 1 TEXT field & > 4 MiB composite row
             String over2MiB = repeatChar('Z', KanataM6PortableCrypto.MAX_TEXT_FIELD_BYTES + 1);
@@ -293,12 +310,14 @@ public class KanataM6N03BoundedMemoryTest {
                     dbOver.endTransaction();
                 }
             }
+            Log.i(TAG, "N03_PHASE=OVER_LIMIT_FIELD_CHECK_BEGIN");
             KanataM6PortableCrypto.PortableException exText = assertThrows(KanataM6PortableCrypto.PortableException.class, () ->
                     KanataM6SchemeCExporter.exportToSpool(
                             overTextDbFile.getPath(), rawKey, "pw", catalog,
                             null, spoolDir, new File(dir, "fail1.kpb1"), null, null, cancelled, null));
             assertEquals(KanataM6PortableCrypto.ERR_RESOURCE_LIMIT, exText.code);
             cwReport.put("over2MiBTextRejectedBeforeAlloc", exText.stage);
+            Log.i(TAG, "N03_PHASE=OVER_LIMIT_FIELD_CHECK_DONE");
 
             // Composite > 4 MiB row (3 JSON columns on card_versions: 1.5M + 1.5M + 1.3M = 4.3M > 4 MiB)
             String p15 = makeJsonWithPayload("a", 1_500_000, "z");
@@ -316,12 +335,14 @@ public class KanataM6N03BoundedMemoryTest {
                     dbRowOver.endTransaction();
                 }
             }
+            Log.i(TAG, "N03_PHASE=OVER_LIMIT_ROW_CHECK_BEGIN");
             KanataM6PortableCrypto.PortableException exRow = assertThrows(KanataM6PortableCrypto.PortableException.class, () ->
                     KanataM6SchemeCExporter.exportToSpool(
                             overRowDbFile.getPath(), rawKey, "pw", catalog,
                             null, spoolDir, new File(dir, "fail2.kpb1"), null, null, cancelled, null));
             assertEquals(KanataM6PortableCrypto.ERR_RESOURCE_LIMIT, exRow.code);
             cwReport.put("over4MiBRowRejectedBeforeAlloc", exRow.stage);
+            Log.i(TAG, "N03_PHASE=OVER_LIMIT_ROW_CHECK_DONE");
 
             report("N03_LONG_FIELDS_AND_BOUNDED_MEMORY", cwReport);
         } finally {
