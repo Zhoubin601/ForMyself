@@ -61,5 +61,30 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         } finally {
             assertTrue("Only remove the sentinel created in this isolated fixture", marker.delete());
         }
+
+        // In the disposable package only, exercise the actual prepublication guard.
+        // Drain outside the lock; the stable lock persists until the emulator is discarded.
+        KanataSqlitePlugin.closeAdmission();
+        long sqliteEpoch = KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();
+        long writerEpoch = KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();
+        KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        try (var outer = KanataDurableTxControl.acquireControlLock(root.getCanonicalFile())) {
+            assertTrue(KanataDurableTxControl.observeOrdinaryFreshInputsLocked(
+                    context, outer, sqliteEpoch, writerEpoch));
+            assertFalse(KanataDurableTxControl.observeOrdinaryFreshInputsLocked(
+                    context, outer, sqliteEpoch - 1, writerEpoch));
+            assertFalse(KanataDurableTxControl.observeOrdinaryFreshInputsLocked(
+                    context, outer, sqliteEpoch, writerEpoch - 1));
+            try (var nested = KanataDurableTxControl.acquireControlLock(root.getCanonicalFile())) {
+                assertFalse("A recursive handle does not own the cross-process lock",
+                        KanataDurableTxControl.observeOrdinaryFreshInputsLocked(
+                                context, nested, sqliteEpoch, writerEpoch));
+            }
+            assertTrue(KanataDurableTxControl.observeOrdinaryFreshInputsLocked(
+                    context, outer, sqliteEpoch, writerEpoch));
+        }
+        assertArrayEquals(new String[] { "control.lock" }, root.list());
     }
 }
