@@ -84,6 +84,14 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
             }
             assertTrue(KanataDurableTxControl.observeOrdinaryFreshInputsLocked(
                     context, outer, sqliteEpoch, writerEpoch));
+
+            // A durable intent without HEAD must not become eligible for a
+            // second fresh enrollment, even with the same valid lock and epochs.
+            KanataDurableTxControl.persistP7EnrollmentIntentSentinel(noBackup);
+            assertFalse("Pending durable intent must prevent another fresh enrollment",
+                    KanataDurableTxControl.observeOrdinaryFreshInputsLocked(
+                            context, outer, sqliteEpoch, writerEpoch));
+            assertTrue("Preflight must preserve the unfinished intent", marker.isFile());
         }
         assertArrayEquals(new String[] { "control.lock" }, root.list());
     }
