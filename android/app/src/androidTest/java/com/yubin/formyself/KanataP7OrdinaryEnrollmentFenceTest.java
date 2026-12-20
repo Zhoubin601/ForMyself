@@ -30,6 +30,15 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         assertFalse(marker.exists());
         assertEquals(KanataP7SettingsStorageRoute.State.LEGACY, KanataP7SettingsStorageRoute.observe(context));
         KanataDurableTxControl.assertOrdinaryWriteAllowed(context);
+        // Exercise the binding path with an already OPEN in-process gate, not
+        // just the cold-start rejection. No actual credential write is made.
+        try (var lease = KanataDurableWriterCoordinator.acquireCredentialLease(context, root, "p7-enrollment-fixture")) {
+            assertNotNull(lease);
+            assertEquals(1, KanataDurableWriterCoordinator.getActiveLeaseCount());
+        }
+        assertEquals(KanataDurableWriterCoordinator.AdmissionState.OPEN,
+                KanataDurableWriterCoordinator.getAdmissionState());
+        assertEquals(0, KanataDurableWriterCoordinator.getActiveLeaseCount());
 
         KanataDurableTxControl.persistP7EnrollmentIntentSentinel(noBackup);
         try {
@@ -41,6 +50,12 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
                         fail("A pending enrollment must not run the ordinary writer");
                         return null;
                     }));
+            var refusal = assertThrows(KanataDurableTxControl.TxControlException.class,
+                    () -> KanataDurableWriterCoordinator.acquireCredentialLease(context, root, "p7-enrollment-fixture"));
+            assertEquals("RESTORE_RECOVERY_REQUIRED", refusal.code);
+            assertEquals("P7_ORDINARY_ENROLLMENT_PENDING", refusal.detail);
+            assertEquals("A refused preliminary lease must not survive",
+                    0, KanataDurableWriterCoordinator.getActiveLeaseCount());
             assertTrue(marker.isFile());
             assertFalse(root.exists());
         } finally {
