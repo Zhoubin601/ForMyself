@@ -321,8 +321,45 @@ public class KanataM6N03BoundedMemoryTest {
             // Import into isolated Schema 005 SQLCipher target and verify exact byte-for-byte restoration!
             Log.i(TAG, "N03_PHASE=IMPORT_BEGIN");
             try (FileInputStream fis = new FileInputStream(outKpb)) {
+                Log.i(TAG, "N03_PHASE=IMPORT_INPUT_OPENED");
                 KanataM6SchemeCImporter.ImportResult ir = KanataM6SchemeCImporter.importAndVerifyToIsolatedTarget(
-                        fis, "n03-pass-\ufeff📦", catalog, dir, targetDbFile, targetKey, cancelled);
+                        fis, "n03-pass-\ufeff📦", catalog, dir, targetDbFile, targetKey, cancelled, false,
+                        new KanataM6SchemeCImporter.ImportHooks() {
+                            @Override
+                            public void afterStagingTransactionBegan() {
+                                Log.i(TAG, "N03_PHASE=IMPORT_STAGE_TRANSACTION_BEGAN");
+                            }
+
+                            @Override
+                            public void afterStagingTransactionCommitted() {
+                                Log.i(TAG, "N03_PHASE=IMPORT_STAGE_TRANSACTION_COMMITTED");
+                            }
+
+                            @Override
+                            public void beforeStagingInstall(File targetStageFile) {
+                                Log.i(TAG, "N03_PHASE=IMPORT_TARGET_STAGE_INSTALL_BEGIN");
+                            }
+
+                            @Override
+                            public void afterInstallBeforeVerify(SQLiteDatabase targetStageDb) {
+                                Log.i(TAG, "N03_PHASE=IMPORT_TARGET_STAGE_VERIFY_BEGIN");
+                            }
+
+                            @Override
+                            public void afterStagingVerified(File targetStageFile) {
+                                Log.i(TAG, "N03_PHASE=IMPORT_TARGET_STAGE_VERIFIED");
+                            }
+
+                            @Override
+                            public void beforeTargetCommit(File targetStageFile, File targetDbFile) {
+                                Log.i(TAG, "N03_PHASE=IMPORT_TARGET_COMMIT_BEGIN");
+                            }
+
+                            @Override
+                            public void afterTargetRenameBeforeJournalUpdate(File targetDbFile, File importJournalFile) {
+                                Log.i(TAG, "N03_PHASE=IMPORT_TARGET_RENAMED");
+                            }
+                        });
                 Log.i(TAG, "N03_PHASE=IMPORT_DONE");
                 assertEquals(em.dataFrameCount, ir.dataFrameCount);
                 assertEquals(em.transcriptHex, ir.transcriptHex);

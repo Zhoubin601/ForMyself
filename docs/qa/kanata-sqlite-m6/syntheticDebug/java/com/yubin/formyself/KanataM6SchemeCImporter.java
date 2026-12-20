@@ -154,6 +154,8 @@ public final class KanataM6SchemeCImporter {
     }
 
     public interface ImportHooks {
+        default void afterStagingTransactionBegan() {}
+        default void afterStagingTransactionCommitted() {}
         default void beforeStagingInstall(File targetStageFile) throws Exception {}
         default void afterInstallBeforeVerify(SQLiteDatabase targetStageDb) throws Exception {}
         default void afterStagingVerified(File targetStageFile) throws Exception {}
@@ -1125,6 +1127,8 @@ public final class KanataM6SchemeCImporter {
             stageDb.execSQL("CREATE TABLE staged_rows(table_id INTEGER NOT NULL, seq INTEGER NOT NULL, body BLOB NOT NULL, PRIMARY KEY(table_id, seq))");
             stageDb.beginTransactionNonExclusive();
 
+            if (hooks != null) hooks.afterStagingTransactionBegan();
+
             // 4. Stream-decrypt DATA frames and feed bounded logical stream decoder
             logicalDecoder = new LogicalStreamDecoder(catalog, stageDb);
             int dataFrameCount = 0;
@@ -1182,6 +1186,8 @@ public final class KanataM6SchemeCImporter {
             }
             stageDb.setTransactionSuccessful();
             stageDb.endTransaction();
+
+            if (hooks != null) hooks.afterStagingTransactionCommitted();
 
             // 5. Authenticate FOOTER and verify exact EOF
             byte[] fhBytes = reader.readExact(KanataM6PortableCrypto.FRAME_HEADER_SIZE);
