@@ -326,6 +326,26 @@ public class KanataM6N03BoundedMemoryTest {
                         fis, "n03-pass-\ufeff📦", catalog, dir, targetDbFile, targetKey, cancelled, false,
                         new KanataM6SchemeCImporter.ImportHooks() {
                             @Override
+                            public void afterInitialInputRead() {
+                                Log.i(TAG, "N03_PHASE=IMPORT_INITIAL_INPUT_READ");
+                            }
+
+                            @Override
+                            public void beforeRowsDatabaseOpen() {
+                                Log.i(TAG, "N03_PHASE=IMPORT_ROWS_DB_OPEN_BEGIN");
+                            }
+
+                            @Override
+                            public void afterRowsDatabaseOpen() {
+                                Log.i(TAG, "N03_PHASE=IMPORT_ROWS_DB_OPEN_DONE");
+                            }
+
+                            @Override
+                            public void afterRowsSchemaCreated() {
+                                Log.i(TAG, "N03_PHASE=IMPORT_ROWS_SCHEMA_READY");
+                            }
+
+                            @Override
                             public void afterStagingTransactionBegan() {
                                 Log.i(TAG, "N03_PHASE=IMPORT_STAGE_TRANSACTION_BEGAN");
                             }

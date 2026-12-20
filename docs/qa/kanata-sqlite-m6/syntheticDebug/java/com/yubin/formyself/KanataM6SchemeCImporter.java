@@ -154,6 +154,10 @@ public final class KanataM6SchemeCImporter {
     }
 
     public interface ImportHooks {
+        default void afterInitialInputRead() {}
+        default void beforeRowsDatabaseOpen() {}
+        default void afterRowsDatabaseOpen() {}
+        default void afterRowsSchemaCreated() {}
         default void afterStagingTransactionBegan() {}
         default void afterStagingTransactionCommitted() {}
         default void beforeStagingInstall(File targetStageFile) throws Exception {}
@@ -1002,6 +1006,7 @@ public final class KanataM6SchemeCImporter {
 
             // 1. Read and validate 124-byte prefix BEFORE any KDF
             byte[] prefix = reader.readExact(KanataM6PortableCrypto.PREFIX_SIZE);
+            if (hooks != null) hooks.afterInitialInputRead();
             byte[] header = Arrays.copyOfRange(prefix, 0, KanataM6PortableCrypto.HEADER_SIZE);
             byte[] wrapNonce = Arrays.copyOfRange(prefix, 64, 76);
             byte[] wrappedBek = Arrays.copyOfRange(prefix, 76, 124);
@@ -1120,11 +1125,14 @@ public final class KanataM6SchemeCImporter {
             } finally {
                 KanataM6PortableCrypto.zeroize(stageDek);
             }
+            if (hooks != null) hooks.beforeRowsDatabaseOpen();
             stageDb = SQLiteDatabase.openDatabase(
                     stageFile.getPath(), stageKey, null,
                     SQLiteDatabase.OPEN_READWRITE | SQLiteDatabase.CREATE_IF_NECESSARY | SQLiteDatabase.NO_LOCALIZED_COLLATORS,
                     (d, e) -> {}, null);
+            if (hooks != null) hooks.afterRowsDatabaseOpen();
             stageDb.execSQL("CREATE TABLE staged_rows(table_id INTEGER NOT NULL, seq INTEGER NOT NULL, body BLOB NOT NULL, PRIMARY KEY(table_id, seq))");
+            if (hooks != null) hooks.afterRowsSchemaCreated();
             stageDb.beginTransactionNonExclusive();
 
             if (hooks != null) hooks.afterStagingTransactionBegan();
