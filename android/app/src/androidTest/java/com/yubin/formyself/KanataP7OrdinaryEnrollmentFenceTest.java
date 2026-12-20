@@ -1,6 +1,8 @@
 package com.yubin.formyself;
 
 import android.os.Build;
+import android.os.Bundle;
+import android.os.Process;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.io.File;
@@ -12,7 +14,7 @@ import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
 public final class KanataP7OrdinaryEnrollmentFenceTest {
-    @Test public void unfinishedEnrollmentBlocksOrdinaryWritesBeforeAnyHeadExists() throws Exception {
+    private static android.content.Context requireDisposableOrdinaryContext() {
         Assume.assumeTrue("Isolated CI fixture only", "true".equals(
                 InstrumentationRegistry.getArguments().getString("p7DisposableOrdinaryEmulator")));
         assertTrue(BuildConfig.DEBUG);
@@ -23,6 +25,17 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         assertTrue("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE));
         var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         assertEquals("com.yubin.formyself", context.getPackageName());
+        return context;
+    }
+
+    private static void reportPhase(String name) {
+        Bundle bundle = new Bundle();
+        bundle.putString(name, Integer.toString(Process.myPid()));
+        InstrumentationRegistry.getInstrumentation().sendStatus(0, bundle);
+    }
+
+    @Test public void unfinishedEnrollmentBlocksOrdinaryWritesBeforeAnyHeadExists() throws Exception {
+        var context = requireDisposableOrdinaryContext();
         File noBackup = context.getNoBackupFilesDir();
         File marker = new File(noBackup, KanataP7SettingsStorageRoute.ORDINARY_ENROLLMENT_INTENT);
         File root = KanataDurableTxControl.defaultControlRoot(context);
@@ -94,5 +107,30 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
             assertTrue("Preflight must preserve the unfinished intent", marker.isFile());
         }
         assertArrayEquals(new String[] { "control.lock" }, root.list());
+        reportPhase("ordinaryFenceSetupPid");
+    }
+
+    @Test public void coldOrdinaryProcessRefusesPendingEnrollmentWithoutHead() throws Exception {
+        var context = requireDisposableOrdinaryContext();
+        String prior = InstrumentationRegistry.getArguments().getString("p7PriorFixturePid");
+        assertNotNull("The predecessor test must supply its PID", prior);
+        int priorPid = Integer.parseInt(prior);
+        assertTrue(priorPid > 0);
+        assertNotEquals("The cold test must use a different process", priorPid, Process.myPid());
+        File marker = new File(context.getNoBackupFilesDir(), KanataP7SettingsStorageRoute.ORDINARY_ENROLLMENT_INTENT);
+        File root = KanataDurableTxControl.defaultControlRoot(context);
+        assertTrue("The previous process must have left its intent in place", marker.isFile());
+        assertArrayEquals(new String[] { "control.lock" }, root.list());
+        assertEquals(KanataP7SettingsStorageRoute.State.UNKNOWN, KanataP7SettingsStorageRoute.observe(context));
+        assertThrows(KanataDurableTxControl.TxControlException.class,
+                () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        assertThrows(KanataDurableTxControl.TxControlException.class,
+                () -> KanataDurableTxControl.executeOrdinaryWriteUnderFence(context, root, false, () -> {
+                    fail("A cold process must not resume ordinary writes while enrollment is pending");
+                    return null;
+                }));
+        assertTrue("Cold refusal must preserve the intent", marker.isFile());
+        assertArrayEquals(new String[] { "control.lock" }, root.list());
+        reportPhase("ordinaryFenceColdPid");
     }
 }

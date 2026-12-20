@@ -4,6 +4,7 @@ on:
     branches: [Kanata]
     paths:
       - '.github/workflows/p7-android-ordinary-enrollment-fence.yml'
+      - 'docs/qa/kanata-continuous/p7/run-ordinary-enrollment-cold-fence.sh'
       - 'android/app/src/**/KanataP7OrdinaryEnrollmentFenceTest.java'
       - 'android/app/src/main/java/**/KanataDurable*.java'
       - 'android/app/src/main/java/**/KanataP7SettingsStorageRoute.java'
@@ -47,24 +48,9 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -accel on
-          script: >-
-            cd android &&
-            bash ./gradlew --no-daemon --max-workers=2 :app:connectedDebugAndroidTest
-            -Pandroid.testInstrumentationRunnerArguments.class=com.yubin.formyself.KanataP7OrdinaryEnrollmentFenceTest
-            -Pandroid.testInstrumentationRunnerArguments.p7DisposableOrdinaryEmulator=true
-      - name: Verify the scoped assertion actually ran
-        run: |
-          python3 - <<'PY'
-          import pathlib, xml.etree.ElementTree as E
-          cases = []
-          for path in pathlib.Path('android/app/build/outputs/androidTest-results/connected').rglob('TEST-*.xml'):
-              cases.extend(case for case in E.parse(path).iter('testcase')
-                           if case.get('name') == 'unfinishedEnrollmentBlocksOrdinaryWritesBeforeAnyHeadExists')
-          assert len(cases) == 1, 'Expected exactly one ordinary marker assertion'
-          assert all(cases[0].find(tag) is None for tag in ('failure', 'error', 'skipped')), 'Ordinary marker assertion did not pass'
-          PY
+          script: bash docs/qa/kanata-continuous/p7/run-ordinary-enrollment-cold-fence.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: p7-ordinary-enrollment-fence-test
-          path: android/app/build/outputs/androidTest-results/connected/
+          path: p7-ordinary-fence-results/
