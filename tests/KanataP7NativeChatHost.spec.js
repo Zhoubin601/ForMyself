@@ -1,6 +1,6 @@
 import { reactive } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
-import { bindKanataP7NativeChatHost } from '../src/application/kanataP7NativeChatHost.js'
+import { bindKanataP7NativeChatHost, observeKanataP7NativeChatActivity } from '../src/application/kanataP7NativeChatHost.js'
 
 const read = { type: 'readConversation', worldId: 'world', conversationId: 'conversation' }
 const send = { ...read, type: 'sendMessage', text: 'synthetic' }
@@ -60,5 +60,50 @@ describe('unregistered native chat renderer host', () => {
     } finally { host.dispose() }
     host.setForeground(true)
     expect(await host.adopt('chat')).toBe(false)
+  })
+})
+
+describe('native app-state observation for the chat host', () => {
+  it('ignores a stale foreground snapshot after a newer background event', async () => {
+    const host = { setForeground: vi.fn() }
+    const handle = { remove: vi.fn(async () => {}) }
+    let notify, initial
+    const app = {
+      addListener: vi.fn(async (_event, callback) => { notify = callback; return handle }),
+      getState: vi.fn(() => new Promise(resolve => { initial = resolve })),
+    }
+    const stop = observeKanataP7NativeChatActivity(host, app)
+    try {
+      await vi.waitFor(() => expect(app.getState).toHaveBeenCalledOnce())
+      notify({ isActive: false })
+      initial({ isActive: true })
+      await Promise.resolve()
+      expect(host.setForeground.mock.calls).toEqual([[false], [false]])
+      notify({ isActive: true })
+      expect(host.setForeground).toHaveBeenLastCalledWith(true)
+    } finally { stop() }
+    expect(handle.remove).toHaveBeenCalledOnce()
+    notify({ isActive: true })
+    expect(host.setForeground).toHaveBeenLastCalledWith(false)
+  })
+
+  it('removes a listener whose registration settles after disposal', async () => {
+    const host = { setForeground: vi.fn() }
+    const handle = { remove: vi.fn(async () => {}) }
+    let finish, notify
+    const app = {
+      addListener: vi.fn((_event, callback) => {
+        notify = callback
+        return new Promise(resolve => { finish = resolve })
+      }),
+      getState: vi.fn(),
+    }
+    const stop = observeKanataP7NativeChatActivity(host, app)
+    stop()
+    finish(handle)
+    await vi.waitFor(() => expect(handle.remove).toHaveBeenCalledOnce())
+    notify({ isActive: true })
+    expect(host.setForeground.mock.calls).toEqual([[false], [false]])
+    expect(app.getState).not.toHaveBeenCalled()
   })
 })
