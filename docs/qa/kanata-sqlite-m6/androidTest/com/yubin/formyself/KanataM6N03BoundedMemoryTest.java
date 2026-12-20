@@ -230,6 +230,9 @@ public class KanataM6N03BoundedMemoryTest {
                         private final AtomicBoolean firstSpoolWrite = new AtomicBoolean();
                         private final AtomicBoolean firstRowRead = new AtomicBoolean();
                         private final AtomicBoolean firstRowEncoded = new AtomicBoolean();
+                        private final AtomicBoolean secondFrameOffered = new AtomicBoolean();
+                        private final AtomicBoolean firstBufferedFrameWrite = new AtomicBoolean();
+                        private final AtomicBoolean firstAppendReturned = new AtomicBoolean();
 
                         @Override
                         public void onTaskTempFileCreated(String taskId, File tmpSpool) {
@@ -252,8 +255,16 @@ public class KanataM6N03BoundedMemoryTest {
                         }
 
                         @Override
+                        public void afterChunkerAppend(int tableId, int bytesLen) {
+                            if (firstAppendReturned.compareAndSet(false, true)) Log.i(TAG, "N03_PHASE=EXPORT_FIRST_APPEND_RETURNED");
+                        }
+
+                        @Override
                         public void onFrameQueued(int inFlightFrames, int maxRowBytes) {
                             if (firstQueued.compareAndSet(false, true)) Log.i(TAG, "N03_PHASE=EXPORT_FIRST_FRAME_QUEUED");
+                            if (inFlightFrames == 2 && secondFrameOffered.compareAndSet(false, true)) {
+                                Log.i(TAG, "N03_PHASE=EXPORT_SECOND_FRAME_OFFERED");
+                            }
                             assertTrue("In-flight DATA frames must be <= 2, got " + inFlightFrames, inFlightFrames <= 2);
                             assertTrue("Max row body must be <= 4 MiB, got " + maxRowBytes,
                                     maxRowBytes <= KanataM6PortableCrypto.MAX_ROW_BODY_BYTES);
@@ -261,10 +272,33 @@ public class KanataM6N03BoundedMemoryTest {
                         @Override
                         public void beforeSpoolWrite(long totalWrittenSoFar, byte[] chunk) {
                             if (firstSpoolWrite.compareAndSet(false, true)) Log.i(TAG, "N03_PHASE=EXPORT_FIRST_SPOOL_WRITE");
+                            if (secondFrameOffered.get() && firstBufferedFrameWrite.compareAndSet(false, true)) {
+                                Log.i(TAG, "N03_PHASE=EXPORT_FIRST_BUFFERED_FRAME_WRITE_BEGIN");
+                            }
                             // Inject mild backpressure delay on early frames
                             if (totalWrittenSoFar < 512_000L) {
                                 SystemClock.sleep(1);
                             }
+                        }
+
+                        @Override
+                        public void beforeFsync() {
+                            Log.i(TAG, "N03_PHASE=EXPORT_SPOOL_SYNC_BEGIN");
+                        }
+
+                        @Override
+                        public void beforeReadback() {
+                            Log.i(TAG, "N03_PHASE=EXPORT_SPOOL_READBACK_BEGIN");
+                        }
+
+                        @Override
+                        public void beforeAtomicCommit(File stagedFile, File finalTargetFile) {
+                            Log.i(TAG, "N03_PHASE=EXPORT_FILE_COMMIT_BEGIN");
+                        }
+
+                        @Override
+                        public void afterAtomicCommit(File finalTargetFile) {
+                            Log.i(TAG, "N03_PHASE=EXPORT_FILE_COMMIT_DONE");
                         }
                     });
             Log.i(TAG, "N03_PHASE=EXPORT_DONE");
