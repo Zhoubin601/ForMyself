@@ -98,6 +98,32 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
             assertTrue(KanataDurableTxControl.observeOrdinaryFreshInputsLocked(
                     context, outer, sqliteEpoch, writerEpoch));
 
+            // Put a synthetic old-store artifact on the real ordinary app path.
+            // With a valid lock and drained writers it must still refuse fresh enrollment.
+            java.nio.file.Path files = context.getFilesDir().toPath();
+            java.nio.file.Path legacyDir = files.resolve("formyself");
+            boolean ownsLegacyDir = !java.nio.file.Files.exists(legacyDir);
+            if (ownsLegacyDir) java.nio.file.Files.createDirectory(legacyDir);
+            java.nio.file.Path oldStore = legacyDir.resolve("warm-home-v1.bak");
+            byte[] fixture = { 4, 2, 7 };
+            try {
+                java.nio.file.Files.write(oldStore, fixture, java.nio.file.StandardOpenOption.CREATE_NEW);
+                try {
+                    assertFalse("Old store must be migrated separately, not treated as fresh",
+                            KanataDurableTxControl.observeOrdinaryFreshInputsLocked(
+                                    context, outer, sqliteEpoch, writerEpoch));
+                    assertArrayEquals(fixture, java.nio.file.Files.readAllBytes(oldStore));
+                    assertFalse("Refusal must not start enrollment", marker.exists());
+                    assertArrayEquals(new String[] { "control.lock" }, root.list());
+                } finally {
+                    java.nio.file.Files.delete(oldStore);
+                }
+            } finally {
+                if (ownsLegacyDir) java.nio.file.Files.delete(legacyDir);
+            }
+            assertTrue(KanataDurableTxControl.observeOrdinaryFreshInputsLocked(
+                    context, outer, sqliteEpoch, writerEpoch));
+
             // A durable intent without HEAD must not become eligible for a
             // second fresh enrollment, even with the same valid lock and epochs.
             KanataDurableTxControl.persistP7EnrollmentIntentSentinel(noBackup);
