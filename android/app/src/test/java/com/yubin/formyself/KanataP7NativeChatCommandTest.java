@@ -19,6 +19,8 @@ public final class KanataP7NativeChatCommandTest {
         assertEquals("world-2", send.worldId());
         assertEquals("shared", send.conversationId());
         assertEquals("  消息  ", send.text());
+        assertEquals("P7NativeChatRequest[READ_CONVERSATION]", read.toString());
+        assertEquals("P7NativeChatRequest[SEND_MESSAGE]", send.toString());
     }
 
     @Test public void rejectsOutOfContractShapesAndBounds() {

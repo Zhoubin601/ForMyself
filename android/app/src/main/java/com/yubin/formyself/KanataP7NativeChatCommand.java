@@ -11,7 +11,12 @@ import java.util.Map;
 final class KanataP7NativeChatCommand {
     enum Kind { READ_CONVERSATION, SEND_MESSAGE }
 
-    record Request(Kind kind, String worldId, String conversationId, String text) {}
+    record Request(Kind kind, String worldId, String conversationId, String text) {
+        // Do not place stored chat scope or message content in incidental log output.
+        @Override public String toString() {
+            return "P7NativeChatRequest[" + kind + "]";
+        }
+    }
 
     private KanataP7NativeChatCommand() {}
 
