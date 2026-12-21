@@ -20,29 +20,46 @@ final class KanataP7FirstGenerationPublisher {
         return observeInitialState(context) == null;
     }
 
-    /** Read-only eligibility before status or new challenge. Re-read the full inventory for a bounded preferences write window.
-     * A persistent backup, any other refusal, or a stale host still fails closed.
-     */
+    /** Read-only eligibility before status or a new challenge. */
     static boolean canInitializeAfterPreferencesSettle(Context context, Runnable requireCurrent) throws InterruptedException {
-        // Auth's SharedPreferences.apply() can resolve before the atomic preferences file settles.
-        // This is a QA-only, read-only wait. All durable predicates are observed again, and no
-        // backup is ever removed or treated as clean just because its time budget expires.
+        try {
+            awaitFreshInventory(context, KanataDurableTxControl.defaultControlRoot(context), requireCurrent);
+            return true;
+        } catch (Exception refused) {
+            if (refused instanceof InterruptedException interrupted) throw interrupted;
+            // Preserve lifecycle refusal rather than treating cancellation as an eligibility result.
+            requireCurrent.run();
+            return false;
+        }
+    }
+
+    /**
+     * Auth's SharedPreferences.apply() can acknowledge before the preferences file settles.
+     * Recheck the entire fresh inventory only for a transient backup; never delete or ignore it.
+     * Callers retaining the bootstrap lock also retain the same one-shot challenge.
+     */
+    private static void awaitFreshInventory(Context context, File target, Runnable requireCurrent) throws Exception {
         final long deadline = android.os.SystemClock.elapsedRealtime() + 1_800L;
         while (true) {
             requireCurrent.run();
-            String issue = observeInitialState(context);
-            if (issue == null) {
-                requireCurrent.run();
-                android.util.Log.w("KanataP7Install", "P7_BOOTSTRAP_ELIGIBILITY_VERIFIED");
-                return true;
+            try {
+                requireUninitialized(context, target);
+            } catch (Exception refused) {
+                String issue = bootstrapRefusal(refused);
+                android.util.Log.w("KanataP7Install", issue);
+                long remaining = deadline - android.os.SystemClock.elapsedRealtime();
+                if (!"P7_BOOTSTRAP_PREFS_BACKUP_PRESENT".equals(issue) || remaining <= 0L) {
+                    if ("P7_BOOTSTRAP_PREFS_BACKUP_PRESENT".equals(issue)) {
+                        android.util.Log.w("KanataP7Install", "P7_BOOTSTRAP_PREFS_REMAINED_BUSY");
+                    }
+                    throw refused;
+                }
+                Thread.sleep(Math.min(120L, remaining));
+                continue;
             }
-            if (!"P7_BOOTSTRAP_PREFS_BACKUP_PRESENT".equals(issue)) return false;
-            long remaining = deadline - android.os.SystemClock.elapsedRealtime();
-            if (remaining <= 0L) {
-                android.util.Log.w("KanataP7Install", "P7_BOOTSTRAP_PREFS_REMAINED_BUSY");
-                return false;
-            }
-            Thread.sleep(Math.min(120L, remaining));
+            requireCurrent.run();
+            android.util.Log.w("KanataP7Install", "P7_BOOTSTRAP_ELIGIBILITY_VERIFIED");
+            return;
         }
     }
 
@@ -51,19 +68,22 @@ final class KanataP7FirstGenerationPublisher {
             requireUninitialized(context, KanataDurableTxControl.defaultControlRoot(context));
             return null;
         } catch (Exception refused) {
-            String disposition = switch (refused.getMessage() == null ? "" : refused.getMessage()) {
-                case "P7_BOOTSTRAP_OLD_STORAGE_PRESENT" -> "P7_BOOTSTRAP_OLD_STORAGE_PRESENT";
-                case "P7_BOOTSTRAP_PREFS_BACKUP_PRESENT" -> "P7_BOOTSTRAP_PREFS_BACKUP_PRESENT";
-                case "P7_BOOTSTRAP_INVENTORY_UNVERIFIED" -> "P7_BOOTSTRAP_INVENTORY_UNVERIFIED";
-                case "P7_BOOTSTRAP_ROTATION_PENDING" -> "P7_BOOTSTRAP_ROTATION_PENDING";
-                case "P7_BOOTSTRAP_ROOT_EXISTS" -> "P7_BOOTSTRAP_ROOT_EXISTS";
-                case "P7_BOOTSTRAP_STATE_UNKNOWN" -> "P7_BOOTSTRAP_STATE_UNKNOWN";
-                default -> "P7_BOOTSTRAP_STATUS_UNVERIFIED";
-            };
-            // This publisher exists only in the P7 synthetic debug source set. Log only fixed outcomes.
+            String disposition = bootstrapRefusal(refused);
             android.util.Log.w("KanataP7Install", disposition);
             return disposition;
         }
+    }
+
+    private static String bootstrapRefusal(Exception refused) {
+        return switch (refused.getMessage() == null ? "" : refused.getMessage()) {
+            case "P7_BOOTSTRAP_OLD_STORAGE_PRESENT" -> "P7_BOOTSTRAP_OLD_STORAGE_PRESENT";
+            case "P7_BOOTSTRAP_PREFS_BACKUP_PRESENT" -> "P7_BOOTSTRAP_PREFS_BACKUP_PRESENT";
+            case "P7_BOOTSTRAP_INVENTORY_UNVERIFIED" -> "P7_BOOTSTRAP_INVENTORY_UNVERIFIED";
+            case "P7_BOOTSTRAP_ROTATION_PENDING" -> "P7_BOOTSTRAP_ROTATION_PENDING";
+            case "P7_BOOTSTRAP_ROOT_EXISTS" -> "P7_BOOTSTRAP_ROOT_EXISTS";
+            case "P7_BOOTSTRAP_STATE_UNKNOWN" -> "P7_BOOTSTRAP_STATE_UNKNOWN";
+            default -> "P7_BOOTSTRAP_STATUS_UNVERIFIED";
+        };
     }
 
     static synchronized void initialize(Context context, JSONObject freshHeader, byte[] kek, Runnable assertCurrent) throws Exception {
@@ -79,7 +99,7 @@ final class KanataP7FirstGenerationPublisher {
                 OsConstants.O_WRONLY | OsConstants.O_CREAT | OsConstants.O_NOFOLLOW | OsConstants.O_CLOEXEC, 0600));
              FileLock ignored = stream.getChannel().lock()) {
             android.util.Log.w("KanataP7Install", "P7_BOOTSTRAP_COMMIT_PRE_STAGE_CHECK");
-            requireUninitialized(context, target);
+            awaitFreshInventory(context, target, assertCurrent);
             assertCurrent.run();
             KanataP7FirstGenerationStage.Staged staged = KanataP7FirstGenerationStage.build(context, freshHeader, kek);
             require(base.equals(staged.root.getCanonicalFile().getParentFile()), "P7_BOOTSTRAP_STAGE_REJECTED");
@@ -87,7 +107,7 @@ final class KanataP7FirstGenerationPublisher {
             KanataP7FirstGenerationStage.verifySealedMaterial(staged.root, registration);
             KanataDurableTxControl.fsyncDirectoryStrict(staged.root);
             android.util.Log.w("KanataP7Install", "P7_BOOTSTRAP_COMMIT_PRE_PUBLISH_CHECK");
-            requireUninitialized(context, target);
+            awaitFreshInventory(context, target, assertCurrent);
             assertCurrent.run();
             var state = KanataDurableTxControl.publishP7QaFirstGeneration(
                     context, staged.root, registration, assertCurrent);

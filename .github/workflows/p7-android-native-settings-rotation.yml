@@ -15,6 +15,7 @@ on:
       - 'docs/qa/kanata-continuous/p7/run-android-smoke-ci.sh'
       - 'android/app/src/main/java/com/yubin/formyself/KanataP7NativeSettingsRotationRunner.java'
       - 'docs/qa/kanata-continuous/p7/androidDebug/**/KanataP7SettingsCredentialRehearsalPlugin.java'
+      - 'docs/qa/kanata-continuous/p7/androidDebug/**/KanataP7FirstGenerationPublisher.java'
   workflow_dispatch:
 
 permissions:
