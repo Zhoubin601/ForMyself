@@ -27,3 +27,16 @@ test('rejects inconsistent clock, offset, and noncanonical timestamp', () => {
   assert.equal(classify(row('05.000'), '2026-12-14 11:59:59.000 +0800'), 'UNKNOWN')
   assert.equal(classify(row('05.000'), '2026-12-14 12:00:10.%3N +0800'), 'UNKNOWN')
 })
+
+test('distinguishes Android 14 stable-provider deaths without returning a component or path', () => {
+  const detail = (provider, proc = 'com.example.private:child', adj = '-500') =>
+    `importance=100 pss=97MB rss=181MB description=depends on provider ${provider}/.Provider in dying proc ${proc} (adj ${adj}) state=empty trace=/private/trace`
+  const exit = (provider, reason = 12) => row('05.000', '42', 'com.yubin.formyself.p7qa', reason)
+    .replace('description=private-string trace=private-path', detail(provider))
+  assert.equal(classify(exit('com.google.android.webview')), 'DEPENDENCY_DIED_PROVIDER_WEBVIEW')
+  assert.equal(classify(exit('com.android.providers.media.module')), 'DEPENDENCY_DIED_PROVIDER_MEDIA')
+  assert.equal(classify(exit('com.unknown.private')), 'DEPENDENCY_DIED_PROVIDER_OTHER')
+  assert.equal(classify(exit('com.google.android.webview', 5)), 'CRASH_NATIVE')
+  assert.equal(classify(exit('com.google.android.webview').replace(' in dying proc ', ' near ')), 'DEPENDENCY_DIED')
+  assert.equal(classify(exit('com.google.android.webview') + '\n' + exit('com.android.providers.media.module')), 'UNKNOWN')
+})
