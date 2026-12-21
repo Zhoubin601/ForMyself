@@ -57,6 +57,16 @@ mapfile -t attached < <(awk 'NR > 1 && NF > 0 {print $1 ":" $2}' <<< "$devices")
 serial=${attached[0]%:device}
 [[ $(adb -s "$serial" shell getprop ro.build.version.sdk | tr -d '\r') == 34 ]]
 [[ $(adb -s "$serial" shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
+if [[ ${KANATA_P7_AOSP_COMPARISON:-0} == 1 ]]; then
+  [[ "$mode" == --native-rotation-target ]]
+  [[ $(adb -s "$serial" shell getprop ro.product.cpu.abi | tr -d '\r') == x86_64 ]]
+  packages=$(adb -s "$serial" shell pm list packages | tr -d '\r')
+  [[ -n "$packages" ]]
+  if grep -Fxq 'package:com.google.android.gms' <<< "$packages"; then exit 1; fi
+  webview=$(adb -s "$serial" shell dumpsys webviewupdate | tr -d '\r')
+  grep -Eq 'Current WebView package \(name, version\): \(com\.android\.webview,' <<< "$webview"
+  echo 'P7_AOSP_COMPARATOR_API34_X86_64_WEBVIEW_WITHOUT_GMS' | tee "$art/aosp-comparison.txt"
+fi
 for candidate in "$package" "$package.test"; do
   listing=$(adb -s "$serial" shell pm list packages "$candidate")
   if grep -Fxq "package:$candidate" <<< "${listing//$'\r'/}"; then

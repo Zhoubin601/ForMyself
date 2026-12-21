@@ -1,0 +1,19 @@
+name: P7 Android target rotation AOSP comparison
+
+on:
+  push:
+    branches: [Kanata]
+    paths:
+      - '.github/workflows/p7-android-native-rotation-aosp.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  aosp-rotation-comparison:
+    if: github.ref == 'refs/heads/Kanata'
+    uses: ./.github/workflows/p7-android-smoke.yml
+    with:
+      native_rotation_target: true
+      native_rotation_target_aosp: true
