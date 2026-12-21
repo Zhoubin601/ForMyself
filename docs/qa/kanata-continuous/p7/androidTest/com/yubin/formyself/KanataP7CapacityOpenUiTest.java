@@ -446,12 +446,7 @@ public class KanataP7CapacityOpenUiTest {
                     assertEquals(Integer.valueOf(0), plugin.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
                     verifySnapshotDuringOrdinarySend(scenario, ctx, password, plugin.get());
                 } else {
-                    chooseRetainedFixture(scenario, "P7 Send QA World");
-                    chooseRetainedFixture(scenario, "P7 Send QA Conversation");
-                    awaitAction(scenario, "same ordinary message survives cold reopen", """
-                        const rows = document.querySelectorAll('[aria-label="最近消息"] li p');
-                        return rows.length === 1 && rows[0].textContent === 'P7 synthetic WAL snapshot proof';
-                        """);
+                    verifyExactRetainedMessage(scenario, "same ordinary message survives cold reopen");
                 }
                 assertEquals(Integer.valueOf(1), plugin.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
                 assertEquals(head.recordDigest, KanataDurableTxControl.probe(ctx, root, keys,
@@ -475,6 +470,16 @@ public class KanataP7CapacityOpenUiTest {
             java.util.Arrays.fill(selected, '\0');
             assertTrue(checkpoint.delete());
         }
+    }
+
+    private static void verifyExactRetainedMessage(ActivityScenario<MainActivity> scenario, String stage)
+            throws Exception {
+        chooseRetainedFixture(scenario, "P7 Send QA World");
+        chooseRetainedFixture(scenario, "P7 Send QA Conversation");
+        awaitReadiness(scenario, stage, """
+            const rows = document.querySelectorAll('[aria-label="最近消息"] li p');
+            return rows.length === 1 && rows[0].textContent === 'P7 synthetic WAL snapshot proof';
+            """);
     }
 
     private static void chooseRetainedFixture(ActivityScenario<MainActivity> scenario, String label) throws Exception {
@@ -1840,6 +1845,10 @@ public class KanataP7CapacityOpenUiTest {
         assertNull("Checking the same store did not restore the revoked proof",
                 worker.get().recheckP7HostRestoreReviewOwner(replacement.get(), previous).get(5, TimeUnit.SECONDS));
         assertEquals(Integer.valueOf(1), worker.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
+        verifyExactRetainedMessage(scenario, "fresh native owner reads the exact committed message after host replacement");
+        assertNull("Exact readback must not revive the previous host's proof",
+                worker.get().recheckP7HostRestoreReviewOwner(replacement.get(), previous).get(5, TimeUnit.SECONDS));
+        runReplayStage("RESTORE_REVIEW_REAUTH_EXACT_MESSAGE_READBACK");
         runReplayStage("RESTORE_REVIEW_REAUTH_AFTER_NEW_HOST_NO_WRITE");
         verifyIsolatedSettingsRestorePreview(scenario, password);
         verifySameActivityRestoreResume(scenario, replacement.get(), worker.get(), password);
