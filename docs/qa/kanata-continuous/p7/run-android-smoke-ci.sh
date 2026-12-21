@@ -113,7 +113,7 @@ collect_detached_fresh_diagnostic() {
     | tail -30 | tee "$art/detached-native-auth-stages.txt" || true
   collect_crash_kind DETACHED detached-native-auth
 }
-trap 'status=$?; if [[ $status -ne 0 ]]; then collect_first_install_refusals; collect_authority_probe_diagnostic; collect_cold_replay_diagnostic; collect_detached_fresh_diagnostic; fi' EXIT
+trap 'status=$?; if [[ $status -ne 0 || "$mode" == --native-reauth ]]; then collect_first_install_refusals; fi; if [[ $status -ne 0 ]]; then collect_authority_probe_diagnostic; collect_cold_replay_diagnostic; collect_detached_fresh_diagnostic; fi' EXIT
 
 run_instrumentation() {
   local class=$1 expected=$2 output="$art/$1.txt"
