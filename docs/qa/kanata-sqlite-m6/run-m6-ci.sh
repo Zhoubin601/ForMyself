@@ -41,13 +41,14 @@ n03_expected_path = (
     "IMPORT_DONE", "TARGET_READBACK_BEGIN", "TARGET_READBACK_DONE",
 )
 n03_paths = []
+n03_latest_by_process = {}
 
-line_re = re.compile(r"^\d{2}-\d{2}\s+\S+\s+\d+\s+\d+\s+[A-Z]\s+(KanataM6\w+)\s*:\s*(.*)$")
+line_re = re.compile(r"^\d{2}-\d{2}\s+\S+\s+(\d+)\s+\d+\s+[A-Z]\s+(KanataM6\w+)\s*:\s*(.*)$")
 for line in text.splitlines():
     m = line_re.match(line)
     if not m:
         continue
-    tag, msg = m.group(1), m.group(2)
+    process_id, tag, msg = m.groups()
     if "=" not in msg:
         continue
     k, v_str = msg.split("=", 1)
@@ -55,9 +56,12 @@ for line in text.splitlines():
     if tag == "KanataM6N03" and k == "N03_PHASE":
         phase = v_str.strip()
         if phase == n03_expected_path[0]:
-            n03_paths.append([])
-        if n03_paths and phase in n03_expected_path:
-            n03_paths[-1].append(phase)
+            phases = []
+            n03_paths.append(phases)
+            n03_latest_by_process[process_id] = phases
+        phases = n03_latest_by_process.get(process_id)
+        if phases is not None and phase in n03_expected_path:
+            phases.append(phase)
         continue
     try:
         v = json.loads(v_str)
@@ -86,7 +90,8 @@ for line in text.splitlines():
     json.dumps({"apiLevel": api, "probes": m6_probes}, indent=2) + "\n", encoding="utf-8"
 )
 # These fixed diagnostic labels supplement the instrumentation result.
-# No filesystem paths, payloads or credentials are copied into the trace.
+# A begin and its readback must come from the same process. Process IDs are
+# used only to group events and are not emitted; no payloads are copied.
 (art / "n03-import-trace.json").write_text(
     json.dumps({
         "apiLevel": api,
