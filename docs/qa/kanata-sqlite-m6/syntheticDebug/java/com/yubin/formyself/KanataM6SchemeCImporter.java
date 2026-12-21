@@ -155,6 +155,9 @@ public final class KanataM6SchemeCImporter {
 
     public interface ImportHooks {
         default void afterInitialInputRead() {}
+        default void afterHeaderAccepted() {}
+        default void afterEnvelopeAccepted() {}
+        default void afterManifestAccepted() {}
         default void beforeRowsDatabaseOpen() {}
         default void afterRowsDatabaseOpen() {}
         default void afterRowsSchemaCreated() {}
@@ -1039,6 +1042,7 @@ public final class KanataM6SchemeCImporter {
                             && frameLimit == KanataM6PortableCrypto.FRAME_LIMIT
                             && reservedZero,
                     KanataM6PortableCrypto.ERR_UNSUPPORTED_FORMAT, "header");
+            if (hooks != null) hooks.afterHeaderAccepted();
 
             byte[] kekSalt = KanataM6PortableCrypto.concat(
                     "KPB1/KEK\0".getBytes(StandardCharsets.US_ASCII), salt, backupId);
@@ -1059,6 +1063,7 @@ public final class KanataM6SchemeCImporter {
             KanataM6PortableCrypto.zeroize(wrapKey);
             wrapKey = null;
 
+            if (hooks != null) hooks.afterEnvelopeAccepted();
             byte[] envelopeDigest = MessageDigest.getInstance("SHA-256").digest(prefix);
             MessageDigest transcriptSha = MessageDigest.getInstance("SHA-256");
             transcriptSha.update("KPB1/transcript\0".getBytes(StandardCharsets.US_ASCII));
@@ -1117,6 +1122,8 @@ public final class KanataM6SchemeCImporter {
             } finally {
                 KanataM6PortableCrypto.zeroize(mfPlain);
             }
+
+            if (hooks != null) hooks.afterManifestAccepted();
 
             // 3. Open isolated temporary encrypted staging SQLite DB (stores raw verified bodies per table)
             byte[] stageDek = KanataM6PortableCrypto.randomBytes(32);

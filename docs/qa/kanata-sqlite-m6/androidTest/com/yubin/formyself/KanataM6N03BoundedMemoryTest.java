@@ -331,6 +331,21 @@ public class KanataM6N03BoundedMemoryTest {
                             }
 
                             @Override
+                            public void afterHeaderAccepted() {
+                                Log.i(TAG, "N03_PHASE=IMPORT_HEADER_ACCEPTED");
+                            }
+
+                            @Override
+                            public void afterEnvelopeAccepted() {
+                                Log.i(TAG, "N03_PHASE=IMPORT_ENVELOPE_ACCEPTED");
+                            }
+
+                            @Override
+                            public void afterManifestAccepted() {
+                                Log.i(TAG, "N03_PHASE=IMPORT_MANIFEST_ACCEPTED");
+                            }
+
+                            @Override
                             public void beforeRowsDatabaseOpen() {
                                 Log.i(TAG, "N03_PHASE=IMPORT_ROWS_DB_OPEN_BEGIN");
                             }
