@@ -70,11 +70,10 @@ public class KanataP7CapacityOpenUiTest {
                     worker.set((KanataSqlitePlugin) handle.getInstance());
                 });
                 var request = fixtureChatPreviewRequest();
-                assertNull(worker.get().observeP7SyntheticChatPreview(host.get(), null, request)
+                assertNull(worker.get().prepareP7SyntheticChatRead(host.get(), null, request)
                         .get(5, TimeUnit.SECONDS));
                 var auth = verifyFixtureChatAuth(host.get(), COLD_FIXTURE_PASSWORD);
-                assertTwoChatPreviewMessages(request,
-                        worker.get().observeP7SyntheticChatPreview(host.get(), auth, request).get(5, TimeUnit.SECONDS));
+                assertTwoChatPreviewMessages(request, readFixtureChatPreview(host.get(), worker.get(), auth, request));
                 assertEquals(Integer.valueOf(2), worker.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
                 var after = KanataDurableTxControl.probe(context, root, keys, faults);
                 assertEquals("READY", after.recoveryAction);
@@ -1949,6 +1948,12 @@ public class KanataP7CapacityOpenUiTest {
             MainActivity sameHost, KanataSqlitePlugin samePlugin, String password) throws Exception {
         openKanataFromRestoreSettings(scenario, password, "before same-host interruption");
         var before = verifyRestoreReviewOwner(sameHost, samePlugin, password);
+        var previewRequest = fixtureChatPreviewRequest();
+        var previewAuth = verifyFixtureChatAuth(sameHost, password);
+        var previewLease = samePlugin.prepareP7SyntheticChatRead(sameHost, previewAuth, previewRequest)
+                .get(5, TimeUnit.SECONDS);
+        assertNotNull(previewLease);
+        assertNotNull(samePlugin.readP7SyntheticChatPreview(sameHost, previewLease).get(5, TimeUnit.SECONDS));
         // Exercise the same-host lifecycle without injecting a result or passing a URI.
         // Visit settings before pausing so returning through the normal chat entry remounts the protected view.
         awaitAction(scenario, "navigate out before same-host interruption", """
@@ -1965,16 +1970,19 @@ public class KanataP7CapacityOpenUiTest {
             entry.click();
             return true;
             """);
-        var previewRequest = fixtureChatPreviewRequest();
-        var previewAuth = verifyFixtureChatAuth(sameHost, password);
         scenario.moveToState(Lifecycle.State.CREATED);
         assertNull(samePlugin.recheckP7HostRestoreReviewOwner(sameHost, before).get(5, TimeUnit.SECONDS));
-        assertNull("A backgrounded host cannot obtain a native chat preview",
-                samePlugin.observeP7SyntheticChatPreview(sameHost, previewAuth, previewRequest).get(5, TimeUnit.SECONDS));
+        assertNull("A backgrounded host cannot use its previously accepted chat scope",
+                samePlugin.readP7SyntheticChatPreview(sameHost, previewLease).get(5, TimeUnit.SECONDS));
         runReplayStage("P7_LIVE_WORKER_CHAT_BACKGROUND_REFUSED");
         scenario.moveToState(Lifecycle.State.RESUMED);
         scenario.onActivity(activity -> org.junit.Assert.assertSame(sameHost, activity));
         openKanataFromRestoreSettings(scenario, password, "after same-host interruption");
+        assertNull("Returning to foreground must not revive the read scope",
+                samePlugin.readP7SyntheticChatPreview(sameHost, previewLease).get(5, TimeUnit.SECONDS));
+        assertNotNull(readFixtureChatPreview(sameHost, samePlugin, verifyFixtureChatAuth(sameHost, password),
+                previewRequest));
+        runReplayStage("P7_LIVE_WORKER_CHAT_OLD_NATIVE_SCOPE_REFUSED");
         var fresh = verifyRestoreReviewOwner(sameHost, samePlugin, password);
         assertNull(samePlugin.recheckP7HostRestoreReviewOwner(sameHost, before).get(5, TimeUnit.SECONDS));
         assertTrue(samePlugin.verifyP7RestoreReviewStoreContinuity(sameHost, before, fresh).get(5, TimeUnit.SECONDS));
@@ -2026,14 +2034,14 @@ public class KanataP7CapacityOpenUiTest {
         var read = fixtureChatPreviewRequest();
         String world = read.worldId(), conversation = read.conversationId();
         assertNull("A live worker alone is not a native persisted-Auth observation",
-                plugin.observeP7SyntheticChatPreview(host, null, read).get(5, TimeUnit.SECONDS));
+                plugin.prepareP7SyntheticChatRead(host, null, read).get(5, TimeUnit.SECONDS));
         runReplayStage("P7_LIVE_WORKER_CHAT_NO_NATIVE_AUTH_REFUSED");
         var auth = verifyFixtureChatAuth(host, password);
-        var preview = plugin.observeP7SyntheticChatPreview(host, auth, read).get(5, TimeUnit.SECONDS);
+        var preview = readFixtureChatPreview(host, plugin, auth, read);
         assertTwoChatPreviewMessages(read, preview);
         var other = KanataP7NativeChatCommand.parse(java.util.Map.of("type", "readConversation",
                 "worldId", "p7-nonexistent-fixture-world", "conversationId", conversation));
-        var empty = plugin.observeP7SyntheticChatPreview(host, auth, other).get(5, TimeUnit.SECONDS);
+        var empty = readFixtureChatPreview(host, plugin, auth, other);
         assertNotNull(empty);
         assertEquals(java.util.List.of(), ((java.util.Map<?, ?>) empty.get("data")).get("messages"));
         runReplayStage("P7_LIVE_WORKER_TYPED_CHAT_READBACK_VERIFIED");
@@ -2058,6 +2066,14 @@ public class KanataP7CapacityOpenUiTest {
             }
             runReplayStage("P7_COMMITTED_CHAT_COLD_CHECKPOINT");
         }
+    }
+
+    private static java.util.Map<String, Object> readFixtureChatPreview(MainActivity host, KanataSqlitePlugin plugin,
+            KanataP7PersistedAuthProbe.VerifiedSlotObservation auth, KanataP7NativeChatCommand.Request request)
+            throws Exception {
+        var lease = plugin.prepareP7SyntheticChatRead(host, auth, request).get(5, TimeUnit.SECONDS);
+        assertNotNull("Native Auth and the current SQLite worker did not establish the read scope", lease);
+        return plugin.readP7SyntheticChatPreview(host, lease).get(5, TimeUnit.SECONDS);
     }
 
     private static void assertTwoChatPreviewMessages(KanataP7NativeChatCommand.Request read,

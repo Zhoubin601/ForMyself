@@ -312,6 +312,7 @@ elif [[ "$mode" == --native-reauth ]]; then
   # These are separate assertions: a green wrapper alone is not proof of the Settings flow.
   for marker in RESTORE_REVIEW_REAUTH_EXACT_MESSAGE_READBACK \
       P7_LIVE_WORKER_CHAT_BACKGROUND_REFUSED \
+      P7_LIVE_WORKER_CHAT_OLD_NATIVE_SCOPE_REFUSED \
       P7_LIVE_WORKER_CHAT_NO_NATIVE_AUTH_REFUSED \
       P7_LIVE_WORKER_TYPED_CHAT_READBACK_VERIFIED \
       RESTORE_REVIEW_RESUMED_ORDINARY_WRITE_VERIFIED \

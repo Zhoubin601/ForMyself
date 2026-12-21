@@ -2159,56 +2159,86 @@ public final class KanataSqlitePlugin extends Plugin {
         });
     }
 
-    /**
-     * Exact .p7qa instrumentation only, not a bridge or authorization. Observe
-     * the live worker using the existing catalog's recent-transcript statement.
-     * The native caller must independently verify the persisted Auth slot.
-     * This does not bind a reusable Auth session, sign in, or authorize writes.
-     * No SQL or statement ID can be supplied by the caller.
-     */
-    Future<Map<String, Object>> observeP7SyntheticChatPreview(MainActivity host,
+    /** Package-private, isolated native read fixture. Never a Settings or write grant. */
+    static final class P7ChatReadScope {
+        private final KanataP7CredentialBridgeAssembly.Scope owner;
+        private final KanataP7PersistedAuthProbe.VerifiedSlotObservation auth;
+        private final KanataP7NativeChatCommand.Request request;
+        private final long hostLifecycle;
+        private final long expires;
+
+        private P7ChatReadScope(KanataP7CredentialBridgeAssembly.Scope owner,
+                KanataP7PersistedAuthProbe.VerifiedSlotObservation auth,
+                KanataP7NativeChatCommand.Request request, long hostLifecycle) {
+            this.owner = owner;
+            this.auth = auth;
+            this.request = request;
+            this.hostLifecycle = hostLifecycle;
+            this.expires = SystemClock.elapsedRealtime() + 30_000;
+        }
+    }
+
+    CompletableFuture<P7ChatReadScope> prepareP7SyntheticChatRead(MainActivity host,
             KanataP7PersistedAuthProbe.VerifiedSlotObservation auth,
             KanataP7NativeChatCommand.Request request) {
-        if (auth == null || !p7WorkerHostCurrent(host)) return CompletableFuture.completedFuture(null);
-        long requestedLifecycle = p7HostLifecycle.get();
-        return this.<Map<String, Object>>observeP7Readiness(null, (unused, source, retainedKey) -> {
-            try {
-                require(p7HostLifecycle.get() == requestedLifecycle && p7WorkerHostCurrent(host)
-                        && auth.stillCurrentFor(host), "P7_PREVIEW_REFUSED");
-                require(request != null && request.kind() == KanataP7NativeChatCommand.Kind.READ_CONVERSATION,
-                        "P7_PREVIEW_REFUSED");
-                var checked = KanataP7NativeChatCommand.parse(Map.of("type", "readConversation",
-                        "worldId", request.worldId(), "conversationId", request.conversationId()));
-                // SHA-256 catalog ID of messageQueries.recentTranscript, generated from canonical JS SQL.
-                var query = statement("9467aa84265e5ef2202eaed8462887bac4fa20cd8ada2a809b804b0d9d15410e", true);
-                require(query.getInt("arity") == 3 && database != null, "P7_PREVIEW_REFUSED");
-                var rows = new ArrayList<KanataP7NativeChatReadReply.VisibleRow>();
-                try (var cursor = database.rawQuery(query.getString("sql"),
-                        new Object[] {checked.worldId(), checked.conversationId(), 51})) {
-                    int world = cursor.getColumnIndexOrThrow("world_id");
-                    int conversation = cursor.getColumnIndexOrThrow("conversation_id");
-                    int id = cursor.getColumnIndexOrThrow("id");
-                    int role = cursor.getColumnIndexOrThrow("role");
-                    int deleted = cursor.getColumnIndexOrThrow("deleted");
-                    int text = cursor.getColumnIndexOrThrow("content");
-                    int clipped = cursor.getColumnIndexOrThrow("content_chunked");
-                    while (cursor.moveToNext()) {
-                        require(rows.size() < 51, "P7_PREVIEW_REFUSED");
-                        boolean redacted = cursor.getInt(deleted) != 0;
-                        rows.add(new KanataP7NativeChatReadReply.VisibleRow(cursor.getString(world),
-                                cursor.getString(conversation), cursor.getString(id), cursor.getString(role),
-                                redacted ? "（已删除的原始记录）" : cursor.getString(text),
-                                !redacted && cursor.getInt(clipped) != 0));
-                    }
-                }
-                var projected = KanataP7NativeChatReadReply.project(checked, rows);
-                require(auth.stillCurrentFor(host) && p7WorkerHostCurrent(host)
-                        && p7HostLifecycle.get() == requestedLifecycle, "P7_PREVIEW_REFUSED");
-                return projected;
-            } catch (Exception refused) {
-                return null;
-            }
+        if (auth == null || request == null || request.kind() != KanataP7NativeChatCommand.Kind.READ_CONVERSATION
+                || !p7WorkerHostCurrent(host)) return CompletableFuture.completedFuture(null);
+        long lifecycle = p7HostLifecycle.get();
+        return dispatchP7HostProof(host, null, frame -> {
+            require(auth.stillCurrentFor(host) && p7WorkerHostCurrent(host)
+                    && lifecycle == p7HostLifecycle.get(), "P7_PREVIEW_REFUSED");
+            var checked = KanataP7NativeChatCommand.parse(Map.of("type", "readConversation",
+                    "worldId", request.worldId(), "conversationId", request.conversationId()));
+            return new P7ChatReadScope(requireCurrentP7CredentialScope(frame), auth, checked, lifecycle);
         });
+    }
+
+    /**
+     * Resolve a typed preview on the exact pinned worker. The durable installation
+     * and HEAD are checked under the stable control lock by dispatchP7HostProof.
+     * The caller cannot supply another world, conversation, SQL, or a Settings grant.
+     */
+    CompletableFuture<Map<String, Object>> readP7SyntheticChatPreview(MainActivity host, P7ChatReadScope lease) {
+        if (lease == null || !p7WorkerHostCurrent(host)) return CompletableFuture.completedFuture(null);
+        return dispatchP7HostProof(host, null, frame -> {
+            requireP7ChatReadScope(host, frame, lease);
+            var projected = readP7PreviewOnWorker(lease.request);
+            requireP7ChatReadScope(host, frame, lease);
+            return projected;
+        });
+    }
+
+    private void requireP7ChatReadScope(MainActivity host, P7CredentialFrame frame, P7ChatReadScope scope)
+            throws IOException {
+        require(scope.hostLifecycle == p7HostLifecycle.get() && SystemClock.elapsedRealtime() < scope.expires
+                && p7WorkerHostCurrent(host) && scope.owner.equals(requireCurrentP7CredentialScope(frame))
+                && scope.auth.stillCurrentFor(host), "P7_PREVIEW_REFUSED");
+    }
+
+    private Map<String, Object> readP7PreviewOnWorker(KanataP7NativeChatCommand.Request checked) throws Exception {
+        // SHA-256 catalog ID of messageQueries.recentTranscript, generated from canonical JS SQL.
+        var query = statement("9467aa84265e5ef2202eaed8462887bac4fa20cd8ada2a809b804b0d9d15410e", true);
+        require(query.getInt("arity") == 3 && database != null, "P7_PREVIEW_REFUSED");
+        var rows = new ArrayList<KanataP7NativeChatReadReply.VisibleRow>();
+        try (var cursor = database.rawQuery(query.getString("sql"),
+                new Object[] {checked.worldId(), checked.conversationId(), 51})) {
+            int world = cursor.getColumnIndexOrThrow("world_id");
+            int conversation = cursor.getColumnIndexOrThrow("conversation_id");
+            int id = cursor.getColumnIndexOrThrow("id");
+            int role = cursor.getColumnIndexOrThrow("role");
+            int deleted = cursor.getColumnIndexOrThrow("deleted");
+            int text = cursor.getColumnIndexOrThrow("content");
+            int clipped = cursor.getColumnIndexOrThrow("content_chunked");
+            while (cursor.moveToNext()) {
+                require(rows.size() < 51, "P7_PREVIEW_REFUSED");
+                boolean redacted = cursor.getInt(deleted) != 0;
+                rows.add(new KanataP7NativeChatReadReply.VisibleRow(cursor.getString(world),
+                        cursor.getString(conversation), cursor.getString(id), cursor.getString(role),
+                        redacted ? "（已删除的原始记录）" : cursor.getString(text),
+                        !redacted && cursor.getInt(clipped) != 0));
+            }
+        }
+        return KanataP7NativeChatReadReply.project(checked, rows);
     }
 
     // Opaque lifecycle receipt for the isolated instrumentation only; it contains no data,
