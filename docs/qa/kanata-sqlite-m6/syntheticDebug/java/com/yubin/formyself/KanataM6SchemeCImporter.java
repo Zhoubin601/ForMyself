@@ -156,6 +156,8 @@ public final class KanataM6SchemeCImporter {
     public interface ImportHooks {
         default void afterInitialInputRead() {}
         default void afterHeaderAccepted() {}
+        default void beforeEnvelopeOpen() {}
+        default void afterEnvelopeOpen() {}
         default void afterEnvelopeAccepted() {}
         default void afterManifestAccepted() {}
         default void beforeRowsDatabaseOpen() {}
@@ -1056,8 +1058,10 @@ public final class KanataM6SchemeCImporter {
                     KanataM6PortableCrypto.KEY_SIZE);
             KanataM6PortableCrypto.zeroize(baseKek);
 
+            if (hooks != null) hooks.beforeEnvelopeOpen();
             bek = KanataM6PortableCrypto.aesGcmDecrypt(
                     wrapKey, wrapNonce, wrappedBek, wrappedBek.length, header, "envelope");
+            if (hooks != null) hooks.afterEnvelopeOpen();
             KanataM6PortableCrypto.requirePortable(bek.length == KanataM6PortableCrypto.KEY_SIZE,
                     KanataM6PortableCrypto.ERR_AUTH_FAILED, "bek-len");
             KanataM6PortableCrypto.zeroize(wrapKey);

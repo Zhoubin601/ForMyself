@@ -318,7 +318,7 @@ public class KanataM6N03BoundedMemoryTest {
             cwReport.put("schemeC_nativeHeapDeltaBytes", em.peakNativeHeapBytes - natBefore);
             cwReport.put("schemeC_peakJavaHeapBytes", em.peakJavaHeapBytes);
 
-            // Import into isolated Schema 005 SQLCipher target and verify exact byte-for-byte restoration!
+            // Import into isolated Schema 005 SQLCipher target, then verify restored bytes.
             Log.i(TAG, "N03_PHASE=IMPORT_BEGIN");
             try (FileInputStream fis = new FileInputStream(outKpb)) {
                 Log.i(TAG, "N03_PHASE=IMPORT_INPUT_OPENED");
@@ -333,6 +333,16 @@ public class KanataM6N03BoundedMemoryTest {
                             @Override
                             public void afterHeaderAccepted() {
                                 Log.i(TAG, "N03_PHASE=IMPORT_HEADER_ACCEPTED");
+                            }
+
+                            @Override
+                            public void beforeEnvelopeOpen() {
+                                Log.i(TAG, "N03_PHASE=IMPORT_ENVELOPE_OPEN_BEGIN");
+                            }
+
+                            @Override
+                            public void afterEnvelopeOpen() {
+                                Log.i(TAG, "N03_PHASE=IMPORT_ENVELOPE_OPEN_RETURNED");
                             }
 
                             @Override
