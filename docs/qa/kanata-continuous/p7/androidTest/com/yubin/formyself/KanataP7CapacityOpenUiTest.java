@@ -586,14 +586,23 @@ public class KanataP7CapacityOpenUiTest {
                 String records = KanataP7TestPreviousVault.wrap(KanataP7TestPreviousVault.SAMPLE_RECORD, new String(next));
                 String cats = KanataP7TestPreviousVault.wrap(KanataP7TestPreviousVault.SAMPLE_CATEGORIES, new String(next));
                 String differentCats = KanataP7TestPreviousVault.wrap("[\"different\"]", new String(next));
-                assertThrows(KanataDurableTxControl.TxControlException.class,
-                        () -> KanataP7UnpublishedRotationSummary.sealVerifiedCandidate(
-                                context, lease, expected, password, next, nextAuth, records, differentCats, keys));
-                assertThrows(KanataDurableTxControl.TxControlException.class,
-                        () -> KanataP7UnpublishedRotationSummary.sealVerifiedCandidate(
-                                context, lease, expected, password, password, nextAuth, records, cats, keys));
+                // These are three independent validation cases against the same fenced gate.
+                // Keep the real 30 s expiry and do not reuse one lease across fixture work and cases.
+                var mismatchedVaultLease = issueUnpublishedCandidateTestCapability(context, root, gate, keys);
+                assertNotEquals("RECOVERY_CAPABILITY_EXPIRED",
+                        assertThrows(KanataDurableTxControl.TxControlException.class,
+                                () -> KanataP7UnpublishedRotationSummary.sealVerifiedCandidate(
+                                        context, mismatchedVaultLease, expected, password, next, nextAuth,
+                                        records, differentCats, keys)).code);
+                var samePasswordLease = issueUnpublishedCandidateTestCapability(context, root, gate, keys);
+                assertNotEquals("RECOVERY_CAPABILITY_EXPIRED",
+                        assertThrows(KanataDurableTxControl.TxControlException.class,
+                                () -> KanataP7UnpublishedRotationSummary.sealVerifiedCandidate(
+                                        context, samePasswordLease, expected, password, password, nextAuth,
+                                        records, cats, keys)).code);
+                var validCandidateLease = issueUnpublishedCandidateTestCapability(context, root, gate, keys);
                 var candidate = KanataP7UnpublishedRotationSummary.sealVerifiedCandidate(
-                        context, lease, expected, password, next, nextAuth, records, cats, keys);
+                        context, validCandidateLease, expected, password, next, nextAuth, records, cats, keys);
                 runReplayStage("READ");
                 byte[] readback = KanataDurableTxControl.readEncryptedPayload(context, root, candidate.payloadId(),
                         gate.txnId, KanataP7UnpublishedRotationSummary.CANDIDATE_ROLE, gate.activeGenerationId, keys,
@@ -625,6 +634,14 @@ public class KanataP7CapacityOpenUiTest {
         } finally {
             java.util.Arrays.fill(password, '\0');
         }
+    }
+
+    private static KanataDurableTxControl.RecoveryCapability issueUnpublishedCandidateTestCapability(
+            Context context, java.io.File root, KanataDurableTxControl.ControlRecord gate,
+            KanataDurableTxControl.AndroidKeyStoreBackend keys) throws Exception {
+        return KanataDurableTxControl.issueRecoveryCapability(context, root, gate.txnId,
+                "kanata-sqlite", KanataDurableTxControl.OP_EXCLUSIVE_TX_WRITE, gate.activeGenerationId,
+                gate.ownerId, gate.epoch, 30000L, keys);
     }
 
     // Use the real, drained installation as the source, but never publish the
