@@ -1919,6 +1919,50 @@ public class KanataP7CapacityOpenUiTest {
         runReplayStage("RESTORE_REVIEW_SAME_ACTIVITY_NEW_OWNER_NO_WRITE");
         var afterOpen = verifyRealPickerFixtureOnLiveHost(scenario, sameHost, samePlugin, fresh, password);
         verifyRealPickerCancellationOnLiveHost(scenario, sameHost, samePlugin, afterOpen);
+        verifyOrdinarySendAfterPickerResume(scenario, sameHost, samePlugin, afterOpen, password);
+    }
+
+    private static void verifyOrdinarySendAfterPickerResume(ActivityScenario<MainActivity> scenario,
+            MainActivity host, KanataSqlitePlugin plugin, KanataSqlitePlugin.P7RestoreReviewOwner revoked,
+            String password) throws Exception {
+        openKanataFromRestoreSettings(scenario, password, "reauthenticate after picker cancellation");
+        scenario.onActivity(activity -> assertSame(host, activity));
+        var replacement = verifyRestoreReviewOwner(host, plugin, password);
+        assertNull("Resume must not reactivate the pre-picker owner",
+                plugin.recheckP7HostRestoreReviewOwner(host, revoked).get(5, TimeUnit.SECONDS));
+        assertTrue(plugin.verifyP7RestoreReviewStoreContinuity(host, revoked, replacement).get(5, TimeUnit.SECONDS));
+        verifyExactRetainedMessage(scenario, "exact committed message before resumed send");
+        assertEquals(Integer.valueOf(1), plugin.observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
+        awaitAction(scenario, "enter one message after resumed native verification", """
+            const input = document.querySelector('[data-test=kanata-p7-send-textarea]');
+            if (!input || !visible(input) || input.disabled) return false;
+            input.value = 'P7 synthetic send after resume';
+            input.dispatchEvent(new Event('input', {bubbles: true}));
+            return true;
+            """);
+        try {
+            awaitAction(scenario, "send once after resumed native verification", """
+                const button = document.querySelector('[data-test=kanata-p7-send-submit]');
+                if (!button || !visible(button) || button.disabled) return false;
+                button.click();
+                return true;
+                """);
+        } catch (UiActionCallbackTimeout lostCallback) {
+            // Do not send again: the native write may already have committed.
+            runReplayStage("RESUMED_SEND_CALLBACK_LOST");
+        }
+        awaitReadiness(scenario, "verify both exact messages after resumed send", """
+            const form = document.querySelector('[data-test=kanata-p7-send-form]');
+            const texts = [...document.querySelectorAll('[aria-label="最近消息"] li p')]
+                .map(row => row.textContent);
+            return form?.getAttribute('aria-busy') === 'false' && texts.length === 2
+                && texts.includes('P7 synthetic WAL snapshot proof')
+                && texts.includes('P7 synthetic send after resume');
+            """);
+        assertEquals(Integer.valueOf(2), plugin.observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
+        assertNull("Successful resumed write must not reactivate the old owner",
+                plugin.recheckP7HostRestoreReviewOwner(host, revoked).get(5, TimeUnit.SECONDS));
+        runReplayStage("RESTORE_REVIEW_RESUMED_ORDINARY_WRITE_VERIFIED");
     }
 
     private static KanataSqlitePlugin.P7RestoreReviewOwner verifyRealPickerFixtureOnLiveHost(
