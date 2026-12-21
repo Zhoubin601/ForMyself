@@ -33,6 +33,14 @@ bridge = {}
 faults = {}
 raw_samples = []
 bench_summaries = {}
+n03_expected_path = (
+    "IMPORT_BEGIN", "IMPORT_INPUT_OPENED", "IMPORT_INITIAL_INPUT_READ",
+    "IMPORT_HEADER_ACCEPTED", "IMPORT_ENVELOPE_ACCEPTED", "IMPORT_MANIFEST_ACCEPTED",
+    "IMPORT_ROWS_DB_OPEN_BEGIN", "IMPORT_ROWS_DB_OPEN_DONE", "IMPORT_ROWS_SCHEMA_READY",
+    "IMPORT_STAGE_TRANSACTION_BEGAN", "IMPORT_STAGE_TRANSACTION_COMMITTED",
+    "IMPORT_DONE", "TARGET_READBACK_BEGIN", "TARGET_READBACK_DONE",
+)
+n03_paths = []
 
 line_re = re.compile(r"^\d{2}-\d{2}\s+\S+\s+\d+\s+\d+\s+[A-Z]\s+(KanataM6\w+)\s*:\s*(.*)$")
 for line in text.splitlines():
@@ -44,6 +52,13 @@ for line in text.splitlines():
         continue
     k, v_str = msg.split("=", 1)
     k = k.strip()
+    if tag == "KanataM6N03" and k == "N03_PHASE":
+        phase = v_str.strip()
+        if phase == n03_expected_path[0]:
+            n03_paths.append([])
+        if n03_paths and phase in n03_expected_path:
+            n03_paths[-1].append(phase)
+        continue
     try:
         v = json.loads(v_str)
     except Exception:
@@ -69,6 +84,20 @@ for line in text.splitlines():
 
 (art / "m6-test-results.json").write_text(
     json.dumps({"apiLevel": api, "probes": m6_probes}, indent=2) + "\n", encoding="utf-8"
+)
+# These fixed diagnostic labels supplement the instrumentation result.
+# No filesystem paths, payloads or credentials are copied into the trace.
+(art / "n03-import-trace.json").write_text(
+    json.dumps({
+        "apiLevel": api,
+        "mode": mode,
+        "diagnosticOnly": True,
+        "attempts": [
+            {"phases": phases, "orderedReadbackObserved": tuple(phases) == n03_expected_path}
+            for phases in n03_paths
+        ],
+    }, indent=2) + "\n",
+    encoding="utf-8",
 )
 bridge_payload = {"apiLevel": api, "mode": mode, "bridge": bridge}
 if mode == "native-only":
