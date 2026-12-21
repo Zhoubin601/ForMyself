@@ -100,6 +100,40 @@ public class KanataP7CapacityOpenUiTest {
         exerciseLiveApp(true, false, true, false, true);
     }
 
+    @Test public void freshEligibilityRereadsTransientPreferencesButPreservesPersistentBackup() throws Exception {
+        var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals(PACKAGE, context.getPackageName());
+        assertEquals(34, Build.VERSION.SDK_INT);
+        assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        var root = KanataDurableTxControl.defaultControlRoot(context);
+        var preferences = new java.io.File(context.getApplicationInfo().dataDir, "shared_prefs").toPath();
+        var backup = preferences.resolve("CapacitorStorage.xml.bak");
+        // The job has just installed the isolated APK; never overwrite/remove prior evidence.
+        assertFalse(root.exists());
+        assertFalse(java.nio.file.Files.exists(preferences.resolve("CapacitorStorage.xml")));
+        java.nio.file.Files.createDirectories(preferences);
+        for (boolean finishes : new boolean[] {true, false}) {
+            java.nio.file.Files.createFile(backup);
+            try {
+                var checks = new java.util.concurrent.atomic.AtomicInteger();
+                boolean eligible = KanataP7FirstGenerationPublisher.canInitializeAfterPreferencesSettle(context, () -> {
+                    if (checks.incrementAndGet() == 2 && finishes) {
+                        // Simulate the synthetic writer finishing after the first observation.
+                        try { java.nio.file.Files.delete(backup); }
+                        catch (java.io.IOException failure) { throw new AssertionError(failure); }
+                    }
+                });
+                assertEquals(finishes, eligible);
+                assertTrue(checks.get() >= 2);
+                assertEquals(!finishes, java.nio.file.Files.exists(backup));
+                assertFalse(root.exists());
+            } finally {
+                java.nio.file.Files.deleteIfExists(backup); // Only the fixture created above.
+            }
+        }
+        runReplayStage("FIRST_INSTALL_PREFS_RECHECK_TRANSIENT_AND_PERSISTENT_VERIFIED");
+    }
+
     @Test public void nativeSettingsDialogRunsDurableRotationFixture() throws Exception {
         exerciseLiveApp(false, false, false, false, false, true);
     }

@@ -305,6 +305,11 @@ elif [[ "$mode" == --native-credential-successor ]]; then
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_QA_CREDENTIAL_SUCCESSOR_READBACK' "$art/$name.txt"
   cp "$art/$name.txt" "$art/native-credential-successor-proof.txt"
 elif [[ "$mode" == --native-settings-rotation ]]; then
+  name='KanataP7CapacityOpenUiTest#freshEligibilityRereadsTransientPreferencesButPreservesPersistentBackup'
+  run_instrumentation "$name" 1
+  grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=FIRST_INSTALL_PREFS_RECHECK_TRANSIENT_AND_PERSISTENT_VERIFIED' "$art/$name.txt"
+  adb -s "$serial" uninstall "$package"
+  adb -s "$serial" install "$app"
   name='KanataP7CapacityOpenUiTest#nativeSettingsDialogRunsDurableRotationFixture'
   run_instrumentation "$name" 1
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=SETTINGS_ROTATION_NATIVE_DIALOG_DURABLE_TARGET_VERIFIED_FENCED' "$art/$name.txt"
