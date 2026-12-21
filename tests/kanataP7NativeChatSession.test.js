@@ -167,3 +167,42 @@ test('ordinary composition can share one in-flight native prompt without reusing
   assert.deepEqual(await Promise.all([first, second]), [true, true])
   assert.equal((await adapter.execute('chat', read)).messages[0].text, 'native')
 })
+
+test('accepts exact receipt field names independently of key order and ordinary prototypes', async () => {
+  const receipt = Object.assign(Object.create(null), { revision: 3, state: 'READY', lease: 'fixture-3' })
+  const adapter = createKanataP7NativeChatSession({
+    async adopt() { return receipt },
+    async execute({ session, command }) {
+      assert.deepEqual(session, live(3))
+      return preview(command, 'fixture')
+    },
+  })
+  adapter.resume()
+  assert.equal(await adapter.adopt('chat'), true)
+  assert.deepEqual(await adapter.execute('chat', read), preview(read, 'fixture').data)
+})
+
+test('treats comma-separated receipt or request fields as one unknown field', async () => {
+  const commands = []
+  const receiptDefaults = { lease: 'fixture-default', revision: 1 }
+  const malformedReceipt = Object.assign(Object.create(receiptDefaults), {
+    'lease,revision': 'invalid field', state: 'READY',
+  })
+  const adapter = createKanataP7NativeChatSession({
+    async adopt() { return malformedReceipt },
+    async execute({ command }) { commands.push(command); return preview(command, 'fixture') },
+  })
+  adapter.resume()
+  assert.equal(await adapter.adopt('chat'), false)
+  await assert.rejects(adapter.execute('chat', read), /UNAVAILABLE/)
+  assert.deepEqual(commands, [])
+
+  const active = createKanataP7NativeChatSession({
+    async adopt() { return live() },
+    async execute({ command }) { commands.push(command); return preview(command, 'fixture') },
+  })
+  active.resume()
+  assert.equal(await active.adopt('chat'), true)
+  await assert.rejects(active.execute('chat', { 'conversationId,type': 'unknown', worldId: 'world-1' }), /UNAVAILABLE/)
+  assert.deepEqual(commands, [])
+})

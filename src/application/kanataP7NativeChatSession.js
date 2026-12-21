@@ -15,8 +15,13 @@ const CHAT = 'chat'
 /** @typedef {{adopt(): Promise<unknown>, execute(input: {session: LiveSession, command: ChatCommand}): Promise<unknown>}} NativeChatTransport */
 
 /** @param {unknown} data @param {string} keys @returns {data is Record<string, unknown>} */
-const exact = (data, keys) => Boolean(data && typeof data === 'object' && !Array.isArray(data)
-  && Object.keys(data).sort().join(',') === keys)
+function exact(data, keys) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false
+  const expected = keys.split(',')
+  const actual = Object.keys(data).sort()
+  // Compare own JSON field names individually; delimiters in a field name do not split it.
+  return actual.length === expected.length && actual.every((name, index) => name === expected[index])
+}
 
 /** @param {unknown} text @param {number} max @returns {text is string} */
 const bounded = (text, max) => typeof text === 'string' && text.trim().length > 0 && text.length <= max
