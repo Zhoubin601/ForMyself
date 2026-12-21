@@ -100,7 +100,7 @@ export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridg
         ownerGeneration,
         assertCurrent,
         deriveKey: async salt => {
-          if (!openActive) throw new Error('KANATA_SQLITE_UNLOCK_FAILED')
+          if (!openActive) throw Object.assign(new Error('KANATA_SQLITE_UNLOCK_FAILED'), { code: 'KANATA_SQLITE_UNLOCK_FAILED' })
           return deriveKanataSqliteKek(activePassword, salt)
         },
       }, { create })
@@ -126,7 +126,7 @@ export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridg
     const requestedGeneration = generation.value
     const requestedRevision = auth.sessionRevision
     const result = await access.runOperation(['chat'], async (/** @type {string} */ password, /** @type {number} */ sessionRevision) => {
-      if (requestedRevision !== sessionRevision) throw new Error('KANATA_SQLITE_SESSION_CHANGED')
+      if (requestedRevision !== sessionRevision) throw Object.assign(new Error('KANATA_SQLITE_SESSION_CHANGED'), { code: 'KANATA_SQLITE_SESSION_CHANGED' })
       const assertCurrent = sessionGuard(requestedGeneration, sessionRevision)
       assertCurrent()
       assertOwner()
@@ -205,7 +205,7 @@ export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridg
           else await release()
         }
         if (error instanceof KanataSchemaError && (restoreState.blocked || restoreState.busy)) {
-          throw new Error('KANATA_SQLITE_STATE_UNKNOWN')
+          throw Object.assign(new Error('KANATA_SQLITE_STATE_UNKNOWN'), { code: 'KANATA_SQLITE_STATE_UNKNOWN' })
         }
         throw error
       } finally {
@@ -214,7 +214,7 @@ export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridg
     })
     if (!result) throw new Error('KANATA_SQLITE_LEASE_REVOKED')
     if (auth.sessionRevision !== requestedRevision || generation.value !== requestedGeneration || disposed) {
-      throw new Error('KANATA_SQLITE_SESSION_CHANGED')
+      throw Object.assign(new Error('KANATA_SQLITE_SESSION_CHANGED'), { code: 'KANATA_SQLITE_SESSION_CHANGED' })
     }
     assertOwner()
     return result.value
@@ -225,13 +225,13 @@ export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridg
    * @returns {Promise<boolean>} */
   async function loadSession(password, sessionRevision) {
     if (!Number.isSafeInteger(sessionRevision) || sessionRevision < 0) {
-      throw new Error('KANATA_SQLITE_SESSION_CHANGED')
+      throw Object.assign(new Error('KANATA_SQLITE_SESSION_CHANGED'), { code: 'KANATA_SQLITE_SESSION_CHANGED' })
     }
     const requestedGeneration = generation.value
     const assertCurrent = sessionGuard(requestedGeneration, sessionRevision)
     assertCurrent()
     if (typeof password !== 'string' || !password) {
-      throw new Error('KANATA_SQLITE_UNLOCK_FAILED')
+      throw Object.assign(new Error('KANATA_SQLITE_UNLOCK_FAILED'), { code: 'KANATA_SQLITE_UNLOCK_FAILED' })
     }
     if (pendingLoad) {
       password = ''
@@ -279,7 +279,7 @@ export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridg
         }
         assertCurrent()
         if (generation.value !== requestedGeneration || auth.sessionRevision !== sessionRevision || disposed) {
-          throw new Error('KANATA_SQLITE_SESSION_CHANGED')
+          throw Object.assign(new Error('KANATA_SQLITE_SESSION_CHANGED'), { code: 'KANATA_SQLITE_SESSION_CHANGED' })
         }
         connection = target
         return true
@@ -289,7 +289,7 @@ export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridg
           await release().catch(() => {})
         }
         if (error instanceof KanataSchemaError && (restoreState.blocked || restoreState.busy)) {
-          throw new Error('KANATA_SQLITE_STATE_UNKNOWN')
+          throw Object.assign(new Error('KANATA_SQLITE_STATE_UNKNOWN'), { code: 'KANATA_SQLITE_STATE_UNKNOWN' })
         }
         throw error
       } finally {
@@ -306,10 +306,10 @@ export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridg
   function sessionGuard(opened, revision) {
     return () => {
       if (disposed || auth.isLocked || auth.sessionRevision !== revision || generation.value !== opened || !foreground.value) {
-        throw new Error('KANATA_SQLITE_SESSION_CHANGED')
+        throw Object.assign(new Error('KANATA_SQLITE_SESSION_CHANGED'), { code: 'KANATA_SQLITE_SESSION_CHANGED' })
       }
       assertOrdinaryWriteAllowed()
-      if (restoreState.busy) throw new Error('KANATA_SQLITE_STATE_UNKNOWN')
+      if (restoreState.busy) throw Object.assign(new Error('KANATA_SQLITE_STATE_UNKNOWN'), { code: 'KANATA_SQLITE_STATE_UNKNOWN' })
     }
   }
   /** @template T @param {{assertOwner?: () => void}} options

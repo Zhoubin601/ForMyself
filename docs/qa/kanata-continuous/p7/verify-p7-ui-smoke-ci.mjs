@@ -1,3 +1,4 @@
+import { p7LoadDiagnosticCodes } from '../../../../src/application/kanataP7LoadDiagnostics.js'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -345,7 +346,7 @@ try {
   const transportView = views.at(-1)
   const transport = transportView ? transportOnFailure(transportView).catch(() => null) : null
   if (diagnosticPage && !diagnosticPage.isClosed() && appHost(diagnosticPage.url())) {
-    const capture = diagnosticPage.evaluate(() => {
+    const capture = diagnosticPage.evaluate(diagnosticCodes => {
       const names = ['p7-ready', 'p7-fresh', 'blocked']
       const bootRoute = names.find(route => performance.getEntriesByName('kanata:p7:boot:' + route).length) ?? 'unrecorded'
       const lock = document.querySelector('.lock-screen')
@@ -364,12 +365,9 @@ try {
         const started = performance.getEntriesByName('protected:' + module + ':start', 'mark').length > 0
         return [module, ready ? 'ready' : started ? 'started' : 'not-started']
       }))
-      const p7LoadError = [
-        'KANATA_P7_FIRST_INSTALL_FAILED', 'KANATA_P7_FIRST_INSTALL_UNAVAILABLE',
-        'KANATA_P7_FIRST_INSTALL_STALE', 'P7_SQLITE_AUTHORITY_UNAVAILABLE',
-        'KANATA_ENTRY_IDENTITY_UNAVAILABLE', 'KANATA_P7_RUNTIME_UNAVAILABLE',
-        'P7_SQLITE_SESSION_UNAVAILABLE', 'KANATA_SQLITE_SESSION_CHANGED', 'P7_CHAT_LOAD_FAILED',
-      ].find(code => performance.getEntriesByName('kanata:p7:load-error:' + code, 'mark').length > 0)
+      const p7LoadError = performance.getEntriesByType('mark').slice().reverse()
+        .map(entry => entry.name).find(name => diagnosticCodes.some(code => name === 'kanata:p7:load-error:' + code))
+        ?.slice('kanata:p7:load-error:'.length)
       return {
         bootRoute,
         lockForm: Boolean(lock?.getClientRects().length),
@@ -391,7 +389,7 @@ try {
         unlockActionStarted: performance.getEntriesByName('unlock:action-start', 'mark').length > 0,
         unlockVerified: performance.getEntriesByName('unlock:verified', 'mark').length > 0,
       }
-    }).catch(() => null)
+    }, p7LoadDiagnosticCodes).catch(() => null)
     receipts.auth = await Promise.race([capture, pause(1000).then(() => null)])
   }
   if (transport) {

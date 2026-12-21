@@ -3100,20 +3100,33 @@ public class KanataP7CapacityOpenUiTest {
                         'KANATA_P7_FIRST_INSTALL_FAILED', 'KANATA_P7_FIRST_INSTALL_UNAVAILABLE',
                         'KANATA_P7_FIRST_INSTALL_STALE', 'P7_SQLITE_AUTHORITY_UNAVAILABLE',
                         'KANATA_ENTRY_IDENTITY_UNAVAILABLE', 'KANATA_P7_RUNTIME_UNAVAILABLE',
-                        'P7_SQLITE_SESSION_UNAVAILABLE', 'KANATA_SQLITE_SESSION_CHANGED', 'P7_CHAT_LOAD_FAILED',
-                        'P7_HANDSHAKE_TIMEOUT', 'P7_ADAPTER_IMPORT_FAILED', 'INVALID_P7_PROTECTED_RUNTIME'
+                        'P7_SQLITE_SESSION_UNAVAILABLE', 'KANATA_SQLITE_SESSION_CHANGED',
+                        'P7_CHAT_LOAD_FAILED', 'P7_HANDSHAKE_TIMEOUT',
+                        'P7_ADAPTER_IMPORT_FAILED', 'INVALID_P7_PROTECTED_RUNTIME',
+                        'KANATA_SQLITE_ADMISSION_CLOSED', 'KANATA_SQLITE_BRIDGE_FAILED',
+                        'KANATA_SQLITE_CHALLENGE_INVALID', 'KANATA_SQLITE_CLOSE_FAILED',
+                        'KANATA_SQLITE_DATABASE_ABSENT', 'KANATA_SQLITE_INCOMPLETE_CREATION',
+                        'KANATA_SQLITE_INTEGRITY_FAILED', 'KANATA_SQLITE_LEASE_REVOKED',
+                        'KANATA_SQLITE_LEGACY_PRESENT', 'KANATA_SQLITE_NOT_ACTIVATED',
+                        'KANATA_SQLITE_ROLLBACK_FAILED', 'KANATA_SQLITE_STATE_UNKNOWN',
+                        'KANATA_SQLITE_STATEMENT_DENIED', 'KANATA_SQLITE_TRANSACTION_BUSY',
+                        'KANATA_SQLITE_TRANSACTION_FAILED', 'KANATA_SQLITE_UNLOCK_FAILED',
+                        'KANATA_SCHEMA_FUTURE_VERSION', 'KANATA_SCHEMA_METADATA_INVALID',
+                        'KANATA_SCHEMA_WRONG_DATABASE', 'KANATA_SCHEMA_STRUCTURE_MISMATCH',
+                        'KANATA_SCHEMA_JOURNAL_MISMATCH', 'KANATA_SCHEMA_TIME_JOURNAL_MISMATCH',
+                        'KANATA_SCHEMA_AUDIT_CONFLICT', 'KANATA_SCHEMA_ENTITY_REGISTRY_CONFLICT',
                     ];
                     const has = mark => performance.getEntriesByName(mark, 'mark').length > 0;
                     const failure = ['passwords', 'chat'].flatMap(m =>
                         ['resolve', 'read', 'ready-check', 'post-load'].map(s => m + '-' + s))
                         .find(s => has('kanata:p7:protected-failure:' + s.replace(/-/, ':'))) ?? 'none';
-                    const code = codes.find(c => has('kanata:p7:load-error:' + c)) ?? 'none';
                     const firstInstall = ['NONCE_GENERATION_FAILED', 'NONCE_INVALID', 'STATUS_FAILED',
                         'BEGIN_FAILED', 'KDF_FAILED', 'KDF_OUTPUT_INVALID', 'COMMIT_FAILED']
                         .find(c => has('kanata:p7:first-install-failure:' + c)) ?? 'none';
                     const lastApproved = (prefix, approved) => performance.getEntriesByType('mark')
                         .map(entry => entry.name).reverse().find(name => approved.some(code => name === prefix + code))
                         ?.slice(prefix.length) ?? 'none';
+                    const code = lastApproved('kanata:p7:load-error:', codes);
                     const authority = lastApproved('kanata:p7:authority-probe:',
                         ['BRIDGE_UNAVAILABLE', 'INVALID_REPLY', 'IDENTITY_INACTIVE', 'STORE_NOT_READY', 'READY']);
                     const installStatus = lastApproved('kanata:p7:install-status:',
@@ -3133,7 +3146,7 @@ public class KanataP7CapacityOpenUiTest {
         String safe = "";
         try {
             String value = bits.get(2, TimeUnit.SECONDS);
-            if (value != null && value.matches("\\\"[01]{7}:(none|other|protected-load-failed|protected-save-failed|enrollment-rejected|enrollment-too-short|unlock-rejected|protected-auth-prompt|protected-auth-choice):(none|(passwords|chat)-(resolve|read|ready-check|post-load)):(none|KANATA_P7_FIRST_INSTALL_(FAILED|UNAVAILABLE|STALE)|P7_SQLITE_(AUTHORITY|SESSION)_UNAVAILABLE|KANATA_ENTRY_IDENTITY_UNAVAILABLE|KANATA_P7_RUNTIME_UNAVAILABLE|KANATA_SQLITE_SESSION_CHANGED|P7_CHAT_LOAD_FAILED|P7_HANDSHAKE_TIMEOUT|P7_ADAPTER_IMPORT_FAILED|INVALID_P7_PROTECTED_RUNTIME):(none|NONCE_GENERATION_FAILED|NONCE_INVALID|STATUS_FAILED|BEGIN_FAILED|KDF_FAILED|KDF_OUTPUT_INVALID|COMMIT_FAILED):(none|BRIDGE_UNAVAILABLE|INVALID_REPLY|IDENTITY_INACTIVE|STORE_NOT_READY|READY):(none|NOT_CONFIGURED|ELIGIBLE|INELIGIBLE|REJECTED)\\\"")) safe = value.substring(1, value.length() - 1);
+            if (value != null && value.matches("\\\"[01]{7}:(none|other|protected-load-failed|protected-save-failed|enrollment-rejected|enrollment-too-short|unlock-rejected|protected-auth-prompt|protected-auth-choice):(none|(passwords|chat)-(resolve|read|ready-check|post-load)):(none|KANATA_P7_FIRST_INSTALL_FAILED|KANATA_P7_FIRST_INSTALL_UNAVAILABLE|KANATA_P7_FIRST_INSTALL_STALE|P7_SQLITE_AUTHORITY_UNAVAILABLE|KANATA_ENTRY_IDENTITY_UNAVAILABLE|KANATA_P7_RUNTIME_UNAVAILABLE|P7_SQLITE_SESSION_UNAVAILABLE|KANATA_SQLITE_SESSION_CHANGED|P7_CHAT_LOAD_FAILED|P7_HANDSHAKE_TIMEOUT|P7_ADAPTER_IMPORT_FAILED|INVALID_P7_PROTECTED_RUNTIME|KANATA_SQLITE_ADMISSION_CLOSED|KANATA_SQLITE_BRIDGE_FAILED|KANATA_SQLITE_CHALLENGE_INVALID|KANATA_SQLITE_CLOSE_FAILED|KANATA_SQLITE_DATABASE_ABSENT|KANATA_SQLITE_INCOMPLETE_CREATION|KANATA_SQLITE_INTEGRITY_FAILED|KANATA_SQLITE_LEASE_REVOKED|KANATA_SQLITE_LEGACY_PRESENT|KANATA_SQLITE_NOT_ACTIVATED|KANATA_SQLITE_ROLLBACK_FAILED|KANATA_SQLITE_STATE_UNKNOWN|KANATA_SQLITE_STATEMENT_DENIED|KANATA_SQLITE_TRANSACTION_BUSY|KANATA_SQLITE_TRANSACTION_FAILED|KANATA_SQLITE_UNLOCK_FAILED|KANATA_SCHEMA_FUTURE_VERSION|KANATA_SCHEMA_METADATA_INVALID|KANATA_SCHEMA_WRONG_DATABASE|KANATA_SCHEMA_STRUCTURE_MISMATCH|KANATA_SCHEMA_JOURNAL_MISMATCH|KANATA_SCHEMA_TIME_JOURNAL_MISMATCH|KANATA_SCHEMA_AUDIT_CONFLICT|KANATA_SCHEMA_ENTITY_REGISTRY_CONFLICT):(none|NONCE_GENERATION_FAILED|NONCE_INVALID|STATUS_FAILED|BEGIN_FAILED|KDF_FAILED|KDF_OUTPUT_INVALID|COMMIT_FAILED):(none|BRIDGE_UNAVAILABLE|INVALID_REPLY|IDENTITY_INACTIVE|STORE_NOT_READY|READY):(none|NOT_CONFIGURED|ELIGIBLE|INELIGIBLE|REJECTED)\\\"")) safe = value.substring(1, value.length() - 1);
         } catch (java.util.concurrent.TimeoutException ignored) {
             // Do not obscure the original timeout.
         }

@@ -1,3 +1,4 @@
+import { classifyP7LoadError } from '../application/kanataP7LoadDiagnostics.js'
 import { protectedModules } from '../application/protectedModules.js'
 import { assertOrdinaryWriteAllowed } from '../platform/storage/restoreState.js'
 import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
@@ -130,7 +131,7 @@ export const createProtectedAccessStore = (baseRegistry = protectedModules, id =
           markAppPerformance(`kanata:p7:protected-failure:${module}:${loadStage}`)
         }
         if (module === 'chat' && p7Registry) {
-          const code = error && typeof error === 'object' && typeof error.code === 'string' && (['KANATA_ENTRY_IDENTITY_UNAVAILABLE', 'P7_HANDSHAKE_TIMEOUT', 'P7_ADAPTER_IMPORT_FAILED', 'INVALID_P7_PROTECTED_RUNTIME'].includes(error.code) || /^(KANATA_P7_|P7_SQLITE_|KANATA_SQLITE_)[A-Z0-9_]+$/.test(error.code)) ? error.code : 'P7_CHAT_LOAD_FAILED'
+          const code = classifyP7LoadError(error)
           markAppPerformance(`kanata:p7:load-error:${code}`)
           if (code === 'KANATA_P7_FIRST_INSTALL_FAILED' && typeof error?.reason === 'string'
               && /^(NONCE_GENERATION_FAILED|NONCE_INVALID|STATUS_FAILED|BEGIN_FAILED|KDF_FAILED|KDF_OUTPUT_INVALID|COMMIT_FAILED)$/.test(error.reason)) {
