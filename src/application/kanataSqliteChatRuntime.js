@@ -359,8 +359,9 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
         return { prompt, done, lifeSignature: life.signature, name: resolveKanataCharacter(data, instanceId).name, provenance }
       }
     } catch (failure) {
-      const error = /** @type {Error & {code?:string}} */ (failure)
-      throw Object.assign(new Error(error.code ?? error.message), { code: error.code ?? error.message, sourceSaved })
+      const error = /** @type {Error & {code?:string, commitUnconfirmed?:boolean}} */ (failure)
+      throw Object.assign(new Error(error.code ?? error.message), { code: error.code ?? error.message, sourceSaved,
+        commitUnconfirmed: !sourceSaved && error.commitUnconfirmed === true })
     } finally { if (controller === abort) controller = undefined }
   }
 

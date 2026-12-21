@@ -140,3 +140,31 @@ test('a native batch failure must roll back even if the caller catches it', asyn
   }), /TRANSACTION_FAILED/)
   assert.deepEqual(h.calls, ['begin', 'rollback'])
 })
+
+test('a lost Android commit callback stays unconfirmed even after failed cleanup', async () => {
+  let commits = 0
+  const h = harness({
+    async commit() { commits++; throw new Error('private transport detail') },
+    async rollback() { throw new Error('transaction no longer available') },
+  })
+  const operation = await h.driver.open(h.context, { create: false })
+  await assert.rejects(operation.transaction(tx => tx.execute('fixed write')), error => (
+    error.code === 'KANATA_SQLITE_ROLLBACK_FAILED' && error.commitUnconfirmed === true
+      && !error.message.includes('private')
+  ))
+  assert.equal(commits, 1)
+  await assert.rejects(operation.transaction(tx => tx.execute('fixed write')), /LEASE_REVOKED/)
+  assert.equal(commits, 1)
+})
+
+test('an explicitly rejected Android commit is not labeled unconfirmed', async () => {
+  const h = harness({
+    async commit() {
+      throw Object.assign(new Error('rolled back'), { code: 'KANATA_SQLITE_TRANSACTION_FAILED' })
+    },
+  })
+  const operation = await h.driver.open(h.context, { create: false })
+  await assert.rejects(operation.transaction(tx => tx.execute('fixed write')), error => (
+    error.code === 'KANATA_SQLITE_TRANSACTION_FAILED' && error.commitUnconfirmed !== true
+  ))
+})

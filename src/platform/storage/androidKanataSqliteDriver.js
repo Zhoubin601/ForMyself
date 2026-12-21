@@ -80,6 +80,7 @@ export function createAndroidKanataSqliteDriver({
       let command
       let live = true
       let failed = false
+      let commitUnconfirmed = false
       /** @type {Promise<unknown> | undefined} */
       let inFlight
       /** @template T @param {() => Promise<T>} run @returns {Promise<T>} */
@@ -138,10 +139,14 @@ export function createAndroidKanataSqliteDriver({
         catch (error) {
           // Native COMMIT owns its rollback once it has accepted the transaction.
           if (/** @type {{rollbackFailed?: boolean}} */ (error)?.rollbackFailed) poisoned = true
-          if (/** @type {{code?: string}} */ (error)?.code === 'KANATA_SQLITE_TRANSACTION_FAILED') command = undefined
+          const code = /** @type {{code?: string}} */ (error)?.code
+          if (code === 'KANATA_SQLITE_TRANSACTION_FAILED') command = undefined
+          commitUnconfirmed = code === 'KANATA_SQLITE_BRIDGE_FAILED' || code === 'KANATA_SQLITE_ROLLBACK_FAILED'
           throw error
         }
         command = undefined
+        // The commit may already be durable even if the requesting session becomes stale before delivery.
+        commitUnconfirmed = true
         current()
         return result
       } catch (error) {
@@ -153,9 +158,14 @@ export function createAndroidKanataSqliteDriver({
             if (/** @type {{code?: string}} */ (rollbackError)?.code !== 'KANATA_SQLITE_LEASE_REVOKED') {
               poisoned = true
               await release().catch(() => {})
-              throw sqliteError('KANATA_SQLITE_ROLLBACK_FAILED')
+              throw Object.assign(sqliteError('KANATA_SQLITE_ROLLBACK_FAILED'), { commitUnconfirmed })
             }
           }
+        }
+        if (commitUnconfirmed) {
+          const code = /** @type {{code?: string}} */ (error)?.code
+          throw Object.assign(sqliteError(code && nativeCodes.has(code) ? code : 'KANATA_SQLITE_BRIDGE_FAILED'),
+            { commitUnconfirmed: true })
         }
         throw error
       } finally { busy = false }

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 
 const MAX_UTF16_LENGTH = 4000
 const GENERIC_SEND_ERROR = '发送失败，请稍后重试。'
+const UNCONFIRMED_ERROR = '发送结果未确认。请先重新打开会话，检查消息是否已保存，不要重复发送。'
 const LENGTH_ERROR = '消息内容不能超过 4000 个字符。'
 
 
@@ -20,6 +21,7 @@ const errorId = `kanata-p7-send-error-${instanceId}`
 
 const draft = ref('')
 const pending = ref(false)
+const awaitingReadback = ref(false)
 const errorMessage = ref('')
 
 let generation = 0
@@ -31,6 +33,7 @@ const canCancel = computed(() => pending.value && hasCancelHandler.value)
 const canSubmit = computed(() => (
   props.enabled
   && !pending.value
+  && !awaitingReadback.value
   && trimmedDraft.value.length > 0
   && draft.value.length <= MAX_UTF16_LENGTH
 ))
@@ -38,6 +41,7 @@ const canSubmit = computed(() => (
 function resetState() {
   generation++
   pending.value = false
+  awaitingReadback.value = false
   draft.value = ''
   errorMessage.value = ''
 }
@@ -52,7 +56,7 @@ onBeforeUnmount(() => {
 })
 
 async function handleSubmit() {
-  if (!props.enabled || pending.value || typeof props.onSend !== 'function') return
+  if (!props.enabled || pending.value || awaitingReadback.value || typeof props.onSend !== 'function') return
   if (draft.value.length > MAX_UTF16_LENGTH) {
     errorMessage.value = LENGTH_ERROR
     return
@@ -77,9 +81,11 @@ async function handleSubmit() {
     if (draft.value === sentDraft) {
       draft.value = ''
     }
-  } catch {
+  } catch (error) {
     if (isCurrentAttempt()) {
-      errorMessage.value = GENERIC_SEND_ERROR
+      awaitingReadback.value = error?.commitUnconfirmed === true
+        || error?.message === 'P7_NATIVE_CHAT_SEND_UNCONFIRMED'
+      errorMessage.value = awaitingReadback.value ? UNCONFIRMED_ERROR : GENERIC_SEND_ERROR
     }
   } finally {
     if (isCurrentAttempt()) {

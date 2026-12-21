@@ -198,9 +198,11 @@ export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridg
         assertLeased()
         return { value }
       } catch (error) {
-        const code = /** @type {{code?:string}} */ (error)?.code
+        const failure = /** @type {{code?:string, commitUnconfirmed?:boolean}} */ (error)
+        const code = failure?.code
         if (generation.value === requestedGeneration && (code === 'KANATA_SQLITE_LEASE_REVOKED' || code === 'KANATA_SQLITE_ROLLBACK_FAILED')) {
-          await release()
+          if (failure?.commitUnconfirmed === true) await release().catch(() => {})
+          else await release()
         }
         if (error instanceof KanataSchemaError && (restoreState.blocked || restoreState.busy)) {
           throw new Error('KANATA_SQLITE_STATE_UNKNOWN')
