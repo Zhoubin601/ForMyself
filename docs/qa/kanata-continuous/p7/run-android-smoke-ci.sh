@@ -307,7 +307,7 @@ elif [[ "$mode" == --native-settings-rotation ]]; then
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=SETTINGS_ROTATION_NATIVE_DIALOG_CATEGORY_ONLY_VERIFIED_FENCED' "$art/$name.txt"
 elif [[ "$mode" == --native-reauth ]]; then
   name='KanataP7CapacityOpenUiTest#observesLiveCapacityAndVerifiesSnapshotDuringSend'
-  run_instrumentation "$name" 1
+  run_instrumentation "$name" 1 -e p7ColdChat true
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=FIRST_INSTALL_VERIFIED_EXISTING_LOCK_INODE_RETAINED' "$art/$name.txt"
   # These are separate assertions: a green wrapper alone is not proof of the Settings flow.
   for marker in RESTORE_REVIEW_REAUTH_EXACT_MESSAGE_READBACK \
@@ -323,6 +323,11 @@ elif [[ "$mode" == --native-reauth ]]; then
       SETTINGS_RESTORE_OWNED_FIXTURE_STAGED_NO_COMMIT; do
     grep -Fxq "INSTRUMENTATION_STATUS: p7_replay_stage=$marker" "$art/$name.txt"
   done
+  grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_COMMITTED_CHAT_COLD_CHECKPOINT' "$art/$name.txt"
+  require_isolated_process_exit
+  name='KanataP7CapacityOpenUiTest#freshProcessAuthenticatesAndReadsBothCommittedChatMessages'
+  run_instrumentation "$name" 1 -e p7ColdChat true
+  grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_COLD_WORKER_AUTH_TYPED_CHAT_READBACK_VERIFIED' "$art/$name.txt"
   # Each drain permanently fences its isolated process. Only the exact p7qa app on
   # the checked emulator was installed above; never touch another app or device.
   for test in drainsBothLiveWriterGatesOnlyAfterReauthentication stoppingActivityDuringDrainRefusesCompletionWithoutChangingReady; do

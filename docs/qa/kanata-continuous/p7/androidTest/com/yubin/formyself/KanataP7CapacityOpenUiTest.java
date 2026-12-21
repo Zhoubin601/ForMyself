@@ -31,6 +31,60 @@ public class KanataP7CapacityOpenUiTest {
         exerciseLiveApp(false, false, false, false);
     }
 
+    private static final String CHAT_COLD_CHECKPOINT = "p7-chat-preview-cold-test";
+
+    private static boolean requiresChatColdCheckpoint() {
+        return "true".equals(InstrumentationRegistry.getArguments().getString("p7ColdChat"));
+    }
+
+    @Test public void freshProcessAuthenticatesAndReadsBothCommittedChatMessages() throws Exception {
+        var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals(PACKAGE, context.getPackageName());
+        assertEquals(34, Build.VERSION.SDK_INT);
+        assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        assertTrue(requiresChatColdCheckpoint());
+        var checkpoint = new java.io.File(context.getCacheDir(), CHAT_COLD_CHECKPOINT);
+        try (var input = new java.io.DataInputStream(new java.io.FileInputStream(checkpoint))) {
+            assertNotEquals(input.readInt(), android.os.Process.myPid());
+            String generation = input.readUTF(), digest = input.readUTF();
+            assertEquals(-1, input.read());
+            var root = KanataDurableTxControl.effectiveControlRoot(context);
+            var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+            var faults = KanataDurableTxControl.FaultInjector.NONE;
+            var before = KanataDurableTxControl.probe(context, root, keys, faults);
+            assertEquals("READY", before.recoveryAction);
+            assertEquals(generation, before.headRecord.activeGenerationId);
+            assertEquals(digest, before.headRecord.recordDigest);
+            try (var scenario = ActivityScenario.launch(MainActivity.class)) {
+                awaitReadiness(scenario, "cold chat routes to the existing store", """
+                    return performance.getEntriesByName('kanata:p7:boot:p7-ready', 'mark').length > 0
+                        && !performance.getEntriesByName('kanata:p7:boot:p7-fresh', 'mark').length;
+                    """);
+                openKanataFromRestoreSettings(scenario, COLD_FIXTURE_PASSWORD, "fresh chat process");
+                var host = new AtomicReference<MainActivity>();
+                var worker = new AtomicReference<KanataSqlitePlugin>();
+                scenario.onActivity(activity -> {
+                    host.set(activity);
+                    var handle = activity.getBridge().getPlugin("KanataSqlite");
+                    assertNotNull(handle);
+                    worker.set((KanataSqlitePlugin) handle.getInstance());
+                });
+                var request = fixtureChatPreviewRequest();
+                assertNull(worker.get().observeP7SyntheticChatPreview(host.get(), null, request)
+                        .get(5, TimeUnit.SECONDS));
+                var auth = verifyFixtureChatAuth(host.get(), COLD_FIXTURE_PASSWORD);
+                assertTwoChatPreviewMessages(request,
+                        worker.get().observeP7SyntheticChatPreview(host.get(), auth, request).get(5, TimeUnit.SECONDS));
+                assertEquals(Integer.valueOf(2), worker.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
+                var after = KanataDurableTxControl.probe(context, root, keys, faults);
+                assertEquals("READY", after.recoveryAction);
+                assertEquals(generation, after.headRecord.activeGenerationId);
+                assertEquals(digest, after.headRecord.recordDigest);
+                runReplayStage("P7_COLD_WORKER_AUTH_TYPED_CHAT_READBACK_VERIFIED");
+            }
+        }
+    }
+
     @Test public void drainsBothLiveWriterGatesOnlyAfterReauthentication() throws Exception {
         exerciseLiveApp(true, false, false, false);
     }
@@ -1480,7 +1534,7 @@ public class KanataP7CapacityOpenUiTest {
             // The Android accessibility action + physical Enter did not reach the home UI
             // in CI. Drive the same bundled Vue form and buttons inside this exact WebView
             // instead. No direct API unlock, credentials from disk, DOM dump or test bridge.
-            String password = coldCheckpoint ? COLD_FIXTURE_PASSWORD
+            String password = (coldCheckpoint || requiresChatColdCheckpoint()) ? COLD_FIXTURE_PASSWORD
                 : "Synthetic-P7-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
             if (preserveExistingEnrollmentLock) {
                 scenario.onActivity(activity -> {
@@ -1976,14 +2030,7 @@ public class KanataP7CapacityOpenUiTest {
         runReplayStage("P7_LIVE_WORKER_CHAT_NO_NATIVE_AUTH_REFUSED");
         var auth = verifyFixtureChatAuth(host, password);
         var preview = plugin.observeP7SyntheticChatPreview(host, auth, read).get(5, TimeUnit.SECONDS);
-        assertNotNull("The existing live QA worker produced a bounded native chat reply", preview);
-        var previewData = (java.util.Map<?, ?>) preview.get("data");
-        assertEquals(world, previewData.get("worldId"));
-        assertEquals(conversation, previewData.get("conversationId"));
-        var rows = (java.util.List<?>) previewData.get("messages");
-        assertEquals(2, rows.size());
-        assertEquals("P7 synthetic send after resume", ((java.util.Map<?, ?>) rows.get(0)).get("text"));
-        assertEquals("P7 synthetic WAL snapshot proof", ((java.util.Map<?, ?>) rows.get(1)).get("text"));
+        assertTwoChatPreviewMessages(read, preview);
         var other = KanataP7NativeChatCommand.parse(java.util.Map.of("type", "readConversation",
                 "worldId", "p7-nonexistent-fixture-world", "conversationId", conversation));
         var empty = plugin.observeP7SyntheticChatPreview(host, auth, other).get(5, TimeUnit.SECONDS);
@@ -1993,6 +2040,36 @@ public class KanataP7CapacityOpenUiTest {
         assertNull("Successful resumed write must not reactivate the old owner",
                 plugin.recheckP7HostRestoreReviewOwner(host, revoked).get(5, TimeUnit.SECONDS));
         runReplayStage("RESTORE_REVIEW_RESUMED_ORDINARY_WRITE_VERIFIED");
+        if (requiresChatColdCheckpoint()) {
+            var context = host.getApplicationContext();
+            var root = KanataDurableTxControl.effectiveControlRoot(context);
+            var state = KanataDurableTxControl.probe(context, root,
+                    KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE, KanataDurableTxControl.FaultInjector.NONE);
+            assertEquals("READY", state.recoveryAction);
+            var checkpoint = new java.io.File(context.getCacheDir(), CHAT_COLD_CHECKPOINT);
+            assertTrue(checkpoint.createNewFile());
+            try (var stream = new java.io.FileOutputStream(checkpoint);
+                    var out = new java.io.DataOutputStream(stream)) {
+                out.writeInt(android.os.Process.myPid());
+                out.writeUTF(state.headRecord.activeGenerationId);
+                out.writeUTF(state.headRecord.recordDigest);
+                out.flush();
+                stream.getFD().sync();
+            }
+            runReplayStage("P7_COMMITTED_CHAT_COLD_CHECKPOINT");
+        }
+    }
+
+    private static void assertTwoChatPreviewMessages(KanataP7NativeChatCommand.Request read,
+            java.util.Map<String, Object> preview) {
+        assertNotNull("The existing live QA worker produced a bounded native chat reply", preview);
+        var previewData = (java.util.Map<?, ?>) preview.get("data");
+        assertEquals(read.worldId(), previewData.get("worldId"));
+        assertEquals(read.conversationId(), previewData.get("conversationId"));
+        var rows = (java.util.List<?>) previewData.get("messages");
+        assertEquals(2, rows.size());
+        assertEquals("P7 synthetic send after resume", ((java.util.Map<?, ?>) rows.get(0)).get("text"));
+        assertEquals("P7 synthetic WAL snapshot proof", ((java.util.Map<?, ?>) rows.get(1)).get("text"));
     }
 
     private static KanataP7PersistedAuthProbe.VerifiedSlotObservation verifyFixtureChatAuth(
