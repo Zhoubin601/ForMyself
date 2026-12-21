@@ -73,3 +73,18 @@ test('SQLite character truncation alone does not satisfy a UTF-16 renderer reply
   assert.equal(await adapter.adopt('chat'), true)
   await assert.rejects(adapter.execute('chat', request), /P7_NATIVE_CHAT_UNAVAILABLE/)
 })
+
+test('renderer preserves explicit native truncation and omitted-row indications', async () => {
+  const data = { ...scope, hasMore: true, messages: [{
+    id: 'one', role: 'user', text: '😀'.repeat(2048), truncated: true,
+  }] }
+  const adapter = createKanataP7NativeChatSession({
+    async adopt() { return { state: 'READY', lease: 'fixture', revision: 1 } },
+    async execute() { return { state: 'OK', data } },
+  })
+  adapter.resume()
+  assert.equal(await adapter.adopt('chat'), true)
+  assert.deepEqual(await adapter.execute('chat', request), data)
+  data.messages[0].truncated = false
+  await assert.rejects(adapter.execute('chat', request), /P7_NATIVE_CHAT_UNAVAILABLE/)
+})

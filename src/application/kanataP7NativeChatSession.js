@@ -51,21 +51,23 @@ function resultForCommand(command, data) {
       || data.conversationId !== command.conversationId || !bounded(data.messageId, 128)) throw unavailable()
     return { worldId: command.worldId, conversationId: command.conversationId, messageId: data.messageId }
   }
-  if (!exact(data, 'conversationId,messages,worldId') || data.worldId !== command.worldId
+  const partial = exact(data, 'conversationId,hasMore,messages,worldId') && data.hasMore === true
+  if ((!partial && !exact(data, 'conversationId,messages,worldId')) || data.worldId !== command.worldId
     || data.conversationId !== command.conversationId || !Array.isArray(data.messages)
     || data.messages.length > 50) throw unavailable()
   // This first command returns only a bounded preview, not full transcript metadata
   // or secrets. Native still has to enforce both scope IDs and its output schema.
   let units = 0
   const messages = Array.from(data.messages, row => {
-    if (!exact(row, 'id,role,text') || !bounded(row.id, 128)
+    const truncated = exact(row, 'id,role,text,truncated') && row.truncated === true
+    if ((!truncated && !exact(row, 'id,role,text')) || !bounded(row.id, 128)
       || (row.role !== 'user' && row.role !== 'assistant') || typeof row.text !== 'string'
       || row.text.length > 4096) throw unavailable()
     units += row.text.length
     if (units > 65536) throw unavailable()
-    return { id: row.id, role: row.role, text: row.text }
+    return { id: row.id, role: row.role, text: row.text, ...(truncated && { truncated: true }) }
   })
-  return { worldId: command.worldId, conversationId: command.conversationId, messages }
+  return { worldId: command.worldId, conversationId: command.conversationId, messages, ...(partial && { hasMore: true }) }
 }
 
 /**

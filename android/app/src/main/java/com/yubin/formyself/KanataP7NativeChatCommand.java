@@ -32,7 +32,7 @@ final class KanataP7NativeChatCommand {
         return new Request(read ? Kind.READ_CONVERSATION : Kind.SEND_MESSAGE, world, conversation, text);
     }
 
-    private static String requireText(Object value, int maxUnits) {
+    static String requireText(Object value, int maxUnits) {
         if (!(value instanceof String text) || text.isEmpty() || text.length() > maxUnits) throw invalid();
         // Match the renderer's blank check without trimming or rewriting a scope ID.
         for (int i = 0; i < text.length(); i++) {
