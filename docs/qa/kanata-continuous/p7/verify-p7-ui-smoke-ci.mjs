@@ -1,4 +1,4 @@
-import { p7LoadDiagnosticCodes } from '../../../../src/application/kanataP7LoadDiagnostics.js'
+import { p7LoadBridgeStages, p7LoadDiagnosticCodes } from '../../../../src/application/kanataP7LoadDiagnostics.js'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -346,7 +346,7 @@ try {
   const transportView = views.at(-1)
   const transport = transportView ? transportOnFailure(transportView).catch(() => null) : null
   if (diagnosticPage && !diagnosticPage.isClosed() && appHost(diagnosticPage.url())) {
-    const capture = diagnosticPage.evaluate(diagnosticCodes => {
+    const capture = diagnosticPage.evaluate(({ diagnosticCodes, bridgeStages }) => {
       const names = ['p7-ready', 'p7-fresh', 'blocked']
       const bootRoute = names.find(route => performance.getEntriesByName('kanata:p7:boot:' + route).length) ?? 'unrecorded'
       const lock = document.querySelector('.lock-screen')
@@ -368,6 +368,9 @@ try {
       const p7LoadError = performance.getEntriesByType('mark').slice().reverse()
         .map(entry => entry.name).find(name => diagnosticCodes.some(code => name === 'kanata:p7:load-error:' + code))
         ?.slice('kanata:p7:load-error:'.length)
+      const p7LoadBridgeStage = performance.getEntriesByType('mark').slice().reverse()
+        .map(entry => entry.name).find(name => [...bridgeStages, 'none'].some(stage => name === 'kanata:p7:load-bridge-stage:' + stage))
+        ?.slice('kanata:p7:load-bridge-stage:'.length)
       return {
         bootRoute,
         lockForm: Boolean(lock?.getClientRects().length),
@@ -381,6 +384,7 @@ try {
           dialog.querySelector('h2')?.textContent?.trim()) ?? 'other'))],
         protectedLoad,
         p7LoadError: p7LoadError ?? null,
+        p7LoadBridgeStage: p7LoadBridgeStage === 'none' ? null : p7LoadBridgeStage ?? null,
         firstInstallStarted: performance.getEntriesByName('kanata:p7:first-install:start', 'mark').length > 0,
         firstInstallReturned: performance.getEntriesByName('kanata:p7:first-install:returned', 'mark').length > 0,
         passwordRejection: Boolean(document.body?.textContent?.includes('密码验证未通过')),
@@ -389,7 +393,7 @@ try {
         unlockActionStarted: performance.getEntriesByName('unlock:action-start', 'mark').length > 0,
         unlockVerified: performance.getEntriesByName('unlock:verified', 'mark').length > 0,
       }
-    }, p7LoadDiagnosticCodes).catch(() => null)
+    }, { diagnosticCodes: p7LoadDiagnosticCodes, bridgeStages: p7LoadBridgeStages }).catch(() => null)
     receipts.auth = await Promise.race([capture, pause(1000).then(() => null)])
   }
   if (transport) {

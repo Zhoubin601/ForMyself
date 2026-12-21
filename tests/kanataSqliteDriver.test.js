@@ -202,3 +202,23 @@ test('independent SQLite readback distinguishes committed data from its lost And
       [{ id: 'msg-one', content: 'durable synthetic message' }])
   } finally { readback.close() }
 })
+
+test('protected open and health retain only a fixed bridge stage and reviewed native refusal code', async () => {
+  for (const [method, stage, provided, expected] of [
+    ['prepare', 'prepare', 'KANATA_SQLITE_PREFERENCES_BACKUP_PRESENT', 'KANATA_SQLITE_PREFERENCES_BACKUP_PRESENT'],
+    ['unlock', 'unlock', 'KANATA_SQLITE_LEGACY_OR_ROTATION_PENDING', 'KANATA_SQLITE_LEGACY_OR_ROTATION_PENDING'],
+    ['completeOpen', 'complete-open', 'UNKNOWN_PRIVATE_CODE', 'KANATA_SQLITE_BRIDGE_FAILED'],
+    ['health', 'health', undefined, 'KANATA_SQLITE_BRIDGE_FAILED'],
+  ]) {
+    const h = harness({
+      async [method]() { throw Object.assign(Error('private bridge diagnostic'), { code: provided }) },
+    })
+    const work = method === 'health'
+      ? h.driver.open(h.context, { create: false }).then(op => op.health())
+      : h.driver.open(h.context, { create: false })
+    await assert.rejects(work, failure => (
+      failure.code === expected && failure.message === expected
+      && failure.bridgeStage === stage && failure.cause === undefined
+    ))
+  }
+})

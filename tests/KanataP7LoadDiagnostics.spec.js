@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyP7LoadError } from '../src/application/kanataP7LoadDiagnostics.js'
+import { classifyP7LoadBridgeStage, classifyP7LoadError } from '../src/application/kanataP7LoadDiagnostics.js'
 
 describe('P7 protected read failure diagnostic', () => {
   it.each([
@@ -10,6 +10,10 @@ describe('P7 protected read failure diagnostic', () => {
     'KANATA_SCHEMA_STRUCTURE_MISMATCH',
   ])('retains the fixed %s category', code => {
     expect(classifyP7LoadError(Object.assign(new Error('omitted detail'), { code }))).toBe(code)
+  })
+  it('accepts only fixed bridge phases', () => {
+    expect(classifyP7LoadBridgeStage({ bridgeStage: 'prepare' })).toBe('prepare')
+    expect(classifyP7LoadBridgeStage({ bridgeStage: 'private arbitrary stage' })).toBeNull()
   })
   it('does not report unknown codes or inspect exception messages', () => {
     expect(classifyP7LoadError({ code: 'KANATA_SQLITE_UNRECOGNIZED', message: 'private detail' })).toBe('P7_CHAT_LOAD_FAILED')

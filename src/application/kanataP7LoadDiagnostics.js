@@ -24,3 +24,10 @@ export function classifyP7LoadError(error) {
   const code = error && typeof error === 'object' ? error.code : undefined
   return p7LoadDiagnosticCodes.includes(code) ? code : 'P7_CHAT_LOAD_FAILED'
 }
+
+export const p7LoadBridgeStages = Object.freeze(['prepare', 'unlock', 'complete-open', 'health'])
+
+export function classifyP7LoadBridgeStage(error) {
+  const stage = error && typeof error === 'object' ? error.bridgeStage : undefined
+  return p7LoadBridgeStages.includes(stage) ? stage : null
+}

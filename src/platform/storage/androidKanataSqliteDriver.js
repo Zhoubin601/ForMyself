@@ -16,6 +16,7 @@ const nativeCodes = new Set([
   'UNLOCK_FAILED', 'CHALLENGE_INVALID', 'LEASE_REVOKED', 'TRANSACTION_BUSY',
   'TRANSACTION_FAILED', 'ROLLBACK_FAILED', 'CLOSE_FAILED', 'INTEGRITY_FAILED',
   'STATEMENT_DENIED', 'DATABASE_ABSENT', 'ADMISSION_CLOSED',
+  'PREFERENCES_BACKUP_PRESENT', 'LEGACY_OR_ROTATION_PENDING',
 ].map(code => 'KANATA_SQLITE_' + code))
 for (const code of ['FUTURE_VERSION', 'METADATA_INVALID', 'WRONG_DATABASE', 'STRUCTURE_MISMATCH',
   'JOURNAL_MISMATCH', 'TIME_JOURNAL_MISMATCH', 'AUDIT_CONFLICT', 'ENTITY_REGISTRY_CONFLICT']) {
@@ -27,12 +28,13 @@ function sqliteError(code) {
   return Object.assign(new Error(code), { code, rollbackFailed: /_(ROLLBACK|CLOSE)_FAILED$/.test(code) })
 }
 
-/** @template T @param {Promise<T>} request @returns {Promise<T>} */
-async function native(request) {
+/** @template T @param {Promise<T>} request @param {'prepare'|'unlock'|'complete-open'|'health'} [bridgeStage] @returns {Promise<T>} */
+async function native(request, bridgeStage) {
   try { return await request }
   catch (error) {
     const code = /** @type {{code?: string} | null} */ (error)?.code
-    throw sqliteError(code && nativeCodes.has(code) ? code : 'KANATA_SQLITE_BRIDGE_FAILED')
+    const safe = sqliteError(code && nativeCodes.has(code) ? code : 'KANATA_SQLITE_BRIDGE_FAILED')
+    throw bridgeStage ? Object.assign(safe, { bridgeStage }) : safe
   }
 }
 
@@ -183,7 +185,7 @@ export function createAndroidKanataSqliteDriver({
       async health() {
         current()
         if (busy) throw sqliteError('KANATA_SQLITE_TRANSACTION_BUSY')
-        const result = await native(bridge.health(owner))
+        const result = await native(bridge.health(owner), 'health')
         current()
         return result
       },
@@ -204,7 +206,7 @@ export function createAndroidKanataSqliteDriver({
         await closing
         current()
         const owner = { sessionRevision: context.sessionRevision, ownerGeneration: context.ownerGeneration }
-        const { token, salt } = await native(bridge.prepare({ ...owner, create }))
+        const { token, salt } = await native(bridge.prepare({ ...owner, create }), 'prepare')
         current()
         const bytes = await context.deriveKey(salt)
         /** @type {string} */
@@ -213,14 +215,14 @@ export function createAndroidKanataSqliteDriver({
           current()
           if (bytes.length !== 32) throw sqliteError('KANATA_SQLITE_UNLOCK_FAILED')
           const kek = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
-          ;({ lease } = await native(bridge.unlock({ ...owner, token, kek })))
+          ;({ lease } = await native(bridge.unlock({ ...owner, token, kek }), 'unlock'))
         } finally { bytes.fill(0) }
         current()
         let ready = false
         const bound = operation(context.assertCurrent, opened, { ...owner, lease }, () => ready)
         await initialize(bound)
         current()
-        await native(bridge.completeOpen({ ...owner, lease }))
+        await native(bridge.completeOpen({ ...owner, lease }), 'complete-open')
         current()
         ready = true
         return bound

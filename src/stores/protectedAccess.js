@@ -1,4 +1,4 @@
-import { classifyP7LoadError } from '../application/kanataP7LoadDiagnostics.js'
+import { classifyP7LoadBridgeStage, classifyP7LoadError } from '../application/kanataP7LoadDiagnostics.js'
 import { protectedModules } from '../application/protectedModules.js'
 import { assertOrdinaryWriteAllowed } from '../platform/storage/restoreState.js'
 import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
@@ -132,7 +132,9 @@ export const createProtectedAccessStore = (baseRegistry = protectedModules, id =
         }
         if (module === 'chat' && p7Registry) {
           const code = classifyP7LoadError(error)
+          const bridgeStage = classifyP7LoadBridgeStage(error)
           markAppPerformance(`kanata:p7:load-error:${code}`)
+          markAppPerformance(`kanata:p7:load-bridge-stage:${bridgeStage ?? 'none'}`)
           if (code === 'KANATA_P7_FIRST_INSTALL_FAILED' && typeof error?.reason === 'string'
               && /^(NONCE_GENERATION_FAILED|NONCE_INVALID|STATUS_FAILED|BEGIN_FAILED|KDF_FAILED|KDF_OUTPUT_INVALID|COMMIT_FAILED)$/.test(error.reason)) {
             markAppPerformance(`kanata:p7:first-install-failure:${error.reason}`)
