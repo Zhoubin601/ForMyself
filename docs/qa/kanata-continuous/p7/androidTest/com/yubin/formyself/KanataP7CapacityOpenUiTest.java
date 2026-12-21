@@ -1912,10 +1912,11 @@ public class KanataP7CapacityOpenUiTest {
             return true;
             """);
         var previewRequest = fixtureChatPreviewRequest();
+        var previewAuth = verifyFixtureChatAuth(sameHost, password);
         scenario.moveToState(Lifecycle.State.CREATED);
         assertNull(samePlugin.recheckP7HostRestoreReviewOwner(sameHost, before).get(5, TimeUnit.SECONDS));
         assertNull("A backgrounded host cannot obtain a native chat preview",
-                samePlugin.observeP7SyntheticChatPreview(previewRequest).get(5, TimeUnit.SECONDS));
+                samePlugin.observeP7SyntheticChatPreview(sameHost, previewAuth, previewRequest).get(5, TimeUnit.SECONDS));
         runReplayStage("P7_LIVE_WORKER_CHAT_BACKGROUND_REFUSED");
         scenario.moveToState(Lifecycle.State.RESUMED);
         scenario.onActivity(activity -> org.junit.Assert.assertSame(sameHost, activity));
@@ -1970,7 +1971,11 @@ public class KanataP7CapacityOpenUiTest {
         assertEquals(Integer.valueOf(2), plugin.observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
         var read = fixtureChatPreviewRequest();
         String world = read.worldId(), conversation = read.conversationId();
-        var preview = plugin.observeP7SyntheticChatPreview(read).get(5, TimeUnit.SECONDS);
+        assertNull("A live worker alone is not a native persisted-Auth observation",
+                plugin.observeP7SyntheticChatPreview(host, null, read).get(5, TimeUnit.SECONDS));
+        runReplayStage("P7_LIVE_WORKER_CHAT_NO_NATIVE_AUTH_REFUSED");
+        var auth = verifyFixtureChatAuth(host, password);
+        var preview = plugin.observeP7SyntheticChatPreview(host, auth, read).get(5, TimeUnit.SECONDS);
         assertNotNull("The existing live QA worker produced a bounded native chat reply", preview);
         var previewData = (java.util.Map<?, ?>) preview.get("data");
         assertEquals(world, previewData.get("worldId"));
@@ -1981,13 +1986,25 @@ public class KanataP7CapacityOpenUiTest {
         assertEquals("P7 synthetic WAL snapshot proof", ((java.util.Map<?, ?>) rows.get(1)).get("text"));
         var other = KanataP7NativeChatCommand.parse(java.util.Map.of("type", "readConversation",
                 "worldId", "p7-nonexistent-fixture-world", "conversationId", conversation));
-        var empty = plugin.observeP7SyntheticChatPreview(other).get(5, TimeUnit.SECONDS);
+        var empty = plugin.observeP7SyntheticChatPreview(host, auth, other).get(5, TimeUnit.SECONDS);
         assertNotNull(empty);
         assertEquals(java.util.List.of(), ((java.util.Map<?, ?>) empty.get("data")).get("messages"));
         runReplayStage("P7_LIVE_WORKER_TYPED_CHAT_READBACK_VERIFIED");
         assertNull("Successful resumed write must not reactivate the old owner",
                 plugin.recheckP7HostRestoreReviewOwner(host, revoked).get(5, TimeUnit.SECONDS));
         runReplayStage("RESTORE_REVIEW_RESUMED_ORDINARY_WRITE_VERIFIED");
+    }
+
+    private static KanataP7PersistedAuthProbe.VerifiedSlotObservation verifyFixtureChatAuth(
+            MainActivity host, String password) {
+        char[] input = password.toCharArray();
+        try {
+            var auth = KanataP7PersistedAuthProbe.observeVerifiedSlot(host, input);
+            assertNotNull("The persisted Auth slot was independently verified on the native side", auth);
+            return auth;
+        } finally {
+            java.util.Arrays.fill(input, (char) 0);
+        }
     }
 
     private static KanataP7NativeChatCommand.Request fixtureChatPreviewRequest() throws Exception {

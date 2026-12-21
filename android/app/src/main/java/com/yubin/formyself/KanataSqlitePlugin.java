@@ -2162,11 +2162,19 @@ public final class KanataSqlitePlugin extends Plugin {
     /**
      * Exact .p7qa instrumentation only, not a bridge or authorization. Observe
      * the live worker using the existing catalog's recent-transcript statement.
+     * The native caller must independently verify the persisted Auth slot.
+     * This does not bind a reusable Auth session, sign in, or authorize writes.
      * No SQL or statement ID can be supplied by the caller.
      */
-    Future<Map<String, Object>> observeP7SyntheticChatPreview(KanataP7NativeChatCommand.Request request) {
+    Future<Map<String, Object>> observeP7SyntheticChatPreview(MainActivity host,
+            KanataP7PersistedAuthProbe.VerifiedSlotObservation auth,
+            KanataP7NativeChatCommand.Request request) {
+        if (auth == null || !p7WorkerHostCurrent(host)) return CompletableFuture.completedFuture(null);
+        long requestedLifecycle = p7HostLifecycle.get();
         return this.<Map<String, Object>>observeP7Readiness(null, (unused, source, retainedKey) -> {
             try {
+                require(p7HostLifecycle.get() == requestedLifecycle && p7WorkerHostCurrent(host)
+                        && auth.stillCurrentFor(host), "P7_PREVIEW_REFUSED");
                 require(request != null && request.kind() == KanataP7NativeChatCommand.Kind.READ_CONVERSATION,
                         "P7_PREVIEW_REFUSED");
                 var checked = KanataP7NativeChatCommand.parse(Map.of("type", "readConversation",
@@ -2193,7 +2201,10 @@ public final class KanataSqlitePlugin extends Plugin {
                                 !redacted && cursor.getInt(clipped) != 0));
                     }
                 }
-                return KanataP7NativeChatReadReply.project(checked, rows);
+                var projected = KanataP7NativeChatReadReply.project(checked, rows);
+                require(auth.stillCurrentFor(host) && p7WorkerHostCurrent(host)
+                        && p7HostLifecycle.get() == requestedLifecycle, "P7_PREVIEW_REFUSED");
+                return projected;
             } catch (Exception refused) {
                 return null;
             }
