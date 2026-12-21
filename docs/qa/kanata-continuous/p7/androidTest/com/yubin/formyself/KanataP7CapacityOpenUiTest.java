@@ -567,19 +567,23 @@ public class KanataP7CapacityOpenUiTest {
             var lease = KanataDurableTxControl.issueRecoveryCapability(context, root, gate.txnId,
                     "kanata-sqlite", KanataDurableTxControl.OP_EXCLUSIVE_TX_WRITE, gate.activeGenerationId,
                     gate.ownerId, gate.epoch, 30000L, keys);
+            runReplayStage("UNPUBLISHED_CAPABILITY_ISSUED");
             String auth = "1".repeat(64);
             String vault = "2".repeat(64);
             var stale = new KanataDurableTxControl.RotationHeadBinding(gate.txnId, gate.ownerId, gate.epoch,
                     gate.sequence + 1L, gate.recordDigest);
             assertThrows(KanataDurableTxControl.TxControlException.class,
                     () -> KanataP7UnpublishedRotationSummary.seal(context, lease, stale, proof, auth, vault, keys));
+            runReplayStage("UNPUBLISHED_STALE_REFUSED");
             var sealed = KanataP7UnpublishedRotationSummary.seal(context, lease, expected, proof, auth, vault, keys);
+            runReplayStage("UNPUBLISHED_SUMMARY_SEALED");
             assertTrue(KanataP7UnpublishedRotationSummary.matches(
                     context, lease, expected, proof, sealed, auth, vault, keys));
             assertFalse(KanataP7UnpublishedRotationSummary.matches(
                     context, lease, expected, proof, sealed, auth, "3".repeat(64), keys));
             assertFalse(KanataP7UnpublishedRotationSummary.matches(
                     context, lease, stale, proof, sealed, auth, vault, keys));
+            runReplayStage("UNPUBLISHED_SUMMARY_MATCHED");
             assertEquals("TX_PAYLOAD_BINDING_MISMATCH", assertThrows(KanataDurableTxControl.TxControlException.class,
                     () -> KanataDurableTxControl.readEncryptedPayload(context, root, sealed.payloadId(), gate.txnId,
                             KanataDurableTxControl.P7_JS_ROTATION_SUMMARY_ROLE, gate.activeGenerationId, keys,
