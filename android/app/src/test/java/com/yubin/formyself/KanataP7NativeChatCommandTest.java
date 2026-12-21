@@ -1,0 +1,38 @@
+package com.yubin.formyself;
+
+import java.util.Map;
+import org.junit.Test;
+import static org.junit.Assert.*;
+
+public final class KanataP7NativeChatCommandTest {
+    @Test public void exactReadAndSendPreserveBothScopeIdsAndText() {
+        var read = KanataP7NativeChatCommand.parse(Map.of(
+                "type", "readConversation", "worldId", "world-1", "conversationId", "shared"));
+        assertEquals(KanataP7NativeChatCommand.Kind.READ_CONVERSATION, read.kind());
+        assertEquals("world-1", read.worldId());
+        assertEquals("shared", read.conversationId());
+        assertNull(read.text());
+
+        var send = KanataP7NativeChatCommand.parse(Map.of(
+                "type", "sendMessage", "worldId", "world-2", "conversationId", "shared", "text", "  消息  "));
+        assertEquals(KanataP7NativeChatCommand.Kind.SEND_MESSAGE, send.kind());
+        assertEquals("world-2", send.worldId());
+        assertEquals("shared", send.conversationId());
+        assertEquals("  消息  ", send.text());
+    }
+
+    @Test public void rejectsOutOfContractShapesAndBounds() {
+        assertInvalid(Map.of("type", "readConversation", "worldId", 1, "conversationId", "c"));
+        assertInvalid(Map.of("type", "readConversation", "worldId", "w", "conversationId", "c", "text", "x"));
+        assertInvalid(Map.of("type", "sendMessage", "worldId", "w", "conversationId", "c", "extra", "x"));
+        assertInvalid(Map.of("type", "sendMessage", "worldId", "w", "conversationId", "c", "text", "\u00a0\ufeff"));
+        assertInvalid(Map.of("type", "readConversation", "worldId", "w".repeat(129), "conversationId", "c"));
+        assertInvalid(Map.of("type", "sendMessage", "worldId", "w", "conversationId", "c", "text", "x".repeat(16_001)));
+        assertInvalid(Map.of("type", "listEverything", "worldId", "w", "conversationId", "c"));
+    }
+
+    private static void assertInvalid(Map<?, ?> input) {
+        assertEquals("P7_NATIVE_CHAT_COMMAND_INVALID", assertThrows(IllegalArgumentException.class,
+                () -> KanataP7NativeChatCommand.parse(input)).getMessage());
+    }
+}
