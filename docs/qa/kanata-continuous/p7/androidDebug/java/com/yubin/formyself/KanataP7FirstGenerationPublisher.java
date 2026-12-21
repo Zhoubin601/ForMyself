@@ -78,6 +78,7 @@ final class KanataP7FirstGenerationPublisher {
         try (FileOutputStream stream = new FileOutputStream(Os.open(bootstrapLock.getPath(),
                 OsConstants.O_WRONLY | OsConstants.O_CREAT | OsConstants.O_NOFOLLOW | OsConstants.O_CLOEXEC, 0600));
              FileLock ignored = stream.getChannel().lock()) {
+            android.util.Log.w("KanataP7Install", "P7_BOOTSTRAP_COMMIT_PRE_STAGE_CHECK");
             requireUninitialized(context, target);
             assertCurrent.run();
             KanataP7FirstGenerationStage.Staged staged = KanataP7FirstGenerationStage.build(context, freshHeader, kek);
@@ -85,11 +86,13 @@ final class KanataP7FirstGenerationPublisher {
             KanataDurableTxControl.GenerationRegistration registration = staged.registration;
             KanataP7FirstGenerationStage.verifySealedMaterial(staged.root, registration);
             KanataDurableTxControl.fsyncDirectoryStrict(staged.root);
+            android.util.Log.w("KanataP7Install", "P7_BOOTSTRAP_COMMIT_PRE_PUBLISH_CHECK");
             requireUninitialized(context, target);
             assertCurrent.run();
             var state = KanataDurableTxControl.publishP7QaFirstGeneration(
                     context, staged.root, registration, assertCurrent);
             verifyReady(state, registration);
+            android.util.Log.w("KanataP7Install", "P7_BOOTSTRAP_COMMIT_HEAD_VERIFIED");
             KanataP7FirstGenerationStage.verifySealedMaterial(target, registration);
             // This call owns the emptied stage; never scavenge a foreign or partial stage.
             File moved = KanataDurableTxControl.generationDir(staged.root, registration.generationId);
