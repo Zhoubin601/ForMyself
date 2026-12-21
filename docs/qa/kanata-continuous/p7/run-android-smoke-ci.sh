@@ -58,7 +58,7 @@ serial=${attached[0]%:device}
 [[ $(adb -s "$serial" shell getprop ro.build.version.sdk | tr -d '\r') == 34 ]]
 [[ $(adb -s "$serial" shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
 if [[ ${KANATA_P7_AOSP_COMPARISON:-0} == 1 ]]; then
-  [[ "$mode" == --native-rotation-target ]]
+  [[ "$mode" == --native-rotation-target || "$mode" == --native-rotation-gate-restart ]]
   [[ $(adb -s "$serial" shell getprop ro.product.cpu.abi | tr -d '\r') == x86_64 ]]
   packages=$(adb -s "$serial" shell pm list packages | tr -d '\r')
   [[ -n "$packages" ]]

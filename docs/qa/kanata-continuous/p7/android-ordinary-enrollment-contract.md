@@ -106,3 +106,5 @@
 提交 `f42b605` 的[转新库冷启动](https://github.com/Zhoubin601/ForMyself/actions/runs/50895282537/job/157101568855)在启动阶段退出；Android 为本次 PID 记录了 Google Play 服务内容提供程序依赖死亡。该证据能确认本次退出原因类别，不能解释服务为何退出，也不能推出之前的真机 N‑03 是同一原因。同提交的[另一条回退后写入用例](https://github.com/Zhoubin601/ForMyself/actions/runs/50895282535/job/157101568168)是进程存活但界面报聊天读取失败，另行保留，不判为同一故障。
 
 新建的 AOSP 对照在同 API 34、x86_64、同提交上运行原转新库用例；核对系统不含 Google Play 服务且使用 AOSP WebView。它不覆盖原 Google APIs 失败记录、不替代真实设备，也不能单凭通过证明 Google Play 服务是所有冷启动问题的根因。
+
+提交 `26d7b3b` 的[无 Play 服务转新库对照](https://github.com/Zhoubin601/ForMyself/actions/runs/50900972214/job/157121050191)与[有 Play 服务基线](https://github.com/Zhoubin601/ForMyself/actions/runs/50900971507/job/157121046695)均抵达 `TARGET_ORDINARY_READBACK_VERIFIED`。随后 `3e6d67d` 的[冷启动防写门](https://github.com/Zhoubin601/ForMyself/actions/runs/50906742551/job/157140762829)又在进入测试后、返回宿主前被系统终止，匹配到另一笔 Google Play 服务内容提供程序依赖死亡。这次加入同 API 的防写门对照，测试动作和断言不变。另一起活进程聊天读取失败未归因；该判定与真机 N‑03 无关。
