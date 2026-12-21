@@ -103,9 +103,16 @@ async function selectConversation(conversationId) {
     const page = await bindings.readRecent({ worldId, conversationId }, guard)
     guard()
     messages.value = [...page.messages].reverse()
+    return page.messages
   } catch {
     if (current()) message.value = '未能从新库读取消息，请重试。'
   }
+}
+
+async function checkCurrentSend(messageId) {
+  const rows = await selectConversation(selectedConversation.value)
+  // Neither matching text nor a successful but limited page proves an exact write.
+  return typeof messageId === 'string' && Boolean(rows?.some(row => row.id === messageId))
 }
 
 async function sendCurrent(text) {
@@ -169,7 +176,7 @@ onBeforeUnmount(clear)
           <p>{{ item.content }}</p>
         </li>
       </ol>
-      <KanataP7SendForm v-if="scopeKey" :scope-key="scopeKey" :enabled="canSend" :on-send="sendCurrent" />
+      <KanataP7SendForm v-if="scopeKey" :scope-key="scopeKey" :enabled="canSend" :on-send="sendCurrent" :on-reconcile="checkCurrentSend" />
     </div>
   </section>
 </template>

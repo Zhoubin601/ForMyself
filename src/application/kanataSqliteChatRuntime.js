@@ -198,6 +198,8 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
       requireCurrent(!abort.signal.aborted, 'ABORTED')
     }
     let sourceSaved = false
+    /** @type {string | undefined} */
+    let pendingMessageId
     try {
       const manualWait = options.delayMs ?? 0
       requireCurrent(Number.isSafeInteger(manualWait) && manualWait >= 0 && manualWait <= 30000, 'INVALID_REPLY_DELAY')
@@ -240,6 +242,7 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
         const activityDelayed = Boolean(activityWait && !manualWait)
         const shouldDefer = Boolean(wait && (options.persistDelay || activityWait))
         const now = clock()
+        if (!retry) pendingMessageId = source.id
         const pending = await domains.turns.save(scope, {
           source, retry: Boolean(retry), conversationRevision: conversation.revision,
           ...(shouldDefer && { deferred: {
@@ -360,8 +363,9 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
       }
     } catch (failure) {
       const error = /** @type {Error & {code?:string, commitUnconfirmed?:boolean}} */ (failure)
+      const commitUnconfirmed = !sourceSaved && error.commitUnconfirmed === true
       throw Object.assign(new Error(error.code ?? error.message), { code: error.code ?? error.message, sourceSaved,
-        commitUnconfirmed: !sourceSaved && error.commitUnconfirmed === true })
+        commitUnconfirmed, ...(commitUnconfirmed && pendingMessageId && { pendingMessageId }) })
     } finally { if (controller === abort) controller = undefined }
   }
 

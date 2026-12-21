@@ -3,7 +3,9 @@ import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 
 const MAX_UTF16_LENGTH = 4000
 const GENERIC_SEND_ERROR = '发送失败，请稍后重试。'
-const UNCONFIRMED_ERROR = '发送结果未确认。请先重新打开会话，检查消息是否已保存，不要重复发送。'
+const UNCONFIRMED_ERROR = '发送结果未确认。请先核对会话记录，不要重复发送。'
+const STILL_UNCONFIRMED = '还没有确认这条消息是否保存。请检查会话记录，不要重复发送。'
+const CONFIRMED_BY_READBACK = '已在会话里找到这条消息，不用重发。'
 const LENGTH_ERROR = '消息内容不能超过 4000 个字符。'
 
 
@@ -13,6 +15,7 @@ const props = defineProps({
   enabled: { type: Boolean, default: false },
   onSend: { type: Function, required: true },
   onCancel: { type: Function, default: null },
+  onReconcile: { type: Function, default: null },
 })
 
 const instanceId = useId()
@@ -22,6 +25,10 @@ const errorId = `kanata-p7-send-error-${instanceId}`
 const draft = ref('')
 const pending = ref(false)
 const awaitingReadback = ref(false)
+const reconciling = ref(false)
+const canReconcile = computed(() => awaitingReadback.value && typeof props.onReconcile === 'function')
+let uncertainDraft = ''
+let pendingMessageId
 const errorMessage = ref('')
 
 let generation = 0
@@ -42,6 +49,9 @@ function resetState() {
   generation++
   pending.value = false
   awaitingReadback.value = false
+  reconciling.value = false
+  uncertainDraft = ''
+  pendingMessageId = undefined
   draft.value = ''
   errorMessage.value = ''
 }
@@ -85,6 +95,10 @@ async function handleSubmit() {
     if (isCurrentAttempt()) {
       awaitingReadback.value = error?.commitUnconfirmed === true
         || error?.message === 'P7_NATIVE_CHAT_SEND_UNCONFIRMED'
+      if (awaitingReadback.value) {
+        uncertainDraft = sentDraft
+        pendingMessageId = typeof error?.pendingMessageId === 'string' ? error.pendingMessageId : undefined
+      }
       errorMessage.value = awaitingReadback.value ? UNCONFIRMED_ERROR : GENERIC_SEND_ERROR
     }
   } finally {
@@ -92,6 +106,29 @@ async function handleSubmit() {
       pending.value = false
     }
   }
+}
+
+async function reconcileSend() {
+  if (!props.enabled || !canReconcile.value || reconciling.value) return
+  const attemptGeneration = generation
+  reconciling.value = true
+  let saved = false
+  try {
+    saved = (await props.onReconcile(pendingMessageId)) === true
+  } catch {
+    // A failed or incomplete read does not confirm a rollback.
+  }
+  if (unmounted || generation !== attemptGeneration) return
+  reconciling.value = false
+  if (!saved) {
+    errorMessage.value = STILL_UNCONFIRMED
+    return
+  }
+  awaitingReadback.value = false
+  if (draft.value === uncertainDraft) draft.value = ''
+  uncertainDraft = ''
+  pendingMessageId = undefined
+  errorMessage.value = CONFIRMED_BY_READBACK
 }
 
 function handleCancel() {
@@ -147,6 +184,15 @@ function handleCancel() {
         :disabled="!canSubmit"
       >
         {{ pending ? '发送中…' : '发送' }}
+      </button>
+      <button
+        v-if="canReconcile"
+        type="button"
+        data-test="kanata-p7-send-reconcile"
+        :disabled="!enabled || reconciling"
+        @click="reconcileSend"
+      >
+        {{ reconciling ? '正在核对…' : '核对会话记录' }}
       </button>
       <button
         v-if="canCancel"

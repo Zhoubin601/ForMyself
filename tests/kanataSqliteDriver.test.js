@@ -1,5 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { createAndroidKanataSqliteDriver } from '../src/platform/storage/androidKanataSqliteDriver.js'
 import { createKanataSqliteCandidate } from '../src/application/kanataSqliteCandidate.js'
 import { restoreState } from '../src/platform/storage/restoreState.js'
@@ -167,4 +171,34 @@ test('an explicitly rejected Android commit is not labeled unconfirmed', async (
   await assert.rejects(operation.transaction(tx => tx.execute('fixed write')), error => (
     error.code === 'KANATA_SQLITE_TRANSACTION_FAILED' && error.commitUnconfirmed !== true
   ))
+})
+
+
+test('independent SQLite readback distinguishes committed data from its lost Android callback', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'kanata-lost-commit-'))
+  const path = join(dir, 'fixture.db')
+  const db = new DatabaseSync(path)
+  t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }) })
+  db.exec('CREATE TABLE chat_messages (id TEXT PRIMARY KEY, content TEXT NOT NULL)')
+  const h = harness({
+    async begin() { db.exec('BEGIN IMMEDIATE'); return { transaction: 'transaction' } },
+    async execute() {
+      const result = db.prepare('INSERT INTO chat_messages VALUES (?, ?)').run('msg-one', 'durable synthetic message')
+      return { affectedRows: Number(result.changes) }
+    },
+    async commit() {
+      db.exec('COMMIT')
+      throw new Error('simulated lost result after real SQLite commit')
+    },
+    async rollback() {
+      db.exec('ROLLBACK')
+    },
+  })
+  const operation = await h.driver.open(h.context, { create: false })
+  await assert.rejects(operation.transaction(tx => tx.execute('fixed write')), { commitUnconfirmed: true })
+  const readback = new DatabaseSync(path, { readOnly: true })
+  try {
+    assert.deepEqual(readback.prepare('SELECT id, content FROM chat_messages').all().map(row => ({ ...row })),
+      [{ id: 'msg-one', content: 'durable synthetic message' }])
+  } finally { readback.close() }
 })
