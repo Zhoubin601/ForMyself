@@ -23,6 +23,9 @@ jobs:
         lane:
           - scoped-smoke
           - native-reauth
+          - native-fresh-enrollment
+          - native-credential-successor
+          - first-run-empty-reopen
           - stock-open-restore
           - stock-open-action
           - stock-open-cancel
@@ -36,6 +39,9 @@ jobs:
     uses: ./.github/workflows/p7-android-smoke.yml
     with:
       native_reauth: ${{ matrix.lane == 'native-reauth' }}
+      native_fresh_enrollment: ${{ matrix.lane == 'native-fresh-enrollment' }}
+      native_credential_successor: ${{ matrix.lane == 'native-credential-successor' }}
+      native_first_run_absent: ${{ matrix.lane == 'first-run-empty-reopen' }}
       saf_stock_open_restore: ${{ matrix.lane == 'stock-open-restore' }}
       saf_stock_open_action: ${{ matrix.lane == 'stock-open-action' }}
       saf_open_cancel: ${{ matrix.lane == 'stock-open-cancel' }}
