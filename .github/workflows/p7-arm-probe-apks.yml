@@ -5,6 +5,7 @@ on:
     branches: [Kanata]
     paths:
       - '.github/workflows/p7-arm-probe-apks.yml'
+      - 'docs/qa/kanata-continuous/p7/run-n03-translated-arm64-ci.sh'
       - 'docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM6N01CryptoProbeTest.java'
       - 'docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM6N03BoundedMemoryTest.java'
   workflow_dispatch:
@@ -73,4 +74,41 @@ jobs:
           name: p7-arm-probe-apks
           path: probe-handoff/
           if-no-files-found: error
+          retention-days: 14
+
+  n03-translated-arm64-diagnostic:
+    needs: isolated-probe-apks
+    if: github.ref == 'refs/heads/Kanata'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: p7-arm-probe-apks
+          path: probe-handoff/
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - name: Enable KVM for the disposable emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run N-03 with ARM64 libraries through native translation
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -memory 3072 -cores 2 -accel on
+          script: bash docs/qa/kanata-continuous/p7/run-n03-translated-arm64-ci.sh
+      - name: Preserve N-03 diagnostic result, not a calibration receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p7-n03-translated-arm64-diagnostic
+          path: n03-translated-arm64/
+          if-no-files-found: warn
           retention-days: 14
