@@ -1964,6 +1964,29 @@ public class KanataP7CapacityOpenUiTest {
                 && texts.includes('P7 synthetic send after resume');
             """);
         assertEquals(Integer.valueOf(2), plugin.observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
+        var fixture = InstrumentationRegistry.getInstrumentation().getContext();
+        org.json.JSONObject ids;
+        try (var input = fixture.getAssets().open("kanata-p7-send-fixture.json")) {
+            ids = new org.json.JSONObject(new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        }
+        String world = ids.getString("worldId"), conversation = ids.getString("conversationId");
+        var read = KanataP7NativeChatCommand.parse(java.util.Map.of("type", "readConversation",
+                "worldId", world, "conversationId", conversation));
+        var preview = plugin.observeP7SyntheticChatPreview(read).get(5, TimeUnit.SECONDS);
+        assertNotNull("The existing live QA worker produced a bounded native chat reply", preview);
+        var previewData = (java.util.Map<?, ?>) preview.get("data");
+        assertEquals(world, previewData.get("worldId"));
+        assertEquals(conversation, previewData.get("conversationId"));
+        var rows = (java.util.List<?>) previewData.get("messages");
+        assertEquals(2, rows.size());
+        assertEquals("P7 synthetic send after resume", ((java.util.Map<?, ?>) rows.get(0)).get("text"));
+        assertEquals("P7 synthetic WAL snapshot proof", ((java.util.Map<?, ?>) rows.get(1)).get("text"));
+        var other = KanataP7NativeChatCommand.parse(java.util.Map.of("type", "readConversation",
+                "worldId", "p7-nonexistent-fixture-world", "conversationId", conversation));
+        var empty = plugin.observeP7SyntheticChatPreview(other).get(5, TimeUnit.SECONDS);
+        assertNotNull(empty);
+        assertEquals(java.util.List.of(), ((java.util.Map<?, ?>) empty.get("data")).get("messages"));
+        runReplayStage("P7_LIVE_WORKER_TYPED_CHAT_READBACK_VERIFIED");
         assertNull("Successful resumed write must not reactivate the old owner",
                 plugin.recheckP7HostRestoreReviewOwner(host, revoked).get(5, TimeUnit.SECONDS));
         runReplayStage("RESTORE_REVIEW_RESUMED_ORDINARY_WRITE_VERIFIED");

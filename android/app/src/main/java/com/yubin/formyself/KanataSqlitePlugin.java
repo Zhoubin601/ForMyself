@@ -2159,6 +2159,47 @@ public final class KanataSqlitePlugin extends Plugin {
         });
     }
 
+    /**
+     * Exact .p7qa instrumentation only, not a bridge or authorization. Observe
+     * the live worker using the existing catalog's recent-transcript statement.
+     * No SQL or statement ID can be supplied by the caller.
+     */
+    Future<Map<String, Object>> observeP7SyntheticChatPreview(KanataP7NativeChatCommand.Request request) {
+        return this.<Map<String, Object>>observeP7Readiness(null, (unused, source, retainedKey) -> {
+            try {
+                require(request != null && request.kind() == KanataP7NativeChatCommand.Kind.READ_CONVERSATION,
+                        "P7_PREVIEW_REFUSED");
+                var checked = KanataP7NativeChatCommand.parse(Map.of("type", "readConversation",
+                        "worldId", request.worldId(), "conversationId", request.conversationId()));
+                // SHA-256 catalog ID of messageQueries.recentTranscript, generated from canonical JS SQL.
+                var query = statement("9467aa84265e5ef2202eaed8462887bac4fa20cd8ada2a809b804b0d9d15410e", true);
+                require(query.getInt("arity") == 3 && database != null, "P7_PREVIEW_REFUSED");
+                var rows = new ArrayList<KanataP7NativeChatReadReply.VisibleRow>();
+                try (var cursor = database.rawQuery(query.getString("sql"),
+                        new Object[] {checked.worldId(), checked.conversationId(), 51})) {
+                    int world = cursor.getColumnIndexOrThrow("world_id");
+                    int conversation = cursor.getColumnIndexOrThrow("conversation_id");
+                    int id = cursor.getColumnIndexOrThrow("id");
+                    int role = cursor.getColumnIndexOrThrow("role");
+                    int deleted = cursor.getColumnIndexOrThrow("deleted");
+                    int text = cursor.getColumnIndexOrThrow("content");
+                    int clipped = cursor.getColumnIndexOrThrow("content_chunked");
+                    while (cursor.moveToNext()) {
+                        require(rows.size() < 51, "P7_PREVIEW_REFUSED");
+                        boolean redacted = cursor.getInt(deleted) != 0;
+                        rows.add(new KanataP7NativeChatReadReply.VisibleRow(cursor.getString(world),
+                                cursor.getString(conversation), cursor.getString(id), cursor.getString(role),
+                                redacted ? "（已删除的原始记录）" : cursor.getString(text),
+                                !redacted && cursor.getInt(clipped) != 0));
+                    }
+                }
+                return KanataP7NativeChatReadReply.project(checked, rows);
+            } catch (Exception refused) {
+                return null;
+            }
+        });
+    }
+
     // Opaque lifecycle receipt for the isolated instrumentation only; it contains no data,
     // native pointer, path, or action authority. No method in this section is a PluginMethod.
     enum P7SnapshotClose { STORAGE_CLOSED, EXPIRED, REFUSED, CLOSE_FAILED }
