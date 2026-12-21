@@ -56,3 +56,15 @@
 [隔离 App UI 专项](https://github.com/Zhoubin601/ForMyself/actions/runs/50655377003/job/156306003810)（`58d40d9`）先从正常界面初始化，再在准备数据之前结束进程。新进程识别出原有的空库并走已就绪路由，没有再次初始化。之后，测试工具仅准备世界和会话，正常聊天界面实际写入一条消息，另起进程独立读回一次。该流程使用隔离包的 UI、路由和权限，**不同于** [分离目录中的原生凭据首装与同库只读验证](https://github.com/Zhoubin601/ForMyself/actions/runs/50626879331/job/156216690813)。不能把两条路径拼成一份普通包原生写入证据。
 
 普通包接入时，要在一条连续路径上核对这几个交接点：已认证的普通安装及 HEAD、原生 Auth 记录、SQLite worker 实际已打开的 generation、当前前台与写入租约。已有的 JS `createKanataP7NativeChatSession` 只消费原生回执，不能成为签发方；原生 `KanataP7ConnectionOwnerPin` 也只绑定并核对已存在的实际连接。验收仍要覆盖一次真实写入、独立进程读回，外加退后台后旧租约拒绝和重新验证后的新租约；普通包放行仍待独立授权。
+
+## 2026-12-21：同一提交的云端闭环
+
+隔离测试提交 `e3e0678` 的 [Android API 34 云端专项](https://github.com/Zhoubin601/ForMyself/actions/runs/50793392088) 完成 15/15。新增三个独立用例均有实际仪器测试通过：
+
+- [首次建库、独立冷重开](https://github.com/Zhoubin601/ForMyself/actions/runs/50793392088/job/156749036075)：同一已发布 generation 和 HEAD 在新进程读回，且独立的缺失 Auth 用例保持拒绝。
+- [凭据更新后重开](https://github.com/Zhoubin601/ForMyself/actions/runs/50793392088/job/156749035281)：隔离更新凭据后用已登记密码读回原库；对未完成发布的候选不放行。
+- [首次改密保留未创建的密码库](https://github.com/Zhoubin601/ForMyself/actions/runs/50793392088/job/156749035864)：改密后原本不存在的密码库仍保持未创建。工作流中该项名称为 `first-run-empty-reopen`，实际运行的是 `nativeFirstRunRotationPreservesAbsentVaultThroughPromotion`；它不证明普通首装后的聊天写入。
+
+同一回合的 [改密回退](https://github.com/Zhoubin601/ForMyself/actions/runs/50793392088/job/156752584415) 也通过。曾失败的测试把 30 秒恢复凭证跨独立用例复用；改为各用例独立申请后，本轮正向与拒绝断言通过，产品时限未改。
+
+这些是隔离包证据。普通 App 仍须在一条连续路径上验证原生 Auth、当前库与同一写入连接，执行一次真实写入并由独立冷进程读回；还须验证后台旧租约失效。N‑03 真机导入未取得最终读回，模拟器结果不替代该证据。

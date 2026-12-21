@@ -61,6 +61,39 @@ describe('unregistered native chat renderer host', () => {
     host.setForeground(true)
     expect(await host.adopt('chat')).toBe(false)
   })
+
+  it('discards an adoption spanning recovery without invalidating the new receipt', async () => {
+    const { auth, recovery, host, transport } = fixture()
+    try {
+      auth.isLocked = false
+      host.setForeground(true)
+      let settleOld
+      transport.adopt.mockReturnValueOnce(new Promise(resolve => { settleOld = resolve }))
+      const stale = host.adopt('chat')
+      await Promise.resolve()
+      expect(transport.adopt).toHaveBeenCalledOnce()
+
+      recovery.busy = true
+      recovery.blocked = true
+      recovery.busy = false
+      expect(await host.adopt('chat')).toBe(false)
+      await expect(host.execute('chat', read)).rejects.toThrow('P7_NATIVE_CHAT_UNAVAILABLE')
+
+      recovery.blocked = false
+      await expect(host.execute('chat', read)).rejects.toThrow('P7_NATIVE_CHAT_UNAVAILABLE')
+      expect(transport.execute).not.toHaveBeenCalled()
+      transport.adopt.mockResolvedValueOnce(receipt(2))
+      expect(await host.adopt('chat')).toBe(true)
+
+      settleOld(receipt(1))
+      expect(await stale).toBe(false)
+      const data = { worldId: 'world', conversationId: 'conversation', messages: [] }
+      transport.execute.mockResolvedValueOnce({ state: 'OK', data })
+      await expect(host.execute('chat', read)).resolves.toEqual(data)
+      expect(transport.adopt).toHaveBeenCalledTimes(2)
+      expect(transport.execute).toHaveBeenCalledExactlyOnceWith({ session: receipt(2), command: read })
+    } finally { host.dispose() }
+  })
 })
 
 describe('native app-state observation for the chat host', () => {
