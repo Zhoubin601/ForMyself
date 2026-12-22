@@ -3008,24 +3008,37 @@ public final class KanataSqlitePlugin extends Plugin {
     @PluginMethod public void completeOpen(PluginCall call) {
         dispatch(call, "completeOpen", "INTEGRITY_FAILED", (requestedEpoch, opLease) -> {
             authorize(call, requestedEpoch);
-            require(ADMISSION.isStillOpenForEpoch(opLease.acquiredBarrierEpoch), "ADMISSION_CLOSED");
-            require(!ready && transaction == null, "TRANSACTION_BUSY");
-            if (isP7ExactIsolatedIdentity()) {
-                require(!creating, "INCOMPLETE_CREATION");
-                verifyPinnedAuthoritativeRoute();
-            }
-            inspect();
-            require(catalog().getString("applicationId").equals(scalar("PRAGMA application_id"))
-                && catalog().getString("version").equals(scalar("PRAGMA user_version")), "INTEGRITY_FAILED");
-            require(ADMISSION.isStillOpenForEpoch(opLease.acquiredBarrierEpoch), "ADMISSION_CLOSED");
-            front(requestedEpoch, "LEASE_REVOKED");
-            if (creating) {
-                marker().delete();
-                require(!atomicExists(marker()), "INCOMPLETE_CREATION");
-            }
-            creating = false;
-            ready = true;
+            finishVerifiedWorkerOpen(requestedEpoch, opLease);
             return null;
         });
+    }
+
+    // Internal completion on the owning worker. The caller must authenticate its own
+    // request before entering; this method neither issues nor accepts an Auth grant.
+    private void finishVerifiedWorkerOpen(long requestedEpoch, AdmissionManager.OperationLease opLease)
+            throws Exception {
+        require(ADMISSION.isStillOpenForEpoch(opLease.acquiredBarrierEpoch), "ADMISSION_CLOSED");
+        require(!ready && transaction == null, "TRANSACTION_BUSY");
+        boolean isolatedP7 = isP7ExactIsolatedIdentity();
+        if (isolatedP7) {
+            require(!creating, "INCOMPLETE_CREATION");
+            require(Thread.currentThread() == p7VerifiedConnectionThread
+                    && connectionLease != null && !connectionLease.isReleased(), "LEASE_REVOKED");
+            verifyPinnedAuthoritativeRoute();
+        }
+        inspect();
+        require(catalog().getString("applicationId").equals(scalar("PRAGMA application_id"))
+            && catalog().getString("version").equals(scalar("PRAGMA user_version")), "INTEGRITY_FAILED");
+        // Integrity inspection can outlast the initial route observation. Recheck the
+        // exact P7 generation and HEAD before this connection can receive requests.
+        if (isolatedP7) verifyPinnedAuthoritativeRoute();
+        require(ADMISSION.isStillOpenForEpoch(opLease.acquiredBarrierEpoch), "ADMISSION_CLOSED");
+        front(requestedEpoch, "LEASE_REVOKED");
+        if (creating) {
+            marker().delete();
+            require(!atomicExists(marker()), "INCOMPLETE_CREATION");
+        }
+        creating = false;
+        ready = true;
     }
 }
