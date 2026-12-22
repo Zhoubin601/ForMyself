@@ -1873,6 +1873,12 @@ public final class KanataDurableTxControl {
      * No credential or transferable capability leaves this method. Not a live worker or a grant.
      */
     static boolean verifyAndReadQaNativeFreshEnrollment(Context context, String laneId, char[] password) throws Exception {
+        return verifyAndReadQaNativeFreshEnrollment(context, laneId, password, () -> true);
+    }
+
+    // The detached host supplies only a cheap, monotonic lifetime check, never a storage callback.
+    static boolean verifyAndReadQaNativeFreshEnrollment(Context context, String laneId, char[] password,
+            java.util.function.BooleanSupplier ownerCurrent) throws Exception {
         File root = qaNativeFreshEnrollmentRoot(context, laneId);
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper() || password == null
                 || password.length < 4 || password.length > 1024 || !OsConstants.S_ISDIR(lstatMode(root))) return false;
@@ -1882,6 +1888,7 @@ public final class KanataDurableTxControl {
         JSONObject capturedHeader;
         try {
             try (StableControlLock lock = acquireControlLock(root)) {
+                if (!ownerCurrent.getAsBoolean()) return false;
                 claim = observeDetachedFreshClaim(context, root, laneId, keys, lock);
                 if (claim == null) return false;
                 android.util.Log.i("KanataP7FreshProof", "DETACHED_AUTH_HEAD_CAPTURED");
@@ -1893,7 +1900,9 @@ public final class KanataDurableTxControl {
                 if (!claim.same(observeDetachedFreshClaim(context, root, laneId, keys, lock))) return false;
             }
             // Password work is intentionally outside the file lock. The pre-KDF observation authorizes nothing.
-            if (!KanataP7PersistedAuthProbe.verifyValue(new String(rawVerifier, StandardCharsets.US_ASCII), password)) {
+            if (!ownerCurrent.getAsBoolean()
+                    || !KanataP7PersistedAuthProbe.verifyValue(new String(rawVerifier, StandardCharsets.US_ASCII), password)
+                    || !ownerCurrent.getAsBoolean()) {
                 return false;
             }
             Arrays.fill(rawVerifier, (byte) 0);
@@ -1901,16 +1910,23 @@ public final class KanataDurableTxControl {
             android.util.Log.i("KanataP7FreshProof", "DETACHED_AUTH_VERIFIED");
             try (var nativeKey = KanataP7NativeReadOnlyOpenKey.deriveOutsideLock(password, capturedHeader);
                  StableControlLock lock = acquireControlLock(root)) {
-                if (!claim.same(observeDetachedFreshClaim(context, root, laneId, keys, lock))) return false;
+                if (!ownerCurrent.getAsBoolean()
+                        || !claim.same(observeDetachedFreshClaim(context, root, laneId, keys, lock))
+                        || !ownerCurrent.getAsBoolean()) return false;
                 android.util.Log.i("KanataP7FreshProof", "DETACHED_REOPEN_ADMITTED");
                 boolean read;
                 try (var db = nativeKey.openPinnedReadOnly(generationDbFile(root, claim.generation));
                      var rows = db.rawQuery("SELECT count(*) FROM sqlite_master WHERE type='table'", new Object[0]);
-                     var integrity = db.rawQuery("PRAGMA cipher_integrity_check", new Object[0])) {
-                    read = rows.moveToFirst() && rows.getInt(0) >= 50 && !integrity.moveToFirst();
+                     var integrity = db.rawQuery("PRAGMA cipher_integrity_check", new Object[0]);
+                     var structure = db.rawQuery("PRAGMA quick_check(1)", new Object[0])) {
+                    read = rows.moveToFirst() && rows.getInt(0) >= 50 && !integrity.moveToFirst()
+                            && structure.moveToFirst() && "ok".equals(structure.getString(0))
+                            && !structure.moveToNext();
                 }
                 if (read) android.util.Log.i("KanataP7FreshProof", "DETACHED_SQLITE_READ_OK");
-                boolean current = read && claim.same(observeDetachedFreshClaim(context, root, laneId, keys, lock));
+                boolean current = read && ownerCurrent.getAsBoolean()
+                        && claim.same(observeDetachedFreshClaim(context, root, laneId, keys, lock))
+                        && ownerCurrent.getAsBoolean();
                 if (current) android.util.Log.i("KanataP7FreshProof", "DETACHED_PIN_RECHECK_OK");
                 return current;
             }

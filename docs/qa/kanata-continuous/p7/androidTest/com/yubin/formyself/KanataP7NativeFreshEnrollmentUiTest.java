@@ -177,6 +177,13 @@ public class KanataP7NativeFreshEnrollmentUiTest {
         char[] wrong = "Synthetic-P7-fresh-wrong-8830".toCharArray();
         try {
             assertFalse(KanataP7NativeFreshEnrollmentRehearsal.verifyReadback(context, lane, wrong));
+            // Four checks bring verification to the password-verified boundary; revoke the
+            // native host before the pinned read-only SQLite handle may be opened.
+            var checks = new java.util.concurrent.atomic.AtomicInteger();
+            assertFalse(KanataDurableTxControl.verifyAndReadQaNativeFreshEnrollment(context, lane,
+                    correct, () -> checks.incrementAndGet() < 5));
+            assertEquals(5, checks.get());
+            marker("P7_NATIVE_FRESH_COLD_OWNER_REVOKED_REFUSED");
             assertTrue(KanataP7NativeFreshEnrollmentRehearsal.verifyReadback(context, lane, correct));
             var detached = KanataDurableTxControl.qaNativeFreshEnrollmentRoot(context, lane);
             var control = KanataDurableTxControl.probe(context, detached,

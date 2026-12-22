@@ -75,7 +75,7 @@ final class KanataP7NativeFreshEnrollmentRehearsal {
                         KanataDurableTxControl.installQaNativeFreshEnrollment(app, lane, staged.root,
                                 staged.registration, verifier, requireCurrent);
                         android.util.Log.i("KanataP7FreshProof", "DETACHED_GENESIS_INSTALLED");
-                        ready = verifyReadback(app, lane, password);
+                        ready = KanataDurableTxControl.verifyAndReadQaNativeFreshEnrollment(app, lane, password, live::get);
                     } catch (Exception | LinkageError denied) {
                         // Bounded outcome only; any pre-HEAD authority is left fenced for diagnosis.
                     } finally {
