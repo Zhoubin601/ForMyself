@@ -360,7 +360,6 @@ public class KanataM603R2FinalRemediationTest {
                     + "  }"
                     + "  settings.switchView('settings');"
                     + "  settings.openGeneralSettingsSection('data');"
-                    + "  const pickBtn = await waitFor(() => document.querySelector('[data-testid=\"select-portable-file-btn\"]'), 'pickBtn');"
                     + "  const ensureCapReady = async (tag) => {"
                     + "    await waitFor(() => {"
                     + "      const s = document.querySelector('[data-testid=\"capability-summary\"]')?.textContent || '';"
@@ -374,8 +373,8 @@ public class KanataM603R2FinalRemediationTest {
                     + "    }, tag, 20000);"
                     + "  };"
                     + "  await ensureCapReady('capReady');"
-                    + "  pickBtn.click();"
-                    + "  await waitFor(() => pickBtn.textContent.includes('r01-target-60.kpb1'), 'filePicked');"
+                    + "  await waitFor(() => { const b = document.querySelector('[data-testid=\"select-portable-file-btn\"]'); if (!b || !b.isConnected || b.disabled) return false; b.click(); return true; }, 'pickBtn');"
+                    + "  await waitFor(() => document.querySelector('[data-testid=\"select-portable-file-btn\"]')?.textContent.includes('r01-target-60.kpb1'), 'filePicked');"
                     + "  const pwInput = document.querySelector('[data-testid=\"portable-password-input\"]');"
                     + "  pwInput.value = " + JSONObject.quote(BACKUP_PW) + ";"
                     + "  pwInput.dispatchEvent(new Event('input', { bubbles: true }));"
@@ -392,7 +391,8 @@ public class KanataM603R2FinalRemediationTest {
                     + "})()";
 
             JSONObject resA = evalAsyncJsInMainActivity(scenario, scenarioAJs, 60_000L);
-            assertTrue("Scenario A UI restore failed: " + resA, resA.optBoolean("ok", false));
+            assertTrue("Scenario A UI restore failed (native trace: " +
+                    KanataM6RestoreBridgePlugin.snapshotCallTrace() + "): " + resA, resA.optBoolean("ok", false));
             assertTrue("Staged summary must show 60 messages: " + resA, resA.getString("stagedSummary").contains("60"));
             assertTrue("Phase label must show succeeded: " + resA, resA.getString("phaseLabel").contains("恢复成功"));
             assertEquals("", resA.getString("cleanupErr"));
@@ -432,9 +432,8 @@ public class KanataM603R2FinalRemediationTest {
                     + "  const auth = stores.get('auth');"
                     + "  auth.savedMasterPwd = " + JSONObject.quote(MASTER_PW) + ";"
                     + "  const waitFor = async (fn, label, ms=15000) => { const d = Date.now() + ms; while (Date.now() < d) { const v = fn(); if (v) return v; await new Promise(r => setTimeout(r, 80)); } throw new Error('TIMEOUT:' + label); };"
-                    + "  const pickBtn = await waitFor(() => document.querySelector('[data-testid=\"select-portable-file-btn\"]'), 'pickBtnB');"
-                    + "  pickBtn.click();"
-                    + "  await waitFor(() => pickBtn.textContent.includes('r01-precommit-30.kpb1'), 'filePickedB');"
+                    + "  await waitFor(() => { const b = document.querySelector('[data-testid=\"select-portable-file-btn\"]'); if (!b || !b.isConnected || b.disabled) return false; b.click(); return true; }, 'pickBtnB');"
+                    + "  await waitFor(() => document.querySelector('[data-testid=\"select-portable-file-btn\"]')?.textContent.includes('r01-precommit-30.kpb1'), 'filePickedB');"
                     + "  const pwInput = document.querySelector('[data-testid=\"portable-password-input\"]');"
                     + "  pwInput.value = " + JSONObject.quote(BACKUP_PW) + ";"
                     + "  pwInput.dispatchEvent(new Event('input', { bubbles: true }));"
@@ -498,7 +497,6 @@ public class KanataM603R2FinalRemediationTest {
                     + "  const auth = stores.get('auth');"
                     + "  auth.savedMasterPwd = " + JSONObject.quote(MASTER_PW) + ";"
                     + "  const waitFor = async (fn, label, ms=15000) => { const d = Date.now() + ms; while (Date.now() < d) { const v = fn(); if (v) return v; await new Promise(r => setTimeout(r, 80)); } throw new Error('TIMEOUT:' + label); };"
-                    + "  const pickBtn = await waitFor(() => document.querySelector('[data-testid=\"select-portable-file-btn\"]'), 'pickBtnC');"
                     + "  await waitFor(() => {"
                     + "    const s = document.querySelector('[data-testid=\"capability-summary\"]')?.textContent || '';"
                     + "    if (s.includes('能力状态：可用')) return true;"
@@ -509,8 +507,8 @@ public class KanataM603R2FinalRemediationTest {
                     + "    }"
                     + "    return false;"
                     + "  }, 'capReadyC', 20000);"
-                    + "  pickBtn.click();"
-                    + "  await waitFor(() => pickBtn.textContent.includes('r01-postdec-75.kpb1'), 'filePickedC');"
+                    + "  await waitFor(() => { const b = document.querySelector('[data-testid=\"select-portable-file-btn\"]'); if (!b || !b.isConnected || b.disabled) return false; b.click(); return true; }, 'pickBtnC');"
+                    + "  await waitFor(() => document.querySelector('[data-testid=\"select-portable-file-btn\"]')?.textContent.includes('r01-postdec-75.kpb1'), 'filePickedC');"
                     + "  const pwInput = document.querySelector('[data-testid=\"portable-password-input\"]');"
                     + "  pwInput.value = " + JSONObject.quote(BACKUP_PW) + ";"
                     + "  pwInput.dispatchEvent(new Event('input', { bubbles: true }));"
