@@ -105,30 +105,51 @@ public class KanataP7CapacityOpenUiTest {
         assertEquals(PACKAGE, context.getPackageName());
         assertEquals(34, Build.VERSION.SDK_INT);
         assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
-        var root = KanataDurableTxControl.defaultControlRoot(context);
-        var preferences = new java.io.File(context.getApplicationInfo().dataDir, "shared_prefs").toPath();
+        // Keep inventory under a disposable synthetic root. Framework preference readers
+        // can consume .bak in the real package directory even without launching its activity.
+        var fixture = java.nio.file.Files.createTempDirectory(context.getCacheDir().toPath(), "p7-prefs-");
+        var preferences = fixture.resolve("shared_prefs");
         var backup = preferences.resolve("CapacitorStorage.xml.bak");
-        // The job has just installed the isolated APK; never overwrite/remove prior evidence.
+        var files = fixture.resolve("files");
+        var noBackup = fixture.resolve("no_backup");
+        var inventoryContext = new android.content.ContextWrapper(context) {
+            @Override public java.io.File getFilesDir() { return files.toFile(); }
+            @Override public java.io.File getNoBackupFilesDir() { return noBackup.toFile(); }
+            @Override public android.content.pm.ApplicationInfo getApplicationInfo() {
+                var copy = new android.content.pm.ApplicationInfo(super.getApplicationInfo());
+                copy.dataDir = fixture.toString();
+                return copy;
+            }
+        };
+        var root = KanataDurableTxControl.defaultControlRoot(inventoryContext);
         assertFalse(root.exists());
-        assertFalse(java.nio.file.Files.exists(preferences.resolve("CapacitorStorage.xml")));
-        java.nio.file.Files.createDirectories(preferences);
-        for (boolean finishes : new boolean[] {true, false}) {
-            java.nio.file.Files.createFile(backup);
-            try {
+        try {
+            java.nio.file.Files.createDirectory(preferences);
+            java.nio.file.Files.createDirectory(files);
+            java.nio.file.Files.createDirectory(noBackup);
+            for (boolean finishes : new boolean[] {true, false}) {
+                java.nio.file.Files.createFile(backup);
                 var checks = new java.util.concurrent.atomic.AtomicInteger();
-                boolean eligible = KanataP7FirstGenerationPublisher.canInitializeAfterPreferencesSettle(context, () -> {
+                boolean eligible = KanataP7FirstGenerationPublisher.canInitializeAfterPreferencesSettle(inventoryContext, () -> {
                     if (checks.incrementAndGet() == 2 && finishes) {
                         // Simulate the synthetic writer finishing after the first observation.
                         try { java.nio.file.Files.delete(backup); }
                         catch (java.io.IOException failure) { throw new AssertionError(failure); }
                     }
                 });
-                assertEquals(finishes, eligible);
-                assertTrue(checks.get() >= 2);
-                assertEquals(!finishes, java.nio.file.Files.exists(backup));
-                assertFalse(root.exists());
-            } finally {
-                java.nio.file.Files.deleteIfExists(backup); // Only the fixture created above.
+                assertEquals("eligibility when the synthetic write finishes=" + finishes, finishes, eligible);
+                assertTrue("inventory must be checked again", checks.get() >= 2);
+                assertEquals("persistent backup must be left intact", !finishes, java.nio.file.Files.exists(backup));
+                assertFalse("read-only polling must not create a control root", root.exists());
+                java.nio.file.Files.deleteIfExists(backup);
+            }
+        } finally {
+            java.nio.file.Files.deleteIfExists(backup);
+            java.nio.file.Files.deleteIfExists(preferences);
+            java.nio.file.Files.deleteIfExists(files);
+            if (!root.exists()) {
+                java.nio.file.Files.deleteIfExists(noBackup);
+                java.nio.file.Files.deleteIfExists(fixture);
             }
         }
         runReplayStage("FIRST_INSTALL_PREFS_RECHECK_TRANSIENT_AND_PERSISTENT_VERIFIED");
