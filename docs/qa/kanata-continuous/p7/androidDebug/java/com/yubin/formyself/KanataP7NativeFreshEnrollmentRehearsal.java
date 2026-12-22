@@ -17,6 +17,16 @@ final class KanataP7NativeFreshEnrollmentRehearsal {
     private KanataP7NativeFreshEnrollmentRehearsal() {}
 
     static AlertDialog show(Activity host, String lane, Executor worker, Consumer<Boolean> finish) {
+        return showPrompt(host, lane, worker, finish, true);
+    }
+
+    /** Separate native UI intent: reopen only; an absent or rejected lane is never created. */
+    static AlertDialog showReadOnlyReopen(Activity host, String lane, Executor worker, Consumer<Boolean> finish) {
+        return showPrompt(host, lane, worker, finish, false);
+    }
+
+    private static AlertDialog showPrompt(Activity host, String lane, Executor worker, Consumer<Boolean> finish,
+            boolean enroll) {
         Objects.requireNonNull(host);
         Objects.requireNonNull(worker);
         Objects.requireNonNull(finish);
@@ -63,6 +73,10 @@ final class KanataP7NativeFreshEnrollmentRehearsal {
                     };
                     try {
                         requireCurrent.run();
+                        if (!enroll) {
+                            ready = KanataDurableTxControl.verifyAndReadQaNativeFreshEnrollment(app, lane, password, live::get);
+                            return;
+                        }
                         var header = KanataKeyEnvelope.newHeader();
                         kek = KanataP7NativeCredentialKdf.derive(password, header.getString("salt"));
                         verifier = KanataP7PersistedAuthProbe.buildNativeCandidateVerifier(password)

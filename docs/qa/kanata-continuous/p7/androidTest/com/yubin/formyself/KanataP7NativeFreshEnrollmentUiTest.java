@@ -184,7 +184,19 @@ public class KanataP7NativeFreshEnrollmentUiTest {
                     correct, () -> checks.incrementAndGet() < 5));
             assertEquals(5, checks.get());
             marker("P7_NATIVE_FRESH_COLD_OWNER_REVOKED_REFUSED");
-            assertTrue(KanataP7NativeFreshEnrollmentRehearsal.verifyReadback(context, lane, correct));
+            var worker = Executors.newSingleThreadExecutor();
+            try (var ui = ActivityScenario.launch(KanataP7NativeEnrollmentHost.class)) {
+                String absentLane = UUID.randomUUID().toString().replace("-", "");
+                var absentRoot = KanataDurableTxControl.qaNativeFreshEnrollmentRoot(context, absentLane);
+                assertFalse(absentRoot.exists());
+                assertFalse(reopenFromNativePrompt(ui, absentLane, correct, worker));
+                assertFalse("Read-only intent must never enroll", absentRoot.exists());
+                assertFalse(reopenFromNativePrompt(ui, lane, wrong, worker));
+                assertTrue(reopenFromNativePrompt(ui, lane, correct, worker));
+                marker("P7_NATIVE_FRESH_COLD_DIALOG_READ_ONLY_VERIFIED");
+            } finally {
+                worker.shutdownNow();
+            }
             var detached = KanataDurableTxControl.qaNativeFreshEnrollmentRoot(context, lane);
             var control = KanataDurableTxControl.probe(context, detached,
                     KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE, KanataDurableTxControl.FaultInjector.NONE);
@@ -214,6 +226,20 @@ public class KanataP7NativeFreshEnrollmentUiTest {
                 KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE, KanataDurableTxControl.FaultInjector.NONE);
         assertNull(current.headRecord);
         marker("P7_NATIVE_FRESH_AUTH_COLD_PROCESS_PINNED_READBACK");
+    }
+
+    private static boolean reopenFromNativePrompt(ActivityScenario<KanataP7NativeEnrollmentHost> ui,
+            String lane, char[] fixturePassword, java.util.concurrent.Executor worker) throws Exception {
+        var result = new CompletableFuture<Boolean>();
+        ui.onActivity(activity -> {
+            var dialog = KanataP7NativeFreshEnrollmentRehearsal.showReadOnlyReopen(activity,
+                    lane, worker, result::complete);
+            var field = findField(dialog.getWindow().getDecorView());
+            assertNotNull(field);
+            field.setText(fixturePassword, 0, fixturePassword.length);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        });
+        return result.get(45, TimeUnit.SECONDS);
     }
 
     private static void marker(String value) {

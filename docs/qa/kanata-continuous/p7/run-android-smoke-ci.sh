@@ -298,6 +298,7 @@ elif [[ "$mode" == --native-fresh-enrollment ]]; then
   name='KanataP7NativeFreshEnrollmentUiTest#reauthenticatesSameDetachedEnrollmentInNewProcess'
   run_instrumentation "$name" 1 -e p7FreshColdLane "$lane"
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_FRESH_COLD_OWNER_REVOKED_REFUSED' "$art/$name.txt"
+  grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_FRESH_COLD_DIALOG_READ_ONLY_VERIFIED' "$art/$name.txt"
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_FRESH_AUTH_COLD_PROCESS_PINNED_READBACK' "$art/$name.txt"
 elif [[ "$mode" == --native-credential-successor ]]; then
   # Run the successor proof on a new emulator, independent of the three-round fresh-enrollment job.
