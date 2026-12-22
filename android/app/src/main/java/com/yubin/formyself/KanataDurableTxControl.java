@@ -1806,15 +1806,16 @@ public final class KanataDurableTxControl {
     }
 
     private static final class DetachedFreshClaim {
-        final String installation, headDigest, authDigest, generation;
+        final String installation, headDigest, authDigest, generation, datasetIdentity;
         final long lockDevice, lockInode;
 
         DetachedFreshClaim(String installation, String headDigest, String authDigest,
-                String generation, long lockDevice, long lockInode) {
+                String generation, String datasetIdentity, long lockDevice, long lockInode) {
             this.installation = installation;
             this.headDigest = headDigest;
             this.authDigest = authDigest;
             this.generation = generation;
+            this.datasetIdentity = datasetIdentity;
             this.lockDevice = lockDevice;
             this.lockInode = lockInode;
         }
@@ -1822,7 +1823,8 @@ public final class KanataDurableTxControl {
         boolean same(DetachedFreshClaim other) {
             return other != null && lockDevice == other.lockDevice && lockInode == other.lockInode
                     && installation.equals(other.installation) && headDigest.equals(other.headDigest)
-                    && authDigest.equals(other.authDigest) && generation.equals(other.generation);
+                    && authDigest.equals(other.authDigest) && generation.equals(other.generation)
+                    && datasetIdentity.equals(other.datasetIdentity);
         }
     }
 
@@ -1833,7 +1835,8 @@ public final class KanataDurableTxControl {
                 || !root.equals(root.getCanonicalFile()) || !root.equals(qaNativeFreshEnrollmentRoot(context, laneId))) return null;
         var state = probeLocked(context, root, keys, FaultInjector.NONE);
         var registration = authenticatedCredentialGenesisRegistration(state, context.getPackageName());
-        if (registration == null) return null;
+        if (registration == null || registration.datasetIdentity.isBlank()
+                || registration.datasetIdentity.length() > 128) return null;
         String generation = registration.generationId;
         requireQaFreshGenerationFiles(root, registration);
         // Detached material is sealed. Do not let AtomicFile recover a backup or
@@ -1845,7 +1848,7 @@ public final class KanataDurableTxControl {
         }
         verifyGenerationMaterialsOnDisk(root, registration);
         return new DetachedFreshClaim(state.installation.installationId, state.headRecord.recordDigest,
-                state.headRecord.inputDigest, generation, lock.dev, lock.ino);
+                state.headRecord.inputDigest, generation, registration.datasetIdentity, lock.dev, lock.ino);
     }
 
     // Input must come from probeLocked with filesystem identity independently pinned.
@@ -1918,16 +1921,28 @@ public final class KanataDurableTxControl {
                 try (var db = nativeKey.openPinnedReadOnly(generationDbFile(root, claim.generation));
                      var rows = db.rawQuery("SELECT count(*) FROM sqlite_master WHERE type='table'", new Object[0]);
                      var integrity = db.rawQuery("PRAGMA cipher_integrity_check", new Object[0]);
-                     var structure = db.rawQuery("PRAGMA quick_check(1)", new Object[0])) {
+                     var structure = db.rawQuery("PRAGMA quick_check(1)", new Object[0]);
+                     var dataset = db.rawQuery("SELECT user_id,data_version FROM dataset_metadata WHERE singleton=1",
+                             new Object[0])) {
                     read = rows.moveToFirst() && rows.getInt(0) >= 50 && !integrity.moveToFirst()
                             && structure.moveToFirst() && "ok".equals(structure.getString(0))
-                            && !structure.moveToNext();
+                            && !structure.moveToNext()
+                            // A valid encrypted schema is not sufficient: match the actual
+                            // application row to the dataset in this authenticated HEAD.
+                            && dataset.moveToFirst() && claim.datasetIdentity.equals(dataset.getString(0))
+                            && dataset.getType(1) == android.database.Cursor.FIELD_TYPE_INTEGER
+                            && dataset.getLong(1) == 1L && !dataset.moveToNext();
                 }
-                if (read) android.util.Log.i("KanataP7FreshProof", "DETACHED_SQLITE_READ_OK");
+                if (read) {
+                    android.util.Log.i("KanataP7FreshProof", "DETACHED_SQLITE_READ_OK");
+                }
                 boolean current = read && ownerCurrent.getAsBoolean()
                         && claim.same(observeDetachedFreshClaim(context, root, laneId, keys, lock))
                         && ownerCurrent.getAsBoolean();
-                if (current) android.util.Log.i("KanataP7FreshProof", "DETACHED_PIN_RECHECK_OK");
+                if (current) {
+                    android.util.Log.i("KanataP7FreshProof", "DETACHED_PIN_RECHECK_OK");
+                    android.util.Log.i("KanataP7FreshProof", "DETACHED_DATASET_ROW_BOUND_TO_HEAD");
+                }
                 return current;
             }
         } finally {

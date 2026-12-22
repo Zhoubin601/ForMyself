@@ -296,10 +296,14 @@ elif [[ "$mode" == --native-fresh-enrollment ]]; then
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_FRESH_AUTH_WAITING_COLD_PROCESS' "$art/$name.txt"
   stop_detached_test_process
   name='KanataP7NativeFreshEnrollmentUiTest#reauthenticatesSameDetachedEnrollmentInNewProcess'
+  # Isolate this evidence from the genesis runs in the same emulator.
+  adb -s "$serial" logcat -c
   run_instrumentation "$name" 1 -e p7FreshColdLane "$lane"
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_FRESH_COLD_OWNER_REVOKED_REFUSED' "$art/$name.txt"
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_FRESH_COLD_DIALOG_READ_ONLY_VERIFIED' "$art/$name.txt"
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_FRESH_AUTH_COLD_PROCESS_PINNED_READBACK' "$art/$name.txt"
+  adb -s "$serial" logcat -d -v raw -s KanataP7FreshProof:I '*:S' \
+    | grep -Fx 'DETACHED_DATASET_ROW_BOUND_TO_HEAD' | tee "$art/native-cold-dataset-row-bound.txt"
 elif [[ "$mode" == --native-credential-successor ]]; then
   # Run the successor proof on a new emulator, independent of the three-round fresh-enrollment job.
   name='KanataP7NativeFreshEnrollmentUiTest#createsAndReopensSameDetachedAuthenticatedEnrollment'
