@@ -350,6 +350,7 @@ elif [[ "$mode" == --native-reauth ]]; then
   require_isolated_process_exit
   name='KanataP7CapacityOpenUiTest#freshProcessAuthenticatesAndReadsBothCommittedChatMessages'
   run_instrumentation "$name" 1 -e p7ColdChat true
+  grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_COLD_NATIVE_ONLY_CLOSED_IMAGE_READBACK' "$art/$name.txt"
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_COLD_WORKER_AUTH_TYPED_CHAT_READBACK_VERIFIED' "$art/$name.txt"
   # Each drain permanently fences its isolated process. Only the exact p7qa app on
   # the checked emulator was installed above; never touch another app or device.

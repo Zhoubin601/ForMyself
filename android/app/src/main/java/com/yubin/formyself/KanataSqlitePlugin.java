@@ -2250,12 +2250,160 @@ public final class KanataSqlitePlugin extends Plugin {
                 && isP7ChatAuthCurrent(host, scope.auth), "P7_PREVIEW_REFUSED");
     }
 
+    private record P7ColdChatPin(String installation, String generation, long sequence, String digest, String dataset,
+            File database, File envelope, StructStat lockStat, StructStat dbStat, StructStat envStat) {
+        boolean same(P7ColdChatPin other) {
+            return other != null && installation.equals(other.installation) && generation.equals(other.generation)
+                    && sequence == other.sequence && digest.equals(other.digest) && dataset.equals(other.dataset)
+                    && database.equals(other.database) && envelope.equals(other.envelope)
+                    && sameP7FileIdentity(lockStat, other.lockStat)
+                    && sameP7FileSnapshot(dbStat, other.dbStat) && sameP7FileSnapshot(envStat, other.envStat);
+        }
+    }
+
+    private P7ColdChatPin captureClosedP7ChatPin(File root, KanataDurableTxControl.AuthoritativeState state)
+            throws Exception {
+        if (!isP7LegacyAndRecoveryInventoryClean(getContext()) || !state.initialized || state.blocked
+                || state.installation == null || state.headRecord == null) return null;
+        var head = state.headRecord;
+        if (!evaluateP7AdmissionDecision(root, state, head.activeGenerationId).open) return null;
+        var target = resolveStorageTarget(false, state);
+        if (!target.authoritative() || !p7RotationDbHasNoJournal(target.db())) return null;
+        File envelope = target.env().getBaseFile();
+        StructStat lock = stat(new File(root, "control.lock")), db = stat(target.db()), env = stat(envelope);
+        if (lock == null || db == null || env == null || !OsConstants.S_ISREG(lock.st_mode)
+                || !OsConstants.S_ISREG(db.st_mode) || !OsConstants.S_ISREG(env.st_mode)
+                || db.st_size <= 0 || db.st_size > 64L * 1024 * 1024) return null;
+        var registered = head.targetGeneration;
+        if (registered == null || registered.absent || !head.activeGenerationId.equals(registered.generationId)) {
+            registered = head.previousGeneration;
+        }
+        if (registered == null || registered.absent || !head.activeGenerationId.equals(registered.generationId)
+                || registered.datasetIdentity.isEmpty() || env.st_size <= 0 || env.st_size > 65536
+                || !registered.envelopeSha256Hex.equals(KanataDurableTxControl.sha256FileHex(envelope))
+                || !sameP7FileSnapshot(env, stat(envelope))) return null;
+        return new P7ColdChatPin(state.installation.installationId, head.activeGenerationId, head.sequence,
+                head.recordDigest, registered.datasetIdentity, target.db(), envelope, lock, db, env);
+    }
+
+    private boolean p7ColdChatStillIdle(MainActivity host, P7ChatAuth auth, AdmissionManager.OperationLease lease) {
+        return isP7ChatAuthCurrent(host, auth) && !poisoned && lease != null && !lease.isReleased()
+                && ADMISSION.isStillOpenForEpoch(lease.acquiredBarrierEpoch)
+                && ADMISSION.getActiveConnectionCount() == 0 && ADMISSION.getActiveOperationCount() == 1
+                && database == null && owner == null && challenge == null && !ready;
+    }
+
+    // Native-only read of a bounded, disposable image of the exact closed active QA generation.
+    // No Web unlock, live connection or session is created. The source is opened O_RDONLY.
+    CompletableFuture<Map<String, Object>> readP7SyntheticColdChat(MainActivity host, char[] password,
+            KanataP7NativeChatCommand.Request request) {
+        if (!p7WorkerHostCurrent(host) || password == null || password.length < 4 || password.length > 1024
+                || request == null || request.kind() != KanataP7NativeChatCommand.Kind.READ_CONVERSATION) {
+            return CompletableFuture.completedFuture(null);
+        }
+        long requestedEpoch = epoch.get(), requestedLifecycle = p7HostLifecycle.get();
+        char[] owned = password.clone();
+        var answer = new CompletableFuture<Map<String, Object>>();
+        try {
+            worker.execute(() -> {
+                Map<String, Object> result = null;
+                AdmissionManager.OperationLease lease = null;
+                File scratch = null;
+                try {
+                    if (answer.isCancelled() || requestedEpoch != epoch.get()
+                            || requestedLifecycle != p7HostLifecycle.get()) return;
+                    var auth = verifyP7SyntheticChatAuth(host, owned);
+                    if (auth == null) return;
+                    var root = KanataDurableTxControl.effectiveControlRoot(getContext());
+                    var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+                    if (!OsConstants.S_ISREG(mode(new File(root, "control.lock")))) return;
+                    lease = ADMISSION.tryAcquireOperationLease(getContext(), "p7-close-image-preview");
+                    if (!p7ColdChatStillIdle(host, auth, lease)) return;
+                    var pin = KanataDurableTxControl.observeExistingUnderControlLock(getContext(), root, keys,
+                            state -> captureClosedP7ChatPin(root, state), (P7ColdChatPin) null);
+                    if (pin == null) return;
+                    var header = KanataKeyEnvelope.readHeader(new AtomicFile(pin.envelope()));
+                    var ownedScratch = new File(getContext().getCacheDir(), "kanata-p7-cold-" + UUID.randomUUID());
+                    if (!ownedScratch.mkdir()) return;
+                    scratch = ownedScratch;
+                    var copy = new File(ownedScratch, "kanata.db");
+                    final var currentLease = lease;
+                    try (var key = KanataP7NativeReadOnlyOpenKey.deriveOutsideLock(owned, header)) {
+                        boolean copied = KanataDurableTxControl.observeExistingUnderControlLock(getContext(), root, keys,
+                                state -> p7ColdChatStillIdle(host, auth, currentLease)
+                                        && pin.same(captureClosedP7ChatPin(root, state))
+                                        && copyP7ColdImage(pin, copy)
+                                        && pin.same(captureClosedP7ChatPin(root, state)), false);
+                        if (!copied || answer.isCancelled() || !p7ColdChatStillIdle(host, auth, lease)) return;
+                        Map<String, Object> preview;
+                        try (var db = key.openPinnedReadOnly(copy);
+                             var application = db.rawQuery("PRAGMA application_id", new Object[0]);
+                             var schema = db.rawQuery("PRAGMA user_version", new Object[0]);
+                             var dataset = db.rawQuery("SELECT user_id FROM dataset_metadata WHERE singleton=1", new Object[0]);
+                             var pageCheck = db.rawQuery("PRAGMA cipher_integrity_check", new Object[0]);
+                             var structure = db.rawQuery("PRAGMA quick_check(1)", new Object[0])) {
+                            if (!application.moveToFirst() || application.getInt(0) != catalog().getInt("applicationId")
+                                    || !schema.moveToFirst() || schema.getInt(0) != catalog().getInt("version")
+                                    || !dataset.moveToFirst() || !pin.dataset().equals(dataset.getString(0)) || dataset.moveToNext()
+                                    || pageCheck.moveToFirst() || !structure.moveToFirst()
+                                    || !"ok".equals(structure.getString(0)) || structure.moveToNext()) return;
+                            var checked = KanataP7NativeChatCommand.parse(Map.of("type", "readConversation",
+                                    "worldId", request.worldId(), "conversationId", request.conversationId()));
+                            preview = readP7PreviewFromBusinessDatabase(db, checked);
+                        }
+                        boolean current = KanataDurableTxControl.observeExistingUnderControlLock(getContext(), root, keys,
+                                state -> p7ColdChatStillIdle(host, auth, currentLease)
+                                        && pin.same(captureClosedP7ChatPin(root, state)), false);
+                        if (current && p7ColdChatStillIdle(host, auth, lease)) result = preview;
+                    }
+                } catch (Exception | LinkageError refused) {
+                    // Fixed refusal only. No path, storage key, or partial preview crosses this boundary.
+                } finally {
+                    deleteDirRecursiveQuiet(scratch);
+                    Arrays.fill(owned, '\0');
+                    if (lease != null) lease.release();
+                    if (requestedEpoch != epoch.get() || requestedLifecycle != p7HostLifecycle.get()
+                            || !p7WorkerHostCurrent(host) || (scratch != null && scratch.exists())) result = null;
+                    answer.complete(result);
+                }
+            });
+        } catch (RejectedExecutionException refused) {
+            Arrays.fill(owned, '\0');
+            answer.complete(null);
+        }
+        return answer;
+    }
+
+    private static boolean copyP7ColdImage(P7ColdChatPin pin, File copy) throws Exception {
+        var fd = Os.open(pin.database().getPath(), OsConstants.O_RDONLY | OsConstants.O_NOFOLLOW, 0);
+        try (var input = new FileInputStream(fd); var output = new FileOutputStream(copy)) {
+            if (!sameP7FileSnapshot(pin.dbStat(), Os.fstat(fd))) return false;
+            byte[] buffer = new byte[16384];
+            long remaining = pin.dbStat().st_size;
+            while (remaining > 0) {
+                int count = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+                if (count <= 0) return false;
+                output.write(buffer, 0, count);
+                remaining -= count;
+            }
+            return input.read() == -1 && sameP7FileSnapshot(pin.dbStat(), Os.fstat(fd));
+        }
+    }
+
     private Map<String, Object> readP7PreviewOnWorker(KanataP7NativeChatCommand.Request checked) throws Exception {
-        // SHA-256 catalog ID of messageQueries.recentTranscript, generated from canonical JS SQL.
-        var query = statement("9467aa84265e5ef2202eaed8462887bac4fa20cd8ada2a809b804b0d9d15410e", true);
-        require(query.getInt("arity") == 3 && database != null, "P7_PREVIEW_REFUSED");
+        require(ready && database != null, "P7_PREVIEW_REFUSED");
+        return readP7PreviewFromBusinessDatabase(database, checked);
+    }
+
+    private Map<String, Object> readP7PreviewFromBusinessDatabase(SQLiteDatabase readDb,
+            KanataP7NativeChatCommand.Request checked) throws Exception {
+        // Fixed catalog ID of messageQueries.recentTranscript, not caller-supplied SQL.
+        var query = catalog().getJSONObject("statements")
+                .getJSONObject("9467aa84265e5ef2202eaed8462887bac4fa20cd8ada2a809b804b0d9d15410e");
+        require("business".equals(query.optString("phase")) && "query".equals(query.optString("mode"))
+                && query.getInt("arity") == 3, "P7_PREVIEW_REFUSED");
         var rows = new ArrayList<KanataP7NativeChatReadReply.VisibleRow>();
-        try (var cursor = database.rawQuery(query.getString("sql"),
+        try (var cursor = readDb.rawQuery(query.getString("sql"),
                 new Object[] {checked.worldId(), checked.conversationId(), 51})) {
             int world = cursor.getColumnIndexOrThrow("world_id");
             int conversation = cursor.getColumnIndexOrThrow("conversation_id");

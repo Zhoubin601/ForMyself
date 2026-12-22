@@ -60,7 +60,6 @@ public class KanataP7CapacityOpenUiTest {
                     return performance.getEntriesByName('kanata:p7:boot:p7-ready', 'mark').length > 0
                         && !performance.getEntriesByName('kanata:p7:boot:p7-fresh', 'mark').length;
                     """);
-                openKanataFromRestoreSettings(scenario, COLD_FIXTURE_PASSWORD, "fresh chat process");
                 var host = new AtomicReference<MainActivity>();
                 var worker = new AtomicReference<KanataSqlitePlugin>();
                 scenario.onActivity(activity -> {
@@ -70,6 +69,23 @@ public class KanataP7CapacityOpenUiTest {
                     worker.set((KanataSqlitePlugin) handle.getInstance());
                 });
                 var request = fixtureChatPreviewRequest();
+                assertEquals("No live worker may be open before the native-only preview", Integer.valueOf(-1),
+                        worker.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
+                char[] bad = "wrong-cold-fixture-password".toCharArray();
+                char[] correct = COLD_FIXTURE_PASSWORD.toCharArray();
+                try {
+                    assertNull(worker.get().readP7SyntheticColdChat(host.get(), bad, request).get(20, TimeUnit.SECONDS));
+                    assertTwoChatPreviewMessages(request,
+                            worker.get().readP7SyntheticColdChat(host.get(), correct, request)
+                                    .get(40, TimeUnit.SECONDS));
+                    assertEquals("Native preview may not leave a live worker connection", Integer.valueOf(-1),
+                            worker.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
+                    runReplayStage("P7_COLD_NATIVE_ONLY_CLOSED_IMAGE_READBACK");
+                } finally {
+                    java.util.Arrays.fill(bad, '\0');
+                    java.util.Arrays.fill(correct, '\0');
+                }
+                openKanataFromRestoreSettings(scenario, COLD_FIXTURE_PASSWORD, "fresh chat process");
                 assertNull(worker.get().prepareP7SyntheticChatRead(host.get(), null, request)
                         .get(5, TimeUnit.SECONDS));
                 var auth = verifyFixtureChatAuth(host.get(), worker.get(), COLD_FIXTURE_PASSWORD);
