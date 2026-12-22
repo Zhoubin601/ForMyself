@@ -2159,16 +2159,51 @@ public final class KanataSqlitePlugin extends Plugin {
         });
     }
 
+    // The isolated native host must authenticate in the current foreground and
+    // connection epoch. A persisted-slot observation alone is not a session.
+    static final class P7ChatAuth {
+        private final KanataSqlitePlugin plugin;
+        private final KanataP7PersistedAuthProbe.VerifiedSlotObservation slot;
+        private final long lifecycle, epoch, expires;
+
+        private P7ChatAuth(KanataSqlitePlugin plugin,
+                KanataP7PersistedAuthProbe.VerifiedSlotObservation slot, long lifecycle, long epoch, long expires) {
+            this.plugin = plugin;
+            this.slot = slot;
+            this.lifecycle = lifecycle;
+            this.epoch = epoch;
+            this.expires = expires;
+        }
+    }
+
+    // Native-only. Called off the UI thread; the caller owns and wipes the password.
+    P7ChatAuth verifyP7SyntheticChatAuth(MainActivity host, char[] password) {
+        long lifecycle = p7HostLifecycle.get(), connectionEpoch = epoch.get();
+        long expires = SystemClock.elapsedRealtime() + 30_000;
+        if (!p7WorkerHostCurrent(host)) return null;
+        var slot = KanataP7PersistedAuthProbe.observeVerifiedSlot(host, password);
+        if (slot == null) return null;
+        var auth = new P7ChatAuth(this, slot, lifecycle, connectionEpoch, expires);
+        return isP7ChatAuthCurrent(host, auth) ? auth : null;
+    }
+
+    private boolean isP7ChatAuthCurrent(MainActivity host, P7ChatAuth auth) {
+        return auth != null && auth.plugin == this && auth.lifecycle == p7HostLifecycle.get()
+                && auth.epoch == epoch.get() && SystemClock.elapsedRealtime() < auth.expires
+                && p7WorkerHostCurrent(host) && auth.slot.stillCurrentFor(host)
+                && auth.lifecycle == p7HostLifecycle.get() && auth.epoch == epoch.get();
+    }
+
     /** Package-private, isolated native read fixture. Never a Settings or write grant. */
     static final class P7ChatReadScope {
         private final KanataP7CredentialBridgeAssembly.Scope owner;
-        private final KanataP7PersistedAuthProbe.VerifiedSlotObservation auth;
+        private final P7ChatAuth auth;
         private final KanataP7NativeChatCommand.Request request;
         private final long hostLifecycle;
         private final long expires;
 
         private P7ChatReadScope(KanataP7CredentialBridgeAssembly.Scope owner,
-                KanataP7PersistedAuthProbe.VerifiedSlotObservation auth,
+                P7ChatAuth auth,
                 KanataP7NativeChatCommand.Request request, long hostLifecycle) {
             this.owner = owner;
             this.auth = auth;
@@ -2179,13 +2214,13 @@ public final class KanataSqlitePlugin extends Plugin {
     }
 
     CompletableFuture<P7ChatReadScope> prepareP7SyntheticChatRead(MainActivity host,
-            KanataP7PersistedAuthProbe.VerifiedSlotObservation auth,
+            P7ChatAuth auth,
             KanataP7NativeChatCommand.Request request) {
         if (auth == null || request == null || request.kind() != KanataP7NativeChatCommand.Kind.READ_CONVERSATION
                 || !p7WorkerHostCurrent(host)) return CompletableFuture.completedFuture(null);
         long lifecycle = p7HostLifecycle.get();
         return dispatchP7HostProof(host, null, frame -> {
-            require(auth.stillCurrentFor(host) && p7WorkerHostCurrent(host)
+            require(isP7ChatAuthCurrent(host, auth)
                     && lifecycle == p7HostLifecycle.get(), "P7_PREVIEW_REFUSED");
             var checked = KanataP7NativeChatCommand.parse(Map.of("type", "readConversation",
                     "worldId", request.worldId(), "conversationId", request.conversationId()));
@@ -2212,7 +2247,7 @@ public final class KanataSqlitePlugin extends Plugin {
             throws IOException {
         require(scope.hostLifecycle == p7HostLifecycle.get() && SystemClock.elapsedRealtime() < scope.expires
                 && p7WorkerHostCurrent(host) && scope.owner.equals(requireCurrentP7CredentialScope(frame))
-                && scope.auth.stillCurrentFor(host), "P7_PREVIEW_REFUSED");
+                && isP7ChatAuthCurrent(host, scope.auth), "P7_PREVIEW_REFUSED");
     }
 
     private Map<String, Object> readP7PreviewOnWorker(KanataP7NativeChatCommand.Request checked) throws Exception {

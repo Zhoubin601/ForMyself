@@ -72,7 +72,7 @@ public class KanataP7CapacityOpenUiTest {
                 var request = fixtureChatPreviewRequest();
                 assertNull(worker.get().prepareP7SyntheticChatRead(host.get(), null, request)
                         .get(5, TimeUnit.SECONDS));
-                var auth = verifyFixtureChatAuth(host.get(), COLD_FIXTURE_PASSWORD);
+                var auth = verifyFixtureChatAuth(host.get(), worker.get(), COLD_FIXTURE_PASSWORD);
                 assertTwoChatPreviewMessages(request, readFixtureChatPreview(host.get(), worker.get(), auth, request));
                 assertEquals(Integer.valueOf(2), worker.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
                 var after = KanataDurableTxControl.probe(context, root, keys, faults);
@@ -2004,7 +2004,7 @@ public class KanataP7CapacityOpenUiTest {
         openKanataFromRestoreSettings(scenario, password, "before same-host interruption");
         var before = verifyRestoreReviewOwner(sameHost, samePlugin, password);
         var previewRequest = fixtureChatPreviewRequest();
-        var previewAuth = verifyFixtureChatAuth(sameHost, password);
+        var previewAuth = verifyFixtureChatAuth(sameHost, samePlugin, password);
         var previewLease = samePlugin.prepareP7SyntheticChatRead(sameHost, previewAuth, previewRequest)
                 .get(5, TimeUnit.SECONDS);
         assertNotNull(previewLease);
@@ -2035,7 +2035,11 @@ public class KanataP7CapacityOpenUiTest {
         openKanataFromRestoreSettings(scenario, password, "after same-host interruption");
         assertNull("Returning to foreground must not revive the read scope",
                 samePlugin.readP7SyntheticChatPreview(sameHost, previewLease).get(5, TimeUnit.SECONDS));
-        assertNotNull(readFixtureChatPreview(sameHost, samePlugin, verifyFixtureChatAuth(sameHost, password),
+        assertNull("Pre-background native verification must not mint a new chat scope",
+                samePlugin.prepareP7SyntheticChatRead(sameHost, previewAuth, previewRequest)
+                        .get(5, TimeUnit.SECONDS));
+        runReplayStage("P7_LIVE_WORKER_CHAT_OLD_NATIVE_AUTH_REFUSED");
+        assertNotNull(readFixtureChatPreview(sameHost, samePlugin, verifyFixtureChatAuth(sameHost, samePlugin, password),
                 previewRequest));
         runReplayStage("P7_LIVE_WORKER_CHAT_OLD_NATIVE_SCOPE_REFUSED");
         var fresh = verifyRestoreReviewOwner(sameHost, samePlugin, password);
@@ -2091,7 +2095,7 @@ public class KanataP7CapacityOpenUiTest {
         assertNull("A live worker alone is not a native persisted-Auth observation",
                 plugin.prepareP7SyntheticChatRead(host, null, read).get(5, TimeUnit.SECONDS));
         runReplayStage("P7_LIVE_WORKER_CHAT_NO_NATIVE_AUTH_REFUSED");
-        var auth = verifyFixtureChatAuth(host, password);
+        var auth = verifyFixtureChatAuth(host, plugin, password);
         var preview = readFixtureChatPreview(host, plugin, auth, read);
         assertTwoChatPreviewMessages(read, preview);
         var other = KanataP7NativeChatCommand.parse(java.util.Map.of("type", "readConversation",
@@ -2124,7 +2128,7 @@ public class KanataP7CapacityOpenUiTest {
     }
 
     private static java.util.Map<String, Object> readFixtureChatPreview(MainActivity host, KanataSqlitePlugin plugin,
-            KanataP7PersistedAuthProbe.VerifiedSlotObservation auth, KanataP7NativeChatCommand.Request request)
+            KanataSqlitePlugin.P7ChatAuth auth, KanataP7NativeChatCommand.Request request)
             throws Exception {
         var lease = plugin.prepareP7SyntheticChatRead(host, auth, request).get(5, TimeUnit.SECONDS);
         assertNotNull("Native Auth and the current SQLite worker did not establish the read scope", lease);
@@ -2143,11 +2147,11 @@ public class KanataP7CapacityOpenUiTest {
         assertEquals("P7 synthetic WAL snapshot proof", ((java.util.Map<?, ?>) rows.get(1)).get("text"));
     }
 
-    private static KanataP7PersistedAuthProbe.VerifiedSlotObservation verifyFixtureChatAuth(
-            MainActivity host, String password) {
+    private static KanataSqlitePlugin.P7ChatAuth verifyFixtureChatAuth(
+            MainActivity host, KanataSqlitePlugin plugin, String password) {
         char[] input = password.toCharArray();
         try {
-            var auth = KanataP7PersistedAuthProbe.observeVerifiedSlot(host, input);
+            var auth = plugin.verifyP7SyntheticChatAuth(host, input);
             assertNotNull("The persisted Auth slot was independently verified on the native side", auth);
             return auth;
         } finally {
