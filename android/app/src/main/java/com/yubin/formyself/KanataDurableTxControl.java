@@ -2239,9 +2239,20 @@ public final class KanataDurableTxControl {
             String verifier, char[] password, byte[] kek, Runnable current, boolean activate,
             KanataP7NativeChatCommand.Request read, KanataP7NativeTurnWrite.Turn turn) throws Exception {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
+        if (candidate == null || !KanataP7PersistedAuthProbe.verifyValue(verifier, password))
+            throw new IOException("P7_LEGACY_MIGRATION_AUTH_REFUSED");
+        return runMigratedConversationAuthorized(context, lock, sqliteEpoch, writerEpoch, candidate, verifier,
+                kek, current, activate, read, turn);
+    }
+
+    // Only native credential-verified callers above or a worker-owned admitted session
+    // below may reach this operation; the renderer cannot pass a verifier or key.
+    private static Object runMigratedConversationAuthorized(Context context, StableControlLock lock,
+            long sqliteEpoch, long writerEpoch, KanataP7LegacyMigrationCandidate.Claim candidate,
+            String verifier, byte[] kek, Runnable current, boolean activate,
+            KanataP7NativeChatCommand.Request read, KanataP7NativeTurnWrite.Turn turn) throws Exception {
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
-                || (read == null) == (turn == null) || (activate && read == null)
-                || candidate == null || !KanataP7PersistedAuthProbe.verifyValue(verifier, password))
+                || (read == null) == (turn == null) || (activate && read == null) || candidate == null)
             throw new IOException("P7_LEGACY_MIGRATION_AUTH_REFUSED");
         if (turn != null) KanataP7NativeTurnWrite.validate(turn);
         File root = defaultControlRoot(context).getCanonicalFile();
@@ -2358,6 +2369,146 @@ public final class KanataDurableTxControl {
             throw new IOException("P7_LEGACY_MIGRATION_POST_OPERATION");
         candidate.recheck(context, lock, current);
         return result;
+    }
+
+    // Durable migrated session admission is separate from one-shot fixture calls.
+    // One native foreground authorization owns a worker-bound derived key; no
+    // password survives open(), no lock is held across UI callbacks.
+    static final class MigratedConversationSession implements AutoCloseable {
+        private final Context context;
+        private final File root;
+        private final long sqliteEpoch, writerEpoch, lockDev, lockIno;
+        private final String verifier, installation, headDigest, activeDigest;
+        private final KanataP7LegacyMigrationCandidate.Claim candidate;
+        private final byte[] kek;
+        private final Runnable current;
+        private final java.util.concurrent.atomic.AtomicReference<StableControlLock> activeLock;
+        private final Thread worker = Thread.currentThread();
+        private boolean closed;
+
+        private MigratedConversationSession(Context context, File root, long sqliteEpoch, long writerEpoch,
+                StableControlLock lock, String verifier, AuthoritativeState state, String activeDigest,
+                KanataP7LegacyMigrationCandidate.Claim candidate, byte[] kek, Runnable current,
+                java.util.concurrent.atomic.AtomicReference<StableControlLock> activeLock) {
+            this.context = context; this.root = root; this.sqliteEpoch = sqliteEpoch; this.writerEpoch = writerEpoch;
+            lockDev = lock.dev; lockIno = lock.ino; this.verifier = verifier;
+            installation = state.installation.installationId; headDigest = state.headRecord.recordDigest;
+            this.activeDigest = activeDigest; this.candidate = candidate; this.kek = kek;
+            this.current = current; this.activeLock = activeLock;
+        }
+
+        Object execute(KanataP7NativeChatCommand.Request read, KanataP7NativeTurnWrite.Turn turn) throws Exception {
+            if (closed || Thread.currentThread() != worker) throw new IOException("P7_MIGRATED_SESSION_REVOKED");
+            try (var lock = acquireExistingControlLock(root)) {
+                if (!activeLock.compareAndSet(null, lock)) throw new IOException("P7_MIGRATED_SESSION_REENTRANT");
+                try {
+                    current.run();
+                    var state = probeLocked(context, root, AndroidKeyStoreBackend.INSTANCE, FaultInjector.NONE);
+                    if (lock.dev != lockDev || lock.ino != lockIno || !state.blocked
+                            || !LEGACY_MIGRATION_REASON.equals(state.reasonCode) || state.headRecord == null
+                            || state.installation == null || !installation.equals(state.installation.installationId)
+                            || !headDigest.equals(state.headRecord.recordDigest)
+                            || !activeDigest.equals(sha256Hex(readBoundedFile(new File(root, LEGACY_MIGRATION_ACTIVE), 4096))))
+                        throw new IOException("P7_MIGRATED_SESSION_REVOKED");
+                    return runMigratedConversationAuthorized(context, lock, sqliteEpoch, writerEpoch, candidate,
+                            verifier, kek, current, false, read, turn);
+                } finally { activeLock.set(null); }
+            } catch (Exception | LinkageError refused) {
+                close(); throw refused;
+            }
+        }
+
+        @Override public void close() {
+            if (Thread.currentThread() != worker) throw new IllegalStateException("P7_MIGRATED_SESSION_WRONG_WORKER");
+            if (closed) return;
+            closed = true;
+            Arrays.fill(kek, (byte) 0);
+        }
+    }
+
+    static MigratedConversationSession openMigratedConversationSession(Context context, Context testAssets,
+            char[] password, long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier foreground) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper() || foreground == null
+                || !foreground.getAsBoolean() || password == null || password.length < 4 || password.length > 1024) return null;
+        File root = defaultControlRoot(context).getCanonicalFile();
+        var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
+        String verifier = KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
+        if (verifier == null || !KanataP7PersistedAuthProbe.verifyValue(verifier, password)) return null;
+        String salt = KanataP7LegacyMigrationCandidate.readSaltForKdf(context, testAssets);
+        byte[] kek = KanataP7NativeCredentialKdf.derive(password, salt);
+        boolean transferred = false;
+        var activeLock = new java.util.concurrent.atomic.AtomicReference<StableControlLock>();
+        final Thread worker = Thread.currentThread();
+        Runnable current = () -> {
+            var lock = activeLock.get();
+            try {
+                if (Thread.currentThread() != worker || lock == null || !foreground.getAsBoolean()
+                        || !isP7CredentialControlLockCurrent(root, lock)
+                        || !KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
+                        || !KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch)
+                        || !verifier.equals(KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll())))
+                    throw new IllegalStateException("P7_MIGRATED_SESSION_REVOKED");
+            } catch (Exception refused) { throw new IllegalStateException("P7_MIGRATED_SESSION_REVOKED", refused); }
+        };
+        try (var lock = acquireExistingControlLock(root)) {
+            activeLock.set(lock);
+            requireMigrationFence(context, root, lock, sqliteEpoch, writerEpoch, verifier, current);
+            var keys = AndroidKeyStoreBackend.INSTANCE;
+            var state = probeLocked(context, root, keys, FaultInjector.NONE);
+            if (!state.blocked || !LEGACY_MIGRATION_REASON.equals(state.reasonCode) || state.headRecord == null
+                    || state.installation == null || lstatMode(new File(root, LEGACY_MIGRATION_ACTIVE)) == 0) return null;
+            var head = state.headRecord;
+            var install = state.installation;
+            var reg = head.previousGeneration;
+            var proof = verifyLegacyMigrationProofLocked(context, root, install, head, keys);
+            // Authenticate the retained original and sealed candidate once under
+            // the native password; only the encrypted key and pinned claim survive.
+            var source = new KanataP7LegacyMigrationSource(context, current, 2 * 1024 * 1024);
+            var snapshot = KanataP7LegacyMigrationSnapshot.open(source, password, 10, 100);
+            var candidate = KanataP7LegacyMigrationCandidate.reopenAfterPublication(context, testAssets, lock,
+                    snapshot, KanataP7LegacyMigrationCandidate.authDigest(verifier), salt, kek, current);
+            if (!candidate.registration.toJson().toString().equals(reg.toJson().toString())
+                    || !candidate.authDigest.equals(proof.getString("authDigest"))
+                    || !candidate.receiptDigest.equals(proof.getString("receiptDigest"))
+                    || !candidate.primaryFingerprint.equals(proof.getString("primaryFingerprint"))
+                    || !candidate.migrationFingerprint.equals(proof.getString("migrationFingerprint"))
+                    || verifyLegacyMigrationActiveLocked(context, root, install, head, keys) != candidate.sourceVersion())
+                return null;
+            var scope = KanataP7EnrollmentAuthRecord.Scope.genesis(context.getPackageName(), install.installationId,
+                    reg.generationId, reg.datasetIdentity, reg.envelopeSha256Hex);
+            byte[] auth = readQaFreshVerifier(new File(generationDir(root, reg.generationId), LEGACY_MIGRATION_AUTH),
+                    install.aeadKeyAlias, legacyMigrationAad(install.installationId, reg.generationId), keys, scope);
+            try {
+                if (!verifier.equals(new String(auth, StandardCharsets.US_ASCII))) return null;
+            } finally { Arrays.fill(auth, (byte) 0); }
+            byte[] dek = null, raw = null;
+            try {
+                dek = KanataKeyEnvelope.unwrap(kek, KanataKeyEnvelope.readHeader(new android.util.AtomicFile(
+                        generationEnvelopeFile(root, reg.generationId))));
+                raw = KanataKeyEnvelope.rawSqlCipherKey(dek);
+                try (var db = net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(
+                        generationDbFile(root, reg.generationId).getPath(), raw, null,
+                        net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY
+                        | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+                        (unused, error) -> {}, null)) {
+                    if (!db.isReadOnly()) return null;
+                    verifyMigratedLiveDataset(db, reg.datasetIdentity, candidate.sourceVersion());
+                }
+            } finally {
+                if (dek != null) Arrays.fill(dek, (byte) 0);
+                if (raw != null) Arrays.fill(raw, (byte) 0);
+            }
+            current.run();
+            var digest = sha256Hex(readBoundedFile(new File(root, LEGACY_MIGRATION_ACTIVE), 4096));
+            var session = new MigratedConversationSession(context, root, sqliteEpoch, writerEpoch, lock, verifier,
+                    state, digest, candidate, kek, current, activeLock);
+            transferred = true;
+            return session;
+        } finally {
+            activeLock.set(null);
+            if (!transferred) Arrays.fill(kek, (byte) 0);
+        }
     }
 
     private record OrdinaryResumeClaim(InstallationRegistry install, ControlRecord record, String intentDigest,

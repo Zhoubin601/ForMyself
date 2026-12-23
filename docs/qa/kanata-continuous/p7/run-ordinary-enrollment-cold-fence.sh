@@ -146,5 +146,15 @@ if [[ "$interrupt" == true ]]; then
     run_case legacyMigratedBusinessConversation "$results/legacy-migrated-business-cold.txt" -e p7PriorFixturePid "$business_pid"
     business_cold_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryMigratedNativeTurnColdReadbackPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-migrated-business-cold.txt")"
     [[ "$business_cold_pid" =~ ^[1-9][0-9]*$ && "$business_cold_pid" != "$business_pid" && "$business_cold_pid" != "$third_pid" ]]
+    adb shell am force-stop "$app.test"
+    adb shell am force-stop "$app"
+    run_case legacyMigratedForegroundSession "$results/legacy-migrated-session-write.txt" -e p7PriorFixturePid "$business_cold_pid" -e p7MigratedSessionWrite true
+    session_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryMigratedForegroundSessionWrittenPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-migrated-session-write.txt")"
+    [[ "$session_pid" =~ ^[1-9][0-9]*$ && "$session_pid" != "$business_cold_pid" ]]
+    adb shell am force-stop "$app.test"
+    adb shell am force-stop "$app"
+    run_case legacyMigratedForegroundSession "$results/legacy-migrated-session-cold.txt" -e p7PriorFixturePid "$session_pid"
+    session_cold_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryMigratedForegroundSessionColdPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-migrated-session-cold.txt")"
+    [[ "$session_cold_pid" =~ ^[1-9][0-9]*$ && "$session_cold_pid" != "$session_pid" && "$session_cold_pid" != "$business_cold_pid" ]]
 fi
 done

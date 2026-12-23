@@ -541,6 +541,92 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         return (java.util.List<java.util.Map<String,Object>>) data.get("messages");
     }
 
+    private static final String MIGRATED_NATIVE_SESSION_MESSAGE = "ordinary-migrated-native-session-message";
+    private static final String MIGRATED_NATIVE_SESSION_TEXT = "迁移后原生会话连续写入";
+
+    @Test public void legacyMigratedForegroundSession() throws Exception {
+        var context = requireDisposableOrdinaryContext();
+        var assets = InstrumentationRegistry.getInstrumentation().getContext();
+        int prior = Integer.parseInt(InstrumentationRegistry.getArguments().getString("p7PriorFixturePid"));
+        assertNotEquals(prior, Process.myPid());
+        var root = KanataDurableTxControl.defaultControlRoot(context);
+        var before = KanataDurableTxControl.probe(context, root, null, null);
+        assertTrue(before.blocked);
+        assertEquals("P7_ORDINARY_LEGACY_MIGRATION_VETO", before.reasonCode);
+        org.json.JSONObject fixture;
+        try (var in = assets.getAssets().open("kanata-p7-migrated-chat-fixture.json")) {
+            fixture = new org.json.JSONObject(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        }
+        var read = fixtureRead(fixture);
+        var turn = new KanataP7NativeTurnWrite.Turn(fixture.getString("worldId"), fixture.getString("conversationId"),
+                fixture.getLong("conversationRevision"), fixture.getString("senderId"), fixture.getString("senderName"),
+                MIGRATED_NATIVE_SESSION_MESSAGE, 1, false, MIGRATED_NATIVE_SESSION_TEXT,
+                "ordinary-migrated-session-turn", System.currentTimeMillis(), null, null, null);
+        boolean writing = "true".equals(InstrumentationRegistry.getArguments().getString("p7MigratedSessionWrite"));
+        try (var ui = androidx.test.core.app.ActivityScenario.launch(MainActivity.class)) {
+            long[] epochs = closeBothOrdinaryWriters();
+            var host = new java.util.concurrent.atomic.AtomicReference<KanataP7OrdinaryNativeReadHost>();
+            ui.onActivity(activity -> {
+                try { host.set(new KanataP7OrdinaryNativeReadHost(activity, assets, true, epochs[0], epochs[1])); }
+                catch (Exception failure) { throw new AssertionError(failure); }
+            });
+            var old = host.get();
+            assertNull(nativeConversation(ui, old, read));
+            assertNull(nativeMigratedWrite(ui, old, turn));
+            assertFalse(nativeAuth(ui, old, null));
+            assertFalse(nativeAuth(ui, old, "wrong-fixture-password"));
+            assertTrue(nativeAuth(ui, old, "字🙂-test-only"));
+            var first = nativeConversation(ui, old, read);
+            assertTrue(migratedRows(first).stream().anyMatch(row -> ORDINARY_NATIVE_MESSAGE_ID.equals(row.get("id"))));
+            assertEquals(first, nativeConversation(ui, old, read));
+            if (writing) {
+                assertFalse(migratedRows(first).stream().anyMatch(row -> MIGRATED_NATIVE_SESSION_MESSAGE.equals(row.get("id"))));
+                var saved = nativeMigratedWrite(ui, old, turn);
+                assertNotNull(saved);
+                assertEquals(MIGRATED_NATIVE_SESSION_MESSAGE, saved.sourceId());
+            }
+            assertMigratedSessionMessage(nativeConversation(ui, old, read));
+            ui.moveToState(androidx.lifecycle.Lifecycle.State.STARTED);
+            old.awaitDrained(60, java.util.concurrent.TimeUnit.SECONDS);
+            ui.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED);
+            assertNull(nativeConversation(ui, old, read));
+            assertNull(nativeMigratedWrite(ui, old, turn));
+            ui.onActivity(activity -> {
+                assertNull(old.prompt());
+                try { host.set(new KanataP7OrdinaryNativeReadHost(activity, assets, true, epochs[0], epochs[1])); }
+                catch (Exception failure) { throw new AssertionError(failure); }
+            });
+            assertNull(nativeConversation(ui, host.get(), read));
+            assertTrue(nativeAuth(ui, host.get(), "字🙂-test-only"));
+            assertMigratedSessionMessage(nativeConversation(ui, host.get(), read));
+            ui.onActivity(activity -> host.get().close());
+            host.get().awaitDrained(60, java.util.concurrent.TimeUnit.SECONDS);
+        }
+        var after = KanataDurableTxControl.probe(context, root, null, null);
+        assertTrue(after.blocked);
+        assertEquals("P7_ORDINARY_LEGACY_MIGRATION_VETO", after.reasonCode);
+        assertEquals(before.headRecord.recordDigest, after.headRecord.recordDigest);
+        assertThrows(KanataDurableTxControl.TxControlException.class,
+                () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        reportPhase(writing ? "ordinaryMigratedForegroundSessionWrittenPid" : "ordinaryMigratedForegroundSessionColdPid");
+    }
+
+    private static void assertMigratedSessionMessage(Object reply) {
+        var rows = migratedRows(reply);
+        assertTrue(rows.size() > 2);
+        assertEquals(1L, rows.stream().filter(row -> MIGRATED_NATIVE_SESSION_MESSAGE.equals(row.get("id"))
+                && MIGRATED_NATIVE_SESSION_TEXT.equals(row.get("text")) && "user".equals(row.get("role"))).count());
+        assertTrue(rows.stream().anyMatch(row -> ORDINARY_NATIVE_MESSAGE_ID.equals(row.get("id"))));
+    }
+
+    private static KanataP7NativeTurnWrite.Receipt nativeMigratedWrite(
+            androidx.test.core.app.ActivityScenario<MainActivity> ui, KanataP7OrdinaryNativeReadHost host,
+            KanataP7NativeTurnWrite.Turn turn) throws Exception {
+        var future = new java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CompletableFuture<KanataP7NativeTurnWrite.Receipt>>();
+        ui.onActivity(activity -> future.set(host.writeMigratedTurn(turn)));
+        return future.get().get(60, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
     private static String legacyFixtureSha(byte[] raw) throws Exception {
         byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(raw);
         StringBuilder text = new StringBuilder(64);
