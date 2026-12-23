@@ -5,7 +5,7 @@ import { sha256Text } from '../src/shared/crypto/sha256Text.js'
 import { createArchiveIndex, validateArchivePage } from '../src/features/chat/storage/messageArchiveCore.js'
 import { validateKanataData } from '../src/features/chat/domain/kanataValidation.js'
 import { migrateKanataSchema } from '../src/features/chat/storage/sqlite/kanataSchemaMigrator.js'
-import { createKanataDataMigrator } from '../src/features/chat/storage/sqlite/kanataDataMigrator.js'
+import { createKanataDataMigrator, createKanataSessionDataMigrator } from '../src/features/chat/storage/sqlite/kanataDataMigrator.js'
 import { KANATA_MIGRATION_TABLES } from '../src/features/chat/storage/sqlite/kanataDataMigrationRows.js'
 import { kanataSqliteFixture } from './helpers/kanataSqliteFixture.js'
 
@@ -307,5 +307,57 @@ test('M5-04 archive page verification failure stops before importing that page',
   const failed = target.db.prepare("SELECT state,imported_count FROM data_migrations WHERE collection='messages.archive'").get()
   assert.equal(failed.state, 'failed')
   assert.equal(failed.imported_count, 0)
+  assert.equal(JSON.stringify(fixture.data), fixture.before)
+})
+
+test('session migration reuses M5 journal without passing a password, and revocation cannot mutate the failed journal', async t => {
+  const target = targetHarness(t, true)
+  await migrateSchema(target.operation)
+  const fixture = syntheticSource()
+  let active = true
+  let revokeOnArchive = true
+  let pages = 0
+  const current = () => {
+    if (!active) throw Object.assign(new Error('revoked'), { code: 'KANATA_MIGRATION_SESSION_REVOKED' })
+  }
+  const source = {
+    async read(...args) {
+      assert.equal(args.length, 0)
+      return fixture.source.read('synthetic-only-password')
+    },
+    async inspectArchives(...args) {
+      assert.equal(args.length, 2)
+      current()
+      await fixture.source.inspectArchives(args[0])
+    },
+    async readArchive(...args) {
+      assert.equal(args.length, 2)
+      pages++
+      if (revokeOnArchive) {
+        active = false
+        current()
+      }
+      return fixture.source.readArchive(args[0], 'synthetic-only-password', args[1])
+    },
+  }
+  const options = { operation: target.operation, source, syntheticOnly: true, batchSize: 2, assertCurrent: current }
+  assert.throws(() => createKanataSessionDataMigrator({ ...options, assertCurrent: undefined }), code('KANATA_MIGRATION_SESSION_REQUIRED'))
+  assert.throws(() => createKanataSessionDataMigrator({ ...options, syntheticOnly: false }), code('KANATA_MIGRATION_SYNTHETIC_ONLY'))
+  const importer = createKanataSessionDataMigrator(options)
+  await assert.rejects(importer.migrate(), code('KANATA_MIGRATION_SESSION_REVOKED'))
+  const row = target.db.prepare("SELECT state,imported_count,extensions_json FROM data_migrations WHERE collection='messages.archive'").get()
+  assert.equal(row.state, 'pending')
+  assert.equal(row.imported_count, 0)
+  assert.equal(JSON.parse(row.extensions_json).lastFailureCode, undefined)
+  assert.equal(count(target.db, 'messages'), 0)
+  assert.equal(pages, 1)
+  active = true
+  revokeOnArchive = false
+  const result = await importer.migrate()
+  assert.equal(result.status, 'complete')
+  assert.equal(count(target.db, 'messages'), 5)
+  assert.equal(result.counts.archived_message_marks, 3)
+  assert.equal((await importer.migrate()).status, 'already-complete')
+  assert.equal(pages, 2)
   assert.equal(JSON.stringify(fixture.data), fixture.before)
 })

@@ -136,7 +136,7 @@ function sortedArchiveDescriptors(descriptors) {
     compareText(a.messages[0].id, b.messages[0].id))
 }
 
-function createArchiveMessagesCollection(descriptors, source, password, current) {
+function createArchiveMessagesCollection(descriptors, source, current) {
   const ordered = sortedArchiveDescriptors(descriptors)
   let cachedIndex = -1
   /** @type {import('../../domain/kanataTypes').Message[]|null} */
@@ -154,7 +154,7 @@ function createArchiveMessagesCollection(descriptors, source, password, current)
       const descriptor = ordered[archiveIndex]
       if (cachedIndex !== archiveIndex || !cachedPage) {
         current()
-        const pageMessages = await source.readArchive(descriptor, password, current)
+        const pageMessages = await source.readArchive(descriptor, current)
         current()
         need(Array.isArray(pageMessages) && pageMessages.length === descriptor.messages.length
           && pageMessages.length > 0 && pageMessages.length <= MAX_ARCHIVE_PAGE_SIZE, 'KANATA_MIGRATION_ARCHIVE_PAGE_INVALID')
@@ -256,16 +256,20 @@ async function preflight(operation, fingerprint, collections, data, assertCurren
   })
 }
 
-async function updateFailed(operation, fingerprint, collection, error) {
+async function updateFailed(operation, fingerprint, collection, error, assertCurrent) {
   try {
+    assertCurrent()
     await operation.transaction(async tx => {
+      assertCurrent()
       const id = idFor(fingerprint, collection)
       const [row] = await tx.query(JOURNAL_SELECT, [id])
       if (!row || row.state === 'complete') return
       const extra = parseObject(row.extensions_json)
       extra.lastFailureCode = safeCode(error)
+      assertCurrent()
       await tx.execute('UPDATE data_migrations SET state=\'failed\',extensions_json=? WHERE id=? AND source_fingerprint=? AND state<>\'complete\'',
         [JSON.stringify(extra), id, fingerprint])
+      assertCurrent()
     })
   } catch { /* A revoked/closed lease leaves the last atomic cursor untouched. */ }
 }
@@ -455,12 +459,40 @@ export function createKanataDataMigrator({ operation, source, syntheticOnly, bat
   need(Number.isSafeInteger(batchSize) && batchSize >= 1 && batchSize <= MAX_ARCHIVE_PAGE_SIZE,
     'KANATA_MIGRATION_BATCH_SIZE_INVALID')
   return {
-    /** Password is call-scoped only; no password or plaintext is retained by the factory. */
+    /** Existing M5 synthetic password adapter. Never retain it beyond this call. */
     async migrate(password) {
       need(typeof password === 'string' && password.length > 0, 'KANATA_PASSWORD_REQUIRED')
+      const inspect = source.inspectArchives?.bind(source)
+      const readArchive = source.readArchive?.bind(source)
+      /** @type {import('./kanataMigrationTypes').KanataSessionMigrationSource} */
+      const sessionSource = {
+        read: () => source.read(password),
+        inspectArchives: inspect && ((descriptors, current) => inspect(descriptors, password, current)),
+        readArchive: readArchive && ((descriptor, current) => readArchive(descriptor, password, current)),
+      }
+      return createKanataSessionDataMigrator({ operation, source: sessionSource, syntheticOnly, batchSize, assertCurrent }).migrate()
+    },
+  }
+}
+
+/**
+ * Same resumable import engine, but source reads use a caller-owned authenticated
+ * read-only session. No password argument crosses this boundary. Still synthetic-only:
+ * this function cannot authenticate a source or publish/activate the target.
+ * @param {import('./kanataMigrationTypes').KanataSessionDataMigratorOptions} options
+ */
+export function createKanataSessionDataMigrator({ operation, source, syntheticOnly, batchSize = 50, assertCurrent }) {
+  need(syntheticOnly === true, 'KANATA_MIGRATION_SYNTHETIC_ONLY')
+  need(operation && typeof operation.transaction === 'function', 'KANATA_MIGRATION_TARGET_INVALID')
+  need(source && typeof source.read === 'function', 'KANATA_MIGRATION_SOURCE_INVALID')
+  need(typeof assertCurrent === 'function', 'KANATA_MIGRATION_SESSION_REQUIRED')
+  need(Number.isSafeInteger(batchSize) && batchSize >= 1 && batchSize <= MAX_ARCHIVE_PAGE_SIZE,
+    'KANATA_MIGRATION_BATCH_SIZE_INVALID')
+  return {
+    async migrate() {
       const current = () => assertCurrent()
       current()
-      const snapshot = await source.read(password)
+      const snapshot = await source.read()
       current()
       need(snapshot?.status === 'ready' && snapshot.recovered === false,
         snapshot?.status === 'missing' ? 'KANATA_MIGRATION_SOURCE_MISSING' : 'KANATA_MIGRATION_SOURCE_RECOVERY_REQUIRED')
@@ -472,7 +504,7 @@ export function createKanataDataMigrator({ operation, source, syntheticOnly, bat
         need(typeof source.inspectArchives === 'function' && typeof source.readArchive === 'function',
           'KANATA_MIGRATION_ARCHIVE_SOURCE_REQUIRED')
         current()
-        await source.inspectArchives(descriptors, password, current)
+        await source.inspectArchives(descriptors, current)
         current()
       }
       const fingerprint = sourceFingerprint(snapshot.fingerprint, data)
@@ -481,16 +513,22 @@ export function createKanataDataMigrator({ operation, source, syntheticOnly, bat
       const activeIndex = collections.findIndex(collection => collection.name === 'messages.active')
       need(activeIndex >= 0, 'KANATA_MIGRATION_PLAN_INVALID')
       if (descriptors.length) collections.splice(activeIndex, 0,
-        createArchiveMessagesCollection(descriptors, source, password, current))
+        createArchiveMessagesCollection(descriptors, source, current))
       const existing = await preflight(operation, fingerprint, collections, data, current)
       let previousComplete = existing.alreadyComplete
       for (const collection of collections) {
-        const [row] = await operation.transaction(tx => tx.query(JOURNAL_SELECT, [idFor(fingerprint, collection.name)]))
+        current()
+        const [row] = await operation.transaction(async tx => {
+          current()
+          const result = await tx.query(JOURNAL_SELECT, [idFor(fingerprint, collection.name)])
+          current()
+          return result
+        })
         if (row?.state === 'complete') continue
         previousComplete = false
         try { await migrateCollection(operation, fingerprint, collection, current, batchSize) }
         catch (error) {
-          await updateFailed(operation, fingerprint, collection.name, error)
+          await updateFailed(operation, fingerprint, collection.name, error, current)
           throw error
         }
       }
@@ -506,7 +544,7 @@ export function createKanataDataMigrator({ operation, source, syntheticOnly, bat
           counts: Object.fromEntries(Object.entries(verification.tableResults).map(([table, result]) => [table, result.count])),
         }
       } catch (error) {
-        await updateFailed(operation, fingerprint, MANIFEST_COLLECTION, error)
+        await updateFailed(operation, fingerprint, MANIFEST_COLLECTION, error, current)
         throw error
       }
     },

@@ -8,6 +8,20 @@ export interface KanataDataMigrationSource {
   inspectArchives?(descriptors: MessageArchiveDescriptor[], password: string, assertCurrent: () => void): Promise<void>
   readArchive?(descriptor: MessageArchiveDescriptor, password: string, assertCurrent: () => void): Promise<Message[]>
 }
+/** Read-only authenticated session; caller must own and fence the actual source. */
+export interface KanataSessionMigrationSource {
+  read(): Promise<KanataReadResult & { hasPendingSave: boolean; saveError: string }>
+  inspectArchives?(descriptors: MessageArchiveDescriptor[], assertCurrent: () => void): Promise<void>
+  readArchive?(descriptor: MessageArchiveDescriptor, assertCurrent: () => void): Promise<Message[]>
+}
+export interface KanataSessionDataMigratorOptions {
+  operation: KanataSqliteOperation
+  source: KanataSessionMigrationSource
+  syntheticOnly: true
+  batchSize?: number
+  assertCurrent: () => void
+}
+
 export interface KanataDataMigratorOptions {
   operation: KanataSqliteOperation
   source: KanataDataMigrationSource
