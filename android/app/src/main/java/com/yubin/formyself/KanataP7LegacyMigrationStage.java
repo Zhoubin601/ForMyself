@@ -214,7 +214,7 @@ final class KanataP7LegacyMigrationStage implements AutoCloseable {
     }
 
     /** Reopen the unpublished database independently and verify every fixture table count,
-     * manifest identity, original source pins, cipher integrity and exact archived message. */
+     * manifest identity, original source pins, cipher integrity and every authenticated message. */
     void finish(String sourceFingerprint, JSONObject counts, int verifiedTables) throws Exception {
         check(); require(!db.inTransaction() && sourceFingerprint != null && sourceFingerprint.matches("[a-f0-9]{64}"));
         require(counts != null && counts.length() == expectedCounts.length() && verifiedTables == expectedCounts.length());
@@ -257,7 +257,7 @@ final class KanataP7LegacyMigrationStage implements AutoCloseable {
         require("complete".equals(scalar(target, "SELECT state FROM data_migrations WHERE collection='__manifest__'")));
         require(fingerprint.equals(scalar(target, "SELECT source_fingerprint FROM data_migrations WHERE collection='__manifest__'")));
         require("0".equals(scalar(target, "SELECT count(*) FROM data_migrations WHERE state<>'complete'")));
-        require("合成历史🚀 Café 0".equals(scalar(target, "SELECT content FROM messages WHERE id='m5-history-000000'")));
+        source.verifyImportedMessages(target, fence);
         for (Iterator<String> it = expectedCounts.keys(); it.hasNext();) {
             String table = it.next();
             require(table.matches("[a-z_]+"));

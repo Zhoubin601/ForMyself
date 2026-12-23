@@ -28,6 +28,7 @@ final class KanataP7LegacyMigrationSnapshot {
     private final long version;
     private final int activeCount;
     private final long archivedCount;
+    private final Map<String, byte[]> messageDigests;
 
     private record Message(String id, long revision, long createdAt) {}
     private record Archive(String world, String conversation, List<Message> messages,
@@ -35,7 +36,7 @@ final class KanataP7LegacyMigrationSnapshot {
 
     private KanataP7LegacyMigrationSnapshot(KanataP7LegacyMigrationSource source,
             KanataP7LegacyMigrationSource.Pin primary, Map<String, Archive> archives,
-            String dataset, long version, int activeCount, long archivedCount) {
+            String dataset, long version, int activeCount, long archivedCount, Map<String, byte[]> messageDigests) {
         this.source = source;
         this.primary = primary;
         this.archives = new LinkedHashMap<>(archives);
@@ -43,6 +44,7 @@ final class KanataP7LegacyMigrationSnapshot {
         this.version = version;
         this.activeCount = activeCount;
         this.archivedCount = archivedCount;
+        this.messageDigests = messageDigests;
     }
 
     static KanataP7LegacyMigrationSnapshot open(KanataP7LegacyMigrationSource source, char[] password,
@@ -70,12 +72,15 @@ final class KanataP7LegacyMigrationSnapshot {
                 if (!worlds.contains(world) || scopes.put(string(row, "id"), world) != null) throw refused();
             }
             HashSet<String> messageIds = new HashSet<>();
+            Map<String, byte[]> messageDigests = new LinkedHashMap<>();
             JSONArray active = root.getJSONArray("messages");
             if (active.length() > maxMessages) throw refused();
             for (int i = 0; i < active.length(); i++) {
                 JSONObject row = active.getJSONObject(i);
                 requireScope(scopes, string(row, "worldId"), string(row, "conversationId"));
-                if (!messageIds.add(message(row).id())) throw refused();
+                String id = message(row).id();
+                if (!messageIds.add(id)) throw refused();
+                messageDigests.put(id, legacyMessageDigest(row, false));
             }
 
             JSONArray descriptors = root.has("messageArchives") ? root.getJSONArray("messageArchives") : new JSONArray();
@@ -104,12 +109,20 @@ final class KanataP7LegacyMigrationSnapshot {
                 archives.put(key, new Archive(world, conversation, new ArrayList<>(messages), pin));
             }
             var snapshot = new KanataP7LegacyMigrationSnapshot(source, primary, archives, dataset,
-                    version, active.length(), archivedCount);
+                    version, active.length(), archivedCount, messageDigests);
             // Preflight every archive plaintext before target creation, no cache.
             for (String key : archives.keySet()) {
                 byte[] page = snapshot.readArchive(key, password);
-                Arrays.fill(page, (byte) 0);
+                try {
+                    JSONArray rows = parse(page).getJSONArray("messages");
+                    for (int i = 0; i < rows.length(); i++) {
+                        JSONObject row = rows.getJSONObject(i);
+                        String id = message(row).id();
+                        if (messageDigests.put(id, legacyMessageDigest(row, true)) != null) throw refused();
+                    }
+                } finally { Arrays.fill(page, (byte) 0); }
             }
+            if (messageDigests.size() != active.length() + archivedCount) throw refused();
             snapshot.verifyAll();
             return snapshot;
         } catch (Exception e) { throw refused(); }
@@ -158,6 +171,69 @@ final class KanataP7LegacyMigrationSnapshot {
         source.verifyPinned(primary);
         for (Archive archive : archives.values()) source.verifyPinned(archive.pin());
         source.verifyPinned(primary);
+    }
+
+    /** Compare every migrated logical message and its archive mark against
+     * the actual authenticated source. This is independent from renderer-provided
+     * row counts and avoids assuming a sample fixture message. */
+    void verifyImportedMessages(net.zetetic.database.sqlcipher.SQLiteDatabase db, Runnable fence) throws Exception {
+        if (db == null || fence == null) throw refused();
+        fence.run();
+        var seen = new HashSet<String>();
+        long archived = 0;
+        try (var rows = db.rawQuery("SELECT m.id,m.world_id,m.conversation_id,m.role,m.sender_type,m.sender_id,"
+                + "m.sender_name_snapshot,m.content,m.created_at,m.revision,m.status,m.turn_id,m.batch_id,m.deleted,"
+                + "m.reply_to_message_id,m.reply_to_revision,CASE WHEN a.message_id IS NULL THEN 0 ELSE 1 END "
+                + "FROM messages m LEFT JOIN archived_message_marks a ON a.message_id=m.id AND a.world_id=m.world_id "
+                + "AND a.conversation_id=m.conversation_id", new Object[0])) {
+            while (rows.moveToNext()) {
+                if (seen.size() >= messageDigests.size()) throw refused();
+                Object[] fields = new Object[17];
+                for (int i = 0; i < fields.length; i++) {
+                    fields[i] = switch (rows.getType(i)) {
+                        case android.database.Cursor.FIELD_TYPE_NULL -> null;
+                        case android.database.Cursor.FIELD_TYPE_INTEGER -> rows.getLong(i);
+                        case android.database.Cursor.FIELD_TYPE_STRING -> rows.getString(i);
+                        default -> throw refused();
+                    };
+                }
+                if (!(fields[0] instanceof String id) || !seen.add(id)) throw refused();
+                byte[] expected = messageDigests.get(id);
+                byte[] actual = KanataP7MigrationMessageFingerprint.digest(fields);
+                try {
+                    if (expected == null || !java.security.MessageDigest.isEqual(expected, actual)) throw refused();
+                } finally { Arrays.fill(actual, (byte) 0); }
+                if (Long.valueOf(1).equals(fields[16])) archived++;
+                if ((seen.size() & 255) == 0) fence.run();
+            }
+        }
+        if (seen.size() != messageDigests.size() || archived != archivedCount
+                || messageDigests.size() != activeCount + archivedCount) throw refused();
+        fence.run();
+    }
+
+    private static byte[] legacyMessageDigest(JSONObject row, boolean archived) throws Exception {
+        Object deleted = row.opt("deleted");
+        Long flag;
+        if (deleted == null) flag = null; // missing property maps to SQL NULL
+        else if (deleted == JSONObject.NULL) flag = 0L; // explicit null follows legacy Number(null)
+        else if (deleted instanceof Boolean value) flag = value ? 1L : 0L;
+        else throw refused();
+        return KanataP7MigrationMessageFingerprint.digest(
+                exactText(row, "id"), exactText(row, "worldId"), exactText(row, "conversationId"),
+                exactText(row, "role"), exactText(row, "senderType"), exactText(row, "senderId"),
+                exactText(row, "senderNameSnapshot"), exactText(row, "content"),
+                integer(row, "createdAt", 0), integer(row, "revision", 1),
+                exactText(row, "status"), exactText(row, "turnId"), exactText(row, "batchId"),
+                flag, row.isNull("replyToMessageId") ? null : exactText(row, "replyToMessageId"),
+                row.isNull("replyToRevision") ? null : integer(row, "replyToRevision", 0),
+                archived ? 1L : 0L);
+    }
+
+    private static String exactText(JSONObject row, String key) throws Exception {
+        Object value = row.get(key);
+        if (!(value instanceof String text)) throw refused();
+        return text;
     }
 
     private static void requireScope(Map<String, String> scopes, String world, String conversation) throws IOException {
