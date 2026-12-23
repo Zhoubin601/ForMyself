@@ -296,6 +296,23 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
                 assertFalse(new java.io.File(root, "head.json").exists());
                 assertFalse(new java.io.File(root, "installation.json").exists());
                 reportPhase("ordinaryNativeLegacyCandidateColdReadbackPid");
+                boolean interrupt = "true".equals(InstrumentationRegistry.getArguments().getString("p7LegacyInterrupt"));
+                if (interrupt) {
+                    assertThrows(KanataDurableTxControl.TxControlException.class,
+                            () -> KanataDurableTxControl.publishOrdinaryLegacyMigrationRehearsal(host, test, lock,
+                                    sqliteEpoch, writerEpoch, claim, verifier, guard, true));
+                    var missing = KanataDurableTxControl.probe(host, root, null, null);
+                    assertTrue(missing.blocked);
+                    assertEquals("TX_CONTROL_HEAD_MISSING", missing.reasonCode);
+                    assertNull(missing.headRecord);
+                    assertNotNull(missing.installation);
+                    assertTrue(new java.io.File(root, "ordinary-legacy-migration-proof.v1").isFile());
+                    assertFalse(new java.io.File(root, "head.json").exists());
+                    assertArrayEquals(original, java.nio.file.Files.readAllBytes(primary));
+                    assertArrayEquals(originalReceipt, java.nio.file.Files.readAllBytes(receipt));
+                    reportPhase("ordinaryNativeLegacyPreHeadInterruptedPid");
+                    return;
+                }
                 var publication = KanataDurableTxControl.publishOrdinaryLegacyMigrationRehearsal(host, test, lock,
                         sqliteEpoch, writerEpoch, claim, verifier, guard, false);
                 assertTrue(publication.initialized);
@@ -349,15 +366,48 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
                         if (live.st_dev != lock.dev || live.st_ino != lock.ino) throw new IllegalStateException();
                     } catch (Exception e) { throw new IllegalStateException(); }
                 };
+                var source = new KanataP7LegacyMigrationSource(host, guard, 2 * 1024 * 1024);
+                var snapshot = KanataP7LegacyMigrationSnapshot.open(source, password, 10, 100);
+                var claim = KanataP7LegacyMigrationCandidate.reopenAfterPublication(host, test, lock, snapshot, auth, salt, kek, guard);
                 var state = KanataDurableTxControl.probe(host, root, null, null);
+                if ("true".equals(InstrumentationRegistry.getArguments().getString("p7LegacyResume"))) {
+                    assertTrue(state.blocked);
+                    assertEquals("TX_CONTROL_HEAD_MISSING", state.reasonCode);
+                    assertNull(state.headRecord);
+                    var proofPath = new java.io.File(root, "ordinary-legacy-migration-proof.v1").toPath();
+                    var installPath = new java.io.File(root, "installation.json").toPath();
+                    var headPath = new java.io.File(root, "head.json").toPath();
+                    byte[] proofBytes = java.nio.file.Files.readAllBytes(proofPath);
+                    byte[] installBytes = java.nio.file.Files.readAllBytes(installPath);
+                    var frame = new org.json.JSONObject(new String(proofBytes, java.nio.charset.StandardCharsets.UTF_8));
+                    var proofBody = new org.json.JSONObject(new String(android.util.Base64.decode(frame.getString("canonical"),
+                            android.util.Base64.NO_WRAP), java.nio.charset.StandardCharsets.UTF_8));
+                    String recordDigest = proofBody.getString("recordDigest");
+                    assertThrows(Exception.class, () -> KanataDurableTxControl.resumeInterruptedOrdinaryLegacyMigrationRehearsal(
+                            host, test, lock, sqliteEpoch, writerEpoch, claim, verifier, "wrong-fixture".toCharArray(), kek, guard));
+                    assertFalse(java.nio.file.Files.exists(headPath));
+                    String mac = frame.getString("macHex");
+                    frame.put("macHex", (mac.charAt(0) == '0' ? "1" : "0") + mac.substring(1));
+                    try {
+                        java.nio.file.Files.write(proofPath, frame.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        assertThrows(Exception.class, () -> KanataDurableTxControl.resumeInterruptedOrdinaryLegacyMigrationRehearsal(
+                                host, test, lock, sqliteEpoch, writerEpoch, claim, verifier, password, kek, guard));
+                        assertFalse(java.nio.file.Files.exists(headPath));
+                    } finally { java.nio.file.Files.write(proofPath, proofBytes); }
+                    state = KanataDurableTxControl.resumeInterruptedOrdinaryLegacyMigrationRehearsal(
+                            host, test, lock, sqliteEpoch, writerEpoch, claim, verifier, password, kek, guard);
+                    assertEquals(recordDigest, state.headRecord.recordDigest);
+                    assertArrayEquals(installBytes, java.nio.file.Files.readAllBytes(installPath));
+                    assertArrayEquals(proofBytes, java.nio.file.Files.readAllBytes(proofPath));
+                    assertThrows(Exception.class, () -> KanataDurableTxControl.resumeInterruptedOrdinaryLegacyMigrationRehearsal(
+                            host, test, lock, sqliteEpoch, writerEpoch, claim, verifier, password, kek, guard));
+                    reportPhase("ordinaryNativeLegacyAuthenticatedResumePid");
+                }
                 assertTrue(state.initialized);
                 assertTrue(state.blocked);
                 assertEquals("P7_ORDINARY_LEGACY_MIGRATION_VETO", state.reasonCode);
                 assertThrows(KanataDurableTxControl.TxControlException.class,
                         () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(host));
-                var source = new KanataP7LegacyMigrationSource(host, guard, 2 * 1024 * 1024);
-                var snapshot = KanataP7LegacyMigrationSnapshot.open(source, password, 10, 100);
-                var claim = KanataP7LegacyMigrationCandidate.reopenAfterPublication(host, test, lock, snapshot, auth, salt, kek, guard);
                 assertEquals(claim.registration.generationId, state.headRecord.activeGenerationId);
                 assertThrows(Exception.class, () -> KanataDurableTxControl.verifyPublishedOrdinaryLegacyMigrationRehearsal(host,
                         test, lock, sqliteEpoch, writerEpoch, claim, verifier, "wrong-fixture".toCharArray(), kek, guard));

@@ -99,25 +99,42 @@ adb shell pm clear "$app" | tr -d '\r' | grep -Fxq Success
 run_case legacyNativeSnapshotVerifiesFullDatasetAndEveryArchive "$results/legacy-native-snapshot.txt"
 grep -Eq '^INSTRUMENTATION_STATUS: ordinaryNativeLegacySnapshotReadPid=[1-9][0-9]*$' "$results/legacy-native-snapshot.txt"
 
-# Dynamic source -> M5 importer -> unpublished encrypted SQLite; never publish HEAD.
+for scenario in normal pre-head-interrupt; do
+    interrupt=false
+    [[ "$scenario" == normal ]] || interrupt=true
+# Dynamic source -> M5 importer -> unpublished encrypted SQLite; test normal publication and an independent interrupted publication.
 adb shell am force-stop "$app.test"
 adb shell am force-stop "$app"
 adb shell pm clear "$app" | tr -d '\r' | grep -Fxq Success
-run_case legacyNativeSnapshotMigratesDynamicallyIntoUnpublishedSqlCipher "$results/legacy-native-migration.txt"
-grep -Eq '^INSTRUMENTATION_STATUS: ordinaryNativeLegacySqlCipherMigrationPid=[1-9][0-9]*$' "$results/legacy-native-migration.txt"
+run_case legacyNativeSnapshotMigratesDynamicallyIntoUnpublishedSqlCipher "$results/legacy-native-migration-$scenario.txt"
+grep -Eq '^INSTRUMENTATION_STATUS: ordinaryNativeLegacySqlCipherMigrationPid=[1-9][0-9]*$' "$results/legacy-native-migration-$scenario.txt"
 
 # Keep the sealed native candidate and old store, discard only the prior processes.
-migration_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeLegacySqlCipherMigrationPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-native-migration.txt")"
+migration_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeLegacySqlCipherMigrationPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-native-migration-$scenario.txt")"
 [[ "$migration_pid" =~ ^[1-9][0-9]*$ ]]
 adb shell am force-stop "$app.test"
 adb shell am force-stop "$app"
-run_case legacySealedCandidateReopensAfterProcessDeath "$results/legacy-native-migration-cold.txt" -e p7PriorFixturePid "$migration_pid"
-candidate_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeLegacyCandidateColdReadbackPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-native-migration-cold.txt")"
+run_case legacySealedCandidateReopensAfterProcessDeath "$results/legacy-native-migration-cold-$scenario.txt" -e p7PriorFixturePid "$migration_pid" -e p7LegacyInterrupt "$interrupt"
+candidate_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeLegacyCandidateColdReadbackPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-native-migration-cold-$scenario.txt")"
 [[ "$candidate_pid" =~ ^[1-9][0-9]*$ && "$candidate_pid" != "$migration_pid" ]]
 
-grep -Fxq "INSTRUMENTATION_STATUS: ordinaryNativeLegacyPublicationPid=$candidate_pid" "$results/legacy-native-migration-cold.txt"
+if [[ "$interrupt" == true ]]; then
+    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryNativeLegacyPreHeadInterruptedPid=$candidate_pid" "$results/legacy-native-migration-cold-$scenario.txt"
+else
+    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryNativeLegacyPublicationPid=$candidate_pid" "$results/legacy-native-migration-cold-$scenario.txt"
+fi
 adb shell am force-stop "$app.test"
 adb shell am force-stop "$app"
-run_case legacyPublishedMigrationColdReadback "$results/legacy-native-publication-cold.txt" -e p7PriorFixturePid "$candidate_pid"
-published_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeLegacyPublishedColdReadbackPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-native-publication-cold.txt")"
+run_case legacyPublishedMigrationColdReadback "$results/legacy-native-publication-cold-$scenario.txt" -e p7PriorFixturePid "$candidate_pid" -e p7LegacyResume "$interrupt"
+published_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeLegacyPublishedColdReadbackPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-native-publication-cold-$scenario.txt")"
 [[ "$published_pid" =~ ^[1-9][0-9]*$ && "$published_pid" != "$candidate_pid" && "$published_pid" != "$migration_pid" ]]
+
+if [[ "$interrupt" == true ]]; then
+    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryNativeLegacyAuthenticatedResumePid=$published_pid" "$results/legacy-native-publication-cold-$scenario.txt"
+    adb shell am force-stop "$app.test"
+    adb shell am force-stop "$app"
+    run_case legacyPublishedMigrationColdReadback "$results/legacy-native-publication-resumed.txt" -e p7PriorFixturePid "$published_pid"
+    third_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeLegacyPublishedColdReadbackPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-native-publication-resumed.txt")"
+    [[ "$third_pid" =~ ^[1-9][0-9]*$ && "$third_pid" != "$published_pid" && "$third_pid" != "$candidate_pid" && "$third_pid" != "$migration_pid" ]]
+fi
+done
