@@ -3169,6 +3169,7 @@ public final class KanataDurableTxControl {
         private final java.util.function.BooleanSupplier foreground;
         private final Thread worker = Thread.currentThread();
         private boolean closed;
+        private KanataP7NativePrivateReply.Plan privateReplyPlan;
 
         private RotatedConversationSession(Context context, File root, String verifier, String vault,
                 AuthoritativeState state, GenerationRegistration reg, String stageDigest, long version,
@@ -3204,17 +3205,41 @@ public final class KanataDurableTxControl {
 
         Object backup(BackupRead exporter) throws Exception {
             if (exporter == null) throw new IOException("P7_ROTATED_BACKUP_REQUIRED");
-            return executePinned(null, null, exporter);
+            return executePinned(null, null, exporter, null);
         }
 
         Object execute(KanataP7NativeChatCommand.Request read, KanataP7NativeTurnWrite.Turn turn) throws Exception {
-            return executePinned(read, turn, null);
+            return executePinned(read, turn, null, null);
+        }
+
+        // Native-only rehearsal: the plan never crosses the WebView, is bound to
+        // this worker/session and is consumed before any attempt at commit.
+        KanataP7NativePrivateReply.Plan preparePrivateReply(String world, String conversation, String source) throws Exception {
+            if (closed || Thread.currentThread() != worker || privateReplyPlan != null)
+                throw new IOException("P7_PRIVATE_REPLY_SESSION_REFUSED");
+            privateReplyPlan = (KanataP7NativePrivateReply.Plan) backup((db, guard) ->
+                    KanataP7NativePrivateReply.prepare(KanataP7NativeTurnSqlTransaction.observe(db, catalog),
+                            guard, world, conversation, source));
+            return privateReplyPlan;
+        }
+
+        KanataP7NativePrivateReply.Receipt commitPrivateReply(KanataP7NativePrivateReply.Plan plan) throws Exception {
+            if (closed || Thread.currentThread() != worker || plan == null || privateReplyPlan != plan)
+                throw new IOException("P7_PRIVATE_REPLY_SESSION_REFUSED");
+            privateReplyPlan = null;
+            return (KanataP7NativePrivateReply.Receipt) executePinned(null, null, null, plan);
+        }
+
+        KanataP7NativePrivateReply.Receipt verifyPrivateReplyCold(String world, String conversation, String source) throws Exception {
+            return (KanataP7NativePrivateReply.Receipt) backup((db, guard) ->
+                    KanataP7NativePrivateReply.verifyCold(KanataP7NativeTurnSqlTransaction.observe(db, catalog),
+                            guard, world, conversation, source));
         }
 
         private Object executePinned(KanataP7NativeChatCommand.Request read, KanataP7NativeTurnWrite.Turn turn,
-                                     BackupRead exporter) throws Exception {
+                                     BackupRead exporter, KanataP7NativePrivateReply.Plan replyPlan) throws Exception {
             if (closed || Thread.currentThread() != worker
-                    || (read == null ? 0 : 1) + (turn == null ? 0 : 1) + (exporter == null ? 0 : 1) != 1)
+                    || (read == null ? 0 : 1) + (turn == null ? 0 : 1) + (exporter == null ? 0 : 1) + (replyPlan == null ? 0 : 1) != 1)
                 throw new IOException("P7_ROTATED_SESSION_REVOKED");
             try (var lock = acquireExistingControlLock(root)) {
                 current(lock);
@@ -3237,7 +3262,7 @@ public final class KanataDurableTxControl {
                 File file = generationDbFile(root, reg.generationId), env = generationEnvelopeFile(root, reg.generationId);
                 var dbPin = P7CredentialFilePin.capture(file);
                 var envPin = P7CredentialFilePin.capture(env);
-                boolean writing = turn != null || (read != null && read.kind() == KanataP7NativeChatCommand.Kind.SEND_MESSAGE);
+                boolean writing = replyPlan != null || turn != null || (read != null && read.kind() == KanataP7NativeChatCommand.Kind.SEND_MESSAGE);
                 if (turn != null) KanataP7NativeTurnWrite.validate(turn);
                 int flags = (writing ? net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READWRITE
                         : net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY)
@@ -3281,7 +3306,8 @@ public final class KanataDurableTxControl {
                         db.beginTransactionNonExclusive();
                         try {
                             var tx = KanataP7NativeTurnSqlTransaction.bind(db, catalog);
-                            result = turn != null ? KanataP7NativeTurnWrite.save(tx, guard, turn)
+                            result = replyPlan != null ? KanataP7NativePrivateReply.commit(tx, guard, replyPlan)
+                                    : turn != null ? KanataP7NativeTurnWrite.save(tx, guard, turn)
                                     : KanataP7NativeTurnWrite.saveFresh(tx, guard, read);
                             guard.check();
                             db.setTransactionSuccessful();
@@ -3299,7 +3325,7 @@ public final class KanataDurableTxControl {
         @Override public void close() {
             if (Thread.currentThread() != worker) throw new IllegalStateException("P7_ROTATED_SESSION_WORKER");
             if (closed) return;
-            closed = true; Arrays.fill(rawKey, (byte) 0);
+            closed = true; privateReplyPlan = null; Arrays.fill(rawKey, (byte) 0);
         }
     }
 

@@ -289,6 +289,16 @@ fi
 settings_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: ordinaryNativeSettingsBackupPid=\\([0-9][0-9]*\\)$/\\1/p" "$results/legacy-restored-settings-backup-$scenario.txt")"
     [[ "$settings_pid" =~ ^[1-9][0-9]*$ && "$settings_pid" != "$prior_pid" ]]
     prior_pid="$settings_pid"
+    for cold_reply in false true; do
+        reply_marker=ordinaryNativePrivateReplyCommitPid
+        if [[ "$cold_reply" == true ]]; then reply_marker=ordinaryNativePrivateReplyColdPid; fi
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        run_case restoredNativePrivateReplyRehearsal "$results/legacy-restored-private-reply-$scenario-$cold_reply.txt" -e p7PriorFixturePid "$prior_pid" -e p7MigratedRotationRollback "$rollback" -e p7PrivateReplyCold "$cold_reply"
+        reply_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: $reply_marker=\\([0-9][0-9]*\\)$/\\1/p" "$results/legacy-restored-private-reply-$scenario-$cold_reply.txt")"
+        [[ "$reply_pid" =~ ^[1-9][0-9]*$ && "$reply_pid" != "$prior_pid" ]]
+        prior_pid="$reply_pid"
+    done
 done
 
 

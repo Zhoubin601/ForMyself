@@ -57,7 +57,16 @@ final class KanataP7NativeTurnSqlTransaction {
                 // Keep all wider world identity/background and extension fields out of this projection.
                 String[] fields = switch (statement) {
                     case CONVERSATION -> new String[]{"id", "world_id", "type", "revision"};
-                    case STATE, LATEST -> new String[]{"id", "revision", "created_at", "status", "deleted", "sender_id"};
+                    case STATE, LATEST, NEWEST -> new String[]{"id", "revision", "created_at", "status", "deleted", "sender_id"};
+                    case REPLY_SOURCE -> new String[]{"id", "world_id", "conversation_id", "role", "sender_type",
+                            "sender_id", "sender_name_snapshot", "content", "created_at", "revision", "status",
+                            "turn_id", "batch_id", "deleted", "reply_to_message_id", "reply_to_revision", "content_chunked", "name_chunked"};
+                    case SPEAKER -> new String[]{"id", "name"};
+                    case SPEAKER_HISTORY -> new String[]{"id", "revision"};
+                    case SPEAKER_REVISION -> new String[]{"revision"};
+                    case COMPLETED -> new String[]{"id", "revision", "sender_id"};
+                    case LIFE_SOURCE -> new String[]{"grant_id"};
+                    case MESSAGE_DETAIL -> new String[]{"part"};
                     case IDENTITY -> new String[]{"table_name"};
                     case WORLD -> new String[]{"id", "identity_id", "archived"};
                     case WORLD_IDENTITY -> new String[]{"world_id", "id", "display_name"};
