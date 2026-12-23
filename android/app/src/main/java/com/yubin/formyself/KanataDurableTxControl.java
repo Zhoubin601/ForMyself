@@ -3365,6 +3365,9 @@ public final class KanataDurableTxControl {
     private static final String MIGRATED_RESTORE_SCOPE = "p7-portable-restore-v1";
     private static final String MIGRATED_RESTORE_OWNER = "native-ordinary-migrated-restore";
     private static final String MIGRATED_RESTORE_PENDING = "P7_MIGRATED_RESTORE_PREPARED_VETO";
+    private static final String MIGRATED_RESTORE_DECIDED = "P7_MIGRATED_RESTORE_DECIDED_VETO";
+    private static final String MIGRATED_RESTORE_FINALIZED = "P7_MIGRATED_RESTORE_FINALIZED_VETO";
+    private static final String MIGRATED_RESTORE_VERIFIED = "ordinary-migrated-restore-verified.v1";
     private static final List<String> MIGRATED_RESTORE_PARTICIPANTS = List.of("kanata-sqlite");
 
     // The existing authenticated portable decoder owns only the new target key.
@@ -3456,24 +3459,45 @@ public final class KanataDurableTxControl {
         if (head.sequence == stage.predecessor.sequence + 2 && STATE_PREPARED.equals(head.state)
                 && DIR_NONE.equals(head.decisionDirection) && stage.predecessor.activeGenerationId.equals(head.activeGenerationId))
             return MIGRATED_RESTORE_PENDING;
+        if ((DIR_TARGET.equals(head.decisionDirection) && stage.target.generationId.equals(head.activeGenerationId))
+                || (DIR_PREVIOUS.equals(head.decisionDirection) && stage.previous.generationId.equals(head.activeGenerationId))) {
+            if (head.sequence == stage.predecessor.sequence + 3 && STATE_DECISION.equals(head.state))
+                return MIGRATED_RESTORE_DECIDED;
+            if (head.sequence == stage.predecessor.sequence + 4 && STATE_FINALIZED.equals(head.state))
+                return MIGRATED_RESTORE_FINALIZED;
+        }
         throw new IOException("P7_RESTORE_HEAD_BINDING");
     }
 
     private static ControlRecord publishMigratedRestorePreparationLocked(Context context, File root,
             StableControlLock lock, MigratedRestoreStage stage, InstallationRegistry install,
             ControlRecord before, String nextState, LockedWork<Void> credentialFence) throws Exception {
+        if (!STATE_GATE.equals(nextState) && !STATE_PREPARED.equals(nextState))
+            throw new IOException("P7_RESTORE_PREPARE_STATE");
+        return publishMigratedRestoreStateLocked(context, root, lock, stage, install, before, nextState, DIR_NONE, credentialFence);
+    }
+
+    private static ControlRecord publishMigratedRestoreStateLocked(Context context, File root,
+            StableControlLock lock, MigratedRestoreStage stage, InstallationRegistry install,
+            ControlRecord before, String nextState, String direction, LockedWork<Void> credentialFence) throws Exception {
         var keys = AndroidKeyStoreBackend.INSTANCE;
         credentialFence.run();
         boolean gate = STATE_GATE.equals(nextState);
-        if (!gate && !STATE_PREPARED.equals(nextState)) throw new IOException("P7_RESTORE_PREPARE_STATE");
-        validateLegalEdge(before, nextState, DIR_NONE, false, before.preparedDigest, stage.previous, gate ? null : stage.target);
+        if (STATE_FINALIZED.equals(nextState)) {
+            if (!STATE_DECISION.equals(before.state) || !before.decisionDirection.equals(direction))
+                throw new IOException("P7_RESTORE_DIRECTION");
+            verifyMigratedRestoreDecisionReceiptLocked(context, root, stage, install, keys, before);
+        }
+        validateLegalEdge(before, nextState, direction, false, before.preparedDigest, stage.previous, gate ? null : stage.target);
         String digest = gate ? "" : computePreparedDigest(install.installationId, stage.txn, false, stage.digest,
                 MIGRATED_RESTORE_SCOPE, MIGRATED_RESTORE_PARTICIPANTS, stage.previous, stage.target);
         var next = new ControlRecord(PROTOCOL_VERSION, install.installationId, before.sequence + 1, stage.txn,
                 MIGRATED_RESTORE_KIND, MIGRATED_RESTORE_SCOPE, MIGRATED_RESTORE_PARTICIPANTS, MIGRATED_RESTORE_OWNER,
-                stage.predecessor.epoch + 1, nextState, DIR_NONE, false, digest, stage.previous, gate ? null : stage.target,
-                stage.predecessor.activeGenerationId, stage.digest, "", "ordinary-rehearsal-restore", System.currentTimeMillis(), "");
-        migratedRestoreRecordReason(stage, next, install);
+                stage.predecessor.epoch + 1, nextState, direction, false, digest, stage.previous, gate ? null : stage.target,
+                DIR_TARGET.equals(direction) ? stage.target.generationId :
+                        DIR_PREVIOUS.equals(direction) ? stage.previous.generationId : stage.predecessor.activeGenerationId,
+                stage.digest, "", "ordinary-rehearsal-restore", System.currentTimeMillis(), "");
+        String expectedReason = migratedRestoreRecordReason(stage, next, install);
         var fence = new FaultInjector() {
             @Override public void beforeRename(String label) throws IOException {
                 if (!"record".equals(label) && !"head".equals(label)) return;
@@ -3491,7 +3515,7 @@ public final class KanataDurableTxControl {
         persistAuthoritativeHeadLocked(root, keys, fence, install.hmacKeyAlias, next, stored);
         var after = probeLocked(context, root, keys, FaultInjector.NONE);
         if (!after.blocked || after.headRecord == null || !stored.equals(after.headRecord.recordDigest)
-                || !MIGRATED_RESTORE_PENDING.equals(after.reasonCode)) throw new IOException("P7_RESTORE_CAS_OUTCOME");
+                || !expectedReason.equals(after.reasonCode)) throw new IOException("P7_RESTORE_CAS_OUTCOME");
         return after.headRecord;
     }
 
@@ -3696,6 +3720,251 @@ public final class KanataDurableTxControl {
             fence.run();
             if (!STATE_PREPARED.equals(head.state)) throw new IOException("P7_RESTORE_PREPARED_REQUIRED");
             return head;
+        }
+    }
+
+    private static GenerationRegistration migratedRestoreChosen(MigratedRestoreStage stage, ControlRecord head) throws IOException {
+        if (DIR_TARGET.equals(head.decisionDirection)) return stage.target;
+        if (DIR_PREVIOUS.equals(head.decisionDirection)) return stage.previous;
+        throw new IOException("P7_RESTORE_DIRECTION");
+    }
+
+    private static JSONObject restoreDecisionReceiptBody(MigratedRestoreStage stage, ControlRecord decision) throws Exception {
+        if (!STATE_DECISION.equals(decision.state)) throw new IOException("P7_RESTORE_DECISION_REQUIRED");
+        var selected = migratedRestoreChosen(stage, decision);
+        return new JSONObject().put("format", 1).put("installation", decision.installationId)
+                .put("decision", decision.recordDigest).put("stage", stage.digest)
+                .put("prepared", decision.preparedDigest).put("direction", decision.decisionDirection)
+                .put("generation", selected.generationId).put("db", selected.dbSha256Hex)
+                .put("envelope", selected.envelopeSha256Hex).put("auth", stage.body.getString("auth"))
+                .put("vault", stage.body.getString("vault")).put("version", stage.version);
+    }
+
+    private static void verifyMigratedRestoreDecisionReceiptLocked(Context context, File root,
+            MigratedRestoreStage stage, InstallationRegistry install, KeyBackend keys, ControlRecord observed) throws Exception {
+        File file = new File(root, MIGRATED_RESTORE_VERIFIED);
+        P7CredentialFilePin.capture(file);
+        var verified = verifyAuthenticatedEnvelopeBytes(readBoundedFile(file, 4096), keys, FaultInjector.NONE,
+                install.hmacKeyAlias, install.installationId, MIGRATED_RESTORE_VERIFIED);
+        var decided = readImmutableRestorePredecessor(root, install, keys, verified.getString("decision"));
+        if (!MIGRATED_RESTORE_DECIDED.equals(migratedRestoreRecordReason(stage, decided, install))
+                || (!STATE_DECISION.equals(observed.state) && !STATE_FINALIZED.equals(observed.state))
+                || (STATE_DECISION.equals(observed.state) && !decided.recordDigest.equals(observed.recordDigest))
+                || (STATE_FINALIZED.equals(observed.state) && decided.sequence + 1 != observed.sequence)
+                || !decided.txnId.equals(observed.txnId) || decided.epoch != observed.epoch
+                || !decided.preparedDigest.equals(observed.preparedDigest)
+                || !decided.decisionDirection.equals(observed.decisionDirection)
+                || !decided.activeGenerationId.equals(observed.activeGenerationId)
+                || !restoreDecisionReceiptBody(stage, decided).toString().equals(verified.toString()))
+            throw new IOException("P7_RESTORE_VERIFICATION_BINDING");
+        KanataP7FirstGenerationStage.verifySealedMaterial(root, migratedRestoreChosen(stage, observed));
+    }
+
+    // Native-only, same-process/worker, short-lived, single-use prepared HEAD
+    // capability. A cold process without it can only recover PREVIOUS.
+    static final class MigratedRestoreConfirmation {
+        private final String installation, preparedHead, stageDigest;
+        private final long sqliteEpoch, writerEpoch, offeredAt;
+        private final java.util.function.BooleanSupplier foreground;
+        private final Thread worker = Thread.currentThread();
+        private final java.util.concurrent.atomic.AtomicBoolean consumed = new java.util.concurrent.atomic.AtomicBoolean();
+        private MigratedRestoreConfirmation(String installation, String preparedHead, String stageDigest,
+                long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier foreground) {
+            this.installation = installation; this.preparedHead = preparedHead; this.stageDigest = stageDigest;
+            this.sqliteEpoch = sqliteEpoch; this.writerEpoch = writerEpoch; this.foreground = foreground;
+            offeredAt = android.os.SystemClock.elapsedRealtime();
+        }
+        private void requireCurrent() throws IOException {
+            long elapsed = android.os.SystemClock.elapsedRealtime() - offeredAt;
+            if (Thread.currentThread() != worker || !foreground.getAsBoolean() || elapsed < 0L || elapsed > 30_000L)
+                throw new IOException("P7_RESTORE_CONFIRMATION_EXPIRED");
+        }
+    }
+
+    static MigratedRestoreConfirmation offerMigratedRestoreTargetRehearsal(Context context, Context testAssets,
+            char[] password, long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier foreground) throws Exception {
+        var prepared = verifyPreparedMigratedRestoreRehearsal(context, testAssets, password, sqliteEpoch, writerEpoch, foreground);
+        File root = defaultControlRoot(context).getCanonicalFile();
+        var keys = AndroidKeyStoreBackend.INSTANCE;
+        try (var lock = acquireExistingControlLock(root)) {
+            var observed = probeLocked(context, root, keys, FaultInjector.NONE);
+            if (observed.headRecord == null || observed.installation == null
+                    || !prepared.recordDigest.equals(observed.headRecord.recordDigest)
+                    || !MIGRATED_RESTORE_PENDING.equals(observed.reasonCode) || !STATE_PREPARED.equals(prepared.state)
+                    || !foreground.getAsBoolean()) throw new IOException("P7_RESTORE_PREPARED_REQUIRED");
+            var stage = readMigratedRestoreStageLocked(context, root, observed.installation, keys);
+            return new MigratedRestoreConfirmation(observed.installation.installationId, prepared.recordDigest,
+                    stage.digest, sqliteEpoch, writerEpoch, foreground);
+        }
+    }
+
+    static ControlRecord confirmMigratedRestoreTargetRehearsal(Context context, Context testAssets,
+            char[] password, MigratedRestoreConfirmation confirmation) throws Exception {
+        if (confirmation == null || !confirmation.consumed.compareAndSet(false, true))
+            throw new IOException("P7_RESTORE_CONFIRMATION_REQUIRED");
+        confirmation.requireCurrent();
+        return decideMigratedRestoreRehearsal(context, testAssets, password, confirmation.sqliteEpoch,
+                confirmation.writerEpoch, confirmation.foreground, confirmation);
+    }
+
+    static ControlRecord recoverMigratedRestorePreviousRehearsal(Context context, Context testAssets,
+            char[] password, long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier foreground) throws Exception {
+        return decideMigratedRestoreRehearsal(context, testAssets, password, sqliteEpoch, writerEpoch, foreground, null);
+    }
+
+    private static ControlRecord decideMigratedRestoreRehearsal(Context context, Context testAssets,
+            char[] password, long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier foreground,
+            MigratedRestoreConfirmation confirmation) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper() || foreground == null
+                || !foreground.getAsBoolean()) throw new IOException("P7_RESTORE_REVOKED");
+        var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
+        String verifier = KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
+        if (!KanataP7PersistedAuthProbe.verifyValue(verifier, password)) throw new IOException("P7_RESTORE_AUTH");
+        File root = defaultControlRoot(context).getCanonicalFile();
+        var keys = AndroidKeyStoreBackend.INSTANCE;
+        try (var lock = acquireExistingControlLock(root)) {
+            Runnable life = () -> { if (!foreground.getAsBoolean()) throw new IllegalStateException("P7_RESTORE_REVOKED"); };
+            requireMigrationFence(context, root, lock, sqliteEpoch, writerEpoch, verifier, life);
+            var observed = probeLocked(context, root, keys, FaultInjector.NONE);
+            if (!observed.blocked || !MIGRATED_RESTORE_PENDING.equals(observed.reasonCode)
+                    || observed.headRecord == null || observed.installation == null || !STATE_PREPARED.equals(observed.headRecord.state))
+                throw new IOException("P7_RESTORE_PREPARED_REQUIRED");
+            var install = observed.installation;
+            var stage = readMigratedRestoreStageLocked(context, root, install, keys);
+            var head = observed.headRecord;
+            if (confirmation != null && (!install.installationId.equals(confirmation.installation)
+                    || !head.recordDigest.equals(confirmation.preparedHead) || !stage.digest.equals(confirmation.stageDigest)))
+                throw new IOException("P7_RESTORE_CONFIRMATION_CHANGED");
+            var rotation = readMigratedRotationStageLocked(context, root, install, keys, stage.predecessor);
+            requireChosenCredentials(context, testAssets, root, rotation, stage.predecessor, install, keys, password);
+            System.loadLibrary("sqlcipher");
+            var selected = confirmation == null ? stage.previous : stage.target;
+            verifyMigratedRotationDb(root, selected, password, stage.version);
+            LockedWork<Void> fence = () -> {
+                requireMigrationFence(context, root, lock, sqliteEpoch, writerEpoch, verifier, life);
+                if (confirmation != null) confirmation.requireCurrent();
+                if (!stage.body.getString("vault").equals(migratedVaultDigest(prefs.getAll())))
+                    throw new IOException("P7_RESTORE_AUTH_CHANGED");
+                return null;
+            };
+            return publishMigratedRestoreStateLocked(context, root, lock, stage, install, head,
+                    STATE_DECISION, confirmation == null ? DIR_PREVIOUS : DIR_TARGET, fence);
+        }
+    }
+
+    // The DECISION is already irreversible. Independent native reopen is
+    // required before writing a receipt; FINALIZED requires that exact receipt.
+    static ControlRecord verifyDecidedMigratedRestoreRehearsal(Context context, Context testAssets,
+            char[] password, long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier foreground,
+            boolean finalize) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
+        if (foreground == null || !foreground.getAsBoolean()
+                || android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) throw new IOException("P7_RESTORE_REVOKED");
+        var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
+        String verifier = KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
+        if (!KanataP7PersistedAuthProbe.verifyValue(verifier, password)) throw new IOException("P7_RESTORE_AUTH");
+        File root = defaultControlRoot(context).getCanonicalFile();
+        var keys = AndroidKeyStoreBackend.INSTANCE;
+        try (var lock = acquireExistingControlLock(root)) {
+            Runnable life = () -> { if (!foreground.getAsBoolean()) throw new IllegalStateException("P7_RESTORE_REVOKED"); };
+            requireMigrationFence(context, root, lock, sqliteEpoch, writerEpoch, verifier, life);
+            var observed = probeLocked(context, root, keys, FaultInjector.NONE);
+            if (!observed.blocked || observed.headRecord == null || observed.installation == null
+                    || (!MIGRATED_RESTORE_DECIDED.equals(observed.reasonCode)
+                            && !MIGRATED_RESTORE_FINALIZED.equals(observed.reasonCode))) throw new IOException("P7_RESTORE_DECISION_REQUIRED");
+            var install = observed.installation;
+            var stage = readMigratedRestoreStageLocked(context, root, install, keys);
+            var rotation = readMigratedRotationStageLocked(context, root, install, keys, stage.predecessor);
+            requireChosenCredentials(context, testAssets, root, rotation, stage.predecessor, install, keys, password);
+            var head = observed.headRecord;
+            var chosen = migratedRestoreChosen(stage, head);
+            System.loadLibrary("sqlcipher");
+            verifyMigratedRotationDb(root, chosen, password, stage.version);
+            LockedWork<Void> fence = () -> {
+                requireMigrationFence(context, root, lock, sqliteEpoch, writerEpoch, verifier, life);
+                if (!stage.body.getString("vault").equals(migratedVaultDigest(prefs.getAll())))
+                    throw new IOException("P7_RESTORE_AUTH_CHANGED");
+                return null;
+            };
+            fence.run();
+            File receipt = new File(root, MIGRATED_RESTORE_VERIFIED);
+            if (STATE_FINALIZED.equals(head.state)) {
+                verifyMigratedRestoreDecisionReceiptLocked(context, root, stage, install, keys, head);
+                return head;
+            }
+            if (lstatMode(receipt) == 0) {
+                if (finalize) throw new IOException("P7_RESTORE_NOT_VERIFIED");
+                var body = restoreDecisionReceiptBody(stage, head);
+                var guard = new FaultInjector() {
+                    @Override public void beforeRename(String label) throws IOException {
+                        try {
+                            fence.run();
+                            var current = probeLocked(context, root, keys, FaultInjector.NONE);
+                            if (current.headRecord == null || !head.recordDigest.equals(current.headRecord.recordDigest)
+                                    || lstatMode(receipt) != 0
+                                    || !stage.digest.equals(readMigratedRestoreStageLocked(context, root, install, keys).digest))
+                                throw new IOException("P7_RESTORE_VERIFICATION_CHANGED");
+                        } catch (Exception failure) { throw new IOException("P7_RESTORE_VERIFICATION_CHANGED", failure); }
+                    }
+                };
+                writeAtomicDurableVerified(receipt, buildAuthenticatedEnvelope(keys, guard, install.hmacKeyAlias,
+                        install.installationId, MIGRATED_RESTORE_VERIFIED, body), "p7-migrated-restore-verified", guard);
+            }
+            verifyMigratedRestoreDecisionReceiptLocked(context, root, stage, install, keys, head);
+            if (!finalize) return head;
+            return publishMigratedRestoreStateLocked(context, root, lock, stage, install, head,
+                    STATE_FINALIZED, head.decisionDirection, fence);
+        }
+    }
+
+    static Object readFinalizedMigratedRestoreRehearsal(Context context, Context testAssets,
+            char[] password, long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier foreground,
+            KanataP7NativeChatCommand.Request request) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
+        if (foreground == null || !foreground.getAsBoolean() || android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
+            throw new IOException("P7_RESTORE_REVOKED");
+        File root = defaultControlRoot(context).getCanonicalFile();
+        var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
+        String verifier = KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
+        var keys = AndroidKeyStoreBackend.INSTANCE;
+        try (var lock = acquireExistingControlLock(root)) {
+            Runnable current = () -> { if (!foreground.getAsBoolean()) throw new IllegalStateException("P7_RESTORE_REVOKED"); };
+            requireMigrationFence(context, root, lock, sqliteEpoch, writerEpoch, verifier, current);
+            var state = probeLocked(context, root, keys, FaultInjector.NONE);
+            if (!MIGRATED_RESTORE_FINALIZED.equals(state.reasonCode) || state.headRecord == null || state.installation == null
+                    || !STATE_FINALIZED.equals(state.headRecord.state)
+                    || !KanataP7PersistedAuthProbe.verifyValue(verifier, password)) throw new IOException("P7_RESTORE_REVOKED");
+            var finalized = state.headRecord;
+            var stage = readMigratedRestoreStageLocked(context, root, state.installation, keys);
+            var rotation = readMigratedRotationStageLocked(context, root, state.installation, keys, stage.predecessor);
+            requireChosenCredentials(context, testAssets, root, rotation, stage.predecessor, state.installation, keys, password);
+            var chosen = migratedRestoreChosen(stage, state.headRecord);
+            var header = KanataKeyEnvelope.readHeader(new android.util.AtomicFile(generationEnvelopeFile(root, chosen.generationId)));
+            byte[] kek = null, dek = null, raw = null;
+            try {
+                kek = KanataP7NativeCredentialKdf.derive(password, header.getString("salt"));
+                dek = KanataKeyEnvelope.unwrap(kek, header);
+                raw = KanataKeyEnvelope.rawSqlCipherKey(dek);
+                JSONObject catalog;
+                try (var input = context.getAssets().open("kanata-sqlite-catalog.json")) {
+                    catalog = new JSONObject(new String(input.readAllBytes(), StandardCharsets.UTF_8));
+                }
+                Object result;
+                try (var db = net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(generationDbFile(root, chosen.generationId).getPath(),
+                        raw, null, net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY
+                                | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS, (unused, error) -> {}, null)) {
+                    verifyMigratedLiveDataset(db, chosen.datasetIdentity, stage.version);
+                    result = KanataP7NativeConversationQuery.read(db, catalog, request);
+                }
+                requireMigrationFence(context, root, lock, sqliteEpoch, writerEpoch, verifier, current);
+                var after = probeLocked(context, root, keys, FaultInjector.NONE);
+                if (after.headRecord == null || !finalized.recordDigest.equals(after.headRecord.recordDigest)
+                        || !MIGRATED_RESTORE_FINALIZED.equals(after.reasonCode)) throw new IOException("P7_RESTORE_REVOKED");
+                return result;
+            } finally {
+                for (byte[] secret : new byte[][]{kek, dek, raw}) if (secret != null) Arrays.fill(secret, (byte) 0);
+            }
         }
     }
 
@@ -6536,6 +6805,8 @@ public final class KanataDurableTxControl {
                         || MIGRATED_RESTORE_KIND.equals(headRecord.kind)) {
                     var stage = readMigratedRestoreStageLocked(context, controlRoot, installation, kb);
                     String reason = migratedRestoreRecordReason(stage, headRecord, installation);
+                    if (MIGRATED_RESTORE_FINALIZED.equals(reason))
+                        verifyMigratedRestoreDecisionReceiptLocked(context, controlRoot, stage, installation, kb, headRecord);
                     return new AuthoritativeState(true, true, "BLOCKED_ORDINARY_MIGRATED_RESTORE",
                             reason, installation, headRecord, legacy);
                 }

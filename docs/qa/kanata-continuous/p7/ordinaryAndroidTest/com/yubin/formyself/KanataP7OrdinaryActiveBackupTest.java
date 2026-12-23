@@ -31,6 +31,9 @@ public final class KanataP7OrdinaryActiveBackupTest {
     private static final String BACKUP_PASSWORD = "隔离备份🙂-fixture-only";
     private static final String MESSAGE = "ordinary-rotation-resumed-session-message";
     private static final String TEXT = "改密完成后恢复业务写入";
+    private static final String AFTER_BACKUP_MESSAGE = "ordinary-post-backup-only-message";
+    private static final String AFTER_BACKUP_TEXT = "备份之后才写入的消息";
+
 
     private static void guard(KanataP7NativeTurnWrite.Guard guard) throws IOException {
         try { guard.check(); }
@@ -227,7 +230,8 @@ public final class KanataP7OrdinaryActiveBackupTest {
         File backup = new File(dir, "current.kpb1"), receipt = new File(dir, "export.json");
         var exported = new JSONObject(new String(Files.readAllBytes(receipt.toPath()), StandardCharsets.UTF_8));
         assertEquals(exported.getString("hash"), KanataDurableTxControl.sha256FileHex(backup));
-        assertEquals(exported.getString("chosenDb"), liveHash);
+        if (cold) assertNotEquals(exported.getString("chosenDb"), liveHash);
+        else assertEquals(exported.getString("chosenDb"), liveHash);
         var foreground = new AtomicBoolean(true);
         KanataSqlitePlugin.closeAdmission();
         long sqliteEpoch = KanataSqlitePlugin.getAdmissionBarrierEpoch();
@@ -237,6 +241,25 @@ public final class KanataP7OrdinaryActiveBackupTest {
         KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
         try {
             if (!cold) {
+                // Make PREVIOUS and TARGET observably different. A later live
+                // message must survive rollback, but must not appear in a
+                // restored snapshot made before that write.
+                var fixture = asset(assets, "kanata-p7-migrated-chat-fixture.json");
+                var scope = KanataP7NativeChatCommand.parse(Map.of("type", "readConversation",
+                        "worldId", fixture.getString("worldId"), "conversationId", fixture.getString("conversationId")));
+                var turn = new KanataP7NativeTurnWrite.Turn(fixture.getString("worldId"), fixture.getString("conversationId"),
+                        fixture.getLong("conversationRevision"), fixture.getString("senderId"), fixture.getString("senderName"),
+                        AFTER_BACKUP_MESSAGE, 1, false, AFTER_BACKUP_TEXT, "ordinary-after-backup-turn",
+                        System.currentTimeMillis(), null, null, null);
+                try (var session = KanataDurableTxControl.openRotatedConversationSession(context, assets,
+                        password, sqliteEpoch, writerEpoch, foreground::get)) {
+                    assertNotNull(session);
+                    assertAfterBackupMessage(session.execute(scope, null), false);
+                    assertNotNull(session.execute(null, turn));
+                    assertAfterBackupMessage(session.execute(scope, null), true);
+                }
+                liveHash = KanataDurableTxControl.sha256FileHex(live);
+                assertNotEquals(exported.getString("chosenDb"), liveHash);
                 var catalog = KanataM6PortableCatalog.load(assets);
                 var cancelled = new AtomicBoolean(false);
                 KanataDurableTxControl.MigratedRestoreDecoder decode = (source, target, key) -> {
@@ -285,7 +308,9 @@ public final class KanataP7OrdinaryActiveBackupTest {
                             "worldId", fixture.getString("worldId"), "conversationId", fixture.getString("conversationId")));
                     try (var db = SQLiteDatabase.openDatabase(target.getPath(), raw, null,
                             SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS, (unused, error) -> {}, null)) {
-                        verifyMessage(KanataP7NativeConversationQuery.read(db, asset(context, "kanata-sqlite-catalog.json"), scope));
+                        Object readback = KanataP7NativeConversationQuery.read(db, asset(context, "kanata-sqlite-catalog.json"), scope);
+                        verifyMessage(readback);
+                        assertAfterBackupMessage(readback, false);
                     }
                 } finally {
                     for (var secret : new byte[][] {kek, dek, raw}) if (secret != null) Arrays.fill(secret, (byte) 0);
@@ -308,6 +333,140 @@ public final class KanataP7OrdinaryActiveBackupTest {
         assertThrows(KanataDurableTxControl.TxControlException.class, () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
         var marker = new Bundle();
         marker.putString(cold ? "ordinaryActiveRestoreStageColdPid" : "ordinaryActiveRestoreStagePid", Integer.toString(Process.myPid()));
+        instr.sendStatus(0, marker);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void assertAfterBackupMessage(Object result, boolean expected) {
+        verifyMessage(result);
+        Map<String,Object> response = (Map<String,Object>) result;
+        var data = (Map<String,Object>) response.get("data");
+        var rows = (List<Map<String,Object>>) data.get("messages");
+        assertEquals(expected ? 1L : 0L, rows.stream().filter(row -> AFTER_BACKUP_MESSAGE.equals(row.get("id"))
+                && AFTER_BACKUP_TEXT.equals(row.get("text"))).count());
+    }
+
+    @Test public void ordinaryActiveRestoreDecisionRecovery() throws Exception {
+        var instr = InstrumentationRegistry.getInstrumentation();
+        var args = InstrumentationRegistry.getArguments();
+        var assets = instr.getContext();
+        var context = instr.getTargetContext();
+        assertEquals("true", args.getString("p7DisposableOrdinaryEmulator"));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")), Process.myPid());
+        boolean rollback = "true".equals(args.getString("p7MigratedRotationRollback"));
+        String phase = args.getString("p7ActiveBackupPhase");
+        assertTrue(List.of("decide", "verify", "finalize", "readback").contains(phase));
+        char[] password = (rollback ? "字🙂-test-only" : "轮换🙂-next-only").toCharArray();
+        char[] wrong = (rollback ? "轮换🙂-next-only" : "字🙂-test-only").toCharArray();
+        var root = KanataDurableTxControl.defaultControlRoot(context);
+        var before = KanataDurableTxControl.probe(context, root, null, null);
+        assertTrue(before.blocked);
+        assertEquals(phase.equals("decide") ? "P7_MIGRATED_RESTORE_PREPARED_VETO"
+                : phase.equals("readback") ? "P7_MIGRATED_RESTORE_FINALIZED_VETO" : "P7_MIGRATED_RESTORE_DECIDED_VETO", before.reasonCode);
+        var previous = before.headRecord.previousGeneration;
+        var target = before.headRecord.targetGeneration;
+        var selected = rollback ? previous : target;
+        String previousHash = KanataDurableTxControl.sha256FileHex(KanataDurableTxControl.generationDbFile(root, previous.generationId));
+        String targetHash = KanataDurableTxControl.sha256FileHex(KanataDurableTxControl.generationDbFile(root, target.generationId));
+        assertEquals(previous.dbSha256Hex, previousHash);
+        assertEquals(target.dbSha256Hex, targetHash);
+        assertNotEquals(previousHash, targetHash);
+        var fixture = asset(assets, "kanata-p7-migrated-chat-fixture.json");
+        var scope = KanataP7NativeChatCommand.parse(Map.of("type", "readConversation",
+                "worldId", fixture.getString("worldId"), "conversationId", fixture.getString("conversationId")));
+        var foreground = new AtomicBoolean(true);
+        KanataSqlitePlugin.closeAdmission();
+        long sqliteEpoch = KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();
+        long writerEpoch = KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();
+        KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        String direction = rollback ? KanataDurableTxControl.DIR_PREVIOUS : KanataDurableTxControl.DIR_TARGET;
+        KanataDurableTxControl.ControlRecord result;
+        try {
+            switch (phase) {
+                case "decide":
+                    assertThrows(IOException.class, () -> KanataDurableTxControl.confirmMigratedRestoreTargetRehearsal(context, assets, password, null));
+                    assertThrows(IOException.class, () -> KanataDurableTxControl.recoverMigratedRestorePreviousRehearsal(
+                            context, assets, wrong, sqliteEpoch, writerEpoch, foreground::get));
+                    assertThrows(IOException.class, () -> KanataDurableTxControl.offerMigratedRestoreTargetRehearsal(
+                            context, assets, wrong, sqliteEpoch, writerEpoch, foreground::get));
+                    // Revocation consumes the offer and cannot choose the target.
+                    var revoked = new AtomicBoolean(true);
+                    var stale = KanataDurableTxControl.offerMigratedRestoreTargetRehearsal(context, assets,
+                            password, sqliteEpoch, writerEpoch, revoked::get);
+                    revoked.set(false);
+                    assertThrows(IOException.class, () -> KanataDurableTxControl.confirmMigratedRestoreTargetRehearsal(context, assets, password, stale));
+                    revoked.set(true);
+                    assertThrows(IOException.class, () -> KanataDurableTxControl.confirmMigratedRestoreTargetRehearsal(context, assets, password, stale));
+                    assertEquals(before.headRecord.recordDigest, KanataDurableTxControl.probe(context, root, null, null).headRecord.recordDigest);
+                    if (rollback) {
+                        result = KanataDurableTxControl.recoverMigratedRestorePreviousRehearsal(context, assets,
+                                password, sqliteEpoch, writerEpoch, foreground::get);
+                    } else {
+                        var confirmation = KanataDurableTxControl.offerMigratedRestoreTargetRehearsal(context, assets,
+                                password, sqliteEpoch, writerEpoch, foreground::get);
+                        result = KanataDurableTxControl.confirmMigratedRestoreTargetRehearsal(context, assets, password, confirmation);
+                        assertThrows(IOException.class, () -> KanataDurableTxControl.confirmMigratedRestoreTargetRehearsal(context, assets, password, confirmation));
+                    }
+                    assertEquals(KanataDurableTxControl.STATE_DECISION, result.state);
+                    assertThrows(IOException.class, () -> KanataDurableTxControl.verifyDecidedMigratedRestoreRehearsal(
+                            context, assets, password, sqliteEpoch, writerEpoch, foreground::get, true));
+                    assertThrows(IOException.class, () -> KanataDurableTxControl.readFinalizedMigratedRestoreRehearsal(
+                            context, assets, password, sqliteEpoch, writerEpoch, foreground::get, scope));
+                    break;
+                case "verify":
+                    assertThrows(IOException.class, () -> KanataDurableTxControl.verifyDecidedMigratedRestoreRehearsal(
+                            context, assets, wrong, sqliteEpoch, writerEpoch, foreground::get, false));
+                    assertThrows(IOException.class, () -> KanataDurableTxControl.verifyDecidedMigratedRestoreRehearsal(
+                            context, assets, password, sqliteEpoch, writerEpoch, foreground::get, true));
+                    result = KanataDurableTxControl.verifyDecidedMigratedRestoreRehearsal(context, assets, password,
+                            sqliteEpoch, writerEpoch, foreground::get, false);
+                    assertEquals(before.headRecord.recordDigest, result.recordDigest);
+                    assertEquals(KanataDurableTxControl.STATE_DECISION, result.state);
+                    break;
+                case "finalize":
+                    assertThrows(IOException.class, () -> KanataDurableTxControl.verifyDecidedMigratedRestoreRehearsal(
+                            context, assets, wrong, sqliteEpoch, writerEpoch, foreground::get, true));
+                    result = KanataDurableTxControl.verifyDecidedMigratedRestoreRehearsal(context, assets, password,
+                            sqliteEpoch, writerEpoch, foreground::get, true);
+                    assertEquals(KanataDurableTxControl.STATE_FINALIZED, result.state);
+                    break;
+                default:
+                    assertThrows(IOException.class, () -> KanataDurableTxControl.readFinalizedMigratedRestoreRehearsal(
+                            context, assets, wrong, sqliteEpoch, writerEpoch, foreground::get, scope));
+                    Object actual = KanataDurableTxControl.readFinalizedMigratedRestoreRehearsal(context, assets, password,
+                            sqliteEpoch, writerEpoch, foreground::get, scope);
+                    assertAfterBackupMessage(actual, rollback);
+                    result = KanataDurableTxControl.verifyDecidedMigratedRestoreRehearsal(context, assets, password,
+                            sqliteEpoch, writerEpoch, foreground::get, true);
+                    assertEquals(before.headRecord.recordDigest, result.recordDigest);
+                    assertEquals(KanataDurableTxControl.STATE_FINALIZED, result.state);
+                    break;
+            }
+            // Once a direction is durable no new confirmation/recovery can change it.
+            assertThrows(IOException.class, () -> KanataDurableTxControl.offerMigratedRestoreTargetRehearsal(
+                    context, assets, password, sqliteEpoch, writerEpoch, foreground::get));
+            assertThrows(IOException.class, () -> KanataDurableTxControl.recoverMigratedRestorePreviousRehearsal(
+                    context, assets, password, sqliteEpoch, writerEpoch, foreground::get));
+            assertEquals(direction, result.decisionDirection);
+            assertEquals(selected.generationId, result.activeGenerationId);
+            assertEquals(previousHash, KanataDurableTxControl.sha256FileHex(KanataDurableTxControl.generationDbFile(root, previous.generationId)));
+            assertEquals(targetHash, KanataDurableTxControl.sha256FileHex(KanataDurableTxControl.generationDbFile(root, target.generationId)));
+            var after = KanataDurableTxControl.probe(context, root, null, null);
+            assertTrue(after.blocked);
+            assertEquals(result.recordDigest, after.headRecord.recordDigest);
+            assertEquals(phase.equals("finalize") || phase.equals("readback") ? "P7_MIGRATED_RESTORE_FINALIZED_VETO" : "P7_MIGRATED_RESTORE_DECIDED_VETO", after.reasonCode);
+            assertThrows(KanataDurableTxControl.TxControlException.class, () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        } finally {
+            foreground.set(false);
+            Arrays.fill(password, '\0');
+            Arrays.fill(wrong, '\0');
+        }
+        var marker = new Bundle();
+        marker.putString("ordinaryActiveRestore" + Character.toUpperCase(phase.charAt(0)) + phase.substring(1) + "Pid",
+                Integer.toString(Process.myPid()));
         instr.sendStatus(0, marker);
     }
 

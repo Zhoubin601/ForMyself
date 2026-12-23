@@ -220,4 +220,18 @@ fi
         [[ "$restore_pid" =~ ^[1-9][0-9]*$ && "$restore_pid" != "$prior_pid" ]]
         prior_pid="$restore_pid"
     done
+    for restore_phase in decide verify finalize readback; do
+        case "$restore_phase" in
+            decide) marker=ordinaryActiveRestoreDecidePid ;;
+            verify) marker=ordinaryActiveRestoreVerifyPid ;;
+            finalize) marker=ordinaryActiveRestoreFinalizePid ;;
+            readback) marker=ordinaryActiveRestoreReadbackPid ;;
+        esac
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        klass=com.yubin.formyself.KanataP7OrdinaryActiveBackupTest run_case ordinaryActiveRestoreDecisionRecovery "$results/legacy-rotated-restore-$scenario-$restore_phase.txt" -e p7PriorFixturePid "$prior_pid" -e p7MigratedRotationRollback "$rollback" -e p7ActiveBackupPhase "$restore_phase"
+        decision_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: $marker=\\([0-9][0-9]*\\)$/\\1/p" "$results/legacy-rotated-restore-$scenario-$restore_phase.txt")"
+        [[ "$decision_pid" =~ ^[1-9][0-9]*$ && "$decision_pid" != "$prior_pid" ]]
+        prior_pid="$decision_pid"
+    done
 done
