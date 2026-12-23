@@ -11,6 +11,7 @@ import android.webkit.WebSettings;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    private boolean nativeChatRehearsalPaused;
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(ForMyselfWidgetPlugin.class);
@@ -55,6 +56,38 @@ public class MainActivity extends BridgeActivity {
         webSettings.setSupportZoom(false);
         webSettings.setBuiltInZoomControls(false);
         handleWidgetPinRequest(getIntent());
+    }
+
+    // The WebView App state callback alone can be coalesced on a rapid
+    // pause/resume. Native worker admission is already revoked; explicitly
+    // invalidate the renderer on both real Activity boundaries as well.
+    private void notifyNativeChatBoundary(boolean active) {
+        if (!KanataP7NativeChatPlugin.rehearsalBuild(this)
+                || getBridge() == null || getBridge().getWebView() == null) return;
+        getBridge().getWebView().evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('kanata-p7-native-chat-lifecycle',{detail:"
+                        + (active ? "true" : "false") + "}))", null);
+    }
+
+    @Override
+    protected void onPause() {
+        if (KanataP7NativeChatPlugin.rehearsalBuild(this)) {
+            nativeChatRehearsalPaused = true;
+            notifyNativeChatBoundary(false);
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (nativeChatRehearsalPaused) {
+            nativeChatRehearsalPaused = false;
+            getWindow().getDecorView().post(() -> {
+                if (!nativeChatRehearsalPaused && !isFinishing() && !isDestroyed())
+                    notifyNativeChatBoundary(true);
+            });
+        }
     }
 
     @Override

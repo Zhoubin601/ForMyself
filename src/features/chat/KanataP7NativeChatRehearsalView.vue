@@ -89,6 +89,19 @@ function setForeground(active) {
   }
 }
 
+// A genuine Activity pause/resume invalidates displayed data even if the
+// Capacitor App transition was coalesced. It never grants native authority.
+function nativeLifecycleBoundary(event) {
+  if (disposed || (event.detail !== true && event.detail !== false)) return
+  foreground.value = event.detail
+  revokeNative()
+  status.value = '会话已锁定，请重新解锁。'
+  if (foreground.value) {
+    nativeSession.resume()
+    void probe()
+  }
+}
+
 function retryProbe() {
   if (!foreground.value || busy.value || disposed) return
   revokeNative()
@@ -237,9 +250,13 @@ async function save() {
   })
 }
 
-onMounted(() => { stopActivity = observeKanataP7NativeChatActivity({ setForeground }, App) })
+onMounted(() => {
+  window.addEventListener('kanata-p7-native-chat-lifecycle', nativeLifecycleBoundary)
+  stopActivity = observeKanataP7NativeChatActivity({ setForeground }, App)
+})
 onBeforeUnmount(() => {
   disposed = true
+  window.removeEventListener('kanata-p7-native-chat-lifecycle', nativeLifecycleBoundary)
   stopActivity?.()
   revokeNative()
   nativeSession.dispose()
