@@ -545,14 +545,18 @@ export function useAppController() {
   }
 
   const retryFullRecovery = async () => {
-    if (restoreState.busy) return
+    markAppPerformance('restore:retry:entered')
+    if (restoreState.busy) { markAppPerformance('restore:retry:busy'); return }
     try {
+      markAppPerformance('restore:retry:identity-start')
       const identity = await resolveKanataChatEntryIdentity()
       if (!isConfirmedLegacyKanataIdentity(identity)) {
+        markAppPerformance('restore:retry:identity-refused')
         appToast('当前运行环境未启用旧存储恢复，已保留写入保护。', { tone: 'warning' })
         return
       }
-      if (restoreState.busy) return
+      markAppPerformance('restore:retry:identity-verified')
+      if (restoreState.busy) { markAppPerformance('restore:retry:busy-after-identity'); return }
       // M6-04: Prioritize pending/interrupted master-password rotation recovery on cold start
       // BEFORE loading Vault/Kanata/legacy full backup recovery so interrupted rotations never deadlock.
       const {
@@ -566,15 +570,19 @@ export function useAppController() {
         conflict: true,
         error,
       }))
+      markAppPerformance('restore:retry:rotation-probed')
       if (rotationProbe?.rollbackFailed) {
+        markAppPerformance('restore:retry:rotation-rollback-failed')
         appToast('上次主密码修改回滚未完成，已保留双槽数据，请勿清空应用数据', { tone: 'danger' })
         return
       }
       if (rotationProbe?.conflict) {
+        markAppPerformance('restore:retry:rotation-conflict')
         appToast('主密码修改控制状态冲突或无法验证，已保留双槽数据并维持写入保护', { tone: 'danger' })
         return
       }
       if (rotationProbe?.pending) {
+        markAppPerformance('restore:retry:rotation-auth')
         if (!await protectedAccess.authenticate({ force: true })) return
         const coordinator = getSharedMasterPasswordRotationCoordinator({
           authStore,
@@ -599,9 +607,11 @@ export function useAppController() {
           probeNativeDurableControlState,
           createSyntheticPortableRestoreCoordinator,
         } = await import('../application/kanataSyntheticRestoreWiring.js')
+        markAppPerformance('restore:retry:native-probe')
         const nativeState = await probeNativeDurableControlState()
         const nativeKind = nativeState?.kind || nativeState?.headRecord?.kind || ''
         if (nativeState?.blocked) {
+          markAppPerformance('restore:retry:native-auth')
           if (!await protectedAccess.authenticate()) return
           if (nativeKind === 'kanata-master-password-rotation') {
             const coordinator = getSharedMasterPasswordRotationCoordinator({
@@ -632,11 +642,13 @@ export function useAppController() {
           }
         }
       }
-      if (!await protectedAccess.prepareRecovery()) return
+      markAppPerformance('restore:retry:legacy-auth')
+      if (!await protectedAccess.prepareRecovery()) { markAppPerformance('restore:retry:legacy-auth-refused'); return }
+      markAppPerformance('restore:retry:legacy-auth-ready')
       const { createFullBackupRuntime } = await import('../application/fullBackupRuntime.js')
       const runtime = createFullBackupRuntime()
       await protectedAccess.runOperation(protectedAccess.moduleIds, password => runtime.recover(password), { recovering: true })
-    } catch { appToast(restoreState.message || '恢复失败，请保留应用数据并重试', { tone: 'danger' }) }
+    } catch { markAppPerformance('restore:retry:exception'); appToast(restoreState.message || '恢复失败，请保留应用数据并重试', { tone: 'danger' }) }
   }
   const retryRestoreSync = async () => {
     if (!isConfirmedLegacyKanataIdentity(await resolveKanataChatEntryIdentity())) return

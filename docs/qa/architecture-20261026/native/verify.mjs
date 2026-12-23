@@ -152,6 +152,14 @@ const tapButton = async (page, name, scope = page) => {
   if(Math.abs(scaleX-scaleY)>0.15)throw Error('Inconsistent WebView coordinate scale: '+JSON.stringify({native,viewport}))
   const point={x:Math.round(native.bounds.x+(box.x+box.width/2)*scaleX),y:Math.round(native.bounds.y+(box.y+box.height/2)*scaleY)}
   ;(results.uiTapTargets||=[]).push({name,point,webViewBounds:native.bounds,viewport})
+  if (name === '验证并重试恢复') {
+    const hit = await button.evaluate(el => {
+      const b = el.getBoundingClientRect()
+      const target = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)
+      return { hitsRecoveryButton: target === el || el.contains(target), targetTag: target?.tagName || null }
+    })
+    ;(results.recoveryTapHit ||= []).push(hit)
+  }
   await bounded(device.input.tap(point),'Native button touch '+name,30000)
 }
 const captureNative = async name => {
@@ -459,7 +467,7 @@ try {
 } catch(error) {
   results.error=String(error)
   if (activePage && !activePage.isClosed()) {
-    results.failedView = await evaluate(activePage,"return {view:stores.get('settings').currentView,requireAppUnlock:stores.get('settings').requireAppUnlock,hasMasterPassword:stores.get('auth').hasMasterPassword,authLoadError:stores.get('auth').loadError,locked:stores.get('auth').isLocked,status:stores.get('protectedAccess').status,sessionRevision:stores.get('auth').sessionRevision,credentialPresent:Boolean(stores.get('auth').savedMasterPwd),apiKeyStatus:stores.get('settings').apiKeyStorageStatus,visibility:document.visibilityState,unlockButtonDisabled:document.querySelector('.lock-btn')?.disabled,enteredPasswordMatches:document.querySelector('.lock-screen input')?.value==="+JSON.stringify(password)+",dialog:document.querySelector('[role=dialog]')?.textContent?.slice(0,250),unlockMarks:performance.getEntriesByType('mark').filter(x=>x.name.startsWith('unlock:')).map(x=>x.name),committedRestoreDiagnostics:window.__qaCommittedDiagnostics,nativeUrls:window.__qaNativeUrlEvents||[]};").catch(()=>null)
+    results.failedView = await evaluate(activePage,"return {view:stores.get('settings').currentView,requireAppUnlock:stores.get('settings').requireAppUnlock,hasMasterPassword:stores.get('auth').hasMasterPassword,authLoadError:stores.get('auth').loadError,locked:stores.get('auth').isLocked,status:stores.get('protectedAccess').status,sessionRevision:stores.get('auth').sessionRevision,credentialPresent:Boolean(stores.get('auth').savedMasterPwd),apiKeyStatus:stores.get('settings').apiKeyStorageStatus,visibility:document.visibilityState,unlockButtonDisabled:document.querySelector('.lock-btn')?.disabled,enteredPasswordMatches:document.querySelector('.lock-screen input')?.value==="+JSON.stringify(password)+",dialog:document.querySelector('[role=dialog]')?.textContent?.slice(0,250),unlockMarks:performance.getEntriesByType('mark').filter(x=>x.name.startsWith('unlock:')).map(x=>x.name),restoreRetryMarks:performance.getEntriesByType('mark').filter(x=>x.name.startsWith('restore:retry:')).map(x=>x.name).slice(-30),committedRestoreDiagnostics:window.__qaCommittedDiagnostics,nativeUrls:window.__qaNativeUrlEvents||[]};").catch(()=>null)
     results.nativeEventDiagnostics = await evaluate(activePage, `
       const cap=window.Capacitor, root=document.querySelector('#app')._vnode?.component;
       const parsed=new URL('formyself://open/todo?item=synthetic&date=2026-10-26');
