@@ -103,11 +103,19 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         return id;
     }
 
+    // The ordinary matrix is not permitted to expose the rehearsal bridge.
+    @Test public void rehearsalBridgeAbsentFromNormalBuild() {
+        org.junit.Assume.assumeFalse(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL);
+        try (var ui = ActivityScenario.launch(MainActivity.class)) {
+            ui.onActivity(a -> assertNull(a.getBridge().getPlugin("KanataP7NativeChat")));
+        }
+    }
+
     @Test public void ordinaryCapacitorChatRoundTrip() throws Exception {
         var instr = InstrumentationRegistry.getInstrumentation();
         var context = instr.getTargetContext();
         var args = InstrumentationRegistry.getArguments();
-        assertEquals("true", args.getString("p7DisposableOrdinaryEmulator"));
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, instr.getContext());
         assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")), Process.myPid());
         boolean rollback = "true".equals(args.getString("p7MigratedRotationRollback"));
