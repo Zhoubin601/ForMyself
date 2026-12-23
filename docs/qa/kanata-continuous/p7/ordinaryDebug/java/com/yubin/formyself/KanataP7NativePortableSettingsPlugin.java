@@ -1,0 +1,119 @@
+package com.yubin.formyself;
+
+import android.content.Context;
+import android.net.Uri;
+import androidx.lifecycle.Lifecycle;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+/** Native Settings entry compiled only in the gated ordinary rehearsal debug.
+ * Actual synthetic backup only; no URI, password, source path or production profile
+ * is exposed to the renderer. */
+@CapacitorPlugin(name = "KanataP7NativePortableSettings")
+public final class KanataP7NativePortableSettingsPlugin extends Plugin {
+    private static final String DENIED = "P7_NATIVE_BACKUP_UNAVAILABLE";
+    private KanataP7OrdinaryPortableBackupFlow flow;
+    private KanataP7OrdinaryPortableRestoreFlow restore;
+    private final java.util.concurrent.ExecutorService probeWorker = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private PluginCall pending;
+
+    private boolean current(MainActivity main) {
+        if (!KanataP7NativeChatPlugin.rehearsalBuild(main) || main.isDestroyed() || main.isFinishing()
+                || !main.getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED)) return false;
+        String url = getBridge().getWebView().getUrl();
+        if (url == null) return false;
+        Uri uri = Uri.parse(url);
+        return ("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))
+                && "localhost".equals(uri.getHost()) && uri.getPort() == -1
+                && uri.getUserInfo() == null;
+    }
+
+    @PluginMethod public void probe(PluginCall call) {
+        if (!(getActivity() instanceof MainActivity main) || call.getData().length() != 0) { call.reject(DENIED); return; }
+        main.runOnUiThread(() -> {
+            if (!current(main)) { call.reject(DENIED); return; }
+            try {
+                probeWorker.execute(() -> {
+                    boolean available;
+                    try {
+                        Context assets = main.createPackageContext("com.yubin.formyself.test", 0);
+                        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(main, assets);
+                        available = KanataDurableTxControl.isFinalizedMigratedRotationRehearsal(main, assets);
+                    } catch (Exception | LinkageError refused) { available = false; }
+                    boolean answer = available;
+                    main.runOnUiThread(() -> {
+                        if (!current(main)) call.reject(DENIED);
+                        else call.resolve(new JSObject().put("state", answer ? "IMPORT_AVAILABLE" : "IMPORT_UNAVAILABLE"));
+                    });
+                });
+            } catch (RuntimeException refused) { call.reject(DENIED); }
+        });
+    }
+
+    @PluginMethod public void prepareRestore(PluginCall call) {
+        if (!(getActivity() instanceof MainActivity main)) { call.reject(DENIED); return; }
+        main.runOnUiThread(() -> {
+            if (!current(main) || call.getData().length() != 0 || pending != null || flow != null || restore != null) {
+                call.reject(DENIED); return;
+            }
+            try {
+                Context assets = main.createPackageContext("com.yubin.formyself.test", 0);
+                KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(main, assets);
+                pending = call;
+                restore = KanataP7OrdinaryPortableRestoreFlow.start(main, assets);
+                restore.result().whenComplete((state, error) -> main.runOnUiThread(() -> {
+                    if (pending != call) return;
+                    pending = null; restore = null;
+                    if (error != null || !"PREPARED".equals(state) || !current(main)) call.reject(DENIED);
+                    else call.resolve(new JSObject().put("state", "PREPARED"));
+                }));
+            } catch (Exception | LinkageError refused) {
+                pending = null;
+                if (restore != null) restore.close();
+                restore = null;
+                call.reject(DENIED);
+            }
+        });
+    }
+
+    @PluginMethod public void createBackup(PluginCall call) {
+        if (!(getActivity() instanceof MainActivity main)) { call.reject(DENIED); return; }
+        main.runOnUiThread(() -> {
+            if (!current(main) || call.getData().length() != 0 || pending != null || flow != null || restore != null) {
+                call.reject(DENIED); return;
+            }
+            try {
+                Context assets = main.createPackageContext("com.yubin.formyself.test", 0);
+                KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(main, assets);
+                pending = call;
+                flow = KanataP7OrdinaryPortableBackupFlow.start(main, assets);
+                flow.result().whenComplete((state, error) -> main.runOnUiThread(() -> {
+                    if (pending != call) return;
+                    pending = null; flow = null;
+                    if (error != null || !"VERIFIED".equals(state) || !current(main)) call.reject(DENIED);
+                    else call.resolve(new JSObject().put("state", "VERIFIED"));
+                }));
+            } catch (Exception | LinkageError refused) {
+                pending = null;
+                if (flow != null) flow.close();
+                flow = null;
+                call.reject(DENIED);
+            }
+        });
+    }
+
+    @Override protected void handleOnDestroy() {
+        if (getActivity() instanceof MainActivity main) main.runOnUiThread(() -> {
+            var old = flow; flow = null;
+            var read = restore; restore = null;
+            var awaiting = pending; pending = null;
+            if (old != null) old.close();
+            if (read != null) read.close();
+            if (awaiting != null) awaiting.reject(DENIED);
+        });
+        probeWorker.shutdownNow();
+    }
+}

@@ -110,7 +110,10 @@ public final class KanataP7OrdinaryCapacitorChatTest {
     @Test public void rehearsalBridgeAbsentFromNormalBuild() {
         org.junit.Assume.assumeFalse(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL);
         try (var ui = ActivityScenario.launch(MainActivity.class)) {
-            ui.onActivity(a -> assertNull(a.getBridge().getPlugin("KanataP7NativeChat")));
+            ui.onActivity(a -> {
+                assertNull(a.getBridge().getPlugin("KanataP7NativeChat"));
+                assertNull(a.getBridge().getPlugin("KanataP7NativePortableSettings"));
+            });
         }
     }
 

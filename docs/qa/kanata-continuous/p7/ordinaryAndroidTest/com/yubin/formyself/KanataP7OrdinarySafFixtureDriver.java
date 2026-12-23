@@ -37,6 +37,87 @@ import static org.junit.Assert.*;
 final class KanataP7OrdinarySafFixtureDriver {
     private static final String AUTHORITY = "com.android.providers.downloads.documents";
 
+    /** Actual Settings UI owns OPEN and both native passwords; the renderer
+     * has no filename, URI, digest, password or decoder arguments. */
+    static KanataDurableTxControl.ControlRecord importViaSettings(Context context, String filename,
+            String backupPassword, char[] masterPassword) throws Exception {
+        if (filename == null || !filename.matches("p7-ordinary-backup-[0-9a-f-]{36}\\.kpb1"))
+            throw new IOException("P7_SAF_EXPORT_RECEIPT_REQUIRED");
+        var instr = InstrumentationRegistry.getInstrumentation();
+        try (var ui = ActivityScenario.launch(MainActivity.class)) {
+            String button = "document.querySelector('[data-test=p7-native-backup-import]')";
+            waitDom(ui, button + "&&!" + button + ".disabled");
+            assertEquals("true", evaluate(ui, "document.querySelector('input[type=password]')===null"));
+            evaluate(ui, button + ".click()");
+            UiAutomation automation = instr.getUiAutomation();
+            var accessibility = automation.getServiceInfo();
+            int flags = accessibility.flags;
+            accessibility.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+            automation.setServiceInfo(accessibility);
+            try {
+                String pkg = null;
+                long deadline = SystemClock.elapsedRealtime() + 30_000;
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    var root = automation.getRootInActiveWindow();
+                    if (root != null) {
+                        String candidate = String.valueOf(root.getPackageName());
+                        if ("com.android.documentsui".equals(candidate) || "com.google.android.documentsui".equals(candidate)) {
+                            pkg = candidate; break;
+                        }
+                    }
+                    Thread.sleep(100);
+                }
+                assertNotNull("Actual Settings OPEN picker absent", pkg);
+                activateExactDocumentOnce(automation, pkg, "Downloads", filename);
+            } finally {
+                accessibility.flags = flags;
+                automation.setServiceInfo(accessibility);
+            }
+            enterSettingsDialog(backupPassword);
+            enterSettingsDialog(new String(masterPassword));
+            String status = "document.querySelector('[data-test=p7-native-backup-status]')";
+            waitDom(ui, status + "&&" + status + ".textContent.includes('备份已验证并准备恢复')");
+            waitDom(ui, "document.querySelector('[data-test=p7-native-restore-recover]')");
+            var prepared = KanataDurableTxControl.probe(context, KanataDurableTxControl.defaultControlRoot(context), null, null);
+            assertEquals("P7_MIGRATED_RESTORE_PREPARED_VETO", prepared.reasonCode);
+            assertEquals(KanataDurableTxControl.STATE_PREPARED, prepared.headRecord.state);
+            return prepared.headRecord;
+        }
+    }
+
+    private static String evaluate(ActivityScenario<MainActivity> ui, String js) throws Exception {
+        var answer = new CompletableFuture<String>();
+        ui.onActivity(a -> a.getBridge().getWebView().evaluateJavascript(js, answer::complete));
+        return answer.get(30, TimeUnit.SECONDS);
+    }
+
+    private static void waitDom(ActivityScenario<MainActivity> ui, String predicate) throws Exception {
+        long deadline = SystemClock.elapsedRealtime() + 120_000;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if ("true".equals(evaluate(ui, "Boolean(" + predicate + ")"))) return;
+            Thread.sleep(100);
+        }
+        throw new AssertionError("P7_NATIVE_SETTINGS_RESTORE_UI_TIMEOUT: " + predicate);
+    }
+
+    private static void enterSettingsDialog(String password) throws Exception {
+        long deadline = SystemClock.elapsedRealtime() + 30_000;
+        for (;;) {
+            try {
+                androidx.test.espresso.Espresso.onView(androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom(EditText.class))
+                        .inRoot(androidx.test.espresso.matcher.RootMatchers.isDialog())
+                        .perform(androidx.test.espresso.action.ViewActions.replaceText(password));
+                break;
+            } catch (RuntimeException | AssertionError notYet) {
+                if (SystemClock.elapsedRealtime() >= deadline) throw notYet;
+                Thread.sleep(150);
+            }
+        }
+        androidx.test.espresso.Espresso.onView(androidx.test.espresso.matcher.ViewMatchers.withId(android.R.id.button1))
+                .inRoot(androidx.test.espresso.matcher.RootMatchers.isDialog())
+                .perform(androidx.test.espresso.action.ViewActions.click());
+    }
+
     static String export(File backup, String hash, String databaseHash, KanataDurableTxControl.ControlRecord predecessor,
             char[] password, char[] wrong, long sqliteEpoch, long writerEpoch) throws Exception {
         var instr = InstrumentationRegistry.getInstrumentation();
@@ -102,6 +183,38 @@ final class KanataP7OrdinarySafFixtureDriver {
             });
             return result.get(120, TimeUnit.SECONDS);
         } finally { executor.shutdownNow(); }
+    }
+
+    // The real Settings UI does not expose its generated destination title.
+    // This disposable instrumentation inspects only the system filename field
+    // and then performs the same exact owned-name single Save action.
+    static void saveGeneratedBackup() throws Exception {
+        var instr = InstrumentationRegistry.getInstrumentation();
+        UiAutomation ui = instr.getUiAutomation();
+        var accessibility = ui.getServiceInfo();
+        int flags = accessibility.flags;
+        accessibility.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+        ui.setServiceInfo(accessibility);
+        try {
+            long deadline = SystemClock.elapsedRealtime() + 90_000;
+            while (SystemClock.elapsedRealtime() < deadline) {
+                var root = ui.getRootInActiveWindow();
+                if (root != null) {
+                    String pkg = String.valueOf(root.getPackageName());
+                    if ("com.android.documentsui".equals(pkg) || "com.google.android.documentsui".equals(pkg)) {
+                        final int win = root.getWindowId();
+                        var title = first(root, n -> visible(n, pkg, win) && n.isEditable()
+                                && text(n).matches("p7-ordinary-backup-[0-9a-f-]{36}\\.kpb1"));
+                        if (title != null) { saveExactOnce(ui, pkg, text(title)); return; }
+                    }
+                }
+                Thread.sleep(100);
+            }
+            fail("No exact generated backup CREATE picker");
+        } finally {
+            accessibility.flags = flags;
+            ui.setServiceInfo(accessibility);
+        }
     }
 
     private static void saveExactOnce(UiAutomation ui, String pkg, String title) throws InterruptedException {

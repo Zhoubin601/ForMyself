@@ -58,10 +58,13 @@ final class KanataP7OrdinarySafBackupSelection implements DefaultLifecycleObserv
                 || host.getLifecycle().getCurrentState() != Lifecycle.State.RESUMED
                 || !digest(predecessor) || !digest(databaseHash) || !digest(spoolHash) || bytes < 1 || bytes > MAX_BYTES)
             throw refused();
-        File expected = new File(new File(host.getNoBackupFilesDir(), "ordinary-p7-active-backup-rehearsal"), "current.kpb1");
-        if (spool == null || !spool.getCanonicalFile().equals(expected.getCanonicalFile())
-                || !java.nio.file.Files.isRegularFile(expected.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+        if (spool == null || !java.nio.file.Files.isRegularFile(spool.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
             throw refused();
+        File expected = spool.getCanonicalFile(), parent = expected.getParentFile();
+        if (parent == null || !host.getNoBackupFilesDir().getCanonicalFile().equals(parent.getParentFile())
+                || !"current.kpb1".equals(expected.getName())
+                || !("ordinary-p7-active-backup-rehearsal".equals(parent.getName())
+                    || parent.getName().matches("p7-native-backup-[0-9a-f-]{36}"))) throw refused();
         String filename = "p7-ordinary-backup-" + UUID.randomUUID() + ".kpb1";
         var intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, filename).addFlags(GRANTS)
@@ -127,13 +130,17 @@ final class KanataP7OrdinarySafBackupSelection implements DefaultLifecycleObserv
         if (!KanataP7PersistedAuthProbe.verifyValue(verifier, password)) throw new IOException("P7_BACKUP_AUTH");
         var root = KanataDurableTxControl.defaultControlRoot(host);
         var state = KanataDurableTxControl.probe(host, root, null, null);
+        boolean restored = "P7_MIGRATED_RESTORE_FINALIZED_VETO".equals(state.reasonCode);
         if (state.headRecord == null || !predecessor.equals(state.headRecord.recordDigest)
-                || !"P7_MIGRATED_ROTATION_FINALIZED_VETO".equals(state.reasonCode)
+                || (!restored && !"P7_MIGRATED_ROTATION_FINALIZED_VETO".equals(state.reasonCode))
                 || !databaseHash.equals(KanataDurableTxControl.sha256FileHex(
                         KanataDurableTxControl.generationDbFile(root, state.headRecord.activeGenerationId)))) throw refused();
         if (!claimed.compareAndSet(false, true)) throw refused();
-        try (var session = KanataDurableTxControl.openRotatedConversationSession(host, testAssets, password,
-                sqliteEpoch, writerEpoch, () -> current(uri, sqliteEpoch, writerEpoch))) {
+        try (var session = restored
+                ? KanataDurableTxControl.openRestoredConversationSession(host, testAssets, password,
+                        sqliteEpoch, writerEpoch, () -> current(uri, sqliteEpoch, writerEpoch))
+                : KanataDurableTxControl.openRotatedConversationSession(host, testAssets, password,
+                        sqliteEpoch, writerEpoch, () -> current(uri, sqliteEpoch, writerEpoch))) {
             if (session == null) throw refused();
             return (KanataP7SealedDocumentTransfer.Outcome) session.backup((db, fence) -> {
                 fence.check();

@@ -283,4 +283,10 @@ fi
         [[ "$ui_pid" =~ ^[1-9][0-9]*$ && "$ui_pid" != "$prior_pid" ]]
         prior_pid="$ui_pid"
     done
+    adb shell am force-stop "$app.test"
+    adb shell am force-stop "$app"
+    klass=com.yubin.formyself.KanataP7OrdinaryPortableSettingsUiTest run_case exportsCurrentRestoredDatabaseFromActualSettingsUi "$results/legacy-restored-settings-backup-$scenario.txt" -e p7PriorFixturePid "$prior_pid" -e p7MigratedRotationRollback "$rollback"
+settings_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: ordinaryNativeSettingsBackupPid=\\([0-9][0-9]*\\)$/\\1/p" "$results/legacy-restored-settings-backup-$scenario.txt")"
+    [[ "$settings_pid" =~ ^[1-9][0-9]*$ && "$settings_pid" != "$prior_pid" ]]
+    prior_pid="$settings_pid"
 done

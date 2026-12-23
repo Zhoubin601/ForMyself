@@ -22,6 +22,12 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(KanataRuntimeCapabilityPlugin.class);
         if (KanataP7NativeChatPlugin.rehearsalBuild(this)) {
             registerPlugin(KanataP7NativeChatPlugin.class);
+            try {
+                registerPlugin(Class.forName("com.yubin.formyself.KanataP7NativePortableSettingsPlugin")
+                        .asSubclass(com.getcapacitor.Plugin.class));
+            } catch (ReflectiveOperationException refused) {
+                // Missing disposable codec/Settings entry never enables a fallback.
+            }
         }
         if (BuildConfig.KANATA_M2_SYNTHETIC && "com.yubin.formyself.m2qa".equals(getPackageName())) {
             try {

@@ -119,6 +119,72 @@ final class KanataP7OrdinarySafRestoreSelection implements DefaultLifecycleObser
         return value.get();
     }
 
+    /** Real native Settings path: copy the OS-owned document once into a
+     * private bounded spool after fresh native auth, derive length/hash from
+     * exact EOF (never a Web-provided digest), then authenticate/decode.
+     * No active generation is selected until later native confirmation. */
+    KanataDurableTxControl.ControlRecord stageSelected(char[] password, long sqliteEpoch, long writerEpoch,
+            KanataDurableTxControl.MigratedRestoreDecoder decoder) throws Exception {
+        if (Looper.myLooper() == Looper.getMainLooper() || !live.get() || !foreground.get()
+                || !Boolean.TRUE.equals(selected.getNow(false))) throw new IOException("P7_ORDINARY_SAF_OWNER");
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host, testAssets);
+        var prefs = host.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
+        String verifier = KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
+        if (!KanataP7PersistedAuthProbe.verifyValue(verifier, password)) throw new IOException("P7_RESTORE_AUTH");
+        KanataP7BoundedDocumentInput.OwnerGuard current = () -> {
+            if (!live.get() || !foreground.get()
+                    || !KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
+                    || !KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch))
+                throw new IOException("P7_ORDINARY_SAF_OWNER");
+            try {
+                if (!verifier.equals(KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll())))
+                    throw new IOException("P7_RESTORE_AUTH");
+            } catch (Exception refused) { throw new IOException("P7_ORDINARY_SAF_OWNER", refused); }
+        };
+        current.assertCurrent();
+        var root = KanataDurableTxControl.defaultControlRoot(host);
+        var state = KanataDurableTxControl.probe(host, root, null, null);
+        if (state.headRecord == null || !predecessor.equals(state.headRecord.recordDigest)
+                || !"P7_MIGRATED_ROTATION_FINALIZED_VETO".equals(state.reasonCode)) throw new IOException("P7_RESTORE_STATE");
+        var value = new AtomicReference<KanataDurableTxControl.ControlRecord>();
+        boolean read = owned.withOwnedRead(uri -> true, 16L * 1024 * 1024, current, (stream, guard) -> {
+            var file = java.nio.file.Files.createTempFile(host.getNoBackupFilesDir().toPath(), "p7-native-restore-", ".kpb1");
+            byte[] buffer = new byte[4096];
+            long length = 0;
+            try {
+                var digest = java.security.MessageDigest.getInstance("SHA-256");
+                try (var out = new java.io.FileOutputStream(file.toFile())) {
+                    for (;;) {
+                        guard.assertCurrent();
+                        int count = stream.read(buffer);
+                        if (count < 0) break;
+                        if (count == 0) throw new IOException("P7_RESTORE_SOURCE");
+                        digest.update(buffer, 0, count);
+                        out.write(buffer, 0, count);
+                        length += count;
+                    }
+                    out.getFD().sync();
+                }
+                guard.assertCurrent();
+                if (length <= 0) throw new IOException("P7_RESTORE_SOURCE");
+                var hash = new StringBuilder(64);
+                for(byte b : digest.digest()) hash.append(Character.forDigit((b >>> 4) & 15, 16)).append(Character.forDigit(b & 15, 16));
+                value.set(KanataDurableTxControl.prepareMigratedRestoreRehearsal(host, testAssets, password,
+                        sqliteEpoch, writerEpoch, () -> {
+                            try { guard.assertCurrent(); return true; }
+                            catch (IOException refused) { return false; }
+                        }, new java.io.FileInputStream(file.toFile()), length, hash.toString(), decoder, false, predecessor));
+                guard.assertCurrent();
+                return value.get() != null;
+            } finally {
+                java.util.Arrays.fill(buffer, (byte) 0);
+                java.nio.file.Files.deleteIfExists(file);
+            }
+        });
+        if (!read || value.get() == null) throw new IOException("P7_ORDINARY_SAF_SOURCE_REFUSED");
+        return value.get();
+    }
+
     @Override public void onResume(LifecycleOwner owner) { foreground.set(true); owned.onForeground(); }
     @Override public void onPause(LifecycleOwner owner) { foreground.set(false); owned.onBackground(); }
     @Override public void onDestroy(LifecycleOwner owner) { close(); }

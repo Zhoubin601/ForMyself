@@ -296,10 +296,18 @@ public final class KanataP7OrdinaryActiveBackupTest {
                         ? KanataDurableTxControl.prepareMigratedRestoreRehearsal(context, assets,
                             password, sqliteEpoch, writerEpoch, foreground::get,
                             new FileInputStream(backup), backup.length(), exported.getString("hash"), decode, true)
-                        : KanataP7OrdinarySafFixtureDriver.prepare(backup, exported.getString("hash"),
-                            before.headRecord, password, wrong, sqliteEpoch, writerEpoch, decode,
-                            exported.getString("safFilename"));
+                        : KanataP7OrdinarySafFixtureDriver.importViaSettings(context, exported.getString("safFilename"),
+                            BACKUP_PASSWORD, password);
                 if (!rollback) {
+                    // The actual native probe authenticated the exact staged
+                    // envelope and HEAD; independently compare the recorded
+                    // ciphertext identity with the earlier verified CREATE.
+                    var envelope = new JSONObject(new String(Files.readAllBytes(
+                            new File(root, "ordinary-migrated-restore-stage.v1").toPath()), StandardCharsets.UTF_8));
+                    var body = new JSONObject(new String(android.util.Base64.decode(
+                            envelope.getString("canonical"), android.util.Base64.NO_WRAP), StandardCharsets.UTF_8));
+                    assertEquals(exported.getString("hash"), body.getString("backupHash"));
+                    assertEquals(exported.getString("transcript"), body.getString("transcript"));
                     var saf = new Bundle();
                     saf.putString("ordinaryActiveRestoreSafStagePid", Integer.toString(Process.myPid()));
                     instr.sendStatus(0, saf);

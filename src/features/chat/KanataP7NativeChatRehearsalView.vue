@@ -1,11 +1,17 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import { registerPlugin } from '@capacitor/core'
+import { Capacitor, registerPlugin } from '@capacitor/core'
 import { App } from '@capacitor/app'
 import { createKanataP7NativeChatSession } from '../../application/kanataP7NativeChatSession.js'
 import { observeKanataP7NativeChatActivity } from '../../application/kanataP7NativeChatHost.js'
 
 const bridge = registerPlugin('KanataP7NativeChat')
+const portableSettings = registerPlugin('KanataP7NativePortableSettings')
+const portableAvailable = Capacitor.isPluginAvailable('KanataP7NativePortableSettings')
+const portableBusy = ref(false)
+const portableStatus = ref('')
+const portableImportReady = ref(false)
+
 let revocation = Promise.resolve()
 const nativeSession = createKanataP7NativeChatSession({
   adopt: async () => { await revocation; return bridge.adopt({}) },
@@ -41,6 +47,7 @@ function clearData() {
   epoch++
   unlocked.value = false
   ready.value = false
+  portableImportReady.value = false
   recoveryState.value = ''
   busy.value = false
   worlds.value = []
@@ -79,6 +86,13 @@ async function probe() {
       : recoveryState.value === 'REHEARSAL_RESTORE_PREPARED' ? '已发现待处理的恢复，必须通过原生确认。'
         : recoveryState.value === 'REHEARSAL_RESTORE_DECIDED' ? '恢复决策已保存，请验证并完成恢复。'
           : '本地数据库暂不可用，不会使用旧存储。' 
+    if (ready.value && portableAvailable) {
+      try {
+        const portable = await portableSettings.probe({})
+        if (current()) portableImportReady.value = portable && Object.keys(portable).length === 1
+          && portable.state === 'IMPORT_AVAILABLE'
+      } catch { if (current()) portableImportReady.value = false }
+    }
   } catch {
     if (current()) status.value = '本地数据库状态未确认，请重试。'
   } finally { if (current()) busy.value = false }
@@ -125,8 +139,52 @@ function lock() {
   }
 }
 
+// Dedicated native Settings ceremony owns the picker pause. Chat admission is
+// revoked first; the renderer only observes the final VERIFIED status.
+async function exportBackup() {
+  if (!portableAvailable || portableBusy.value || !ready.value || unlocked.value || busy.value || disposed || !foreground.value) return
+  portableBusy.value = true
+  portableStatus.value = '正在进行原生备份，请按系统窗口操作。'
+  revokeNative()
+  try {
+    await revocation
+    const result = await portableSettings.createBackup({})
+    if (!disposed) portableStatus.value = result && Object.keys(result).length === 1 && result.state === 'VERIFIED'
+      ? '备份已导出，读回验证成功。' : '备份结果未确认，请勿重复覆盖。'
+  } catch {
+    if (!disposed) portableStatus.value = '备份未确认成功，请检查所选文件。'
+  } finally {
+    portableBusy.value = false
+    if (!disposed && foreground.value) {
+      nativeSession.resume()
+      void probe()
+    }
+  }
+}
+
+async function importBackup() {
+  if (!portableImportReady.value || portableBusy.value || !ready.value || unlocked.value || busy.value || disposed || !foreground.value) return
+  portableBusy.value = true
+  portableStatus.value = '请选择备份并按原生窗口验证密码。'
+  revokeNative()
+  try {
+    await revocation
+    const result = await portableSettings.prepareRestore({})
+    if (!disposed) portableStatus.value = result && Object.keys(result).length === 1 && result.state === 'PREPARED'
+      ? '备份已验证并准备恢复；尚未切换当前库。' : '未确认恢复准备成功，请检查实际状态。'
+  } catch {
+    if (!disposed) portableStatus.value = '未确认恢复准备成功；不会自动重试或切库。'
+  } finally {
+    portableBusy.value = false
+    if (!disposed && foreground.value) {
+      nativeSession.resume()
+      void probe()
+    }
+  }
+}
+
 async function resolveRestore() {
-  if (!recoveryState.value || !foreground.value || disposed || busy.value || unlocked.value) return
+  if (!recoveryState.value || !foreground.value || disposed || busy.value || portableBusy.value || unlocked.value) return
   const ticket = ++epoch
   busy.value = true
   try {
@@ -143,7 +201,7 @@ async function resolveRestore() {
 }
 
 async function unlock() {
-  if (!ready.value || busy.value || !foreground.value || disposed) return
+  if (!ready.value || busy.value || portableBusy.value || !foreground.value || disposed) return
   const ticket = ++epoch
   const current = () => !disposed && foreground.value && ticket === epoch
   busy.value = true
@@ -291,11 +349,16 @@ onBeforeUnmount(() => {
   <section class="native-chat-rehearsal" data-test="p7-native-chat-rehearsal" :aria-busy="busy">
     <h2>彼方 · SQLite 原生会话验收</h2>
     <p role="status">{{ status }}</p>
+    <p v-if="portableStatus" data-test="p7-native-backup-status" role="status">{{ portableStatus }}</p>
     <p v-if="uncertain" role="alert">上次保存结果未确认，请先核对会话记录，勿重复提交。</p>
     <template v-if="!unlocked">
-      <button v-if="recoveryState" data-test="p7-native-restore-recover" :disabled="busy || !foreground" @click="resolveRestore">恢复处理</button>
-      <button v-else-if="!ready" data-test="p7-native-chat-probe" :disabled="busy || !foreground" @click="retryProbe">重试检查</button>
-      <button v-else data-test="p7-native-chat-unlock" :disabled="busy" @click="unlock">原生密码解锁</button>
+      <button v-if="recoveryState" data-test="p7-native-restore-recover" :disabled="busy || portableBusy || !foreground" @click="resolveRestore">恢复处理</button>
+      <button v-else-if="!ready" data-test="p7-native-chat-probe" :disabled="busy || portableBusy || !foreground" @click="retryProbe">重试检查</button>
+      <button v-else data-test="p7-native-chat-unlock" :disabled="busy || portableBusy" @click="unlock">原生密码解锁</button>
+      <button v-if="portableAvailable && ready" data-test="p7-native-backup-export" :disabled="busy || portableBusy"
+        @click="exportBackup">导出备份（验收）</button>
+      <button v-if="portableImportReady && ready" data-test="p7-native-backup-import" :disabled="busy || portableBusy"
+        @click="importBackup">导入备份（验收）</button>
     </template>
     <template v-else>
       <button data-test="p7-native-chat-lock" @click="lock">锁定</button>

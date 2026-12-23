@@ -1,0 +1,113 @@
+import { mount, flushPromises } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import NativeView from '../src/features/chat/KanataP7NativeChatRehearsalView.vue'
+
+const mocked = vi.hoisted(() => ({
+  chat: { probe: vi.fn(), adopt: vi.fn(), execute: vi.fn(), revoke: vi.fn(), restoreRecovery: vi.fn() },
+  portable: { probe: vi.fn(), createBackup: vi.fn(), prepareRestore: vi.fn() },
+  app: { addListener: vi.fn(), getState: vi.fn() },
+}))
+vi.mock('@capacitor/core', () => ({
+  Capacitor: { isPluginAvailable: name => name === 'KanataP7NativePortableSettings' },
+  registerPlugin: name => name === 'KanataP7NativeChat' ? mocked.chat : mocked.portable,
+}))
+vi.mock('@capacitor/app', () => ({ App: mocked.app }))
+
+function deferred() {
+  let resolve
+  const promise = new Promise(done => { resolve = done })
+  return { promise, resolve }
+}
+const button = name => `[data-test=p7-native-${name}]`
+const event = active => window.dispatchEvent(new CustomEvent('kanata-p7-native-chat-lifecycle', { detail: active }))
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  mocked.chat.probe.mockResolvedValue({ state: 'REHEARSAL_READY' })
+  mocked.chat.revoke.mockResolvedValue({})
+  mocked.chat.adopt.mockResolvedValue({ state: 'READY', lease: 'native-only', revision: 1 })
+  mocked.portable.probe.mockResolvedValue({ state: 'IMPORT_AVAILABLE' })
+  mocked.app.addListener.mockResolvedValue({ remove: vi.fn(async () => {}) })
+  mocked.app.getState.mockResolvedValue({ isActive: true })
+})
+
+describe('native Settings rehearsal view', () => {
+  it('never sends a password or repeats a backup across the picker lifecycle', async () => {
+    const pending = deferred()
+    mocked.portable.createBackup.mockReturnValue(pending.promise)
+    const view = mount(NativeView)
+    try {
+      await flushPromises()
+      expect(view.find('input[type=password]').exists()).toBe(false)
+      await view.get(button('backup-export')).trigger('click')
+      await flushPromises()
+      expect(mocked.portable.createBackup).toHaveBeenCalledExactlyOnceWith({})
+      event(false); event(true)
+      await flushPromises()
+      expect(mocked.portable.createBackup).toHaveBeenCalledTimes(1)
+      expect(mocked.chat.adopt).not.toHaveBeenCalled()
+      pending.resolve({ state: 'VERIFIED' })
+      await flushPromises()
+      expect(view.get(button('backup-status')).text()).toContain('读回验证成功')
+      expect(mocked.portable.createBackup).toHaveBeenCalledTimes(1)
+    } finally { view.unmount() }
+  })
+  it('handles prepared and decided restore through fresh native requests, not Web direction', async () => {
+    let state = 'REHEARSAL_READY'
+    mocked.chat.probe.mockImplementation(async () => ({ state }))
+    mocked.portable.prepareRestore.mockImplementation(async () => { state = 'REHEARSAL_RESTORE_PREPARED'; return { state: 'PREPARED' } })
+    mocked.chat.restoreRecovery.mockImplementationOnce(async () => { state = 'REHEARSAL_RESTORE_DECIDED'; return { state: 'DECISION' } })
+      .mockImplementationOnce(async () => { state = 'REHEARSAL_READY'; return { state: 'FINALIZED' } })
+    const view = mount(NativeView)
+    try {
+      await flushPromises()
+      await view.get(button('backup-import')).trigger('click')
+      await flushPromises()
+      expect(mocked.portable.prepareRestore).toHaveBeenCalledExactlyOnceWith({})
+      expect(view.get(button('backup-status')).text()).toContain('尚未切换当前库')
+      await view.get(button('restore-recover')).trigger('click')
+      await flushPromises()
+      expect(mocked.chat.restoreRecovery).toHaveBeenCalledExactlyOnceWith({})
+      await view.get(button('restore-recover')).trigger('click')
+      await flushPromises()
+      expect(mocked.chat.restoreRecovery.mock.calls).toEqual([[{}], [{}]])
+      expect(view.find(button('chat-unlock')).exists()).toBe(true)
+    } finally { view.unmount() }
+  })
+  it('clears actual visible messages on rapid native pause/resume and withholds a late send', async () => {
+    const pending = deferred()
+    mocked.chat.execute.mockImplementation(async ({ command }) => {
+      switch (command.type) {
+        case 'listWorlds': return { state: 'OK', data: { entries: [{ id: 'w', title: 'world' }] } }
+        case 'listConversations': return { state: 'OK', data: { worldId: 'w', entries: [{ id: 'c', title: 'chat' }] } }
+        case 'readConversation': return { state: 'OK', data: { worldId: 'w', conversationId: 'c', messages: [{ id: 'm', role: 'user', text: 'fixture' }] } }
+        case 'sendMessage': return pending.promise
+        default: throw Error('bad command')
+      }
+    })
+    const view = mount(NativeView)
+    try {
+      await flushPromises()
+      await view.get(button('chat-unlock')).trigger('click')
+      await flushPromises()
+      await view.get(button('world')).trigger('click')
+      await flushPromises()
+      await view.get(button('conversation')).trigger('click')
+      await flushPromises()
+      expect(view.get(button('messages')).text()).toContain('fixture')
+      await view.get(button('draft')).setValue('second')
+      await view.get(button('save')).trigger('click')
+      await flushPromises()
+      event(false); event(true)
+      await flushPromises()
+      expect(view.find(button('messages')).exists()).toBe(false)
+      expect(view.find(button('chat-unlock')).exists()).toBe(true)
+      expect(view.text()).toContain('上次保存结果未确认')
+      pending.resolve({ state: 'OK', data: { worldId: 'w', conversationId: 'c', messageId: 'late' } })
+      await flushPromises()
+      expect(view.find(button('messages')).exists()).toBe(false)
+      expect(mocked.chat.execute.mock.calls.filter(([arg]) => arg.command.type === 'sendMessage')).toHaveLength(1)
+      expect(mocked.chat.adopt).toHaveBeenCalledTimes(1)
+    } finally { view.unmount() }
+  })
+})
