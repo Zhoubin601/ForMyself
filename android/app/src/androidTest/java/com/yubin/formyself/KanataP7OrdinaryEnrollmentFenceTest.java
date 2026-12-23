@@ -1010,6 +1010,59 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         reportPhase(cold ? "ordinaryNativePrivateReplyColdPid" : "ordinaryNativePrivateReplyCommitPid");
     }
 
+    private static final String FULL_CONTEXT_SOURCE = "原生完整上下文专项来源";
+
+    @Test public void restoredNativeFullReplyContextRehearsal() throws Exception {
+        var context = requireDisposableOrdinaryContext();
+        var assets = InstrumentationRegistry.getInstrumentation().getContext();
+        var args = InstrumentationRegistry.getArguments();
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean rollback = "true".equals(args.getString("p7MigratedRotationRollback"));
+        boolean cold = "true".equals(args.getString("p7NativeFullContextCold"));
+        char[] password = (rollback ? "字🙂-test-only" : "轮换🙂-next-only").toCharArray();
+        var root = KanataDurableTxControl.defaultControlRoot(context);
+        var before = KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_MIGRATED_RESTORE_FINALIZED_VETO",before.reasonCode);
+        var chosen = rollback ? before.headRecord.previousGeneration : before.headRecord.targetGeneration;
+        var unchosen = rollback ? before.headRecord.targetGeneration : before.headRecord.previousGeneration;
+        var chosenDb = KanataDurableTxControl.generationDbFile(root,chosen.generationId);
+        var unchosenDb = KanataDurableTxControl.generationDbFile(root,unchosen.generationId);
+        String unchosenHash = KanataDurableTxControl.sha256FileHex(unchosenDb);
+        org.json.JSONObject fixture;
+        try (var in = assets.getAssets().open("kanata-p7-migrated-chat-fixture.json")) {
+            fixture = new org.json.JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+        }
+        var scope = fixtureRead(fixture);
+        var active = new java.util.concurrent.atomic.AtomicBoolean(true);
+        long[] epochs = closeBothOrdinaryWriters();
+        KanataP7NativeReplyContextRehearsal.Proof proof;
+        try (var session = KanataDurableTxControl.openRestoredConversationSession(context,assets,password,
+                epochs[0],epochs[1],active::get)) {
+            assertNotNull(session);
+            if (!cold) {
+                assertFalse(migratedRows(session.execute(scope,null)).stream()
+                        .anyMatch(row -> FULL_CONTEXT_SOURCE.equals(row.get("text"))));
+                assertNotNull(session.execute(KanataP7NativeChatCommand.parse(java.util.Map.of(
+                        "type","sendMessage","worldId",scope.worldId(),"conversationId",scope.conversationId(),
+                        "text",FULL_CONTEXT_SOURCE)),null));
+            }
+            String source = privateReplySourceId(session.execute(scope,null),FULL_CONTEXT_SOURCE);
+            String digestBefore = KanataDurableTxControl.sha256FileHex(chosenDb);
+            proof = KanataP7NativeReplyContextRehearsal.read(context,assets,session,scope.worldId(),scope.conversationId(),source);
+            assertEquals(digestBefore,KanataDurableTxControl.sha256FileHex(chosenDb));
+            assertTrue(proof.history()>0 && proof.prompt()>1 && proof.queries()>0);
+        } finally { active.set(false); java.util.Arrays.fill(password,'\0'); }
+        var after = KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
+        assertEquals(unchosenHash,KanataDurableTxControl.sha256FileHex(unchosenDb));
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var status = new android.os.Bundle();
+        status.putString(cold ? "ordinaryNativeFullReplyContextColdPid" : "ordinaryNativeFullReplyContextPid",String.valueOf(Process.myPid()));
+        status.putString("ordinaryNativeFullReplyContextHash",proof.fingerprint());
+        status.putString("ordinaryNativeFullReplyContextQueries",String.valueOf(proof.queries()));
+        InstrumentationRegistry.getInstrumentation().sendStatus(0,status);
+    }
+
     private static final String RESTORED_SESSION_MESSAGE = "ordinary-restore-resumed-session-message";
     private static final String RESTORED_SESSION_TEXT = "恢复完成后继续业务写入";
 

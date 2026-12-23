@@ -309,6 +309,19 @@ settings_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: ordinaryNativeSettingsBackupP
         [[ "$reply_ui_pid" =~ ^[1-9][0-9]*$ && "$reply_ui_pid" != "$prior_pid" ]]
         prior_pid="$reply_ui_pid"
     done
+    context_hash=""
+    for cold_context in false true; do
+        context_marker=ordinaryNativeFullReplyContextPid
+        if [[ "$cold_context" == true ]]; then context_marker=ordinaryNativeFullReplyContextColdPid; fi
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        run_case restoredNativeFullReplyContextRehearsal "$results/legacy-restored-full-context-$scenario-$cold_context.txt" -e p7PriorFixturePid "$prior_pid" -e p7MigratedRotationRollback "$rollback" -e p7NativeFullContextCold "$cold_context"
+        context_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: $context_marker=\\([0-9][0-9]*\\)$/\\1/p" "$results/legacy-restored-full-context-$scenario-$cold_context.txt")"
+        current_hash="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeFullReplyContextHash=\([a-f0-9]*\)$/\1/p' "$results/legacy-restored-full-context-$scenario-$cold_context.txt")"
+        [[ "$context_pid" =~ ^[1-9][0-9]*$ && "$context_pid" != "$prior_pid" && "$current_hash" =~ ^[0-9a-f]{64}$ ]]
+        if [[ "$cold_context" == true ]]; then [[ "$current_hash" == "$context_hash" ]]; else context_hash="$current_hash"; fi
+        prior_pid="$context_pid"
+    done
 done
 
 

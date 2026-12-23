@@ -62,6 +62,10 @@ if (kanataOrdinaryEnrollmentRehearsal.get()) {
     tasks.register('generateKanataP7LegacyMigrationFixture', Exec) {
         workingDir kanataRepository
         inputs.file new File(kanataRepository, 'scripts/build-kanata-p7-legacy-migration-fixture.mjs')
+        inputs.file new File(kanataRepository, 'scripts/kanata-p7-legacy-migration-catalog.mjs')
+        inputs.file new File(kanataRepository, 'scripts/verify-kanata-p7-migration-catalog.mjs')
+        inputs.file new File(kanataRepository, 'docs/qa/kanata-continuous/p7/ordinary-native-reply-context-device.mjs')
+        inputs.dir new File(kanataRepository, 'src/application')
         inputs.file new File(kanataRepository, 'docs/qa/kanata-sqlite-m5/fixture.mjs')
         inputs.file new File(kanataRepository, 'docs/qa/kanata-sqlite-m5/catalog.mjs')
         inputs.file new File(kanataRepository, 'docs/qa/kanata-continuous/p7/ordinary-legacy-migration-device.mjs')

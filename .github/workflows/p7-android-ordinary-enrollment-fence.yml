@@ -29,6 +29,9 @@ on:
       - 'scripts/kanata-p7-legacy-migration-catalog.mjs'
       - 'scripts/verify-kanata-p7-migration-catalog.mjs'
       - 'docs/qa/kanata-continuous/p7/ordinary-legacy-migration-device.mjs'
+      - 'docs/qa/kanata-continuous/p7/ordinary-native-reply-context-device.mjs'
+      - 'android/app/src/androidTest/java/**/KanataP7NativeReplyContextRehearsal.java'
+      - 'src/application/kanataSqliteReplyContext.js'
       - 'android/app/src/androidTest/java/**/KanataP7LegacyMigrationRehearsal.java'
       - 'src/features/chat/storage/sqlite/kanataNativeMigrationSource.js'
       - 'src/features/chat/storage/sqlite/kanataDataMigrator.js'
@@ -42,7 +45,7 @@ permissions:
 jobs:
   disposable-ordinary-api34:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:

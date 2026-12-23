@@ -21,7 +21,26 @@ const password = '字🙂-test-only'
 const hash = bytes => createHash('sha256').update(bytes, 'utf8').digest('hex')
 function migrationFixture(count) {
   const data = kanataSqliteFixture()
-  if (count !== 105) return data
+  if (count !== 105) {
+    // The active 55-message rehearsal also proves positive knowledge reads,
+    // not just empty or denied context branches. All records are synthetic.
+    const conversation = data.conversations[0]
+    const worldId = conversation.worldId
+    const speaker = data.instances.find(row => row.worldId === worldId && conversation.participantIds.includes(row.id))
+    const otherWorld = data.worlds.find(row => row.id !== worldId)
+    const lore = { scope: 'world', keys: ['原生完整上下文专项来源'], priority: 20,
+      activationRule: 'keyword', visibility: 'public', sourceTag: 'synthetic', revision: 1, enabled: true, knownBy: [] }
+    data.lorebookEntries.push({ ...lore, id: 'p7-context-lore', worldId, ownerId: worldId, content: '原生验收许可设定' },
+      { ...lore, id: 'p7-context-other-lore', worldId: otherWorld.id, ownerId: otherWorld.id, content: '原生验收禁止跨世界设定' })
+    data.memories.push({ id: 'p7-context-memory', worldId, ownerType: 'character', ownerId: speaker.id,
+      layer: 'L3', key: '原生完整上下文专项来源', content: '原生验收许可记忆', sourceRefs: [],
+      status: 'active', revision: 1, visibility: 'private', knownBy: [speaker.id],
+      conversationId: conversation.id, sourceEventIds: [], lifeSources: [] })
+    data.events.push({ id: 'p7-context-event', worldId, participantIds: [speaker.id], sourceRefs: [],
+      causedByEventIds: [], status: 'committed', visibility: 'public', summary: '原生验收许可事件',
+      effectiveAt: 1001, recordedAt: 1001, revision: 1, kind: 'note', causality: 'explicit', lifeSources: [] })
+    return validateKanataData(data)
+  }
   // Unlike the original sample, this exercises optional relationships,
   // memory provenance, event replacement and dependent social tasks.
   const memory = data.memories[0], event = data.events[0], worldId = memory.worldId
@@ -119,3 +138,9 @@ const bundle = await build({ entryPoints: ['docs/qa/kanata-continuous/p7/ordinar
 await writeFile(join(output, 'kanata-p7-legacy-migration-device.js'), bundle.outputFiles[0].contents)
 
 await verifyP7MigrationCatalog(output)
+
+const replyContext = await build({
+  entryPoints: ['docs/qa/kanata-continuous/p7/ordinary-native-reply-context-device.mjs'],
+  bundle: true, platform: 'browser', format: 'iife', write: false, target: 'chrome100',
+})
+await writeFile(join(output, 'kanata-p7-native-reply-context-device.js'), replyContext.outputFiles[0].contents)
