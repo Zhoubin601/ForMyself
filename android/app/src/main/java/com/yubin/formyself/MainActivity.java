@@ -70,7 +70,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
-    protected void onPause() {
+    public void onPause() {
         if (KanataP7NativeChatPlugin.rehearsalBuild(this)) {
             nativeChatRehearsalPaused = true;
             notifyNativeChatBoundary(false);
@@ -79,7 +79,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
-    protected void onResume() {
+    public void onResume() {
         super.onResume();
         if (nativeChatRehearsalPaused) {
             nativeChatRehearsalPaused = false;
