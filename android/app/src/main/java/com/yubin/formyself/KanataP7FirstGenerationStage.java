@@ -69,6 +69,19 @@ final class KanataP7FirstGenerationStage {
     static Staged buildOrdinaryRehearsal(Context context, Context testAssets,
             KanataDurableTxControl.StableControlLock lock, long sqliteEpoch, long writerEpoch,
             JSONObject freshHeader, byte[] kek) throws Exception {
+        requireOrdinaryRehearsalIdentity(context, testAssets);
+        require(KanataDurableTxControl.observeOrdinaryFreshInputsLocked(context, lock, sqliteEpoch, writerEpoch),
+                "P7_ORDINARY_REHEARSAL_PREFLIGHT_REFUSED");
+        // The schema plan is packaged in the test APK only. The canonical catalog
+        // comes from the target ordinary APK; validate the full plan against it.
+        var staged = buildUnpublished(context, testAssets, context.getCacheDir(),
+                "p7-ordinary-stage-rehearsal-", freshHeader, kek, true);
+        require(KanataDurableTxControl.observeOrdinaryFreshInputsLocked(context, lock, sqliteEpoch, writerEpoch),
+                "P7_ORDINARY_REHEARSAL_FENCE_CHANGED");
+        return staged;
+    }
+
+    static void requireOrdinaryRehearsalIdentity(Context context, Context testAssets) throws Exception {
         require(context != null && testAssets != null && BuildConfig.DEBUG
                 && !BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC
                 && "com.yubin.formyself".equals(BuildConfig.APPLICATION_ID)
@@ -79,15 +92,6 @@ final class KanataP7FirstGenerationStage {
                 && context.getPackageManager().checkSignatures(context.getPackageName(), testAssets.getPackageName())
                         == android.content.pm.PackageManager.SIGNATURE_MATCH,
                 "P7_ORDINARY_REHEARSAL_IDENTITY_REJECTED");
-        require(KanataDurableTxControl.observeOrdinaryFreshInputsLocked(context, lock, sqliteEpoch, writerEpoch),
-                "P7_ORDINARY_REHEARSAL_PREFLIGHT_REFUSED");
-        // The schema plan is packaged in the test APK only. The canonical catalog
-        // comes from the target ordinary APK; validate the full plan against it.
-        var staged = buildUnpublished(context, testAssets, context.getCacheDir(),
-                "p7-ordinary-stage-rehearsal-", freshHeader, kek, true);
-        require(KanataDurableTxControl.observeOrdinaryFreshInputsLocked(context, lock, sqliteEpoch, writerEpoch),
-                "P7_ORDINARY_REHEARSAL_FENCE_CHANGED");
-        return staged;
     }
 
     private static Staged buildUnpublished(Context context, Context planAssets,

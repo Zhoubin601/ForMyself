@@ -37,3 +37,28 @@ run_case coldOrdinaryProcessRefusesPendingEnrollmentWithoutHead "$results/cold.t
 grep -Eq '^INSTRUMENTATION_STATUS: ordinarySealedCandidateColdReadback=[1-9][0-9]*$' "$results/cold.txt"
 cold="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFenceColdPid=\([0-9][0-9]*\)$/\1/p' "$results/cold.txt")"
 [[ "$cold" =~ ^[1-9][0-9]*$ && "$cold" != "$pid" ]]
+
+# Existing no-HEAD results remain in the log directory. Start each independent
+# publication fixture from a cleared disposable emulator, never a user's device.
+for scenario in normal pre-head-interrupt; do
+    adb shell am force-stop "$app.test"
+    adb shell am force-stop "$app"
+    adb shell pm clear "$app" | tr -d '\r' | grep -Fxq Success
+    if [[ "$scenario" == normal ]]; then
+        setup=ordinaryPublicationRehearsalRetainsWriteVeto
+        setup_marker=ordinaryPublicationReadyVetoedPid
+        cold_marker=ordinaryPublicationColdReadbackVetoPid
+    else
+        setup=ordinaryPublicationRehearsalInterruptsBeforeHead
+        setup_marker=ordinaryPublicationInterruptedPid
+        cold_marker=ordinaryPublicationInterruptedColdVetoPid
+    fi
+    run_case "$setup" "$results/publish-$scenario-setup.txt"
+    publish_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: $setup_marker=\\([0-9][0-9]*\\)$/\\1/p" "$results/publish-$scenario-setup.txt")"
+    [[ "$publish_pid" =~ ^[1-9][0-9]*$ ]]
+    adb shell am force-stop "$app.test"
+    adb shell am force-stop "$app"
+    run_case ordinaryPublicationRehearsalColdReadback "$results/publish-$scenario-cold.txt"
+    cold_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: $cold_marker=\\([0-9][0-9]*\\)$/\\1/p" "$results/publish-$scenario-cold.txt")"
+    [[ "$cold_pid" =~ ^[1-9][0-9]*$ && "$cold_pid" != "$publish_pid" ]]
+done

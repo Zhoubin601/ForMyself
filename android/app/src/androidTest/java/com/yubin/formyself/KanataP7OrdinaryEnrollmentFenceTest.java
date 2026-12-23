@@ -267,4 +267,139 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
             java.util.Arrays.fill(password, '\0');
         }
     }
+    private static final String PUBLISHED_FIXTURE = "p7-ordinary-publish-test.json";
+
+    @Test public void ordinaryPublicationRehearsalRetainsWriteVeto() throws Exception {
+        publishOrdinaryFixture(false);
+    }
+
+    @Test public void ordinaryPublicationRehearsalInterruptsBeforeHead() throws Exception {
+        publishOrdinaryFixture(true);
+    }
+
+    private static void publishOrdinaryFixture(boolean interrupt) throws Exception {
+        var context = requireDisposableOrdinaryContext();
+        var testAssets = InstrumentationRegistry.getInstrumentation().getContext();
+        var root = KanataDurableTxControl.defaultControlRoot(context).getCanonicalFile();
+        assertFalse(root.exists());
+        char[] password = CANDIDATE_PASSWORD.toCharArray();
+        byte[] verifier = null, kek = null;
+        try {
+            var header = KanataKeyEnvelope.newHeader();
+            verifier = KanataP7PersistedAuthProbe.buildNativeCandidateVerifier(password)
+                    .getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+            kek = KanataP7NativeCredentialKdf.derive(password, header.getString("salt"));
+            KanataSqlitePlugin.closeAdmission();
+            long sqliteEpoch = KanataSqlitePlugin.getAdmissionBarrierEpoch();
+            KanataDurableWriterCoordinator.closeAdmission();
+            long writerEpoch = KanataDurableWriterCoordinator.getBarrierEpoch();
+            KanataSqlitePlugin.drainAndRevokeAllInstances();
+            KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+            try (var lock = KanataDurableTxControl.acquireControlLock(root)) {
+                assertTrue(KanataDurableTxControl.observeOrdinaryFreshInputsLocked(context, lock, sqliteEpoch, writerEpoch));
+                var staged = KanataP7FirstGenerationStage.buildOrdinaryRehearsal(
+                        context, testAssets, lock, sqliteEpoch, writerEpoch, header, kek);
+                final byte[] nativeVerifier = verifier;
+                if (interrupt) {
+                    assertThrows(KanataDurableTxControl.TxControlException.class,
+                            () -> KanataDurableTxControl.publishOrdinaryEnrollmentRehearsal(context, testAssets, lock,
+                                    sqliteEpoch, writerEpoch, staged, nativeVerifier, true));
+                } else {
+                    var result = KanataDurableTxControl.publishOrdinaryEnrollmentRehearsal(context, testAssets, lock,
+                            sqliteEpoch, writerEpoch, staged, nativeVerifier, false);
+                    assertTrue(result.blocked);
+                    assertEquals("P7_ORDINARY_REHEARSAL_VETO", result.reasonCode);
+                    assertEquals(staged.registration.generationId, result.headRecord.activeGenerationId);
+                }
+                assertFalse(KanataDurableTxControl.observeOrdinaryFreshInputsLocked(context, lock, sqliteEpoch, writerEpoch));
+                var state = KanataDurableTxControl.probe(context, root,
+                        KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE, KanataDurableTxControl.FaultInjector.NONE);
+                assertTrue(state.blocked);
+                assertNotNull(state.installation);
+                if (interrupt) {
+                    assertNull(state.headRecord);
+                    assertEquals("TX_CONTROL_HEAD_MISSING", state.reasonCode);
+                } else {
+                    assertNotNull(state.headRecord);
+                    assertEquals("P7_ORDINARY_REHEARSAL_VETO", state.reasonCode);
+                }
+                assertTrue(KanataDurableTxControl.generationDbFile(root, staged.registration.generationId).isFile());
+                KanataP7FirstGenerationStage.verifySealedMaterial(root, staged.registration);
+                var marker = new File(context.getNoBackupFilesDir(), KanataP7SettingsStorageRoute.ORDINARY_ENROLLMENT_INTENT);
+                var stat = android.system.Os.lstat(marker.getPath());
+                var receipt = new org.json.JSONObject().put("pid", Process.myPid()).put("interrupt", interrupt)
+                        .put("installation", state.installation.installationId)
+                        .put("generation", staged.registration.generationId)
+                        .put("digest", interrupt ? "" : state.headRecord.recordDigest)
+                        .put("lockDev", lock.dev).put("lockIno", lock.ino)
+                        .put("markerDev", stat.st_dev).put("markerIno", stat.st_ino);
+                File file = new File(context.getCacheDir(), PUBLISHED_FIXTURE);
+                assertTrue(file.createNewFile());
+                try (var output = new java.io.FileOutputStream(file)) {
+                    output.write(receipt.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    output.getFD().sync();
+                }
+            }
+            assertEquals(KanataP7SettingsStorageRoute.State.UNKNOWN, KanataP7SettingsStorageRoute.observe(context));
+            assertThrows(KanataDurableTxControl.TxControlException.class,
+                    () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+            reportPhase(interrupt ? "ordinaryPublicationInterruptedPid" : "ordinaryPublicationReadyVetoedPid");
+        } finally {
+            java.util.Arrays.fill(password, '\0');
+            if (verifier != null) java.util.Arrays.fill(verifier, (byte) 0);
+            if (kek != null) java.util.Arrays.fill(kek, (byte) 0);
+        }
+    }
+
+    @Test public void ordinaryPublicationRehearsalColdReadback() throws Exception {
+        var context = requireDisposableOrdinaryContext();
+        var testAssets = InstrumentationRegistry.getInstrumentation().getContext();
+        var root = KanataDurableTxControl.defaultControlRoot(context).getCanonicalFile();
+        byte[] data;
+        try (var stream = new java.io.FileInputStream(new File(context.getCacheDir(), PUBLISHED_FIXTURE))) {
+            data = stream.readNBytes(4097);
+            assertTrue(data.length > 0 && data.length <= 4096 && stream.read() == -1);
+        }
+        var receipt = new org.json.JSONObject(new String(data, java.nio.charset.StandardCharsets.UTF_8));
+        assertNotEquals(receipt.getInt("pid"), Process.myPid());
+        boolean interrupted = receipt.getBoolean("interrupt");
+        var marker = new File(context.getNoBackupFilesDir(), KanataP7SettingsStorageRoute.ORDINARY_ENROLLMENT_INTENT);
+        var markStat = android.system.Os.lstat(marker.getPath());
+        assertEquals(receipt.getLong("markerDev"), markStat.st_dev);
+        assertEquals(receipt.getLong("markerIno"), markStat.st_ino);
+        var lockStat = android.system.Os.lstat(new File(root, "control.lock").getPath());
+        assertEquals(receipt.getLong("lockDev"), lockStat.st_dev);
+        assertEquals(receipt.getLong("lockIno"), lockStat.st_ino);
+        var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        var faults = KanataDurableTxControl.FaultInjector.NONE;
+        var before = KanataDurableTxControl.probe(context, root, keys, faults);
+        assertTrue(before.blocked);
+        assertEquals(receipt.getString("installation"), before.installation.installationId);
+        char[] correct = CANDIDATE_PASSWORD.toCharArray(), wrong = "Synthetic-P7-ordinary-wrong".toCharArray();
+        try {
+            if (interrupted) {
+                assertEquals("TX_CONTROL_HEAD_MISSING", before.reasonCode);
+                assertNull(before.headRecord);
+                assertFalse(KanataDurableTxControl.verifyOrdinaryEnrollmentRehearsal(context, testAssets, correct));
+            } else {
+                assertEquals("P7_ORDINARY_REHEARSAL_VETO", before.reasonCode);
+                assertEquals(receipt.getString("generation"), before.headRecord.activeGenerationId);
+                assertEquals(receipt.getString("digest"), before.headRecord.recordDigest);
+                assertFalse(KanataDurableTxControl.verifyOrdinaryEnrollmentRehearsal(context, testAssets, wrong));
+                assertTrue(KanataDurableTxControl.verifyOrdinaryEnrollmentRehearsal(context, testAssets, correct));
+            }
+        } finally {
+            java.util.Arrays.fill(correct, '\0');
+            java.util.Arrays.fill(wrong, '\0');
+        }
+        assertEquals(KanataP7SettingsStorageRoute.State.UNKNOWN, KanataP7SettingsStorageRoute.observe(context));
+        assertThrows(KanataDurableTxControl.TxControlException.class,
+                () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var after = KanataDurableTxControl.probe(context, root, keys, faults);
+        assertTrue(after.blocked);
+        assertEquals(before.reasonCode, after.reasonCode);
+        if (interrupted) assertNull(after.headRecord);
+        else assertEquals(receipt.getString("digest"), after.headRecord.recordDigest);
+        reportPhase(interrupted ? "ordinaryPublicationInterruptedColdVetoPid" : "ordinaryPublicationColdReadbackVetoPid");
+    }
 }
