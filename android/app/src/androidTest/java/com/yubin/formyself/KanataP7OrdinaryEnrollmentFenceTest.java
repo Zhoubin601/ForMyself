@@ -490,6 +490,20 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         char[] password = CANDIDATE_PASSWORD.toCharArray();
         try {
             assertTrue(KanataDurableTxControl.verifyOrdinaryEnrollmentRehearsal(context, testAssets, password));
+            var command = KanataP7NativeChatCommand.parse(java.util.Map.of(
+                    "type", "readConversation", "worldId", "fresh-world", "conversationId", "fresh-conversation"));
+            var wrong = "wrong-fixture-password".toCharArray();
+            try {
+                assertNull(KanataDurableTxControl.readOrdinaryEnrollmentConversation(context, testAssets, wrong, command));
+            } finally { java.util.Arrays.fill(wrong, '\0'); }
+            var send = KanataP7NativeChatCommand.parse(java.util.Map.of("type", "sendMessage",
+                    "worldId", "fresh-world", "conversationId", "fresh-conversation", "text", "not-authorized"));
+            assertNull(KanataDurableTxControl.readOrdinaryEnrollmentConversation(context, testAssets, password, send));
+            var reply = KanataDurableTxControl.readOrdinaryEnrollmentConversation(context, testAssets, password, command);
+            assertEquals(java.util.Map.of("state", "OK", "data", java.util.Map.of(
+                    "worldId", "fresh-world", "conversationId", "fresh-conversation",
+                    "messages", java.util.List.of())), reply);
+            reportPhase("ordinaryAuthenticatedEmptyConversationPid");
         } finally { java.util.Arrays.fill(password, '\0'); }
         assertEquals(KanataP7SettingsStorageRoute.State.UNKNOWN, KanataP7SettingsStorageRoute.observe(context));
         assertThrows(KanataDurableTxControl.TxControlException.class,

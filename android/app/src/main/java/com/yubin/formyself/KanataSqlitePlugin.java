@@ -2809,31 +2809,7 @@ public final class KanataSqlitePlugin extends Plugin {
 
     private Map<String, Object> readP7PreviewFromBusinessDatabase(SQLiteDatabase readDb,
             KanataP7NativeChatCommand.Request checked) throws Exception {
-        // Fixed catalog ID of messageQueries.recentTranscript, not caller-supplied SQL.
-        var query = catalog().getJSONObject("statements")
-                .getJSONObject("9467aa84265e5ef2202eaed8462887bac4fa20cd8ada2a809b804b0d9d15410e");
-        require("business".equals(query.optString("phase")) && "query".equals(query.optString("mode"))
-                && query.getInt("arity") == 3, "P7_PREVIEW_REFUSED");
-        var rows = new ArrayList<KanataP7NativeChatReadReply.VisibleRow>();
-        try (var cursor = readDb.rawQuery(query.getString("sql"),
-                new Object[] {checked.worldId(), checked.conversationId(), 51})) {
-            int world = cursor.getColumnIndexOrThrow("world_id");
-            int conversation = cursor.getColumnIndexOrThrow("conversation_id");
-            int id = cursor.getColumnIndexOrThrow("id");
-            int role = cursor.getColumnIndexOrThrow("role");
-            int deleted = cursor.getColumnIndexOrThrow("deleted");
-            int text = cursor.getColumnIndexOrThrow("content");
-            int clipped = cursor.getColumnIndexOrThrow("content_chunked");
-            while (cursor.moveToNext()) {
-                require(rows.size() < 51, "P7_PREVIEW_REFUSED");
-                boolean redacted = cursor.getInt(deleted) != 0;
-                rows.add(new KanataP7NativeChatReadReply.VisibleRow(cursor.getString(world),
-                        cursor.getString(conversation), cursor.getString(id), cursor.getString(role),
-                        redacted ? "（已删除的原始记录）" : cursor.getString(text),
-                        !redacted && cursor.getInt(clipped) != 0));
-            }
-        }
-        return KanataP7NativeChatReadReply.project(checked, rows);
+        return KanataP7NativeConversationQuery.read(readDb, catalog(), checked);
     }
 
     // Opaque lifecycle receipt for the isolated instrumentation only; it contains no data,

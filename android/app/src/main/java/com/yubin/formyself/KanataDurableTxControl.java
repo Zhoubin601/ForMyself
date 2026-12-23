@@ -2024,6 +2024,19 @@ public final class KanataDurableTxControl {
     // Deliberate read-only verification of the ordinary rehearsal. The normal authoritative
     // probe remains blocked, so this is never a live worker/session or a formal release gate.
     static boolean verifyOrdinaryEnrollmentRehearsal(Context context, Context testAssets, char[] password) throws Exception {
+        return readOrdinaryRehearsal(context, testAssets, password, null) != null;
+    }
+
+    // One-shot native read, not an ordinary activated session. No SQL, owner, or
+    // database path supplied by a renderer; the authenticated genesis pins the dataset.
+    static java.util.Map<String, Object> readOrdinaryEnrollmentConversation(Context context,
+            Context testAssets, char[] password, KanataP7NativeChatCommand.Request request) throws Exception {
+        if (request == null || request.kind() != KanataP7NativeChatCommand.Kind.READ_CONVERSATION) return null;
+        return readOrdinaryRehearsal(context, testAssets, password, request);
+    }
+
+    private static java.util.Map<String, Object> readOrdinaryRehearsal(Context context,
+            Context testAssets, char[] password, KanataP7NativeChatCommand.Request request) throws Exception {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
         File root = defaultControlRoot(context).getCanonicalFile();
         var keys = AndroidKeyStoreBackend.INSTANCE;
@@ -2035,7 +2048,7 @@ public final class KanataDurableTxControl {
         try (StableControlLock lock = acquireExistingControlLock(root)) {
             var state = probeLocked(context, root, keys, FaultInjector.NONE);
             if (!state.blocked || !ORDINARY_REHEARSAL_REASON.equals(state.reasonCode)
-                    || state.headRecord == null || state.installation == null) return false;
+                    || state.headRecord == null || state.installation == null) return null;
             var reg = state.headRecord.previousGeneration;
             installation = state.installation.installationId;
             generation = reg.generationId;
@@ -2054,7 +2067,7 @@ public final class KanataDurableTxControl {
         }
         try {
             if (!KanataP7PersistedAuthProbe.verifyValue(new String(verifier, StandardCharsets.US_ASCII), password))
-                return false;
+                return null;
         } finally { Arrays.fill(verifier, (byte) 0); }
         try (var key = KanataP7NativeReadOnlyOpenKey.deriveOutsideLock(password, header);
              StableControlLock lock = acquireExistingControlLock(root)) {
@@ -2065,8 +2078,9 @@ public final class KanataDurableTxControl {
                     || !installation.equals(state.installation.installationId) || !digest.equals(state.headRecord.recordDigest)
                     || lockDevice != lock.dev || lockInode != lock.ino
                     || !dbPin.equals(P7CredentialFilePin.capture(db))
-                    || !envelopePin.equals(P7CredentialFilePin.capture(env))) return false;
+                    || !envelopePin.equals(P7CredentialFilePin.capture(env))) return null;
             boolean matched;
+            java.util.Map<String, Object> result = java.util.Map.of();
             try (var handle = key.openPinnedReadOnly(db);
                  var row = handle.rawQuery("SELECT user_id,data_version FROM dataset_metadata WHERE singleton=1", new Object[0]);
                  var integrity = handle.rawQuery("PRAGMA cipher_integrity_check", new Object[0]);
@@ -2074,11 +2088,17 @@ public final class KanataDurableTxControl {
                 matched = handle.isReadOnly() && row.moveToFirst() && dataset.equals(row.getString(0))
                         && row.getLong(1) == 1L && !row.moveToNext() && !integrity.moveToFirst()
                         && check.moveToFirst() && "ok".equals(check.getString(0)) && !check.moveToNext();
+                if (matched && request != null) {
+                    try (var in = context.getAssets().open("kanata-sqlite-catalog.json")) {
+                        var catalog = new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+                        result = KanataP7NativeConversationQuery.read(handle, catalog, request);
+                    }
+                }
             }
             var finalState = probeLocked(context, root, keys, FaultInjector.NONE);
             return matched && finalState.blocked && ORDINARY_REHEARSAL_REASON.equals(finalState.reasonCode)
                     && finalState.headRecord != null && digest.equals(finalState.headRecord.recordDigest)
-                    && dbPin.equals(P7CredentialFilePin.capture(db)) && envelopePin.equals(P7CredentialFilePin.capture(env));
+                    && dbPin.equals(P7CredentialFilePin.capture(db)) && envelopePin.equals(P7CredentialFilePin.capture(env)) ? result : null;
         }
     }
 

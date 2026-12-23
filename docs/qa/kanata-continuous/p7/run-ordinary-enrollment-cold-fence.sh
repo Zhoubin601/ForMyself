@@ -68,5 +68,6 @@ for scenario in normal pre-head-interrupt; do
         run_case ordinaryPublicationResumedThirdProcessReadback "$results/publish-$scenario-resumed.txt" -e p7PriorFixturePid "$cold_pid"
         resumed_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryPublicationResumedThirdReadbackPid=\([0-9][0-9]*\)$/\1/p' "$results/publish-$scenario-resumed.txt")"
         [[ "$resumed_pid" =~ ^[1-9][0-9]*$ && "$resumed_pid" != "$cold_pid" && "$resumed_pid" != "$publish_pid" ]]
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryAuthenticatedEmptyConversationPid=$resumed_pid" "$results/publish-$scenario-resumed.txt"
     fi
 done
