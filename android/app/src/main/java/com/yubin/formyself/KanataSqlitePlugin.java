@@ -2257,6 +2257,154 @@ public final class KanataSqlitePlugin extends Plugin {
                 && isP7ChatAuthCurrent(host, scope.auth), "P7_PREVIEW_REFUSED");
     }
 
+    /** Isolated native one-shot turn capability; unlike a preview it is bound to one write command. */
+    static final class P7SyntheticTurnScope {
+        private final KanataP7CredentialBridgeAssembly.Scope owner;
+        private final P7ChatAuth auth;
+        private final KanataP7NativeTurnWrite.Turn turn;
+        private final long expires = SystemClock.elapsedRealtime() + 30_000;
+        private final AtomicBoolean used = new AtomicBoolean(false);
+        private P7SyntheticTurnScope(KanataP7CredentialBridgeAssembly.Scope owner,
+                P7ChatAuth auth, KanataP7NativeTurnWrite.Turn turn) {
+            this.owner = owner; this.auth = auth; this.turn = turn;
+        }
+    }
+
+    // A read of the native plan context only, pinned to the foreground Auth and current worker.
+    CompletableFuture<KanataP7NativeTurnWrite.TurnContext> observeP7SyntheticTurnContext(MainActivity host,
+            P7ChatAuth auth, String world, String conversation) {
+        if (auth == null || !p7WorkerHostCurrent(host)) return CompletableFuture.completedFuture(null);
+        return dispatchP7HostProof(host, null, frame -> KanataP7NativeTurnWrite.context(
+                nativeTurnTransaction(), () -> {
+                    requireCurrentP7CredentialScope(frame);
+                    require(isP7ChatAuthCurrent(host, auth), "P7_NATIVE_TURN_REFUSED");
+                }, world, conversation));
+    }
+
+    CompletableFuture<P7SyntheticTurnScope> prepareP7SyntheticChatTurn(MainActivity host, P7ChatAuth auth,
+            KanataP7NativeTurnWrite.Turn turn) {
+        if (auth == null || !p7WorkerHostCurrent(host)) return CompletableFuture.completedFuture(null);
+        try { KanataP7NativeTurnWrite.validate(turn); }
+        catch (IllegalArgumentException refused) { return CompletableFuture.completedFuture(null); }
+        return dispatchP7HostProof(host, null, frame -> {
+            require(isP7ChatAuthCurrent(host, auth), "P7_NATIVE_TURN_REFUSED");
+            return new P7SyntheticTurnScope(requireCurrentP7CredentialScope(frame), auth, turn);
+        });
+    }
+
+    // This private QA route cannot be invoked via Capacitor; the native auth and
+    // exact live worker remain necessary. A null result is unconfirmed, not a
+    // declaration that a COMMIT rolled back. The one-shot scope cannot be replayed.
+    CompletableFuture<KanataP7NativeTurnWrite.Receipt> saveP7SyntheticChatTurn(MainActivity host,
+            P7SyntheticTurnScope scope) {
+        if (scope == null || !p7WorkerHostCurrent(host) || !scope.used.compareAndSet(false, true))
+            return CompletableFuture.completedFuture(null);
+        return dispatchP7HostProof(host, null, "p7-native-typed-turn", frame -> {
+            KanataP7NativeTurnWrite.Guard guard = () -> {
+                require(SystemClock.elapsedRealtime() < scope.expires
+                        && isP7ChatAuthCurrent(host, scope.auth)
+                        && scope.owner.equals(requireCurrentP7CredentialScope(frame))
+                        && ADMISSION.isStillOpenForEpoch(frame.operationLease().acquiredBarrierEpoch)
+                        && isP7LegacyAndRecoveryInventoryClean(getContext()), "P7_NATIVE_TURN_REFUSED");
+                KanataDurableTxControl.requireNoOrdinaryEnrollmentIntent(getContext());
+                var inventory = KanataDurableTxControl.inspectLegacyRestoreArtifacts(getContext());
+                require(inventory.clean && !inventory.orphanOrConflict && !frame.head().blocked,
+                        "P7_NATIVE_TURN_REFUSED");
+                var lock = stat(new File(frame.root(), "control.lock"));
+                require(lock != null && OsConstants.S_ISREG(lock.st_mode)
+                        && lock.st_dev == frame.controlLockDevice() && lock.st_ino == frame.controlLockInode(),
+                        "P7_NATIVE_TURN_REFUSED");
+            };
+            guard.check();
+            require(transaction == null && database != null && !database.inTransaction(), "TRANSACTION_BUSY");
+            var txLease = ADMISSION.tryRegisterTransactionLease("native-turn-" + UUID.randomUUID(),
+                    frame.operationLease().acquiredBarrierEpoch);
+            require(txLease != null, "ADMISSION_CLOSED");
+            try {
+                database.beginTransactionNonExclusive();
+                boolean marked = false;
+                KanataP7NativeTurnWrite.Receipt result;
+                try {
+                    result = KanataP7NativeTurnWrite.save(nativeTurnTransaction(), guard, scope.turn);
+                    guard.check();
+                    // withP7CredentialWorkerLease holds the verified stable durable control.lock
+                    // across this entire transaction and rechecks it before returning.
+                    database.setTransactionSuccessful();
+                    marked = true;
+                } finally {
+                    try { database.endTransaction(); }
+                    catch (RuntimeException failure) {
+                        if (marked) {
+                            try { database.rawExecSQL("ROLLBACK"); }
+                            catch (RuntimeException rollbackFailure) {
+                                poisoned = true;
+                                closeStorage();
+                                throw new Refusal("ROLLBACK_FAILED");
+                            }
+                            throw new Refusal("TRANSACTION_FAILED");
+                        }
+                        poisoned = true;
+                        closeStorage();
+                        throw new Refusal("ROLLBACK_FAILED");
+                    }
+                }
+                guard.check();
+                return result;
+            } finally { txLease.release(); }
+        });
+    }
+
+    private KanataP7NativeTurnWrite.Transaction nativeTurnTransaction() {
+        return new KanataP7NativeTurnWrite.Transaction() {
+            private JSONObject entry(KanataP7NativeTurnWrite.Statement statement, boolean write, Object[] args)
+                    throws Exception {
+                require(statement.write == write && statement.arity == args.length, "STATEMENT_DENIED");
+                var found = catalog().getJSONObject("statements").getJSONObject(statement.catalogId);
+                require("business".equals(found.optString("phase"))
+                        && (write ? "write" : "query").equals(found.optString("mode"))
+                        && found.getInt("arity") == args.length, "STATEMENT_DENIED");
+                return found;
+            }
+            @Override public Map<String, Object> one(KanataP7NativeTurnWrite.Statement statement,
+                    Object... args) throws Exception {
+                var item = entry(statement, false, args);
+                // Keep all wider world identity/background and extension fields out of this projection.
+                String[] fields = switch (statement) {
+                    case CONVERSATION -> new String[]{"id", "world_id", "type", "revision"};
+                    case STATE, LATEST -> new String[]{"id", "revision", "created_at", "status", "deleted", "sender_id"};
+                    case IDENTITY -> new String[]{"table_name"};
+                    case WORLD -> new String[]{"id", "identity_id", "archived"};
+                    case WORLD_IDENTITY -> new String[]{"world_id", "id", "display_name"};
+                    case PRIOR -> new String[]{"id", "state"};
+                    case PENDING -> new String[]{"id", "deferred_message_id", "deferred_revision"};
+                    default -> throw new Refusal("STATEMENT_DENIED");
+                };
+                try (Cursor row = database.rawQuery(item.getString("sql"), args)) {
+                    if (!row.moveToNext()) return null;
+                    var output = new LinkedHashMap<String, Object>();
+                    for (String field : fields) {
+                        int col = row.getColumnIndexOrThrow(field);
+                        output.put(field, switch (row.getType(col)) {
+                            case Cursor.FIELD_TYPE_NULL -> null;
+                            case Cursor.FIELD_TYPE_INTEGER -> row.getLong(col);
+                            case Cursor.FIELD_TYPE_STRING -> row.getString(col);
+                            default -> throw new Refusal("STATEMENT_DENIED");
+                        });
+                    }
+                    require(!row.moveToNext(), "P7_NATIVE_TURN_REFUSED");
+                    return output;
+                }
+            }
+            @Override public int execute(KanataP7NativeTurnWrite.Statement statement, Object... args) throws Exception {
+                var item = entry(statement, true, args);
+                try (SQLiteStatement write = database.compileStatement(item.getString("sql"))) {
+                    for (int i = 0; i < args.length; i++) bind(write, i + 1, args[i]);
+                    return write.executeUpdateDelete();
+                }
+            }
+        };
+    }
+
     private record P7ColdChatPin(String installation, String generation, long sequence, String digest, String dataset,
             File database, File envelope, StructStat lockStat, StructStat dbStat, StructStat envStat) {
         boolean sameIdentity(P7ColdChatPin other) {
@@ -3161,6 +3309,11 @@ public final class KanataSqlitePlugin extends Plugin {
 
     private <T> CompletableFuture<T> dispatchP7HostProof(MainActivity host, byte[] ownedCandidate,
             P7CredentialWork<T> proof) {
+        return dispatchP7HostProof(host, ownedCandidate, "p7-native-readonly-reauthentication", proof);
+    }
+
+    private <T> CompletableFuture<T> dispatchP7HostProof(MainActivity host, byte[] ownedCandidate,
+            String operationName, P7CredentialWork<T> proof) {
         var answer = new CompletableFuture<T>();
         if (!p7WorkerHostCurrent(host)) {
             if (ownedCandidate != null) Arrays.fill(ownedCandidate, (byte) 0);
@@ -3177,7 +3330,7 @@ public final class KanataSqlitePlugin extends Plugin {
                     if (!answer.isCancelled() && p7WorkerHostCurrent(host) && ready
                             && p7HostLifecycle.get() == requestedHostLifecycle
                             && epoch.get() == requestedEpoch && Thread.currentThread() == p7VerifiedConnectionThread) {
-                        lease = ADMISSION.tryAcquireOperationLease(getContext(), "p7-native-readonly-reauthentication");
+                        lease = ADMISSION.tryAcquireOperationLease(getContext(), operationName);
                         if (lease != null) {
                             result = withP7CredentialWorkerLease(requestedEpoch, lease, proof);
                         }

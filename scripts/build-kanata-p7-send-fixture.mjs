@@ -35,7 +35,8 @@ export function createP7SendFixture() {
   }
   const sender = data.identities.find(item => item.worldId === world.id && conversation.participantIds.includes(item.id))
   if (!sender) throw new Error('A scoped fixture sender is required')
-  return { worldId: world.id, conversationId: conversation.id, commands, readQuery100k: {
+  return { worldId: world.id, conversationId: conversation.id, conversationRevision: conversation.revision,
+    senderId: sender.id, senderName: sender.displayName, commands, readQuery100k: {
     sql: growthSeedSql, seedArgs: [100000, conversation.id, world.id, conversation.id, sender.id],
   } }
 }

@@ -103,6 +103,124 @@ public class KanataP7CapacityOpenUiTest {
                 assertEquals(generation, after.headRecord.activeGenerationId);
                 assertEquals(digest, after.headRecord.recordDigest);
                 runReplayStage("P7_COLD_WORKER_AUTH_TYPED_CHAT_READBACK_VERIFIED");
+                verifyNativeTurnAfterReauth(host.get(), worker.get(), request);
+                var nativeCheckpoint = new java.io.File(context.getCacheDir(), CHAT_NATIVE_TURN_CHECKPOINT);
+                assertTrue(nativeCheckpoint.createNewFile());
+                try (var stream = new java.io.FileOutputStream(nativeCheckpoint);
+                        var out = new java.io.DataOutputStream(stream)) {
+                    out.writeInt(android.os.Process.myPid());
+                    out.writeUTF(generation);
+                    out.writeUTF(digest);
+                    out.flush();
+                    stream.getFD().sync();
+                }
+                runReplayStage("P7_NATIVE_AUTH_TURN_COLD_CHECKPOINT");
+            }
+        }
+    }
+
+    private static final String CHAT_NATIVE_TURN_CHECKPOINT = "p7-native-turn-cold-test";
+    private static final String NATIVE_TURN_ID = "p7-native-auth-typed-turn-1";
+    private static final String NATIVE_TURN_TEXT = "P7 independently authenticated native turn";
+
+    private static void verifyNativeTurnAfterReauth(MainActivity host, KanataSqlitePlugin worker,
+            KanataP7NativeChatCommand.Request read) throws Exception {
+        var fixture = InstrumentationRegistry.getInstrumentation().getContext();
+        org.json.JSONObject ids;
+        try (var input = fixture.getAssets().open("kanata-p7-send-fixture.json")) {
+            ids = new org.json.JSONObject(new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        }
+        var initialAuth = verifyFixtureChatAuth(host, worker, COLD_FIXTURE_PASSWORD);
+        var owner = worker.observeP7SyntheticTurnContext(host, initialAuth, read.worldId(), read.conversationId())
+                .get(5, TimeUnit.SECONDS);
+        assertNotNull(owner);
+        assertEquals(ids.getString("senderId"), owner.senderId());
+        assertEquals(ids.getString("senderName"), owner.senderName());
+        assertTrue(owner.conversationRevision() >= ids.getLong("conversationRevision"));
+        long revision = owner.conversationRevision();
+        String sender = owner.senderId(), senderName = owner.senderName();
+        long created = System.currentTimeMillis() + 1000;
+        var turn = new KanataP7NativeTurnWrite.Turn(read.worldId(), read.conversationId(), revision,
+                sender, senderName, NATIVE_TURN_ID, 1, false, NATIVE_TURN_TEXT,
+                "p7-native-auth-typed-turn-batch", created, null, null, null);
+        assertNull(worker.prepareP7SyntheticChatTurn(host, null, turn).get(5, TimeUnit.SECONDS));
+        var auth = verifyFixtureChatAuth(host, worker, COLD_FIXTURE_PASSWORD);
+        var stale = new KanataP7NativeTurnWrite.Turn(read.worldId(), read.conversationId(), revision+1,
+                sender, senderName, NATIVE_TURN_ID, 1, false, NATIVE_TURN_TEXT,
+                "p7-native-auth-typed-turn-batch", created, null, null, null);
+        var staleScope = worker.prepareP7SyntheticChatTurn(host, auth, stale).get(5, TimeUnit.SECONDS);
+        assertNotNull(staleScope);
+        assertNull(worker.saveP7SyntheticChatTurn(host, staleScope).get(10, TimeUnit.SECONDS));
+        assertEquals(Integer.valueOf(2), worker.observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
+
+        var current = verifyFixtureChatAuth(host, worker, COLD_FIXTURE_PASSWORD);
+        var writeScope = worker.prepareP7SyntheticChatTurn(host, current, turn).get(5, TimeUnit.SECONDS);
+        assertNotNull(writeScope);
+        var committed = worker.saveP7SyntheticChatTurn(host, writeScope).get(10, TimeUnit.SECONDS);
+        assertNotNull(committed);
+        assertEquals(NATIVE_TURN_ID, committed.sourceId());
+        assertEquals(1L, committed.sourceRevision());
+        assertNull(committed.pendingId());
+        assertNull("A used write scope cannot be replayed", worker.saveP7SyntheticChatTurn(host, writeScope)
+                .get(5, TimeUnit.SECONDS));
+        assertEquals(Integer.valueOf(3), worker.observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
+        assertThreeNativeTurnMessages(read, readFixtureChatPreview(host, worker,
+                verifyFixtureChatAuth(host, worker, COLD_FIXTURE_PASSWORD), read));
+        runReplayStage("P7_NATIVE_AUTH_LIVE_WORKER_TURN_COMMITTED");
+    }
+
+    private static void assertThreeNativeTurnMessages(KanataP7NativeChatCommand.Request read,
+            java.util.Map<String, Object> preview) {
+        assertNotNull(preview);
+        var data = (java.util.Map<?, ?>) preview.get("data");
+        assertEquals(read.worldId(), data.get("worldId"));
+        assertEquals(read.conversationId(), data.get("conversationId"));
+        var rows = (java.util.List<?>) data.get("messages");
+        assertEquals(3, rows.size());
+        assertEquals(NATIVE_TURN_ID, ((java.util.Map<?, ?>) rows.get(0)).get("id"));
+        assertEquals(NATIVE_TURN_TEXT, ((java.util.Map<?, ?>) rows.get(0)).get("text"));
+        assertEquals("P7 synthetic send after resume", ((java.util.Map<?, ?>) rows.get(1)).get("text"));
+        assertEquals("P7 synthetic WAL snapshot proof", ((java.util.Map<?, ?>) rows.get(2)).get("text"));
+    }
+
+    @Test public void independentProcessReadsNativeCommittedTurnBeforeWebUnlock() throws Exception {
+        var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals(PACKAGE, context.getPackageName());
+        assertEquals(34, Build.VERSION.SDK_INT);
+        assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        assertTrue(requiresChatColdCheckpoint());
+        var checkpoint = new java.io.File(context.getCacheDir(), CHAT_NATIVE_TURN_CHECKPOINT);
+        try (var input = new java.io.DataInputStream(new java.io.FileInputStream(checkpoint))) {
+            assertNotEquals(input.readInt(), android.os.Process.myPid());
+            String generation = input.readUTF(), digest = input.readUTF();
+            assertEquals(-1, input.read());
+            var root = KanataDurableTxControl.effectiveControlRoot(context);
+            var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+            var faults = KanataDurableTxControl.FaultInjector.NONE;
+            try (var scenario = ActivityScenario.launch(MainActivity.class)) {
+                awaitReadiness(scenario, "cold native turn routes to same store", """
+                    return performance.getEntriesByName('kanata:p7:boot:p7-ready', 'mark').length > 0
+                        && !performance.getEntriesByName('kanata:p7:boot:p7-fresh', 'mark').length;
+                    """);
+                var host = new AtomicReference<MainActivity>();
+                var worker = new AtomicReference<KanataSqlitePlugin>();
+                scenario.onActivity(activity -> {
+                    host.set(activity);
+                    var handle = activity.getBridge().getPlugin("KanataSqlite");
+                    assertNotNull(handle);
+                    worker.set((KanataSqlitePlugin) handle.getInstance());
+                });
+                var request = fixtureChatPreviewRequest();
+                char[] correct = COLD_FIXTURE_PASSWORD.toCharArray();
+                try {
+                    assertThreeNativeTurnMessages(request, worker.get().readP7SyntheticColdWorker(
+                            host.get(), correct, request).get(40, TimeUnit.SECONDS));
+                } finally { java.util.Arrays.fill(correct, (char) 0); }
+                var after = KanataDurableTxControl.probe(context, root, keys, faults);
+                assertEquals("READY", after.recoveryAction);
+                assertEquals(generation, after.headRecord.activeGenerationId);
+                assertEquals(digest, after.headRecord.recordDigest);
+                runReplayStage("P7_NATIVE_AUTH_TURN_INDEPENDENT_COLD_READBACK");
             }
         }
     }
