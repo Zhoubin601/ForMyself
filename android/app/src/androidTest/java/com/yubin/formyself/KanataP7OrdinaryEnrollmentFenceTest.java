@@ -139,8 +139,9 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         var archivePages = fixture.getJSONArray("archivePages");
         for (int i = 0; i < archivePages.length(); i++) {
             var page = archivePages.getJSONObject(i);
-            java.nio.file.Files.writeString(pages.resolve(page.getString("key") + ".enc"), page.getString("wire"),
-                    java.nio.charset.StandardCharsets.US_ASCII, java.nio.file.StandardOpenOption.CREATE_NEW);
+            java.nio.file.Files.write(pages.resolve(page.getString("key") + ".enc"),
+                    page.getString("wire").getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                    java.nio.file.StandardOpenOption.CREATE_NEW);
         }
         char[] password = "字🙂-test-only".toCharArray();
         var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,
@@ -186,7 +187,8 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
                 byte[] decoded = snapshot.readArchive(page.getString("key"), password);
                 try { assertEquals(page.getString("plaintextHash"), legacyFixtureSha(decoded)); }
                 finally { java.util.Arrays.fill(decoded, (byte) 0); }
-                assertEquals(page.getString("wire"), java.nio.file.Files.readString(pages.resolve(page.getString("key") + ".enc")));
+                assertArrayEquals(page.getString("wire").getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                        java.nio.file.Files.readAllBytes(pages.resolve(page.getString("key") + ".enc")));
             }
             snapshot.verifyAll();
             assertArrayEquals(primaryWire, java.nio.file.Files.readAllBytes(primary));
@@ -194,10 +196,10 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
             assertThrows(java.io.IOException.class, () -> KanataP7LegacyMigrationSnapshot.open(source, password, 1, 100));
             assertThrows(java.io.IOException.class, () -> KanataP7LegacyMigrationSnapshot.open(source, password, 10, 54));
             // Negative fixtures are encrypted by the actual legacy JS routine.
-            java.nio.file.Files.writeString(primary, fixture.getString("wrongDescriptor"), java.nio.charset.StandardCharsets.US_ASCII);
+            java.nio.file.Files.write(primary, fixture.getString("wrongDescriptor").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
             assertThrows(java.io.IOException.class, () -> KanataP7LegacyMigrationSnapshot.open(source, password, 10, 100));
             assertThrows(java.io.IOException.class, snapshot::verifyAll);
-            java.nio.file.Files.writeString(primary, fixture.getString("duplicateDescriptor"), java.nio.charset.StandardCharsets.US_ASCII);
+            java.nio.file.Files.write(primary, fixture.getString("duplicateDescriptor").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
             assertThrows(java.io.IOException.class, () -> KanataP7LegacyMigrationSnapshot.open(source, password, 10, 100));
             java.nio.file.Files.write(primary, primaryWire);
             var again = KanataP7LegacyMigrationSnapshot.open(source, password, 10, 100);
