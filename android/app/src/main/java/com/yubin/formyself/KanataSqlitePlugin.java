@@ -2291,7 +2291,7 @@ public final class KanataSqlitePlugin extends Plugin {
             P7ChatAuth auth, String world, String conversation) {
         if (auth == null || !p7WorkerHostCurrent(host)) return CompletableFuture.completedFuture(null);
         return dispatchP7HostProof(host, null, frame -> KanataP7NativeTurnWrite.context(
-                nativeTurnTransaction(), () -> {
+                KanataP7NativeTurnSqlTransaction.observe(database, catalog()), () -> {
                     requireCurrentP7CredentialScope(frame);
                     require(isP7ChatAuthCurrent(host, auth), "P7_NATIVE_TURN_REFUSED");
                 }, world, conversation));

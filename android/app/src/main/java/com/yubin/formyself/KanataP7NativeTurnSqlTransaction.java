@@ -7,7 +7,7 @@ import org.json.JSONObject;
 import java.util.Map;
 import java.util.LinkedHashMap;
 
-/** Fixed business-catalog operations on an already authorized real write transaction.
+/** Fixed business-catalog operations on an already authorized native connection or write transaction.
  * No lease, authorization, transaction creation, or commit is granted by this adapter.
  */
 final class KanataP7NativeTurnSqlTransaction {
@@ -23,14 +23,28 @@ final class KanataP7NativeTurnSqlTransaction {
     }
 
     static KanataP7NativeTurnWrite.Transaction bind(SQLiteDatabase database, JSONObject catalog) {
-        if (database == null || catalog == null || !database.inTransaction() || database.isReadOnly())
+        return bindMode(database, catalog, true);
+    }
+
+    // Context observation is an authenticated read, not a write transaction. This
+    // adapter can never execute a write, even if a transaction opens later.
+    static KanataP7NativeTurnWrite.Transaction observe(SQLiteDatabase database, JSONObject catalog) {
+        return bindMode(database, catalog, false);
+    }
+
+    private static KanataP7NativeTurnWrite.Transaction bindMode(SQLiteDatabase database, JSONObject catalog,
+            boolean writable) {
+        if (database == null || catalog == null || !database.isOpen()
+                || (writable && (!database.inTransaction() || database.isReadOnly())))
             throw new IllegalStateException("P7_NATIVE_TURN_TRANSACTION_REQUIRED");
         final Thread owner = Thread.currentThread();
         return new KanataP7NativeTurnWrite.Transaction() {
             private JSONObject entry(KanataP7NativeTurnWrite.Statement statement, boolean write, Object[] args)
                     throws Exception {
-                require(Thread.currentThread() == owner && database.inTransaction() && !database.isReadOnly()
-                        && statement.write == write && statement.arity == args.length, "STATEMENT_DENIED");
+                require(Thread.currentThread() == owner && database.isOpen()
+                        && (!writable || (database.inTransaction() && !database.isReadOnly()))
+                        && (!write || writable) && statement.write == write && statement.arity == args.length,
+                        "STATEMENT_DENIED");
                 var found = catalog.getJSONObject("statements").getJSONObject(statement.catalogId);
                 require("business".equals(found.optString("phase"))
                         && (write ? "write" : "query").equals(found.optString("mode"))
