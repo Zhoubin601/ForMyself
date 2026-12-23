@@ -98,3 +98,10 @@ adb shell am force-stop "$app"
 adb shell pm clear "$app" | tr -d '\r' | grep -Fxq Success
 run_case legacyNativeSnapshotVerifiesFullDatasetAndEveryArchive "$results/legacy-native-snapshot.txt"
 grep -Eq '^INSTRUMENTATION_STATUS: ordinaryNativeLegacySnapshotReadPid=[1-9][0-9]*$' "$results/legacy-native-snapshot.txt"
+
+# Dynamic source -> M5 importer -> unpublished encrypted SQLite; never publish HEAD.
+adb shell am force-stop "$app.test"
+adb shell am force-stop "$app"
+adb shell pm clear "$app" | tr -d '\r' | grep -Fxq Success
+run_case legacyNativeSnapshotMigratesDynamicallyIntoUnpublishedSqlCipher "$results/legacy-native-migration.txt"
+grep -Eq '^INSTRUMENTATION_STATUS: ordinaryNativeLegacySqlCipherMigrationPid=[1-9][0-9]*$' "$results/legacy-native-migration.txt"

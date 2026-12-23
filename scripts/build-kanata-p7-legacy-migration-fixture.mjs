@@ -1,6 +1,11 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
+import { build } from 'esbuild'
+import { m5Catalog } from '../docs/qa/kanata-sqlite-m5/catalog.mjs'
+import { KANATA_SCHEMA_SQL as schema } from '../src/features/chat/storage/sqlite/kanataSchemaMigrator.js'
+import { KANATA_SCHEMA_MIGRATIONS } from '../src/features/chat/storage/sqlite/kanataSchema.js'
+import { nativeQuery } from '../docs/qa/kanata-sqlite-m5/fixture.mjs'
 import { kanataSqliteFixture } from '../tests/helpers/kanataSqliteFixture.js'
 import { encryptedFixture } from '../docs/qa/kanata-sqlite-m5/fixture.mjs'
 import { decryptPassphraseAes, encryptPassphraseAes } from '../src/shared/crypto/passphraseAes.js'
@@ -42,3 +47,26 @@ try {
 } finally {
   await legacy.release()
 }
+
+// Fixed migration command IDs are packaged only in the signed ordinary test APK.
+// Derive the catalog from the existing M5 importer and schema, not from page SQL.
+const m5 = await m5Catalog()
+const entries = {}
+const add = (mode, statements) => {
+  for (const sql of statements) {
+    const id = hash(sql)
+    const tokens = sql.match(/'(?:''|[^'])*'|"(?:""|[^"])*"|\?/g) ?? []
+    const entry = { mode, sql, arity: tokens.filter(token => token === '?').length }
+    if (entries[id] && JSON.stringify(entries[id]) !== JSON.stringify(entry)) throw Error('P7_MIGRATION_CATALOG_CONFLICT')
+    entries[id] = entry
+  }
+}
+add('query', [...m5.queries, ...[
+  schema.version, schema.foreignKeys, schema.applicationId, schema.objects, schema.journal, schema.times, schema.foreignKeyCheck,
+].map(nativeQuery)])
+add('write', [...m5.writes, schema.insertJournal, schema.insertTime])
+add('ddl', [schema.setApplicationId, ...KANATA_SCHEMA_MIGRATIONS.flatMap(m => [...m.statements, schema.setVersion(m.version)])])
+await writeFile(join(output, 'kanata-p7-legacy-migration-catalog.json'), JSON.stringify({ format: 'p7-legacy-migration-catalog-v1', entries, expectedCounts: m5.counts }) + '\n')
+const bundle = await build({ entryPoints: ['docs/qa/kanata-continuous/p7/ordinary-legacy-migration-device.mjs'],
+  bundle: true, platform: 'browser', format: 'iife', write: false, target: 'chrome100' })
+await writeFile(join(output, 'kanata-p7-legacy-migration-device.js'), bundle.outputFiles[0].contents)

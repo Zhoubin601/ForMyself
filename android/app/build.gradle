@@ -63,6 +63,8 @@ if (kanataOrdinaryEnrollmentRehearsal.get()) {
         workingDir kanataRepository
         inputs.file new File(kanataRepository, 'scripts/build-kanata-p7-legacy-migration-fixture.mjs')
         inputs.file new File(kanataRepository, 'docs/qa/kanata-sqlite-m5/fixture.mjs')
+        inputs.file new File(kanataRepository, 'docs/qa/kanata-sqlite-m5/catalog.mjs')
+        inputs.file new File(kanataRepository, 'docs/qa/kanata-continuous/p7/ordinary-legacy-migration-device.mjs')
         inputs.dir new File(kanataRepository, 'tests/helpers')
         inputs.dir new File(kanataRepository, 'src/features/chat')
         inputs.dir new File(kanataRepository, 'src/shared/crypto')

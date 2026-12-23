@@ -219,6 +219,11 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         }
     }
 
+    @Test public void legacyNativeSnapshotMigratesDynamicallyIntoUnpublishedSqlCipher() throws Exception {
+        KanataP7LegacyMigrationRehearsal.run(requireDisposableOrdinaryContext());
+        reportPhase("ordinaryNativeLegacySqlCipherMigrationPid");
+    }
+
     private static String legacyFixtureSha(byte[] raw) throws Exception {
         byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(raw);
         StringBuilder text = new StringBuilder(64);
