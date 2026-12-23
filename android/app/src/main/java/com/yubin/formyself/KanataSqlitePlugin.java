@@ -1597,6 +1597,15 @@ public final class KanataSqlitePlugin extends Plugin {
     // The caller owns the KEK and must wipe it and close incomplete storage on failure.
     private Owner openVerifiedConnection(Challenge pending, StorageTarget verifiedTarget, long requestedEpoch,
             AdmissionManager.OperationLease opLease, byte[] kek) throws Exception {
+        openVerifiedStorage(pending.header(), pending.create(), verifiedTarget, requestedEpoch, opLease, kek);
+        owner = new Owner(pending.identity(), requestedEpoch, UUID.randomUUID().toString());
+        return owner;
+    }
+
+    // Establish storage on this worker without creating a Web-facing owner or returning a lease.
+    // Native callers must independently authenticate, pin existing storage, and close on failure.
+    private void openVerifiedStorage(JSONObject header, boolean create, StorageTarget verifiedTarget,
+            long requestedEpoch, AdmissionManager.OperationLease opLease, byte[] kek) throws Exception {
         byte[] dek = null;
         try {
             AdmissionManager.ConnectionLease connLease =
@@ -1604,21 +1613,19 @@ public final class KanataSqlitePlugin extends Plugin {
             require(connLease != null, "ADMISSION_CLOSED");
             connectionLease = connLease;
             activeTarget = verifiedTarget;
-            if (pending.create()) {
+            if (create) {
                 if (!verifiedTarget.rootDir().mkdirs() && !verifiedTarget.rootDir().isDirectory()) throw new IOException();
                 KanataKeyEnvelope.writeVerified(marker(), new byte[] { 1 });
-                dek = KanataKeyEnvelope.create(verifiedTarget.env(), pending.header(), kek);
-            } else dek = KanataKeyEnvelope.unwrap(kek, pending.header());
+                dek = KanataKeyEnvelope.create(verifiedTarget.env(), header, kek);
+            } else dek = KanataKeyEnvelope.unwrap(kek, header);
             rawKey = KanataKeyEnvelope.rawSqlCipherKey(dek);
-            openStorage(pending.create());
+            openStorage(create);
             require(ADMISSION.isStillOpenForEpoch(opLease.acquiredBarrierEpoch), "ADMISSION_CLOSED");
             front(requestedEpoch, "LEASE_REVOKED");
-            creating = pending.create();
-            owner = new Owner(pending.identity(), requestedEpoch, UUID.randomUUID().toString());
+            creating = create;
             if (BuildConfig.KANATA_P7_SYNTHETIC && isP7ExactIsolatedIdentity()) {
                 p7VerifiedConnectionThread = Thread.currentThread();
             }
-            return owner;
         } finally {
             if (dek != null) Arrays.fill(dek, (byte) 0);
         }
@@ -2252,12 +2259,16 @@ public final class KanataSqlitePlugin extends Plugin {
 
     private record P7ColdChatPin(String installation, String generation, long sequence, String digest, String dataset,
             File database, File envelope, StructStat lockStat, StructStat dbStat, StructStat envStat) {
-        boolean same(P7ColdChatPin other) {
+        boolean sameIdentity(P7ColdChatPin other) {
             return other != null && installation.equals(other.installation) && generation.equals(other.generation)
                     && sequence == other.sequence && digest.equals(other.digest) && dataset.equals(other.dataset)
                     && database.equals(other.database) && envelope.equals(other.envelope)
                     && sameP7FileIdentity(lockStat, other.lockStat)
-                    && sameP7FileSnapshot(dbStat, other.dbStat) && sameP7FileSnapshot(envStat, other.envStat);
+                    && sameP7FileIdentity(dbStat, other.dbStat) && sameP7FileSnapshot(envStat, other.envStat);
+        }
+
+        boolean same(P7ColdChatPin other) {
+            return sameIdentity(other) && sameP7FileSnapshot(dbStat, other.dbStat);
         }
     }
 
@@ -2297,6 +2308,16 @@ public final class KanataSqlitePlugin extends Plugin {
     // No Web unlock, live connection or session is created. The source is opened O_RDONLY.
     CompletableFuture<Map<String, Object>> readP7SyntheticColdChat(MainActivity host, char[] password,
             KanataP7NativeChatCommand.Request request) {
+        return readP7SyntheticColdChat(host, password, request, false);
+    }
+
+    CompletableFuture<Map<String, Object>> readP7SyntheticColdWorker(MainActivity host, char[] password,
+            KanataP7NativeChatCommand.Request request) {
+        return readP7SyntheticColdChat(host, password, request, true);
+    }
+
+    private CompletableFuture<Map<String, Object>> readP7SyntheticColdChat(MainActivity host, char[] password,
+            KanataP7NativeChatCommand.Request request, boolean openWorker) {
         if (!p7WorkerHostCurrent(host) || password == null || password.length < 4 || password.length > 1024
                 || request == null || request.kind() != KanataP7NativeChatCommand.Kind.READ_CONVERSATION) {
             return CompletableFuture.completedFuture(null);
@@ -2309,11 +2330,13 @@ public final class KanataSqlitePlugin extends Plugin {
                 Map<String, Object> result = null;
                 AdmissionManager.OperationLease lease = null;
                 File scratch = null;
+                P7ChatAuth finalAuth = null;
                 try {
                     if (answer.isCancelled() || requestedEpoch != epoch.get()
                             || requestedLifecycle != p7HostLifecycle.get()) return;
                     var auth = verifyP7SyntheticChatAuth(host, owned);
                     if (auth == null) return;
+                    finalAuth = auth;
                     var root = KanataDurableTxControl.effectiveControlRoot(getContext());
                     var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
                     if (!OsConstants.S_ISREG(mode(new File(root, "control.lock")))) return;
@@ -2323,6 +2346,22 @@ public final class KanataSqlitePlugin extends Plugin {
                             state -> captureClosedP7ChatPin(root, state), (P7ColdChatPin) null);
                     if (pin == null) return;
                     var header = KanataKeyEnvelope.readHeader(new AtomicFile(pin.envelope()));
+                    if (openWorker) {
+                        // Neither a detached proof nor a Web-supplied identity can enter this branch.
+                        byte[] kek = KanataP7NativeCredentialKdf.derive(owned, header.getString("salt"));
+                        final var currentLease = lease;
+                        try {
+                            if (answer.isCancelled() || !p7ColdChatStillIdle(host, auth, currentLease)) return;
+                            result = KanataDurableTxControl.observeExistingUnderControlLock(getContext(), root, keys,
+                                    state -> answer.isCancelled() ? null
+                                            : readP7NativeWorkerUnderPin(host, auth, currentLease, pin, root, state,
+                                                    header, kek, request), (Map<String, Object>) null);
+                            if (!p7ColdChatStillIdle(host, auth, lease)) result = null;
+                        } finally {
+                            Arrays.fill(kek, (byte) 0);
+                        }
+                        return;
+                    }
                     var ownedScratch = new File(getContext().getCacheDir(), "kanata-p7-cold-" + UUID.randomUUID());
                     if (!ownedScratch.mkdir()) return;
                     scratch = ownedScratch;
@@ -2330,7 +2369,7 @@ public final class KanataSqlitePlugin extends Plugin {
                     final var currentLease = lease;
                     try (var key = KanataP7NativeReadOnlyOpenKey.deriveOutsideLock(owned, header)) {
                         boolean copied = KanataDurableTxControl.observeExistingUnderControlLock(getContext(), root, keys,
-                                state -> p7ColdChatStillIdle(host, auth, currentLease)
+                                state -> !answer.isCancelled() && p7ColdChatStillIdle(host, auth, currentLease)
                                         && pin.same(captureClosedP7ChatPin(root, state))
                                         && copyP7ColdImage(pin, copy)
                                         && pin.same(captureClosedP7ChatPin(root, state)), false);
@@ -2358,12 +2397,23 @@ public final class KanataSqlitePlugin extends Plugin {
                     }
                 } catch (Exception | LinkageError refused) {
                     // Fixed refusal only. No path, storage key, or partial preview crosses this boundary.
+                    result = null;
                 } finally {
-                    deleteDirRecursiveQuiet(scratch);
-                    Arrays.fill(owned, '\0');
-                    if (lease != null) lease.release();
-                    if (requestedEpoch != epoch.get() || requestedLifecycle != p7HostLifecycle.get()
-                            || !p7WorkerHostCurrent(host) || (scratch != null && scratch.exists())) result = null;
+                    try {
+                        deleteDirRecursiveQuiet(scratch);
+                        if (scratch != null && scratch.exists()) result = null;
+                    } catch (RuntimeException refused) {
+                        result = null;
+                    } finally {
+                        Arrays.fill(owned, '\0');
+                        if (lease != null) lease.release();
+                    }
+                    // A canceled call never hands back results. Re-check the original live
+                    // Auth observation after cleanup (not just its foreground epoch).
+                    if (result != null && (answer.isCancelled() || requestedEpoch != epoch.get()
+                            || requestedLifecycle != p7HostLifecycle.get() || !isP7ChatAuthCurrent(host, finalAuth))) {
+                        result = null;
+                    }
                     answer.complete(result);
                 }
             });
@@ -2372,6 +2422,46 @@ public final class KanataSqlitePlugin extends Plugin {
             answer.complete(null);
         }
         return answer;
+    }
+
+    // Execute an actual worker open/read/close under the verified existing control lock.
+    // The worker's Web owner stays null throughout; no JS request or lease can be used here.
+    // SQLite may update its ordinary journal/header as part of a normal connection open/close;
+    // no business data is inserted or modified.
+    private Map<String, Object> readP7NativeWorkerUnderPin(MainActivity host, P7ChatAuth auth,
+            AdmissionManager.OperationLease lease, P7ColdChatPin pin, File root,
+            KanataDurableTxControl.AuthoritativeState state, JSONObject header, byte[] kek,
+            KanataP7NativeChatCommand.Request request) throws Exception {
+        if (!p7ColdChatStillIdle(host, auth, lease) || !pin.same(captureClosedP7ChatPin(root, state))) return null;
+        var target = resolveStorageTarget(false, state);
+        if (!target.authoritative() || !target.db().equals(pin.database()) || !target.env().getBaseFile().equals(pin.envelope()))
+            return null;
+        Map<String, Object> preview;
+        try {
+            openVerifiedStorage(header, false, target, auth.epoch, lease, kek);
+            finishVerifiedWorkerOpen(auth.epoch, lease);
+            require(owner == null && ready && connectionLease != null && !connectionLease.isReleased()
+                    && ADMISSION.getActiveConnectionCount() == 1 && ADMISSION.getActiveOperationCount() == 1
+                    && isP7ChatAuthCurrent(host, auth), "P7_PREVIEW_REFUSED");
+            try (var dataset = database.rawQuery("SELECT user_id FROM dataset_metadata WHERE singleton=1", new Object[0])) {
+                require(dataset.moveToFirst() && pin.dataset().equals(dataset.getString(0)) && !dataset.moveToNext(),
+                        "P7_PREVIEW_REFUSED");
+            }
+            var checked = KanataP7NativeChatCommand.parse(Map.of("type", "readConversation",
+                    "worldId", request.worldId(), "conversationId", request.conversationId()));
+            preview = readP7PreviewOnWorker(checked);
+            require(owner == null && isP7ChatAuthCurrent(host, auth)
+                    && ADMISSION.isStillOpenForEpoch(lease.acquiredBarrierEpoch), "P7_PREVIEW_REFUSED");
+            verifyPinnedAuthoritativeRoute();
+        } finally {
+            closeStorage();
+        }
+        // Re-read the control record after the actual close; retain file identity rather than
+        // pre-open ctime, because the normal SQLite open/close may update the journal header.
+        var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        var after = KanataDurableTxControl.probe(getContext(), root, keys, KanataDurableTxControl.FaultInjector.NONE);
+        return p7ColdChatStillIdle(host, auth, lease) && pin.sameIdentity(captureClosedP7ChatPin(root, after))
+                ? preview : null;
     }
 
     private static boolean copyP7ColdImage(P7ColdChatPin pin, File copy) throws Exception {

@@ -81,6 +81,13 @@ public class KanataP7CapacityOpenUiTest {
                     assertEquals("Native preview may not leave a live worker connection", Integer.valueOf(-1),
                             worker.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
                     runReplayStage("P7_COLD_NATIVE_ONLY_CLOSED_IMAGE_READBACK");
+                    assertNull(worker.get().readP7SyntheticColdWorker(host.get(), bad, request).get(20, TimeUnit.SECONDS));
+                    assertTwoChatPreviewMessages(request,
+                            worker.get().readP7SyntheticColdWorker(host.get(), correct, request)
+                                    .get(40, TimeUnit.SECONDS));
+                    assertEquals("The native-owned worker must close without a Web session", Integer.valueOf(-1),
+                            worker.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
+                    runReplayStage("P7_COLD_NATIVE_WORKER_READBACK_NO_WEB");
                 } finally {
                     java.util.Arrays.fill(bad, '\0');
                     java.util.Arrays.fill(correct, '\0');
