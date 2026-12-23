@@ -5,6 +5,10 @@ on:
     paths:
       - '.github/workflows/p7-android-ordinary-enrollment-fence.yml'
       - 'docs/qa/kanata-continuous/p7/run-ordinary-enrollment-cold-fence.sh'
+      - 'docs/qa/kanata-continuous/p7/ordinaryAndroidTest/**'
+      - 'docs/qa/kanata-sqlite-m6/syntheticDebug/java/**/KanataM6SchemeC*.java'
+      - 'docs/qa/kanata-sqlite-m6/syntheticDebug/java/**/KanataM6SnapshotOwner.java'
+      - 'android/app/build.gradle'
       - 'android/app/src/**/KanataP7OrdinaryEnrollmentFenceTest.java'
       - 'android/app/src/main/java/**/KanataDurable*.java'
       - 'android/app/src/main/java/**/KanataP7SettingsStorageRoute.java'
