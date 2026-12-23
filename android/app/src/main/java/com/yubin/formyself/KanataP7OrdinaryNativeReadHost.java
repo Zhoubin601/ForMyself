@@ -30,6 +30,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     // Only the worker touches the authenticated connection.
     private KanataDurableTxControl.OrdinaryEnrollmentReadSession session;
     private KanataDurableTxControl.MigratedConversationSession migratedSession;
+    private KanataDurableTxControl.RotatedConversationSession rotatedSession;
     private final boolean migrated;
     private final long sqliteEpoch, writerEpoch;
     // Main-thread only.
@@ -74,12 +75,17 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                         boolean opened = false;
                         try {
                             if (live.get()) {
-                                if (migrated) migratedSession = KanataDurableTxControl.openMigratedConversationSession(
-                                        context, testAssets, owned, sqliteEpoch, writerEpoch, live::get);
+                                if (migrated) {
+                                    if (KanataDurableTxControl.isFinalizedMigratedRotationRehearsal(context, testAssets))
+                                        rotatedSession = KanataDurableTxControl.openRotatedConversationSession(
+                                                context, testAssets, owned, sqliteEpoch, writerEpoch, live::get);
+                                    else migratedSession = KanataDurableTxControl.openMigratedConversationSession(
+                                            context, testAssets, owned, sqliteEpoch, writerEpoch, live::get);
+                                }
                                 else session = KanataDurableTxControl.openOrdinaryEnrollmentReadSession(
                                         context, testAssets, owned);
                             }
-                            opened = live.get() && (migrated ? migratedSession != null : session != null);
+                            opened = live.get() && (migrated ? migratedSession != null || rotatedSession != null : session != null);
                         } catch (Exception | LinkageError refused) {
                             opened = false;
                         } finally {
@@ -119,9 +125,10 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
             Map<String, Object> value = null;
             try {
                 if (live.get() && !result.isCancelled()) {
-                    if (migrated && migratedSession != null) {
+                    if (migrated && (migratedSession != null || rotatedSession != null)) {
                         @SuppressWarnings("unchecked")
-                        Map<String, Object> read = (Map<String, Object>) migratedSession.execute(request, null);
+                        Map<String, Object> read = (Map<String, Object>) (rotatedSession != null ?
+                                rotatedSession.execute(request, null) : migratedSession.execute(request, null));
                         value = read;
                     } else if (!migrated && session != null) value = session.read(request);
                 }
@@ -150,8 +157,9 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
         worker.execute(() -> {
             KanataP7NativeTurnWrite.Receipt value = null;
             try {
-                if (live.get() && migratedSession != null && !result.isCancelled())
-                    value = (KanataP7NativeTurnWrite.Receipt) migratedSession.execute(null, turn);
+                if (live.get() && (migratedSession != null || rotatedSession != null) && !result.isCancelled())
+                    value = (KanataP7NativeTurnWrite.Receipt) (rotatedSession != null ?
+                            rotatedSession.execute(null, turn) : migratedSession.execute(null, turn));
             } catch (Exception | LinkageError refused) { releaseWorkerSession(); }
             var answer = value;
             main.post(() -> {
@@ -166,6 +174,10 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     }
 
     private void releaseWorkerSession() {
+        var rotatedPrevious = rotatedSession; rotatedSession = null;
+        if (rotatedPrevious != null) {
+            try { rotatedPrevious.close(); } catch (RuntimeException refused) { closeFailed.set(true); }
+        }
         var migratedPrevious = migratedSession; migratedSession = null;
         if (migratedPrevious != null) {
             try { migratedPrevious.close(); } catch (RuntimeException refused) { closeFailed.set(true); }

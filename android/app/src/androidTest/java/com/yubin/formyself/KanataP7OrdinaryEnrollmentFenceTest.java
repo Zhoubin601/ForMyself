@@ -816,6 +816,86 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         } finally { java.util.Arrays.fill(old, '\0'); java.util.Arrays.fill(next, '\0'); }
     }
 
+    private static final String ROTATED_SESSION_MESSAGE = "ordinary-rotation-resumed-session-message";
+    private static final String ROTATED_SESSION_TEXT = "改密完成后恢复业务写入";
+
+    @Test public void legacyMigratedRotationResumedSession() throws Exception {
+        var context = requireDisposableOrdinaryContext();
+        var assets = InstrumentationRegistry.getInstrumentation().getContext();
+        assertNotEquals(Integer.parseInt(InstrumentationRegistry.getArguments().getString("p7PriorFixturePid")), Process.myPid());
+        boolean rollback = "true".equals(InstrumentationRegistry.getArguments().getString("p7MigratedRotationRollback"));
+        boolean writing = "true".equals(InstrumentationRegistry.getArguments().getString("p7RotatedSessionWrite"));
+        String password = rollback ? "字🙂-test-only" : "轮换🙂-next-only";
+        String wrong = rollback ? "轮换🙂-next-only" : "字🙂-test-only";
+        var root = KanataDurableTxControl.defaultControlRoot(context);
+        var before = KanataDurableTxControl.probe(context, root, null, null);
+        assertEquals("P7_MIGRATED_ROTATION_FINALIZED_VETO", before.reasonCode);
+        assertEquals(rollback ? KanataDurableTxControl.DIR_PREVIOUS : KanataDurableTxControl.DIR_TARGET, before.headRecord.decisionDirection);
+        var chosen = rollback ? before.headRecord.previousGeneration : before.headRecord.targetGeneration;
+        var unchosen = rollback ? before.headRecord.targetGeneration : before.headRecord.previousGeneration;
+        var chosenDb = KanataDurableTxControl.generationDbFile(root, chosen.generationId);
+        var unchosenDb = KanataDurableTxControl.generationDbFile(root, unchosen.generationId);
+        String unchosenHash = KanataDurableTxControl.sha256FileHex(unchosenDb);
+        byte[] oldLegacy = java.nio.file.Files.readAllBytes(context.getFilesDir().toPath().resolve("formyself/kanata-v1.enc"));
+        org.json.JSONObject fixture;
+        try (var in = assets.getAssets().open("kanata-p7-migrated-chat-fixture.json")) {
+            fixture = new org.json.JSONObject(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        }
+        var scope = fixtureRead(fixture);
+        var turn = new KanataP7NativeTurnWrite.Turn(fixture.getString("worldId"), fixture.getString("conversationId"),
+                fixture.getLong("conversationRevision"), fixture.getString("senderId"), fixture.getString("senderName"),
+                ROTATED_SESSION_MESSAGE, 1, false, ROTATED_SESSION_TEXT,
+                "ordinary-rotation-resumed-turn", System.currentTimeMillis(), null, null, null);
+        try (var ui = androidx.test.core.app.ActivityScenario.launch(MainActivity.class)) {
+            long[] epochs = closeBothOrdinaryWriters();
+            var ref = new java.util.concurrent.atomic.AtomicReference<KanataP7OrdinaryNativeReadHost>();
+            ui.onActivity(activity -> {
+                try { ref.set(new KanataP7OrdinaryNativeReadHost(activity, assets, true, epochs[0], epochs[1])); }
+                catch (Exception failure) { throw new AssertionError(failure); }
+            });
+            var host = ref.get();
+            assertNull(nativeConversation(ui, host, scope));
+            assertNull(nativeMigratedWrite(ui, host, turn));
+            assertFalse(nativeAuth(ui, host, wrong));
+            assertTrue(nativeAuth(ui, host, password));
+            var initial = nativeConversation(ui, host, scope);
+            assertMigratedSessionMessage(initial);
+            if (writing) {
+                assertFalse(migratedRows(initial).stream().anyMatch(row -> ROTATED_SESSION_MESSAGE.equals(row.get("id"))));
+                var receipt = nativeMigratedWrite(ui, host, turn);
+                assertNotNull(receipt);
+                assertEquals(ROTATED_SESSION_MESSAGE, receipt.sourceId());
+            }
+            var reply = nativeConversation(ui, host, scope);
+            assertMigratedSessionMessage(reply);
+            assertEquals(1L, migratedRows(reply).stream().filter(row -> ROTATED_SESSION_MESSAGE.equals(row.get("id"))
+                    && ROTATED_SESSION_TEXT.equals(row.get("text"))).count());
+            ui.moveToState(androidx.lifecycle.Lifecycle.State.STARTED);
+            host.awaitDrained(60, java.util.concurrent.TimeUnit.SECONDS);
+            ui.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED);
+            assertNull(nativeConversation(ui, host, scope));
+            assertNull(nativeMigratedWrite(ui, host, turn));
+            ui.onActivity(activity -> {
+                try { ref.set(new KanataP7OrdinaryNativeReadHost(activity, assets, true, epochs[0], epochs[1])); }
+                catch (Exception failure) { throw new AssertionError(failure); }
+            });
+            assertTrue(nativeAuth(ui, ref.get(), password));
+            assertEquals(reply, nativeConversation(ui, ref.get(), scope));
+            ui.onActivity(activity -> ref.get().close());
+            ref.get().awaitDrained(60, java.util.concurrent.TimeUnit.SECONDS);
+        }
+        var after = KanataDurableTxControl.probe(context, root, null, null);
+        assertTrue(after.blocked);
+        assertEquals("P7_MIGRATED_ROTATION_FINALIZED_VETO", after.reasonCode);
+        assertEquals(before.headRecord.recordDigest, after.headRecord.recordDigest);
+        assertNotEquals(chosen.dbSha256Hex, KanataDurableTxControl.sha256FileHex(chosenDb));
+        assertEquals(unchosenHash, KanataDurableTxControl.sha256FileHex(unchosenDb));
+        assertArrayEquals(oldLegacy, java.nio.file.Files.readAllBytes(context.getFilesDir().toPath().resolve("formyself/kanata-v1.enc")));
+        assertThrows(KanataDurableTxControl.TxControlException.class,
+                () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        reportPhase(writing ? "ordinaryRotatedSessionWrittenPid" : "ordinaryRotatedSessionColdPid");
+    }
+
     private static String legacyFixtureSha(byte[] raw) throws Exception {
         byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(raw);
         StringBuilder text = new StringBuilder(64);

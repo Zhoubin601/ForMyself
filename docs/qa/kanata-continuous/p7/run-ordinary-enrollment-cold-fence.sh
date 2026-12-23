@@ -186,4 +186,15 @@ fi
         [[ "$next_pid" =~ ^[1-9][0-9]*$ && "$next_pid" != "$prior_pid" ]]
         prior_pid="$next_pid"
     done
+    for resume in write cold; do
+        flag=false
+        marker=ordinaryRotatedSessionColdPid
+        if [[ "$resume" == write ]]; then flag=true; marker=ordinaryRotatedSessionWrittenPid; fi
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        run_case legacyMigratedRotationResumedSession "$results/legacy-rotated-session-$scenario-$resume.txt" -e p7PriorFixturePid "$prior_pid" -e p7MigratedRotationRollback "$rollback" -e p7RotatedSessionWrite "$flag"
+        resumed_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: $marker=\\([0-9][0-9]*\\)$/\\1/p" "$results/legacy-rotated-session-$scenario-$resume.txt")"
+        [[ "$resumed_pid" =~ ^[1-9][0-9]*$ && "$resumed_pid" != "$prior_pid" ]]
+        prior_pid="$resumed_pid"
+    done
 done

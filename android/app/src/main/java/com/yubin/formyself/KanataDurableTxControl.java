@@ -2793,6 +2793,11 @@ public final class KanataDurableTxControl {
     // never by scanning records or trusting the mutable current HEAD.
     private static MigratedRotationStage readMigratedRotationStageLocked(Context context, File root,
             InstallationRegistry install, KeyBackend keys) throws Exception {
+        return readMigratedRotationStageLocked(context, root, install, keys, null);
+    }
+
+    private static MigratedRotationStage readMigratedRotationStageLocked(Context context, File root,
+            InstallationRegistry install, KeyBackend keys, ControlRecord observed) throws Exception {
         if (install == null || !(defaultHmacAlias(context) + LEGACY_MIGRATION_SUFFIX).equals(install.hmacKeyAlias)
                 || !(defaultAeadAlias(context) + LEGACY_MIGRATION_SUFFIX).equals(install.aeadKeyAlias))
             throw new IOException("P7_MIGRATED_ROTATION_IDENTITY");
@@ -2835,11 +2840,20 @@ public final class KanataDurableTxControl {
                 || !previous.schemaFingerprint.equals(target.schemaFingerprint) || !previous.cipherProfile.equals(target.cipherProfile)
                 || !previous.kekBindingDomain.equals(target.kekBindingDomain))
             throw new IOException("P7_MIGRATED_ROTATION_STAGE_REGISTRATION");
-        KanataP7FirstGenerationStage.verifySealedMaterial(root, previous);
-        KanataP7FirstGenerationStage.verifySealedMaterial(root, target);
         String digest = sha256Hex(preparedBytes);
-        return new MigratedRotationStage(genesis, previous, target, intent, digest, frameDigest,
+        var stage = new MigratedRotationStage(genesis, previous, target, intent, digest, frameDigest,
                 "txn-native-migrated-" + digest.substring(0, 32), version);
+        if (lstatMode(new File(root, MIGRATED_ROTATION_RESUMED)) == 0) {
+            KanataP7FirstGenerationStage.verifySealedMaterial(root, previous);
+            KanataP7FirstGenerationStage.verifySealedMaterial(root, target);
+        } else {
+            if (observed == null || !MIGRATED_ROTATION_FINALIZED_REASON.equals(migratedRotationRecordReason(stage, observed, install)))
+                throw new IOException("P7_MIGRATED_ROTATION_RESUME_STATE");
+            verifyMigratedRotationResumedLocked(context, root, install, stage, observed, keys);
+            KanataP7FirstGenerationStage.verifySealedMaterial(root,
+                    DIR_TARGET.equals(observed.decisionDirection) ? previous : target);
+        }
+        return stage;
     }
 
     private static String migratedRotationRecordReason(MigratedRotationStage stage, ControlRecord head,
@@ -3063,6 +3077,259 @@ public final class KanataDurableTxControl {
                         head, STATE_FINALIZED, DIR_TARGET, targetFence);
                 return head;
             } finally { Arrays.fill(plaintext, (byte) 0); }
+        }
+    }
+
+    private static final String MIGRATED_ROTATION_RESUMED = "ordinary-migrated-rotation-resumed.v1";
+    private static final String MIGRATED_ROTATION_RESUME_PURPOSE = "ordinary-migrated-rotation-resumed";
+
+    private static GenerationRegistration migratedRotationChosen(MigratedRotationStage stage, ControlRecord head) {
+        return DIR_TARGET.equals(head.decisionDirection) ? stage.target : stage.previous;
+    }
+
+    private static JSONObject migratedRotationResumeBody(Context context, File root, MigratedRotationStage stage,
+            ControlRecord head) throws Exception {
+        var reg = migratedRotationChosen(stage, head);
+        var db = P7CredentialFilePin.capture(generationDbFile(root, reg.generationId));
+        var env = P7CredentialFilePin.capture(generationEnvelopeFile(root, reg.generationId));
+        var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
+        var slots = prefs.getAll();
+        String auth = KanataP7PersistedAuthProbe.stableSlotFromSnapshot(slots);
+        if (!KanataP7PersistedAuthProbe.isCanonicalNativeVerifier(auth)) throw new IOException("P7_ROTATED_SESSION_AUTH");
+        return new JSONObject().put("format", 1).put("head", head.recordDigest).put("installation", head.installationId)
+                .put("prepared", stage.preparedDigest).put("generation", reg.generationId).put("direction", head.decisionDirection)
+                .put("version", stage.version).put("auth", KanataP7LegacyMigrationCandidate.authDigest(auth))
+                .put("vault", migratedVaultDigest(slots)).put("dbDevice", db.device).put("dbInode", db.inode)
+                .put("envDevice", env.device).put("envInode", env.inode);
+    }
+
+    private static void verifyMigratedRotationResumedLocked(Context context, File root, InstallationRegistry install,
+            MigratedRotationStage stage, ControlRecord head, KeyBackend keys) throws Exception {
+        if (!STATE_FINALIZED.equals(head.state)) throw new IOException("P7_ROTATED_SESSION_STATE");
+        verifyOrdinaryActiveImmutableMaterial(root, migratedRotationChosen(stage, head));
+        File file = new File(root, MIGRATED_ROTATION_RESUMED);
+        P7CredentialFilePin.capture(file);
+        var body = verifyAuthenticatedEnvelopeBytes(readBoundedFile(file, 4096), keys, FaultInjector.NONE,
+                install.hmacKeyAlias, install.installationId, MIGRATED_ROTATION_RESUME_PURPOSE);
+        if (!migratedRotationResumeBody(context, root, stage, head).toString().equals(body.toString()))
+            throw new IOException("P7_ROTATED_SESSION_BINDING");
+    }
+
+    private static void requireChosenCredentials(Context context, Context testAssets, File root,
+            MigratedRotationStage stage, ControlRecord head, InstallationRegistry install, KeyBackend keys,
+            char[] password) throws Exception {
+        var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
+        var slots = prefs.getAll();
+        String verifier = KanataP7PersistedAuthProbe.stableSlotFromSnapshot(slots);
+        if (!KanataP7PersistedAuthProbe.verifyValue(verifier, password)
+                || !KanataP7PreviousVaultReplayProbe.decryptsOrdinaryRehearsalSlots(context, testAssets, password))
+            throw new IOException("P7_ROTATED_SESSION_AUTH");
+        if (DIR_PREVIOUS.equals(head.decisionDirection)) {
+            if (!stage.intent.getString("authDigest").equals(KanataP7LegacyMigrationCandidate.authDigest(verifier))
+                    || !stage.intent.getString("vaultDigest").equals(migratedVaultDigest(slots)))
+                throw new IOException("P7_ROTATED_SESSION_CREDENTIAL_CHANGED");
+            return;
+        }
+        byte[] frameBytes = readBoundedFile(new File(root, MIGRATED_ROTATION_FRAME), MAX_CONTROL_FILE_BYTES);
+        if (!stage.frameDigest.equals(sha256Hex(frameBytes))) throw new IOException("P7_ROTATED_SESSION_FRAME");
+        var frame = new JSONObject(new String(frameBytes, StandardCharsets.US_ASCII));
+        byte[] plaintext = keys.aeadDecrypt(install.aeadKeyAlias, Base64.decode(frame.getString("iv"), Base64.NO_WRAP),
+                Base64.decode(frame.getString("ciphertext"), Base64.NO_WRAP),
+                migratedRotationAad(install.installationId, stage.genesis.recordDigest, stage.target.generationId));
+        try {
+            var candidate = new JSONObject(new String(plaintext, StandardCharsets.UTF_8));
+            if (candidate.length() != 3 || !verifier.equals(candidate.getString("verifier"))
+                    || (candidate.isNull("records") ? slots.containsKey("my_password_vault_encrypted")
+                        : !candidate.getString("records").equals(slots.get("my_password_vault_encrypted")))
+                    || (candidate.isNull("categories") ? slots.containsKey("my_password_vault_categories_encrypted")
+                        : !candidate.getString("categories").equals(slots.get("my_password_vault_categories_encrypted"))))
+                throw new IOException("P7_ROTATED_SESSION_CREDENTIAL_CHANGED");
+        } finally { Arrays.fill(plaintext, (byte) 0); }
+    }
+
+    static boolean isFinalizedMigratedRotationRehearsal(Context context, Context testAssets) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
+        var state = probe(context, defaultControlRoot(context), AndroidKeyStoreBackend.INSTANCE, FaultInjector.NONE);
+        return state.blocked && MIGRATED_ROTATION_FINALIZED_REASON.equals(state.reasonCode);
+    }
+
+    static final class RotatedConversationSession implements AutoCloseable {
+        private final Context context;
+        private final File root;
+        private final String verifier, vault, installation, headDigest, stageDigest, markerDigest;
+        private final long sqliteEpoch, writerEpoch, lockDev, lockIno, version;
+        private final GenerationRegistration reg;
+        private final byte[] rawKey;
+        private final JSONObject catalog;
+        private final java.util.function.BooleanSupplier foreground;
+        private final Thread worker = Thread.currentThread();
+        private boolean closed;
+
+        private RotatedConversationSession(Context context, File root, String verifier, String vault,
+                AuthoritativeState state, MigratedRotationStage stage, StableControlLock lock, long sqliteEpoch, long writerEpoch,
+                byte[] rawKey, JSONObject catalog, String markerDigest, java.util.function.BooleanSupplier foreground) {
+            this.context = context; this.root = root; this.verifier = verifier; this.vault = vault;
+            installation = state.installation.installationId; headDigest = state.headRecord.recordDigest;
+            stageDigest = stage.preparedDigest; this.markerDigest = markerDigest; this.sqliteEpoch = sqliteEpoch;
+            this.writerEpoch = writerEpoch; lockDev = lock.dev; lockIno = lock.ino; version = stage.version;
+            reg = migratedRotationChosen(stage, state.headRecord); this.rawKey = rawKey; this.catalog = catalog;
+            this.foreground = foreground;
+        }
+
+        private void current(StableControlLock lock) throws Exception {
+            requireMigrationFence(context, root, lock, sqliteEpoch, writerEpoch, verifier,
+                    () -> { if (closed || Thread.currentThread() != worker || !foreground.getAsBoolean()) throw new IllegalStateException(); });
+            var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
+            if (lock.dev != lockDev || lock.ino != lockIno || !vault.equals(migratedVaultDigest(prefs.getAll()))
+                    || !markerDigest.equals(sha256Hex(readBoundedFile(new File(root, MIGRATED_ROTATION_RESUMED), 4096))))
+                throw new IOException("P7_ROTATED_SESSION_REVOKED");
+        }
+
+        Object execute(KanataP7NativeChatCommand.Request read, KanataP7NativeTurnWrite.Turn turn) throws Exception {
+            if (closed || Thread.currentThread() != worker || (read == null) == (turn == null))
+                throw new IOException("P7_ROTATED_SESSION_REVOKED");
+            try (var lock = acquireExistingControlLock(root)) {
+                current(lock);
+                var keys = AndroidKeyStoreBackend.INSTANCE;
+                var state = probeLocked(context, root, keys, FaultInjector.NONE);
+                if (!state.blocked || !MIGRATED_ROTATION_FINALIZED_REASON.equals(state.reasonCode)
+                        || state.installation == null || state.headRecord == null
+                        || !installation.equals(state.installation.installationId) || !headDigest.equals(state.headRecord.recordDigest)
+                        || !reg.generationId.equals(state.headRecord.activeGenerationId)
+                        || !stageDigest.equals(readMigratedRotationStageLocked(context, root, state.installation, keys,
+                                state.headRecord).preparedDigest))
+                    throw new IOException("P7_ROTATED_SESSION_REVOKED");
+                var headBytes = sha256Hex(readBoundedFile(new File(root, HEAD_FILE_NAME), MAX_CONTROL_FILE_BYTES));
+                var installBytes = sha256Hex(readBoundedFile(new File(root, INSTALLATION_FILE_NAME), MAX_CONTROL_FILE_BYTES));
+                var intentBytes = sha256Hex(readBoundedFile(new File(root, MIGRATED_ROTATION_INTENT), 4096));
+                var frameBytes = sha256Hex(readBoundedFile(new File(root, MIGRATED_ROTATION_FRAME), MAX_CONTROL_FILE_BYTES));
+                File file = generationDbFile(root, reg.generationId), env = generationEnvelopeFile(root, reg.generationId);
+                var dbPin = P7CredentialFilePin.capture(file);
+                var envPin = P7CredentialFilePin.capture(env);
+                boolean writing = turn != null;
+                if (writing) KanataP7NativeTurnWrite.validate(turn);
+                int flags = (writing ? net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READWRITE
+                        : net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY)
+                        | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
+                Object result;
+                try (var db = net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(file.getPath(), rawKey, null,
+                        flags, (unused, error) -> {}, null)) {
+                    if (db.isReadOnly() == writing) throw new IOException("P7_ROTATED_SESSION_DB");
+                    if (writing) db.setForeignKeyConstraintsEnabled(true);
+                    verifyMigratedLiveDataset(db, reg.datasetIdentity, version);
+                    KanataP7NativeTurnWrite.Guard guard = () -> {
+                        current(lock);
+                        if (!db.isOpen() || !sameOrdinaryFileIdentity(dbPin, P7CredentialFilePin.capture(file))
+                                || !envPin.equals(P7CredentialFilePin.capture(env))
+                                || !reg.envelopeSha256Hex.equals(sha256FileHex(env))
+                                || !headBytes.equals(sha256Hex(readBoundedFile(new File(root, HEAD_FILE_NAME), MAX_CONTROL_FILE_BYTES)))
+                                || !installBytes.equals(sha256Hex(readBoundedFile(new File(root, INSTALLATION_FILE_NAME), MAX_CONTROL_FILE_BYTES)))
+                                || !stageDigest.equals(sha256Hex(readBoundedFile(new File(root, MIGRATED_ROTATION_PREPARED), MAX_CONTROL_FILE_BYTES)))
+                                || !intentBytes.equals(sha256Hex(readBoundedFile(new File(root, MIGRATED_ROTATION_INTENT), 4096)))
+                                || !frameBytes.equals(sha256Hex(readBoundedFile(new File(root, MIGRATED_ROTATION_FRAME), MAX_CONTROL_FILE_BYTES))))
+                            throw new IOException("P7_ROTATED_SESSION_REVOKED");
+                    };
+                    guard.check();
+                    if (!writing) { result = KanataP7NativeConversationQuery.read(db, catalog, read); guard.check(); }
+                    else {
+                        try (var mode = db.rawQuery("PRAGMA journal_mode", new Object[0])) {
+                            if (!mode.moveToFirst() || !"delete".equalsIgnoreCase(mode.getString(0)) || mode.moveToNext())
+                                throw new IOException("P7_ROTATED_SESSION_JOURNAL");
+                        }
+                        db.beginTransactionNonExclusive();
+                        try {
+                            result = KanataP7NativeTurnWrite.save(KanataP7NativeTurnSqlTransaction.bind(db, catalog), guard, turn);
+                            guard.check();
+                            db.setTransactionSuccessful();
+                        } finally { db.endTransaction(); }
+                    }
+                }
+                current(lock);
+                var after = probeLocked(context, root, keys, FaultInjector.NONE);
+                if (!MIGRATED_ROTATION_FINALIZED_REASON.equals(after.reasonCode) || after.headRecord == null
+                        || !headDigest.equals(after.headRecord.recordDigest)) throw new IOException("P7_ROTATED_SESSION_POST_OPERATION");
+                return result;
+            } catch (Exception | LinkageError refused) { close(); throw refused; }
+        }
+
+        @Override public void close() {
+            if (Thread.currentThread() != worker) throw new IllegalStateException("P7_ROTATED_SESSION_WORKER");
+            if (closed) return;
+            closed = true; Arrays.fill(rawKey, (byte) 0);
+        }
+    }
+
+    // Activate only the already finalized chosen generation, after actual native
+    // authentication and SQLCipher readback. Old source and unchosen generation
+    // remain immutable. No ordinary production dispatch is granted.
+    static RotatedConversationSession openRotatedConversationSession(Context context, Context testAssets,
+            char[] password, long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier foreground) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper() || foreground == null
+                || !foreground.getAsBoolean()) return null;
+        File root = defaultControlRoot(context).getCanonicalFile();
+        var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
+        String verifier = KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
+        if (!KanataP7PersistedAuthProbe.verifyValue(verifier, password)) return null;
+        var keys = AndroidKeyStoreBackend.INSTANCE;
+        byte[] kek = null, dek = null, raw = null;
+        boolean transferred = false;
+        try (var lock = acquireExistingControlLock(root)) {
+            Runnable current = () -> { if (!foreground.getAsBoolean()) throw new IllegalStateException("P7_ROTATED_SESSION_REVOKED"); };
+            requireMigrationFence(context, root, lock, sqliteEpoch, writerEpoch, verifier, current);
+            var state = probeLocked(context, root, keys, FaultInjector.NONE);
+            if (!state.blocked || !MIGRATED_ROTATION_FINALIZED_REASON.equals(state.reasonCode)
+                    || state.installation == null || state.headRecord == null) return null;
+            var stage = readMigratedRotationStageLocked(context, root, state.installation, keys, state.headRecord);
+            var head = state.headRecord;
+            var install = state.installation;
+            var reg = migratedRotationChosen(stage, head);
+            requireChosenCredentials(context, testAssets, root, stage, head, install, keys, password);
+            var vault = migratedVaultDigest(prefs.getAll());
+            var header = KanataKeyEnvelope.readHeader(new android.util.AtomicFile(generationEnvelopeFile(root, reg.generationId)));
+            kek = KanataP7NativeCredentialKdf.derive(password, header.getString("salt"));
+            dek = KanataKeyEnvelope.unwrap(kek, header);
+            raw = KanataKeyEnvelope.rawSqlCipherKey(dek);
+            System.loadLibrary("sqlcipher");
+            try (var db = net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(generationDbFile(root, reg.generationId).getPath(),
+                    raw, null, net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY
+                            | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS, (unused, error) -> {}, null)) {
+                if (!db.isReadOnly()) return null;
+                verifyMigratedLiveDataset(db, reg.datasetIdentity, stage.version);
+            }
+            File marker = new File(root, MIGRATED_ROTATION_RESUMED);
+            if (lstatMode(marker) == 0) {
+                var body = migratedRotationResumeBody(context, root, stage, head);
+                var fence = new FaultInjector() {
+                    @Override public void beforeRename(String label) throws IOException {
+                        if (!"p7-migrated-rotation-resumed".equals(label)) return;
+                        try {
+                            requireMigrationFence(context, root, lock, sqliteEpoch, writerEpoch, verifier, current);
+                            var again = probeLocked(context, root, keys, FaultInjector.NONE);
+                            if (again.headRecord == null || !head.recordDigest.equals(again.headRecord.recordDigest)
+                                    || !body.toString().equals(migratedRotationResumeBody(context, root, stage, head).toString())
+                                    || lstatMode(marker) != 0) throw new IOException("P7_ROTATED_SESSION_CHANGED");
+                            KanataP7FirstGenerationStage.verifySealedMaterial(root, reg);
+                        } catch (Exception refused) { throw new IOException("P7_ROTATED_SESSION_CHANGED", refused); }
+                    }
+                };
+                writeAtomicDurableVerified(marker, buildAuthenticatedEnvelope(keys, fence, install.hmacKeyAlias,
+                        install.installationId, MIGRATED_ROTATION_RESUME_PURPOSE, body), "p7-migrated-rotation-resumed", fence);
+            }
+            verifyMigratedRotationResumedLocked(context, root, install, stage, head, keys);
+            requireMigrationFence(context, root, lock, sqliteEpoch, writerEpoch, verifier, current);
+            JSONObject catalog;
+            try (var input = context.getAssets().open("kanata-sqlite-catalog.json")) {
+                catalog = new JSONObject(new String(input.readAllBytes(), StandardCharsets.UTF_8));
+            }
+            var session = new RotatedConversationSession(context, root, verifier, vault, state, stage, lock, sqliteEpoch,
+                    writerEpoch, raw, catalog, sha256Hex(readBoundedFile(marker, 4096)), foreground);
+            transferred = true;
+            return session;
+        } finally {
+            if (kek != null) Arrays.fill(kek, (byte) 0);
+            if (dek != null) Arrays.fill(dek, (byte) 0);
+            if (!transferred && raw != null) Arrays.fill(raw, (byte) 0);
         }
     }
 
@@ -5900,7 +6167,7 @@ public final class KanataDurableTxControl {
             try {
                 if (!legacy.clean) throw new IOException("P7_LEGACY_MIGRATION_INVENTORY");
                 if (MIGRATED_ROTATION_KIND.equals(headRecord.kind)) {
-                    var stage = readMigratedRotationStageLocked(context, controlRoot, installation, kb);
+                    var stage = readMigratedRotationStageLocked(context, controlRoot, installation, kb, headRecord);
                     String reason = migratedRotationRecordReason(stage, headRecord, installation);
                     return new AuthoritativeState(true, true, "BLOCKED_ORDINARY_MIGRATED_ROTATION",
                             reason, installation, headRecord, legacy);
