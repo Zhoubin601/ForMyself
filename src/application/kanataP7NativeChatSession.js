@@ -11,7 +11,7 @@ const unconfirmed = () => new Error('P7_NATIVE_CHAT_SEND_UNCONFIRMED')
 const CHAT = 'chat'
 
 /** @typedef {{state: 'READY', lease: string, revision: number}} LiveSession */
-/** @typedef {{type: 'readConversation', worldId: string, conversationId: string} | {type: 'sendMessage', worldId: string, conversationId: string, text: string}} ChatCommand */
+/** @typedef {{type: 'readConversation', worldId: string, conversationId: string} | {type: 'sendMessage', worldId: string, conversationId: string, text: string} | {type: 'listWorlds', cursor?: string} | {type: 'listConversations', worldId: string, cursor?: string}} ChatCommand */
 /** @typedef {{adopt(): Promise<unknown>, execute(input: {session: LiveSession, command: ChatCommand}): Promise<unknown>}} NativeChatTransport */
 
 /** @param {unknown} data @param {string} keys @returns {data is Record<string, unknown>} */
@@ -33,6 +33,16 @@ const isReady = data => exact(data, 'lease,revision,state') && data.state === 'R
 
 /** @param {unknown} request @returns {ChatCommand} */
 function toCommand(request) {
+  if (exact(request, 'type') || exact(request, 'cursor,type')) {
+    if (request.type !== 'listWorlds' || ('cursor' in request && !bounded(request.cursor, 128))) throw unavailable()
+    return { type: 'listWorlds', ...(typeof request.cursor === 'string' && { cursor: request.cursor }) }
+  }
+  if (exact(request, 'type,worldId') || exact(request, 'cursor,type,worldId')) {
+    if (request.type !== 'listConversations' || !bounded(request.worldId, 128)
+      || ('cursor' in request && !bounded(request.cursor, 128))) throw unavailable()
+    return { type: 'listConversations', worldId: request.worldId,
+      ...(typeof request.cursor === 'string' && { cursor: request.cursor }) }
+  }
   if (!exact(request, 'conversationId,type,worldId') && !exact(request, 'conversationId,text,type,worldId')) throw unavailable()
   if (!bounded(request.worldId, 128) || !bounded(request.conversationId, 128)) throw unavailable()
   if (request.type === 'readConversation' && exact(request, 'conversationId,type,worldId')) {
@@ -46,6 +56,22 @@ function toCommand(request) {
 
 /** @param {ChatCommand} command @param {unknown} data */
 function resultForCommand(command, data) {
+  if (command.type === 'listWorlds' || command.type === 'listConversations') {
+    const worlds = command.type === 'listWorlds'
+    const paged = exact(data, worlds ? 'cursor,entries' : 'cursor,entries,worldId')
+    if ((!paged && !exact(data, worlds ? 'entries' : 'entries,worldId'))
+      || (!worlds && data.worldId !== command.worldId)
+      || !Array.isArray(data.entries) || data.entries.length > 50) throw unavailable()
+    const seen = new Set()
+    const entries = data.entries.map(row => {
+      if (!exact(row, 'id,title') || !bounded(row.id, 128) || typeof row.title !== 'string'
+        || row.title.length > 512 || seen.has(row.id) || row.id === command.cursor) throw unavailable()
+      seen.add(row.id)
+      return { id: row.id, title: row.title }
+    })
+    if (paged && (entries.length !== 50 || !bounded(data.cursor, 128) || entries[49].id !== data.cursor)) throw unavailable()
+    return { entries, ...(!worlds && { worldId: command.worldId }), ...(paged && { cursor: data.cursor }) }
+  }
   if (command.type === 'sendMessage') {
     if (!exact(data, 'conversationId,messageId,worldId') || data.worldId !== command.worldId
       || data.conversationId !== command.conversationId || !bounded(data.messageId, 128)) throw unavailable()

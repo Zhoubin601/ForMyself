@@ -33,6 +33,21 @@ public final class KanataP7NativeChatCommandTest {
         assertInvalid(Map.of("type", "listEverything", "worldId", "w", "conversationId", "c"));
     }
 
+    @Test public void directoryCommandsAcceptOnlyScopedBoundedCursor() {
+        var worlds = KanataP7NativeChatCommand.parse(Map.of("type", "listWorlds"));
+        assertEquals(KanataP7NativeChatCommand.Kind.LIST_WORLDS, worlds.kind());
+        assertNull(worlds.worldId());
+        assertNull(worlds.cursor());
+        var next = KanataP7NativeChatCommand.parse(Map.of("type", "listConversations", "worldId", "w", "cursor", "c"));
+        assertEquals(KanataP7NativeChatCommand.Kind.LIST_CONVERSATIONS, next.kind());
+        assertEquals("w", next.worldId());
+        assertEquals("c", next.cursor());
+        assertInvalid(Map.of("type", "listWorlds", "worldId", "w"));
+        assertInvalid(Map.of("type", "listConversations", "cursor", "c"));
+        assertInvalid(Map.of("type", "listWorlds", "cursor", ""));
+        assertInvalid(Map.of("type", "listConversations", "worldId", "w", "limit", 1000));
+    }
+
     private static void assertInvalid(Map<?, ?> input) {
         assertEquals("P7_NATIVE_CHAT_COMMAND_INVALID", assertThrows(IllegalArgumentException.class,
                 () -> KanataP7NativeChatCommand.parse(input)).getMessage());

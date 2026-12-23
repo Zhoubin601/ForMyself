@@ -9,9 +9,12 @@ import java.util.Map;
  * This class does not register an entry point or execute SQL.
  */
 final class KanataP7NativeChatCommand {
-    enum Kind { READ_CONVERSATION, SEND_MESSAGE }
+    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS }
 
-    record Request(Kind kind, String worldId, String conversationId, String text) {
+    record Request(Kind kind, String worldId, String conversationId, String text, String cursor) {
+        Request(Kind kind, String worldId, String conversationId, String text) {
+            this(kind, worldId, conversationId, text, null);
+        }
         // Do not place stored chat scope or message content in incidental log output.
         @Override public String toString() {
             return "P7NativeChatRequest[" + kind + "]";
@@ -23,6 +26,16 @@ final class KanataP7NativeChatCommand {
     static Request parse(Map<?, ?> input) {
         if (input == null) throw invalid();
         Object type = input.get("type");
+        if ("listWorlds".equals(type) || "listConversations".equals(type)) {
+            boolean worlds = "listWorlds".equals(type);
+            boolean paged = input.containsKey("cursor");
+            var expected = worlds ? (paged ? java.util.Set.of("type", "cursor") : java.util.Set.of("type"))
+                    : (paged ? java.util.Set.of("type", "worldId", "cursor") : java.util.Set.of("type", "worldId"));
+            if (!input.keySet().equals(expected)) throw invalid();
+            String world = worlds ? null : requireText(input.get("worldId"), 128);
+            String cursor = paged ? requireText(input.get("cursor"), 128) : null;
+            return new Request(worlds ? Kind.LIST_WORLDS : Kind.LIST_CONVERSATIONS, world, null, null, cursor);
+        }
         if (!"readConversation".equals(type) && !"sendMessage".equals(type)) throw invalid();
         boolean read = "readConversation".equals(type);
         if (input.size() != (read ? 3 : 4)) throw invalid();

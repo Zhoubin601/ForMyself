@@ -71,6 +71,11 @@ add('query', 'business', eventProofQueries)
 add('query','business',taskSourceProofQueries)
 add('write', 'business', eventProofWrites)
 add('query', 'business', [...replyProofQueries,...messageSnapshotQueries,...messageDetailQueries])
+// Bounded native foreground directory projection; no wide world rules or private settings.
+add('query', 'business', [
+  "SELECT id,substr(name,1,256) AS title FROM worlds WHERE coalesce(archived,0)=0 AND id>? ORDER BY id LIMIT ?",
+  "SELECT c.id,c.world_id,substr(c.title,1,256) AS title FROM conversations c JOIN worlds w ON w.id=c.world_id WHERE c.world_id=? AND c.id>? AND coalesce(w.archived,0)=0 AND c.type IN ('private','group') ORDER BY c.id LIMIT ?",
+])
 add('write', 'business', [...replyProofWrites,...messageSnapshotWrites])
 add('query', 'business', [...Object.values(messageQueries), ...Object.values(conversationQueries), ...Object.values(dependentQueries),
   ...Object.values(deferredReplyQueries), ...historyArchiveQueries])

@@ -7,9 +7,61 @@ import java.util.ArrayList;
 
 /** Shared fixed-catalog projection. Caller owns native authentication and the pinned database. */
 final class KanataP7NativeConversationQuery {
+    private static final String WORLDS = "SELECT id,substr(name,1,256) AS title FROM worlds WHERE coalesce(archived,0)=0 AND id>? ORDER BY id LIMIT ?";
+    private static final String CONVERSATIONS = "SELECT c.id,c.world_id,substr(c.title,1,256) AS title FROM conversations c JOIN worlds w ON w.id=c.world_id WHERE c.world_id=? AND c.id>? AND coalesce(w.archived,0)=0 AND c.type IN ('private','group') ORDER BY c.id LIMIT ?";
     private KanataP7NativeConversationQuery() {}
+
+    private static String fingerprint(String sql) throws Exception {
+        var bytes = java.security.MessageDigest.getInstance("SHA-256").digest(sql.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var hex = new StringBuilder();
+        for (byte b : bytes) hex.append(Character.forDigit((b >>> 4) & 15, 16)).append(Character.forDigit(b & 15, 16));
+        return hex.toString();
+    }
+
+    private static Map<String, Object> directory(SQLiteDatabase db, JSONObject catalog,
+            KanataP7NativeChatCommand.Request request) throws Exception {
+        boolean worlds = request.kind() == KanataP7NativeChatCommand.Kind.LIST_WORLDS;
+        var input = new java.util.LinkedHashMap<String, Object>();
+        input.put("type", worlds ? "listWorlds" : "listConversations");
+        if (!worlds) input.put("worldId", request.worldId());
+        if (request.cursor() != null) input.put("cursor", request.cursor());
+        var checked = KanataP7NativeChatCommand.parse(input);
+        String sql = worlds ? WORLDS : CONVERSATIONS;
+        var entry = catalog.getJSONObject("statements").getJSONObject(fingerprint(sql));
+        String after = checked.cursor() == null ? "" : checked.cursor();
+        Object[] args = worlds ? new Object[]{after, 51} : new Object[]{checked.worldId(), after, 51};
+        if (!"business".equals(entry.getString("phase")) || !"query".equals(entry.getString("mode"))
+                || !sql.equals(entry.getString("sql")) || args.length != entry.getInt("arity"))
+            throw new IllegalStateException("P7_DIRECTORY_REFUSED");
+        var entries = new ArrayList<Map<String, Object>>();
+        var seen = new java.util.HashSet<String>();
+        boolean more = false;
+        try (var rows = db.rawQuery(sql, args)) {
+            while (rows.moveToNext()) {
+                String id = KanataP7NativeChatCommand.requireText(rows.getString(rows.getColumnIndexOrThrow("id")), 128);
+                String title = rows.getString(rows.getColumnIndexOrThrow("title"));
+                if (!seen.add(id) || id.equals(after)
+                        || (!worlds && !checked.worldId().equals(rows.getString(rows.getColumnIndexOrThrow("world_id"))))
+                        || (title != null && title.length() > 512)) throw new IllegalStateException("P7_DIRECTORY_REFUSED");
+                if (entries.size() == 50) {
+                    if (rows.moveToNext()) throw new IllegalStateException("P7_DIRECTORY_REFUSED");
+                    more = true;
+                    break;
+                }
+                entries.add(Map.of("id", id, "title", title == null ? "" : title));
+            }
+        }
+        var data = new java.util.LinkedHashMap<String, Object>();
+        if (!worlds) data.put("worldId", checked.worldId());
+        data.put("entries", java.util.List.copyOf(entries));
+        if (more) data.put("cursor", entries.get(entries.size() - 1).get("id"));
+        return Map.of("state", "OK", "data", Map.copyOf(data));
+    }
     static Map<String, Object> read(SQLiteDatabase readDb, JSONObject catalog,
             KanataP7NativeChatCommand.Request checked) throws Exception {
+        if (checked != null && (checked.kind() == KanataP7NativeChatCommand.Kind.LIST_WORLDS
+                || checked.kind() == KanataP7NativeChatCommand.Kind.LIST_CONVERSATIONS))
+            return directory(readDb, catalog, checked);
         if (checked == null || checked.kind() != KanataP7NativeChatCommand.Kind.READ_CONVERSATION)
             throw new IllegalArgumentException("P7_PREVIEW_REFUSED");
         checked = KanataP7NativeChatCommand.parse(Map.of("type", "readConversation",

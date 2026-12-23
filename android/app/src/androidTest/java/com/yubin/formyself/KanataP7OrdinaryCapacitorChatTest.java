@@ -148,6 +148,31 @@ public final class KanataP7OrdinaryCapacitorChatTest {
             var session = response.getJSONObject("value");
             assertEquals("READY", session.getString("state"));
             assertEquals(3, session.length());
+            var worlds = command(ui, session, new JSONObject().put("type", "listWorlds"));
+            assertTrue(worlds.getBoolean("ok"));
+            var worldRows = worlds.getJSONObject("value").getJSONObject("data").getJSONArray("entries");
+            boolean foundWorld = false;
+            for (int i = 0; i < worldRows.length(); i++) {
+                var row = worldRows.getJSONObject(i);
+                assertEquals(2, row.length());
+                if (world.equals(row.getString("id"))) foundWorld = true;
+            }
+            assertTrue(foundWorld);
+            var conversations = command(ui, session, new JSONObject().put("type", "listConversations").put("worldId", world));
+            assertTrue(conversations.getBoolean("ok"));
+            var data = conversations.getJSONObject("value").getJSONObject("data");
+            assertEquals(world, data.getString("worldId"));
+            var entries = data.getJSONArray("entries");
+            boolean foundConversation = false;
+            for (int i = 0; i < entries.length(); i++) {
+                var row = entries.getJSONObject(i);
+                assertEquals(2, row.length());
+                if (conversation.equals(row.getString("id"))) foundConversation = true;
+            }
+            assertTrue(foundConversation);
+            var noWorld = command(ui, session, new JSONObject().put("type", "listConversations").put("worldId", "different-world"));
+            assertTrue(noWorld.getBoolean("ok"));
+            assertEquals(0, noWorld.getJSONObject("value").getJSONObject("data").getJSONArray("entries").length());
             String message = findSource(command(ui, session, read));
             if (writing) {
                 assertNull(message);

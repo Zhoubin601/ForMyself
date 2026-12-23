@@ -206,3 +206,36 @@ test('treats comma-separated receipt or request fields as one unknown field', as
   await assert.rejects(active.execute('chat', { 'conversationId,type': 'unknown', worldId: 'world-1' }), /UNAVAILABLE/)
   assert.deepEqual(commands, [])
 })
+
+
+test('native directory pages retain exact scope and cursor; forged and ambiguous pages refuse', async () => {
+  const rows = Array.from({ length: 50 }, (_, i) => ({ id: 'world-' + i, title: 'World ' + i }))
+  const seen = []
+  const adapter = createKanataP7NativeChatSession({
+    async adopt() { return live() },
+    async execute({ command }) {
+      seen.push(command)
+      if (command.type === 'listWorlds') return ok(command.cursor ? { entries: [] } : { entries: rows, cursor: rows[49].id })
+      return ok({ worldId: command.worldId, entries: [{ id: 'conversation', title: 'Title' }] })
+    },
+  })
+  adapter.resume()
+  assert.equal(await adapter.adopt('chat'), true)
+  assert.equal((await adapter.execute('chat', { type: 'listWorlds' })).cursor, rows[49].id)
+  assert.deepEqual(await adapter.execute('chat', { type: 'listWorlds', cursor: rows[49].id }), { entries: [] })
+  assert.deepEqual(await adapter.execute('chat', { type: 'listConversations', worldId: 'world-1' }),
+    { worldId: 'world-1', entries: [{ id: 'conversation', title: 'Title' }] })
+  await assert.rejects(adapter.execute('chat', { type: 'listWorlds', worldId: 'bad' }), /UNAVAILABLE/)
+  assert.equal(seen.length, 3)
+  for (const reply of [
+    { worldId: 'forged', entries: [] },
+    { worldId: 'world-1', entries: [{ id: 'c', title: 'T' }, { id: 'c', title: 'D' }] },
+    { worldId: 'world-1', entries: [{ id: 'c', title: 'T', rules: 'hidden' }] },
+    { worldId: 'world-1', entries: [{ id: 'c', title: 'T' }], cursor: 'c' },
+  ]) {
+    const candidate = createKanataP7NativeChatSession({ async adopt() { return live() }, async execute() { return ok(reply) } })
+    candidate.resume()
+    await candidate.adopt('chat')
+    await assert.rejects(candidate.execute('chat', { type: 'listConversations', worldId: 'world-1' }), /UNAVAILABLE/)
+  }
+})
