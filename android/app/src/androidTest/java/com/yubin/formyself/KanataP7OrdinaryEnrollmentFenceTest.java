@@ -441,6 +441,106 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         }
     }
 
+    @Test public void legacyMigratedBusinessConversation() throws Exception {
+        var host = requireDisposableOrdinaryContext();
+        var test = InstrumentationRegistry.getInstrumentation().getContext();
+        int prior = Integer.parseInt(InstrumentationRegistry.getArguments().getString("p7PriorFixturePid"));
+        assertNotEquals(prior, android.os.Process.myPid());
+        var root = KanataDurableTxControl.defaultControlRoot(host);
+        var prefs = host.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,
+                android.content.Context.MODE_PRIVATE);
+        String verifier = KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
+        char[] password = "字🙂-test-only".toCharArray();
+        assertTrue(KanataP7PersistedAuthProbe.verifyValue(verifier, password));
+        String salt = KanataP7LegacyMigrationCandidate.readSaltForKdf(host, test);
+        byte[] kek = KanataP7NativeCredentialKdf.derive(password, salt);
+        String auth = KanataP7LegacyMigrationCandidate.authDigest(verifier);
+        var active = new java.util.concurrent.atomic.AtomicBoolean(true);
+        try {
+            KanataSqlitePlugin.closeAdmission();
+            long sqliteEpoch = KanataSqlitePlugin.getAdmissionBarrierEpoch();
+            KanataDurableWriterCoordinator.closeAdmission();
+            long writerEpoch = KanataDurableWriterCoordinator.getBarrierEpoch();
+            KanataSqlitePlugin.drainAndRevokeAllInstances();
+            KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+            try (var lock = KanataDurableTxControl.acquireControlLock(root.getCanonicalFile())) {
+                Runnable guard = () -> {
+                    if (!active.get() || !KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
+                            || !KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch)
+                            || !verifier.equals(KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll()))) throw new IllegalStateException();
+                    try {
+                        var live = android.system.Os.lstat(lock.lockFile.getPath());
+                        if (live.st_dev != lock.dev || live.st_ino != lock.ino) throw new IllegalStateException();
+                    } catch (Exception e) { throw new IllegalStateException(); }
+                };
+                var source = new KanataP7LegacyMigrationSource(host, guard, 2 * 1024 * 1024);
+                var snapshot = KanataP7LegacyMigrationSnapshot.open(source, password, 10, 100);
+                var claim = KanataP7LegacyMigrationCandidate.reopenAfterPublication(host, test, lock, snapshot, auth, salt, kek, guard);
+                var before = KanataDurableTxControl.probe(host, root, null, null);
+                assertTrue(before.blocked);
+                assertEquals("P7_ORDINARY_LEGACY_MIGRATION_VETO", before.reasonCode);
+                org.json.JSONObject fixture;
+                try (var in = test.getAssets().open("kanata-p7-migrated-chat-fixture.json")) {
+                    fixture = new org.json.JSONObject(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+                }
+                var read = fixtureRead(fixture);
+                var turn = fixtureTurn(fixture);
+                boolean activate = "true".equals(InstrumentationRegistry.getArguments().getString("p7MigratedWrite"));
+                assertThrows(Exception.class, () -> KanataDurableTxControl.runMigratedConversationRehearsal(host, test, lock,
+                        sqliteEpoch, writerEpoch, claim, verifier, "wrong-fixture".toCharArray(), kek, guard, activate, read, null));
+                if (activate) {
+                    Object earlier = KanataDurableTxControl.runMigratedConversationRehearsal(host, test, lock,
+                            sqliteEpoch, writerEpoch, claim, verifier, password, kek, guard, true, read, null);
+                    var originalRows = migratedRows(earlier);
+                    assertFalse(originalRows.isEmpty());
+                    assertFalse(originalRows.stream().anyMatch(row -> ORDINARY_NATIVE_MESSAGE_ID.equals(row.get("id"))));
+                    Object wrote = KanataDurableTxControl.runMigratedConversationRehearsal(host, test, lock,
+                            sqliteEpoch, writerEpoch, claim, verifier, password, kek, guard, false, null, turn);
+                    assertTrue(wrote instanceof KanataP7NativeTurnWrite.Receipt);
+                    assertEquals(ORDINARY_NATIVE_MESSAGE_ID, ((KanataP7NativeTurnWrite.Receipt) wrote).sourceId());
+                    assertThrows(Exception.class, () -> KanataDurableTxControl.runMigratedConversationRehearsal(host, test, lock,
+                            sqliteEpoch, writerEpoch, claim, verifier, password, kek, guard, false, null, turn));
+                    var otherTurn = new KanataP7NativeTurnWrite.Turn("different-world", turn.conversation(),
+                            turn.conversationRevision(), turn.sender(), turn.senderName(), "migrated-cross-world-rejected",
+                            1, false, "not committed", "migrated-cross-world-turn", System.currentTimeMillis(), null, null, null);
+                    assertThrows(Exception.class, () -> KanataDurableTxControl.runMigratedConversationRehearsal(host, test, lock,
+                            sqliteEpoch, writerEpoch, claim, verifier, password, kek, guard, false, null, otherTurn));
+                }
+                Object readback = KanataDurableTxControl.runMigratedConversationRehearsal(host, test, lock,
+                        sqliteEpoch, writerEpoch, claim, verifier, password, kek, guard, false, read, null);
+                var rows = migratedRows(readback);
+                assertTrue(rows.size() > 1);
+                assertEquals(1L, rows.stream().filter(row -> ORDINARY_NATIVE_MESSAGE_ID.equals(row.get("id"))
+                        && ORDINARY_NATIVE_MESSAGE_TEXT.equals(row.get("text")) && "user".equals(row.get("role"))).count());
+                var other = KanataP7NativeChatCommand.parse(java.util.Map.of("type", "readConversation",
+                        "worldId", "different-world", "conversationId", read.conversationId()));
+                assertTrue(migratedRows(KanataDurableTxControl.runMigratedConversationRehearsal(host, test, lock,
+                        sqliteEpoch, writerEpoch, claim, verifier, password, kek, guard, false, other, null)).isEmpty());
+                snapshot.verifyAll();
+                var after = KanataDurableTxControl.probe(host, root, null, null);
+                assertTrue(after.blocked);
+                assertEquals("P7_ORDINARY_LEGACY_MIGRATION_VETO", after.reasonCode);
+                assertEquals(before.headRecord.recordDigest, after.headRecord.recordDigest);
+                assertThrows(KanataDurableTxControl.TxControlException.class,
+                        () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(host));
+                reportPhase(activate ? "ordinaryMigratedNativeTurnWrittenPid" : "ordinaryMigratedNativeTurnColdReadbackPid");
+            }
+        } finally {
+            active.set(false);
+            java.util.Arrays.fill(password, '\0');
+            java.util.Arrays.fill(kek, (byte) 0);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static java.util.List<java.util.Map<String,Object>> migratedRows(Object value) {
+        assertTrue(value instanceof java.util.Map);
+        var response = (java.util.Map<String,Object>) value;
+        assertEquals("OK", response.get("state"));
+        var data = (java.util.Map<String,Object>) response.get("data");
+        return (java.util.List<java.util.Map<String,Object>>) data.get("messages");
+    }
+
     private static String legacyFixtureSha(byte[] raw) throws Exception {
         byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(raw);
         StringBuilder text = new StringBuilder(64);

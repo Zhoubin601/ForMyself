@@ -126,6 +126,7 @@ final class KanataP7LegacyMigrationCandidate {
             lockDev = body.getLong("lockDev"); lockIno = body.getLong("lockIno");
             rootDev = body.getLong("rootDev"); rootIno = body.getLong("rootIno");
         }
+        long sourceVersion() { return source.version(); }
         void recheck(Context host, KanataDurableTxControl.StableControlLock lock, Runnable guard) throws Exception {
             guard.run();
             require(candidate.equals(root(host)) && lock.dev == lockDev && lock.ino == lockIno);

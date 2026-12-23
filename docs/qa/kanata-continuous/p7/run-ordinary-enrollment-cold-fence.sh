@@ -136,5 +136,15 @@ if [[ "$interrupt" == true ]]; then
     run_case legacyPublishedMigrationColdReadback "$results/legacy-native-publication-resumed.txt" -e p7PriorFixturePid "$published_pid"
     third_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeLegacyPublishedColdReadbackPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-native-publication-resumed.txt")"
     [[ "$third_pid" =~ ^[1-9][0-9]*$ && "$third_pid" != "$published_pid" && "$third_pid" != "$candidate_pid" && "$third_pid" != "$migration_pid" ]]
+    adb shell am force-stop "$app.test"
+    adb shell am force-stop "$app"
+    run_case legacyMigratedBusinessConversation "$results/legacy-migrated-business-write.txt" -e p7PriorFixturePid "$third_pid" -e p7MigratedWrite true
+    business_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryMigratedNativeTurnWrittenPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-migrated-business-write.txt")"
+    [[ "$business_pid" =~ ^[1-9][0-9]*$ && "$business_pid" != "$third_pid" ]]
+    adb shell am force-stop "$app.test"
+    adb shell am force-stop "$app"
+    run_case legacyMigratedBusinessConversation "$results/legacy-migrated-business-cold.txt" -e p7PriorFixturePid "$business_pid"
+    business_cold_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryMigratedNativeTurnColdReadbackPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-migrated-business-cold.txt")"
+    [[ "$business_cold_pid" =~ ^[1-9][0-9]*$ && "$business_cold_pid" != "$business_pid" && "$business_cold_pid" != "$third_pid" ]]
 fi
 done

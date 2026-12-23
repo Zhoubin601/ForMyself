@@ -31,6 +31,13 @@ try {
   const duplicateDescriptor = structuredClone(data)
   duplicateDescriptor.messageArchives.push(duplicateDescriptor.messageArchives[0])
   await mkdir(output, { recursive: true })
+  const conversation = data.conversations[0]
+  const identity = data.identities.find(row => row.worldId === conversation.worldId)
+  if (!identity || !conversation.id || !conversation.revision) throw Error('P7_MIGRATED_CHAT_FIXTURE_SCOPE')
+  await writeFile(join(output, 'kanata-p7-migrated-chat-fixture.json'), JSON.stringify({
+    worldId: conversation.worldId, conversationId: conversation.id, conversationRevision: conversation.revision,
+    senderId: identity.id, senderName: identity.displayName,
+  }) + '\n', 'utf8')
   await writeFile(join(output, 'kanata-p7-legacy-migration-v1.json'), JSON.stringify({
     format: 'kanata-p7-legacy-migration-v1',
     primary,
