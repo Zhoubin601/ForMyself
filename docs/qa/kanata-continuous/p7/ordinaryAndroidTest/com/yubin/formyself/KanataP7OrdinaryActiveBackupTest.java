@@ -188,6 +188,20 @@ public final class KanataP7OrdinaryActiveBackupTest {
                     } finally { Arrays.fill(raw, (byte) 0); }
                 }
             }
+            if (!rollback && phase.equals("export")) {
+                var exported = new JSONObject(new String(Files.readAllBytes(receipt.toPath()), StandardCharsets.UTF_8));
+                String filename = KanataP7OrdinarySafFixtureDriver.export(backup, exported.getString("hash"),
+                        liveHash, before.headRecord, password, wrong, sqliteEpoch, writerEpoch);
+                exported.put("safFilename", filename);
+                try (var output = new java.io.FileOutputStream(receipt)) {
+                    output.write(exported.toString().getBytes(StandardCharsets.UTF_8));
+                    output.getFD().sync();
+                }
+                KanataM6SchemeCExporter.fsyncDirectoryStrict(dir);
+                var saf = new Bundle();
+                saf.putString("ordinaryActiveBackupSafVerifiedPid", Integer.toString(Process.myPid()));
+                instr.sendStatus(0, saf);
+            }
         } finally {
             foreground.set(false);
             Arrays.fill(password, '\0');
@@ -281,7 +295,8 @@ public final class KanataP7OrdinaryActiveBackupTest {
                             password, sqliteEpoch, writerEpoch, foreground::get,
                             new FileInputStream(backup), backup.length(), exported.getString("hash"), decode, true)
                         : KanataP7OrdinarySafFixtureDriver.prepare(backup, exported.getString("hash"),
-                            before.headRecord, password, wrong, sqliteEpoch, writerEpoch, decode);
+                            before.headRecord, password, wrong, sqliteEpoch, writerEpoch, decode,
+                            exported.getString("safFilename"));
                 if (!rollback) {
                     var saf = new Bundle();
                     saf.putString("ordinaryActiveRestoreSafStagePid", Integer.toString(Process.myPid()));

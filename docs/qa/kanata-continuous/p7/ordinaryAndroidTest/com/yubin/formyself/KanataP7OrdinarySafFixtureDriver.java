@@ -3,18 +3,14 @@ package com.yubin.formyself;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.UiAutomation;
 import android.content.Context;
-import android.content.ContentValues;
-import android.content.ContentUris;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Rect;
 import android.net.Uri;
-import android.os.Environment;
 import android.os.Process;
 import android.os.SystemClock;
 import android.provider.DocumentsContract;
-import android.provider.MediaStore;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -24,7 +20,6 @@ import androidx.lifecycle.Lifecycle;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.Arrays;
@@ -42,9 +37,103 @@ import static org.junit.Assert.*;
 final class KanataP7OrdinarySafFixtureDriver {
     private static final String AUTHORITY = "com.android.providers.downloads.documents";
 
+    static String export(File backup, String hash, String databaseHash, KanataDurableTxControl.ControlRecord predecessor,
+            char[] password, char[] wrong, long sqliteEpoch, long writerEpoch) throws Exception {
+        var instr = InstrumentationRegistry.getInstrumentation();
+        var assets = instr.getContext();
+        var selection = new AtomicReference<KanataP7OrdinarySafBackupSelection>();
+        try (var ui = ActivityScenario.launch(MainActivity.class)) {
+            ui.onActivity(host -> {
+                try { selection.set(KanataP7OrdinarySafBackupSelection.launch(host, assets, backup, backup.length(),
+                        predecessor.recordDigest, databaseHash, hash)); }
+                catch (Exception refused) { throw new AssertionError(refused); }
+            });
+            var picker = selection.get();
+            var automation = instr.getUiAutomation();
+            var accessibility = automation.getServiceInfo();
+            int flags = accessibility.flags;
+            accessibility.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+            automation.setServiceInfo(accessibility);
+            try {
+                saveExactOnce(automation, picker.pickerPackage(), picker.filename());
+                assertTrue("No matching native CREATE result", picker.selectedNativeDocument().get(20, TimeUnit.SECONDS));
+                long deadline = SystemClock.elapsedRealtime() + 20_000;
+                while (ui.getState() != Lifecycle.State.RESUMED && SystemClock.elapsedRealtime() < deadline)
+                    Thread.sleep(100);
+                assertEquals(Lifecycle.State.RESUMED, ui.getState());
+                var denied = assertThrows(ExecutionException.class, () -> nativeExport(ui, picker, wrong, sqliteEpoch, writerEpoch));
+                assertTrue(denied.getCause() instanceof IOException);
+                assertEquals("P7_BACKUP_AUTH", denied.getCause().getMessage());
+                assertEquals(KanataP7SealedDocumentTransfer.Outcome.VERIFIED,
+                        nativeExport(ui, picker, password, sqliteEpoch, writerEpoch));
+                return picker.filename();
+            } finally {
+                try {
+                    var active = automation.getRootInActiveWindow();
+                    if (active != null && picker.pickerPackage().equals(String.valueOf(active.getPackageName())))
+                        instr.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+                } finally {
+                    accessibility.flags = flags;
+                    automation.setServiceInfo(accessibility);
+                    ui.onActivity(host -> picker.close());
+                }
+            }
+        }
+    }
+
+    private static KanataP7SealedDocumentTransfer.Outcome nativeExport(ActivityScenario<MainActivity> ui,
+            KanataP7OrdinarySafBackupSelection picker, char[] password, long sqliteEpoch, long writerEpoch) throws Exception {
+        var executor = Executors.newSingleThreadExecutor();
+        var result = new CompletableFuture<KanataP7SealedDocumentTransfer.Outcome>();
+        try {
+            ui.onActivity(host -> {
+                var dialog = KanataNativePasswordDialog.show(host, "确认导出本地备份", borrowed -> {
+                    char[] owned = borrowed.clone();
+                    executor.execute(() -> {
+                        try { result.complete(picker.complete(owned, sqliteEpoch, writerEpoch)); }
+                        catch (Throwable refusal) { result.completeExceptionally(refusal); }
+                        finally { Arrays.fill(owned, '\0'); }
+                    });
+                }, () -> result.completeExceptionally(new IOException("P7_BACKUP_AUTH_CANCELLED")));
+                EditText input = field(dialog.getWindow().getDecorView());
+                assertNotNull(input);
+                input.setText(new String(password));
+                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+            });
+            return result.get(120, TimeUnit.SECONDS);
+        } finally { executor.shutdownNow(); }
+    }
+
+    private static void saveExactOnce(UiAutomation ui, String pkg, String title) throws InterruptedException {
+        long deadline = SystemClock.elapsedRealtime() + 20_000;
+        boolean directory = false, name = false, button = false, drawer = false;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            var root = ui.getRootInActiveWindow();
+            if (root != null && pkg.equals(String.valueOf(root.getPackageName()))) {
+                int win = root.getWindowId();
+                var location = first(root, n -> visible(n, pkg, win)
+                        && (resource(n, pkg, "breadcrumb_text") || resource(n, pkg, "header_title"))
+                        && "Downloads".equals(text(n)));
+                var file = first(root, n -> visible(n, pkg, win) && n.isEditable() && title.equals(text(n)));
+                var save = first(root, n -> visible(n, pkg, win) && n.isEnabled() && n.isClickable()
+                        && (resource(n, pkg, "button1") || resource(n, "android", "button1"))
+                        && "save".equalsIgnoreCase(text(n)));
+                var side = first(root, n -> visible(n, pkg, win) && resource(n, pkg, "roots_list"));
+                directory |= location != null; name |= file != null; button |= save != null; drawer |= side != null;
+                if (side == null && location != null && file != null && save != null) {
+                    assertTrue("One exact SAVE action rejected", save.performAction(AccessibilityNodeInfo.ACTION_CLICK));
+                    return;
+                }
+            }
+            Thread.sleep(200);
+        }
+        fail("No SAVE action: Downloads=" + directory + ", name=" + name + ", button=" + button + ", drawer=" + drawer);
+    }
+
     static KanataDurableTxControl.ControlRecord prepare(File backup, String hash,
             KanataDurableTxControl.ControlRecord predecessor, char[] password, char[] wrong,
-            long sqliteEpoch, long writerEpoch, KanataDurableTxControl.MigratedRestoreDecoder decoder) throws Exception {
+            long sqliteEpoch, long writerEpoch, KanataDurableTxControl.MigratedRestoreDecoder decoder,
+            String exportedFilename) throws Exception {
         var instr = InstrumentationRegistry.getInstrumentation();
         Context target = instr.getTargetContext(), assets = instr.getContext();
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(target, assets);
@@ -54,31 +143,22 @@ final class KanataP7OrdinarySafFixtureDriver {
         assertTrue((provider.applicationInfo.flags
                 & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0);
         var resolver = target.getContentResolver();
-        String directory = Environment.DIRECTORY_DOWNLOADS;
-        String filename = "p7-ordinary-restore-" + UUID.randomUUID() + ".kpb1";
-        var values = new ContentValues();
-        values.put(MediaStore.Downloads.DISPLAY_NAME, filename);
-        values.put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
-        values.put(MediaStore.Downloads.RELATIVE_PATH, directory + "/");
-        values.put(MediaStore.Downloads.IS_PENDING, 1);
-        Uri seed = resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
-        assertNotNull("Dedicated synthetic Downloads entry not created", seed);
-        try {
-            try (var in = new FileInputStream(backup); var out = resolver.openOutputStream(seed, "w")) {
-                assertNotNull(out);
-                assertEquals(backup.length(), in.transferTo(out));
-            }
-            var published = new ContentValues();
-            published.put(MediaStore.Downloads.IS_PENDING, 0);
-            assertEquals(1, resolver.update(seed, published, null, null));
-            Uri media = DocumentsContract.buildDocumentUri(AUTHORITY, "msf:" + ContentUris.parseId(seed));
-            Uri raw = DocumentsContract.buildDocumentUri(AUTHORITY, "raw:" +
-                    new File(Environment.getExternalStoragePublicDirectory(directory), filename).getAbsolutePath());
-            for (Uri candidate : new Uri[]{media, raw}) {
-                assertEquals("No prior explicit SAF grant", PackageManager.PERMISSION_DENIED,
-                        target.checkUriPermission(candidate, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION));
-            }
-            Predicate<Uri> exact = document -> document.equals(media) || document.equals(raw);
+        if (exportedFilename == null || !exportedFilename.matches("p7-ordinary-backup-[0-9a-f-]{36}\\.kpb1"))
+            throw new IOException("P7_SAF_EXPORT_RECEIPT_REQUIRED");
+        final String filename = exportedFilename;
+        // CREATE grants are not persisted. OPEN must obtain its own native result;
+        // compare exact locally generated filename and byte size, then native stage
+        // verifies the sealed SHA-256 and authenticated transcript.
+        Predicate<Uri> exact = document -> {
+            try (var row = resolver.query(document,
+                    new String[]{android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE}, null, null, null)) {
+                return row != null && row.moveToFirst()
+                        && filename.equals(row.getString(row.getColumnIndexOrThrow(android.provider.OpenableColumns.DISPLAY_NAME)))
+                        && row.getLong(row.getColumnIndexOrThrow(android.provider.OpenableColumns.SIZE)) == backup.length()
+                        && !row.moveToNext();
+            } catch (Exception refused) { return false; }
+        };
+        {
             var selection = new AtomicReference<KanataP7OrdinarySafRestoreSelection>();
             try (var ui = ActivityScenario.launch(MainActivity.class)) {
                 ui.onActivity(host -> {
@@ -118,9 +198,6 @@ final class KanataP7OrdinarySafFixtureDriver {
                     }
                 }
             }
-        } finally {
-            // Only the exact test-owned synthetic MediaStore entry is deleted.
-            assertEquals(1, resolver.delete(seed, null, null));
         }
     }
 
