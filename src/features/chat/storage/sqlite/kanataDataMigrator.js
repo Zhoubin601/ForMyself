@@ -534,6 +534,8 @@ export function createKanataSessionDataMigrator({ operation, source, syntheticOn
       }
       try {
         current()
+        if (source.verifyBeforeFinalize) await source.verifyBeforeFinalize(current)
+        current()
         const verification = await verifyTarget(operation, fingerprint, collections, data, current)
         current()
         return {

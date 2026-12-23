@@ -13,6 +13,16 @@ export interface KanataSessionMigrationSource {
   read(): Promise<KanataReadResult & { hasPendingSave: boolean; saveError: string }>
   inspectArchives?(descriptors: MessageArchiveDescriptor[], assertCurrent: () => void): Promise<void>
   readArchive?(descriptor: MessageArchiveDescriptor, assertCurrent: () => void): Promise<Message[]>
+  verifyBeforeFinalize?(assertCurrent: () => void): Promise<void>
+}
+export interface KanataNativeMigrationSourceOptions {
+  syntheticOnly: true
+  assertCurrent: () => void
+  nativeSession: {
+    readHeader(): Promise<{ primaryFingerprint: string; dataset: string; version: number; archiveCount: number; json: string }>
+    readArchive(key: string): Promise<{ primaryFingerprint: string; key: string; json: string }>
+    verifyAll(): Promise<{ primaryFingerprint: string; archiveCount: number }>
+  }
 }
 export interface KanataSessionDataMigratorOptions {
   operation: KanataSqliteOperation

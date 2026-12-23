@@ -5,6 +5,7 @@ import { sha256Text } from '../src/shared/crypto/sha256Text.js'
 import { createArchiveIndex, validateArchivePage } from '../src/features/chat/storage/messageArchiveCore.js'
 import { validateKanataData } from '../src/features/chat/domain/kanataValidation.js'
 import { migrateKanataSchema } from '../src/features/chat/storage/sqlite/kanataSchemaMigrator.js'
+import { createKanataNativeMigrationSource } from '../src/features/chat/storage/sqlite/kanataNativeMigrationSource.js'
 import { createKanataDataMigrator, createKanataSessionDataMigrator } from '../src/features/chat/storage/sqlite/kanataDataMigrator.js'
 import { KANATA_MIGRATION_TABLES } from '../src/features/chat/storage/sqlite/kanataDataMigrationRows.js'
 import { kanataSqliteFixture } from './helpers/kanataSqliteFixture.js'
@@ -360,4 +361,47 @@ test('session migration reuses M5 journal without passing a password, and revoca
   assert.equal((await importer.migrate()).status, 'already-complete')
   assert.equal(pages, 2)
   assert.equal(JSON.stringify(fixture.data), fixture.before)
+})
+
+test('native source session receipts feed the same M5 domain importer and final pinned verification', async t => {
+  const target = targetHarness(t, true)
+  await migrateSchema(target.operation)
+  const fixture = syntheticSource()
+  const primaryFingerprint = sha256Text('fixture-native-primary')
+  let verifyCount = 0, failFinal = true, wrongPage = false
+  const nativeSession = {
+    async readHeader(...args) {
+      assert.equal(args.length, 0)
+      return { primaryFingerprint, dataset: fixture.data.userId, version: fixture.data.version,
+        archiveCount: 1, json: JSON.stringify(fixture.data) }
+    },
+    async readArchive(...args) {
+      assert.deepEqual(args, [fixture.descriptor.key])
+      return { primaryFingerprint: wrongPage ? sha256Text('other-primary') : primaryFingerprint,
+        key: args[0], json: JSON.stringify({ type: 'kanata-message-page', version: 1,
+          worldId: fixture.descriptor.worldId, conversationId: fixture.descriptor.conversationId,
+          messages: fixture.archiveMessages }) }
+    },
+    async verifyAll(...args) {
+      assert.equal(args.length, 0)
+      verifyCount++
+      return { primaryFingerprint: failFinal && verifyCount === 3 ? sha256Text('changed-source') : primaryFingerprint, archiveCount: 1 }
+    },
+  }
+  const current = () => {}
+  const source = createKanataNativeMigrationSource({ nativeSession, syntheticOnly: true, assertCurrent: current })
+  const migrator = createKanataSessionDataMigrator({ operation: target.operation, source,
+    syntheticOnly: true, batchSize: 2, assertCurrent: current })
+  await assert.rejects(migrator.migrate(), code('KANATA_MIGRATION_SOURCE_CHANGED'))
+  assert.equal(count(target.db, 'messages'), 5)
+  assert.equal(target.db.prepare("SELECT state FROM data_migrations WHERE collection='__manifest__'").get().state, 'failed')
+  failFinal = false
+  assert.equal((await migrator.migrate()).status, 'complete')
+  assert.equal((await migrator.migrate()).status, 'already-complete')
+  assert.equal(count(target.db, 'messages'), 5)
+  assert.equal(count(target.db, 'archived_message_marks'), 3)
+  assert.equal(JSON.stringify(fixture.data), fixture.before)
+  wrongPage = true
+  await assert.rejects(source.readArchive(fixture.descriptor, current), code('KANATA_MIGRATION_SOURCE_CHANGED'))
+  await assert.rejects(source.readArchive({ ...fixture.descriptor, bytes: fixture.descriptor.bytes + 1 }, current), code('KANATA_MIGRATION_SOURCE_CHANGED'))
 })
