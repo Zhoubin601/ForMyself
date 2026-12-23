@@ -1456,13 +1456,19 @@ public final class KanataDurableTxControl {
                         byte[] aad = freshQaAuthAad(fenced.installation.installationId, generation.generationId, laneId);
                         File auth = new File(dest, QA_FRESH_AUTH_FILE);
                         if (lstatMode(auth) != 0) throw new IOException("P7_FRESH_AUTH_ARTIFACT_PRESENT");
-                        var encrypted = keys.aeadEncrypt(aead, verifier, aad);
+                        var scope = KanataP7EnrollmentAuthRecord.Scope.genesis(context.getPackageName(),
+                                fenced.installation.installationId, generation.generationId, generation.datasetIdentity,
+                                generation.envelopeSha256Hex);
+                        byte[] material = KanataP7EnrollmentAuthRecord.encode(scope, verifier);
+                        KanataDurableTxControl.EncryptedPayload encrypted;
+                        try { encrypted = keys.aeadEncrypt(aead, material, aad); }
+                        finally { Arrays.fill(material, (byte) 0); }
                         var frame = new JSONObject()
                                 .put("iv", Base64.encodeToString(encrypted.iv, Base64.NO_WRAP))
                                 .put("ciphertext", Base64.encodeToString(encrypted.ciphertext, Base64.NO_WRAP));
                         writeAtomicDurableVerified(auth, frame.toString().getBytes(StandardCharsets.US_ASCII),
                                 "p7-fresh-auth", fences);
-                        byte[] readback = readQaFreshVerifier(auth, aead, aad, keys);
+                        byte[] readback = readQaFreshVerifier(auth, aead, aad, keys, scope);
                         try {
                             if (!MessageDigest.isEqual(readback, verifier)) throw new IOException("P7_FRESH_AUTH_READBACK_MISMATCH");
                         } finally { Arrays.fill(readback, (byte) 0); }
@@ -1494,9 +1500,14 @@ public final class KanataDurableTxControl {
             File frames = new File(root, "qa-credential-frames");
             if (lstatMode(frames) == 0) { Os.mkdir(frames.getPath(), 0700); fsyncDirectoryStrict(root); }
             fsyncDirectoryStrict(root);
+            var registration = authenticatedCredentialGenesisRegistration(state, context.getPackageName());
+            if (registration == null) throw new IOException("P7_QA_SUCCESSOR_BASE");
+            var scope = KanataP7EnrollmentAuthRecord.Scope.genesis(context.getPackageName(),
+                    install.installationId, registration.generationId, registration.datasetIdentity,
+                    registration.envelopeSha256Hex);
             byte[] verifier = readQaFreshVerifier(new File(generationDir(root, original.activeGenerationId),
                     QA_FRESH_AUTH_FILE), install.aeadKeyAlias,
-                    freshQaAuthAad(install.installationId, original.activeGenerationId, lane), keys);
+                    freshQaAuthAad(install.installationId, original.activeGenerationId, lane), keys, scope);
             byte[] material = null;
             byte[] ref;
             try {
@@ -1801,26 +1812,31 @@ public final class KanataDurableTxControl {
             String aead = defaultAeadAlias(context) + "-native-fresh-" + laneId;
             if (!aead.equals(state.installation.aeadKeyAlias)
                     || !(defaultHmacAlias(context) + "-native-fresh-" + laneId).equals(state.installation.hmacKeyAlias)) return false;
-            requireQaFreshGenerationFiles(root, state.headRecord.previousGeneration);
-            verifyGenerationMaterialsOnDisk(root, state.headRecord.previousGeneration);
+            var registration = authenticatedCredentialGenesisRegistration(state, context.getPackageName());
+            if (registration == null) return false;
+            requireQaFreshGenerationFiles(root, registration);
+            verifyGenerationMaterialsOnDisk(root, registration);
+            var scope = KanataP7EnrollmentAuthRecord.Scope.genesis(context.getPackageName(),
+                    state.installation.installationId, gen, registration.datasetIdentity, registration.envelopeSha256Hex);
             byte[] plain = readQaFreshVerifier(new File(generationDir(root, gen), QA_FRESH_AUTH_FILE), aead,
-                    freshQaAuthAad(state.installation.installationId, gen, laneId), keys);
+                    freshQaAuthAad(state.installation.installationId, gen, laneId), keys, scope);
             try { return KanataP7PersistedAuthProbe.verifyValue(new String(plain, StandardCharsets.US_ASCII), password); }
             finally { Arrays.fill(plain, (byte) 0); }
         }
     }
 
     private static final class DetachedFreshClaim {
-        final String installation, headDigest, authDigest, generation, datasetIdentity;
+        final String installation, headDigest, authDigest, generation, datasetIdentity, envelopeDigest;
         final long lockDevice, lockInode;
 
         DetachedFreshClaim(String installation, String headDigest, String authDigest,
-                String generation, String datasetIdentity, long lockDevice, long lockInode) {
+                String generation, String datasetIdentity, String envelopeDigest, long lockDevice, long lockInode) {
             this.installation = installation;
             this.headDigest = headDigest;
             this.authDigest = authDigest;
             this.generation = generation;
             this.datasetIdentity = datasetIdentity;
+            this.envelopeDigest = envelopeDigest;
             this.lockDevice = lockDevice;
             this.lockInode = lockInode;
         }
@@ -1829,7 +1845,7 @@ public final class KanataDurableTxControl {
             return other != null && lockDevice == other.lockDevice && lockInode == other.lockInode
                     && installation.equals(other.installation) && headDigest.equals(other.headDigest)
                     && authDigest.equals(other.authDigest) && generation.equals(other.generation)
-                    && datasetIdentity.equals(other.datasetIdentity);
+                    && datasetIdentity.equals(other.datasetIdentity) && envelopeDigest.equals(other.envelopeDigest);
         }
     }
 
@@ -1853,7 +1869,7 @@ public final class KanataDurableTxControl {
         }
         verifyGenerationMaterialsOnDisk(root, registration);
         return new DetachedFreshClaim(state.installation.installationId, state.headRecord.recordDigest,
-                state.headRecord.inputDigest, generation, registration.datasetIdentity, lock.dev, lock.ino);
+                state.headRecord.inputDigest, generation, registration.datasetIdentity, registration.envelopeSha256Hex, lock.dev, lock.ino);
     }
 
     // Input must come from probeLocked with filesystem identity independently pinned.
@@ -1903,8 +1919,10 @@ public final class KanataDurableTxControl {
                 capturedHeader = KanataKeyEnvelope.readHeader(new android.util.AtomicFile(
                         generationEnvelopeFile(root, claim.generation)));
                 String aead = defaultAeadAlias(context) + "-native-fresh-" + laneId;
+                var scope = KanataP7EnrollmentAuthRecord.Scope.genesis(context.getPackageName(),
+                        claim.installation, claim.generation, claim.datasetIdentity, claim.envelopeDigest);
                 rawVerifier = readQaFreshVerifier(new File(generationDir(root, claim.generation), QA_FRESH_AUTH_FILE),
-                        aead, freshQaAuthAad(claim.installation, claim.generation, laneId), keys);
+                        aead, freshQaAuthAad(claim.installation, claim.generation, laneId), keys, scope);
                 if (!claim.same(observeDetachedFreshClaim(context, root, laneId, keys, lock))) return false;
             }
             // Password work is intentionally outside the file lock. The pre-KDF observation authorizes nothing.
@@ -1967,12 +1985,15 @@ public final class KanataDurableTxControl {
         }
     }
 
-    private static byte[] readQaFreshVerifier(File auth, String alias, byte[] aad, KeyBackend keys) throws Exception {
+    private static byte[] readQaFreshVerifier(File auth, String alias, byte[] aad, KeyBackend keys,
+            KanataP7EnrollmentAuthRecord.Scope scope) throws Exception {
         if (!OsConstants.S_ISREG(lstatMode(auth))) throw new IOException("P7_FRESH_AUTH_ARTIFACT_MISSING");
         var frame = new JSONObject(new String(readBoundedFile(auth, 2048), StandardCharsets.US_ASCII));
         if (frame.length() != 2) throw new IOException("P7_FRESH_AUTH_ARTIFACT_INVALID");
-        return keys.aeadDecrypt(alias, Base64.decode(frame.getString("iv"), Base64.NO_WRAP),
+        byte[] plain = keys.aeadDecrypt(alias, Base64.decode(frame.getString("iv"), Base64.NO_WRAP),
                 Base64.decode(frame.getString("ciphertext"), Base64.NO_WRAP), aad);
+        try { return KanataP7EnrollmentAuthRecord.decodeVerifier(scope, plain); }
+        finally { if (plain != null) Arrays.fill(plain, (byte) 0); }
     }
 
     static boolean onlyVerifiedP7QaUninitializedRootEntries(File root) throws ErrnoException {
