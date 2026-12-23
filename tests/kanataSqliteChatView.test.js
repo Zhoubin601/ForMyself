@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createHash } from 'node:crypto'
 import { shallowRef } from 'vue'
 import { createKanataSqliteChatRuntime } from '../src/application/kanataSqliteChatRuntime.js'
+import { readKanataSqliteReplyContext } from '../src/application/kanataSqliteReplyContext.js'
 import { createKanataSqliteDomains } from '../src/features/chat/storage/sqlite/kanataSqliteDomains.js'
 import { createKanataConversationRepository } from '../src/features/chat/storage/sqlite/kanataConversationRepository.js'
 import { createKanataMessageRepository } from '../src/features/chat/storage/sqlite/kanataMessageRepository.js'
@@ -71,6 +76,90 @@ test('M4 chat metadata reads a scoped light projection without projecting cards 
   assert.ok(reads.every(read => !read.keys.some(key => /json|extensions/.test(key))))
   assert.equal(await repository.load({ ...scope, worldId: alternate.id }), null)
   await assert.rejects(repository.members(scope, -2), /CURSOR_INVALID/)
+})
+
+test('shared reply context binds actual scoped prompt, life grant, provenance, and owner without writing', async t => {
+  const { db, reads, operation, fixture } = await setup(t)
+  let sequence = 0
+  const tools = { id: () => `context-proof-${++sequence}`, clock: () => 90000 }
+  const domains = createKanataSqliteDomains(operation, tools)
+  const messages = createKanataMessageRepository(operation, tools)
+  const conversation = fixture.conversations[0]
+  const scope = { worldId: conversation.worldId, conversationId: conversation.id }
+  const identity = fixture.identities.find(row => row.worldId === scope.worldId)
+  const speaker = fixture.instances.find(row => row.worldId === scope.worldId && conversation.participantIds.includes(row.id))
+  const source = { ...scope, id: 'context-proof-source', role: 'user', senderType: 'user', senderId: identity.id,
+    senderNameSnapshot: identity.displayName, content: '专项目标词', createdAt: 90000,
+    revision: 1, status: 'complete', turnId: 'context-proof-turn', batchId: 'context-proof-turn' }
+  await messages.insert(source)
+  await domains.lorebook.save({ id: 'context-proof-lore', worldId: scope.worldId, scope: 'world', ownerId: scope.worldId,
+    keys: ['专项目标词'], content: '专项目标词命中许可设定', priority: 20, activationRule: 'keyword', visibility: 'public',
+    sourceTag: 'synthetic', revision: 1, enabled: true, knownBy: [] }, null)
+  const alternate = fixture.worlds.find(row => row.id !== scope.worldId)
+  await domains.lorebook.save({ id: 'context-proof-private-other', worldId: alternate.id, scope: 'world', ownerId: alternate.id,
+    keys: ['专项目标词'], content: '禁止跨世界的合成秘密', priority: 20, activationRule: 'keyword', visibility: 'public',
+    sourceTag: 'synthetic', revision: 1, enabled: true, knownBy: [] }, null)
+  let life = '许可待办版本一'
+  const input = { scope, source, conversationRevision: conversation.revision, instanceId: speaker.id,
+    messages, domains, lifeReaders: { todo: async () => life, weight: async () => assert.fail('no permission to read') },
+    assertOwner() {} }
+  const rowsBefore = db.prepare('SELECT count(*) AS n FROM messages').get().n
+  const a = await readKanataSqliteReplyContext(input)
+  const b = await readKanataSqliteReplyContext(input)
+  assert.equal(a.fingerprint, b.fingerprint)
+  assert.match(a.fingerprint, /^[a-f0-9]{64}$/)
+  assert(a.prompt.messages[0].content.includes('专项目标词命中许可设定'))
+  assert(a.prompt.messages.some(row => row.role === 'user' && row.content.includes('专项目标词')))
+  assert(!JSON.stringify(a.prompt.messages).includes('禁止跨世界的合成秘密'))
+  assert(a.provenance.history.some(row => row.id === source.id && row.revision === source.revision))
+  assert(a.provenance.life.some(item => item.moduleId === 'todo'))
+  life = '许可待办版本二'
+  const changed = await readKanataSqliteReplyContext(input)
+  assert.notEqual(changed.fingerprint, a.fingerprint)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM messages').get().n, rowsBefore)
+  await assert.rejects(readKanataSqliteReplyContext({ ...input, scope: { ...scope, worldId: alternate.id } }), /SPEAKER_ACCESS_DENIED/)
+  await assert.rejects(readKanataSqliteReplyContext({ ...input, source: { ...source, revision: 2 } }), /STALE_TURN/)
+  db.prepare('INSERT INTO archived_message_marks(world_id,conversation_id,message_id) VALUES(?,?,?)')
+    .run(scope.worldId, scope.conversationId, source.id)
+  await assert.rejects(readKanataSqliteReplyContext(input), /STALE_TURN/)
+  db.prepare('DELETE FROM archived_message_marks WHERE message_id=?').run(source.id)
+  reads.length = 0
+  let guard = 0
+  await assert.rejects(readKanataSqliteReplyContext({ ...input,
+    assertOwner() { if (++guard > 1) throw Error('OWNER_REVOKED') } }), /OWNER_REVOKED/)
+  assert.equal(reads.length, 1)
+  const dir = mkdtempSync(join(tmpdir(),'kanata-context-readonly-'))
+  const file = join(dir,'snapshot.db')
+  db.prepare('VACUUM INTO ?').run(file)
+  const hash = () => createHash('sha256').update(readFileSync(file)).digest('hex')
+  const original = hash()
+  const readonly = new DatabaseSync(file,{readOnly:true})
+  try {
+    // The same existing context engine must work with a truly read-only
+    // connection and no execute permission. It is a prerequisite for the
+    // native signed-asset read path, not a production authorization check.
+    const readOperation = {
+      async transaction(work) {
+        readonly.exec('BEGIN')
+        try {
+          const result = await work({
+            async query(sql, parameters=[]) { return readonly.prepare(sql).all(...parameters) },
+            async execute() { assert.fail('context attempted a write') },
+          })
+          readonly.exec('COMMIT')
+          return result
+        } catch (failure) {
+          readonly.exec('ROLLBACK')
+          throw failure
+        }
+      },
+    }
+    const fromReadOnly = await readKanataSqliteReplyContext({ ...input,
+      messages: createKanataMessageRepository(readOperation,tools),
+      domains: createKanataSqliteDomains(readOperation,tools) })
+    assert.equal(fromReadOnly.fingerprint, changed.fingerprint)
+    assert.equal(hash(),original)
+  } finally { readonly.close(); rmSync(dir,{recursive:true,force:true}) }
 })
 
 test('G4 long prompt history activates tail keywords unchanged and reply CAS projects only identities',async t=>{

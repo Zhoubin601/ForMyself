@@ -1,23 +1,18 @@
 // @ts-check
 import { shallowRef, watch } from 'vue'
 import { createKanataChatViewModel } from '../features/chat/kanataChatViewModel.js'
-import { buildKanataConversationContext, createKanataSpeakerSelection, splitKanataBubbles } from '../features/chat/domain/kanataConversation.js'
-import { resolveKanataCharacter } from '../features/chat/domain/kanataManagementCore.js'
+import { createKanataSpeakerSelection, splitKanataBubbles } from '../features/chat/domain/kanataConversation.js'
 import { kanataReplyLimits } from '../features/chat/domain/groupReplyLimits.js'
-import { kanataMemoryPolicy, kanataMemoryRanker } from '../features/chat/experience/kanataKnowledge.js'
-import { estimateKanataContextTokens, expandKanataCharacterText } from '../features/chat/lorebook/kanataLorebook.js'
-import { readKanataRoleLore } from '../features/chat/lorebook/kanataRoleLore.js'
-import { createKanataBudgetSelection } from '../features/chat/domain/kanataBudgetSelection.js'
-import { collectKanataLifeContext } from './kanataLifeContext.js'
+import { expandKanataCharacterText } from '../features/chat/lorebook/kanataLorebook.js'
+import { readKanataSqliteReplyContext } from './kanataSqliteReplyContext.js'
 
 /** @typedef {import('../features/chat/domain/kanataTypes').Message} Message */
 /** @typedef {import('../features/chat/domain/kanataTypes').Conversation} Conversation */
 /** @typedef {import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataMessageScope} Scope */
 /** @typedef {import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataMessageRepository} Repository */
-/** @typedef {import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataReplyProvenance} Provenance */
 /** @typedef {ReturnType<typeof import('./kanataSqliteCandidate.js').createKanataSqliteCandidate>} Candidate */
 /** @typedef {import('../features/chat/storage/sqlite/kanataDomainTypes').KanataSqliteDomains} Domains */
-/** @typedef {{prompt: ReturnType<typeof buildKanataConversationContext>, done: Awaited<ReturnType<Repository['completedReplies']>>, lifeSignature: string, name: string, provenance: Provenance}} ReplyContext */
+/** @typedef {Awaited<ReturnType<typeof readKanataSqliteReplyContext>>} ReplyContext */
 /** @typedef {{text?:string,retryMessageId?:string,replyToMessageId?:string,replyToRevision?:number,stream?:boolean,delayMs?:number,
  * persistDelay?:boolean,timing?:'configured'|'immediate',
  * onDelta?:(value:{instanceId:string,name:string,content:string})=>void}} SendOptions */
@@ -37,36 +32,6 @@ function waitForReply(ms, signal) {
   })
 }
 
-/** @template T @param {(afterId:string)=>Promise<{entries:T[],cursor:string|null}>} read */
-async function* knowledgeEntries(read) {
-  let cursor = ''
-  for (;;) {
-    const page = await read(cursor)
-    yield* page.entries
-    if (page.cursor === null) return
-    cursor = page.cursor
-  }
-}
-
-/** @param {Domains} domains @param {Scope & {instanceId:string}} scope @param {string} text @param {number} contextBudget */
-async function readPromptKnowledge(domains, scope, text, contextBudget) {
-  const score = kanataMemoryRanker(text)
-  const rank = createKanataBudgetSelection(4000,
-    (/** @type {{id:string,score:number}} */ a, /** @type {{id:string,score:number}} */ b) =>
-      b.score - a.score || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
-  for await (const entry of knowledgeEntries(afterId => domains.memories.promptCandidates(scope, afterId))) {
-    rank.offer({ id: entry.id, score: score(entry) }, estimateKanataContextTokens(entry.content) + 16)
-  }
-  const memories = []
-  let remainingBytes = contextBudget - 2
-  for (const { id } of rank.finish()) {
-    if (memories.length) remainingBytes--
-    const memory = await domains.memories.readPrompt(scope, id, remainingBytes)
-    remainingBytes -= memory.promptBytes
-    memories.push(memory)
-  }
-  return { memories, lorebook: await readKanataRoleLore(domains.lorebook, scope.worldId, scope.instanceId, text) }
-}
 /** @param {Domains['chatView']} view @param {Scope} scope @param {Conversation['type']} type
  * @param {string} displayName @param {string} text @param {number} maxSpeakers @param {string} [previous] */
 async function selectSpeakers(view, scope, type, displayName, text, maxSpeakers, previous) {
@@ -94,7 +59,7 @@ async function selectSpeakers(view, scope, type, displayName, text, maxSpeakers,
  * @param {{
  * candidate: Candidate, completion: typeof import('./aiClient.js').completeChat,
  * auth: Pick<ReturnType<typeof import('../stores/auth.js').useAuthStore>,'isLocked'|'sessionRevision'>,
- * lifeReaders?: Parameters<typeof collectKanataLifeContext>[2],
+ * lifeReaders?: Parameters<typeof import('./kanataLifeContext.js').collectKanataLifeContext>[2],
  * onAttempt?: (attempt: import('../platform/ai/completionTypes').CompletionAttempt & Scope & {instanceId:string,turnId:string}) => Promise<unknown>,
  * releaseOnDispose?: boolean, clock?: () => number, id?: () => string
  * }} options */
@@ -289,7 +254,8 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
         assertOwner()
         await candidate.withRepositories({ assertOwner }, async (messages, _conversations, _deferred, domains) => {
           const current = await readContext(messages, instanceId, domains)
-          requireCurrent(current.prompt.knowledgeSignature === context.prompt.knowledgeSignature
+          requireCurrent(current.fingerprint === context.fingerprint
+            && current.prompt.knowledgeSignature === context.prompt.knowledgeSignature
             && current.lifeSignature === context.lifeSignature
             && JSON.stringify(current.prompt.messages) === JSON.stringify(context.prompt.messages)
             && JSON.stringify(current.done.map(item => [item.id, item.revision])) === JSON.stringify(context.done.map(item => [item.id, item.revision])),
@@ -320,47 +286,11 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
       }
 
       /** @param {Repository} messages @param {string} instanceId @param {Domains} domains @returns {Promise<ReplyContext>} */
-      async function readContext(messages, instanceId, domains) {
-        const overview = await domains.chatView.summary(scope)
-        const conversation = overview && { ...overview.conversation, worldId: scope.worldId, lastReadAt: overview.lastReadAt,
-          participantIds: [instanceId] }
-        if (!await domains.chatView.hasSpeaker(scope, instanceId)) throw new Error('SPEAKER_ACCESS_DENIED')
-        if (!conversation || conversation.revision !== turn.conversation.revision) throw new Error('STALE_CONTEXT')
-        const latest = await messages.latestState(scope, 'user')
-        requireCurrent(latest && latest.id === turn.source.id && latest.revision === turn.source.revision && !latest.deleted, 'STALE_TURN')
-        const done = await messages.completedReplies(scope, turn.source.id)
-        const savedPolicy = await domains.memories.policy(scope.worldId)
-        const memoryPolicies = savedPolicy ? [savedPolicy] : []
-        const policy = kanataMemoryPolicy({ memoryPolicies }, scope.worldId)
-        const history = [...await messages.historyForSpeaker(scope, instanceId, policy.recentMessages)].reverse()
-        const world = await domains.worlds.get(scope.worldId)
-        if (!world || world.world.archived) throw new Error('CONVERSATION_UNAVAILABLE')
-        const group = conversation.type === 'group'
-        const actorScope = { instanceId, group }
-        const verified = await domains.events.context(scope.worldId, actorScope, [instanceId])
-        const relations = await domains.events.relationshipContext(scope.worldId, actorScope, policy.contextBudget)
-        const actors = await domains.characters.promptActor(scope.worldId, instanceId, verified.hiddenTargetIds.has(instanceId))
-        const text = history.slice(-3).map(message => message.content).join('\n')
-        const knowledge = await readPromptKnowledge(domains, { ...scope, instanceId }, text, policy.contextBudget)
-        const lifeGrants = await domains.autonomy.grantsForActor(scope.worldId, instanceId)
-        const data = {
-          ...actors, worlds: [world.world], identities: [world.identity], messages: history,
-          conversations: [conversation], memoryPolicies, lifeGrants, relationships: relations.relationships,
-          events: [], effects: [], memories: [], lorebookEntries: [],
-        }
-        const life = await collectKanataLifeContext(data, { worldId: scope.worldId, instanceId, group }, lifeReaders, assertOwner)
-        assertOwner()
-        const prompt = buildKanataConversationContext(data, conversationId, instanceId, {
-          repositoryHistory: true, lifeEntries: life.entries, lifeSources: life.lifeSources,
-          repositoryKnowledge: { ...knowledge, events: verified.events,
-            hiddenTargetIds: new Set([...verified.hiddenTargetIds, ...relations.hiddenTargetIds]) },
-        })
-        /** @param {{id:string,revision:number}} entry */
-        const reference = ({ id, revision }) => ({ id, revision })
-        const provenance = { recentMessages: policy.recentMessages, history: history.map(reference),
-          memories: knowledge.memories.map(reference), events: verified.events.map(reference), life: life.lifeSources }
-        return { prompt, done, lifeSignature: life.signature, name: resolveKanataCharacter(data, instanceId).name, provenance }
+      function readContext(messages, instanceId, domains) {
+        return readKanataSqliteReplyContext({ scope, source: turn.source,
+          conversationRevision: turn.conversation.revision, messages, domains, instanceId, lifeReaders, assertOwner })
       }
+
     } catch (failure) {
       const error = /** @type {Error & {code?:string, commitUnconfirmed?:boolean}} */ (failure)
       const commitUnconfirmed = !sourceSaved && error.commitUnconfirmed === true
