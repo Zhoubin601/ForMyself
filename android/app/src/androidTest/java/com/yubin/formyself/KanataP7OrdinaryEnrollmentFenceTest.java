@@ -374,7 +374,7 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
                     java.nio.file.Files.write(proofFile, frame.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     var refused = KanataDurableTxControl.probe(host, root, null, null);
                     assertTrue(refused.blocked);
-                    assertEquals("P7_ORDINARY_LEGACY_MIGRATION_BINDING_INVALID", refused.reasonCode);
+                    assertEquals("P7_LEGACY_MIGRATION_BINDING_INVALID", refused.reasonCode);
                     assertThrows(Exception.class, () -> KanataDurableTxControl.verifyPublishedOrdinaryLegacyMigrationRehearsal(host,
                             test, lock, sqliteEpoch, writerEpoch, claim, verifier, password, kek, guard));
                 } finally { java.nio.file.Files.write(proofFile, originalProof); }
