@@ -214,6 +214,40 @@ final class KanataP7LegacyMigrationStage implements AutoCloseable {
                 .put("imported", Long.parseLong(scalar(db, "SELECT imported_count FROM data_migrations WHERE collection='messages.archive'")));
     }
 
+    /** Disposable test-only negative proof: equal row counts cannot hide a
+     * changed extension or life source. Mutations are always rolled back. */
+    void verifyMessageProvenanceMutationRehearsal() throws Exception {
+        check();
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host, test);
+        require(!db.inTransaction());
+        source.verifyImportedMessages(db, fence);
+        String[] mutations = {
+                "UPDATE messages SET extensions_json='{}' WHERE id=(SELECT id FROM messages WHERE extensions_json<>'{}' ORDER BY id LIMIT 1)",
+                "UPDATE message_life_sources SET fingerprint=CASE WHEN fingerprint='" + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                        + "' THEN '" + "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" + "' ELSE '" + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                        + "' END WHERE rowid=(SELECT rowid FROM message_life_sources ORDER BY rowid LIMIT 1)"
+        };
+        for (String mutation : mutations) {
+            db.beginTransactionNonExclusive();
+            try {
+                try (SQLiteStatement statement = db.compileStatement(mutation)) {
+                    require(statement.executeUpdateDelete() == 1);
+                }
+                boolean refused = false;
+                try { source.verifyImportedMessages(db, fence); }
+                catch (IOException mismatch) {
+                    if (!"P7_LEGACY_SNAPSHOT_REFUSED".equals(mismatch.getMessage())) throw mismatch;
+                    refused = true;
+                }
+                require(refused);
+            } finally {
+                // Never call setTransactionSuccessful for a negative proof.
+                db.endTransaction();
+            }
+            source.verifyImportedMessages(db, fence);
+        }
+    }
+
     /** Reopen the unpublished database independently and verify every fixture table count,
      * manifest identity, original source pins, cipher integrity and every authenticated message. */
     void finish(String sourceFingerprint, JSONObject counts, int verifiedTables) throws Exception {

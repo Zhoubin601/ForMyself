@@ -32,6 +32,7 @@ public final class KanataP7LegacyMigrationRehearsal {
         var instrument = InstrumentationRegistry.getInstrumentation();
         Context test = instrument.getContext();
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host, test);
+        verifyCanonicalExtensions();
         String fixture, script;
         try (var in = test.getAssets().open(count == 55
                 ? "kanata-p7-legacy-migration-v1.json" : "kanata-p7-legacy-migration-v1-105.json")) {
@@ -79,6 +80,16 @@ public final class KanataP7LegacyMigrationRehearsal {
             try { worker.submit(() -> { bridge.close(); return null; }).get(30, TimeUnit.SECONDS); }
             finally { worker.shutdownNow(); }
         }
+    }
+
+    private static void verifyCanonicalExtensions() throws Exception {
+        var row = new JSONObject("{\"id\":\"m\",\"content\":\"hello\",\"lifeSources\":[],\"unknown\":{\"b\":[null,false,1.0],\"a\":\"🚀\"}}");
+        String expected = KanataP7MigrationJsonFingerprint.legacyMessageExtensions(row);
+        assertEquals(expected, KanataP7MigrationJsonFingerprint.storedMessageExtensions(
+                "{\"unknown\":{\"a\":\"🚀\",\"b\":[null,false,1]}}"));
+        assertNotEquals(expected, KanataP7MigrationJsonFingerprint.storedMessageExtensions(
+                "{\"unknown\":{\"a\":\"🚀\",\"b\":[null,0,1]}}"));
+        assertNotEquals(expected, KanataP7MigrationJsonFingerprint.storedMessageExtensions("{}"));
     }
 
     public static final class Bridge {
@@ -214,6 +225,7 @@ public final class KanataP7LegacyMigrationRehearsal {
                 case "rollback-proof": return ok(stage.rollbackProof());
                 case "write-count": return ok(stage.writeCount());
                 case "finish":
+                    stage.verifyMessageProvenanceMutationRehearsal();
                     stage.finish(request.getString("sourceFingerprint"), request.getJSONObject("counts"), request.getInt("verifiedTableCount"));
                     verifyUnpublished();
                     signal("P7_DYNAMIC_MIGRATION_OK");

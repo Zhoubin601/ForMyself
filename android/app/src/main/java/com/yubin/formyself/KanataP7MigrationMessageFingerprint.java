@@ -13,9 +13,19 @@ final class KanataP7MigrationMessageFingerprint {
     private KanataP7MigrationMessageFingerprint() {}
 
     static byte[] digest(Object... fields) throws Exception {
-        if (fields == null || fields.length != 17) throw new IllegalArgumentException("P7_MIGRATION_MESSAGE_FIELDS");
+        return digestFields("kanata-native-migration-message-v2", 18, fields);
+    }
+
+    static String lifeSourceDigest(Object... fields) throws Exception {
+        byte[] bytes = digestFields("kanata-native-migration-message-life-v1", 7, fields);
+        try { return hex(bytes); }
+        finally { Arrays.fill(bytes, (byte) 0); }
+    }
+
+    private static byte[] digestFields(String domain, int count, Object... fields) throws Exception {
+        if (fields == null || fields.length != count) throw new IllegalArgumentException("P7_MIGRATION_MESSAGE_FIELDS");
         var digest = MessageDigest.getInstance("SHA-256");
-        digest.update("kanata-native-migration-message-v1".getBytes(StandardCharsets.US_ASCII));
+        digest.update(domain.getBytes(StandardCharsets.US_ASCII));
         for (Object field : fields) {
             if (field == null) digest.update((byte) 0);
             else if (field instanceof String text) {
@@ -35,4 +45,14 @@ final class KanataP7MigrationMessageFingerprint {
         }
         return digest.digest();
     }
+    static String hex(byte[] value) {
+        final String digits = "0123456789abcdef";
+        char[] out = new char[value.length * 2];
+        for (int i = 0; i < value.length; i++) {
+            out[i * 2] = digits.charAt((value[i] >>> 4) & 15);
+            out[i * 2 + 1] = digits.charAt(value[i] & 15);
+        }
+        return new String(out);
+    }
+
 }

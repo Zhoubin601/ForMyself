@@ -7,13 +7,13 @@ import static org.junit.Assert.*;
 public final class KanataP7MigrationMessageFingerprintTest {
     private static Object[] message() {
         return new Object[]{"m","w","c","user","user","sender","名字","消息🙂",100L,1L,
-                "complete","turn","batch",null,null,null,0L};
+                "complete","turn","batch",null,null,null,0L,"extensions-digest"};
     }
 
     @Test public void everyExactLogicalFieldIsBoundIncludingArchiveFlagAndNull() throws Exception {
         byte[] expected = KanataP7MigrationMessageFingerprint.digest(message());
         assertArrayEquals(expected, KanataP7MigrationMessageFingerprint.digest(message()));
-        for (int i = 0; i < 17; i++) {
+        for (int i = 0; i < 18; i++) {
             var fields = message();
             fields[i] = fields[i] instanceof Long n ? n + 1 : fields[i] == null ? 0L : fields[i] + "!";
             assertFalse("field " + i, Arrays.equals(expected, KanataP7MigrationMessageFingerprint.digest(fields)));
@@ -22,6 +22,16 @@ public final class KanataP7MigrationMessageFingerprintTest {
         var right = message(); right[0] = "a"; right[1] = "bc";
         assertFalse(Arrays.equals(KanataP7MigrationMessageFingerprint.digest(left),
                 KanataP7MigrationMessageFingerprint.digest(right)));
+    }
+
+    @Test public void everyLifeSourceIdentityAndRevisionIsBound() throws Exception {
+        Object[] life = {"w","m","grant","instance","todo",1L,"fingerprint"};
+        String expected = KanataP7MigrationMessageFingerprint.lifeSourceDigest(life);
+        for (int i = 0; i < life.length; i++) {
+            Object[] changed = life.clone();
+            changed[i] = changed[i] instanceof Long n ? n + 1 : changed[i] + "!";
+            assertNotEquals(expected, KanataP7MigrationMessageFingerprint.lifeSourceDigest(changed));
+        }
     }
 
     @Test public void malformedUnicodeAndUnexpectedTypesRefuseInsteadOfCanonicalizing() {

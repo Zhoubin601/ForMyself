@@ -21,6 +21,7 @@ on:
       - 'android/app/src/main/java/**/KanataP7NativeConversationQuery.java'
       - 'android/app/src/main/java/**/KanataP7LegacyMigration*.java'
       - 'android/app/src/main/java/**/KanataP7MigrationMessageFingerprint.java'
+      - 'android/app/src/main/java/**/KanataP7MigrationJsonFingerprint.java'
       - 'scripts/build-kanata-sqlite-catalog.mjs'
       - 'scripts/build-kanata-p7-legacy-migration-fixture.mjs'
       - 'scripts/kanata-p7-legacy-migration-catalog.mjs'

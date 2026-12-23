@@ -30,6 +30,7 @@ final class KanataP7LegacyMigrationSnapshot {
     private final long archivedCount;
     private final Map<String, byte[]> messageDigests;
     private final JSONObject expectedCounts;
+    private final HashSet<String> lifeDigests;
 
     private record Message(String id, long revision, long createdAt) {}
     private record Archive(String world, String conversation, List<Message> messages,
@@ -38,7 +39,7 @@ final class KanataP7LegacyMigrationSnapshot {
     private KanataP7LegacyMigrationSnapshot(KanataP7LegacyMigrationSource source,
             KanataP7LegacyMigrationSource.Pin primary, Map<String, Archive> archives,
             String dataset, long version, int activeCount, long archivedCount, Map<String, byte[]> messageDigests,
-            JSONObject expectedCounts) {
+            JSONObject expectedCounts, HashSet<String> lifeDigests) {
         this.source = source;
         this.primary = primary;
         this.archives = new LinkedHashMap<>(archives);
@@ -48,6 +49,7 @@ final class KanataP7LegacyMigrationSnapshot {
         this.archivedCount = archivedCount;
         this.messageDigests = messageDigests;
         this.expectedCounts = expectedCounts;
+        this.lifeDigests = lifeDigests;
     }
 
     static KanataP7LegacyMigrationSnapshot open(KanataP7LegacyMigrationSource source, char[] password,
@@ -76,6 +78,7 @@ final class KanataP7LegacyMigrationSnapshot {
             }
             HashSet<String> messageIds = new HashSet<>();
             Map<String, byte[]> messageDigests = new LinkedHashMap<>();
+            HashSet<String> lifeDigests = new HashSet<>();
             JSONArray active = root.getJSONArray("messages");
             if (active.length() > maxMessages) throw refused();
             for (int i = 0; i < active.length(); i++) {
@@ -84,6 +87,7 @@ final class KanataP7LegacyMigrationSnapshot {
                 String id = message(row).id();
                 if (!messageIds.add(id)) throw refused();
                 messageDigests.put(id, legacyMessageDigest(row, false));
+                addLifeSources(row, lifeDigests);
             }
 
             JSONArray descriptors = root.has("messageArchives") ? root.getJSONArray("messageArchives") : new JSONArray();
@@ -113,7 +117,7 @@ final class KanataP7LegacyMigrationSnapshot {
             }
             JSONObject expectedCounts = KanataP7LegacyMigrationCounts.expected(root, archivedCount, 0);
             var snapshot = new KanataP7LegacyMigrationSnapshot(source, primary, archives, dataset,
-                    version, active.length(), archivedCount, messageDigests, expectedCounts);
+                    version, active.length(), archivedCount, messageDigests, expectedCounts, lifeDigests);
             long archivedLife = 0;
             // Preflight every archive plaintext before target creation, no cache.
             for (String key : archives.keySet()) {
@@ -125,11 +129,13 @@ final class KanataP7LegacyMigrationSnapshot {
                         String id = message(row).id();
                         if (messageDigests.put(id, legacyMessageDigest(row, true)) != null) throw refused();
                         archivedLife = Math.addExact(archivedLife, KanataP7LegacyMigrationCounts.lifeSourceCount(row));
+                        addLifeSources(row, lifeDigests);
                     }
                 } finally { Arrays.fill(page, (byte) 0); }
             }
             if (messageDigests.size() != active.length() + archivedCount) throw refused();
             expectedCounts.put("message_life_sources", Math.addExact(expectedCounts.getLong("message_life_sources"), archivedLife));
+            if (lifeDigests.size() != expectedCounts.getLong("message_life_sources")) throw refused();
             snapshot.verifyAll();
             return snapshot;
         } catch (Exception e) { throw refused(); }
@@ -191,13 +197,13 @@ final class KanataP7LegacyMigrationSnapshot {
         long archived = 0;
         try (var rows = db.rawQuery("SELECT m.id,m.world_id,m.conversation_id,m.role,m.sender_type,m.sender_id,"
                 + "m.sender_name_snapshot,m.content,m.created_at,m.revision,m.status,m.turn_id,m.batch_id,m.deleted,"
-                + "m.reply_to_message_id,m.reply_to_revision,CASE WHEN a.message_id IS NULL THEN 0 ELSE 1 END "
+                + "m.reply_to_message_id,m.reply_to_revision,CASE WHEN a.message_id IS NULL THEN 0 ELSE 1 END,m.extensions_json "
                 + "FROM messages m LEFT JOIN archived_message_marks a ON a.message_id=m.id AND a.world_id=m.world_id "
                 + "AND a.conversation_id=m.conversation_id", new Object[0])) {
             while (rows.moveToNext()) {
                 if (seen.size() >= messageDigests.size()) throw refused();
-                Object[] fields = new Object[17];
-                for (int i = 0; i < fields.length; i++) {
+                Object[] fields = new Object[18];
+                for (int i = 0; i < 17; i++) {
                     fields[i] = switch (rows.getType(i)) {
                         case android.database.Cursor.FIELD_TYPE_NULL -> null;
                         case android.database.Cursor.FIELD_TYPE_INTEGER -> rows.getLong(i);
@@ -205,6 +211,7 @@ final class KanataP7LegacyMigrationSnapshot {
                         default -> throw refused();
                     };
                 }
+                fields[17] = KanataP7MigrationJsonFingerprint.storedMessageExtensions(rows.getString(17));
                 if (!(fields[0] instanceof String id) || !seen.add(id)) throw refused();
                 byte[] expected = messageDigests.get(id);
                 byte[] actual = KanataP7MigrationMessageFingerprint.digest(fields);
@@ -217,6 +224,18 @@ final class KanataP7LegacyMigrationSnapshot {
         }
         if (seen.size() != messageDigests.size() || archived != archivedCount
                 || messageDigests.size() != activeCount + archivedCount) throw refused();
+        var seenLife = new HashSet<String>();
+        try (var rows = db.rawQuery("SELECT world_id,message_id,grant_id,instance_id,module_id,grant_revision,fingerprint FROM message_life_sources", new Object[0])) {
+            while (rows.moveToNext()) {
+                if (seenLife.size() >= lifeDigests.size()) throw refused();
+                String actual = KanataP7MigrationMessageFingerprint.lifeSourceDigest(
+                        rows.getString(0), rows.getString(1), rows.getString(2), rows.getString(3),
+                        rows.getString(4), rows.getLong(5), rows.getString(6));
+                if (!lifeDigests.contains(actual) || !seenLife.add(actual)) throw refused();
+                if ((seenLife.size() & 255) == 0) fence.run();
+            }
+        }
+        if (seenLife.size() != lifeDigests.size()) throw refused();
         fence.run();
     }
 
@@ -235,7 +254,20 @@ final class KanataP7LegacyMigrationSnapshot {
                 exactText(row, "status"), exactText(row, "turnId"), exactText(row, "batchId"),
                 flag, row.isNull("replyToMessageId") ? null : exactText(row, "replyToMessageId"),
                 row.isNull("replyToRevision") ? null : integer(row, "replyToRevision", 0),
-                archived ? 1L : 0L);
+                archived ? 1L : 0L, KanataP7MigrationJsonFingerprint.legacyMessageExtensions(row));
+    }
+
+    private static void addLifeSources(JSONObject row, HashSet<String> digests) throws Exception {
+        if (row.isNull("lifeSources")) return;
+        JSONArray sources = row.getJSONArray("lifeSources");
+        for (int i = 0; i < sources.length(); i++) {
+            JSONObject item = sources.getJSONObject(i);
+            String digest = KanataP7MigrationMessageFingerprint.lifeSourceDigest(
+                    exactText(row, "worldId"), exactText(row, "id"), exactText(item, "grantId"),
+                    exactText(item, "instanceId"), exactText(item, "moduleId"),
+                    integer(item, "revision", 1), exactText(item, "fingerprint"));
+            if (!digests.add(digest)) throw refused();
+        }
     }
 
     private static String exactText(JSONObject row, String key) throws Exception {
