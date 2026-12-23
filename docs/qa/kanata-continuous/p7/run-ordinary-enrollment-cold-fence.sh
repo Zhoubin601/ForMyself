@@ -238,6 +238,9 @@ fi
         klass=com.yubin.formyself.KanataP7OrdinaryActiveBackupTest run_case ordinaryActiveRestoreDecisionRecovery "$results/legacy-rotated-restore-$scenario-$restore_phase.txt" -e p7PriorFixturePid "$prior_pid" -e p7MigratedRotationRollback "$rollback" -e p7ActiveBackupPhase "$restore_phase"
         decision_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: $marker=\\([0-9][0-9]*\\)$/\\1/p" "$results/legacy-rotated-restore-$scenario-$restore_phase.txt")"
         [[ "$decision_pid" =~ ^[1-9][0-9]*$ && "$decision_pid" != "$prior_pid" ]]
+        if [[ "$rollback" == false && "$restore_phase" == decide ]]; then
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryActiveRestoreNativeDecisionUiPid=$decision_pid" "$results/legacy-rotated-restore-$scenario-$restore_phase.txt"
+        fi
         prior_pid="$decision_pid"
     done
     for writing in true false; do

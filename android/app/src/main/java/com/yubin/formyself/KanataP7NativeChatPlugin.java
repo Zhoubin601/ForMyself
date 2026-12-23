@@ -28,6 +28,7 @@ public final class KanataP7NativeChatPlugin extends Plugin {
     private KanataP7OrdinaryNativeReadHost host;
     private KanataP7OrdinaryNativeReadHost retiringHost;
     private PluginCall pending;
+    private KanataP7OrdinaryRestoreRecoveryHost recovery;
     private volatile long epoch;
     private volatile boolean destroyed;
 
@@ -73,19 +74,48 @@ public final class KanataP7NativeChatPlugin extends Plugin {
             long observed = epoch;
             try {
                 preflight.execute(() -> {
-                    boolean ready;
+                    String status = "BLOCKED";
                     try {
-                        Context assets = signedTestAssets(main);
-                        ready = KanataDurableTxControl.isFinalizedMigratedRestoreRehearsal(main, assets)
-                                || KanataDurableTxControl.isFinalizedMigratedRotationRehearsal(main, assets);
-                    } catch (Exception | LinkageError refused) { ready = false; }
-                    final boolean positive = ready;
+                        signedTestAssets(main);
+                        var root = KanataDurableTxControl.defaultControlRoot(main);
+                        var state = KanataDurableTxControl.probe(main, root, null, null);
+                        if (state.blocked && state.headRecord != null) {
+                            status = switch (state.reasonCode) {
+                                case "P7_MIGRATED_RESTORE_FINALIZED_VETO", "P7_MIGRATED_ROTATION_FINALIZED_VETO" -> "REHEARSAL_READY";
+                                case "P7_MIGRATED_RESTORE_PREPARED_VETO" -> "REHEARSAL_RESTORE_PREPARED";
+                                case "P7_MIGRATED_RESTORE_DECIDED_VETO" -> "REHEARSAL_RESTORE_DECIDED";
+                                default -> "BLOCKED";
+                            };
+                        }
+                    } catch (Exception | LinkageError refused) { status = "BLOCKED"; }
+                    final String positive = status;
                     main.runOnUiThread(() -> {
                         if (epoch != observed || !current(main)) { call.reject(DENIED); return; }
-                        call.resolve(new JSObject().put("state", positive ? "REHEARSAL_READY" : "BLOCKED"));
+                        call.resolve(new JSObject().put("state", positive));
                     });
                 });
             } catch (RuntimeException refused) { call.reject(DENIED); }
+        });
+    }
+
+    @PluginMethod public void restoreRecovery(PluginCall call) {
+        MainActivity main = activity();
+        if (main == null) { call.reject(DENIED); return; }
+        main.runOnUiThread(() -> {
+            if (!current(main) || call.getData().length() != 0 || pending != null || host != null || recovery != null) {
+                call.reject(DENIED); return;
+            }
+            long started = ++epoch;
+            pending = call;
+            try {
+                recovery = KanataP7OrdinaryRestoreRecoveryHost.start(main, signedTestAssets(main));
+                recovery.result().whenComplete((state, error) -> main.runOnUiThread(() -> {
+                    if (pending != call || epoch != started) return;
+                    pending = null; recovery = null;
+                    if (error != null || state == null || !current(main)) call.reject(DENIED);
+                    else call.resolve(new JSObject().put("state", state));
+                }));
+            } catch (Exception | LinkageError refused) { rejectPending(call, started); }
         });
     }
 
@@ -201,6 +231,8 @@ public final class KanataP7NativeChatPlugin extends Plugin {
     private void revokeNow() {
         ++epoch;
         var awaiting = pending; pending = null;
+        var restore = recovery; recovery = null;
+        if (restore != null) restore.close();
         var old = host; host = null;
         if (old != null) { retiringHost = old; old.close(); }
         if (awaiting != null) awaiting.reject(DENIED);

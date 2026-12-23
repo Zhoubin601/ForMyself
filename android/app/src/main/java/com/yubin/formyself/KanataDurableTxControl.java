@@ -3804,6 +3804,12 @@ public final class KanataDurableTxControl {
     // admits general writes and both original generations remain unchanged.
     static ControlRecord verifyPreparedMigratedRestoreRehearsal(Context context, Context testAssets,
             char[] password, long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier foreground) throws Exception {
+        return verifyPreparedMigratedRestoreRehearsal(context, testAssets, password, sqliteEpoch, writerEpoch, foreground, null);
+    }
+
+    static ControlRecord verifyPreparedMigratedRestoreRehearsal(Context context, Context testAssets,
+            char[] password, long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier foreground,
+            String expectedHead) throws Exception {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
         if (foreground == null || !foreground.getAsBoolean()) throw new IOException("P7_RESTORE_REVOKED");
         var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
@@ -3816,7 +3822,9 @@ public final class KanataDurableTxControl {
             requireMigrationFence(context, root, lock, sqliteEpoch, writerEpoch, verifier, life);
             var observed = probeLocked(context, root, keys, FaultInjector.NONE);
             if (!observed.blocked || !MIGRATED_RESTORE_PENDING.equals(observed.reasonCode)
-                    || observed.headRecord == null || observed.installation == null) throw new IOException("P7_RESTORE_STATE");
+                    || observed.headRecord == null || observed.installation == null
+                    || (expectedHead != null && !expectedHead.equals(observed.headRecord.recordDigest)))
+                throw new IOException("P7_RESTORE_STATE");
             var install = observed.installation;
             var stage = readMigratedRestoreStageLocked(context, root, install, keys);
             var rotation = readMigratedRotationStageLocked(context, root, install, keys, stage.predecessor);
@@ -3939,7 +3947,16 @@ public final class KanataDurableTxControl {
 
     static MigratedRestoreConfirmation offerMigratedRestoreTargetRehearsal(Context context, Context testAssets,
             char[] password, long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier foreground) throws Exception {
-        var prepared = verifyPreparedMigratedRestoreRehearsal(context, testAssets, password, sqliteEpoch, writerEpoch, foreground);
+        return offerMigratedRestoreTargetRehearsal(context, testAssets, password, sqliteEpoch, writerEpoch, foreground, null);
+    }
+
+    static MigratedRestoreConfirmation offerMigratedRestoreTargetRehearsal(Context context, Context testAssets,
+            char[] password, long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier foreground,
+            String expectedPreparedHead) throws Exception {
+        var prepared = verifyPreparedMigratedRestoreRehearsal(context, testAssets, password, sqliteEpoch, writerEpoch,
+                foreground, expectedPreparedHead);
+        if (expectedPreparedHead != null && !expectedPreparedHead.equals(prepared.recordDigest))
+            throw new IOException("P7_RESTORE_CONFIRMATION_CHANGED");
         File root = defaultControlRoot(context).getCanonicalFile();
         var keys = AndroidKeyStoreBackend.INSTANCE;
         try (var lock = acquireExistingControlLock(root)) {
@@ -3960,17 +3977,24 @@ public final class KanataDurableTxControl {
             throw new IOException("P7_RESTORE_CONFIRMATION_REQUIRED");
         confirmation.requireCurrent();
         return decideMigratedRestoreRehearsal(context, testAssets, password, confirmation.sqliteEpoch,
-                confirmation.writerEpoch, confirmation.foreground, confirmation);
+                confirmation.writerEpoch, confirmation.foreground, confirmation, confirmation.preparedHead);
     }
 
     static ControlRecord recoverMigratedRestorePreviousRehearsal(Context context, Context testAssets,
             char[] password, long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier foreground) throws Exception {
-        return decideMigratedRestoreRehearsal(context, testAssets, password, sqliteEpoch, writerEpoch, foreground, null);
+        return recoverMigratedRestorePreviousRehearsal(context, testAssets, password, sqliteEpoch, writerEpoch, foreground, null);
+    }
+
+    static ControlRecord recoverMigratedRestorePreviousRehearsal(Context context, Context testAssets,
+            char[] password, long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier foreground,
+            String expectedPreparedHead) throws Exception {
+        return decideMigratedRestoreRehearsal(context, testAssets, password, sqliteEpoch, writerEpoch, foreground,
+                null, expectedPreparedHead);
     }
 
     private static ControlRecord decideMigratedRestoreRehearsal(Context context, Context testAssets,
             char[] password, long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier foreground,
-            MigratedRestoreConfirmation confirmation) throws Exception {
+            MigratedRestoreConfirmation confirmation, String expectedPreparedHead) throws Exception {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper() || foreground == null
                 || !foreground.getAsBoolean()) throw new IOException("P7_RESTORE_REVOKED");
@@ -3984,7 +4008,8 @@ public final class KanataDurableTxControl {
             requireMigrationFence(context, root, lock, sqliteEpoch, writerEpoch, verifier, life);
             var observed = probeLocked(context, root, keys, FaultInjector.NONE);
             if (!observed.blocked || !MIGRATED_RESTORE_PENDING.equals(observed.reasonCode)
-                    || observed.headRecord == null || observed.installation == null || !STATE_PREPARED.equals(observed.headRecord.state))
+                    || observed.headRecord == null || observed.installation == null || !STATE_PREPARED.equals(observed.headRecord.state)
+                    || (expectedPreparedHead != null && !expectedPreparedHead.equals(observed.headRecord.recordDigest)))
                 throw new IOException("P7_RESTORE_PREPARED_REQUIRED");
             var install = observed.installation;
             var stage = readMigratedRestoreStageLocked(context, root, install, keys);
@@ -4014,6 +4039,13 @@ public final class KanataDurableTxControl {
     static ControlRecord verifyDecidedMigratedRestoreRehearsal(Context context, Context testAssets,
             char[] password, long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier foreground,
             boolean finalize) throws Exception {
+        return verifyDecidedMigratedRestoreRehearsal(context, testAssets, password, sqliteEpoch, writerEpoch, foreground,
+                finalize, null);
+    }
+
+    static ControlRecord verifyDecidedMigratedRestoreRehearsal(Context context, Context testAssets,
+            char[] password, long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier foreground,
+            boolean finalize, String expectedHead) throws Exception {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
         if (foreground == null || !foreground.getAsBoolean()
                 || android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) throw new IOException("P7_RESTORE_REVOKED");
@@ -4028,7 +4060,9 @@ public final class KanataDurableTxControl {
             var observed = probeLocked(context, root, keys, FaultInjector.NONE);
             if (!observed.blocked || observed.headRecord == null || observed.installation == null
                     || (!MIGRATED_RESTORE_DECIDED.equals(observed.reasonCode)
-                            && !MIGRATED_RESTORE_FINALIZED.equals(observed.reasonCode))) throw new IOException("P7_RESTORE_DECISION_REQUIRED");
+                            && !MIGRATED_RESTORE_FINALIZED.equals(observed.reasonCode))
+                    || (expectedHead != null && !expectedHead.equals(observed.headRecord.recordDigest)))
+                throw new IOException("P7_RESTORE_DECISION_REQUIRED");
             var install = observed.installation;
             var stage = readMigratedRestoreStageLocked(context, root, install, keys);
             var rotation = readMigratedRotationStageLocked(context, root, install, keys, stage.predecessor);

@@ -13,6 +13,7 @@ const nativeSession = createKanataP7NativeChatSession({
 })
 const foreground = ref(false)
 const ready = ref(false)
+const recoveryState = ref('')
 const unlocked = ref(false)
 const busy = ref(false)
 const status = ref('正在确认本地数据库…')
@@ -40,6 +41,7 @@ function clearData() {
   epoch++
   unlocked.value = false
   ready.value = false
+  recoveryState.value = ''
   busy.value = false
   worlds.value = []
   conversations.value = []
@@ -70,8 +72,13 @@ async function probe() {
     await revocation
     const reply = await bridge.probe({})
     if (!current()) return
-    ready.value = reply && Object.keys(reply).length === 1 && reply.state === 'REHEARSAL_READY'
-    status.value = ready.value ? '请通过 Android 原生窗口解锁本地会话。' : '本地数据库暂不可用，不会使用旧存储。'
+    const state = reply && Object.keys(reply).length === 1 ? reply.state : 'BLOCKED'
+    ready.value = state === 'REHEARSAL_READY'
+    recoveryState.value = ['REHEARSAL_RESTORE_PREPARED', 'REHEARSAL_RESTORE_DECIDED'].includes(state) ? state : ''
+    status.value = ready.value ? '请通过 Android 原生窗口解锁本地会话。'
+      : recoveryState.value === 'REHEARSAL_RESTORE_PREPARED' ? '已发现待处理的恢复，必须通过原生确认。'
+        : recoveryState.value === 'REHEARSAL_RESTORE_DECIDED' ? '恢复决策已保存，请验证并完成恢复。'
+          : '本地数据库暂不可用，不会使用旧存储。' 
   } catch {
     if (current()) status.value = '本地数据库状态未确认，请重试。'
   } finally { if (current()) busy.value = false }
@@ -115,6 +122,23 @@ function lock() {
   if (foreground.value) {
     nativeSession.resume()
     void probe()
+  }
+}
+
+async function resolveRestore() {
+  if (!recoveryState.value || !foreground.value || disposed || busy.value || unlocked.value) return
+  const ticket = ++epoch
+  busy.value = true
+  try {
+    await revocation
+    await bridge.restoreRecovery({})
+  } catch {
+    // A decision may already be durable; do not offer an old direction or retry.
+  } finally {
+    if (!disposed && foreground.value && ticket === epoch) {
+      busy.value = false
+      await probe()
+    }
   }
 }
 
@@ -269,7 +293,8 @@ onBeforeUnmount(() => {
     <p role="status">{{ status }}</p>
     <p v-if="uncertain" role="alert">上次保存结果未确认，请先核对会话记录，勿重复提交。</p>
     <template v-if="!unlocked">
-      <button v-if="!ready" data-test="p7-native-chat-probe" :disabled="busy || !foreground" @click="retryProbe">重试检查</button>
+      <button v-if="recoveryState" data-test="p7-native-restore-recover" :disabled="busy || !foreground" @click="resolveRestore">恢复处理</button>
+      <button v-else-if="!ready" data-test="p7-native-chat-probe" :disabled="busy || !foreground" @click="retryProbe">重试检查</button>
       <button v-else data-test="p7-native-chat-unlock" :disabled="busy" @click="unlock">原生密码解锁</button>
     </template>
     <template v-else>

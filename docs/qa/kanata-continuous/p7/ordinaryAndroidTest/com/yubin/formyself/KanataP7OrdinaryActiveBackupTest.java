@@ -430,16 +430,18 @@ public final class KanataP7OrdinaryActiveBackupTest {
                         result = KanataDurableTxControl.recoverMigratedRestorePreviousRehearsal(context, assets,
                                 password, sqliteEpoch, writerEpoch, foreground::get);
                     } else {
-                        var confirmation = KanataDurableTxControl.offerMigratedRestoreTargetRehearsal(context, assets,
-                                password, sqliteEpoch, writerEpoch, foreground::get);
-                        result = KanataDurableTxControl.confirmMigratedRestoreTargetRehearsal(context, assets, password, confirmation);
-                        assertThrows(IOException.class, () -> KanataDurableTxControl.confirmMigratedRestoreTargetRehearsal(context, assets, password, confirmation));
+                        result = KanataP7OrdinaryRecoveryUiDriver.selectTarget(context, before.headRecord, wrong, password);
+                        var nativeDecision = new Bundle();
+                        nativeDecision.putString("ordinaryActiveRestoreNativeDecisionUiPid", Integer.toString(Process.myPid()));
+                        instr.sendStatus(0, nativeDecision);
                     }
                     assertEquals(KanataDurableTxControl.STATE_DECISION, result.state);
+                    long decisionSqliteEpoch = KanataSqlitePlugin.getAdmissionBarrierEpoch();
+                    long decisionWriterEpoch = KanataDurableWriterCoordinator.getBarrierEpoch();
                     assertThrows(IOException.class, () -> KanataDurableTxControl.verifyDecidedMigratedRestoreRehearsal(
-                            context, assets, password, sqliteEpoch, writerEpoch, foreground::get, true));
+                            context, assets, password, decisionSqliteEpoch, decisionWriterEpoch, foreground::get, true));
                     assertThrows(IOException.class, () -> KanataDurableTxControl.readFinalizedMigratedRestoreRehearsal(
-                            context, assets, password, sqliteEpoch, writerEpoch, foreground::get, scope));
+                            context, assets, password, decisionSqliteEpoch, decisionWriterEpoch, foreground::get, scope));
                     break;
                 case "verify":
                     assertThrows(IOException.class, () -> KanataDurableTxControl.verifyDecidedMigratedRestoreRehearsal(
@@ -471,10 +473,12 @@ public final class KanataP7OrdinaryActiveBackupTest {
                     break;
             }
             // Once a direction is durable no new confirmation/recovery can change it.
+            long currentSqliteEpoch = KanataSqlitePlugin.getAdmissionBarrierEpoch();
+            long currentWriterEpoch = KanataDurableWriterCoordinator.getBarrierEpoch();
             assertThrows(IOException.class, () -> KanataDurableTxControl.offerMigratedRestoreTargetRehearsal(
-                    context, assets, password, sqliteEpoch, writerEpoch, foreground::get));
+                    context, assets, password, currentSqliteEpoch, currentWriterEpoch, foreground::get));
             assertThrows(IOException.class, () -> KanataDurableTxControl.recoverMigratedRestorePreviousRehearsal(
-                    context, assets, password, sqliteEpoch, writerEpoch, foreground::get));
+                    context, assets, password, currentSqliteEpoch, currentWriterEpoch, foreground::get));
             assertEquals(direction, result.decisionDirection);
             assertEquals(selected.generationId, result.activeGenerationId);
             assertEquals(previousHash, KanataDurableTxControl.sha256FileHex(KanataDurableTxControl.generationDbFile(root, previous.generationId)));
