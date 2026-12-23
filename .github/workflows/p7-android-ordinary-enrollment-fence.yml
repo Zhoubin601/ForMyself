@@ -23,6 +23,8 @@ on:
       - 'android/app/src/main/java/**/KanataP7MigrationMessageFingerprint.java'
       - 'scripts/build-kanata-sqlite-catalog.mjs'
       - 'scripts/build-kanata-p7-legacy-migration-fixture.mjs'
+      - 'scripts/kanata-p7-legacy-migration-catalog.mjs'
+      - 'scripts/verify-kanata-p7-migration-catalog.mjs'
       - 'docs/qa/kanata-continuous/p7/ordinary-legacy-migration-device.mjs'
       - 'android/app/src/androidTest/java/**/KanataP7LegacyMigrationRehearsal.java'
       - 'src/features/chat/storage/sqlite/kanataNativeMigrationSource.js'

@@ -2,10 +2,14 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { build } from 'esbuild'
+import { verifyP7MigrationCatalog } from './verify-kanata-p7-migration-catalog.mjs'
+import { fixedMigrationStatements } from './kanata-p7-legacy-migration-catalog.mjs'
+import { KANATA_MIGRATION_TABLES } from '../src/features/chat/storage/sqlite/kanataDataMigrationRows.js'
 import { m5Catalog } from '../docs/qa/kanata-sqlite-m5/catalog.mjs'
 import { KANATA_SCHEMA_SQL as schema } from '../src/features/chat/storage/sqlite/kanataSchemaMigrator.js'
 import { KANATA_SCHEMA_MIGRATIONS } from '../src/features/chat/storage/sqlite/kanataSchema.js'
 import { nativeQuery } from '../docs/qa/kanata-sqlite-m5/fixture.mjs'
+import { validateKanataData } from '../src/features/chat/domain/kanataValidation.js'
 import { kanataSqliteFixture } from '../tests/helpers/kanataSqliteFixture.js'
 import { encryptedFixture } from '../docs/qa/kanata-sqlite-m5/fixture.mjs'
 import { decryptPassphraseAes, encryptPassphraseAes } from '../src/shared/crypto/passphraseAes.js'
@@ -15,8 +19,31 @@ const output = process.argv[2]
 if (!output) throw Error('P7_LEGACY_MIGRATION_FIXTURE_OUTPUT_REQUIRED')
 const password = '字🙂-test-only'
 const hash = bytes => createHash('sha256').update(bytes, 'utf8').digest('hex')
+function migrationFixture(count) {
+  const data = kanataSqliteFixture()
+  if (count !== 105) return data
+  // Unlike the original sample, this exercises optional relationships,
+  // memory provenance, event replacement and dependent social tasks.
+  const memory = data.memories[0], event = data.events[0], worldId = memory.worldId
+  const relation = data.relationships.find(row => row.worldId === worldId)
+  relation.sourceEventIds.push(event.id)
+  data.memories.push({ ...memory, id: 'migration-memory-linked', key: 'migration-linked',
+    sharedFromId: memory.id, conflictWith: [memory.id] })
+  data.events.push({ ...event, id: 'migration-event-replacement', replacesEventId: event.id,
+    effectiveAt: event.effectiveAt + 1, recordedAt: event.recordedAt + 1 })
+  const group = data.conversations.find(row => row.worldId === worldId && row.type === 'group')
+  const participants = group.participantIds.filter(id => data.instances.some(row => row.id === id)).slice(0, 2)
+  const common = { worldId, kind: 'world', sourceRefs: [], sourceRevision: 1, attempt: 1,
+    notBefore: 1000, leaseUntil: 0, resultEventIds: [], resultMemoryIds: [] }
+  data.tasks.push({ ...common, id: 'migration-window', idempotencyKey: 'migration-window', state: 'succeeded',
+    simulationWindow: { start: 1000, end: 2000, skippedMs: 0, timeZone: 'Asia/Shanghai' } },
+  { ...common, id: 'migration-social', idempotencyKey: 'migration-social', state: 'pending', conversationId: group.id,
+    social: { windowTaskId: 'migration-window', date: '2026-12-24', participantIds: participants,
+      location: 'synthetic test', effectiveAt: 2000 } })
+  return validateKanataData(data)
+}
 async function writeFixture(count, suffix = '') {
-const { legacy } = await encryptedFixture(kanataSqliteFixture(), count, password)
+const { legacy } = await encryptedFixture(migrationFixture(count), count, password)
 try {
   const primary = legacy.files.get(KANATA_DATA_PATH)
   const data = JSON.parse(decryptPassphraseAes(primary, password))
@@ -64,6 +91,7 @@ await writeFixture(105, '-105')
 // Fixed migration command IDs are packaged only in the signed ordinary test APK.
 // Derive the catalog from the existing M5 importer and schema, not from page SQL.
 const m5 = await m5Catalog()
+const fixed = fixedMigrationStatements(KANATA_MIGRATION_TABLES)
 const entries = {}
 const add = (mode, statements) => {
   for (const sql of statements) {
@@ -74,12 +102,20 @@ const add = (mode, statements) => {
     entries[id] = entry
   }
 }
-add('query', [...m5.queries, ...[
+add('query', [...fixed.queries, ...[
   schema.version, schema.foreignKeys, schema.applicationId, schema.objects, schema.journal, schema.times, schema.foreignKeyCheck,
 ].map(nativeQuery)])
-add('write', [...m5.writes, schema.insertJournal, schema.insertTime])
+add('write', [...fixed.writes, schema.insertJournal, schema.insertTime])
+// The exercised M5 importer is a cross-check only, never an authority for IDs.
+for (const [mode, statements] of [['query', m5.queries], ['write', m5.writes]]) {
+  for (const sql of statements) {
+    if (entries[hash(sql)]?.mode !== mode) throw Error('P7_MIGRATION_CATALOG_UNDECLARED_STATEMENT: ' + sql)
+  }
+}
 add('ddl', [schema.setApplicationId, ...KANATA_SCHEMA_MIGRATIONS.flatMap(m => [...m.statements, schema.setVersion(m.version)])])
-await writeFile(join(output, 'kanata-p7-legacy-migration-catalog.json'), JSON.stringify({ format: 'p7-legacy-migration-catalog-v1', entries, expectedCounts: m5.counts }) + '\n')
+await writeFile(join(output, 'kanata-p7-legacy-migration-catalog.json'), JSON.stringify({ format: 'p7-legacy-migration-catalog-v1', entries, expectedCounts: Object.fromEntries(KANATA_MIGRATION_TABLES.map(table => [table, 0])) }) + '\n')
 const bundle = await build({ entryPoints: ['docs/qa/kanata-continuous/p7/ordinary-legacy-migration-device.mjs'],
   bundle: true, platform: 'browser', format: 'iife', write: false, target: 'chrome100' })
 await writeFile(join(output, 'kanata-p7-legacy-migration-device.js'), bundle.outputFiles[0].contents)
+
+await verifyP7MigrationCatalog(output)
