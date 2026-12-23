@@ -159,6 +159,11 @@ jobs:
             cat ../release-block-check.log
             exit 1
           fi
+          if ! grep -Fq "Cannot locate tasks that match ':app:assembleRelease' as task 'assembleRelease' not found in project ':app'." ../release-block-check.log; then
+            echo "ERROR: Synthetic release denial was not established (build failed for another reason)."
+            cat ../release-block-check.log
+            exit 1
+          fi
           echo "Verified synthetic release build is blocked:"
           tail -n 20 ../release-block-check.log
       - name: Run M6 Synthetic Instrumentation & Benchmark Suite (API ${{ matrix.api-level }})
