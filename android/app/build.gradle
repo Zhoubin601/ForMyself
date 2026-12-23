@@ -57,6 +57,19 @@ if (kanataP7Synthetic.get()) {
         into kanataP7ReferenceFixture
     }
 }
+def kanataP7LegacyMigrationFixtureAssets = layout.buildDirectory.dir('generated/kanataP7LegacyMigrationFixture/androidTestAssets')
+if (kanataOrdinaryEnrollmentRehearsal.get()) {
+    tasks.register('generateKanataP7LegacyMigrationFixture', Exec) {
+        workingDir kanataRepository
+        inputs.file new File(kanataRepository, 'scripts/build-kanata-p7-legacy-migration-fixture.mjs')
+        inputs.file new File(kanataRepository, 'docs/qa/kanata-sqlite-m5/fixture.mjs')
+        inputs.dir new File(kanataRepository, 'tests/helpers')
+        inputs.dir new File(kanataRepository, 'src/features/chat')
+        inputs.dir new File(kanataRepository, 'src/shared/crypto')
+        outputs.dir kanataP7LegacyMigrationFixtureAssets
+        commandLine 'node', 'scripts/build-kanata-p7-legacy-migration-fixture.mjs', kanataP7LegacyMigrationFixtureAssets.get().asFile.absolutePath
+    }
+}
 def kanataP7SendFixtureAssets = layout.buildDirectory.dir('generated/kanataP7SendFixture/androidTestAssets')
 if (kanataP7Synthetic.get() || kanataOrdinaryEnrollmentRehearsal.get()) {
     tasks.register('generateKanataP7SendFixture', Exec) {
@@ -136,6 +149,7 @@ android {
         if (kanataOrdinaryEnrollmentRehearsal.get()) {
             androidTest.assets.srcDir kanataP7BootstrapAssets
             androidTest.assets.srcDir kanataP7SendFixtureAssets
+            androidTest.assets.srcDir kanataP7LegacyMigrationFixtureAssets
         }
         if (kanataM5Synthetic.get()) {
             androidTest.java.srcDir new File(kanataRepository, 'docs/qa/kanata-sqlite-m5/androidTest')
@@ -196,7 +210,7 @@ if (kanataP7Synthetic.get()) tasks.named('preBuild').configure {
     dependsOn(tasks.named('packageKanataP7PortableCatalog'))
 }
 if (kanataOrdinaryEnrollmentRehearsal.get()) tasks.named('preBuild').configure {
-    dependsOn(tasks.named('generateKanataP7SendFixture'))
+    dependsOn(tasks.named('generateKanataP7SendFixture'), tasks.named('generateKanataP7LegacyMigrationFixture'))
 }
 if (kanataP7Synthetic.get()) tasks.named('preBuild').configure {
     dependsOn(tasks.named('generateKanataP7SendFixture'), tasks.named('copyKanataP7ReferenceReader'),

@@ -91,6 +91,23 @@ final class KanataP7LegacyMigrationSource {
         }
     }
 
+    /** Revalidate exact ciphertext, not merely its timestamp or pathname, before publication. */
+    void verifyPinned(Pin pin) throws IOException {
+        if (pin == null || pin.owner != this) throw refused();
+        byte[] raw = null;
+        try {
+            checkFence();
+            File expected = fixedFile(relativeName(pin.file));
+            StructStat named = regular(expected);
+            if (!same(pin.identity, named)) throw refused();
+            raw = readStable(expected, named);
+            if (!MessageDigest.isEqual(pin.digest, MessageDigest.getInstance("SHA-256").digest(raw))) throw refused();
+            checkFence();
+            if (!same(pin.identity, regular(expected))) throw refused();
+        } catch (Exception e) { throw refused(); }
+        finally { if (raw != null) Arrays.fill(raw, (byte) 0); }
+    }
+
     private Pin pin(String relative, String expectedHash, long expectedSize) throws IOException {
         byte[] raw = null;
         try {

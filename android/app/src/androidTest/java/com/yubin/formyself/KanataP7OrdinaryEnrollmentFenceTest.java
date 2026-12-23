@@ -119,6 +119,111 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         // Keep the exact fixture and lock for CI evidence; dedicated emulator is discarded.
     }
 
+    @Test public void legacyNativeSnapshotVerifiesFullDatasetAndEveryArchive() throws Exception {
+        var context = requireDisposableOrdinaryContext();
+        var root = KanataDurableTxControl.defaultControlRoot(context);
+        var directory = context.getFilesDir().toPath().resolve("formyself");
+        assertFalse(java.nio.file.Files.exists(directory));
+        assertFalse(root.exists());
+        java.nio.file.Files.createDirectory(directory);
+        var pages = java.nio.file.Files.createDirectory(directory.resolve("kanata-pages-v1"));
+        var primary = directory.resolve("kanata-v1.enc");
+        org.json.JSONObject fixture;
+        try (var input = InstrumentationRegistry.getInstrumentation().getContext().getAssets()
+                .open("kanata-p7-legacy-migration-v1.json")) {
+            fixture = new org.json.JSONObject(new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        }
+        assertEquals("kanata-p7-legacy-migration-v1", fixture.getString("format"));
+        byte[] primaryWire = fixture.getString("primary").getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        java.nio.file.Files.write(primary, primaryWire, java.nio.file.StandardOpenOption.CREATE_NEW);
+        var archivePages = fixture.getJSONArray("archivePages");
+        for (int i = 0; i < archivePages.length(); i++) {
+            var page = archivePages.getJSONObject(i);
+            java.nio.file.Files.writeString(pages.resolve(page.getString("key") + ".enc"), page.getString("wire"),
+                    java.nio.charset.StandardCharsets.US_ASCII, java.nio.file.StandardOpenOption.CREATE_NEW);
+        }
+        char[] password = "字🙂-test-only".toCharArray();
+        var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,
+                android.content.Context.MODE_PRIVATE);
+        assertTrue(prefs.getAll().isEmpty());
+        String verifier = KanataP7PersistedAuthProbe.buildNativeCandidateVerifier(password);
+        assertTrue(prefs.edit().putString("my_master_password_verifier_v1", verifier).commit());
+        assertTrue(KanataP7PersistedAuthProbe.verifyValue(
+                KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll()), password));
+        KanataSqlitePlugin.closeAdmission();
+        long sqliteEpoch = KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();
+        long writerEpoch = KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();
+        KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        var active = new java.util.concurrent.atomic.AtomicBoolean(true);
+        try (var lock = KanataDurableTxControl.acquireControlLock(root.getCanonicalFile())) {
+            Runnable guard = () -> {
+                if (!active.get() || !KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
+                        || !KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch)
+                        || !verifier.equals(KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll()))) {
+                    throw new IllegalStateException("fixture source fence revoked");
+                }
+                try {
+                    var live = android.system.Os.lstat(lock.lockFile.getPath());
+                    if (live.st_dev != lock.dev || live.st_ino != lock.ino) throw new IllegalStateException();
+                } catch (Exception e) { throw new IllegalStateException("fixture control lock changed"); }
+            };
+            var source = new KanataP7LegacyMigrationSource(context, guard, 2 * 1024 * 1024);
+            var snapshot = KanataP7LegacyMigrationSnapshot.open(source, password, 10, 100);
+            assertEquals(fixture.getString("primaryHash"), snapshot.primaryFingerprint());
+            assertEquals(fixture.getString("dataset"), snapshot.dataset());
+            assertEquals(fixture.getLong("version"), snapshot.version());
+            assertEquals(fixture.getInt("active"), snapshot.activeCount());
+            assertEquals(fixture.getLong("archived"), snapshot.archivedCount());
+            assertEquals(archivePages.length(), snapshot.archiveKeys().size());
+            assertEquals(55, snapshot.activeCount() + snapshot.archivedCount());
+            byte[] header = snapshot.readHeader(password);
+            try { assertEquals(fixture.getString("headerHash"), legacyFixtureSha(header)); }
+            finally { java.util.Arrays.fill(header, (byte) 0); }
+            for (int i = 0; i < archivePages.length(); i++) {
+                var page = archivePages.getJSONObject(i);
+                byte[] decoded = snapshot.readArchive(page.getString("key"), password);
+                try { assertEquals(page.getString("plaintextHash"), legacyFixtureSha(decoded)); }
+                finally { java.util.Arrays.fill(decoded, (byte) 0); }
+                assertEquals(page.getString("wire"), java.nio.file.Files.readString(pages.resolve(page.getString("key") + ".enc")));
+            }
+            snapshot.verifyAll();
+            assertArrayEquals(primaryWire, java.nio.file.Files.readAllBytes(primary));
+            assertThrows(java.io.IOException.class, () -> snapshot.readArchive("0".repeat(64), password));
+            assertThrows(java.io.IOException.class, () -> KanataP7LegacyMigrationSnapshot.open(source, password, 1, 100));
+            assertThrows(java.io.IOException.class, () -> KanataP7LegacyMigrationSnapshot.open(source, password, 10, 54));
+            // Negative fixtures are encrypted by the actual legacy JS routine.
+            java.nio.file.Files.writeString(primary, fixture.getString("wrongDescriptor"), java.nio.charset.StandardCharsets.US_ASCII);
+            assertThrows(java.io.IOException.class, () -> KanataP7LegacyMigrationSnapshot.open(source, password, 10, 100));
+            assertThrows(java.io.IOException.class, snapshot::verifyAll);
+            java.nio.file.Files.writeString(primary, fixture.getString("duplicateDescriptor"), java.nio.charset.StandardCharsets.US_ASCII);
+            assertThrows(java.io.IOException.class, () -> KanataP7LegacyMigrationSnapshot.open(source, password, 10, 100));
+            java.nio.file.Files.write(primary, primaryWire);
+            var again = KanataP7LegacyMigrationSnapshot.open(source, password, 10, 100);
+            var page = archivePages.getJSONObject(0);
+            var archivePath = pages.resolve(page.getString("key") + ".enc");
+            byte[] changed = java.nio.file.Files.readAllBytes(archivePath);
+            changed[25] = changed[25] == 'A' ? (byte) 'B' : (byte) 'A';
+            java.nio.file.Files.write(archivePath, changed);
+            assertThrows(java.io.IOException.class, again::verifyAll);
+            assertArrayEquals(primaryWire, java.nio.file.Files.readAllBytes(primary));
+            active.set(false);
+            assertThrows(java.io.IOException.class, () -> again.readHeader(password));
+            reportPhase("ordinaryNativeLegacySnapshotReadPid");
+        } finally {
+            active.set(false);
+            java.util.Arrays.fill(password, '\0');
+        }
+    }
+
+    private static String legacyFixtureSha(byte[] raw) throws Exception {
+        byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(raw);
+        StringBuilder text = new StringBuilder(64);
+        for (byte b : digest) text.append(Character.forDigit((b >>> 4) & 15, 16)).append(Character.forDigit(b & 15, 16));
+        return text.toString();
+    }
+
     @Test public void unfinishedEnrollmentBlocksOrdinaryWritesBeforeAnyHeadExists() throws Exception {
         var context = requireDisposableOrdinaryContext();
         File noBackup = context.getNoBackupFilesDir();
