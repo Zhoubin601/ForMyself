@@ -2377,55 +2377,8 @@ public final class KanataSqlitePlugin extends Plugin {
         } finally { txLease.release(); }
     }
 
-    private KanataP7NativeTurnWrite.Transaction nativeTurnTransaction() {
-        return new KanataP7NativeTurnWrite.Transaction() {
-            private JSONObject entry(KanataP7NativeTurnWrite.Statement statement, boolean write, Object[] args)
-                    throws Exception {
-                require(statement.write == write && statement.arity == args.length, "STATEMENT_DENIED");
-                var found = catalog().getJSONObject("statements").getJSONObject(statement.catalogId);
-                require("business".equals(found.optString("phase"))
-                        && (write ? "write" : "query").equals(found.optString("mode"))
-                        && found.getInt("arity") == args.length, "STATEMENT_DENIED");
-                return found;
-            }
-            @Override public Map<String, Object> one(KanataP7NativeTurnWrite.Statement statement,
-                    Object... args) throws Exception {
-                var item = entry(statement, false, args);
-                // Keep all wider world identity/background and extension fields out of this projection.
-                String[] fields = switch (statement) {
-                    case CONVERSATION -> new String[]{"id", "world_id", "type", "revision"};
-                    case STATE, LATEST -> new String[]{"id", "revision", "created_at", "status", "deleted", "sender_id"};
-                    case IDENTITY -> new String[]{"table_name"};
-                    case WORLD -> new String[]{"id", "identity_id", "archived"};
-                    case WORLD_IDENTITY -> new String[]{"world_id", "id", "display_name"};
-                    case PRIOR -> new String[]{"id", "state"};
-                    case PENDING -> new String[]{"id", "deferred_message_id", "deferred_revision"};
-                    default -> throw new Refusal("STATEMENT_DENIED");
-                };
-                try (Cursor row = database.rawQuery(item.getString("sql"), args)) {
-                    if (!row.moveToNext()) return null;
-                    var output = new LinkedHashMap<String, Object>();
-                    for (String field : fields) {
-                        int col = row.getColumnIndexOrThrow(field);
-                        output.put(field, switch (row.getType(col)) {
-                            case Cursor.FIELD_TYPE_NULL -> null;
-                            case Cursor.FIELD_TYPE_INTEGER -> row.getLong(col);
-                            case Cursor.FIELD_TYPE_STRING -> row.getString(col);
-                            default -> throw new Refusal("STATEMENT_DENIED");
-                        });
-                    }
-                    require(!row.moveToNext(), "P7_NATIVE_TURN_REFUSED");
-                    return output;
-                }
-            }
-            @Override public int execute(KanataP7NativeTurnWrite.Statement statement, Object... args) throws Exception {
-                var item = entry(statement, true, args);
-                try (SQLiteStatement write = database.compileStatement(item.getString("sql"))) {
-                    for (int i = 0; i < args.length; i++) bind(write, i + 1, args[i]);
-                    return write.executeUpdateDelete();
-                }
-            }
-        };
+    private KanataP7NativeTurnWrite.Transaction nativeTurnTransaction() throws Exception {
+        return KanataP7NativeTurnSqlTransaction.bind(database, catalog());
     }
 
     private record P7ColdChatPin(String installation, String generation, long sequence, String digest, String dataset,

@@ -70,5 +70,11 @@ for scenario in normal pre-head-interrupt; do
         [[ "$resumed_pid" =~ ^[1-9][0-9]*$ && "$resumed_pid" != "$cold_pid" && "$resumed_pid" != "$publish_pid" ]]
         grep -Fxq "INSTRUMENTATION_STATUS: ordinaryAuthenticatedEmptyConversationPid=$resumed_pid" "$results/publish-$scenario-resumed.txt"
         grep -Fxq "INSTRUMENTATION_STATUS: ordinaryForegroundNativeSessionPid=$resumed_pid" "$results/publish-$scenario-resumed.txt"
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryWriterPreparedVetoPid=$resumed_pid" "$results/publish-$scenario-resumed.txt"
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        run_case ordinaryWriterPreparationFourthProcessRefusalAndReadback "$results/publish-$scenario-writer-prepared.txt" -e p7PriorFixturePid "$resumed_pid"
+        writer_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryWriterPreparationColdVetoPid=\([0-9][0-9]*\)$/\1/p' "$results/publish-$scenario-writer-prepared.txt")"
+        [[ "$writer_pid" =~ ^[1-9][0-9]*$ && "$writer_pid" != "$resumed_pid" && "$writer_pid" != "$cold_pid" && "$writer_pid" != "$publish_pid" ]]
     fi
 done

@@ -511,6 +511,34 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         assertThrows(KanataDurableTxControl.TxControlException.class,
                 () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
         reportPhase("ordinaryPublicationResumedThirdReadbackPid");
+        KanataSqlitePlugin.closeAdmission();
+        long sqliteEpoch = KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();
+        long writerEpoch = KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();
+        KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        var decision = new File(root, "ordinary-writer-preparation.v1");
+        char[] correct = CANDIDATE_PASSWORD.toCharArray(), incorrect = "wrong-fixture-password".toCharArray();
+        try {
+            assertFalse(KanataDurableTxControl.prepareOrdinaryWriterRehearsal(
+                    context, testAssets, correct, sqliteEpoch - 1, writerEpoch));
+            assertFalse(KanataDurableTxControl.prepareOrdinaryWriterRehearsal(
+                    context, testAssets, incorrect, sqliteEpoch, writerEpoch));
+            assertFalse(decision.exists());
+            assertTrue(KanataDurableTxControl.prepareOrdinaryWriterRehearsal(
+                    context, testAssets, correct, sqliteEpoch, writerEpoch));
+            assertFalse(KanataDurableTxControl.prepareOrdinaryWriterRehearsal(
+                    context, testAssets, correct, sqliteEpoch, writerEpoch));
+            assertFalse(KanataDurableTxControl.verifyOrdinaryEnrollmentRehearsal(context, testAssets, correct));
+        } finally { java.util.Arrays.fill(correct, '\0'); java.util.Arrays.fill(incorrect, '\0'); }
+        var preparation = KanataDurableTxControl.probe(context, root,
+                KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE, KanataDurableTxControl.FaultInjector.NONE);
+        assertTrue(preparation.blocked);
+        assertEquals("P7_ORDINARY_WRITER_PREPARED_VETO", preparation.reasonCode);
+        assertEquals(state.headRecord.recordDigest, preparation.headRecord.recordDigest);
+        assertThrows(KanataDurableTxControl.TxControlException.class,
+                () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        reportPhase("ordinaryWriterPreparedVetoPid");
     }
 
     private static void verifyForegroundNativeConversation(android.content.Context testAssets) throws Exception {
@@ -591,5 +619,49 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
             }
         }
         return null;
+    }
+
+    @Test public void ordinaryWriterPreparationFourthProcessRefusalAndReadback() throws Exception {
+        var context = requireDisposableOrdinaryContext();
+        int prior = Integer.parseInt(InstrumentationRegistry.getArguments().getString("p7PriorFixturePid"));
+        assertNotEquals(prior, Process.myPid());
+        var root = KanataDurableTxControl.defaultControlRoot(context).getCanonicalFile();
+        var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        var faults = KanataDurableTxControl.FaultInjector.NONE;
+        var before = KanataDurableTxControl.probe(context, root, keys, faults);
+        assertTrue(before.blocked);
+        assertEquals("P7_ORDINARY_WRITER_PREPARED_VETO", before.reasonCode);
+        var originalGeneration = before.headRecord.previousGeneration;
+        KanataP7FirstGenerationStage.verifySealedMaterial(root, originalGeneration);
+        var decision = new File(root, "ordinary-writer-preparation.v1");
+        byte[] original;
+        try (var input = new java.io.FileInputStream(decision)) {
+            original = input.readNBytes(8193);
+            assertTrue(original.length > 0 && original.length <= 8192 && input.read() == -1);
+        }
+        var changed = original.clone();
+        changed[0] = (byte) '!';
+        try {
+            try (var output = new java.io.FileOutputStream(decision)) {
+                output.write(changed); output.getFD().sync();
+            }
+            var broken = KanataDurableTxControl.probe(context, root, keys, faults);
+            assertTrue(broken.blocked);
+            assertEquals("P7_ORDINARY_REHEARSAL_BINDING_INVALID", broken.reasonCode);
+        } finally {
+            try (var output = new java.io.FileOutputStream(decision)) {
+                output.write(original); output.getFD().sync();
+            }
+        }
+        var after = KanataDurableTxControl.probe(context, root, keys, faults);
+        assertTrue(after.blocked);
+        assertEquals("P7_ORDINARY_WRITER_PREPARED_VETO", after.reasonCode);
+        assertEquals(before.headRecord.recordDigest, after.headRecord.recordDigest);
+        assertEquals(before.installation.installationId, after.installation.installationId);
+        assertEquals(originalGeneration.generationId, after.headRecord.activeGenerationId);
+        assertEquals(KanataP7SettingsStorageRoute.State.UNKNOWN, KanataP7SettingsStorageRoute.observe(context));
+        assertThrows(KanataDurableTxControl.TxControlException.class,
+                () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        reportPhase("ordinaryWriterPreparationColdVetoPid");
     }
 }

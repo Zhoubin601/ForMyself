@@ -1900,6 +1900,16 @@ public class KanataP7CapacityOpenUiTest {
                     });
                 });
             }
+            // Establish a responding, eligible renderer before the first mutating
+            // action. Missing callbacks can retry this read-only observation only.
+            awaitReadiness(scenario, "initial auth ready", """
+                if (!performance.getEntriesByName('kanata:p7:boot:p7-fresh', 'mark').length
+                    || performance.getEntriesByName('kanata:p7:boot:blocked', 'mark').length) return false;
+                const input = document.querySelector('input[type=password][placeholder="输入主密码"]');
+                const submit = [...document.querySelectorAll('button.lock-btn')]
+                    .find(b => b.textContent.trim() === '初始化并进入' && visible(b) && !b.disabled);
+                return Boolean(input && visible(input) && !input.disabled && submit);
+                """);
             awaitAction(scenario, "initial auth submit", """
                 if (!performance.getEntriesByName('kanata:p7:boot:p7-fresh', 'mark').length
                     || performance.getEntriesByName('kanata:p7:boot:blocked', 'mark').length) return false;

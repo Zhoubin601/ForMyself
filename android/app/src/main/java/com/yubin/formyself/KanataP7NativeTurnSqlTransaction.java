@@ -1,0 +1,80 @@
+package com.yubin.formyself;
+
+import android.database.Cursor;
+import net.zetetic.database.sqlcipher.SQLiteDatabase;
+import net.zetetic.database.sqlcipher.SQLiteStatement;
+import org.json.JSONObject;
+import java.util.Map;
+import java.util.LinkedHashMap;
+
+/** Fixed business-catalog operations on an already authorized real write transaction.
+ * No lease, authorization, transaction creation, or commit is granted by this adapter.
+ */
+final class KanataP7NativeTurnSqlTransaction {
+    private KanataP7NativeTurnSqlTransaction() {}
+    private static void require(boolean ok, String reason) {
+        if (!ok) throw new IllegalStateException(reason);
+    }
+    private static void bindValue(SQLiteStatement command, int index, Object value) {
+        if (value == null) command.bindNull(index);
+        else if (value instanceof String text) command.bindString(index, text);
+        else if (value instanceof Integer || value instanceof Long) command.bindLong(index, ((Number) value).longValue());
+        else throw new IllegalArgumentException("STATEMENT_DENIED");
+    }
+
+    static KanataP7NativeTurnWrite.Transaction bind(SQLiteDatabase database, JSONObject catalog) {
+        if (database == null || catalog == null || !database.inTransaction() || database.isReadOnly())
+            throw new IllegalStateException("P7_NATIVE_TURN_TRANSACTION_REQUIRED");
+        final Thread owner = Thread.currentThread();
+        return new KanataP7NativeTurnWrite.Transaction() {
+            private JSONObject entry(KanataP7NativeTurnWrite.Statement statement, boolean write, Object[] args)
+                    throws Exception {
+                require(Thread.currentThread() == owner && database.inTransaction() && !database.isReadOnly()
+                        && statement.write == write && statement.arity == args.length, "STATEMENT_DENIED");
+                var found = catalog.getJSONObject("statements").getJSONObject(statement.catalogId);
+                require("business".equals(found.optString("phase"))
+                        && (write ? "write" : "query").equals(found.optString("mode"))
+                        && found.getInt("arity") == args.length, "STATEMENT_DENIED");
+                return found;
+            }
+            @Override public Map<String, Object> one(KanataP7NativeTurnWrite.Statement statement,
+                    Object... args) throws Exception {
+                var item = entry(statement, false, args);
+                // Keep all wider world identity/background and extension fields out of this projection.
+                String[] fields = switch (statement) {
+                    case CONVERSATION -> new String[]{"id", "world_id", "type", "revision"};
+                    case STATE, LATEST -> new String[]{"id", "revision", "created_at", "status", "deleted", "sender_id"};
+                    case IDENTITY -> new String[]{"table_name"};
+                    case WORLD -> new String[]{"id", "identity_id", "archived"};
+                    case WORLD_IDENTITY -> new String[]{"world_id", "id", "display_name"};
+                    case PRIOR -> new String[]{"id", "state"};
+                    case PENDING -> new String[]{"id", "deferred_message_id", "deferred_revision"};
+                    default -> throw new IllegalStateException("STATEMENT_DENIED");
+                };
+                try (Cursor row = database.rawQuery(item.getString("sql"), args)) {
+                    if (!row.moveToNext()) return null;
+                    var output = new LinkedHashMap<String, Object>();
+                    for (String field : fields) {
+                        int col = row.getColumnIndexOrThrow(field);
+                        output.put(field, switch (row.getType(col)) {
+                            case Cursor.FIELD_TYPE_NULL -> null;
+                            case Cursor.FIELD_TYPE_INTEGER -> row.getLong(col);
+                            case Cursor.FIELD_TYPE_STRING -> row.getString(col);
+                            default -> throw new IllegalStateException("STATEMENT_DENIED");
+                        });
+                    }
+                    require(!row.moveToNext(), "P7_NATIVE_TURN_REFUSED");
+                    return output;
+                }
+            }
+            @Override public int execute(KanataP7NativeTurnWrite.Statement statement, Object... args) throws Exception {
+                var item = entry(statement, true, args);
+                try (SQLiteStatement write = database.compileStatement(item.getString("sql"))) {
+                    for (int i = 0; i < args.length; i++) bindValue(write, i + 1, args[i]);
+                    return write.executeUpdateDelete();
+                }
+            }
+        };
+    }
+
+}

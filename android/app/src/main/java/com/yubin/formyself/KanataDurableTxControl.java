@@ -1770,6 +1770,10 @@ public final class KanataDurableTxControl {
     private static final String ORDINARY_RESUME_INTENT_FILE = "ordinary-enrollment-resume.v1";
     private static final String ORDINARY_RESUME_PURPOSE = "ordinary-enrollment-rehearsal-resume";
 
+    private static final String ORDINARY_WRITER_PREPARATION = "ordinary-writer-preparation.v1";
+    private static final String ORDINARY_WRITER_PURPOSE = "ordinary-writer-rehearsal-preparation";
+    private static final String ORDINARY_WRITER_REASON = "P7_ORDINARY_WRITER_PREPARED_VETO";
+
     private static byte[] ordinaryRehearsalAad(String installation, String generation) {
         return ("ForMyself/P7/OrdinaryEnrollmentRehearsal/v1\0" + installation + "\0" + generation)
                 .getBytes(StandardCharsets.US_ASCII);
@@ -2018,6 +2022,100 @@ public final class KanataDurableTxControl {
                     && KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch)
                     && isP7CredentialControlLockCurrent(root, lock)
                     && after.headRecord != null && claim.record.recordDigest.equals(after.headRecord.recordDigest);
+        }
+    }
+
+    // Distinct durable handoff from sealed enrollment to a future native writer.
+    // This receipt is deliberately not write permission. It cannot be synthesized from
+    // renderer owner IDs, the read-only session, or a successful UI response.
+    private static JSONObject ordinaryWriterPreparationBody(Context context, File root, ControlRecord head,
+            OrdinaryResumeClaim resume) throws Exception {
+        File marker = new File(context.getNoBackupFilesDir(), KanataP7SettingsStorageRoute.ORDINARY_ENROLLMENT_INTENT);
+        var lock = Os.lstat(new File(root, LOCK_FILE_NAME).getPath());
+        var mark = Os.lstat(marker.getPath());
+        var reg = head.previousGeneration;
+        return new JSONObject().put("format", 1).put("package", context.getPackageName())
+                .put("installation", head.installationId).put("generation", head.activeGenerationId)
+                .put("headDigest", head.recordDigest).put("authDigest", head.inputDigest)
+                .put("resumeDigest", resume.intentDigest).put("dataset", reg.datasetIdentity)
+                .put("envelopeDigest", reg.envelopeSha256Hex).put("sealedDigest", reg.dbSha256Hex)
+                .put("dbDevice", resume.database.device).put("dbInode", resume.database.inode)
+                .put("envDevice", resume.envelope.device).put("envInode", resume.envelope.inode)
+                .put("authDevice", resume.auth.device).put("authInode", resume.auth.inode)
+                .put("lockDevice", lock.st_dev).put("lockInode", lock.st_ino)
+                .put("markerDevice", mark.st_dev).put("markerInode", mark.st_ino);
+    }
+
+    private static boolean ordinaryWriterPreparationMatches(Context context, File root,
+            InstallationRegistry install, ControlRecord head, OrdinaryResumeClaim resume, KeyBackend keys)
+            throws Exception {
+        var file = new File(root, ORDINARY_WRITER_PREPARATION);
+        if (!OsConstants.S_ISREG(lstatMode(file))) return false;
+        P7CredentialFilePin.capture(file);
+        var body = verifyAuthenticatedEnvelopeBytes(readBoundedFile(file, 8192), keys, FaultInjector.NONE,
+                install.hmacKeyAlias, install.installationId, ORDINARY_WRITER_PURPOSE);
+        var expected = ordinaryWriterPreparationBody(context, root, head, resume);
+        if (body.length() != expected.length()) return false;
+        for (var fields = expected.keys(); fields.hasNext();) {
+            String field = fields.next();
+            Object want = expected.get(field), got = body.get(field);
+            if (want instanceof Number) {
+                if (!(got instanceof Integer || got instanceof Long)
+                        || ((Number) want).longValue() != ((Number) got).longValue()) return false;
+            } else if (!want.equals(got)) return false;
+        }
+        return true;
+    }
+
+    private static OrdinaryResumeClaim observeOrdinaryWriterPreparationLocked(Context context, File root,
+            StableControlLock lock, long sqliteEpoch, long writerEpoch, KeyBackend keys) throws Exception {
+        if (!isP7CredentialControlLockCurrent(root, lock)
+                || !KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
+                || !KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch)
+                || lstatMode(new File(root, ORDINARY_WRITER_PREPARATION)) != 0) return null;
+        var state = probeLocked(context, root, keys, FaultInjector.NONE);
+        if (!state.blocked || !ORDINARY_REHEARSAL_REASON.equals(state.reasonCode)
+                || state.installation == null || state.headRecord == null) return null;
+        var resume = readOrdinaryResumeClaimLocked(context, root, state.installation, keys);
+        return state.headRecord.recordDigest.equals(resume.record.recordDigest) ? resume : null;
+    }
+
+    static boolean prepareOrdinaryWriterRehearsal(Context context, Context testAssets, char[] password,
+            long sqliteEpoch, long writerEpoch) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
+        var root = defaultControlRoot(context).getCanonicalFile();
+        var keys = AndroidKeyStoreBackend.INSTANCE;
+        OrdinaryResumeClaim claim;
+        try (var lock = acquireExistingControlLock(root)) {
+            claim = observeOrdinaryWriterPreparationLocked(context, root, lock, sqliteEpoch, writerEpoch, keys);
+            if (claim == null) return false;
+        }
+        // Fresh native credential and actual sealed SQLCipher integrity, not a prior receipt.
+        if (!verifyOrdinaryEnrollmentRehearsal(context, testAssets, password)) return false;
+        try (var lock = acquireExistingControlLock(root)) {
+            if (!claim.same(observeOrdinaryWriterPreparationLocked(context, root, lock, sqliteEpoch, writerEpoch, keys)))
+                return false;
+            var body = ordinaryWriterPreparationBody(context, root, claim.record, claim);
+            var fence = new FaultInjector() {
+                @Override public void beforeRename(String label) throws IOException {
+                    if ("ordinary-writer-preparation".equals(label)) {
+                        try {
+                            if (!claim.same(observeOrdinaryWriterPreparationLocked(context, root, lock,
+                                    sqliteEpoch, writerEpoch, keys))) throw new IOException("P7_WRITER_PREP_CHANGED");
+                        } catch (Exception refused) { throw new IOException("P7_WRITER_PREP_CHANGED", refused); }
+                    }
+                }
+            };
+            writeAtomicDurableVerified(new File(root, ORDINARY_WRITER_PREPARATION),
+                    buildAuthenticatedEnvelope(keys, fence, claim.install.hmacKeyAlias,
+                            claim.install.installationId, ORDINARY_WRITER_PURPOSE, body),
+                    "ordinary-writer-preparation", fence);
+            var state = probeLocked(context, root, keys, FaultInjector.NONE);
+            return state.blocked && ORDINARY_WRITER_REASON.equals(state.reasonCode)
+                    && state.headRecord != null && claim.record.recordDigest.equals(state.headRecord.recordDigest)
+                    && isP7CredentialControlLockCurrent(root, lock)
+                    && KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
+                    && KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch);
         }
     }
 
@@ -4387,6 +4485,14 @@ public final class KanataDurableTxControl {
                 var resume = readOrdinaryResumeClaimLocked(context, controlRoot, installation, kb);
                 if (!headRecord.recordDigest.equals(resume.record.recordDigest))
                     throw new IOException("P7_ORDINARY_REHEARSAL_RESUME_MISMATCH");
+                if (lstatMode(new File(controlRoot, ORDINARY_WRITER_PREPARATION)) != 0) {
+                    if (!ordinaryWriterPreparationMatches(context, controlRoot, installation, headRecord, resume, kb))
+                        throw new IOException("P7_ORDINARY_WRITER_PREPARATION_INVALID");
+                    // Never ordinary READY: a distinct native writer capability and release decision
+                    // are still required; the sealed image has not been made writable.
+                    return new AuthoritativeState(true, true, "BLOCKED_ORDINARY_WRITER_PREPARATION",
+                            ORDINARY_WRITER_REASON, installation, headRecord, legacy);
+                }
                 return new AuthoritativeState(true, true, "BLOCKED_ORDINARY_ENROLLMENT_REHEARSAL",
                         ORDINARY_REHEARSAL_REASON, installation, headRecord, legacy);
             } catch (Exception refused) {
