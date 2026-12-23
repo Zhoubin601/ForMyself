@@ -30,6 +30,17 @@ final class KanataP7PreviousVaultReplayProbe {
                 || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
                         BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, context.getPackageName())
                 || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
+        return decryptsExistingSlotsFenced(context, password);
+    }
+
+    static boolean decryptsOrdinaryRehearsalSlots(Context context, Context testAssets, char[] password) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
+        return context != null && !context.isDeviceProtectedStorage() && password != null && password.length > 0
+                && password.length <= 1024 && KanataP7PreviousReplayDatabaseVerifier.writersFenced()
+                && decryptsExistingSlotsFenced(context, password);
+    }
+
+    private static boolean decryptsExistingSlotsFenced(Context context, char[] password) {
         byte[] utf8 = null, records = null, categories = null;
         try {
             utf8 = passwordBytes(password);

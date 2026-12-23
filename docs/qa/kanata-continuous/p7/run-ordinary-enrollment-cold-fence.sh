@@ -136,35 +136,54 @@ if [[ "$interrupt" == true ]]; then
     run_case legacyPublishedMigrationColdReadback "$results/legacy-native-publication-resumed.txt" -e p7PriorFixturePid "$published_pid"
     third_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeLegacyPublishedColdReadbackPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-native-publication-resumed.txt")"
     [[ "$third_pid" =~ ^[1-9][0-9]*$ && "$third_pid" != "$published_pid" && "$third_pid" != "$candidate_pid" && "$third_pid" != "$migration_pid" ]]
+else
+    third_pid="$published_pid"
+fi
     adb shell am force-stop "$app.test"
     adb shell am force-stop "$app"
-    run_case legacyMigratedBusinessConversation "$results/legacy-migrated-business-write.txt" -e p7PriorFixturePid "$third_pid" -e p7MigratedWrite true
-    business_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryMigratedNativeTurnWrittenPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-migrated-business-write.txt")"
+    run_case legacyMigratedBusinessConversation "$results/legacy-migrated-business-write-$scenario.txt" -e p7PriorFixturePid "$third_pid" -e p7MigratedWrite true
+    business_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryMigratedNativeTurnWrittenPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-migrated-business-write-$scenario.txt")"
     [[ "$business_pid" =~ ^[1-9][0-9]*$ && "$business_pid" != "$third_pid" ]]
     adb shell am force-stop "$app.test"
     adb shell am force-stop "$app"
-    run_case legacyMigratedBusinessConversation "$results/legacy-migrated-business-cold.txt" -e p7PriorFixturePid "$business_pid"
-    business_cold_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryMigratedNativeTurnColdReadbackPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-migrated-business-cold.txt")"
+    run_case legacyMigratedBusinessConversation "$results/legacy-migrated-business-cold-$scenario.txt" -e p7PriorFixturePid "$business_pid"
+    business_cold_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryMigratedNativeTurnColdReadbackPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-migrated-business-cold-$scenario.txt")"
     [[ "$business_cold_pid" =~ ^[1-9][0-9]*$ && "$business_cold_pid" != "$business_pid" && "$business_cold_pid" != "$third_pid" ]]
     adb shell am force-stop "$app.test"
     adb shell am force-stop "$app"
-    run_case legacyMigratedForegroundSession "$results/legacy-migrated-session-write.txt" -e p7PriorFixturePid "$business_cold_pid" -e p7MigratedSessionWrite true
-    session_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryMigratedForegroundSessionWrittenPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-migrated-session-write.txt")"
+    run_case legacyMigratedForegroundSession "$results/legacy-migrated-session-write-$scenario.txt" -e p7PriorFixturePid "$business_cold_pid" -e p7MigratedSessionWrite true
+    session_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryMigratedForegroundSessionWrittenPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-migrated-session-write-$scenario.txt")"
     [[ "$session_pid" =~ ^[1-9][0-9]*$ && "$session_pid" != "$business_cold_pid" ]]
     adb shell am force-stop "$app.test"
     adb shell am force-stop "$app"
-    run_case legacyMigratedForegroundSession "$results/legacy-migrated-session-cold.txt" -e p7PriorFixturePid "$session_pid"
-    session_cold_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryMigratedForegroundSessionColdPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-migrated-session-cold.txt")"
+    run_case legacyMigratedForegroundSession "$results/legacy-migrated-session-cold-$scenario.txt" -e p7PriorFixturePid "$session_pid"
+    session_cold_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryMigratedForegroundSessionColdPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-migrated-session-cold-$scenario.txt")"
     [[ "$session_cold_pid" =~ ^[1-9][0-9]*$ && "$session_cold_pid" != "$session_pid" && "$session_cold_pid" != "$business_cold_pid" ]]
     adb shell am force-stop "$app.test"
     adb shell am force-stop "$app"
-    run_case legacyMigratedRotationPreparation "$results/legacy-migrated-rotation-prepared.txt" -e p7PriorFixturePid "$session_cold_pid" -e p7MigratedRotationPrepare true
-    rotation_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryMigratedRotationPreparedPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-migrated-rotation-prepared.txt")"
+    run_case legacyMigratedRotationPreparation "$results/legacy-migrated-rotation-prepared-$scenario.txt" -e p7PriorFixturePid "$session_cold_pid" -e p7MigratedRotationPrepare true
+    rotation_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryMigratedRotationPreparedPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-migrated-rotation-prepared-$scenario.txt")"
     [[ "$rotation_pid" =~ ^[1-9][0-9]*$ && "$rotation_pid" != "$session_cold_pid" ]]
     adb shell am force-stop "$app.test"
     adb shell am force-stop "$app"
-    run_case legacyMigratedRotationPreparation "$results/legacy-migrated-rotation-prepared-cold.txt" -e p7PriorFixturePid "$rotation_pid"
-    rotation_cold_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryMigratedRotationPreparedColdPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-migrated-rotation-prepared-cold.txt")"
+    run_case legacyMigratedRotationPreparation "$results/legacy-migrated-rotation-prepared-cold-$scenario.txt" -e p7PriorFixturePid "$rotation_pid"
+    rotation_cold_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryMigratedRotationPreparedColdPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-migrated-rotation-prepared-cold-$scenario.txt")"
     [[ "$rotation_cold_pid" =~ ^[1-9][0-9]*$ && "$rotation_cold_pid" != "$rotation_pid" && "$rotation_cold_pid" != "$session_cold_pid" ]]
-fi
+    rollback=false
+    [[ "$scenario" != normal ]] || rollback=true
+    prior_pid="$rotation_cold_pid"
+    for phase in decide replay finalize cold; do
+        case "$phase" in
+            decide) marker=ordinaryMigratedRotationDurableDecisionPid ;;
+            replay) marker=ordinaryMigratedRotationReplayedPid ;;
+            finalize) marker=ordinaryMigratedRotationFinalizedPid ;;
+            cold) marker=ordinaryMigratedRotationFinalizedColdPid ;;
+        esac
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        run_case legacyMigratedRotationDecisionRecovery "$results/legacy-migrated-rotation-$scenario-$phase.txt" -e p7PriorFixturePid "$prior_pid" -e p7MigratedRotationPhase "$phase" -e p7MigratedRotationRollback "$rollback"
+        next_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: $marker=\\([0-9][0-9]*\\)$/\\1/p" "$results/legacy-migrated-rotation-$scenario-$phase.txt")"
+        [[ "$next_pid" =~ ^[1-9][0-9]*$ && "$next_pid" != "$prior_pid" ]]
+        prior_pid="$next_pid"
+    done
 done

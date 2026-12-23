@@ -700,6 +700,122 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         } finally { java.util.Arrays.fill(old, '\0'); java.util.Arrays.fill(next, '\0'); }
     }
 
+    @Test public void legacyMigratedRotationDecisionRecovery() throws Exception {
+        var context = requireDisposableOrdinaryContext();
+        var assets = InstrumentationRegistry.getInstrumentation().getContext();
+        assertNotEquals(Integer.parseInt(InstrumentationRegistry.getArguments().getString("p7PriorFixturePid")), Process.myPid());
+        String phase = InstrumentationRegistry.getArguments().getString("p7MigratedRotationPhase");
+        boolean rollback = "true".equals(InstrumentationRegistry.getArguments().getString("p7MigratedRotationRollback"));
+        var root = KanataDurableTxControl.defaultControlRoot(context);
+        var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, android.content.Context.MODE_PRIVATE);
+        var original = new java.util.HashMap<>(prefs.getAll());
+        var primary = context.getFilesDir().toPath().resolve("formyself/kanata-v1.enc");
+        byte[] legacy = java.nio.file.Files.readAllBytes(primary);
+        char[] old = "字🙂-test-only".toCharArray(), next = "轮换🙂-next-only".toCharArray();
+        var before = KanataDurableTxControl.probe(context, root, null, null);
+        assertTrue(before.blocked);
+        long[] epochs = closeBothOrdinaryWriters();
+        try {
+            KanataDurableTxControl.ControlRecord after;
+            switch (phase) {
+                case "decide":
+                    assertEquals("P7_ORDINARY_LEGACY_MIGRATION_VETO", before.reasonCode);
+                    assertThrows(Exception.class, () -> KanataDurableTxControl.decidePreparedMigratedRotationRehearsal(
+                            context, assets, old, "wrong-fixture".toCharArray(), epochs[0], epochs[1], rollback));
+                    after = KanataDurableTxControl.decidePreparedMigratedRotationRehearsal(context, assets,
+                            old, next, epochs[0], epochs[1], rollback);
+                    assertEquals(rollback ? KanataDurableTxControl.STATE_PREPARED : KanataDurableTxControl.STATE_DECISION, after.state);
+                    assertEquals(rollback ? KanataDurableTxControl.DIR_NONE : KanataDurableTxControl.DIR_TARGET, after.decisionDirection);
+                    assertEquals(original, prefs.getAll());
+                    reportPhase("ordinaryMigratedRotationDurableDecisionPid");
+                    break;
+                case "replay":
+                    if (rollback) {
+                        assertEquals(KanataDurableTxControl.STATE_PREPARED, before.headRecord.state);
+                        assertThrows(Exception.class, () -> KanataDurableTxControl.recoverUndecidedMigratedRotationPrevious(
+                                context, assets, "wrong-fixture".toCharArray(), epochs[0], epochs[1]));
+                        assertEquals(before.headRecord.recordDigest, KanataDurableTxControl.probe(context, root, null, null).headRecord.recordDigest);
+                        after = KanataDurableTxControl.recoverUndecidedMigratedRotationPrevious(context, assets, old, epochs[0], epochs[1]);
+                        assertEquals(KanataDurableTxControl.STATE_FINALIZED, after.state);
+                        assertEquals(KanataDurableTxControl.DIR_PREVIOUS, after.decisionDirection);
+                        assertEquals(original, prefs.getAll());
+                    } else {
+                        assertEquals(KanataDurableTxControl.STATE_DECISION, before.headRecord.state);
+                        assertEquals(KanataDurableTxControl.DIR_TARGET, before.headRecord.decisionDirection);
+                        assertThrows(Exception.class, () -> KanataDurableTxControl.recoverUndecidedMigratedRotationPrevious(
+                                context, assets, old, epochs[0], epochs[1]));
+                        assertThrows(Exception.class, () -> KanataDurableTxControl.replayDecidedMigratedRotationRehearsal(
+                                context, assets, "wrong-fixture".toCharArray(), epochs[0], epochs[1], false));
+                        assertThrows(Exception.class, () -> KanataDurableTxControl.replayDecidedMigratedRotationRehearsal(
+                                context, assets, next, epochs[0], epochs[1], true));
+                        assertEquals(original, prefs.getAll());
+                        after = KanataDurableTxControl.replayDecidedMigratedRotationRehearsal(context, assets, next, epochs[0], epochs[1], false);
+                        assertEquals(before.headRecord.recordDigest, after.recordDigest);
+                        String verifier = KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
+                        assertTrue(KanataP7PersistedAuthProbe.verifyValue(verifier, next));
+                        assertFalse(KanataP7PersistedAuthProbe.verifyValue(verifier, old));
+                        assertNotEquals(original.get("my_password_vault_encrypted"), prefs.getString("my_password_vault_encrypted", null));
+                        assertTrue(KanataP7PreviousVaultReplayProbe.decryptsOrdinaryRehearsalSlots(context, assets, next));
+                        var promoted = new java.util.HashMap<>(prefs.getAll());
+                        assertEquals(after.recordDigest, KanataDurableTxControl.replayDecidedMigratedRotationRehearsal(
+                                context, assets, next, epochs[0], epochs[1], false).recordDigest);
+                        assertEquals(promoted, prefs.getAll());
+                    }
+                    reportPhase("ordinaryMigratedRotationReplayedPid");
+                    break;
+                case "finalize":
+                    if (!rollback) {
+                        assertEquals(KanataDurableTxControl.STATE_DECISION, before.headRecord.state);
+                        after = KanataDurableTxControl.replayDecidedMigratedRotationRehearsal(context, assets, next, epochs[0], epochs[1], true);
+                        assertEquals(KanataDurableTxControl.STATE_FINALIZED, after.state);
+                        assertEquals(KanataDurableTxControl.DIR_TARGET, after.decisionDirection);
+                    } else {
+                        after = before.headRecord;
+                        assertEquals(KanataDurableTxControl.STATE_FINALIZED, after.state);
+                        assertEquals(KanataDurableTxControl.DIR_PREVIOUS, after.decisionDirection);
+                    }
+                    assertEquals(original, prefs.getAll());
+                    reportPhase("ordinaryMigratedRotationFinalizedPid");
+                    break;
+                case "cold":
+                    after = before.headRecord;
+                    assertEquals(KanataDurableTxControl.STATE_FINALIZED, after.state);
+                    assertEquals(rollback ? KanataDurableTxControl.DIR_PREVIOUS : KanataDurableTxControl.DIR_TARGET, after.decisionDirection);
+                    String verifier = KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
+                    assertTrue(KanataP7PersistedAuthProbe.verifyValue(verifier, rollback ? old : next));
+                    assertFalse(KanataP7PersistedAuthProbe.verifyValue(verifier, rollback ? next : old));
+                    assertTrue(KanataP7PreviousVaultReplayProbe.decryptsOrdinaryRehearsalSlots(context, assets, rollback ? old : next));
+                    var chosen = rollback ? after.previousGeneration : after.targetGeneration;
+                    assertEquals(chosen.generationId, after.activeGenerationId);
+                    org.json.JSONObject fixture, catalog;
+                    try (var in = assets.getAssets().open("kanata-p7-migrated-chat-fixture.json")) {
+                        fixture = new org.json.JSONObject(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+                    }
+                    try (var in = context.getAssets().open("kanata-sqlite-catalog.json")) {
+                        catalog = new org.json.JSONObject(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+                    }
+                    try (var key = KanataP7NativeReadOnlyOpenKey.deriveOutsideLock(rollback ? old : next,
+                            KanataKeyEnvelope.readHeader(new android.util.AtomicFile(
+                                    KanataDurableTxControl.generationEnvelopeFile(root, chosen.generationId))));
+                         var db = key.openPinnedReadOnly(KanataDurableTxControl.generationDbFile(root, chosen.generationId))) {
+                        assertMigratedSessionMessage(KanataP7NativeConversationQuery.read(db, catalog, fixtureRead(fixture)));
+                    }
+                    assertThrows(Exception.class, () -> KanataDurableTxControl.replayDecidedMigratedRotationRehearsal(
+                            context, assets, next, epochs[0], epochs[1], true));
+                    assertEquals(original, prefs.getAll());
+                    reportPhase("ordinaryMigratedRotationFinalizedColdPid");
+                    break;
+                default: throw new AssertionError("unknown rotation fixture phase");
+            }
+            var observed = KanataDurableTxControl.probe(context, root, null, null);
+            assertTrue(observed.blocked);
+            assertEquals(after.recordDigest, observed.headRecord.recordDigest);
+            assertArrayEquals(legacy, java.nio.file.Files.readAllBytes(primary));
+            assertThrows(KanataDurableTxControl.TxControlException.class,
+                    () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        } finally { java.util.Arrays.fill(old, '\0'); java.util.Arrays.fill(next, '\0'); }
+    }
+
     private static String legacyFixtureSha(byte[] raw) throws Exception {
         byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(raw);
         StringBuilder text = new StringBuilder(64);
