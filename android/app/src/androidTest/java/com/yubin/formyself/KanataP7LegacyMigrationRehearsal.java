@@ -119,7 +119,9 @@ public final class KanataP7LegacyMigrationRehearsal {
             var prefs = host.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
             assertTrue(prefs.getAll().isEmpty());
             String verifier = KanataP7PersistedAuthProbe.buildNativeCandidateVerifier(password);
-            assertTrue(prefs.edit().putString("my_master_password_verifier_v1", verifier).commit());
+            assertTrue(prefs.edit().putString("my_master_password_verifier_v1", verifier)
+                    .putString("my_password_vault_encrypted", fixture.getString("rotationVaultRecords"))
+                    .putString("my_password_vault_categories_encrypted", fixture.getString("rotationVaultCategories")).commit());
             assertTrue(KanataP7PersistedAuthProbe.verifyValue(
                     KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll()), password));
             KanataSqlitePlugin.closeAdmission();

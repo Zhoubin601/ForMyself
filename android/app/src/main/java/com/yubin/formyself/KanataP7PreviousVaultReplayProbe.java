@@ -63,6 +63,18 @@ final class KanataP7PreviousVaultReplayProbe {
                 || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
                     BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, context.getPackageName())
                 || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
+        return sameCandidateContentsFenced(context, previousPassword, targetPassword, targetRecords, targetCategories);
+    }
+
+    static boolean sameOrdinaryRehearsalContents(Context context, Context testAssets, char[] previousPassword,
+            char[] targetPassword, String targetRecords, String targetCategories) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
+        return KanataP7PreviousReplayDatabaseVerifier.writersFenced()
+                && sameCandidateContentsFenced(context, previousPassword, targetPassword, targetRecords, targetCategories);
+    }
+
+    private static boolean sameCandidateContentsFenced(Context context, char[] previousPassword, char[] targetPassword,
+            String targetRecords, String targetCategories) {
         byte[] previousKey = null, targetKey = null, r1 = null, r2 = null, c1 = null, c2 = null;
         try {
             previousKey = passwordBytes(previousPassword);
@@ -132,6 +144,19 @@ final class KanataP7PreviousVaultReplayProbe {
                 || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) {
             throw new java.io.IOException("P7_CANDIDATE_VAULT_UNAVAILABLE");
         }
+        return rewrapVerifiedSlotsFenced(context, oldPassword, nextPassword, oldAuth);
+    }
+
+    static EncryptedCandidate rewrapOrdinaryRehearsalSlots(Context context, Context testAssets,
+            char[] oldPassword, char[] nextPassword, KanataP7PersistedAuthProbe.VerifiedSlotObservation oldAuth) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
+        if (context.isDeviceProtectedStorage() || oldAuth == null || !oldAuth.stillCurrentFor(context)
+                || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) throw new java.io.IOException("P7_CANDIDATE_VAULT_UNAVAILABLE");
+        return rewrapVerifiedSlotsFenced(context, oldPassword, nextPassword, oldAuth);
+    }
+
+    private static EncryptedCandidate rewrapVerifiedSlotsFenced(Context context, char[] oldPassword, char[] nextPassword,
+            KanataP7PersistedAuthProbe.VerifiedSlotObservation oldAuth) throws Exception {
         byte[] previous = null, target = null;
         try {
             previous = passwordBytes(oldPassword);

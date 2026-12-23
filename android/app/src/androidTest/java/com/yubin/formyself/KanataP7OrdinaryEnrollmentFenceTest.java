@@ -627,6 +627,79 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         return future.get().get(60, java.util.concurrent.TimeUnit.SECONDS);
     }
 
+    @Test public void legacyMigratedRotationPreparation() throws Exception {
+        var context = requireDisposableOrdinaryContext();
+        var assets = InstrumentationRegistry.getInstrumentation().getContext();
+        assertNotEquals(Integer.parseInt(InstrumentationRegistry.getArguments().getString("p7PriorFixturePid")), Process.myPid());
+        var root = KanataDurableTxControl.defaultControlRoot(context);
+        var before = KanataDurableTxControl.probe(context, root, null, null);
+        assertEquals("P7_ORDINARY_LEGACY_MIGRATION_VETO", before.reasonCode);
+        var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,
+                android.content.Context.MODE_PRIVATE);
+        var originalPrefs = new java.util.HashMap<>(prefs.getAll());
+        var primary = context.getFilesDir().toPath().resolve("formyself/kanata-v1.enc");
+        byte[] legacy = java.nio.file.Files.readAllBytes(primary);
+        byte[] head = java.nio.file.Files.readAllBytes(new File(root, "head.json").toPath());
+        var currentDb = KanataDurableTxControl.generationDbFile(root, before.headRecord.activeGenerationId);
+        String originalHash = KanataDurableTxControl.sha256FileHex(currentDb);
+        long[] epochs = closeBothOrdinaryWriters();
+        char[] old = "字🙂-test-only".toCharArray(), next = "轮换🙂-next-only".toCharArray();
+        boolean prepare = "true".equals(InstrumentationRegistry.getArguments().getString("p7MigratedRotationPrepare"));
+        try {
+            if (prepare) {
+                assertThrows(Exception.class, () -> KanataDurableTxControl.prepareMigratedRotationRehearsal(context, assets,
+                        "wrong-fixture".toCharArray(), next, epochs[0], epochs[1]));
+                assertFalse(new File(root, "ordinary-migrated-rotation.pending").exists());
+                KanataDurableTxControl.prepareMigratedRotationRehearsal(context, assets, old, next, epochs[0], epochs[1]);
+                assertThrows(Exception.class, () -> KanataDurableTxControl.prepareMigratedRotationRehearsal(context, assets,
+                        old, next, epochs[0], epochs[1]));
+            }
+            assertTrue(new File(root, "ordinary-migrated-rotation.pending").isFile());
+            assertNull(KanataDurableTxControl.openMigratedConversationSession(context, assets, old, epochs[0], epochs[1], () -> true));
+            assertThrows(Exception.class, () -> KanataDurableTxControl.verifyPreparedMigratedRotationRehearsal(context, assets,
+                    old, "wrong-fixture".toCharArray(), epochs[0], epochs[1]));
+            var target = KanataDurableTxControl.verifyPreparedMigratedRotationRehearsal(context, assets,
+                    old, next, epochs[0], epochs[1]);
+            assertEquals(originalHash, target.dbSha256Hex);
+            assertNotEquals(before.headRecord.activeGenerationId, target.generationId);
+            if (!prepare) {
+                var path = new File(root, "ordinary-migrated-rotation-prepared.v1").toPath();
+                byte[] original = java.nio.file.Files.readAllBytes(path);
+                var changed = new org.json.JSONObject(new String(original, java.nio.charset.StandardCharsets.UTF_8));
+                String mac = changed.getString("macHex");
+                changed.put("macHex", (mac.charAt(0) == '0' ? "1" : "0") + mac.substring(1));
+                try {
+                    java.nio.file.Files.write(path, changed.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    assertThrows(Exception.class, () -> KanataDurableTxControl.verifyPreparedMigratedRotationRehearsal(
+                            context, assets, old, next, epochs[0], epochs[1]));
+                } finally { java.nio.file.Files.write(path, original); }
+                assertEquals(target.generationId, KanataDurableTxControl.verifyPreparedMigratedRotationRehearsal(
+                        context, assets, old, next, epochs[0], epochs[1]).generationId);
+            }
+            org.json.JSONObject fixture, catalog;
+            try (var in = assets.getAssets().open("kanata-p7-migrated-chat-fixture.json")) {
+                fixture = new org.json.JSONObject(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+            }
+            try (var in = context.getAssets().open("kanata-sqlite-catalog.json")) {
+                catalog = new org.json.JSONObject(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+            }
+            try (var key = KanataP7NativeReadOnlyOpenKey.deriveOutsideLock(next, KanataKeyEnvelope.readHeader(
+                    new android.util.AtomicFile(KanataDurableTxControl.generationEnvelopeFile(root, target.generationId))));
+                 var db = key.openPinnedReadOnly(KanataDurableTxControl.generationDbFile(root, target.generationId))) {
+                assertMigratedSessionMessage(KanataP7NativeConversationQuery.read(db, catalog, fixtureRead(fixture)));
+            }
+            assertEquals(originalPrefs, prefs.getAll());
+            assertTrue(KanataP7PersistedAuthProbe.verifyValue(KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll()), old));
+            assertFalse(KanataP7PersistedAuthProbe.verifyValue(KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll()), next));
+            assertArrayEquals(legacy, java.nio.file.Files.readAllBytes(primary));
+            assertArrayEquals(head, java.nio.file.Files.readAllBytes(new File(root, "head.json").toPath()));
+            assertEquals(originalHash, KanataDurableTxControl.sha256FileHex(currentDb));
+            assertThrows(KanataDurableTxControl.TxControlException.class,
+                    () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+            reportPhase(prepare ? "ordinaryMigratedRotationPreparedPid" : "ordinaryMigratedRotationPreparedColdPid");
+        } finally { java.util.Arrays.fill(old, '\0'); java.util.Arrays.fill(next, '\0'); }
+    }
+
     private static String legacyFixtureSha(byte[] raw) throws Exception {
         byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(raw);
         StringBuilder text = new StringBuilder(64);

@@ -85,6 +85,17 @@ final class KanataP7PersistedAuthProbe {
                 || context.isDeviceProtectedStorage()
                 || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
                         BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, context.getPackageName())) return null;
+        return observeVerifiedSlotNative(context, password);
+    }
+
+    static VerifiedSlotObservation observeOrdinaryRehearsal(Context context, Context testAssets, char[] password) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
+        if (Looper.myLooper() == Looper.getMainLooper() || context.isDeviceProtectedStorage()
+                || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return null;
+        return observeVerifiedSlotNative(context, password);
+    }
+
+    private static VerifiedSlotObservation observeVerifiedSlotNative(Context context, char[] password) {
         try {
             var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,
                     Context.MODE_PRIVATE);

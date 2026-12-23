@@ -137,7 +137,7 @@ final class KanataP7SettingsRotationPrepare {
         return head;
     }
 
-    private static GenerationRegistration rewrapPrivateGeneration(File root, GenerationRegistration previous,
+    static GenerationRegistration rewrapPrivateGeneration(File root, GenerationRegistration previous,
             String targetId, char[] oldPassword, char[] nextPassword) throws Exception {
         File sourceDb = generationDbFile(root, previous.generationId);
         File targetDb = generationDbFile(root, targetId);

@@ -48,6 +48,8 @@ try {
     active: data.messages.length,
     archived: expectedArchives,
     archivePages,
+    rotationVaultRecords: encryptPassphraseAes(JSON.stringify([{id: 'rotation-fixture-only', title: 'test', password: 'not-a-real-secret'}]), password),
+    rotationVaultCategories: encryptPassphraseAes(JSON.stringify(['test-only']), password),
     wrongDescriptor: encryptPassphraseAes(JSON.stringify(wrongDescriptor), password),
     duplicateDescriptor: encryptPassphraseAes(JSON.stringify(duplicateDescriptor), password),
   }) + '\n', 'utf8')
