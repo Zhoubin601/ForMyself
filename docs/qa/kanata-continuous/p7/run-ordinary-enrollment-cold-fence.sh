@@ -244,4 +244,14 @@ fi
         [[ "$session_pid" =~ ^[1-9][0-9]*$ && "$session_pid" != "$prior_pid" ]]
         prior_pid="$session_pid"
     done
+    for writing in true false; do
+        marker=ordinaryRendererCommandWritePid
+        if [[ "$writing" == false ]]; then marker=ordinaryRendererCommandColdPid; fi
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        run_case ordinaryRestoredRendererCommandSession "$results/legacy-restored-command-$scenario-$writing.txt" -e p7PriorFixturePid "$prior_pid" -e p7MigratedRotationRollback "$rollback" -e p7CommandSessionWrite "$writing"
+        command_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: $marker=\\([0-9][0-9]*\\)$/\\1/p" "$results/legacy-restored-command-$scenario-$writing.txt")"
+        [[ "$command_pid" =~ ^[1-9][0-9]*$ && "$command_pid" != "$prior_pid" ]]
+        prior_pid="$command_pid"
+    done
 done

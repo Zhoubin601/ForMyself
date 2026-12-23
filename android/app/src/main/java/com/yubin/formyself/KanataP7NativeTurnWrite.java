@@ -126,6 +126,36 @@ final class KanataP7NativeTurnWrite {
         return new TurnContext(sender,(String)i.get("display_name"),integer(c,"revision"));
     }
 
+    /** Renderer command -> native-owned source turn. Must run in the same pinned
+     * write transaction as save; no sender, revision, ID, clock or retry comes from JS.
+     * This persists the source message, not an AI reply or deferred work. */
+    static Map<String, Object> saveFresh(Transaction tx, Guard guard,
+            KanataP7NativeChatCommand.Request request) throws Exception {
+        require(request != null && request.kind() == KanataP7NativeChatCommand.Kind.SEND_MESSAGE);
+        var checked = KanataP7NativeChatCommand.parse(Map.of("type", "sendMessage",
+                "worldId", request.worldId(), "conversationId", request.conversationId(), "text", request.text()));
+        require(!blankOrTooLong(checked.text(), 8000));
+        var scope = context(tx, guard, checked.worldId(), checked.conversationId());
+        long createdAt = System.currentTimeMillis();
+        for (String role : new String[]{"user", "assistant"}) {
+            var latest = tx.one(Statement.LATEST, checked.worldId(), checked.conversationId(), role);
+            if (latest != null) {
+                long at = integer(latest, "created_at");
+                require(number(at, 0) && at < MAX_SAFE);
+                createdAt = Math.max(createdAt, at + 1);
+            }
+        }
+        require(number(createdAt, 0));
+        guard.check();
+        var turn = new Turn(checked.worldId(), checked.conversationId(), scope.conversationRevision(),
+                scope.senderId(), scope.senderName(), java.util.UUID.randomUUID().toString(), 1, false,
+                checked.text(), java.util.UUID.randomUUID().toString(), createdAt, null, null, null);
+        var receipt = save(tx, guard, turn);
+        require(receipt.sourceId().equals(turn.source()) && receipt.sourceRevision() == 1 && receipt.pendingId() == null);
+        return Map.of("state", "OK", "data", Map.of("worldId", checked.worldId(),
+                "conversationId", checked.conversationId(), "messageId", receipt.sourceId()));
+    }
+
     /** Called only inside one real write transaction. Refusal must roll back all steps. */
     static Receipt save(Transaction tx, Guard guard, Turn t) throws Exception {
         validate(t);

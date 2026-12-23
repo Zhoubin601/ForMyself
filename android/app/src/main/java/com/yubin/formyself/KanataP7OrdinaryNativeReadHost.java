@@ -37,6 +37,12 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     private boolean pending, admitted;
     private AlertDialog dialog;
     private CompletableFuture<Boolean> attempt;
+    private static final java.util.concurrent.atomic.AtomicLong COMMAND_REVISION = new java.util.concurrent.atomic.AtomicLong();
+    private Map<String, Object> commandReceipt;
+    private volatile long commandDeadline;
+    private boolean commandBusy;
+    record CommandAdoption(AlertDialog dialog, CompletableFuture<Map<String, Object>> response) {}
+
 
     KanataP7OrdinaryNativeReadHost(MainActivity activity, Context testAssets) throws Exception {
         this(activity, testAssets, false, -1, -1);
@@ -59,6 +65,11 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                 && activity.getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED);
     }
 
+    private boolean workerCurrent() {
+        long deadline = commandDeadline;
+        return live.get() && (deadline == 0 || android.os.SystemClock.elapsedRealtime() < deadline);
+    }
+
     Prompt prompt() {
         if (!foreground() || pending || admitted) return null;
         pending = true;
@@ -78,12 +89,12 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                                 if (migrated) {
                                     if (KanataDurableTxControl.isFinalizedMigratedRestoreRehearsal(context, testAssets))
                                         rotatedSession = KanataDurableTxControl.openRestoredConversationSession(
-                                                context, testAssets, owned, sqliteEpoch, writerEpoch, live::get);
+                                                context, testAssets, owned, sqliteEpoch, writerEpoch, this::workerCurrent);
                                     else if (KanataDurableTxControl.isFinalizedMigratedRotationRehearsal(context, testAssets))
                                         rotatedSession = KanataDurableTxControl.openRotatedConversationSession(
-                                                context, testAssets, owned, sqliteEpoch, writerEpoch, live::get);
+                                                context, testAssets, owned, sqliteEpoch, writerEpoch, this::workerCurrent);
                                     else migratedSession = KanataDurableTxControl.openMigratedConversationSession(
-                                            context, testAssets, owned, sqliteEpoch, writerEpoch, live::get);
+                                            context, testAssets, owned, sqliteEpoch, writerEpoch, this::workerCurrent);
                                 }
                                 else session = KanataDurableTxControl.openOrdinaryEnrollmentReadSession(
                                         context, testAssets, owned);
@@ -119,9 +130,15 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     }
 
     CompletableFuture<Map<String, Object>> read(KanataP7NativeChatCommand.Request request) {
+        if (request == null || request.kind() != KanataP7NativeChatCommand.Kind.READ_CONVERSATION)
+            return CompletableFuture.completedFuture(null);
+        return executeCommand(request);
+    }
+
+    private CompletableFuture<Map<String, Object>> executeCommand(KanataP7NativeChatCommand.Request request) {
         var result = new CompletableFuture<Map<String, Object>>();
         if (!foreground() || !admitted || request == null
-                || request.kind() != KanataP7NativeChatCommand.Kind.READ_CONVERSATION) {
+                || (!migrated && request.kind() != KanataP7NativeChatCommand.Kind.READ_CONVERSATION)) {
             result.complete(null); return result;
         }
         worker.execute(() -> {
@@ -148,6 +165,63 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
             });
         });
         return result;
+    }
+
+    /** Renderer-shaped entry for disposable Android rehearsal. The dialog owns
+     * the password; the returned receipt is opaque and only this host can use it.
+     * Still not registered as a production Capacitor plugin. */
+    CommandAdoption adoptCommandSession() {
+        if (!foreground() || !migrated || commandBusy || commandReceipt != null) return null;
+        var prompt = prompt();
+        if (prompt == null) return null;
+        var response = prompt.authenticated().thenApply(accepted -> {
+            if (!Boolean.TRUE.equals(accepted) || !foreground() || !admitted) return null;
+            long revision = COMMAND_REVISION.incrementAndGet();
+            if (revision < 1 || revision > 9_007_199_254_740_991L) {
+                close(); return null;
+            }
+            commandReceipt = Map.of("state", "READY", "lease", java.util.UUID.randomUUID().toString(), "revision", revision);
+            commandDeadline = android.os.SystemClock.elapsedRealtime() + 300_000L;
+            return commandReceipt;
+        });
+        return new CommandAdoption(prompt.dialog(), response);
+    }
+
+    CompletableFuture<Map<String, Object>> dispatchCommand(Map<?, ?> input) {
+        if (!foreground() || !admitted || commandReceipt == null || commandBusy)
+            return CompletableFuture.completedFuture(null);
+        if (android.os.SystemClock.elapsedRealtime() >= commandDeadline) {
+            close(); return CompletableFuture.completedFuture(null);
+        }
+        if (input == null || !input.keySet().equals(java.util.Set.of("session", "command"))
+                || !(input.get("session") instanceof Map<?, ?> supplied)
+                || !supplied.keySet().equals(java.util.Set.of("state", "lease", "revision"))
+                || !"READY".equals(supplied.get("state"))
+                || !commandReceipt.get("lease").equals(supplied.get("lease"))
+                || !exactCommandRevision(supplied.get("revision"), (Long) commandReceipt.get("revision"))
+                || !(input.get("command") instanceof Map<?, ?> raw)) return CompletableFuture.completedFuture(null);
+        final KanataP7NativeChatCommand.Request request;
+        try { request = KanataP7NativeChatCommand.parse(raw); }
+        catch (IllegalArgumentException refused) { return CompletableFuture.completedFuture(null); }
+        commandBusy = true;
+        var activeReceipt = commandReceipt;
+        return executeCommand(request).thenApply(answer -> {
+            commandBusy = false;
+            if (!foreground() || !admitted || commandReceipt != activeReceipt
+                    || android.os.SystemClock.elapsedRealtime() >= commandDeadline || answer == null) {
+                commandReceipt = null;
+                if (live.get()) close();
+                return null;
+            }
+            return answer;
+        });
+    }
+
+    private static boolean exactCommandRevision(Object supplied, long expected) {
+        // Capacitor JSON numbers may be Integer, Long or Double; reject strings,
+        // fractions, NaN and overflow rather than coercing a stale revision.
+        return supplied instanceof Number number && number.doubleValue() == (double) expected
+                && number.longValue() == expected;
     }
 
     // Typed native caller only; neither credentials nor this method are registered
@@ -195,6 +269,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
         if (Looper.myLooper() != Looper.getMainLooper()) throw new IllegalStateException("P7_HOST_WRONG_THREAD");
         if (!live.compareAndSet(true, false)) return;
         admitted = false; pending = false;
+        commandReceipt = null; commandBusy = false;
         if (attempt != null) attempt.complete(false);
         attempt = null;
         if (dialog != null) dialog.dismiss();

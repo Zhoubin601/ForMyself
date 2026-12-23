@@ -992,6 +992,129 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         reportPhase(writing ? "ordinaryRestoredSessionWrittenPid" : "ordinaryRestoredSessionColdPid");
     }
 
+    private static final String COMMAND_SOURCE_TEXT = "原生授权后的真实命令消息";
+
+    @Test public void ordinaryRestoredRendererCommandSession() throws Exception {
+        var context = requireDisposableOrdinaryContext();
+        var assets = InstrumentationRegistry.getInstrumentation().getContext();
+        var args = InstrumentationRegistry.getArguments();
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")), Process.myPid());
+        boolean rollback = "true".equals(args.getString("p7MigratedRotationRollback"));
+        boolean writing = "true".equals(args.getString("p7CommandSessionWrite"));
+        String password = rollback ? "字🙂-test-only" : "轮换🙂-next-only";
+        String wrong = rollback ? "轮换🙂-next-only" : "字🙂-test-only";
+        var root = KanataDurableTxControl.defaultControlRoot(context);
+        var before = KanataDurableTxControl.probe(context, root, null, null);
+        assertEquals("P7_MIGRATED_RESTORE_FINALIZED_VETO", before.reasonCode);
+        var unchosen = rollback ? before.headRecord.targetGeneration : before.headRecord.previousGeneration;
+        var unchosenDb = KanataDurableTxControl.generationDbFile(root, unchosen.generationId);
+        String unchosenHash = KanataDurableTxControl.sha256FileHex(unchosenDb);
+        var fixture = new org.json.JSONObject();
+        try (var in = assets.getAssets().open("kanata-p7-migrated-chat-fixture.json")) {
+            fixture = new org.json.JSONObject(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        }
+        String world = fixture.getString("worldId"), conversation = fixture.getString("conversationId");
+        var read = java.util.Map.of("type", "readConversation", "worldId", world, "conversationId", conversation);
+        var send = java.util.Map.of("type", "sendMessage", "worldId", world, "conversationId", conversation, "text", COMMAND_SOURCE_TEXT);
+        var missing = java.util.Map.of("type", "readConversation", "worldId", "different-world", "conversationId", conversation);
+        var crossWorld = java.util.Map.of("type", "sendMessage", "worldId", "different-world", "conversationId", conversation, "text", "forbidden");
+        var forged = java.util.Map.of("state", "READY", "lease", "invented", "revision", 1);
+        try (var ui = androidx.test.core.app.ActivityScenario.launch(MainActivity.class)) {
+            long[] epochs = closeBothOrdinaryWriters();
+            var ref = new java.util.concurrent.atomic.AtomicReference<KanataP7OrdinaryNativeReadHost>();
+            ui.onActivity(activity -> {
+                try { ref.set(new KanataP7OrdinaryNativeReadHost(activity, assets, true, epochs[0], epochs[1])); }
+                catch (Exception failure) { throw new AssertionError(failure); }
+            });
+            var host = ref.get();
+            assertNull(nativeCommand(ui, host, forged, send));
+            assertNull(nativeCommandAdopt(ui, host, wrong));
+            var session = nativeCommandAdopt(ui, host, password);
+            assertNotNull(session);
+            assertEquals(java.util.Set.of("state", "revision", "lease"), session.keySet());
+            assertEquals("READY", session.get("state"));
+            assertNull(nativeCommand(ui, host, forged, send));
+            var stale = new java.util.HashMap<>(session);
+            stale.put("revision", ((Number) session.get("revision")).longValue() + 1);
+            assertNull(nativeCommand(ui, host, stale, send));
+            var extra = new java.util.HashMap<>(send); extra.put("senderId", "forged");
+            assertNull(nativeCommand(ui, host, session, extra));
+            assertTrue(migratedRows(nativeCommand(ui, host, session, missing)).isEmpty());
+            var initial = nativeCommand(ui, host, session, read);
+            assertMigratedSessionMessage(initial);
+            var oldRows = migratedRows(initial);
+            String id = null;
+            if (writing) {
+                assertTrue(oldRows.stream().noneMatch(row -> COMMAND_SOURCE_TEXT.equals(row.get("text"))));
+                var committed = nativeCommand(ui, host, session, send);
+                assertNotNull(committed);
+                assertEquals("OK", committed.get("state"));
+                var data = (java.util.Map<?, ?>) committed.get("data");
+                assertEquals(java.util.Set.of("worldId", "conversationId", "messageId"), data.keySet());
+                assertEquals(world, data.get("worldId"));
+                assertEquals(conversation, data.get("conversationId"));
+                id = (String) data.get("messageId");
+                assertNotNull(id);
+            }
+            var reply = nativeCommand(ui, host, session, read);
+            var rows = migratedRows(reply);
+            var matched = rows.stream().filter(row -> COMMAND_SOURCE_TEXT.equals(row.get("text"))).collect(java.util.stream.Collectors.toList());
+            assertEquals(1, matched.size());
+            assertEquals("user", matched.get(0).get("role"));
+            if (writing) assertEquals(id, matched.get(0).get("id"));
+            assertNull(nativeCommand(ui, host, session, crossWorld));
+            host.awaitDrained(60, java.util.concurrent.TimeUnit.SECONDS);
+            assertNull(nativeCommand(ui, host, session, read));
+            ui.onActivity(activity -> {
+                try { ref.set(new KanataP7OrdinaryNativeReadHost(activity, assets, true, epochs[0], epochs[1])); }
+                catch (Exception failure) { throw new AssertionError(failure); }
+            });
+            var fresh = nativeCommandAdopt(ui, ref.get(), password);
+            assertNotNull(fresh);
+            assertNotEquals(session.get("lease"), fresh.get("lease"));
+            assertNull(nativeCommand(ui, ref.get(), session, send));
+            assertEquals(reply, nativeCommand(ui, ref.get(), fresh, read));
+            ui.moveToState(androidx.lifecycle.Lifecycle.State.STARTED);
+            ref.get().awaitDrained(60, java.util.concurrent.TimeUnit.SECONDS);
+            ui.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED);
+            assertNull(nativeCommand(ui, ref.get(), fresh, send));
+        }
+        var after = KanataDurableTxControl.probe(context, root, null, null);
+        assertEquals(before.headRecord.recordDigest, after.headRecord.recordDigest);
+        assertEquals("P7_MIGRATED_RESTORE_FINALIZED_VETO", after.reasonCode);
+        assertEquals(unchosenHash, KanataDurableTxControl.sha256FileHex(unchosenDb));
+        assertThrows(KanataDurableTxControl.TxControlException.class,
+                () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        reportPhase(writing ? "ordinaryRendererCommandWritePid" : "ordinaryRendererCommandColdPid");
+    }
+
+    private static java.util.Map<String, Object> nativeCommandAdopt(
+            androidx.test.core.app.ActivityScenario<MainActivity> ui, KanataP7OrdinaryNativeReadHost host,
+            String password) throws Exception {
+        var future = new java.util.concurrent.atomic.AtomicReference<
+                java.util.concurrent.CompletableFuture<java.util.Map<String, Object>>>();
+        ui.onActivity(activity -> {
+            var adoption = host.adoptCommandSession();
+            assertNotNull(adoption);
+            assertNull(host.adoptCommandSession());
+            future.set(adoption.response());
+            var field = findNativeField(adoption.dialog().getWindow().getDecorView());
+            assertNotNull(field);
+            field.setText(password);
+            adoption.dialog().getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+        });
+        return future.get().get(60, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    private static java.util.Map<String, Object> nativeCommand(
+            androidx.test.core.app.ActivityScenario<MainActivity> ui, KanataP7OrdinaryNativeReadHost host,
+            java.util.Map<?, ?> session, java.util.Map<?, ?> command) throws Exception {
+        var future = new java.util.concurrent.atomic.AtomicReference<
+                java.util.concurrent.CompletableFuture<java.util.Map<String, Object>>>();
+        ui.onActivity(activity -> future.set(host.dispatchCommand(java.util.Map.of("session", session, "command", command))));
+        return future.get().get(60, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
     private static String legacyFixtureSha(byte[] raw) throws Exception {
         byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(raw);
         StringBuilder text = new StringBuilder(64);

@@ -2252,7 +2252,9 @@ public final class KanataDurableTxControl {
             String verifier, byte[] kek, Runnable current, boolean activate,
             KanataP7NativeChatCommand.Request read, KanataP7NativeTurnWrite.Turn turn) throws Exception {
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
-                || (read == null) == (turn == null) || (activate && read == null) || candidate == null)
+                || (read == null) == (turn == null)
+                || (activate && (read == null || read.kind() != KanataP7NativeChatCommand.Kind.READ_CONVERSATION))
+                || candidate == null)
             throw new IOException("P7_LEGACY_MIGRATION_AUTH_REFUSED");
         if (turn != null) KanataP7NativeTurnWrite.validate(turn);
         File root = defaultControlRoot(context).getCanonicalFile();
@@ -2324,7 +2326,7 @@ public final class KanataDurableTxControl {
         try {
             dek = KanataKeyEnvelope.unwrap(kek, KanataKeyEnvelope.readHeader(new android.util.AtomicFile(envFile)));
             raw = KanataKeyEnvelope.rawSqlCipherKey(dek);
-            boolean writing = turn != null;
+            boolean writing = turn != null || (read != null && read.kind() == KanataP7NativeChatCommand.Kind.SEND_MESSAGE);
             int flags = (writing ? net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READWRITE
                     : net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY)
                     | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
@@ -2357,7 +2359,9 @@ public final class KanataDurableTxControl {
                     }
                     db.beginTransactionNonExclusive();
                     try {
-                        result = KanataP7NativeTurnWrite.save(KanataP7NativeTurnSqlTransaction.bind(db, catalog), guard, turn);
+                        var tx = KanataP7NativeTurnSqlTransaction.bind(db, catalog);
+                        result = turn != null ? KanataP7NativeTurnWrite.save(tx, guard, turn)
+                                : KanataP7NativeTurnWrite.saveFresh(tx, guard, read);
                         guard.check();
                         db.setTransactionSuccessful();
                     } finally { db.endTransaction(); }
@@ -3233,8 +3237,8 @@ public final class KanataDurableTxControl {
                 File file = generationDbFile(root, reg.generationId), env = generationEnvelopeFile(root, reg.generationId);
                 var dbPin = P7CredentialFilePin.capture(file);
                 var envPin = P7CredentialFilePin.capture(env);
-                boolean writing = turn != null;
-                if (writing) KanataP7NativeTurnWrite.validate(turn);
+                boolean writing = turn != null || (read != null && read.kind() == KanataP7NativeChatCommand.Kind.SEND_MESSAGE);
+                if (turn != null) KanataP7NativeTurnWrite.validate(turn);
                 int flags = (writing ? net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READWRITE
                         : net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY)
                         | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
@@ -3276,7 +3280,9 @@ public final class KanataDurableTxControl {
                         }
                         db.beginTransactionNonExclusive();
                         try {
-                            result = KanataP7NativeTurnWrite.save(KanataP7NativeTurnSqlTransaction.bind(db, catalog), guard, turn);
+                            var tx = KanataP7NativeTurnSqlTransaction.bind(db, catalog);
+                            result = turn != null ? KanataP7NativeTurnWrite.save(tx, guard, turn)
+                                    : KanataP7NativeTurnWrite.saveFresh(tx, guard, read);
                             guard.check();
                             db.setTransactionSuccessful();
                         } finally { db.endTransaction(); }
