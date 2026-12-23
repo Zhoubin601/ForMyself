@@ -88,3 +88,20 @@ test('renderer preserves explicit native truncation and omitted-row indications'
   data.messages[0].truncated = false
   await assert.rejects(adapter.execute('chat', request), /P7_NATIVE_CHAT_UNAVAILABLE/)
 })
+
+test('duplicate message identities refuse the whole page rather than exposing ambiguous readback', async () => {
+  const messages = [
+    { id: 'same-id', role: 'user', text: 'synthetic original' },
+    { id: 'same-id', role: 'user', text: 'different synthetic body' },
+  ]
+  let reads = 0
+  const adapter = createKanataP7NativeChatSession({
+    async adopt() { return { state: 'READY', lease: 'fixture', revision: 1 } },
+    async execute() { reads++; return { state: 'OK', data: { ...scope, messages } } },
+  })
+  adapter.resume()
+  assert.equal(await adapter.adopt('chat'), true)
+  await assert.rejects(adapter.execute('chat', request), /P7_NATIVE_CHAT_UNAVAILABLE/)
+  await assert.rejects(adapter.execute('chat', request), /P7_NATIVE_CHAT_UNAVAILABLE/)
+  assert.equal(reads, 1)
+})

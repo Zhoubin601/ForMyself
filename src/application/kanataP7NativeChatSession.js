@@ -58,11 +58,16 @@ function resultForCommand(command, data) {
   // This first command returns only a bounded preview, not full transcript metadata
   // or secrets. Native still has to enforce both scope IDs and its output schema.
   let units = 0
+  const messageIds = new Set()
   const messages = Array.from(data.messages, row => {
     const truncated = exact(row, 'id,role,text,truncated') && row.truncated === true
     if ((!truncated && !exact(row, 'id,role,text')) || !bounded(row.id, 128)
       || (row.role !== 'user' && row.role !== 'assistant') || typeof row.text !== 'string'
       || row.text.length > 4096) throw unavailable()
+    // A page is scoped to a single world/conversation; each message identity is unique.
+    // Ambiguous duplicate IDs must not become reconciliation or visible UI evidence.
+    if (messageIds.has(row.id)) throw unavailable()
+    messageIds.add(row.id)
     units += row.text.length
     if (units > 65536) throw unavailable()
     return { id: row.id, role: row.role, text: row.text, ...(truncated && { truncated: true }) }

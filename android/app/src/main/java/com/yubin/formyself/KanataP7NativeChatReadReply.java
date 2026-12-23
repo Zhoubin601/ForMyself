@@ -1,6 +1,7 @@
 package com.yubin.formyself;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,12 +30,15 @@ final class KanataP7NativeChatReadReply {
         request = KanataP7NativeChatCommand.parse(Map.of(
                 "type", "readConversation", "worldId", request.worldId(),
                 "conversationId", request.conversationId()));
+        var messageIds = new HashSet<String>();
         for (var row : rows) {
             if (row == null || !request.worldId().equals(row.worldId())
                     || !request.conversationId().equals(row.conversationId())
                     || !("user".equals(row.role()) || "assistant".equals(row.role()))
                     || row.preview() == null || row.preview().length() > 2 * TEXT_UNITS) throw invalid();
             KanataP7NativeChatCommand.requireText(row.id(), 128);
+            // All selected rows (including the omitted lookahead row) must be unambiguous.
+            if (!messageIds.add(row.id())) throw invalid();
         }
 
         var page = new ArrayList<Map<String, Object>>();

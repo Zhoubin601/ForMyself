@@ -58,4 +58,13 @@ public class KanataP7NativeChatReadReplyTest {
         rows.add(new KanataP7NativeChatReadReply.VisibleRow("beta", "shared", "m50", "user", "other", false));
         assertThrows(IllegalArgumentException.class, () -> data(rows));
     }
+
+    @Test public void rejectsDuplicateMessageIdBeforeProjectionOrOmission() {
+        assertThrows(IllegalArgumentException.class, () -> data(List.of(
+                row("same", "one", false), row("same", "different", false))));
+        var rows = new ArrayList<KanataP7NativeChatReadReply.VisibleRow>();
+        for (int i = 0; i < 50; i++) rows.add(row("m" + i, "ok", false));
+        rows.add(row("m0", "duplicate beyond page", false));
+        assertThrows(IllegalArgumentException.class, () -> data(rows));
+    }
 }
