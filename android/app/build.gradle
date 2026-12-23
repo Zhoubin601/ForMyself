@@ -58,7 +58,7 @@ if (kanataP7Synthetic.get()) {
     }
 }
 def kanataP7SendFixtureAssets = layout.buildDirectory.dir('generated/kanataP7SendFixture/androidTestAssets')
-if (kanataP7Synthetic.get()) {
+if (kanataP7Synthetic.get() || kanataOrdinaryEnrollmentRehearsal.get()) {
     tasks.register('generateKanataP7SendFixture', Exec) {
         workingDir kanataRepository
         inputs.files new File(kanataRepository, 'scripts/build-kanata-p7-send-fixture.mjs'),
@@ -133,7 +133,10 @@ android {
         }
         main.assets.srcDir kanataCatalog
         androidTest.assets.srcDirs += ["../../tests/fixtures"]
-        if (kanataOrdinaryEnrollmentRehearsal.get()) androidTest.assets.srcDir kanataP7BootstrapAssets
+        if (kanataOrdinaryEnrollmentRehearsal.get()) {
+            androidTest.assets.srcDir kanataP7BootstrapAssets
+            androidTest.assets.srcDir kanataP7SendFixtureAssets
+        }
         if (kanataM5Synthetic.get()) {
             androidTest.java.srcDir new File(kanataRepository, 'docs/qa/kanata-sqlite-m5/androidTest')
         }
@@ -191,6 +194,9 @@ if (kanataP7Synthetic.get() || kanataOrdinaryEnrollmentRehearsal.get()) tasks.na
 }
 if (kanataP7Synthetic.get()) tasks.named('preBuild').configure {
     dependsOn(tasks.named('packageKanataP7PortableCatalog'))
+}
+if (kanataOrdinaryEnrollmentRehearsal.get()) tasks.named('preBuild').configure {
+    dependsOn(tasks.named('generateKanataP7SendFixture'))
 }
 if (kanataP7Synthetic.get()) tasks.named('preBuild').configure {
     dependsOn(tasks.named('generateKanataP7SendFixture'), tasks.named('copyKanataP7ReferenceReader'),

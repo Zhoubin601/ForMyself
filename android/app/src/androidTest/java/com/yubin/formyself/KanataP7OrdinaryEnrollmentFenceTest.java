@@ -663,5 +663,166 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         assertThrows(KanataDurableTxControl.TxControlException.class,
                 () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
         reportPhase("ordinaryWriterPreparationColdVetoPid");
+        var fixture = readOrdinarySendFixture();
+        var scope = fixtureRead(fixture);
+        var turn = fixtureTurn(fixture);
+        try (var ui = androidx.test.core.app.ActivityScenario.launch(MainActivity.class)) {
+            long[] epochs = closeBothOrdinaryWriters();
+            assertNull(nativeActive(ui, epochs, "wrong-fixture-password",
+                    KanataDurableTxControl.OrdinaryActiveRehearsalAction.ACTIVATE_AND_SEED, null, null));
+            assertEquals(Boolean.TRUE, nativeActive(ui, epochs, CANDIDATE_PASSWORD,
+                    KanataDurableTxControl.OrdinaryActiveRehearsalAction.ACTIVATE_AND_SEED, null, null));
+            assertNull(nativeActive(ui, epochs, CANDIDATE_PASSWORD,
+                    KanataDurableTxControl.OrdinaryActiveRehearsalAction.ACTIVATE_AND_SEED, null, null));
+            assertEquals(emptyConversation(scope), nativeActive(ui, epochs, CANDIDATE_PASSWORD,
+                    KanataDurableTxControl.OrdinaryActiveRehearsalAction.READ_CONVERSATION, null, scope));
+            assertNull(nativeActive(ui, epochs, "wrong-fixture-password",
+                    KanataDurableTxControl.OrdinaryActiveRehearsalAction.WRITE_TURN, turn, null));
+            var receipt = nativeActive(ui, epochs, CANDIDATE_PASSWORD,
+                    KanataDurableTxControl.OrdinaryActiveRehearsalAction.WRITE_TURN, turn, null);
+            assertTrue(receipt instanceof KanataP7NativeTurnWrite.Receipt);
+            assertEquals(turn.source(), ((KanataP7NativeTurnWrite.Receipt) receipt).sourceId());
+            assertNull(nativeActive(ui, epochs, CANDIDATE_PASSWORD,
+                    KanataDurableTxControl.OrdinaryActiveRehearsalAction.WRITE_TURN, turn, null));
+            assertEquals(expectedActiveConversation(scope), nativeActive(ui, epochs, CANDIDATE_PASSWORD,
+                    KanataDurableTxControl.OrdinaryActiveRehearsalAction.READ_CONVERSATION, null, scope));
+        }
+        var written = KanataDurableTxControl.probe(context, root, keys, faults);
+        assertTrue(written.blocked);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO", written.reasonCode);
+        assertEquals(before.headRecord.recordDigest, written.headRecord.recordDigest);
+        assertFalse(originalGeneration.dbSha256Hex.equals(KanataDurableTxControl.sha256FileHex(
+                KanataDurableTxControl.generationDbFile(root, originalGeneration.generationId))));
+        assertThrows(KanataDurableTxControl.TxControlException.class,
+                () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        reportPhase("ordinaryActiveNativeTurnWrittenPid");
+    }
+
+    private static final String ORDINARY_NATIVE_MESSAGE_ID = "ordinary-native-turn-message-1";
+    private static final String ORDINARY_NATIVE_MESSAGE_TEXT = "Ordinary native authenticated turn";
+
+    @Test public void ordinaryActiveNativeTurnColdReadback() throws Exception {
+        var context = requireDisposableOrdinaryContext();
+        int prior = Integer.parseInt(InstrumentationRegistry.getArguments().getString("p7PriorFixturePid"));
+        assertNotEquals(prior, Process.myPid());
+        var root = KanataDurableTxControl.defaultControlRoot(context).getCanonicalFile();
+        var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        var faults = KanataDurableTxControl.FaultInjector.NONE;
+        var before = KanataDurableTxControl.probe(context, root, keys, faults);
+        assertTrue(before.blocked);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO", before.reasonCode);
+        var scope = fixtureRead(readOrdinarySendFixture());
+        try (var ui = androidx.test.core.app.ActivityScenario.launch(MainActivity.class)) {
+            long[] epochs = closeBothOrdinaryWriters();
+            assertNull(nativeActive(ui, epochs, "wrong-fixture-password",
+                    KanataDurableTxControl.OrdinaryActiveRehearsalAction.READ_CONVERSATION, null, scope));
+            assertEquals(expectedActiveConversation(scope), nativeActive(ui, epochs, CANDIDATE_PASSWORD,
+                    KanataDurableTxControl.OrdinaryActiveRehearsalAction.READ_CONVERSATION, null, scope));
+            var other = KanataP7NativeChatCommand.parse(java.util.Map.of("type", "readConversation",
+                    "worldId", "different-world", "conversationId", scope.conversationId()));
+            assertEquals(emptyConversation(other), nativeActive(ui, epochs, CANDIDATE_PASSWORD,
+                    KanataDurableTxControl.OrdinaryActiveRehearsalAction.READ_CONVERSATION, null, other));
+        }
+        var after = KanataDurableTxControl.probe(context, root, keys, faults);
+        assertTrue(after.blocked);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO", after.reasonCode);
+        assertEquals(before.headRecord.recordDigest, after.headRecord.recordDigest);
+        assertEquals(before.installation.installationId, after.installation.installationId);
+        assertThrows(KanataDurableTxControl.TxControlException.class,
+                () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        reportPhase("ordinaryActiveNativeTurnColdReadbackPid");
+    }
+
+    private static org.json.JSONObject readOrdinarySendFixture() throws Exception {
+        try (var in = InstrumentationRegistry.getInstrumentation().getContext().getAssets()
+                .open("kanata-p7-send-fixture.json")) {
+            return new org.json.JSONObject(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        }
+    }
+
+    private static KanataP7NativeChatCommand.Request fixtureRead(org.json.JSONObject fixture) throws Exception {
+        return KanataP7NativeChatCommand.parse(java.util.Map.of("type", "readConversation",
+                "worldId", fixture.getString("worldId"), "conversationId", fixture.getString("conversationId")));
+    }
+
+    private static KanataP7NativeTurnWrite.Turn fixtureTurn(org.json.JSONObject fixture) throws Exception {
+        return new KanataP7NativeTurnWrite.Turn(fixture.getString("worldId"), fixture.getString("conversationId"),
+                fixture.getLong("conversationRevision"), fixture.getString("senderId"), fixture.getString("senderName"),
+                ORDINARY_NATIVE_MESSAGE_ID, 1, false, ORDINARY_NATIVE_MESSAGE_TEXT,
+                "ordinary-native-turn-batch-1", System.currentTimeMillis(), null, null, null);
+    }
+
+    private static java.util.Map<String, Object> expectedActiveConversation(KanataP7NativeChatCommand.Request scope) {
+        return java.util.Map.of("state", "OK", "data", java.util.Map.of("worldId", scope.worldId(),
+                "conversationId", scope.conversationId(), "messages", java.util.List.of(java.util.Map.of(
+                        "id", ORDINARY_NATIVE_MESSAGE_ID, "role", "user", "text", ORDINARY_NATIVE_MESSAGE_TEXT))));
+    }
+
+    private static long[] closeBothOrdinaryWriters() throws Exception {
+        KanataSqlitePlugin.closeAdmission();
+        long sqliteEpoch = KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();
+        long writerEpoch = KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();
+        KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        return new long[]{sqliteEpoch, writerEpoch};
+    }
+
+    // Actual native input on the ordinary MainActivity, not WebView credentials
+    // or an instrumentation-only renderer password injection. Each separate action
+    // owns a worker and a foreground lifetime, no password or token is reused.
+    private static Object nativeActive(androidx.test.core.app.ActivityScenario<MainActivity> ui, long[] epochs,
+            String password, KanataDurableTxControl.OrdinaryActiveRehearsalAction action,
+            KanataP7NativeTurnWrite.Turn turn, KanataP7NativeChatCommand.Request read) throws Exception {
+        var result = new java.util.concurrent.CompletableFuture<Object>();
+        var active = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+        var testAssets = InstrumentationRegistry.getInstrumentation().getContext();
+        var callback = new java.util.concurrent.atomic.AtomicReference<android.app.Application.ActivityLifecycleCallbacks>();
+        try {
+            ui.onActivity(activity -> {
+                assertTrue(activity.getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED));
+                var observer = new android.app.Application.ActivityLifecycleCallbacks() {
+                    @Override public void onActivityPaused(android.app.Activity a) { if (a == activity) active.set(false); }
+                    @Override public void onActivityStopped(android.app.Activity a) { if (a == activity) active.set(false); }
+                    @Override public void onActivityDestroyed(android.app.Activity a) { if (a == activity) active.set(false); }
+                    @Override public void onActivityCreated(android.app.Activity a, android.os.Bundle b) {}
+                    @Override public void onActivityStarted(android.app.Activity a) {}
+                    @Override public void onActivityResumed(android.app.Activity a) {}
+                    @Override public void onActivitySaveInstanceState(android.app.Activity a, android.os.Bundle b) {}
+                };
+                callback.set(observer);
+                activity.getApplication().registerActivityLifecycleCallbacks(observer);
+                var dialog = KanataNativePasswordDialog.show(activity, "验证本地写入", borrowed -> {
+                    char[] own = borrowed.clone();
+                    try {
+                        worker.execute(() -> {
+                            try {
+                                Object answer = KanataDurableTxControl.runOrdinaryActiveRehearsal(
+                                        activity.getApplicationContext(), testAssets, own, epochs[0], epochs[1],
+                                        active::get, action, turn, read);
+                                result.complete(active.get() ? answer : null);
+                            } catch (IllegalArgumentException refused) { result.complete(null); }
+                            catch (Exception | LinkageError failed) { result.completeExceptionally(failed); }
+                            finally { java.util.Arrays.fill(own, '\0'); }
+                        });
+                    } catch (RuntimeException refused) {
+                        java.util.Arrays.fill(own, '\0'); result.completeExceptionally(refused);
+                    }
+                }, () -> result.complete(null));
+                var field = findNativeField(dialog.getWindow().getDecorView());
+                assertNotNull(field);
+                field.setText(password);
+                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+            });
+            return result.get(60, java.util.concurrent.TimeUnit.SECONDS);
+        } finally {
+            active.set(false);
+            worker.shutdown();
+            assertTrue(worker.awaitTermination(60, java.util.concurrent.TimeUnit.SECONDS));
+            ui.onActivity(activity -> {
+                if (callback.get() != null) activity.getApplication().unregisterActivityLifecycleCallbacks(callback.get());
+            });
+        }
     }
 }

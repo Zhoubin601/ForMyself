@@ -76,5 +76,11 @@ for scenario in normal pre-head-interrupt; do
         run_case ordinaryWriterPreparationFourthProcessRefusalAndReadback "$results/publish-$scenario-writer-prepared.txt" -e p7PriorFixturePid "$resumed_pid"
         writer_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryWriterPreparationColdVetoPid=\([0-9][0-9]*\)$/\1/p' "$results/publish-$scenario-writer-prepared.txt")"
         [[ "$writer_pid" =~ ^[1-9][0-9]*$ && "$writer_pid" != "$resumed_pid" && "$writer_pid" != "$cold_pid" && "$writer_pid" != "$publish_pid" ]]
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryActiveNativeTurnWrittenPid=$writer_pid" "$results/publish-$scenario-writer-prepared.txt"
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        run_case ordinaryActiveNativeTurnColdReadback "$results/publish-$scenario-writer-cold.txt" -e p7PriorFixturePid "$writer_pid"
+        active_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActiveNativeTurnColdReadbackPid=\([0-9][0-9]*\)$/\1/p' "$results/publish-$scenario-writer-cold.txt")"
+        [[ "$active_pid" =~ ^[1-9][0-9]*$ && "$active_pid" != "$writer_pid" && "$active_pid" != "$resumed_pid" && "$active_pid" != "$cold_pid" && "$active_pid" != "$publish_pid" ]]
     fi
 done
