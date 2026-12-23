@@ -2635,6 +2635,53 @@ public final class KanataSqlitePlugin extends Plugin {
                 ? preview : null;
     }
 
+    private final AtomicBoolean p7NativeColdPromptPending = new AtomicBoolean();
+
+    /** Unregistered native UI boundary. The renderer never receives a password or a write lease. */
+    android.app.AlertDialog promptP7SyntheticColdTurn(MainActivity host, KanataP7NativeTurnWrite.Turn turn,
+            java.util.function.Consumer<KanataP7NativeTurnWrite.Receipt> onResult) {
+        java.util.Objects.requireNonNull(onResult);
+        if (Looper.myLooper() != Looper.getMainLooper() || !p7WorkerHostCurrent(host)
+                || !host.getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+            onResult.accept(null);
+            return null;
+        }
+        try { KanataP7NativeTurnWrite.validate(turn); }
+        catch (IllegalArgumentException refused) { onResult.accept(null); return null; }
+        if (!p7NativeColdPromptPending.compareAndSet(false, true)) {
+            onResult.accept(null);
+            return null;
+        }
+        long lifecycle = p7HostLifecycle.get(), requestedEpoch = epoch.get();
+        var done = new AtomicBoolean();
+        java.util.function.Consumer<KanataP7NativeTurnWrite.Receipt> finish = receipt -> {
+            if (!done.compareAndSet(false, true)) return;
+            host.runOnUiThread(() -> {
+                p7NativeColdPromptPending.set(false);
+                boolean current = p7WorkerHostCurrent(host) && lifecycle == p7HostLifecycle.get()
+                        && requestedEpoch == epoch.get()
+                        && host.getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED);
+                onResult.accept(current ? receipt : null);
+            });
+        };
+        try {
+            return KanataNativePasswordDialog.show(host, "验证主密码并保存消息", borrowed -> {
+                if (lifecycle != p7HostLifecycle.get() || requestedEpoch != epoch.get()
+                        || !p7WorkerHostCurrent(host)
+                        || !host.getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                    finish.accept(null);
+                    return;
+                }
+                // save clones the borrowed password before returning; dialog wipes the original.
+                saveP7SyntheticColdTurn(host, borrowed, turn)
+                        .whenComplete((receipt, error) -> finish.accept(error == null ? receipt : null));
+            }, () -> finish.accept(null));
+        } catch (RuntimeException refused) {
+            finish.accept(null);
+            return null;
+        }
+    }
+
     // Exact isolated native-only operation: authenticated existing worker, no Web
     // owner, no create path, not a bridge method. Unknown commit outcome is not retry authority.
     CompletableFuture<KanataP7NativeTurnWrite.Receipt> saveP7SyntheticColdTurn(

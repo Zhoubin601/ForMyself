@@ -236,14 +236,25 @@ public class KanataP7CapacityOpenUiTest {
                 var stale = new KanataP7NativeTurnWrite.Turn(request.worldId(), request.conversationId(), revision + 1,
                         ids.getString("senderId"), ids.getString("senderName"), NATIVE_COLD_TURN_ID, 1, false,
                         NATIVE_COLD_TURN_TEXT, "p7-native-closed-worker-turn-batch", time, null, null, null);
-                char[] wrong = "wrong-cold-fixture-password".toCharArray(), password = COLD_FIXTURE_PASSWORD.toCharArray();
+                var cancelled = new CompletableFuture<KanataP7NativeTurnWrite.Receipt>();
+                var parallel = new CompletableFuture<KanataP7NativeTurnWrite.Receipt>();
+                scenario.onActivity(activity -> {
+                    var dialog = worker.get().promptP7SyntheticColdTurn(activity, turn, cancelled::complete);
+                    assertNotNull(dialog);
+                    assertNull("A second pending native prompt must not be admitted",
+                            worker.get().promptP7SyntheticColdTurn(activity, turn, parallel::complete));
+                    dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+                });
+                assertNull(cancelled.get(5, TimeUnit.SECONDS));
+                assertNull(parallel.get(5, TimeUnit.SECONDS));
+                char[] password = COLD_FIXTURE_PASSWORD.toCharArray();
                 try {
-                    assertNull(worker.get().saveP7SyntheticColdTurn(host.get(), wrong, turn).get(40, TimeUnit.SECONDS));
+                    assertNull(submitColdTurnPrompt(scenario, worker.get(), turn, "wrong-cold-fixture-password"));
                     assertNull(worker.get().saveP7SyntheticColdTurn(host.get(), password, stale).get(40, TimeUnit.SECONDS));
                     assertThreeNativeTurnMessages(request, worker.get().readP7SyntheticColdWorker(host.get(), password, request)
                             .get(40, TimeUnit.SECONDS));
                     assertEquals(Integer.valueOf(-1), worker.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
-                    var receipt = worker.get().saveP7SyntheticColdTurn(host.get(), password, turn).get(40, TimeUnit.SECONDS);
+                    var receipt = submitColdTurnPrompt(scenario, worker.get(), turn, COLD_FIXTURE_PASSWORD);
                     assertNotNull(receipt);
                     assertEquals(NATIVE_COLD_TURN_ID, receipt.sourceId());
                     assertEquals(1L, receipt.sourceRevision());
@@ -253,13 +264,13 @@ public class KanataP7CapacityOpenUiTest {
                     assertFourNativeTurnMessages(request, worker.get().readP7SyntheticColdWorker(host.get(), password, request)
                             .get(40, TimeUnit.SECONDS));
                 } finally {
-                    java.util.Arrays.fill(wrong, '\0');
                     java.util.Arrays.fill(password, '\0');
                 }
                 var written = KanataDurableTxControl.probe(context, root, keys, faults);
                 assertEquals("READY", written.recoveryAction);
                 assertEquals(generation, written.headRecord.activeGenerationId);
                 assertEquals(digest, written.headRecord.recordDigest);
+                runReplayStage("P7_NATIVE_COLD_TURN_REAL_PASSWORD_PROMPT_VERIFIED");
                 runReplayStage("P7_NATIVE_COLD_WORKER_TURN_COMMITTED_NO_WEB");
                 var next = new java.io.File(context.getCacheDir(), CHAT_NATIVE_COLD_TURN_CHECKPOINT);
                 assertTrue(next.createNewFile());
@@ -274,6 +285,23 @@ public class KanataP7CapacityOpenUiTest {
 
             }
         }
+    }
+
+    private static KanataP7NativeTurnWrite.Receipt submitColdTurnPrompt(ActivityScenario<MainActivity> scenario,
+            KanataSqlitePlugin worker, KanataP7NativeTurnWrite.Turn turn, String syntheticPassword) throws Exception {
+        var result = new CompletableFuture<KanataP7NativeTurnWrite.Receipt>();
+        scenario.onActivity(activity -> {
+            var dialog = worker.promptP7SyntheticColdTurn(activity, turn, result::complete);
+            assertNotNull(dialog);
+            assertTrue((dialog.getWindow().getAttributes().flags
+                    & android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0);
+            EditText input = findCredentialInput(dialog.getWindow().getDecorView());
+            assertNotNull("Native credential editor must be shown", input);
+            input.setText(syntheticPassword);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            assertEquals("Borrowed credential must be removed promptly", 0, input.getText().length());
+        });
+        return result.get(40, TimeUnit.SECONDS);
     }
 
     private static final String CHAT_NATIVE_COLD_TURN_CHECKPOINT = "p7-native-cold-turn-test";
