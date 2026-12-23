@@ -148,7 +148,7 @@ public final class KanataP7OrdinaryActiveBackupTest {
                     KanataM6SchemeCExporter.fsyncDirectoryStrict(dir);
                     assertEquals(expected, session.execute(scope, null));
                 } else {
-                    var exported = new JSONObject(Files.readString(receipt.toPath(), StandardCharsets.UTF_8));
+                    var exported = new JSONObject(new String(Files.readAllBytes(receipt.toPath()), StandardCharsets.UTF_8));
                     assertEquals(exported.getString("hash"), KanataDurableTxControl.sha256FileHex(backup));
                     assertEquals(exported.getString("head"), before.headRecord.recordDigest);
                     assertEquals(exported.getString("chosenDb"), liveHash);
