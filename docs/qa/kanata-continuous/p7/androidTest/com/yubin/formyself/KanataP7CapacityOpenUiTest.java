@@ -151,7 +151,7 @@ public class KanataP7CapacityOpenUiTest {
         var staleScope = worker.prepareP7SyntheticChatTurn(host, auth, stale).get(5, TimeUnit.SECONDS);
         assertNotNull(staleScope);
         assertNull(worker.saveP7SyntheticChatTurn(host, staleScope).get(10, TimeUnit.SECONDS));
-        assertEquals(Integer.valueOf(2), worker.observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
+        assertEquals(Integer.valueOf(2), worker.observeP7NativeTurnFixtureMessageCount().get(5, TimeUnit.SECONDS));
 
         var current = verifyFixtureChatAuth(host, worker, COLD_FIXTURE_PASSWORD);
         var writeScope = worker.prepareP7SyntheticChatTurn(host, current, turn).get(5, TimeUnit.SECONDS);
@@ -163,7 +163,7 @@ public class KanataP7CapacityOpenUiTest {
         assertNull(committed.pendingId());
         assertNull("A used write scope cannot be replayed", worker.saveP7SyntheticChatTurn(host, writeScope)
                 .get(5, TimeUnit.SECONDS));
-        assertEquals(Integer.valueOf(3), worker.observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
+        assertEquals(Integer.valueOf(3), worker.observeP7NativeTurnFixtureMessageCount().get(5, TimeUnit.SECONDS));
         assertThreeNativeTurnMessages(read, readFixtureChatPreview(host, worker,
                 verifyFixtureChatAuth(host, worker, COLD_FIXTURE_PASSWORD), read));
         runReplayStage("P7_NATIVE_AUTH_LIVE_WORKER_TURN_COMMITTED");

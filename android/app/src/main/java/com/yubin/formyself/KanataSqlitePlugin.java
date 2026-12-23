@@ -2166,6 +2166,22 @@ public final class KanataSqlitePlugin extends Plugin {
         });
     }
 
+    /**
+     * Three-row native turn fixture, with overflow refused rather than silently
+     * saturated. Preserve the original two-row snapshot probe independently.
+     */
+    Future<Integer> observeP7NativeTurnFixtureMessageCount() {
+        return observeP7Readiness(-1, (unused, source, retainedKey) -> {
+            try (var readOnly = openP7SyntheticReadOnly(source, retainedKey);
+                 var row = readOnly.db().rawQuery(
+                         "SELECT count(*) FROM (SELECT 1 FROM messages LIMIT 4)", new Object[0])) {
+                if (!row.moveToFirst()) return -1;
+                int count = row.getInt(0);
+                return count >= 0 && count <= 3 && !row.moveToNext() ? count : -1;
+            }
+        });
+    }
+
     // The isolated native host must authenticate in the current foreground and
     // connection epoch. A persisted-slot observation alone is not a session.
     static final class P7ChatAuth {
