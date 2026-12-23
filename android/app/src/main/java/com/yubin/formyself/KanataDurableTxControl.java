@@ -3644,6 +3644,15 @@ public final class KanataDurableTxControl {
             char[] password, long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier foreground,
             java.io.InputStream alreadyOwnedBackup, long bytes, String expectedHash, MigratedRestoreDecoder decoder,
             boolean interruptBeforeHead) throws Exception {
+        return prepareMigratedRestoreRehearsal(context, testAssets, password, sqliteEpoch, writerEpoch,
+                foreground, alreadyOwnedBackup, bytes, expectedHash, decoder, interruptBeforeHead, null);
+    }
+
+    // SAF selection pins the exact predecessor across the external Activity.
+    static ControlRecord prepareMigratedRestoreRehearsal(Context context, Context testAssets,
+            char[] password, long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier foreground,
+            java.io.InputStream alreadyOwnedBackup, long bytes, String expectedHash, MigratedRestoreDecoder decoder,
+            boolean interruptBeforeHead, String expectedPredecessor) throws Exception {
         if (alreadyOwnedBackup == null) throw new IOException("P7_RESTORE_SOURCE");
         try (var input = new java.io.FilterInputStream(alreadyOwnedBackup) {
             private boolean closed;
@@ -3668,7 +3677,9 @@ public final class KanataDurableTxControl {
                 requireMigrationFence(context, root, lock, sqliteEpoch, writerEpoch, verifier, life);
                 var state = probeLocked(context, root, keys, FaultInjector.NONE);
                 if (!state.blocked || state.installation == null || state.headRecord == null
-                        || !MIGRATED_ROTATION_FINALIZED_REASON.equals(state.reasonCode)) throw new IOException("P7_RESTORE_STATE");
+                        || !MIGRATED_ROTATION_FINALIZED_REASON.equals(state.reasonCode)
+                        || (expectedPredecessor != null && !expectedPredecessor.equals(state.headRecord.recordDigest)))
+                    throw new IOException("P7_RESTORE_STATE");
                 var install = state.installation;
                 var head = state.headRecord;
                 var rotation = readMigratedRotationStageLocked(context, root, install, keys, head);

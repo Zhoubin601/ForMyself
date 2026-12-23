@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <queries><package android:name="com.yubin.formyself.test" /></queries>
+    <queries>
+        <package android:name="com.yubin.formyself.test" />
+        <provider android:authorities="com.android.providers.downloads.documents" />
+    </queries>
     <application android:networkSecurityConfig="@xml/debug_network_security_config" />
 </manifest>

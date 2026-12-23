@@ -218,6 +218,9 @@ fi
         klass=com.yubin.formyself.KanataP7OrdinaryActiveBackupTest run_case ordinaryActiveBackupNativeStage "$results/legacy-rotated-restore-$scenario-$stage_phase.txt" -e p7PriorFixturePid "$prior_pid" -e p7MigratedRotationRollback "$rollback" -e p7ActiveBackupPhase "$stage_phase"
         restore_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: $marker=\\([0-9][0-9]*\\)$/\\1/p" "$results/legacy-rotated-restore-$scenario-$stage_phase.txt")"
         [[ "$restore_pid" =~ ^[1-9][0-9]*$ && "$restore_pid" != "$prior_pid" ]]
+        if [[ "$rollback" == false && "$stage_phase" == stage ]]; then
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryActiveRestoreSafStagePid=$restore_pid" "$results/legacy-rotated-restore-$scenario-$stage_phase.txt"
+        fi
         prior_pid="$restore_pid"
     done
     for restore_phase in decide verify finalize readback; do

@@ -1,0 +1,133 @@
+package com.yubin.formyself;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Looper;
+import android.provider.DocumentsContract;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.lifecycle.DefaultLifecycleObserver;
+import androidx.lifecycle.Lifecycle;
+import androidx.lifecycle.LifecycleOwner;
+import java.io.IOException;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
+
+/** Real OS-owned selection on the disposable ordinary native host. No Web URI,
+ * credential, source path, persisted grant, release profile, or restore authority
+ * is supplied by the picker itself. Native auth is checked after return. */
+final class KanataP7OrdinarySafRestoreSelection implements DefaultLifecycleObserver, AutoCloseable {
+    private final MainActivity host;
+    private final Context testAssets;
+    private final String predecessor, pickerPackage;
+    private final KanataP7OwnedRestoreDocument owned;
+    private final AtomicBoolean live = new AtomicBoolean(true);
+    private final AtomicBoolean foreground = new AtomicBoolean(true);
+    private final CompletableFuture<Boolean> selected = new CompletableFuture<>();
+    private ActivityResultLauncher<Intent> launcher;
+
+    private KanataP7OrdinarySafRestoreSelection(MainActivity host, Context testAssets,
+            String predecessor, String pickerPackage) {
+        this.host = host; this.testAssets = testAssets; this.predecessor = predecessor; this.pickerPackage = pickerPackage;
+        owned = new KanataP7OwnedRestoreDocument(host, uri -> "com.android.providers.downloads.documents".equals(uri.getAuthority()));
+    }
+
+    static KanataP7OrdinarySafRestoreSelection launch(MainActivity host, Context testAssets,
+            String predecessor) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host, testAssets);
+        if (!KanataP7NativeChatPlugin.rehearsalBuild(host) || Looper.myLooper() != Looper.getMainLooper()
+                || host.getLifecycle().getCurrentState() != Lifecycle.State.RESUMED
+                || predecessor == null || !predecessor.matches("[a-f0-9]{64}"))
+            throw new IOException("P7_ORDINARY_SAF_PICKER_UNAVAILABLE");
+        var intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                .putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                        DocumentsContract.buildRootUri("com.android.providers.downloads.documents", "downloads"));
+        var resolved = host.getPackageManager().resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY);
+        if (resolved == null || resolved.activityInfo == null) throw new IOException("P7_ORDINARY_SAF_PICKER_UNAVAILABLE");
+        String pkg = resolved.activityInfo.packageName;
+        if (!("com.android.documentsui".equals(pkg) || "com.google.android.documentsui".equals(pkg))
+                || (resolved.activityInfo.applicationInfo.flags
+                    & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0)
+            throw new IOException("P7_ORDINARY_SAF_PICKER_UNAVAILABLE");
+        var result = new KanataP7OrdinarySafRestoreSelection(host, testAssets, predecessor, pkg);
+        host.getLifecycle().addObserver(result);
+        try {
+            result.owned.onForeground();
+            var ticket = result.owned.begin();
+            result.launcher = host.getActivityResultRegistry().register("p7-ordinary-restore-" + UUID.randomUUID(),
+                    new ActivityResultContracts.StartActivityForResult(), returned -> {
+                        if (!result.live.get()) return;
+                        result.selected.complete(result.owned.acceptResult(ticket, returned.getResultCode(), returned.getData()));
+                    });
+            result.launcher.launch(intent.setPackage(pkg));
+            return result;
+        } catch (Exception | LinkageError refused) {
+            result.close();
+            throw refused;
+        }
+    }
+
+    String pickerPackage() { return pickerPackage; }
+    CompletableFuture<Boolean> selectedNativeDocument() { return selected.copy(); }
+
+    /**
+     * The native password is borrowed by the caller from the real native prompt.
+     * The selected stream is claimed once, checked by SAF owner/lifecycle on
+     * every read and bound to the exact predecessor inside the restore lock.
+     * The decoder is a separately supplied signed rehearsal codec only.
+     */
+    KanataDurableTxControl.ControlRecord prepare(char[] password, long sqliteEpoch, long writerEpoch,
+            Predicate<Uri> ownedTestSelection, long bytes, String hash,
+            KanataDurableTxControl.MigratedRestoreDecoder decoder, boolean interruptBeforeHead) throws Exception {
+        if (Looper.myLooper() == Looper.getMainLooper() || !live.get() || !foreground.get()
+                || !Boolean.TRUE.equals(selected.getNow(false))) throw new IOException("P7_ORDINARY_SAF_OWNER");
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host, testAssets);
+        var prefs = host.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
+        String verifier = KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
+        if (!KanataP7PersistedAuthProbe.verifyValue(verifier, password)) throw new IOException("P7_RESTORE_AUTH");
+        KanataP7BoundedDocumentInput.OwnerGuard current = () -> {
+            if (!live.get() || !foreground.get()
+                    || !KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
+                    || !KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch))
+                throw new IOException("P7_ORDINARY_SAF_OWNER");
+            try {
+                if (!verifier.equals(KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll())))
+                    throw new IOException("P7_RESTORE_AUTH");
+            } catch (Exception refused) { throw new IOException("P7_ORDINARY_SAF_OWNER", refused); }
+        };
+        current.assertCurrent();
+        var value = new AtomicReference<KanataDurableTxControl.ControlRecord>();
+        boolean read = owned.withOwnedRead(ownedTestSelection, bytes, current, (stream, guard) -> {
+            guard.assertCurrent();
+            value.set(KanataDurableTxControl.prepareMigratedRestoreRehearsal(host, testAssets, password,
+                    sqliteEpoch, writerEpoch, () -> {
+                        try { guard.assertCurrent(); return true; }
+                        catch (IOException refused) { return false; }
+                    }, stream, bytes, hash, decoder, interruptBeforeHead, predecessor));
+            guard.assertCurrent();
+            return value.get() != null;
+        });
+        if (!read || value.get() == null) throw new IOException("P7_ORDINARY_SAF_SOURCE_REFUSED");
+        return value.get();
+    }
+
+    @Override public void onResume(LifecycleOwner owner) { foreground.set(true); owned.onForeground(); }
+    @Override public void onPause(LifecycleOwner owner) { foreground.set(false); owned.onBackground(); }
+    @Override public void onDestroy(LifecycleOwner owner) { close(); }
+    @Override public void close() {
+        if (!live.compareAndSet(true, false)) return;
+        foreground.set(false);
+        host.getLifecycle().removeObserver(this);
+        if (launcher != null) { launcher.unregister(); launcher = null; }
+        owned.close();
+        selected.complete(false);
+    }
+}

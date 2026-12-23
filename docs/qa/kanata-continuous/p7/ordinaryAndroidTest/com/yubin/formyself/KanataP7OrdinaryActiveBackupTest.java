@@ -274,9 +274,19 @@ public final class KanataP7OrdinaryActiveBackupTest {
                 assertThrows(IOException.class, () -> KanataDurableTxControl.prepareMigratedRestoreRehearsal(
                         context, assets, wrong, sqliteEpoch, writerEpoch, foreground::get,
                         new FileInputStream(backup), backup.length(), exported.getString("hash"), decode, rollback));
-                var staged = KanataDurableTxControl.prepareMigratedRestoreRehearsal(context, assets,
-                        password, sqliteEpoch, writerEpoch, foreground::get,
-                        new FileInputStream(backup), backup.length(), exported.getString("hash"), decode, rollback);
+                // TARGET uses the real system OPEN_DOCUMENT callback and native
+                // reauthentication; PREVIOUS retains the prior interrupted-head fixture.
+                var staged = rollback
+                        ? KanataDurableTxControl.prepareMigratedRestoreRehearsal(context, assets,
+                            password, sqliteEpoch, writerEpoch, foreground::get,
+                            new FileInputStream(backup), backup.length(), exported.getString("hash"), decode, true)
+                        : KanataP7OrdinarySafFixtureDriver.prepare(backup, exported.getString("hash"),
+                            before.headRecord, password, wrong, sqliteEpoch, writerEpoch, decode);
+                if (!rollback) {
+                    var saf = new Bundle();
+                    saf.putString("ordinaryActiveRestoreSafStagePid", Integer.toString(Process.myPid()));
+                    instr.sendStatus(0, saf);
+                }
                 if (rollback) {
                     assertEquals(before.headRecord.recordDigest, staged.recordDigest);
                 } else {
