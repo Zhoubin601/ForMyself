@@ -234,4 +234,14 @@ fi
         [[ "$decision_pid" =~ ^[1-9][0-9]*$ && "$decision_pid" != "$prior_pid" ]]
         prior_pid="$decision_pid"
     done
+    for writing in true false; do
+        marker=ordinaryRestoredSessionWrittenPid
+        if [[ "$writing" == false ]]; then marker=ordinaryRestoredSessionColdPid; fi
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        run_case legacyMigratedRestoreResumedSession "$results/legacy-restored-session-$scenario-$writing.txt" -e p7PriorFixturePid "$prior_pid" -e p7MigratedRotationRollback "$rollback" -e p7RestoredSessionWrite "$writing"
+        session_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: $marker=\\([0-9][0-9]*\\)$/\\1/p" "$results/legacy-restored-session-$scenario-$writing.txt")"
+        [[ "$session_pid" =~ ^[1-9][0-9]*$ && "$session_pid" != "$prior_pid" ]]
+        prior_pid="$session_pid"
+    done
 done
