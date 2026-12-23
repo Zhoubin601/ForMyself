@@ -264,4 +264,14 @@ fi
         [[ "$bridge_pid" =~ ^[1-9][0-9]*$ && "$bridge_pid" != "$prior_pid" ]]
         prior_pid="$bridge_pid"
     done
+    for writing in true false; do
+        marker=ordinaryNativeChatUiWritePid
+        if [[ "$writing" == false ]]; then marker=ordinaryNativeChatUiColdPid; fi
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeChatUiRoundTrip "$results/legacy-restored-ui-$scenario-$writing.txt" -e p7PriorFixturePid "$prior_pid" -e p7MigratedRotationRollback "$rollback" -e p7NativeChatUiWrite "$writing"
+        ui_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: $marker=\\([0-9][0-9]*\\)$/\\1/p" "$results/legacy-restored-ui-$scenario-$writing.txt")"
+        [[ "$ui_pid" =~ ^[1-9][0-9]*$ && "$ui_pid" != "$prior_pid" ]]
+        prior_pid="$ui_pid"
+    done
 done

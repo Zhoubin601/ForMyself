@@ -1,0 +1,293 @@
+<script setup>
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { registerPlugin } from '@capacitor/core'
+import { App } from '@capacitor/app'
+import { createKanataP7NativeChatSession } from '../../application/kanataP7NativeChatSession.js'
+import { observeKanataP7NativeChatActivity } from '../../application/kanataP7NativeChatHost.js'
+
+const bridge = registerPlugin('KanataP7NativeChat')
+let revocation = Promise.resolve()
+const nativeSession = createKanataP7NativeChatSession({
+  adopt: async () => { await revocation; return bridge.adopt({}) },
+  execute: input => bridge.execute(input),
+})
+const foreground = ref(false)
+const ready = ref(false)
+const unlocked = ref(false)
+const busy = ref(false)
+const status = ref('正在确认本地数据库…')
+const worlds = shallowRef([])
+const conversations = shallowRef([])
+const messages = shallowRef([])
+const worldCursor = ref(null)
+const conversationCursor = ref(null)
+const world = ref('')
+const conversation = ref('')
+const draft = ref('')
+// A lost commit response is never approval to resend. Retain only the uncertainty
+// flag across reauthentication, not the previous message text or displayed data.
+const uncertain = ref(false)
+let uncertainScope = null
+let uncertainMessageId = null
+const reviewed = ref(false)
+let epoch = 0
+let disposed = false
+let stopActivity
+const canSave = computed(() => unlocked.value && !busy.value && !uncertain.value
+  && Boolean(world.value && conversation.value && draft.value.trim()) && draft.value.length <= 4000)
+
+function clearData() {
+  epoch++
+  unlocked.value = false
+  ready.value = false
+  busy.value = false
+  worlds.value = []
+  conversations.value = []
+  messages.value = []
+  world.value = ''
+  conversation.value = ''
+  worldCursor.value = null
+  conversationCursor.value = null
+  draft.value = ''
+  reviewed.value = false
+}
+
+function revokeNative() {
+  nativeSession.suspend()
+  clearData()
+  // Sequence native revoke acknowledgements before another explicit adopt,
+  // while an older renderer operation is independently fenced by epoch.
+  revocation = revocation.catch(() => {}).then(() => bridge.revoke({}))
+  void revocation.catch(() => {})
+}
+
+async function probe() {
+  if (!foreground.value || disposed || busy.value) return
+  const ticket = ++epoch
+  const current = () => !disposed && foreground.value && ticket === epoch
+  busy.value = true
+  try {
+    await revocation
+    const reply = await bridge.probe({})
+    if (!current()) return
+    ready.value = reply && Object.keys(reply).length === 1 && reply.state === 'REHEARSAL_READY'
+    status.value = ready.value ? '请通过 Android 原生窗口解锁本地会话。' : '本地数据库暂不可用，不会使用旧存储。'
+  } catch {
+    if (current()) status.value = '本地数据库状态未确认，请重试。'
+  } finally { if (current()) busy.value = false }
+}
+
+function setForeground(active) {
+  if (disposed || foreground.value === active) return
+  foreground.value = active
+  if (active) {
+    nativeSession.resume()
+    void probe()
+  } else {
+    revokeNative()
+    status.value = '会话已锁定，请重新解锁。'
+  }
+}
+
+function retryProbe() {
+  if (!foreground.value || busy.value || disposed) return
+  revokeNative()
+  nativeSession.resume()
+  void probe()
+}
+
+function lock() {
+  revokeNative()
+  status.value = '会话已锁定。'
+  if (foreground.value) {
+    nativeSession.resume()
+    void probe()
+  }
+}
+
+async function unlock() {
+  if (!ready.value || busy.value || !foreground.value || disposed) return
+  const ticket = ++epoch
+  const current = () => !disposed && foreground.value && ticket === epoch
+  busy.value = true
+  try {
+    const admitted = await nativeSession.adopt('chat')
+    if (!current()) return
+    if (!admitted) { status.value = '未能解锁，请确认密码后重试。'; return }
+    const page = await nativeSession.execute('chat', { type: 'listWorlds' })
+    if (!current()) return
+    worlds.value = page.entries
+    worldCursor.value = page.cursor ?? null
+    unlocked.value = true
+    status.value = '已解锁本地 SQLite 会话。'
+  } catch {
+    if (current()) { lock(); status.value = '解锁后读取失败，请重新认证。' }
+  } finally { if (current()) busy.value = false }
+}
+
+async function perform(work) {
+  if (!unlocked.value || busy.value || !foreground.value || disposed) return
+  const ticket = ++epoch
+  const current = () => !disposed && foreground.value && ticket === epoch
+  busy.value = true
+  try { await work(current) }
+  catch {
+    if (current()) { lock(); status.value = '会话已失效，请重新认证，不会转用旧存储。' }
+  } finally { if (current()) busy.value = false }
+}
+
+function moreWorlds() {
+  if (worldCursor.value === null) return
+  const cursor = worldCursor.value
+  return perform(async current => {
+    const page = await nativeSession.execute('chat', { type: 'listWorlds', cursor })
+    if (!current()) return
+    worlds.value = [...worlds.value, ...page.entries]
+    worldCursor.value = page.cursor ?? null
+  })
+}
+
+function chooseWorld(id) {
+  return perform(async current => {
+    world.value = id
+    conversation.value = ''
+    reviewed.value = false
+    messages.value = []
+    conversations.value = []
+    draft.value = ''
+    const page = await nativeSession.execute('chat', { type: 'listConversations', worldId: id })
+    if (!current()) return
+    conversations.value = page.entries
+    conversationCursor.value = page.cursor ?? null
+  })
+}
+
+function moreConversations() {
+  if (conversationCursor.value === null || !world.value) return
+  const cursor = conversationCursor.value
+  const id = world.value
+  return perform(async current => {
+    const page = await nativeSession.execute('chat', { type: 'listConversations', worldId: id, cursor })
+    if (!current()) return
+    conversations.value = [...conversations.value, ...page.entries]
+    conversationCursor.value = page.cursor ?? null
+  })
+}
+
+function chooseConversation(id) {
+  const worldId = world.value
+  return perform(async current => {
+    conversation.value = id
+    reviewed.value = false
+    messages.value = []
+    draft.value = ''
+    const page = await nativeSession.execute('chat', { type: 'readConversation', worldId, conversationId: id })
+    if (!current()) return
+    messages.value = [...page.messages].reverse()
+    if (uncertain.value && uncertainScope?.worldId === worldId && uncertainScope?.conversationId === id) {
+      if (uncertainMessageId && messages.value.some(row => row.id === uncertainMessageId)) {
+        uncertain.value = false
+        uncertainScope = null
+        uncertainMessageId = null
+        reviewed.value = false
+        status.value = '已核实上一条消息保存成功。'
+      } else {
+        reviewed.value = true
+      }
+    }
+  })
+}
+
+function acknowledgeReview() {
+  if (!uncertain.value || !reviewed.value || busy.value || !unlocked.value
+    || uncertainScope?.worldId !== world.value || uncertainScope?.conversationId !== conversation.value) return
+  uncertain.value = false
+  uncertainScope = null
+  uncertainMessageId = null
+  reviewed.value = false
+  draft.value = ''
+  status.value = '已确认核对记录；不会重发上一条消息。'
+}
+
+async function save() {
+  if (!canSave.value) return
+  const worldId = world.value, conversationId = conversation.value, text = draft.value.trim()
+  // Uncertainty persists even if backgrounding crosses a committed write.
+  uncertain.value = true
+  uncertainScope = { worldId, conversationId }
+  uncertainMessageId = null
+  reviewed.value = false
+  await perform(async current => {
+    const receipt = await nativeSession.execute('chat', { type: 'sendMessage', worldId, conversationId, text })
+    if (!current()) return
+    uncertainMessageId = receipt.messageId
+    const page = await nativeSession.execute('chat', { type: 'readConversation', worldId, conversationId })
+    if (!current()) return
+    messages.value = [...page.messages].reverse()
+    if (!messages.value.some(row => row.id === receipt.messageId)) {
+      status.value = '保存结果未确认，请核对会话记录，不要重复提交。'
+      return
+    }
+    draft.value = ''
+    uncertain.value = false
+    uncertainScope = null
+    uncertainMessageId = null
+    reviewed.value = false
+    status.value = '消息已保存并读回。本专项不生成 AI 回复。'
+  })
+}
+
+onMounted(() => { stopActivity = observeKanataP7NativeChatActivity({ setForeground }, App) })
+onBeforeUnmount(() => {
+  disposed = true
+  stopActivity?.()
+  revokeNative()
+  nativeSession.dispose()
+})
+</script>
+
+<template>
+  <section class="native-chat-rehearsal" data-test="p7-native-chat-rehearsal" :aria-busy="busy">
+    <h2>彼方 · SQLite 原生会话验收</h2>
+    <p role="status">{{ status }}</p>
+    <p v-if="uncertain" role="alert">上次保存结果未确认，请先核对会话记录，勿重复提交。</p>
+    <template v-if="!unlocked">
+      <button v-if="!ready" data-test="p7-native-chat-probe" :disabled="busy || !foreground" @click="retryProbe">重试检查</button>
+      <button v-else data-test="p7-native-chat-unlock" :disabled="busy" @click="unlock">原生密码解锁</button>
+    </template>
+    <template v-else>
+      <button data-test="p7-native-chat-lock" @click="lock">锁定</button>
+      <ul aria-label="世界列表">
+        <li v-for="entry in worlds" :key="entry.id">
+          <button data-test="p7-native-world" :data-id="entry.id" :disabled="busy"
+            :aria-pressed="world === entry.id" @click="chooseWorld(entry.id)">{{ entry.title || entry.id }}</button>
+        </li>
+      </ul>
+      <button v-if="worldCursor" :disabled="busy" @click="moreWorlds">更多世界</button>
+      <ul v-if="world" aria-label="会话列表">
+        <li v-for="entry in conversations" :key="entry.id">
+          <button data-test="p7-native-conversation" :data-id="entry.id" :disabled="busy"
+            :aria-pressed="conversation === entry.id" @click="chooseConversation(entry.id)">{{ entry.title || entry.id }}</button>
+        </li>
+      </ul>
+      <button v-if="conversationCursor" :disabled="busy" @click="moreConversations">更多会话</button>
+      <template v-if="conversation">
+        <ol aria-label="最近消息" data-test="p7-native-messages">
+          <li v-for="row in messages" :key="row.id" :data-id="row.id">{{ row.text }}</li>
+        </ol>
+        <label>消息 <textarea v-model="draft" data-test="p7-native-draft" maxlength="4000" :disabled="busy || uncertain" /></label>
+        <button data-test="p7-native-save" :disabled="!canSave" @click="save">保存消息</button>
+        <button v-if="uncertain" :disabled="busy" @click="chooseConversation(conversation)">核对记录</button>
+        <button v-if="uncertain && reviewed && uncertainScope?.worldId === world && uncertainScope?.conversationId === conversation"
+          :disabled="busy" @click="acknowledgeReview">确认已核对，不重发上一条</button>
+      </template>
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.native-chat-rehearsal { padding: 1.25rem; max-width: 44rem; margin: auto; }
+.native-chat-rehearsal button { margin: .25rem; padding: .5rem .8rem; }
+.native-chat-rehearsal textarea { display: block; width: 100%; min-height: 5rem; }
+.native-chat-rehearsal li { overflow-wrap: anywhere; white-space: pre-wrap; margin: .3rem 0; }
+</style>

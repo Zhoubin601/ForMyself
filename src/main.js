@@ -6,16 +6,20 @@ import { probeMasterPasswordRotation } from './application/masterPasswordRotatio
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
+import NativeChatRehearsalView from './features/chat/KanataP7NativeChatRehearsalView.vue'
 import { useSettingsStore } from './stores/settings.js'
 import { useAuthStore } from './stores/auth.js'
 
-const app = createApp(App)
+// The Capacitor plugin is registered solely in the disposable rehearsal build.
+// Never instantiate the legacy Auth/controller for this route, even if native
+// readiness is blocked. Native adoption remains an explicit UI request.
+const nativeChatRehearsal = Capacitor.getPlatform() === 'android'
+  && Capacitor.isPluginAvailable('KanataP7NativeChat')
+const app = createApp(nativeChatRehearsal ? NativeChatRehearsalView : App)
 const pinia = createPinia()
 
 app.use(pinia)
 // Read and decode the wallpaper before the first app frame, independently of auth/native setup.
-const settings = useSettingsStore(pinia)
-const auth = useAuthStore(pinia)
 restoreState.blocked = true
 writerAdmission.markClosed('boot_probe')
 const markStorageBoot = route => performance.mark(`kanata:p7:boot:${route}`)
@@ -96,9 +100,18 @@ const probeRecovery = async () => {
     restoreState.message = '恢复记录无法读取，请保留应用数据并重试。'
   }
 }
-probeRecovery().then(() => Promise.all([settings.loadAppearanceSettings(), settings.loadSecuritySettings(), auth.loadAuthData({ checkBiometric: false })])).then(() => {
-  if (!settings.requireAppUnlock) auth.enterWithoutUnlock()
-  performance.mark('app:appearance-ready')
+if (nativeChatRehearsal) {
+  restoreState.blocked = true
+  writerAdmission.markClosed('native_chat_rehearsal')
+  markStorageBoot('native-chat-rehearsal')
   app.mount('#app')
-})
+} else {
+  const settings = useSettingsStore(pinia)
+  const auth = useAuthStore(pinia)
+  probeRecovery().then(() => Promise.all([settings.loadAppearanceSettings(), settings.loadSecuritySettings(), auth.loadAuthData({ checkBiometric: false })])).then(() => {
+    if (!settings.requireAppUnlock) auth.enterWithoutUnlock()
+    performance.mark('app:appearance-ready')
+    app.mount('#app')
+  })
+}
 

@@ -14,6 +14,12 @@ on:
       - 'android/app/src/main/java/**/KanataP7NativeChatPlugin.java'
       - 'android/app/src/main/java/**/MainActivity.java'
       - 'docs/qa/kanata-continuous/p7/ordinaryDebug/**'
+      - 'src/main.js'
+      - 'src/features/chat/KanataP7NativeChatRehearsalView.vue'
+      - 'src/application/kanataP7NativeChat*.js'
+      - 'android/app/src/main/java/**/KanataP7NativeChat*.java'
+      - 'android/app/src/main/java/**/KanataP7NativeConversationQuery.java'
+      - 'scripts/build-kanata-sqlite-catalog.mjs'
       - 'android/app/src/main/java/**/KanataDurable*.java'
       - 'android/app/src/main/java/**/KanataP7SettingsStorageRoute.java'
   workflow_dispatch:

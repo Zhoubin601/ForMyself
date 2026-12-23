@@ -63,6 +63,32 @@ public final class KanataP7NativeChatPlugin extends Plugin {
         return assets;
     }
 
+    // Advisory UI readiness, not a grant. Recheck identity and finalized HEAD
+    // anew in adopt and every authorized worker operation.
+    @PluginMethod public void probe(PluginCall call) {
+        MainActivity main = activity();
+        if (main == null || call.getData().length() != 0) { call.reject(DENIED); return; }
+        main.runOnUiThread(() -> {
+            if (!current(main)) { call.reject(DENIED); return; }
+            long observed = epoch;
+            try {
+                preflight.execute(() -> {
+                    boolean ready;
+                    try {
+                        Context assets = signedTestAssets(main);
+                        ready = KanataDurableTxControl.isFinalizedMigratedRestoreRehearsal(main, assets)
+                                || KanataDurableTxControl.isFinalizedMigratedRotationRehearsal(main, assets);
+                    } catch (Exception | LinkageError refused) { ready = false; }
+                    final boolean positive = ready;
+                    main.runOnUiThread(() -> {
+                        if (epoch != observed || !current(main)) { call.reject(DENIED); return; }
+                        call.resolve(new JSObject().put("state", positive ? "REHEARSAL_READY" : "BLOCKED"));
+                    });
+                });
+            } catch (RuntimeException refused) { call.reject(DENIED); }
+        });
+    }
+
     @PluginMethod public void adopt(PluginCall call) {
         MainActivity main = activity();
         if (main == null) { call.reject(DENIED); return; }

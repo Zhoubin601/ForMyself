@@ -64,7 +64,11 @@ public final class KanataP7OrdinaryCapacitorChatTest {
 
     private static JSONObject adopt(ActivityScenario<MainActivity> ui, String password) throws Exception {
         launch(ui, "adopt", new JSONObject());
-        // Real native dialog, not evaluateJavascript for password or storage setup.
+        enterDialog(password);
+        return result(ui);
+    }
+
+    private static void enterDialog(String password) throws Exception {
         long deadline = android.os.SystemClock.elapsedRealtime() + 30_000;
         for (;;) {
             try {
@@ -76,7 +80,6 @@ public final class KanataP7OrdinaryCapacitorChatTest {
             }
         }
         onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click());
-        return result(ui);
     }
 
     private static JSONObject read(String world, String conversation) throws Exception {
@@ -109,6 +112,104 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         try (var ui = ActivityScenario.launch(MainActivity.class)) {
             ui.onActivity(a -> assertNull(a.getBridge().getPlugin("KanataP7NativeChat")));
         }
+    }
+
+    private static final String UI_SOURCE = "实际应用界面保存消息";
+
+    private static void waitDom(ActivityScenario<MainActivity> ui, String predicate) throws Exception {
+        long deadline = android.os.SystemClock.elapsedRealtime() + 60_000;
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            if ("true".equals(eval(ui, "Boolean(" + predicate + ")"))) return;
+            Thread.sleep(100);
+        }
+        throw new AssertionError("P7_NATIVE_CHAT_UI_STATE_TIMEOUT: " + predicate);
+    }
+
+    private static String control(String name) {
+        return "document.querySelector('[data-test=" + name + "]')";
+    }
+
+    private static void clickControl(ActivityScenario<MainActivity> ui, String name) throws Exception {
+        String el = control(name);
+        waitDom(ui, el + "&&!" + el + ".disabled");
+        eval(ui, el + ".click()");
+    }
+
+    private static void choose(ActivityScenario<MainActivity> ui, String name, String id) throws Exception {
+        String el = "Array.from(document.querySelectorAll('[data-test=" + name + "]')).find(e=>e.dataset.id==="
+                + JSONObject.quote(id) + ")";
+        waitDom(ui, el + "&&!" + el + ".disabled");
+        eval(ui, el + ".click()");
+    }
+
+    private static String messageMatch() {
+        return "Array.from(document.querySelectorAll('[data-test=p7-native-messages] li')).filter(e=>e.textContent==="
+                + JSONObject.quote(UI_SOURCE) + ")";
+    }
+
+    @Test public void ordinaryNativeChatUiRoundTrip() throws Exception {
+        var instr = InstrumentationRegistry.getInstrumentation();
+        var args = InstrumentationRegistry.getArguments();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        var context = instr.getTargetContext();
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, instr.getContext());
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")), Process.myPid());
+        boolean rollback = "true".equals(args.getString("p7MigratedRotationRollback"));
+        boolean writing = "true".equals(args.getString("p7NativeChatUiWrite"));
+        String password = rollback ? "字🙂-test-only" : "轮换🙂-next-only";
+        String wrong = rollback ? "轮换🙂-next-only" : "字🙂-test-only";
+        var root = KanataDurableTxControl.defaultControlRoot(context);
+        var before = KanataDurableTxControl.probe(context, root, null, null);
+        assertEquals("P7_MIGRATED_RESTORE_FINALIZED_VETO", before.reasonCode);
+        var unchosen = rollback ? before.headRecord.targetGeneration : before.headRecord.previousGeneration;
+        var db = KanataDurableTxControl.generationDbFile(root, unchosen.generationId);
+        String hash = KanataDurableTxControl.sha256FileHex(db);
+        JSONObject fixture;
+        try (var in = instr.getContext().getAssets().open("kanata-p7-migrated-chat-fixture.json")) {
+            fixture = new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+        }
+        String world = fixture.getString("worldId"), conversation = fixture.getString("conversationId");
+        try (var ui = ActivityScenario.launch(MainActivity.class)) {
+            waitDom(ui, control("p7-native-chat-rehearsal"));
+            assertEquals("true", eval(ui, "document.querySelector('input[type=password]')===null"));
+            clickControl(ui, "p7-native-chat-unlock");
+            enterDialog(wrong);
+            waitDom(ui, control("p7-native-chat-unlock") + "&&!" + control("p7-native-chat-unlock") + ".disabled");
+            assertEquals("false", eval(ui, "Boolean(" + control("p7-native-world") + ")"));
+            clickControl(ui, "p7-native-chat-unlock");
+            enterDialog(password);
+            choose(ui, "p7-native-world", world);
+            choose(ui, "p7-native-conversation", conversation);
+            waitDom(ui, control("p7-native-draft") + "&&!" + control("p7-native-draft") + ".disabled");
+            String match = messageMatch();
+            if (writing) {
+                assertEquals("0", eval(ui, match + ".length"));
+                eval(ui, "(function(){const el=" + control("p7-native-draft") + ";el.value="
+                        + JSONObject.quote(UI_SOURCE) + ";el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                clickControl(ui, "p7-native-save");
+            }
+            waitDom(ui, match + ".length===1");
+            assertEquals("1", eval(ui, match + ".length"));
+            clickControl(ui, "p7-native-chat-lock");
+            waitDom(ui, "!" + control("p7-native-messages"));
+            clickControl(ui, "p7-native-chat-unlock");
+            enterDialog(password);
+            choose(ui, "p7-native-world", world);
+            choose(ui, "p7-native-conversation", conversation);
+            waitDom(ui, match + ".length===1");
+            ui.moveToState(Lifecycle.State.STARTED);
+            ui.moveToState(Lifecycle.State.RESUMED);
+            waitDom(ui, "!" + control("p7-native-messages"));
+            waitDom(ui, control("p7-native-chat-unlock"));
+            assertEquals("true", eval(ui, "document.querySelector('input[type=password]')===null"));
+        }
+        var after = KanataDurableTxControl.probe(context, root, null, null);
+        assertEquals(before.headRecord.recordDigest, after.headRecord.recordDigest);
+        assertEquals("P7_MIGRATED_RESTORE_FINALIZED_VETO", after.reasonCode);
+        assertEquals(hash, KanataDurableTxControl.sha256FileHex(db));
+        var status = new android.os.Bundle();
+        status.putString(writing ? "ordinaryNativeChatUiWritePid" : "ordinaryNativeChatUiColdPid", String.valueOf(Process.myPid()));
+        instr.sendStatus(0, status);
     }
 
     @Test public void ordinaryCapacitorChatRoundTrip() throws Exception {
