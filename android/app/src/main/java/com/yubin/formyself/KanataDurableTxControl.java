@@ -2024,19 +2024,81 @@ public final class KanataDurableTxControl {
     // Deliberate read-only verification of the ordinary rehearsal. The normal authoritative
     // probe remains blocked, so this is never a live worker/session or a formal release gate.
     static boolean verifyOrdinaryEnrollmentRehearsal(Context context, Context testAssets, char[] password) throws Exception {
-        return readOrdinaryRehearsal(context, testAssets, password, null) != null;
+        try (var session = openOrdinaryEnrollmentReadSession(context, testAssets, password)) {
+            return session != null;
+        }
     }
 
-    // One-shot native read, not an ordinary activated session. No SQL, owner, or
-    // database path supplied by a renderer; the authenticated genesis pins the dataset.
     static java.util.Map<String, Object> readOrdinaryEnrollmentConversation(Context context,
             Context testAssets, char[] password, KanataP7NativeChatCommand.Request request) throws Exception {
         if (request == null || request.kind() != KanataP7NativeChatCommand.Kind.READ_CONVERSATION) return null;
-        return readOrdinaryRehearsal(context, testAssets, password, request);
+        try (var session = openOrdinaryEnrollmentReadSession(context, testAssets, password)) {
+            return session == null ? null : session.read(request);
+        }
     }
 
-    private static java.util.Map<String, Object> readOrdinaryRehearsal(Context context,
-            Context testAssets, char[] password, KanataP7NativeChatCommand.Request request) throws Exception {
+    // One pinned, read-only native connection, confined to its originating worker.
+    // No renderer registration, write admission, or ordinary activation.
+    static final class OrdinaryEnrollmentReadSession implements AutoCloseable {
+        private final Context context;
+        private final File root, db, env;
+        private final String installation, digest, generation;
+        private final long lockDevice, lockInode;
+        private final P7CredentialFilePin dbPin, envelopePin;
+        private final Thread worker = Thread.currentThread();
+        private final KanataP7NativeReadOnlyOpenKey key;
+        private final net.zetetic.database.sqlcipher.SQLiteDatabase handle;
+        private final JSONObject catalog;
+        private boolean closed;
+
+        private OrdinaryEnrollmentReadSession(Context context, File root, File db, File env,
+                String installation, String digest, String generation, long lockDevice, long lockInode,
+                P7CredentialFilePin dbPin, P7CredentialFilePin envelopePin,
+                KanataP7NativeReadOnlyOpenKey key, net.zetetic.database.sqlcipher.SQLiteDatabase handle,
+                JSONObject catalog) {
+            this.context = context.getApplicationContext(); this.root = root; this.db = db; this.env = env;
+            this.installation = installation; this.digest = digest; this.generation = generation;
+            this.lockDevice = lockDevice; this.lockInode = lockInode; this.dbPin = dbPin;
+            this.envelopePin = envelopePin; this.key = key; this.handle = handle; this.catalog = catalog;
+        }
+
+        private boolean current(StableControlLock lock) throws Exception {
+            var state = probeLocked(context, root, AndroidKeyStoreBackend.INSTANCE, FaultInjector.NONE);
+            return !closed && handle.isOpen() && handle.isReadOnly()
+                    && state.blocked && ORDINARY_REHEARSAL_REASON.equals(state.reasonCode)
+                    && state.headRecord != null && state.installation != null
+                    && installation.equals(state.installation.installationId)
+                    && digest.equals(state.headRecord.recordDigest)
+                    && generation.equals(state.headRecord.activeGenerationId)
+                    && lockDevice == lock.dev && lockInode == lock.ino
+                    && dbPin.equals(P7CredentialFilePin.capture(db))
+                    && envelopePin.equals(P7CredentialFilePin.capture(env));
+        }
+
+        java.util.Map<String, Object> read(KanataP7NativeChatCommand.Request request) throws Exception {
+            if (Thread.currentThread() != worker || closed || request == null
+                    || request.kind() != KanataP7NativeChatCommand.Kind.READ_CONVERSATION) return null;
+            try (var lock = acquireExistingControlLock(root)) {
+                if (!current(lock)) { close(); return null; }
+                var result = KanataP7NativeConversationQuery.read(handle, catalog, request);
+                if (!current(lock)) { close(); return null; }
+                return result;
+            } catch (Exception | LinkageError refused) {
+                close();
+                return null;
+            }
+        }
+
+        @Override public void close() {
+            if (Thread.currentThread() != worker) throw new IllegalStateException("P7_READ_SESSION_WRONG_WORKER");
+            if (closed) return;
+            closed = true;
+            try { handle.close(); } finally { key.close(); }
+        }
+    }
+
+    static OrdinaryEnrollmentReadSession openOrdinaryEnrollmentReadSession(Context context,
+            Context testAssets, char[] password) throws Exception {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
         File root = defaultControlRoot(context).getCanonicalFile();
         var keys = AndroidKeyStoreBackend.INSTANCE;
@@ -2069,8 +2131,10 @@ public final class KanataDurableTxControl {
             if (!KanataP7PersistedAuthProbe.verifyValue(new String(verifier, StandardCharsets.US_ASCII), password))
                 return null;
         } finally { Arrays.fill(verifier, (byte) 0); }
-        try (var key = KanataP7NativeReadOnlyOpenKey.deriveOutsideLock(password, header);
-             StableControlLock lock = acquireExistingControlLock(root)) {
+        var key = KanataP7NativeReadOnlyOpenKey.deriveOutsideLock(password, header);
+        net.zetetic.database.sqlcipher.SQLiteDatabase handle = null;
+        boolean transferred = false;
+        try (StableControlLock lock = acquireExistingControlLock(root)) {
             var state = probeLocked(context, root, keys, FaultInjector.NONE);
             File db = generationDbFile(root, generation), env = generationEnvelopeFile(root, generation);
             if (!state.blocked || !ORDINARY_REHEARSAL_REASON.equals(state.reasonCode)
@@ -2079,26 +2143,27 @@ public final class KanataDurableTxControl {
                     || lockDevice != lock.dev || lockInode != lock.ino
                     || !dbPin.equals(P7CredentialFilePin.capture(db))
                     || !envelopePin.equals(P7CredentialFilePin.capture(env))) return null;
-            boolean matched;
-            java.util.Map<String, Object> result = java.util.Map.of();
-            try (var handle = key.openPinnedReadOnly(db);
-                 var row = handle.rawQuery("SELECT user_id,data_version FROM dataset_metadata WHERE singleton=1", new Object[0]);
+            handle = key.openPinnedReadOnly(db);
+            try (var row = handle.rawQuery("SELECT user_id,data_version FROM dataset_metadata WHERE singleton=1", new Object[0]);
                  var integrity = handle.rawQuery("PRAGMA cipher_integrity_check", new Object[0]);
                  var check = handle.rawQuery("PRAGMA quick_check(1)", new Object[0])) {
-                matched = handle.isReadOnly() && row.moveToFirst() && dataset.equals(row.getString(0))
+                if (!(handle.isReadOnly() && row.moveToFirst() && dataset.equals(row.getString(0))
                         && row.getLong(1) == 1L && !row.moveToNext() && !integrity.moveToFirst()
-                        && check.moveToFirst() && "ok".equals(check.getString(0)) && !check.moveToNext();
-                if (matched && request != null) {
-                    try (var in = context.getAssets().open("kanata-sqlite-catalog.json")) {
-                        var catalog = new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8));
-                        result = KanataP7NativeConversationQuery.read(handle, catalog, request);
-                    }
-                }
+                        && check.moveToFirst() && "ok".equals(check.getString(0)) && !check.moveToNext())) return null;
             }
-            var finalState = probeLocked(context, root, keys, FaultInjector.NONE);
-            return matched && finalState.blocked && ORDINARY_REHEARSAL_REASON.equals(finalState.reasonCode)
-                    && finalState.headRecord != null && digest.equals(finalState.headRecord.recordDigest)
-                    && dbPin.equals(P7CredentialFilePin.capture(db)) && envelopePin.equals(P7CredentialFilePin.capture(env)) ? result : null;
+            JSONObject catalog;
+            try (var in = context.getAssets().open("kanata-sqlite-catalog.json")) {
+                catalog = new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+            }
+            var result = new OrdinaryEnrollmentReadSession(context, root, db, env, installation, digest,
+                    generation, lockDevice, lockInode, dbPin, envelopePin, key, handle, catalog);
+            if (!result.current(lock)) return null;
+            transferred = true;
+            return result;
+        } finally {
+            if (!transferred) {
+                try { if (handle != null) handle.close(); } finally { key.close(); }
+            }
         }
     }
 

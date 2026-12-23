@@ -505,9 +505,91 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
                     "messages", java.util.List.of())), reply);
             reportPhase("ordinaryAuthenticatedEmptyConversationPid");
         } finally { java.util.Arrays.fill(password, '\0'); }
+        verifyForegroundNativeConversation(testAssets);
+        reportPhase("ordinaryForegroundNativeSessionPid");
         assertEquals(KanataP7SettingsStorageRoute.State.UNKNOWN, KanataP7SettingsStorageRoute.observe(context));
         assertThrows(KanataDurableTxControl.TxControlException.class,
                 () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
         reportPhase("ordinaryPublicationResumedThirdReadbackPid");
+    }
+
+    private static void verifyForegroundNativeConversation(android.content.Context testAssets) throws Exception {
+        var first = KanataP7NativeChatCommand.parse(java.util.Map.of(
+                "type", "readConversation", "worldId", "fresh-world", "conversationId", "fresh-conversation"));
+        var second = KanataP7NativeChatCommand.parse(java.util.Map.of(
+                "type", "readConversation", "worldId", "other-world", "conversationId", "other-conversation"));
+        try (var ui = androidx.test.core.app.ActivityScenario.launch(MainActivity.class)) {
+            var host = new java.util.concurrent.atomic.AtomicReference<KanataP7OrdinaryNativeReadHost>();
+            ui.onActivity(activity -> {
+                try { host.set(new KanataP7OrdinaryNativeReadHost(activity, testAssets)); }
+                catch (Exception failure) { throw new AssertionError(failure); }
+            });
+            var old = host.get();
+            assertNull(nativeConversation(ui, old, first));
+            assertFalse(nativeAuth(ui, old, null));
+            assertFalse(nativeAuth(ui, old, "wrong-fixture-password"));
+            assertTrue(nativeAuth(ui, old, CANDIDATE_PASSWORD));
+            assertEquals(emptyConversation(first), nativeConversation(ui, old, first));
+            assertEquals(emptyConversation(second), nativeConversation(ui, old, second));
+            ui.moveToState(androidx.lifecycle.Lifecycle.State.STARTED);
+            old.awaitDrained(60, java.util.concurrent.TimeUnit.SECONDS);
+            ui.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED);
+            assertNull(nativeConversation(ui, old, first));
+            ui.onActivity(activity -> {
+                assertNull(old.prompt());
+                try { host.set(new KanataP7OrdinaryNativeReadHost(activity, testAssets)); }
+                catch (Exception failure) { throw new AssertionError(failure); }
+            });
+            assertNull(nativeConversation(ui, host.get(), first));
+            assertTrue(nativeAuth(ui, host.get(), CANDIDATE_PASSWORD));
+            assertEquals(emptyConversation(first), nativeConversation(ui, host.get(), first));
+            ui.onActivity(activity -> host.get().close());
+            host.get().awaitDrained(60, java.util.concurrent.TimeUnit.SECONDS);
+        }
+    }
+
+    private static java.util.Map<String, Object> emptyConversation(KanataP7NativeChatCommand.Request request) {
+        return java.util.Map.of("state", "OK", "data", java.util.Map.of("worldId", request.worldId(),
+                "conversationId", request.conversationId(), "messages", java.util.List.of()));
+    }
+
+    private static boolean nativeAuth(androidx.test.core.app.ActivityScenario<MainActivity> ui,
+            KanataP7OrdinaryNativeReadHost host, String password) throws Exception {
+        var future = new java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CompletableFuture<Boolean>>();
+        ui.onActivity(activity -> {
+            var prompt = host.prompt();
+            assertNotNull(prompt);
+            assertNull(host.prompt());
+            future.set(prompt.authenticated());
+            if (password == null) {
+                prompt.dialog().getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick();
+            } else {
+                var field = findNativeField(prompt.dialog().getWindow().getDecorView());
+                assertNotNull(field);
+                field.setText(password);
+                prompt.dialog().getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+            }
+        });
+        return future.get().get(60, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    private static java.util.Map<String, Object> nativeConversation(
+            androidx.test.core.app.ActivityScenario<MainActivity> ui, KanataP7OrdinaryNativeReadHost host,
+            KanataP7NativeChatCommand.Request request) throws Exception {
+        var future = new java.util.concurrent.atomic.AtomicReference<
+                java.util.concurrent.CompletableFuture<java.util.Map<String, Object>>>();
+        ui.onActivity(activity -> future.set(host.read(request)));
+        return future.get().get(60, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    private static android.widget.EditText findNativeField(android.view.View view) {
+        if (view instanceof android.widget.EditText field) return field;
+        if (view instanceof android.view.ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                var field = findNativeField(group.getChildAt(i));
+                if (field != null) return field;
+            }
+        }
+        return null;
     }
 }
