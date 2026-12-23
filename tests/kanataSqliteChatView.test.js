@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto'
 import { shallowRef } from 'vue'
 import { createKanataSqliteChatRuntime } from '../src/application/kanataSqliteChatRuntime.js'
 import { readKanataSqliteReplyContext } from '../src/application/kanataSqliteReplyContext.js'
+import { commitKanataSqlitePreparedReply } from '../src/application/kanataSqliteReplyCommit.js'
 import { createKanataSqliteDomains } from '../src/features/chat/storage/sqlite/kanataSqliteDomains.js'
 import { createKanataConversationRepository } from '../src/features/chat/storage/sqlite/kanataConversationRepository.js'
 import { createKanataMessageRepository } from '../src/features/chat/storage/sqlite/kanataMessageRepository.js'
@@ -160,6 +161,23 @@ test('shared reply context binds actual scoped prompt, life grant, provenance, a
     assert.equal(fromReadOnly.fingerprint, changed.fingerprint)
     assert.equal(hash(),original)
   } finally { readonly.close(); rmSync(dir,{recursive:true,force:true}) }
+  const commit = {
+    scope, source, conversationRevision: conversation.revision, instanceId: speaker.id,
+    readCurrent: () => readKanataSqliteReplyContext(input), messages,
+    responseContent: '合成完整上下文回复', bubbleLimit: 1, ...tools, assertOwner() {},
+  }
+  await assert.rejects(commitKanataSqlitePreparedReply({ ...commit, expectedFingerprint: a.fingerprint }), /STALE_CONTEXT/)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM messages').get().n, rowsBefore)
+  const saved = await commitKanataSqlitePreparedReply({ ...commit, expectedFingerprint: changed.fingerprint })
+  assert.equal(saved.sourceId, source.id)
+  const reply = db.prepare('SELECT role,sender_id,reply_to_message_id,reply_to_revision,turn_id,content FROM messages WHERE id=?')
+    .get(saved.messageIds[0])
+  assert.deepEqual({ ...reply }, { role: 'assistant', sender_id: speaker.id,
+    reply_to_message_id: source.id, reply_to_revision: 1, turn_id: source.turnId, content: '合成完整上下文回复' })
+  assert.equal(db.prepare('SELECT count(*) AS n FROM message_life_sources WHERE message_id=? AND module_id=?')
+    .get(saved.messageIds[0],'todo').n,1)
+  await assert.rejects(commitKanataSqlitePreparedReply({ ...commit, expectedFingerprint: changed.fingerprint }), /STALE_CONTEXT/)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM messages').get().n, rowsBefore+1)
 })
 
 test('G4 long prompt history activates tail keywords unchanged and reply CAS projects only identities',async t=>{

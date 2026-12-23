@@ -1,10 +1,11 @@
 // @ts-check
 import { shallowRef, watch } from 'vue'
 import { createKanataChatViewModel } from '../features/chat/kanataChatViewModel.js'
-import { createKanataSpeakerSelection, splitKanataBubbles } from '../features/chat/domain/kanataConversation.js'
+import { createKanataSpeakerSelection } from '../features/chat/domain/kanataConversation.js'
 import { kanataReplyLimits } from '../features/chat/domain/groupReplyLimits.js'
 import { expandKanataCharacterText } from '../features/chat/lorebook/kanataLorebook.js'
 import { readKanataSqliteReplyContext } from './kanataSqliteReplyContext.js'
+import { commitKanataSqlitePreparedReply } from './kanataSqliteReplyCommit.js'
 
 /** @typedef {import('../features/chat/domain/kanataTypes').Message} Message */
 /** @typedef {import('../features/chat/domain/kanataTypes').Conversation} Conversation */
@@ -253,26 +254,11 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
         })
         assertOwner()
         await candidate.withRepositories({ assertOwner }, async (messages, _conversations, _deferred, domains) => {
-          const current = await readContext(messages, instanceId, domains)
-          requireCurrent(current.fingerprint === context.fingerprint
-            && current.prompt.knowledgeSignature === context.prompt.knowledgeSignature
-            && current.lifeSignature === context.lifeSignature
-            && JSON.stringify(current.prompt.messages) === JSON.stringify(context.prompt.messages)
-            && JSON.stringify(current.done.map(item => [item.id, item.revision])) === JSON.stringify(context.done.map(item => [item.id, item.revision])),
-          'STALE_CONTEXT')
-          const latest = await messages.latestState(scope)
-          const batchId = 'batch-' + id()
-          const createdAt = Math.max(clock(), (latest?.createdAt ?? -1) + 1)
-          const batch = splitKanataBubbles(response.content, current.prompt.mode, bubbleLimit).map((content, ordinal) =>
-            /** @type {Message} */ ({
-              ...scope, id: 'message-' + batchId + '-' + ordinal, senderId: instanceId, senderNameSnapshot: current.name,
-              senderType: 'character', role: 'assistant', content, createdAt, revision: 1, status: 'complete', batchId,
-              turnId: turn.source.turnId, replyToMessageId: turn.source.id, replyToRevision: turn.source.revision,
-            }))
-          await messages.insertReplyBatch(scope, {
-            sourceId: turn.source.id, sourceRevision: turn.source.revision, conversationRevision: turn.conversation.revision,
-            speakerId: instanceId, speakerRevision: Number(context.prompt.instanceRevision),
-          }, batch, current.provenance)
+          await commitKanataSqlitePreparedReply({
+            scope, source: turn.source, conversationRevision: turn.conversation.revision, instanceId,
+            expectedFingerprint: context.fingerprint, readCurrent: () => readContext(messages, instanceId, domains),
+            messages, responseContent: response.content, bubbleLimit, clock, id, assertOwner,
+          })
         })
         assertOwner()
         messageRevision.value++
