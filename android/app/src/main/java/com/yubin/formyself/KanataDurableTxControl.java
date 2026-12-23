@@ -3940,6 +3940,8 @@ public final class KanataDurableTxControl {
             var rotation = readMigratedRotationStageLocked(context, root, state.installation, keys, stage.predecessor);
             requireChosenCredentials(context, testAssets, root, rotation, stage.predecessor, state.installation, keys, password);
             var chosen = migratedRestoreChosen(stage, state.headRecord);
+            // This read may be the first SQLCipher call in a fresh process.
+            System.loadLibrary("sqlcipher");
             var header = KanataKeyEnvelope.readHeader(new android.util.AtomicFile(generationEnvelopeFile(root, chosen.generationId)));
             byte[] kek = null, dek = null, raw = null;
             try {
