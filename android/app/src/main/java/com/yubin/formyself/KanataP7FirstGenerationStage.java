@@ -334,7 +334,7 @@ final class KanataP7FirstGenerationStage {
         }
     }
 
-    private static String schemaFingerprint(JSONObject catalog) throws Exception {
+    static String schemaFingerprint(JSONObject catalog) throws Exception {
         MessageDigest hash = MessageDigest.getInstance("SHA-256");
         hash.update("ForMyself/Kanata/CatalogSchema/v1\0".getBytes(StandardCharsets.UTF_8));
         int version = catalog.getInt("version");

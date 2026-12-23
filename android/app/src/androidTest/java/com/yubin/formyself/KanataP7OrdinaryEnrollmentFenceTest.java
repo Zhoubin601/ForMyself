@@ -224,6 +224,88 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         reportPhase("ordinaryNativeLegacySqlCipherMigrationPid");
     }
 
+    @Test public void legacySealedCandidateReopensAfterProcessDeath() throws Exception {
+        var host = requireDisposableOrdinaryContext();
+        var test = InstrumentationRegistry.getInstrumentation().getContext();
+        int prior = Integer.parseInt(InstrumentationRegistry.getArguments().getString("p7PriorFixturePid"));
+        assertNotEquals(prior, android.os.Process.myPid());
+        var root = KanataDurableTxControl.defaultControlRoot(host);
+        var prefs = host.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,
+                android.content.Context.MODE_PRIVATE);
+        String verifier = KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
+        char[] password = "字🙂-test-only".toCharArray();
+        char[] wrong = "wrong-fixture".toCharArray();
+        assertTrue(KanataP7PersistedAuthProbe.verifyValue(verifier, password));
+        assertFalse(KanataP7PersistedAuthProbe.verifyValue(verifier, wrong));
+        String salt = KanataP7LegacyMigrationCandidate.readSaltForKdf(host, test);
+        byte[] kek = KanataP7NativeCredentialKdf.derive(password, salt);
+        byte[] wrongKek = KanataP7NativeCredentialKdf.derive(wrong, salt);
+        String auth = KanataP7LegacyMigrationCandidate.authDigest(verifier);
+        var active = new java.util.concurrent.atomic.AtomicBoolean(true);
+        try {
+            KanataSqlitePlugin.closeAdmission();
+            long sqliteEpoch = KanataSqlitePlugin.getAdmissionBarrierEpoch();
+            KanataDurableWriterCoordinator.closeAdmission();
+            long writerEpoch = KanataDurableWriterCoordinator.getBarrierEpoch();
+            KanataSqlitePlugin.drainAndRevokeAllInstances();
+            KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+            try (var lock = KanataDurableTxControl.acquireControlLock(root.getCanonicalFile())) {
+                Runnable guard = () -> {
+                    if (!active.get() || !KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
+                            || !KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch)
+                            || !verifier.equals(KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll()))) {
+                        throw new IllegalStateException("fixture source fence revoked");
+                    }
+                    try {
+                        var live = android.system.Os.lstat(lock.lockFile.getPath());
+                        if (live.st_dev != lock.dev || live.st_ino != lock.ino) throw new IllegalStateException();
+                    } catch (Exception e) { throw new IllegalStateException("fixture control lock changed"); }
+                };
+                var source = new KanataP7LegacyMigrationSource(host, guard, 2 * 1024 * 1024);
+                var snapshot = KanataP7LegacyMigrationSnapshot.open(source, password, 10, 100);
+                assertThrows(Exception.class, () -> KanataP7LegacyMigrationCandidate.reopen(host, test, lock,
+                        snapshot, auth, salt, wrongKek, guard));
+                KanataP7LegacyMigrationCandidate.reopen(host, test, lock, snapshot, auth, salt, kek, guard);
+
+                var candidate = KanataP7LegacyMigrationCandidate.root(host);
+                var receipt = new java.io.File(candidate, "candidate-receipt.json").toPath();
+                byte[] originalReceipt = java.nio.file.Files.readAllBytes(receipt);
+                org.json.JSONObject altered = new org.json.JSONObject(new String(originalReceipt, java.nio.charset.StandardCharsets.UTF_8));
+                String mac = altered.getString("macHex");
+                altered.put("macHex", (mac.charAt(0) == '0' ? "1" : "0") + mac.substring(1));
+                try {
+                    java.nio.file.Files.write(receipt, altered.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    assertThrows(Exception.class, () -> KanataP7LegacyMigrationCandidate.reopen(host, test, lock,
+                            snapshot, auth, salt, kek, guard));
+                } finally { java.nio.file.Files.write(receipt, originalReceipt); }
+
+                var primary = host.getFilesDir().toPath().resolve("formyself").resolve("kanata-v1.enc");
+                byte[] original = java.nio.file.Files.readAllBytes(primary);
+                byte[] changed = original.clone();
+                changed[25] = changed[25] == 'A' ? (byte) 'B' : (byte) 'A';
+                try {
+                    java.nio.file.Files.write(primary, changed);
+                    assertThrows(Exception.class, () -> KanataP7LegacyMigrationCandidate.reopen(host, test, lock,
+                            snapshot, auth, salt, kek, guard));
+                } finally { java.nio.file.Files.write(primary, original); }
+
+                var freshSnapshot = KanataP7LegacyMigrationSnapshot.open(source, password, 10, 100);
+                KanataP7LegacyMigrationCandidate.reopen(host, test, lock, freshSnapshot, auth, salt, kek, guard);
+                assertArrayEquals(originalReceipt, java.nio.file.Files.readAllBytes(receipt));
+                assertArrayEquals(original, java.nio.file.Files.readAllBytes(primary));
+                assertFalse(new java.io.File(root, "head.json").exists());
+                assertFalse(new java.io.File(root, "installation.json").exists());
+                reportPhase("ordinaryNativeLegacyCandidateColdReadbackPid");
+            }
+        } finally {
+            active.set(false);
+            java.util.Arrays.fill(password, '\0');
+            java.util.Arrays.fill(wrong, '\0');
+            java.util.Arrays.fill(kek, (byte) 0);
+            java.util.Arrays.fill(wrongKek, (byte) 0);
+        }
+    }
+
     private static String legacyFixtureSha(byte[] raw) throws Exception {
         byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(raw);
         StringBuilder text = new StringBuilder(64);

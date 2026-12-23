@@ -105,3 +105,12 @@ adb shell am force-stop "$app"
 adb shell pm clear "$app" | tr -d '\r' | grep -Fxq Success
 run_case legacyNativeSnapshotMigratesDynamicallyIntoUnpublishedSqlCipher "$results/legacy-native-migration.txt"
 grep -Eq '^INSTRUMENTATION_STATUS: ordinaryNativeLegacySqlCipherMigrationPid=[1-9][0-9]*$' "$results/legacy-native-migration.txt"
+
+# Keep the sealed native candidate and old store, discard only the prior processes.
+migration_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeLegacySqlCipherMigrationPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-native-migration.txt")"
+[[ "$migration_pid" =~ ^[1-9][0-9]*$ ]]
+adb shell am force-stop "$app.test"
+adb shell am force-stop "$app"
+run_case legacySealedCandidateReopensAfterProcessDeath "$results/legacy-native-migration-cold.txt" -e p7PriorFixturePid "$migration_pid"
+candidate_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeLegacyCandidateColdReadbackPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-native-migration-cold.txt")"
+[[ "$candidate_pid" =~ ^[1-9][0-9]*$ && "$candidate_pid" != "$migration_pid" ]]

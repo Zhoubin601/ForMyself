@@ -128,6 +128,9 @@ public final class KanataP7LegacyMigrationRehearsal {
             long writerEpoch = KanataDurableWriterCoordinator.getBarrierEpoch();
             KanataSqlitePlugin.drainAndRevokeAllInstances();
             KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+            JSONObject header = KanataKeyEnvelope.newHeader();
+            byte[] kek = KanataP7NativeCredentialKdf.derive(password, header.getString("salt"));
+            try {
             lock = KanataDurableTxControl.acquireControlLock(root.getCanonicalFile());
             guard = () -> {
                 if (!active.get() || !KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
@@ -142,7 +145,9 @@ public final class KanataP7LegacyMigrationRehearsal {
             snapshot = KanataP7LegacyMigrationSnapshot.open(source, password, 10, 100);
             assertEquals(fixture.getString("primaryHash"), snapshot.primaryFingerprint());
             assertEquals(55, snapshot.activeCount() + snapshot.archivedCount());
-            stage = KanataP7LegacyMigrationStage.openRehearsal(host, test, snapshot, guard);
+            stage = KanataP7LegacyMigrationStage.openRehearsal(host, test, snapshot, guard, lock, header, kek,
+                    KanataP7LegacyMigrationCandidate.authDigest(verifier));
+            } finally { Arrays.fill(kek, (byte) 0); }
         }
 
         @JavascriptInterface public String invoke(String request) {

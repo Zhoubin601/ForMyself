@@ -5,7 +5,7 @@ import android.database.Cursor;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.security.SecureRandom;
+import android.util.AtomicFile;
 import java.util.Arrays;
 import java.util.Iterator;
 import net.zetetic.database.sqlcipher.SQLiteDatabase;
@@ -21,14 +21,24 @@ final class KanataP7LegacyMigrationStage implements AutoCloseable {
     private final KanataP7LegacyMigrationSnapshot source;
     private final JSONObject entries;
     private final JSONObject expectedCounts;
-    private final File file;
+    private final File file, candidate;
+    private final Context host, test;
+    private final KanataDurableTxControl.StableControlLock lock;
+    private final String generation, salt, authDigest, schemaFingerprint;
+    private final int schemaTableCount;
+    private final byte[] receiptKey;
     private final byte[] key;
     private SQLiteDatabase db;
     private boolean closed, finished;
     private int writeCount;
 
     private KanataP7LegacyMigrationStage(Runnable fence, KanataP7LegacyMigrationSnapshot source,
-            JSONObject catalog, File file, byte[] key, SQLiteDatabase db) throws Exception {
+            JSONObject catalog, File file, byte[] key, SQLiteDatabase db, Context host, Context test,
+            File candidate, KanataDurableTxControl.StableControlLock lock, String generation, String salt,
+            String authDigest, String schemaFingerprint, int schemaTableCount, byte[] receiptKey) throws Exception {
+        this.host = host; this.test = test; this.candidate = candidate; this.lock = lock; this.generation = generation;
+        this.salt = salt; this.authDigest = authDigest; this.schemaFingerprint = schemaFingerprint;
+        this.schemaTableCount = schemaTableCount; this.receiptKey = receiptKey;
         this.fence = fence; this.source = source; this.file = file; this.key = key; this.db = db;
         entries = catalog.getJSONObject("entries");
         expectedCounts = catalog.getJSONObject("expectedCounts");
@@ -37,7 +47,8 @@ final class KanataP7LegacyMigrationStage implements AutoCloseable {
     }
 
     static KanataP7LegacyMigrationStage openRehearsal(Context host, Context signedTestAssets,
-            KanataP7LegacyMigrationSnapshot source, Runnable fence) throws Exception {
+            KanataP7LegacyMigrationSnapshot source, Runnable fence,
+            KanataDurableTxControl.StableControlLock lock, JSONObject freshHeader, byte[] kek, String authDigest) throws Exception {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host, signedTestAssets);
         require(source != null && fence != null);
         fence.run();
@@ -47,13 +58,27 @@ final class KanataP7LegacyMigrationStage implements AutoCloseable {
             catalog = new JSONObject(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
         }
         require("p7-legacy-migration-catalog-v1".equals(catalog.getString("format")));
-        File parent = Files.createTempDirectory(host.getCacheDir().toPath(), "p7-legacy-migration-stage-").toFile();
-        File file = new File(parent, "unpublished.db");
-        byte[] dek = new byte[32], key = null;
+        require(freshHeader != null && kek != null && kek.length == 32 && lock != null && authDigest != null);
+        JSONObject canonical;
+        try (var in = host.getAssets().open("kanata-sqlite-catalog.json")) {
+            canonical = new JSONObject(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        }
+        JSONObject plan;
+        try (var in = signedTestAssets.getAssets().open("kanata-p7-bootstrap-v1.json")) {
+            plan = new JSONObject(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        }
+        File candidate = KanataP7LegacyMigrationCandidate.createRoot(host, signedTestAssets);
+        String generation = "gen-" + java.util.UUID.randomUUID();
+        require(KanataDurableTxControl.generationDir(candidate, generation).mkdirs());
+        File file = KanataDurableTxControl.generationDbFile(candidate, generation);
+        File envelope = KanataDurableTxControl.generationEnvelopeFile(candidate, generation);
+        String salt = freshHeader.getString("salt");
+        byte[] dek = null, key = null, receiptKey = null;
         SQLiteDatabase db = null;
         boolean transferred = false;
         try {
-            new SecureRandom().nextBytes(dek);
+            dek = KanataKeyEnvelope.create(new AtomicFile(envelope), freshHeader, kek);
+            receiptKey = KanataP7LegacyMigrationCandidate.receiptKey(kek);
             key = KanataKeyEnvelope.rawSqlCipherKey(dek);
             System.loadLibrary("sqlcipher");
             int flags = SQLiteDatabase.OPEN_READWRITE | SQLiteDatabase.CREATE_IF_NECESSARY | SQLiteDatabase.NO_LOCALIZED_COLLATORS;
@@ -62,14 +87,17 @@ final class KanataP7LegacyMigrationStage implements AutoCloseable {
             require("delete".equalsIgnoreCase(scalar(db, "PRAGMA journal_mode=DELETE")));
             db.rawExecSQL("PRAGMA synchronous=FULL");
             require("1".equals(scalar(db, "PRAGMA foreign_keys")));
-            var result = new KanataP7LegacyMigrationStage(fence, source, catalog, file, key, db);
+            var result = new KanataP7LegacyMigrationStage(fence, source, catalog, file, key, db, host, signedTestAssets,
+                    candidate, lock, generation, salt, authDigest,
+                    KanataP7FirstGenerationStage.schemaFingerprint(canonical), plan.getInt("tableCount"), receiptKey);
             transferred = true;
             return result;
         } finally {
-            Arrays.fill(dek, (byte) 0);
+            if (dek != null) Arrays.fill(dek, (byte) 0);
             if (!transferred) {
                 if (db != null) db.close();
                 if (key != null) Arrays.fill(key, (byte) 0);
+                if (receiptKey != null) Arrays.fill(receiptKey, (byte) 0);
             }
         }
     }
@@ -191,7 +219,9 @@ final class KanataP7LegacyMigrationStage implements AutoCloseable {
         check(); require(!db.inTransaction() && sourceFingerprint != null && sourceFingerprint.matches("[a-f0-9]{64}"));
         require(counts != null && counts.length() == expectedCounts.length() && verifiedTables == expectedCounts.length());
         source.verifyAll();
-        verify(db, sourceFingerprint, counts);
+        verifyReadback(db, source, sourceFingerprint, counts, expectedCounts, fence);
+        String cipher = scalar(db, "PRAGMA cipher_version");
+        require(!cipher.isEmpty());
         db.close();
         db = null;
         require(!new File(file.getPath() + "-wal").exists() && !new File(file.getPath() + "-shm").exists()
@@ -199,14 +229,25 @@ final class KanataP7LegacyMigrationStage implements AutoCloseable {
         // Reopen with the same transient native key. No credential/key is exported to the page.
         try (var reopened = SQLiteDatabase.openDatabase(file.getPath(), key, null,
                 SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS, (ignored, error) -> {}, null)) {
-            verify(reopened, sourceFingerprint, counts);
+            verifyReadback(reopened, source, sourceFingerprint, counts, expectedCounts, fence);
         }
         source.verifyAll();
+        long totalRows = 0;
+        for (Iterator<String> names = expectedCounts.keys(); names.hasNext();) {
+            totalRows = Math.addExact(totalRows, expectedCounts.getLong(names.next()));
+        }
+        File envelope = KanataDurableTxControl.generationEnvelopeFile(candidate, generation);
+        var registration = new KanataDurableTxControl.GenerationRegistration(generation, false, "generations/" + generation,
+                KanataDurableTxControl.sha256FileHex(file), KanataDurableTxControl.sha256FileHex(envelope),
+                schemaFingerprint, "sqlcipher-" + cipher, "ForMyself/Kanata/KEK/v1", source.dataset(), totalRows, schemaTableCount);
+        KanataP7LegacyMigrationCandidate.seal(host, test, candidate, lock, source, authDigest, salt, receiptKey,
+                registration, sourceFingerprint, counts, fence);
         fence.run();
         finished = true;
     }
 
-    private void verify(SQLiteDatabase target, String fingerprint, JSONObject counts) throws Exception {
+    static void verifyReadback(SQLiteDatabase target, KanataP7LegacyMigrationSnapshot source, String fingerprint,
+            JSONObject counts, JSONObject expectedCounts, Runnable fence) throws Exception {
         fence.run();
         require("ok".equals(scalar(target, "PRAGMA integrity_check")));
         try (Cursor rows = target.rawQuery("PRAGMA cipher_integrity_check", new Object[0])) { require(!rows.moveToFirst()); }
@@ -242,7 +283,7 @@ final class KanataP7LegacyMigrationStage implements AutoCloseable {
                 try { if (db.inTransaction()) db.endTransaction(); }
                 finally { db.close(); }
             }
-        } finally { Arrays.fill(key, (byte) 0); }
+        } finally { Arrays.fill(key, (byte) 0); Arrays.fill(receiptKey, (byte) 0); }
     }
     private static void require(boolean condition) throws IOException { if (!condition) throw refused(); }
     private static IOException refused() { return new IOException("P7_LEGACY_STAGE_REFUSED"); }
