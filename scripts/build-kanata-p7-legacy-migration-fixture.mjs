@@ -15,7 +15,8 @@ const output = process.argv[2]
 if (!output) throw Error('P7_LEGACY_MIGRATION_FIXTURE_OUTPUT_REQUIRED')
 const password = '字🙂-test-only'
 const hash = bytes => createHash('sha256').update(bytes, 'utf8').digest('hex')
-const { legacy } = await encryptedFixture(kanataSqliteFixture(), 55, password)
+async function writeFixture(count, suffix = '') {
+const { legacy } = await encryptedFixture(kanataSqliteFixture(), count, password)
 try {
   const primary = legacy.files.get(KANATA_DATA_PATH)
   const data = JSON.parse(decryptPassphraseAes(primary, password))
@@ -34,11 +35,11 @@ try {
   const conversation = data.conversations[0]
   const identity = data.identities.find(row => row.worldId === conversation.worldId)
   if (!identity || !conversation.id || !conversation.revision) throw Error('P7_MIGRATED_CHAT_FIXTURE_SCOPE')
-  await writeFile(join(output, 'kanata-p7-migrated-chat-fixture.json'), JSON.stringify({
+  if (!suffix) await writeFile(join(output, 'kanata-p7-migrated-chat-fixture.json'), JSON.stringify({
     worldId: conversation.worldId, conversationId: conversation.id, conversationRevision: conversation.revision,
     senderId: identity.id, senderName: identity.displayName,
   }) + '\n', 'utf8')
-  await writeFile(join(output, 'kanata-p7-legacy-migration-v1.json'), JSON.stringify({
+  await writeFile(join(output, 'kanata-p7-legacy-migration-v1' + suffix + '.json'), JSON.stringify({
     format: 'kanata-p7-legacy-migration-v1',
     primary,
     primaryHash: hash(primary),
@@ -53,9 +54,12 @@ try {
     wrongDescriptor: encryptPassphraseAes(JSON.stringify(wrongDescriptor), password),
     duplicateDescriptor: encryptPassphraseAes(JSON.stringify(duplicateDescriptor), password),
   }) + '\n', 'utf8')
-} finally {
+ } finally {
   await legacy.release()
 }
+}
+await writeFixture(55)
+await writeFixture(105, '-105')
 
 // Fixed migration command IDs are packaged only in the signed ordinary test APK.
 // Derive the catalog from the existing M5 importer and schema, not from page SQL.

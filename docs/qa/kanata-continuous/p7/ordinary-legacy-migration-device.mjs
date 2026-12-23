@@ -41,6 +41,9 @@ const operation = {
 }
 
 async function migrate() {
+  const header = JSON.parse((await nativeSession.readHeader()).json)
+  const archiveCount = (header.messageArchives ?? []).reduce((sum, page) => sum + page.messages.length, 0)
+  const messageCount = header.messages.length + archiveCount
   await migrateKanataSchema(operation)
   const source = createKanataNativeMigrationSource({ nativeSession, syntheticOnly: true, assertCurrent: current })
   const importer = createKanataSessionDataMigrator({ operation, source, syntheticOnly: true, assertCurrent: current, batchSize: 50 })
@@ -54,7 +57,7 @@ async function migrate() {
   const beforeRepeat = call('write-count')
   const repeated = await importer.migrate()
   if (completed.status !== 'complete' || repeated.status !== 'already-complete'
-    || completed.counts.messages !== 55 || completed.counts.archived_message_marks !== 53
+    || completed.counts.messages !== messageCount || completed.counts.archived_message_marks !== archiveCount
     || call('write-count') !== beforeRepeat) throw new Error('P7_MIGRATION_RESULT_MISMATCH')
   call('finish', { sourceFingerprint: completed.sourceFingerprint, counts: completed.counts,
     verifiedTableCount: completed.verifiedTableCount })

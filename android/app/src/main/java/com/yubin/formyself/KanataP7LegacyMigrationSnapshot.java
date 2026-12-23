@@ -29,6 +29,7 @@ final class KanataP7LegacyMigrationSnapshot {
     private final int activeCount;
     private final long archivedCount;
     private final Map<String, byte[]> messageDigests;
+    private final JSONObject expectedCounts;
 
     private record Message(String id, long revision, long createdAt) {}
     private record Archive(String world, String conversation, List<Message> messages,
@@ -36,7 +37,8 @@ final class KanataP7LegacyMigrationSnapshot {
 
     private KanataP7LegacyMigrationSnapshot(KanataP7LegacyMigrationSource source,
             KanataP7LegacyMigrationSource.Pin primary, Map<String, Archive> archives,
-            String dataset, long version, int activeCount, long archivedCount, Map<String, byte[]> messageDigests) {
+            String dataset, long version, int activeCount, long archivedCount, Map<String, byte[]> messageDigests,
+            JSONObject expectedCounts) {
         this.source = source;
         this.primary = primary;
         this.archives = new LinkedHashMap<>(archives);
@@ -45,6 +47,7 @@ final class KanataP7LegacyMigrationSnapshot {
         this.activeCount = activeCount;
         this.archivedCount = archivedCount;
         this.messageDigests = messageDigests;
+        this.expectedCounts = expectedCounts;
     }
 
     static KanataP7LegacyMigrationSnapshot open(KanataP7LegacyMigrationSource source, char[] password,
@@ -108,8 +111,10 @@ final class KanataP7LegacyMigrationSnapshot {
                 var pin = source.pinArchive(key, integer(page, "bytes", 44));
                 archives.put(key, new Archive(world, conversation, new ArrayList<>(messages), pin));
             }
+            JSONObject expectedCounts = KanataP7LegacyMigrationCounts.expected(root, archivedCount, 0);
             var snapshot = new KanataP7LegacyMigrationSnapshot(source, primary, archives, dataset,
-                    version, active.length(), archivedCount, messageDigests);
+                    version, active.length(), archivedCount, messageDigests, expectedCounts);
+            long archivedLife = 0;
             // Preflight every archive plaintext before target creation, no cache.
             for (String key : archives.keySet()) {
                 byte[] page = snapshot.readArchive(key, password);
@@ -119,10 +124,12 @@ final class KanataP7LegacyMigrationSnapshot {
                         JSONObject row = rows.getJSONObject(i);
                         String id = message(row).id();
                         if (messageDigests.put(id, legacyMessageDigest(row, true)) != null) throw refused();
+                        archivedLife = Math.addExact(archivedLife, KanataP7LegacyMigrationCounts.lifeSourceCount(row));
                     }
                 } finally { Arrays.fill(page, (byte) 0); }
             }
             if (messageDigests.size() != active.length() + archivedCount) throw refused();
+            expectedCounts.put("message_life_sources", Math.addExact(expectedCounts.getLong("message_life_sources"), archivedLife));
             snapshot.verifyAll();
             return snapshot;
         } catch (Exception e) { throw refused(); }
@@ -134,6 +141,7 @@ final class KanataP7LegacyMigrationSnapshot {
     long version() { return version; }
     int activeCount() { return activeCount; }
     long archivedCount() { return archivedCount; }
+    JSONObject expectedCounts() throws Exception { return new JSONObject(expectedCounts.toString()); }
     List<String> archiveKeys() { return new ArrayList<>(archives.keySet()); }
 
     /** Returned bytes remain owned by the caller; no source password is exposed. */

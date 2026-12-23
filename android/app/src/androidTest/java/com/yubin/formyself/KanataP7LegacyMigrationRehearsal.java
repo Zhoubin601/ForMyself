@@ -25,12 +25,16 @@ import static org.junit.Assert.*;
 public final class KanataP7LegacyMigrationRehearsal {
     private KanataP7LegacyMigrationRehearsal() {}
 
-    static void run(Context host) throws Exception {
+    static void run(Context host) throws Exception { run(host, 55); }
+
+    static void run(Context host, int count) throws Exception {
+        if (count != 55 && count != 105) throw new IllegalArgumentException("P7_FIXTURE_COUNT");
         var instrument = InstrumentationRegistry.getInstrumentation();
         Context test = instrument.getContext();
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host, test);
         String fixture, script;
-        try (var in = test.getAssets().open("kanata-p7-legacy-migration-v1.json")) {
+        try (var in = test.getAssets().open(count == 55
+                ? "kanata-p7-legacy-migration-v1.json" : "kanata-p7-legacy-migration-v1-105.json")) {
             fixture = new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
         try (var in = test.getAssets().open("kanata-p7-legacy-migration-device.js")) {
@@ -40,7 +44,7 @@ public final class KanataP7LegacyMigrationRehearsal {
         var bridge = new Bridge(host, test, worker);
         AtomicReference<WebView> view = new AtomicReference<>();
         try {
-            worker.submit(() -> { bridge.setup(new JSONObject(fixture)); return null; }).get(60, TimeUnit.SECONDS);
+            worker.submit(() -> { bridge.setup(new JSONObject(fixture), count); return null; }).get(60, TimeUnit.SECONDS);
             instrument.runOnMainSync(() -> {
                 WebView web = new WebView(host);
                 view.set(web);
@@ -96,7 +100,7 @@ public final class KanataP7LegacyMigrationRehearsal {
         Bridge(Context host, Context test, ExecutorService worker) {
             this.host = host; this.test = test; this.worker = worker;
         }
-        void setup(JSONObject fixture) throws Exception {
+        void setup(JSONObject fixture, int count) throws Exception {
             assertEquals("kanata-p7-legacy-migration-v1", fixture.getString("format"));
             var root = KanataDurableTxControl.defaultControlRoot(host);
             var dir = host.getFilesDir().toPath().resolve("formyself");
@@ -144,9 +148,9 @@ public final class KanataP7LegacyMigrationRehearsal {
                 } catch (Exception refused) { throw new IllegalStateException(); }
             };
             var source = new KanataP7LegacyMigrationSource(host, guard, 2 * 1024 * 1024);
-            snapshot = KanataP7LegacyMigrationSnapshot.open(source, password, 10, 100);
+            snapshot = KanataP7LegacyMigrationSnapshot.open(source, password, 10, 200);
             assertEquals(fixture.getString("primaryHash"), snapshot.primaryFingerprint());
-            assertEquals(55, snapshot.activeCount() + snapshot.archivedCount());
+            assertEquals(count, snapshot.activeCount() + snapshot.archivedCount());
             stage = KanataP7LegacyMigrationStage.openRehearsal(host, test, snapshot, guard, lock, header, kek,
                     KanataP7LegacyMigrationCandidate.authDigest(verifier));
             } finally { Arrays.fill(kek, (byte) 0); }

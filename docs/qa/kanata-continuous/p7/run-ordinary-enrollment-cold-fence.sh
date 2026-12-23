@@ -290,3 +290,17 @@ settings_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: ordinaryNativeSettingsBackupP
     [[ "$settings_pid" =~ ^[1-9][0-9]*$ && "$settings_pid" != "$prior_pid" ]]
     prior_pid="$settings_pid"
 done
+
+
+# Separate variable-size migration: no publication or subsequent product writes.
+adb shell am force-stop "$app.test"
+adb shell am force-stop "$app"
+adb shell pm clear "$app" | tr -d '\r' | grep -Fxq Success
+run_case legacyNativeSnapshotMigrates105IntoUnpublishedSqlCipher "$results/legacy-dynamic-105-stage.txt"
+dynamic_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeLegacyDynamicMigrationPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-dynamic-105-stage.txt")"
+[[ "$dynamic_pid" =~ ^[1-9][0-9]*$ ]]
+adb shell am force-stop "$app.test"
+adb shell am force-stop "$app"
+run_case legacySealedCandidateReopensAfterProcessDeath "$results/legacy-dynamic-105-cold.txt" -e p7PriorFixturePid "$dynamic_pid" -e p7LegacyDynamicOnly true
+dynamic_cold="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeLegacyDynamicColdReadbackPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-dynamic-105-cold.txt")"
+[[ "$dynamic_cold" =~ ^[1-9][0-9]*$ && "$dynamic_cold" != "$dynamic_pid" ]]

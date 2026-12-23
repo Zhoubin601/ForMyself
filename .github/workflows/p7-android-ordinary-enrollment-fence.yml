@@ -22,6 +22,11 @@ on:
       - 'android/app/src/main/java/**/KanataP7LegacyMigration*.java'
       - 'android/app/src/main/java/**/KanataP7MigrationMessageFingerprint.java'
       - 'scripts/build-kanata-sqlite-catalog.mjs'
+      - 'scripts/build-kanata-p7-legacy-migration-fixture.mjs'
+      - 'docs/qa/kanata-continuous/p7/ordinary-legacy-migration-device.mjs'
+      - 'android/app/src/androidTest/java/**/KanataP7LegacyMigrationRehearsal.java'
+      - 'src/features/chat/storage/sqlite/kanataNativeMigrationSource.js'
+      - 'src/features/chat/storage/sqlite/kanataDataMigrator.js'
       - 'android/app/src/main/java/**/KanataDurable*.java'
       - 'android/app/src/main/java/**/KanataP7SettingsStorageRoute.java'
   workflow_dispatch:
@@ -32,7 +37,7 @@ permissions:
 jobs:
   disposable-ordinary-api34:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:

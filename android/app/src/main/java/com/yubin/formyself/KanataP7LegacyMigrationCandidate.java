@@ -194,9 +194,10 @@ final class KanataP7LegacyMigrationCandidate {
                 catalog = new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8));
             }
             require(KanataP7FirstGenerationStage.schemaFingerprint(catalog).equals(registration.schemaFingerprint));
-            JSONObject oracle;
+            JSONObject oracle = source.expectedCounts();
             try (var in = test.getAssets().open("kanata-p7-legacy-migration-catalog.json")) {
-                oracle = new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8)).getJSONObject("expectedCounts");
+                var tables = new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8)).getJSONObject("expectedCounts");
+                KanataP7LegacyMigrationCounts.requireSameTables(oracle, tables);
             }
             JSONObject counts = body.getJSONObject("counts");
             require(counts.length() == oracle.length());

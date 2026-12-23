@@ -41,7 +41,8 @@ final class KanataP7LegacyMigrationStage implements AutoCloseable {
         this.schemaTableCount = schemaTableCount; this.receiptKey = receiptKey;
         this.fence = fence; this.source = source; this.file = file; this.key = key; this.db = db;
         entries = catalog.getJSONObject("entries");
-        expectedCounts = catalog.getJSONObject("expectedCounts");
+        expectedCounts = source.expectedCounts();
+        KanataP7LegacyMigrationCounts.requireSameTables(expectedCounts, catalog.getJSONObject("expectedCounts"));
         require(entries.length() > 0 && entries.length() <= 4096 && expectedCounts.length() > 0);
         check();
     }

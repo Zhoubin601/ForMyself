@@ -224,11 +224,17 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         reportPhase("ordinaryNativeLegacySqlCipherMigrationPid");
     }
 
+    @Test public void legacyNativeSnapshotMigrates105IntoUnpublishedSqlCipher() throws Exception {
+        KanataP7LegacyMigrationRehearsal.run(requireDisposableOrdinaryContext(), 105);
+        reportPhase("ordinaryNativeLegacyDynamicMigrationPid");
+    }
+
     @Test public void legacySealedCandidateReopensAfterProcessDeath() throws Exception {
         var host = requireDisposableOrdinaryContext();
         var test = InstrumentationRegistry.getInstrumentation().getContext();
         int prior = Integer.parseInt(InstrumentationRegistry.getArguments().getString("p7PriorFixturePid"));
         assertNotEquals(prior, android.os.Process.myPid());
+        boolean dynamicOnly = "true".equals(InstrumentationRegistry.getArguments().getString("p7LegacyDynamicOnly"));
         var root = KanataDurableTxControl.defaultControlRoot(host);
         var prefs = host.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,
                 android.content.Context.MODE_PRIVATE);
@@ -262,7 +268,7 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
                     } catch (Exception e) { throw new IllegalStateException("fixture control lock changed"); }
                 };
                 var source = new KanataP7LegacyMigrationSource(host, guard, 2 * 1024 * 1024);
-                var snapshot = KanataP7LegacyMigrationSnapshot.open(source, password, 10, 100);
+                var snapshot = KanataP7LegacyMigrationSnapshot.open(source, password, 10, dynamicOnly ? 200 : 100);
                 assertThrows(Exception.class, () -> KanataP7LegacyMigrationCandidate.reopen(host, test, lock,
                         snapshot, auth, salt, wrongKek, guard));
                 KanataP7LegacyMigrationCandidate.reopen(host, test, lock, snapshot, auth, salt, kek, guard);
@@ -289,8 +295,17 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
                             snapshot, auth, salt, kek, guard));
                 } finally { java.nio.file.Files.write(primary, original); }
 
-                var freshSnapshot = KanataP7LegacyMigrationSnapshot.open(source, password, 10, 100);
+                var freshSnapshot = KanataP7LegacyMigrationSnapshot.open(source, password, 10, dynamicOnly ? 200 : 100);
                 var claim = KanataP7LegacyMigrationCandidate.reopen(host, test, lock, freshSnapshot, auth, salt, kek, guard);
+                assertEquals(dynamicOnly ? 105 : 55, freshSnapshot.activeCount() + freshSnapshot.archivedCount());
+                if (dynamicOnly) {
+                    assertArrayEquals(originalReceipt, java.nio.file.Files.readAllBytes(receipt));
+                    assertArrayEquals(original, java.nio.file.Files.readAllBytes(primary));
+                    assertFalse(new java.io.File(root, "head.json").exists());
+                    assertFalse(new java.io.File(root, "installation.json").exists());
+                    reportPhase("ordinaryNativeLegacyDynamicColdReadbackPid");
+                    return;
+                }
                 assertArrayEquals(originalReceipt, java.nio.file.Files.readAllBytes(receipt));
                 assertArrayEquals(original, java.nio.file.Files.readAllBytes(primary));
                 assertFalse(new java.io.File(root, "head.json").exists());
