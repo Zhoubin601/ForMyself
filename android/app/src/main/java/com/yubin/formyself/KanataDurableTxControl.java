@@ -1070,6 +1070,11 @@ public final class KanataDurableTxControl {
         return acquireControlLock(controlRoot, true);
     }
 
+    // Existing authority only: never create a missing root or lock for native writes.
+    static StableControlLock acquireExistingControlLock(File controlRoot) throws TxControlException {
+        return acquireControlLock(controlRoot, false);
+    }
+
     private static StableControlLock acquireControlLock(File controlRoot, boolean create)
             throws TxControlException {
         try {

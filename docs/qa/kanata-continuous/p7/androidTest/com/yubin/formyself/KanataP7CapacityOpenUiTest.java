@@ -103,7 +103,7 @@ public class KanataP7CapacityOpenUiTest {
                 assertEquals(generation, after.headRecord.activeGenerationId);
                 assertEquals(digest, after.headRecord.recordDigest);
                 runReplayStage("P7_COLD_WORKER_AUTH_TYPED_CHAT_READBACK_VERIFIED");
-                verifyNativeTurnAfterReauth(host.get(), worker.get(), request);
+                long revision = verifyNativeTurnAfterReauth(host.get(), worker.get(), request);
                 var nativeCheckpoint = new java.io.File(context.getCacheDir(), CHAT_NATIVE_TURN_CHECKPOINT);
                 assertTrue(nativeCheckpoint.createNewFile());
                 try (var stream = new java.io.FileOutputStream(nativeCheckpoint);
@@ -111,6 +111,7 @@ public class KanataP7CapacityOpenUiTest {
                     out.writeInt(android.os.Process.myPid());
                     out.writeUTF(generation);
                     out.writeUTF(digest);
+                    out.writeLong(revision);
                     out.flush();
                     stream.getFD().sync();
                 }
@@ -123,7 +124,7 @@ public class KanataP7CapacityOpenUiTest {
     private static final String NATIVE_TURN_ID = "p7-native-auth-typed-turn-1";
     private static final String NATIVE_TURN_TEXT = "P7 independently authenticated native turn";
 
-    private static void verifyNativeTurnAfterReauth(MainActivity host, KanataSqlitePlugin worker,
+    private static long verifyNativeTurnAfterReauth(MainActivity host, KanataSqlitePlugin worker,
             KanataP7NativeChatCommand.Request read) throws Exception {
         var fixture = InstrumentationRegistry.getInstrumentation().getContext();
         org.json.JSONObject ids;
@@ -167,6 +168,7 @@ public class KanataP7CapacityOpenUiTest {
         assertThreeNativeTurnMessages(read, readFixtureChatPreview(host, worker,
                 verifyFixtureChatAuth(host, worker, COLD_FIXTURE_PASSWORD), read));
         runReplayStage("P7_NATIVE_AUTH_LIVE_WORKER_TURN_COMMITTED");
+        return revision;
     }
 
     private static void assertThreeNativeTurnMessages(KanataP7NativeChatCommand.Request read,
@@ -193,6 +195,7 @@ public class KanataP7CapacityOpenUiTest {
         try (var input = new java.io.DataInputStream(new java.io.FileInputStream(checkpoint))) {
             assertNotEquals(input.readInt(), android.os.Process.myPid());
             String generation = input.readUTF(), digest = input.readUTF();
+            long revision = input.readLong();
             assertEquals(-1, input.read());
             var root = KanataDurableTxControl.effectiveControlRoot(context);
             var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
@@ -221,6 +224,117 @@ public class KanataP7CapacityOpenUiTest {
                 assertEquals(generation, after.headRecord.activeGenerationId);
                 assertEquals(digest, after.headRecord.recordDigest);
                 runReplayStage("P7_NATIVE_AUTH_TURN_INDEPENDENT_COLD_READBACK");
+                var fixture = InstrumentationRegistry.getInstrumentation().getContext();
+                org.json.JSONObject ids;
+                try (var asset = fixture.getAssets().open("kanata-p7-send-fixture.json")) {
+                    ids = new org.json.JSONObject(new String(asset.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+                }
+                long time = System.currentTimeMillis() + 1000;
+                var turn = new KanataP7NativeTurnWrite.Turn(request.worldId(), request.conversationId(), revision,
+                        ids.getString("senderId"), ids.getString("senderName"), NATIVE_COLD_TURN_ID, 1, false,
+                        NATIVE_COLD_TURN_TEXT, "p7-native-closed-worker-turn-batch", time, null, null, null);
+                var stale = new KanataP7NativeTurnWrite.Turn(request.worldId(), request.conversationId(), revision + 1,
+                        ids.getString("senderId"), ids.getString("senderName"), NATIVE_COLD_TURN_ID, 1, false,
+                        NATIVE_COLD_TURN_TEXT, "p7-native-closed-worker-turn-batch", time, null, null, null);
+                char[] wrong = "wrong-cold-fixture-password".toCharArray(), password = COLD_FIXTURE_PASSWORD.toCharArray();
+                try {
+                    assertNull(worker.get().saveP7SyntheticColdTurn(host.get(), wrong, turn).get(40, TimeUnit.SECONDS));
+                    assertNull(worker.get().saveP7SyntheticColdTurn(host.get(), password, stale).get(40, TimeUnit.SECONDS));
+                    assertThreeNativeTurnMessages(request, worker.get().readP7SyntheticColdWorker(host.get(), password, request)
+                            .get(40, TimeUnit.SECONDS));
+                    assertEquals(Integer.valueOf(-1), worker.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
+                    var receipt = worker.get().saveP7SyntheticColdTurn(host.get(), password, turn).get(40, TimeUnit.SECONDS);
+                    assertNotNull(receipt);
+                    assertEquals(NATIVE_COLD_TURN_ID, receipt.sourceId());
+                    assertEquals(1L, receipt.sourceRevision());
+                    assertNull(receipt.pendingId());
+                    assertEquals(Integer.valueOf(-1), worker.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
+                    assertNull(worker.get().saveP7SyntheticColdTurn(host.get(), password, turn).get(40, TimeUnit.SECONDS));
+                    assertFourNativeTurnMessages(request, worker.get().readP7SyntheticColdWorker(host.get(), password, request)
+                            .get(40, TimeUnit.SECONDS));
+                } finally {
+                    java.util.Arrays.fill(wrong, '\0');
+                    java.util.Arrays.fill(password, '\0');
+                }
+                var written = KanataDurableTxControl.probe(context, root, keys, faults);
+                assertEquals("READY", written.recoveryAction);
+                assertEquals(generation, written.headRecord.activeGenerationId);
+                assertEquals(digest, written.headRecord.recordDigest);
+                runReplayStage("P7_NATIVE_COLD_WORKER_TURN_COMMITTED_NO_WEB");
+                var next = new java.io.File(context.getCacheDir(), CHAT_NATIVE_COLD_TURN_CHECKPOINT);
+                assertTrue(next.createNewFile());
+                try (var stream = new java.io.FileOutputStream(next); var out = new java.io.DataOutputStream(stream)) {
+                    out.writeInt(android.os.Process.myPid());
+                    out.writeUTF(generation);
+                    out.writeUTF(digest);
+                    out.flush();
+                    stream.getFD().sync();
+                }
+                runReplayStage("P7_NATIVE_COLD_WORKER_TURN_CHECKPOINT");
+
+            }
+        }
+    }
+
+    private static final String CHAT_NATIVE_COLD_TURN_CHECKPOINT = "p7-native-cold-turn-test";
+    private static final String NATIVE_COLD_TURN_ID = "p7-native-cold-typed-turn-2";
+    private static final String NATIVE_COLD_TURN_TEXT = "P7 native-only cold source turn";
+
+    private static void assertFourNativeTurnMessages(KanataP7NativeChatCommand.Request read,
+            java.util.Map<String, Object> preview) {
+        assertNotNull(preview);
+        var data = (java.util.Map<?, ?>) preview.get("data");
+        assertEquals(read.worldId(), data.get("worldId"));
+        assertEquals(read.conversationId(), data.get("conversationId"));
+        var rows = (java.util.List<?>) data.get("messages");
+        assertEquals(4, rows.size());
+        assertEquals(NATIVE_COLD_TURN_ID, ((java.util.Map<?, ?>) rows.get(0)).get("id"));
+        assertEquals(NATIVE_COLD_TURN_TEXT, ((java.util.Map<?, ?>) rows.get(0)).get("text"));
+        assertEquals(NATIVE_TURN_ID, ((java.util.Map<?, ?>) rows.get(1)).get("id"));
+        assertEquals(NATIVE_TURN_TEXT, ((java.util.Map<?, ?>) rows.get(1)).get("text"));
+        assertEquals("P7 synthetic send after resume", ((java.util.Map<?, ?>) rows.get(2)).get("text"));
+        assertEquals("P7 synthetic WAL snapshot proof", ((java.util.Map<?, ?>) rows.get(3)).get("text"));
+    }
+
+    @Test public void independentProcessReadsNativeColdTurn() throws Exception {
+        var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals(PACKAGE, context.getPackageName());
+        assertEquals(34, Build.VERSION.SDK_INT);
+        assertTrue(BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC);
+        assertTrue(requiresChatColdCheckpoint());
+        var checkpoint = new java.io.File(context.getCacheDir(), CHAT_NATIVE_COLD_TURN_CHECKPOINT);
+        try (var input = new java.io.DataInputStream(new java.io.FileInputStream(checkpoint))) {
+            assertNotEquals(input.readInt(), android.os.Process.myPid());
+            String generation = input.readUTF(), digest = input.readUTF();
+            assertEquals(-1, input.read());
+            var root = KanataDurableTxControl.effectiveControlRoot(context);
+            var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+            var faults = KanataDurableTxControl.FaultInjector.NONE;
+            try (var scenario = ActivityScenario.launch(MainActivity.class)) {
+                awaitReadiness(scenario, "native cold turn remains on the same store", """
+                    return performance.getEntriesByName('kanata:p7:boot:p7-ready', 'mark').length > 0
+                        && !performance.getEntriesByName('kanata:p7:boot:p7-fresh', 'mark').length;
+                    """);
+                var host = new AtomicReference<MainActivity>();
+                var worker = new AtomicReference<KanataSqlitePlugin>();
+                scenario.onActivity(activity -> {
+                    host.set(activity);
+                    var handle = activity.getBridge().getPlugin("KanataSqlite");
+                    assertNotNull(handle);
+                    worker.set((KanataSqlitePlugin) handle.getInstance());
+                });
+                var request = fixtureChatPreviewRequest();
+                char[] password = COLD_FIXTURE_PASSWORD.toCharArray();
+                try {
+                    assertFourNativeTurnMessages(request, worker.get().readP7SyntheticColdWorker(host.get(), password, request)
+                            .get(40, TimeUnit.SECONDS));
+                    assertEquals(Integer.valueOf(-1), worker.get().observeP7SyntheticMessageCount().get(5, TimeUnit.SECONDS));
+                } finally { java.util.Arrays.fill(password, '\0'); }
+                var after = KanataDurableTxControl.probe(context, root, keys, faults);
+                assertEquals("READY", after.recoveryAction);
+                assertEquals(generation, after.headRecord.activeGenerationId);
+                assertEquals(digest, after.headRecord.recordDigest);
+                runReplayStage("P7_NATIVE_COLD_WORKER_TURN_INDEPENDENT_READBACK");
             }
         }
     }

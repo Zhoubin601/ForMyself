@@ -359,6 +359,12 @@ elif [[ "$mode" == --native-reauth ]]; then
   name='KanataP7CapacityOpenUiTest#independentProcessReadsNativeCommittedTurnBeforeWebUnlock'
   run_instrumentation "$name" 1 -e p7ColdChat true
   grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_AUTH_TURN_INDEPENDENT_COLD_READBACK' "$art/$name.txt"
+  grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_COLD_WORKER_TURN_COMMITTED_NO_WEB' "$art/$name.txt"
+  grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_COLD_WORKER_TURN_CHECKPOINT' "$art/$name.txt"
+  require_isolated_process_exit
+  name='KanataP7CapacityOpenUiTest#independentProcessReadsNativeColdTurn'
+  run_instrumentation "$name" 1 -e p7ColdChat true
+  grep -Fxq 'INSTRUMENTATION_STATUS: p7_replay_stage=P7_NATIVE_COLD_WORKER_TURN_INDEPENDENT_READBACK' "$art/$name.txt"
   # Each drain permanently fences its isolated process. Only the exact p7qa app on
   # the checked emulator was installed above; never touch another app or device.
   for test in drainsBothLiveWriterGatesOnlyAfterReauthentication stoppingActivityDuringDrainRefusesCompletionWithoutChangingReady; do

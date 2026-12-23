@@ -2331,43 +2331,50 @@ public final class KanataSqlitePlugin extends Plugin {
                         && lock.st_dev == frame.controlLockDevice() && lock.st_ino == frame.controlLockInode(),
                         "P7_NATIVE_TURN_REFUSED");
             };
-            guard.check();
-            require(transaction == null && database != null && !database.inTransaction(), "TRANSACTION_BUSY");
-            var txLease = ADMISSION.tryRegisterTransactionLease("native-turn-" + UUID.randomUUID(),
-                    frame.operationLease().acquiredBarrierEpoch);
-            require(txLease != null, "ADMISSION_CLOSED");
-            try {
-                database.beginTransactionNonExclusive();
-                boolean marked = false;
-                KanataP7NativeTurnWrite.Receipt result;
-                try {
-                    result = KanataP7NativeTurnWrite.save(nativeTurnTransaction(), guard, scope.turn);
-                    guard.check();
-                    // withP7CredentialWorkerLease holds the verified stable durable control.lock
-                    // across this entire transaction and rechecks it before returning.
-                    database.setTransactionSuccessful();
-                    marked = true;
-                } finally {
-                    try { database.endTransaction(); }
-                    catch (RuntimeException failure) {
-                        if (marked) {
-                            try { database.rawExecSQL("ROLLBACK"); }
-                            catch (RuntimeException rollbackFailure) {
-                                poisoned = true;
-                                closeStorage();
-                                throw new Refusal("ROLLBACK_FAILED");
-                            }
-                            throw new Refusal("TRANSACTION_FAILED");
-                        }
-                        poisoned = true;
-                        closeStorage();
-                        throw new Refusal("ROLLBACK_FAILED");
-                    }
-                }
-                guard.check();
-                return result;
-            } finally { txLease.release(); }
+            return executeP7NativeTurnTransaction(frame.operationLease(), guard, scope.turn);
         });
+    }
+
+    // Both native-only and already-open worker entry points share identical transaction semantics.
+    private KanataP7NativeTurnWrite.Receipt executeP7NativeTurnTransaction(
+            AdmissionManager.OperationLease lease, KanataP7NativeTurnWrite.Guard guard,
+            KanataP7NativeTurnWrite.Turn turn) throws Exception {
+        guard.check();
+        require(transaction == null && database != null && !database.inTransaction(), "TRANSACTION_BUSY");
+        var txLease = ADMISSION.tryRegisterTransactionLease("native-turn-" + UUID.randomUUID(),
+                lease.acquiredBarrierEpoch);
+        require(txLease != null, "ADMISSION_CLOSED");
+        try {
+            database.beginTransactionNonExclusive();
+            boolean marked = false;
+            KanataP7NativeTurnWrite.Receipt result;
+            try {
+                result = KanataP7NativeTurnWrite.save(nativeTurnTransaction(), guard, turn);
+                guard.check();
+                // The caller holds the verified stable durable control.lock
+                // across this entire transaction and rechecks it before returning.
+                database.setTransactionSuccessful();
+                marked = true;
+            } finally {
+                try { database.endTransaction(); }
+                catch (RuntimeException failure) {
+                    if (marked) {
+                        try { database.rawExecSQL("ROLLBACK"); }
+                        catch (RuntimeException rollbackFailure) {
+                            poisoned = true;
+                            closeStorage();
+                            throw new Refusal("ROLLBACK_FAILED");
+                        }
+                        throw new Refusal("TRANSACTION_FAILED");
+                    }
+                    poisoned = true;
+                    closeStorage();
+                    throw new Refusal("ROLLBACK_FAILED");
+                }
+            }
+            guard.check();
+            return result;
+        } finally { txLease.release(); }
     }
 
     private KanataP7NativeTurnWrite.Transaction nativeTurnTransaction() {
@@ -2626,6 +2633,110 @@ public final class KanataSqlitePlugin extends Plugin {
         var after = KanataDurableTxControl.probe(getContext(), root, keys, KanataDurableTxControl.FaultInjector.NONE);
         return p7ColdChatStillIdle(host, auth, lease) && pin.sameIdentity(captureClosedP7ChatPin(root, after))
                 ? preview : null;
+    }
+
+    // Exact isolated native-only operation: authenticated existing worker, no Web
+    // owner, no create path, not a bridge method. Unknown commit outcome is not retry authority.
+    CompletableFuture<KanataP7NativeTurnWrite.Receipt> saveP7SyntheticColdTurn(
+            MainActivity host, char[] password, KanataP7NativeTurnWrite.Turn turn) {
+        if (!p7WorkerHostCurrent(host) || password == null || password.length < 4 || password.length > 1024)
+            return CompletableFuture.completedFuture(null);
+        try { KanataP7NativeTurnWrite.validate(turn); }
+        catch (IllegalArgumentException refused) { return CompletableFuture.completedFuture(null); }
+        long requestedEpoch = epoch.get(), lifecycle = p7HostLifecycle.get();
+        char[] owned = password.clone();
+        var answer = new CompletableFuture<KanataP7NativeTurnWrite.Receipt>();
+        try {
+            worker.execute(() -> {
+                AdmissionManager.OperationLease lease = null;
+                P7ChatAuth auth = null;
+                KanataP7NativeTurnWrite.Receipt result = null;
+                try {
+                    if (answer.isCancelled() || requestedEpoch != epoch.get() || lifecycle != p7HostLifecycle.get()) return;
+                    auth = verifyP7SyntheticChatAuth(host, owned);
+                    if (auth == null) return;
+                    var root = KanataDurableTxControl.effectiveControlRoot(getContext());
+                    var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+                    lease = ADMISSION.tryAcquireOperationLease(getContext(), "p7-native-cold-turn");
+                    if (!p7ColdChatStillIdle(host, auth, lease)) return;
+                    // Initial observation is strictly read-only. Writer admission and mutation
+                    // use a separately acquired existing stable control.lock below.
+                    var pin = KanataDurableTxControl.observeExistingUnderControlLock(getContext(), root, keys,
+                            state -> captureClosedP7ChatPin(root, state), (P7ColdChatPin) null);
+                    if (pin == null) return;
+                    var header = KanataKeyEnvelope.readHeader(new AtomicFile(pin.envelope()));
+                    byte[] kek = KanataP7NativeCredentialKdf.derive(owned, header.getString("salt"));
+                    try {
+                        if (answer.isCancelled() || !p7ColdChatStillIdle(host, auth, lease)) return;
+                        result = writeP7NativeColdTurnUnderLock(host, auth, lease, pin, root, header, kek, turn, answer);
+                    } finally { Arrays.fill(kek, (byte) 0); }
+                } catch (Exception | LinkageError refused) {
+                    result = null;
+                } finally {
+                    Arrays.fill(owned, '\0');
+                    if (lease != null) lease.release();
+                    if (result != null && (answer.isCancelled() || requestedEpoch != epoch.get()
+                            || lifecycle != p7HostLifecycle.get() || !isP7ChatAuthCurrent(host, auth))) result = null;
+                    answer.complete(result);
+                }
+            });
+        } catch (RejectedExecutionException refused) {
+            Arrays.fill(owned, '\0');
+            answer.complete(null);
+        }
+        return answer;
+    }
+
+    private KanataP7NativeTurnWrite.Receipt writeP7NativeColdTurnUnderLock(MainActivity host,
+            P7ChatAuth auth, AdmissionManager.OperationLease lease, P7ColdChatPin pin, File root,
+            JSONObject header, byte[] kek, KanataP7NativeTurnWrite.Turn turn,
+            CompletableFuture<?> answer) throws Exception {
+        var keys = KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        var faults = KanataDurableTxControl.FaultInjector.NONE;
+        try (var lock = KanataDurableTxControl.acquireExistingControlLock(root)) {
+            if (answer.isCancelled() || !p7ColdChatStillIdle(host, auth, lease)
+                    || lock.dev != pin.lockStat().st_dev || lock.ino != pin.lockStat().st_ino) return null;
+            var state = KanataDurableTxControl.probe(getContext(), root, keys, faults);
+            if (!pin.same(captureClosedP7ChatPin(root, state))) return null;
+            KanataDurableTxControl.requireNoOrdinaryEnrollmentIntent(getContext());
+            var target = resolveStorageTarget(false, state);
+            if (!target.authoritative() || !target.db().equals(pin.database())
+                    || !target.env().getBaseFile().equals(pin.envelope())) return null;
+            KanataP7NativeTurnWrite.Receipt result;
+            try {
+                openVerifiedStorage(header, false, target, auth.epoch, lease, kek);
+                finishVerifiedWorkerOpen(auth.epoch, lease);
+                var guard = (KanataP7NativeTurnWrite.Guard) () -> {
+                    require(!answer.isCancelled() && !poisoned && ready && owner == null && challenge == null
+                            && activeTarget == target && database != null
+                            && connectionLease != null && !connectionLease.isReleased()
+                            && Thread.currentThread() == p7VerifiedConnectionThread
+                            && ADMISSION.getActiveConnectionCount() == 1 && ADMISSION.getActiveOperationCount() == 1
+                            && ADMISSION.isStillOpenForEpoch(lease.acquiredBarrierEpoch)
+                            && isP7ChatAuthCurrent(host, auth)
+                            && isP7LegacyAndRecoveryInventoryClean(getContext()), "P7_NATIVE_TURN_REFUSED");
+                    KanataDurableTxControl.requireNoOrdinaryEnrollmentIntent(getContext());
+                    var inventory = KanataDurableTxControl.inspectLegacyRestoreArtifacts(getContext());
+                    require(inventory.clean && !inventory.orphanOrConflict && !state.blocked,
+                            "P7_NATIVE_TURN_REFUSED");
+                    require(sameP7FileIdentity(pin.lockStat(), stat(new File(root, "control.lock")))
+                            && sameP7FileIdentity(pin.dbStat(), stat(pin.database()))
+                            && sameP7FileSnapshot(pin.envStat(), stat(pin.envelope())), "P7_NATIVE_TURN_REFUSED");
+                };
+                guard.check();
+                try (var dataset = database.rawQuery("SELECT user_id FROM dataset_metadata WHERE singleton=1", new Object[0])) {
+                    require(dataset.moveToFirst() && pin.dataset().equals(dataset.getString(0)) && !dataset.moveToNext(),
+                            "P7_NATIVE_TURN_REFUSED");
+                }
+                result = executeP7NativeTurnTransaction(lease, guard, turn);
+                verifyPinnedAuthoritativeRoute();
+            } finally {
+                closeStorage();
+            }
+            var after = KanataDurableTxControl.probe(getContext(), root, keys, faults);
+            return p7ColdChatStillIdle(host, auth, lease) && pin.sameIdentity(captureClosedP7ChatPin(root, after))
+                    ? result : null;
+        }
     }
 
     private static boolean copyP7ColdImage(P7ColdChatPin pin, File copy) throws Exception {
