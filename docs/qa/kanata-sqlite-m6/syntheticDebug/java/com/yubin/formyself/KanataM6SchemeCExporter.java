@@ -1196,11 +1196,22 @@ public final class KanataM6SchemeCExporter {
                 null, cancelSignal, cancelled, hooks, null);
     }
 
+    // The P7 native Settings worker supplies owned chars and wipes them at its
+    // operation boundary. This still emits only the synthetic 0xff01 profile.
+    static ExportMetrics exportBorrowedCredentialToSpool(SQLiteDatabase db, char[] password,
+            KanataM6PortableCatalog catalog, File spoolDir, File finalTargetFile,
+            CancellationSignal cancelSignal, AtomicBoolean cancelled, SpoolHooks hooks) throws Exception {
+        return exportFromSnapshot(() -> KanataM6SnapshotOwner.pinBorrowedReadOnly(
+                db, catalog, cancelSignal, cancelled),
+                password == null ? null : java.nio.CharBuffer.wrap(password), catalog, spoolDir, finalTargetFile,
+                null, cancelSignal, cancelled, hooks, null);
+    }
+
     private interface SnapshotSource {
         KanataM6SnapshotOwner.PinnedSnapshot acquire() throws Exception;
     }
 
-    private static ExportMetrics exportFromSnapshot(SnapshotSource source, String password,
+    private static ExportMetrics exportFromSnapshot(SnapshotSource source, CharSequence password,
             KanataM6PortableCatalog catalog, File spoolDir, File finalTargetFile,
             ExportMaterial explicitMaterial, CancellationSignal cancelSignal, AtomicBoolean cancelled,
             SpoolHooks hooks, String explicitTaskId) throws Exception {
@@ -1295,7 +1306,7 @@ public final class KanataM6SchemeCExporter {
             ownsTempSpool = true;
             if (hooks != null) hooks.onTaskTempFileCreated(taskId, tmpSpool);
 
-            pwBytes = KanataM6PortableCrypto.encodeStrictPasswordUtf8(password);
+            pwBytes = KanataM6PortableCrypto.encodeStrictPasswordSequence(password);
             if (hooks != null) hooks.onSensitiveBufferAllocated("pwBytes", pwBytes);
             mat = explicitMaterial != null ? explicitMaterial : ExportMaterial.random();
             if (hooks != null && mat.ownedByTask) {

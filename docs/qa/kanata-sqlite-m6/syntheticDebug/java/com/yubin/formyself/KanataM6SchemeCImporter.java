@@ -970,6 +970,30 @@ public final class KanataM6SchemeCImporter {
             boolean allowOverwriteExistingTarget,
             ImportHooks hooks,
             String explicitImportTaskId) throws Exception {
+        return importWithCredential(source, password, catalog, workDir, targetDbFile, targetRawKey, cancelled,
+                allowOverwriteExistingTarget, hooks, explicitImportTaskId);
+    }
+
+    // P7 native restore uses mutable borrowed chars and an unpublished target.
+    // No overwrite, no production profile and no raw password String.
+    static ImportResult importBorrowedCredentialToIsolatedTarget(
+            InputStream source, char[] password, KanataM6PortableCatalog catalog, File workDir,
+            File targetDbFile, byte[] targetRawKey, AtomicBoolean cancelled) throws Exception {
+        return importWithCredential(source, password == null ? null : java.nio.CharBuffer.wrap(password),
+                catalog, workDir, targetDbFile, targetRawKey, cancelled, false, null, null);
+    }
+
+    private static ImportResult importWithCredential(
+            InputStream source,
+            CharSequence password,
+            KanataM6PortableCatalog catalog,
+            File workDir,
+            File targetDbFile,
+            byte[] targetRawKey,
+            AtomicBoolean cancelled,
+            boolean allowOverwriteExistingTarget,
+            ImportHooks hooks,
+            String explicitImportTaskId) throws Exception {
         String importTaskId = sanitizeImportTaskId(explicitImportTaskId);
         File targetAbs = targetDbFile.getAbsoluteFile();
         File targetParent = targetAbs.getParentFile();
@@ -988,7 +1012,7 @@ public final class KanataM6SchemeCImporter {
                     KanataM6PortableCrypto.ERR_IO_FAILED, "work-dir-mkdir");
         }
 
-        byte[] pwBytes = KanataM6PortableCrypto.encodeStrictPasswordUtf8(password);
+        byte[] pwBytes = KanataM6PortableCrypto.encodeStrictPasswordSequence(password);
         byte[] baseKek = new byte[KanataM6PortableCrypto.KEY_SIZE];
         byte[] wrapKey = null;
         byte[] bek = null;

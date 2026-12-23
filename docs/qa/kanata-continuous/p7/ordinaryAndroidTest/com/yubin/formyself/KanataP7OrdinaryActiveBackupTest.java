@@ -126,17 +126,16 @@ public final class KanataP7OrdinaryActiveBackupTest {
                 if (phase.equals("export")) {
                     assertFalse(backup.exists());
                     assertFalse(target.exists());
-                    var metrics = (KanataM6SchemeCExporter.ExportMetrics) session.backup((db, fence) -> {
-                        assertTrue(db.isReadOnly());
-                        guard(fence);
-                        return KanataM6SchemeCExporter.exportBorrowedReadOnlyToSpool(db, BACKUP_PASSWORD,
-                                catalog, dir, backup, new CancellationSignal(), cancelled,
-                                new KanataM6SchemeCExporter.SpoolHooks() {
-                                    @Override public void beforeKdf() throws IOException { guard(fence); }
-                                    @Override public void beforeSpoolWrite(long offset, byte[] bytes) throws IOException { guard(fence); }
-                                    @Override public void beforeAtomicCommit(File staged, File output) throws IOException { guard(fence); }
-                                });
-                    });
+                    char[] backupCredential = BACKUP_PASSWORD.toCharArray();
+                    KanataM6SchemeCExporter.ExportMetrics metrics;
+                    try {
+                        byte[] a = KanataM6PortableCrypto.encodeStrictPasswordUtf8(BACKUP_PASSWORD);
+                        byte[] b = KanataM6PortableCrypto.encodeStrictBorrowedPasswordUtf8(backupCredential);
+                        try { assertArrayEquals(a, b); }
+                        finally { Arrays.fill(a, (byte) 0); Arrays.fill(b, (byte) 0); }
+                        metrics = KanataP7OrdinaryPortableRehearsalCodec.export(context, assets, session,
+                                backupCredential, dir, backup, cancelled);
+                    } finally { Arrays.fill(backupCredential, '\0'); }
                     assertEquals("COMMITTED", metrics.commitState);
                     assertEquals(50, metrics.verifiers.size());
                     assertTrue(metrics.finalFileBytes > 0);
@@ -279,8 +278,11 @@ public final class KanataP7OrdinaryActiveBackupTest {
                 KanataDurableTxControl.MigratedRestoreDecoder decode = (source, target, key) -> {
                     File work = new File(dir, "native-restore-work");
                     assertTrue(work.mkdir());
-                    var decoded = KanataM6SchemeCImporter.importAndVerifyToIsolatedTarget(source, BACKUP_PASSWORD,
-                            catalog, work, target, key, cancelled);
+                    char[] backupCredential = BACKUP_PASSWORD.toCharArray();
+                    KanataM6SchemeCImporter.ImportResult decoded;
+                    try { decoded = KanataP7OrdinaryPortableRehearsalCodec.decode(context, assets, source,
+                            backupCredential, work, target, key, cancelled); }
+                    finally { Arrays.fill(backupCredential, '\0'); }
                     assertEquals(50, decoded.footerVerifiers.size());
                     assertEquals(exported.getString("transcript"), decoded.transcriptHex);
                     return decoded.transcriptHex;

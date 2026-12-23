@@ -155,7 +155,11 @@ android {
             androidTest.assets.srcDir kanataP7SendFixtureAssets
             androidTest.assets.srcDir kanataP7LegacyMigrationFixtureAssets
             androidTest.assets.srcDir kanataP7ReferenceFixture
-            androidTest.java.srcDir kanataP7ReferenceReader
+            // Build the shared synthetic portable codec into the disposable ordinary
+            // debug host only. The release variant is disabled by the gate above;
+            // ordinary production and other QA variants retain their current source sets.
+            debug.java.srcDir kanataP7ReferenceReader
+            debug.java.srcDir new File(kanataRepository, 'docs/qa/kanata-continuous/p7/ordinaryDebug/java')
             androidTest.java.srcDir new File(kanataRepository, 'docs/qa/kanata-continuous/p7/ordinaryAndroidTest')
         }
         if (kanataM5Synthetic.get()) {

@@ -242,6 +242,10 @@ public final class KanataM6PortableCrypto {
     }
 
     public static boolean isWellFormedUtf16(String s) {
+        return wellFormedUtf16(s);
+    }
+
+    private static boolean wellFormedUtf16(CharSequence s) {
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
             if (Character.isHighSurrogate(c)) {
@@ -257,8 +261,18 @@ public final class KanataM6PortableCrypto {
     }
 
     public static byte[] encodeStrictPasswordUtf8(String password) {
-        if (password == null || password.isEmpty() || password.length() > MAX_PASSWORD_CHARS
-                || !isWellFormedUtf16(password)) {
+        return encodeStrictPasswordSequence(password);
+    }
+
+    // Native worker borrows the caller's mutable characters. Do not construct
+    // an immutable password String; the existing UTF-8 and resource rules remain.
+    static byte[] encodeStrictBorrowedPasswordUtf8(char[] password) {
+        return encodeStrictPasswordSequence(password == null ? null : CharBuffer.wrap(password));
+    }
+
+    static byte[] encodeStrictPasswordSequence(CharSequence password) {
+        if (password == null || password.length() == 0 || password.length() > MAX_PASSWORD_CHARS
+                || !wellFormedUtf16(password)) {
             throw new PortableException(ERR_INVALID_PASSWORD_INPUT, "password");
         }
         try {
