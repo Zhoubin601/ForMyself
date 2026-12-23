@@ -1259,6 +1259,11 @@ public final class KanataDurableTxControl {
         String materialize() throws Exception;
     }
 
+    @FunctionalInterface
+    private interface BeforeGenesisHead {
+        void pin(ControlRecord genesis, String digest) throws Exception;
+    }
+
     /** Existing callers keep their original semantics and cannot register an enrollment callback. */
     public static AuthoritativeState initializeControlRoot(
             Context context,
@@ -1762,6 +1767,8 @@ public final class KanataDurableTxControl {
     private static final String ORDINARY_REHEARSAL_SUFFIX = "-ordinary-enrollment-rehearsal";
     private static final String ORDINARY_REHEARSAL_AUTH_FILE = "p7-ordinary-native-auth.v1";
     private static final String ORDINARY_REHEARSAL_REASON = "P7_ORDINARY_REHEARSAL_VETO";
+    private static final String ORDINARY_RESUME_INTENT_FILE = "ordinary-enrollment-resume.v1";
+    private static final String ORDINARY_RESUME_PURPOSE = "ordinary-enrollment-rehearsal-resume";
 
     private static byte[] ordinaryRehearsalAad(String installation, String generation) {
         return ("ForMyself/P7/OrdinaryEnrollmentRehearsal/v1\0" + installation + "\0" + generation)
@@ -1856,12 +1863,162 @@ public final class KanataDurableTxControl {
                     } finally { Arrays.fill(readback, (byte) 0); }
                     requireCurrent.run();
                     return sha256Hex(readBoundedFile(authFile, 2048));
+                }, (genesis, digest) -> {
+                    requireCurrent.run();
+                    File intent = new File(root, ORDINARY_RESUME_INTENT_FILE);
+                    if (lstatMode(intent) != 0) throw new IOException("P7_ORDINARY_REHEARSAL_RESUME_EXISTS");
+                    JSONObject body = new JSONObject().put("format", 1)
+                            .put("installation", genesis.installationId)
+                            .put("generation", genesis.activeGenerationId).put("recordDigest", digest)
+                            .put("authDigest", genesis.inputDigest)
+                            .put("lockDevice", rootLock.dev).put("lockInode", rootLock.ino)
+                            .put("markerDevice", marker.st_dev).put("markerInode", marker.st_ino);
+                    writeAtomicDurableVerified(intent, buildAuthenticatedEnvelope(keys, fence, hmac,
+                            genesis.installationId, ORDINARY_RESUME_PURPOSE, body), "ordinary-rehearsal-resume", fence);
+                    requireCurrent.run();
                 });
         requireCurrent.run();
         if (!state.initialized || !state.blocked || !ORDINARY_REHEARSAL_REASON.equals(state.reasonCode)
                 || state.headRecord == null || !registration.generationId.equals(state.headRecord.activeGenerationId))
             throw new IOException("P7_ORDINARY_REHEARSAL_OUTCOME");
         return state;
+    }
+
+    private record OrdinaryResumeClaim(InstallationRegistry install, ControlRecord record, String intentDigest,
+            P7CredentialFilePin database, P7CredentialFilePin envelope, P7CredentialFilePin auth) {
+        boolean same(OrdinaryResumeClaim other) {
+            return other != null && install.installationId.equals(other.install.installationId)
+                    && record.recordDigest.equals(other.record.recordDigest) && intentDigest.equals(other.intentDigest)
+                    && database.equals(other.database) && envelope.equals(other.envelope) && auth.equals(other.auth);
+        }
+    }
+
+    // A signed pointer to one exact immutable genesis, never a record-directory scan.
+    // The existing normal probe still refuses every missing HEAD.
+    private static OrdinaryResumeClaim readOrdinaryResumeClaimLocked(Context context, File root,
+            InstallationRegistry install, KeyBackend keys) throws Exception {
+        if (install == null || !"com.yubin.formyself".equals(install.packageName)
+                || !(defaultHmacAlias(context) + ORDINARY_REHEARSAL_SUFFIX).equals(install.hmacKeyAlias)
+                || !(defaultAeadAlias(context) + ORDINARY_REHEARSAL_SUFFIX).equals(install.aeadKeyAlias))
+            throw new IOException("P7_ORDINARY_RESUME_IDENTITY");
+        File intent = new File(root, ORDINARY_RESUME_INTENT_FILE);
+        File marker = new File(context.getNoBackupFilesDir(), KanataP7SettingsStorageRoute.ORDINARY_ENROLLMENT_INTENT);
+        var lock = Os.lstat(new File(root, LOCK_FILE_NAME).getPath());
+        var mark = Os.lstat(marker.getPath());
+        if (!OsConstants.S_ISREG(lstatMode(intent)) || !OsConstants.S_ISREG(mark.st_mode) || mark.st_nlink != 1
+                || !OsConstants.S_ISREG(lock.st_mode) || lock.st_nlink != 1)
+            throw new IOException("P7_ORDINARY_RESUME_FENCE");
+        byte[] bytes = readBoundedFile(intent, 4096);
+        var claim = verifyAuthenticatedEnvelopeBytes(bytes, keys, FaultInjector.NONE,
+                install.hmacKeyAlias, install.installationId, ORDINARY_RESUME_PURPOSE);
+        String digest = claim.getString("recordDigest"), generation = claim.getString("generation");
+        if (claim.length() != 9 || claim.getInt("format") != 1 || !install.installationId.equals(claim.getString("installation"))
+                || claim.getLong("lockDevice") != lock.st_dev || claim.getLong("lockInode") != lock.st_ino
+                || claim.getLong("markerDevice") != mark.st_dev || claim.getLong("markerInode") != mark.st_ino
+                || !digest.matches("[a-f0-9]{64}") || !claim.getString("authDigest").matches("[a-f0-9]{64}"))
+            throw new IOException("P7_ORDINARY_RESUME_POINTER");
+        File recordFile = new File(new File(root, RECORDS_DIR_NAME), digest + ".json");
+        if (!OsConstants.S_ISREG(lstatMode(recordFile))) throw new IOException("P7_ORDINARY_RESUME_RECORD");
+        byte[] rawRecord = readBoundedFile(recordFile, MAX_CONTROL_FILE_BYTES);
+        if (!digest.equals(sha256Hex(rawRecord))) throw new IOException("P7_ORDINARY_RESUME_RECORD");
+        var body = verifyAuthenticatedEnvelopeBytes(rawRecord, keys, FaultInjector.NONE, install.hmacKeyAlias,
+                install.installationId, "record");
+        var record = ControlRecord.fromCanonicalJson(body, digest);
+        var reg = record.previousGeneration;
+        if (!install.installationId.equals(record.installationId) || record.protocolVersion != PROTOCOL_VERSION
+                || record.sequence != 0L || record.epoch != 0L || !"genesis".equals(record.kind)
+                || !STATE_FINALIZED.equals(record.state) || !DIR_NONE.equals(record.decisionDirection)
+                || record.abortOnly || !record.cleanupPendingParticipants.isEmpty()
+                || reg == null || reg.absent || !generation.equals(reg.generationId)
+                || !generation.equals(record.activeGenerationId) || !claim.getString("authDigest").equals(record.inputDigest))
+            throw new IOException("P7_ORDINARY_RESUME_RECORD");
+        KanataP7FirstGenerationStage.verifySealedMaterial(root, reg);
+        File auth = new File(generationDir(root, generation), ORDINARY_REHEARSAL_AUTH_FILE);
+        if (!OsConstants.S_ISREG(lstatMode(auth))
+                || !KanataP7CredentialEpochRef.matchesEncryptedFrameDigest(record.inputDigest, readBoundedFile(auth, 2048), 2048))
+            throw new IOException("P7_ORDINARY_RESUME_AUTH");
+        return new OrdinaryResumeClaim(install, record, sha256Hex(bytes),
+                P7CredentialFilePin.capture(generationDbFile(root, generation)),
+                P7CredentialFilePin.capture(generationEnvelopeFile(root, generation)), P7CredentialFilePin.capture(auth));
+    }
+
+    private static OrdinaryResumeClaim observeOrdinaryMissingHeadLocked(Context context, File root,
+            StableControlLock lock, long sqliteEpoch, long writerEpoch, KeyBackend keys) throws Exception {
+        if (lock.fileLock == null || !lock.fileLock.isValid() || !isP7CredentialControlLockCurrent(root, lock)
+                || !KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
+                || !KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch)
+                || lstatMode(new File(root, HEAD_FILE_NAME)) != 0 || !inspectLegacyRestoreArtifacts(context).clean)
+            return null;
+        File data = context.getDataDir().getCanonicalFile();
+        KanataSqlitePlugin.requireOrdinaryFreshChatFiles(new File(data, "files"));
+        KanataSqlitePlugin.requireOrdinaryFreshPreferences(new File(new File(data, "shared_prefs"), "CapacitorStorage.xml"));
+        var state = probeLocked(context, root, keys, FaultInjector.NONE);
+        if (!state.blocked || !"TX_CONTROL_HEAD_MISSING".equals(state.reasonCode)
+                || state.installation == null || state.headRecord != null) return null;
+        return readOrdinaryResumeClaimLocked(context, root, state.installation, keys);
+    }
+
+    /** Explicit native authenticated resume only in the disposable ordinary rehearsal.
+     * Never guesses a record, installs a second generation, or clears the ordinary write veto.
+     */
+    static boolean resumeOrdinaryEnrollmentRehearsal(Context context, Context testAssets,
+            char[] password, long sqliteEpoch, long writerEpoch) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
+        File root = defaultControlRoot(context).getCanonicalFile();
+        var keys = AndroidKeyStoreBackend.INSTANCE;
+        OrdinaryResumeClaim claim;
+        JSONObject header;
+        byte[] verifier;
+        try (StableControlLock lock = acquireExistingControlLock(root)) {
+            claim = observeOrdinaryMissingHeadLocked(context, root, lock, sqliteEpoch, writerEpoch, keys);
+            if (claim == null) return false;
+            var reg = claim.record.previousGeneration;
+            header = KanataKeyEnvelope.readHeader(new android.util.AtomicFile(generationEnvelopeFile(root, reg.generationId)));
+            var scope = KanataP7EnrollmentAuthRecord.Scope.genesis(context.getPackageName(),
+                    claim.install.installationId, reg.generationId, reg.datasetIdentity, reg.envelopeSha256Hex);
+            verifier = readQaFreshVerifier(new File(generationDir(root, reg.generationId), ORDINARY_REHEARSAL_AUTH_FILE),
+                    claim.install.aeadKeyAlias, ordinaryRehearsalAad(claim.install.installationId, reg.generationId), keys, scope);
+        }
+        try {
+            if (!KanataP7PersistedAuthProbe.verifyValue(new String(verifier, StandardCharsets.US_ASCII), password))
+                return false;
+        } finally { Arrays.fill(verifier, (byte) 0); }
+        try (var key = KanataP7NativeReadOnlyOpenKey.deriveOutsideLock(password, header);
+             StableControlLock lock = acquireExistingControlLock(root)) {
+            if (!claim.same(observeOrdinaryMissingHeadLocked(context, root, lock, sqliteEpoch, writerEpoch, keys)))
+                return false;
+            var reg = claim.record.previousGeneration;
+            try (var db = key.openPinnedReadOnly(generationDbFile(root, reg.generationId));
+                 var row = db.rawQuery("SELECT user_id,data_version FROM dataset_metadata WHERE singleton=1", new Object[0]);
+                 var integrity = db.rawQuery("PRAGMA cipher_integrity_check", new Object[0]);
+                 var check = db.rawQuery("PRAGMA quick_check(1)", new Object[0])) {
+                if (!db.isReadOnly() || !row.moveToFirst() || !reg.datasetIdentity.equals(row.getString(0))
+                        || row.getLong(1) != 1L || row.moveToNext() || integrity.moveToFirst()
+                        || !check.moveToFirst() || !"ok".equals(check.getString(0)) || check.moveToNext()) return false;
+            }
+            if (!claim.same(observeOrdinaryMissingHeadLocked(context, root, lock, sqliteEpoch, writerEpoch, keys)))
+                return false;
+            FaultInjector finalFence = new FaultInjector() {
+                @Override public void beforeRename(String label) throws IOException {
+                    if ("head".equals(label)) {
+                        try {
+                            if (!claim.same(observeOrdinaryMissingHeadLocked(context, root, lock, sqliteEpoch, writerEpoch, keys)))
+                                throw new IOException("P7_ORDINARY_RESUME_FENCE_CHANGED");
+                        } catch (Exception refused) {
+                            throw new IOException("P7_ORDINARY_RESUME_FENCE_CHANGED", refused);
+                        }
+                    }
+                }
+            };
+            persistAuthoritativeHeadLocked(root, keys, finalFence, claim.install.hmacKeyAlias,
+                    claim.record, claim.record.recordDigest);
+            var after = probeLocked(context, root, keys, FaultInjector.NONE);
+            return after.blocked && ORDINARY_REHEARSAL_REASON.equals(after.reasonCode)
+                    && KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
+                    && KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch)
+                    && isP7CredentialControlLockCurrent(root, lock)
+                    && after.headRecord != null && claim.record.recordDigest.equals(after.headRecord.recordDigest);
+        }
     }
 
     // Deliberate read-only verification of the ordinary rehearsal. The normal authoritative
@@ -2184,6 +2341,14 @@ public final class KanataDurableTxControl {
             GenerationRegistration initialActiveGen,
             KeyBackend keyBackend,
             FaultInjector faults, BeforeGenesis beforeGenesis) throws TxControlException {
+        return initializeControlRootWithMaterial(context, controlRoot, hmacAlias, aeadAlias,
+                initialActiveGenerationId, initialActiveGen, keyBackend, faults, beforeGenesis, null);
+    }
+
+    private static AuthoritativeState initializeControlRootWithMaterial(
+            Context context, File controlRoot, String hmacAlias, String aeadAlias,
+            String initialActiveGenerationId, GenerationRegistration initialActiveGen, KeyBackend keyBackend,
+            FaultInjector faults, BeforeGenesis beforeGenesis, BeforeGenesisHead beforeHead) throws TxControlException {
         FaultInjector fi = faults != null ? faults : FaultInjector.NONE;
         KeyBackend kb = keyBackend != null ? keyBackend : AndroidKeyStoreBackend.INSTANCE;
         try (StableControlLock ignored = acquireControlLock(controlRoot)) {
@@ -2254,6 +2419,7 @@ public final class KanataDurableTxControl {
                     "");
 
             String genesisDigest = persistImmutableRecordLocked(controlRoot, kb, fi, hmacAlias, installationId, genesis);
+            if (beforeHead != null) beforeHead.pin(genesis, genesisDigest);
             persistAuthoritativeHeadLocked(controlRoot, kb, fi, hmacAlias, genesis, genesisDigest);
 
             return probeLocked(context, controlRoot, kb, fi);
@@ -2363,7 +2529,9 @@ public final class KanataDurableTxControl {
         FaultInjector fi = faults != null ? faults : FaultInjector.NONE;
         KeyBackend kb = keyBackend != null ? keyBackend : AndroidKeyStoreBackend.INSTANCE;
 
+        requireNoOrdinaryEnrollmentIntent(context);
         try (StableControlLock ignored = acquireControlLock(controlRoot)) {
+            requireNoOrdinaryEnrollmentIntent(context);
             AuthoritativeState current = probeLocked(context, controlRoot, kb, fi);
             if (!current.initialized || current.installation == null || current.headRecord == null) {
                 throw new TxControlException("TX_CONTROL_CORRUPT",
@@ -4131,6 +4299,9 @@ public final class KanataDurableTxControl {
                                 headRecord.inputDigest, readBoundedFile(frame, 2048), 2048))
                     throw new IOException("P7_ORDINARY_REHEARSAL_BINDING_INVALID");
                 KanataP7FirstGenerationStage.verifySealedMaterial(controlRoot, reg);
+                var resume = readOrdinaryResumeClaimLocked(context, controlRoot, installation, kb);
+                if (!headRecord.recordDigest.equals(resume.record.recordDigest))
+                    throw new IOException("P7_ORDINARY_REHEARSAL_RESUME_MISMATCH");
                 return new AuthoritativeState(true, true, "BLOCKED_ORDINARY_ENROLLMENT_REHEARSAL",
                         ORDINARY_REHEARSAL_REASON, installation, headRecord, legacy);
             } catch (Exception refused) {

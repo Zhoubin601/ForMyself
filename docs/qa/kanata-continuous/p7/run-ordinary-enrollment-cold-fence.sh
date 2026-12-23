@@ -61,4 +61,12 @@ for scenario in normal pre-head-interrupt; do
     run_case ordinaryPublicationRehearsalColdReadback "$results/publish-$scenario-cold.txt"
     cold_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: $cold_marker=\\([0-9][0-9]*\\)$/\\1/p" "$results/publish-$scenario-cold.txt")"
     [[ "$cold_pid" =~ ^[1-9][0-9]*$ && "$cold_pid" != "$publish_pid" ]]
+    if [[ "$scenario" == pre-head-interrupt ]]; then
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryPublicationAuthenticatedResumeVetoPid=$cold_pid" "$results/publish-$scenario-cold.txt"
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        run_case ordinaryPublicationResumedThirdProcessReadback "$results/publish-$scenario-resumed.txt" -e p7PriorFixturePid "$cold_pid"
+        resumed_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryPublicationResumedThirdReadbackPid=\([0-9][0-9]*\)$/\1/p' "$results/publish-$scenario-resumed.txt")"
+        [[ "$resumed_pid" =~ ^[1-9][0-9]*$ && "$resumed_pid" != "$cold_pid" && "$resumed_pid" != "$publish_pid" ]]
+    fi
 done
