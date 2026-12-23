@@ -3185,8 +3185,26 @@ public final class KanataDurableTxControl {
                 throw new IOException("P7_ROTATED_SESSION_REVOKED");
         }
 
+        // Only a signed disposable native session can borrow this read-only connection.
+        // The raw key stays on the owning worker; no path/key is handed to the codec.
+        interface BackupRead {
+            Object export(net.zetetic.database.sqlcipher.SQLiteDatabase db,
+                          KanataP7NativeTurnWrite.Guard guard) throws Exception;
+        }
+
+        Object backup(BackupRead exporter) throws Exception {
+            if (exporter == null) throw new IOException("P7_ROTATED_BACKUP_REQUIRED");
+            return executePinned(null, null, exporter);
+        }
+
         Object execute(KanataP7NativeChatCommand.Request read, KanataP7NativeTurnWrite.Turn turn) throws Exception {
-            if (closed || Thread.currentThread() != worker || (read == null) == (turn == null))
+            return executePinned(read, turn, null);
+        }
+
+        private Object executePinned(KanataP7NativeChatCommand.Request read, KanataP7NativeTurnWrite.Turn turn,
+                                     BackupRead exporter) throws Exception {
+            if (closed || Thread.currentThread() != worker
+                    || (read == null ? 0 : 1) + (turn == null ? 0 : 1) + (exporter == null ? 0 : 1) != 1)
                 throw new IOException("P7_ROTATED_SESSION_REVOKED");
             try (var lock = acquireExistingControlLock(root)) {
                 current(lock);
@@ -3230,8 +3248,17 @@ public final class KanataDurableTxControl {
                             throw new IOException("P7_ROTATED_SESSION_REVOKED");
                     };
                     guard.check();
-                    if (!writing) { result = KanataP7NativeConversationQuery.read(db, catalog, read); guard.check(); }
-                    else {
+                    if (exporter != null) {
+                        String sourceDigest = sha256FileHex(file);
+                        result = exporter.export(db, guard);
+                        guard.check();
+                        if (db.inTransaction() || !dbPin.equals(P7CredentialFilePin.capture(file))
+                                || !sourceDigest.equals(sha256FileHex(file)))
+                            throw new IOException("P7_ROTATED_BACKUP_SOURCE_CHANGED");
+                    } else if (!writing) {
+                        result = KanataP7NativeConversationQuery.read(db, catalog, read);
+                        guard.check();
+                    } else {
                         try (var mode = db.rawQuery("PRAGMA journal_mode", new Object[0])) {
                             if (!mode.moveToFirst() || !"delete".equalsIgnoreCase(mode.getString(0)) || mode.moveToNext())
                                 throw new IOException("P7_ROTATED_SESSION_JOURNAL");

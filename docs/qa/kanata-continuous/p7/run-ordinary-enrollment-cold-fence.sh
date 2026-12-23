@@ -197,4 +197,17 @@ fi
         [[ "$resumed_pid" =~ ^[1-9][0-9]*$ && "$resumed_pid" != "$prior_pid" ]]
         prior_pid="$resumed_pid"
     done
+    for backup_phase in export import cold; do
+        case "$backup_phase" in
+            export) marker=ordinaryActiveBackupExportPid ;;
+            import) marker=ordinaryActiveBackupImportPid ;;
+            cold) marker=ordinaryActiveBackupColdPid ;;
+        esac
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        klass=com.yubin.formyself.KanataP7OrdinaryActiveBackupTest run_case ordinaryActiveBackupRoundTrip "$results/legacy-rotated-backup-$scenario-$backup_phase.txt" -e p7PriorFixturePid "$prior_pid" -e p7MigratedRotationRollback "$rollback" -e p7ActiveBackupPhase "$backup_phase"
+        backup_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: $marker=\\([0-9][0-9]*\\)$/\\1/p" "$results/legacy-rotated-backup-$scenario-$backup_phase.txt")"
+        [[ "$backup_pid" =~ ^[1-9][0-9]*$ && "$backup_pid" != "$prior_pid" ]]
+        prior_pid="$backup_pid"
+    done
 done

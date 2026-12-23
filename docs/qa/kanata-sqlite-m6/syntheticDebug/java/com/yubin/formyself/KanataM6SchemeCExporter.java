@@ -1181,6 +1181,29 @@ public final class KanataM6SchemeCExporter {
             AtomicBoolean cancelled,
             SpoolHooks hooks,
             String explicitTaskId) throws Exception {
+        return exportFromSnapshot(() -> KanataM6SnapshotOwner.acquirePinnedSnapshot(
+                dbPath, rawSqlCipherKey, writeGate, catalog, cancelSignal, cancelled, true),
+                password, catalog, spoolDir, finalTargetFile, explicitMaterial, cancelSignal, cancelled, hooks, explicitTaskId);
+    }
+
+    // Synthetic profile only: reuse the exact streaming exporter without ever
+    // requesting the live database key from its native session.
+    static ExportMetrics exportBorrowedReadOnlyToSpool(SQLiteDatabase db, String password,
+            KanataM6PortableCatalog catalog, File spoolDir, File finalTargetFile,
+            CancellationSignal cancelSignal, AtomicBoolean cancelled, SpoolHooks hooks) throws Exception {
+        return exportFromSnapshot(() -> KanataM6SnapshotOwner.pinBorrowedReadOnly(
+                db, catalog, cancelSignal, cancelled), password, catalog, spoolDir, finalTargetFile,
+                null, cancelSignal, cancelled, hooks, null);
+    }
+
+    private interface SnapshotSource {
+        KanataM6SnapshotOwner.PinnedSnapshot acquire() throws Exception;
+    }
+
+    private static ExportMetrics exportFromSnapshot(SnapshotSource source, String password,
+            KanataM6PortableCatalog catalog, File spoolDir, File finalTargetFile,
+            ExportMaterial explicitMaterial, CancellationSignal cancelSignal, AtomicBoolean cancelled,
+            SpoolHooks hooks, String explicitTaskId) throws Exception {
         long tTotalStart = SystemClock.elapsedRealtimeNanos();
         String taskId = sanitizeTaskId(explicitTaskId);
         ExportMetrics m = new ExportMetrics();
@@ -1283,8 +1306,7 @@ public final class KanataM6SchemeCExporter {
             outPlain = new byte[KanataM6PortableCrypto.FRAME_LIMIT];
             if (hooks != null) hooks.onSensitiveBufferAllocated("outPlain", outPlain);
 
-            try (KanataM6SnapshotOwner.PinnedSnapshot snap = KanataM6SnapshotOwner.acquirePinnedSnapshot(
-                    dbPath, rawSqlCipherKey, writeGate, catalog, cancelSignal, cancelled, true)) {
+            try (KanataM6SnapshotOwner.PinnedSnapshot snap = source.acquire()) {
                 m.freezeDrainMs = snap.freezeDrainNs / 1_000_000L;
                 m.snapshotPinMs = snap.snapshotPinNs / 1_000_000L;
                 m.writeBlockMs = snap.writeBlockNs / 1_000_000L;

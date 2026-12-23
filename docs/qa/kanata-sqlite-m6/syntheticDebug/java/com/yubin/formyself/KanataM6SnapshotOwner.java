@@ -130,6 +130,7 @@ public final class KanataM6SnapshotOwner {
         public final long writeBlockNs;
         public final long snapshotPinNs;
         private boolean closed = false;
+        private final boolean ownsConnection;
 
         PinnedSnapshot(
                 SQLiteDatabase roDb,
@@ -137,6 +138,12 @@ public final class KanataM6SnapshotOwner {
                 long freezeDrainNs,
                 long writeBlockNs,
                 long snapshotPinNs) {
+            this(roDb, leaseEpoch, freezeDrainNs, writeBlockNs, snapshotPinNs, true);
+        }
+
+        private PinnedSnapshot(SQLiteDatabase roDb, long leaseEpoch, long freezeDrainNs,
+                               long writeBlockNs, long snapshotPinNs, boolean ownsConnection) {
+            this.ownsConnection = ownsConnection;
             this.roDb = roDb;
             this.leaseEpoch = leaseEpoch;
             this.freezeDrainNs = freezeDrainNs;
@@ -153,7 +160,7 @@ public final class KanataM6SnapshotOwner {
                     roDb.endTransaction();
                 }
             } finally {
-                roDb.close();
+                if (ownsConnection) roDb.close();
             }
         }
     }
@@ -181,30 +188,7 @@ public final class KanataM6SnapshotOwner {
             roDb.rawExecSQL("PRAGMA busy_timeout=5000");
 
             KanataM6SqlCipherSessionProbe.beginDeferredTransaction(roDb, true, cancelSignal);
-            // First SELECT inside DEFERRED transaction pins the exact WAL snapshot view!
-            int userVersion = Integer.parseInt(scalar(roDb, "PRAGMA user_version"));
-            int appId = Integer.parseInt(scalar(roDb, "PRAGMA application_id"));
-            if (userVersion != KanataM6PortableCatalog.SCHEMA_VERSION) {
-                throw new KanataM6PortableCrypto.PortableException(
-                        KanataM6PortableCrypto.ERR_UNSUPPORTED_FORMAT, "source-schema-version:" + userVersion);
-            }
-            if (appId != KanataM6PortableCatalog.APPLICATION_ID) {
-                throw new KanataM6PortableCrypto.PortableException(
-                        KanataM6PortableCrypto.ERR_UNSUPPORTED_FORMAT, "source-app-id:" + appId);
-            }
-
-            // Verify expected Schema 005 tables exist in sqlite_schema within the same snapshot
-            int expectedTableCount = catalog.allTables.size();
-            int actualTables = Integer.parseInt(scalar(roDb,
-                    "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'"));
-            if (actualTables != expectedTableCount) {
-                throw new KanataM6PortableCrypto.PortableException(
-                        KanataM6PortableCrypto.ERR_INVALID_LOGICAL,
-                        "schema-table-count:" + actualTables + "!=" + expectedTableCount);
-            }
-
-            // Verify Schema 005 ordinal completeness (no missing/gapped ordinals; never auto-repair)
-            verifySchema005Ordinals(roDb);
+            verifySnapshotCatalog(roDb, catalog);
 
             long tPinnedNs = SystemClock.elapsedRealtimeNanos();
             if (gate != null && releaseGateAfterPin) {
@@ -231,6 +215,55 @@ public final class KanataM6SnapshotOwner {
                 }
             }
         }
+    }
+
+    // Borrow an already authenticated, read-only connection. The native
+    // session retains its ownership and admission/control lock throughout.
+    static PinnedSnapshot pinBorrowedReadOnly(SQLiteDatabase db, KanataM6PortableCatalog catalog,
+            CancellationSignal signal, AtomicBoolean cancelled) throws Exception {
+        if (db == null || !db.isOpen() || !db.isReadOnly() || db.inTransaction())
+            throw new IllegalArgumentException("borrowed read-only connection required");
+        long start = SystemClock.elapsedRealtimeNanos();
+        boolean handedOff = false;
+        boolean began = false;
+        try {
+            KanataM6PortableCrypto.checkCancelled(cancelled);
+            KanataM6SqlCipherSessionProbe.beginDeferredTransaction(db, true, signal);
+            began = true;
+            verifySnapshotCatalog(db, catalog);
+            handedOff = true;
+            return new PinnedSnapshot(db, 0L, 0L, 0L, SystemClock.elapsedRealtimeNanos() - start, false);
+        } finally {
+            if (!handedOff && began && db.inTransaction()) db.endTransaction();
+        }
+    }
+
+    private static void verifySnapshotCatalog(SQLiteDatabase roDb, KanataM6PortableCatalog catalog) {
+        // First SELECT inside DEFERRED transaction pins the exact WAL snapshot view!
+        int userVersion = Integer.parseInt(scalar(roDb, "PRAGMA user_version"));
+        int appId = Integer.parseInt(scalar(roDb, "PRAGMA application_id"));
+        if (userVersion != KanataM6PortableCatalog.SCHEMA_VERSION) {
+            throw new KanataM6PortableCrypto.PortableException(
+                    KanataM6PortableCrypto.ERR_UNSUPPORTED_FORMAT, "source-schema-version:" + userVersion);
+        }
+        if (appId != KanataM6PortableCatalog.APPLICATION_ID) {
+            throw new KanataM6PortableCrypto.PortableException(
+                    KanataM6PortableCrypto.ERR_UNSUPPORTED_FORMAT, "source-app-id:" + appId);
+        }
+
+        // Verify expected Schema 005 tables exist in sqlite_schema within the same snapshot
+        int expectedTableCount = catalog.allTables.size();
+        int actualTables = Integer.parseInt(scalar(roDb,
+                "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'"));
+        if (actualTables != expectedTableCount) {
+            throw new KanataM6PortableCrypto.PortableException(
+                    KanataM6PortableCrypto.ERR_INVALID_LOGICAL,
+                    "schema-table-count:" + actualTables + "!=" + expectedTableCount);
+        }
+
+        // Verify Schema 005 ordinal completeness (no missing/gapped ordinals; never auto-repair)
+        verifySchema005Ordinals(roDb);
+
     }
 
     public static void verifySchema005Ordinals(SQLiteDatabase roDb) {

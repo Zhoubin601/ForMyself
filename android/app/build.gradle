@@ -36,7 +36,7 @@ if (kanataP7Synthetic.get()) {
 // Reuse only the reference reader implementation in the isolated P7 TEST APK.
 def kanataP7ReferenceReader = layout.buildDirectory.dir('generated/kanataP7ReferenceReader/androidTestJava')
 def kanataP7ReferenceFixture = layout.buildDirectory.dir('generated/kanataP7ReferenceReader/androidTestAssets')
-if (kanataP7Synthetic.get()) {
+if (kanataP7Synthetic.get() || kanataOrdinaryEnrollmentRehearsal.get()) {
     tasks.register('copyKanataP7ReferenceReader', Sync) {
         from(new File(kanataRepository, 'docs/qa/kanata-sqlite-m6/syntheticDebug/java')) {
             include 'com/yubin/formyself/KanataM6StagingRestoreEngine.java',
@@ -152,6 +152,9 @@ android {
             androidTest.assets.srcDir kanataP7BootstrapAssets
             androidTest.assets.srcDir kanataP7SendFixtureAssets
             androidTest.assets.srcDir kanataP7LegacyMigrationFixtureAssets
+            androidTest.assets.srcDir kanataP7ReferenceFixture
+            androidTest.java.srcDir kanataP7ReferenceReader
+            androidTest.java.srcDir new File(kanataRepository, 'docs/qa/kanata-continuous/p7/ordinaryAndroidTest')
         }
         if (kanataM5Synthetic.get()) {
             androidTest.java.srcDir new File(kanataRepository, 'docs/qa/kanata-sqlite-m5/androidTest')
@@ -212,7 +215,8 @@ if (kanataP7Synthetic.get()) tasks.named('preBuild').configure {
     dependsOn(tasks.named('packageKanataP7PortableCatalog'))
 }
 if (kanataOrdinaryEnrollmentRehearsal.get()) tasks.named('preBuild').configure {
-    dependsOn(tasks.named('generateKanataP7SendFixture'), tasks.named('generateKanataP7LegacyMigrationFixture'))
+    dependsOn(tasks.named('generateKanataP7SendFixture'), tasks.named('generateKanataP7LegacyMigrationFixture'),
+        tasks.named('copyKanataP7ReferenceReader'), tasks.named('copyKanataP7ReferenceFixture'))
 }
 if (kanataP7Synthetic.get()) tasks.named('preBuild').configure {
     dependsOn(tasks.named('generateKanataP7SendFixture'), tasks.named('copyKanataP7ReferenceReader'),
