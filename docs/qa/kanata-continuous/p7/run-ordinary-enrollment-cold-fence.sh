@@ -114,3 +114,10 @@ adb shell am force-stop "$app"
 run_case legacySealedCandidateReopensAfterProcessDeath "$results/legacy-native-migration-cold.txt" -e p7PriorFixturePid "$migration_pid"
 candidate_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeLegacyCandidateColdReadbackPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-native-migration-cold.txt")"
 [[ "$candidate_pid" =~ ^[1-9][0-9]*$ && "$candidate_pid" != "$migration_pid" ]]
+
+grep -Fxq "INSTRUMENTATION_STATUS: ordinaryNativeLegacyPublicationPid=$candidate_pid" "$results/legacy-native-migration-cold.txt"
+adb shell am force-stop "$app.test"
+adb shell am force-stop "$app"
+run_case legacyPublishedMigrationColdReadback "$results/legacy-native-publication-cold.txt" -e p7PriorFixturePid "$candidate_pid"
+published_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeLegacyPublishedColdReadbackPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-native-publication-cold.txt")"
+[[ "$published_pid" =~ ^[1-9][0-9]*$ && "$published_pid" != "$candidate_pid" && "$published_pid" != "$migration_pid" ]]

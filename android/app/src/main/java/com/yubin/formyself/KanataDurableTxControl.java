@@ -1891,6 +1891,218 @@ public final class KanataDurableTxControl {
         return state;
     }
 
+    // Distinct signed disposable migration lane. Never treated as fresh enrollment,
+    // native QA authority or a release-granted production route.
+    private static final String LEGACY_MIGRATION_SUFFIX = "-ordinary-legacy-migration-rehearsal";
+    private static final String LEGACY_MIGRATION_PROOF = "ordinary-legacy-migration-proof.v1";
+    private static final String LEGACY_MIGRATION_AUTH = "p7-ordinary-legacy-native-auth.v1";
+    private static final String LEGACY_MIGRATION_PURPOSE = "ordinary-legacy-migration-rehearsal";
+    private static final String LEGACY_MIGRATION_REASON = "P7_ORDINARY_LEGACY_MIGRATION_VETO";
+
+    private static byte[] legacyMigrationAad(String installation, String generation) {
+        return ("ForMyself/P7/OrdinaryLegacyMigrationRehearsal/v1\0" + installation + "\0" + generation)
+                .getBytes(StandardCharsets.US_ASCII);
+    }
+    private static boolean legacyMigrationAlias(Context context, InstallationRegistry installation) {
+        return (defaultHmacAlias(context) + LEGACY_MIGRATION_SUFFIX).equals(installation.hmacKeyAlias)
+                || (defaultAeadAlias(context) + LEGACY_MIGRATION_SUFFIX).equals(installation.aeadKeyAlias);
+    }
+    private static void requireMigrationFence(Context context, File root, StableControlLock lock,
+            long sqliteEpoch, long writerEpoch, String verifier, Runnable current) throws Exception {
+        current.run();
+        var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
+        if (lock.fileLock == null || !lock.fileLock.isValid() || !isP7CredentialControlLockCurrent(root, lock)
+                || !KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
+                || !KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch)
+                || !verifier.equals(KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll()))
+                || !inspectLegacyRestoreArtifacts(context).clean) throw new IOException("P7_LEGACY_MIGRATION_FENCE");
+    }
+
+    /** First authenticated migration HEAD on the *actual* ordinary root, in a
+     * signed disposable test only. Retain the old source and the sealed candidate.
+     * The permanent pre-release marker and dedicated key aliases veto all ordinary writes. */
+    static AuthoritativeState publishOrdinaryLegacyMigrationRehearsal(Context context, Context testAssets,
+            StableControlLock lock, long sqliteEpoch, long writerEpoch,
+            KanataP7LegacyMigrationCandidate.Claim candidate, String verifier, Runnable current,
+            boolean interruptBeforeHead) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
+        File root = defaultControlRoot(context).getCanonicalFile();
+        File noBackup = context.getNoBackupFilesDir().getCanonicalFile();
+        requireMigrationFence(context, root, lock, sqliteEpoch, writerEpoch, verifier, current);
+        if (candidate == null || !candidate.authDigest.equals(KanataP7LegacyMigrationCandidate.authDigest(verifier))
+                || !onlyVerifiedP7QaUninitializedRootEntries(root)
+                || lstatMode(new File(noBackup, KanataSqlitePlugin.FALLBACK_ROOT_NAME)) != 0
+                || KanataP7SettingsStorageRoute.hasUnfinishedEnrollment(noBackup))
+            throw new IOException("P7_LEGACY_MIGRATION_PREFLIGHT");
+        candidate.recheck(context, lock, current);
+        // The source stays intact, but no legacy write can be admitted during/after this rehearsal.
+        persistP7EnrollmentIntentSentinel(noBackup);
+        File sentinel = new File(noBackup, KanataP7SettingsStorageRoute.ORDINARY_ENROLLMENT_INTENT);
+        StructStat marker = Os.lstat(sentinel.getPath());
+        String hmac = defaultHmacAlias(context) + LEGACY_MIGRATION_SUFFIX;
+        String aead = defaultAeadAlias(context) + LEGACY_MIGRATION_SUFFIX;
+        var keys = AndroidKeyStoreBackend.INSTANCE;
+        var registration = candidate.registration;
+        LockedWork<Void> requires = () -> {
+            requireMigrationFence(context, root, lock, sqliteEpoch, writerEpoch, verifier, current);
+            var now = Os.lstat(sentinel.getPath());
+            if (!OsConstants.S_ISREG(now.st_mode) || now.st_nlink != 1
+                    || now.st_dev != marker.st_dev || now.st_ino != marker.st_ino)
+                throw new IOException("P7_LEGACY_MIGRATION_MARKER");
+            candidate.recheck(context, lock, current);
+            return null;
+        };
+        FaultInjector fence = new FaultInjector() {
+            @Override public void beforeRename(String label) throws IOException {
+                if ("installation".equals(label) || "record".equals(label) || "head".equals(label)
+                        || "p7-legacy-migration-auth".equals(label) || "p7-legacy-migration-proof".equals(label)) {
+                    try { requires.run(); }
+                    catch (Exception refused) { throw new IOException("P7_LEGACY_MIGRATION_FENCE", refused); }
+                    if ("head".equals(label) && interruptBeforeHead) throw new IOException("P7_LEGACY_MIGRATION_PRE_HEAD");
+                }
+            }
+        };
+        requires.run();
+        var outcome = initializeControlRootWithMaterial(context, root, hmac, aead,
+                registration.generationId, registration, keys, fence, () -> {
+            requires.run();
+            var pending = probeLocked(context, root, keys, FaultInjector.NONE);
+            if (!pending.blocked || !"TX_CONTROL_HEAD_MISSING".equals(pending.reasonCode)
+                    || pending.installation == null || !hmac.equals(pending.installation.hmacKeyAlias)
+                    || !aead.equals(pending.installation.aeadKeyAlias))
+                throw new IOException("P7_LEGACY_MIGRATION_PRE_HEAD");
+            File destination = generationDir(root, registration.generationId);
+            if (lstatMode(destination) != 0 || !OsConstants.S_ISDIR(lstatMode(destination.getParentFile())))
+                throw new IOException("P7_LEGACY_MIGRATION_TARGET_EXISTS");
+            java.nio.file.Files.createDirectory(destination.toPath());
+            java.nio.file.Files.copy(generationDbFile(candidate.candidate, registration.generationId).toPath(),
+                    generationDbFile(root, registration.generationId).toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            java.nio.file.Files.copy(generationEnvelopeFile(candidate.candidate, registration.generationId).toPath(),
+                    generationEnvelopeFile(root, registration.generationId).toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            sealGenerationDirectory(root, registration, fence);
+            KanataP7FirstGenerationStage.verifySealedMaterial(root, registration);
+            var scope = KanataP7EnrollmentAuthRecord.Scope.genesis(context.getPackageName(),
+                    pending.installation.installationId, registration.generationId, registration.datasetIdentity,
+                    registration.envelopeSha256Hex);
+            byte[] original = verifier.getBytes(StandardCharsets.US_ASCII);
+            byte[] material = KanataP7EnrollmentAuthRecord.encode(scope, original);
+            byte[] aad = legacyMigrationAad(pending.installation.installationId, registration.generationId);
+            EncryptedPayload encrypted;
+            try { encrypted = keys.aeadEncrypt(aead, material, aad); }
+            finally { Arrays.fill(material, (byte) 0); Arrays.fill(original, (byte) 0); }
+            File auth = new File(destination, LEGACY_MIGRATION_AUTH);
+            if (lstatMode(auth) != 0) throw new IOException("P7_LEGACY_MIGRATION_AUTH_EXISTS");
+            JSONObject frame = new JSONObject().put("iv", Base64.encodeToString(encrypted.iv, Base64.NO_WRAP))
+                    .put("ciphertext", Base64.encodeToString(encrypted.ciphertext, Base64.NO_WRAP));
+            writeAtomicDurableVerified(auth, frame.toString().getBytes(StandardCharsets.US_ASCII), "p7-legacy-migration-auth", fence);
+            byte[] reread = readQaFreshVerifier(auth, aead, aad, keys, scope);
+            try {
+                if (!candidate.authDigest.equals(KanataP7LegacyMigrationCandidate.authDigest(new String(reread, StandardCharsets.US_ASCII))))
+                    throw new IOException("P7_LEGACY_MIGRATION_AUTH_CHANGED");
+            } finally { Arrays.fill(reread, (byte) 0); }
+            requires.run();
+            return sha256Hex(readBoundedFile(auth, 2048));
+        }, (genesis, digest) -> {
+            requires.run();
+            File proof = new File(root, LEGACY_MIGRATION_PROOF);
+            if (lstatMode(proof) != 0) throw new IOException("P7_LEGACY_MIGRATION_PROOF_EXISTS");
+            var body = new JSONObject().put("format", 1).put("installation", genesis.installationId)
+                    .put("generation", genesis.activeGenerationId).put("recordDigest", digest)
+                    .put("authFrameDigest", genesis.inputDigest).put("authDigest", candidate.authDigest)
+                    .put("receiptDigest", candidate.receiptDigest).put("primaryFingerprint", candidate.primaryFingerprint)
+                    .put("migrationFingerprint", candidate.migrationFingerprint)
+                    .put("lockDevice", lock.dev).put("lockInode", lock.ino)
+                    .put("markerDevice", marker.st_dev).put("markerInode", marker.st_ino);
+            writeAtomicDurableVerified(proof, buildAuthenticatedEnvelope(keys, fence, hmac,
+                    genesis.installationId, LEGACY_MIGRATION_PURPOSE, body), "p7-legacy-migration-proof", fence);
+            requires.run();
+        });
+        requires.run();
+        if (!outcome.initialized || !outcome.blocked || !LEGACY_MIGRATION_REASON.equals(outcome.reasonCode)
+                || outcome.headRecord == null || !registration.generationId.equals(outcome.headRecord.activeGenerationId))
+            throw new IOException("P7_LEGACY_MIGRATION_OUTCOME");
+        return outcome;
+    }
+
+    private static JSONObject verifyLegacyMigrationProofLocked(Context context, File root,
+            InstallationRegistry install, ControlRecord head, KeyBackend keys) throws Exception {
+        if (install == null || head == null || !BuildConfig.DEBUG || BuildConfig.KANATA_P7_SYNTHETIC
+                || BuildConfig.KANATA_M2_SYNTHETIC || !"com.yubin.formyself".equals(context.getPackageName())
+                || !root.getCanonicalFile().equals(defaultControlRoot(context).getCanonicalFile())
+                || !(defaultHmacAlias(context) + LEGACY_MIGRATION_SUFFIX).equals(install.hmacKeyAlias)
+                || !(defaultAeadAlias(context) + LEGACY_MIGRATION_SUFFIX).equals(install.aeadKeyAlias)
+                || head.sequence != 0 || head.epoch != 0 || !"genesis".equals(head.kind)
+                || !STATE_FINALIZED.equals(head.state) || !DIR_NONE.equals(head.decisionDirection))
+            throw new IOException("P7_LEGACY_MIGRATION_IDENTITY");
+        var reg = head.previousGeneration;
+        if (reg == null || reg.absent || !reg.generationId.equals(head.activeGenerationId))
+            throw new IOException("P7_LEGACY_MIGRATION_REGISTRATION");
+        File marker = new File(context.getNoBackupFilesDir(), KanataP7SettingsStorageRoute.ORDINARY_ENROLLMENT_INTENT);
+        var mark = Os.lstat(marker.getPath());
+        var lock = Os.lstat(new File(root, LOCK_FILE_NAME).getPath());
+        if (!OsConstants.S_ISREG(mark.st_mode) || mark.st_nlink != 1 || !OsConstants.S_ISREG(lock.st_mode) || lock.st_nlink != 1)
+            throw new IOException("P7_LEGACY_MIGRATION_MARKER");
+        File proof = new File(root, LEGACY_MIGRATION_PROOF);
+        if (!OsConstants.S_ISREG(lstatMode(proof))) throw new IOException("P7_LEGACY_MIGRATION_PROOF_MISSING");
+        JSONObject body = verifyAuthenticatedEnvelopeBytes(readBoundedFile(proof, 4096), keys, FaultInjector.NONE,
+                install.hmacKeyAlias, install.installationId, LEGACY_MIGRATION_PURPOSE);
+        if (body.length() != 13 || body.getInt("format") != 1 || !install.installationId.equals(body.getString("installation"))
+                || !head.activeGenerationId.equals(body.getString("generation")) || !head.recordDigest.equals(body.getString("recordDigest"))
+                || !head.inputDigest.equals(body.getString("authFrameDigest")) || lock.st_dev != body.getLong("lockDevice")
+                || lock.st_ino != body.getLong("lockInode") || mark.st_dev != body.getLong("markerDevice")
+                || mark.st_ino != body.getLong("markerInode"))
+            throw new IOException("P7_LEGACY_MIGRATION_PROOF_CHANGED");
+        for (String field : new String[] {"authFrameDigest", "authDigest", "receiptDigest", "primaryFingerprint", "migrationFingerprint"})
+            if (!body.getString(field).matches("[a-f0-9]{64}")) throw new IOException("P7_LEGACY_MIGRATION_PROOF_CHANGED");
+        KanataP7FirstGenerationStage.verifySealedMaterial(root, reg);
+        File auth = new File(generationDir(root, reg.generationId), LEGACY_MIGRATION_AUTH);
+        if (!OsConstants.S_ISREG(lstatMode(auth))
+                || !KanataP7CredentialEpochRef.matchesEncryptedFrameDigest(head.inputDigest, readBoundedFile(auth, 2048), 2048))
+            throw new IOException("P7_LEGACY_MIGRATION_AUTH_CHANGED");
+        File receipt = new File(KanataP7LegacyMigrationCandidate.root(context), "candidate-receipt.json");
+        if (!OsConstants.S_ISREG(lstatMode(receipt)) || !body.getString("receiptDigest").equals(sha256Hex(readBoundedFile(receipt, 64 * 1024))))
+            throw new IOException("P7_LEGACY_MIGRATION_RECEIPT_CHANGED");
+        return body;
+    }
+
+    /** Independent native Auth and actual DB readback of the migration HEAD, with
+     * exact retained source proof. This returns no writer or production authority. */
+    static void verifyPublishedOrdinaryLegacyMigrationRehearsal(Context context, Context testAssets,
+            StableControlLock lock, long sqliteEpoch, long writerEpoch,
+            KanataP7LegacyMigrationCandidate.Claim candidate, String verifier, char[] password, byte[] kek,
+            Runnable current) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
+        File root = defaultControlRoot(context).getCanonicalFile();
+        requireMigrationFence(context, root, lock, sqliteEpoch, writerEpoch, verifier, current);
+        if (candidate == null || !KanataP7PersistedAuthProbe.verifyValue(verifier, password))
+            throw new IOException("P7_LEGACY_MIGRATION_AUTH_REFUSED");
+        var keys = AndroidKeyStoreBackend.INSTANCE;
+        var state = probeLocked(context, root, keys, FaultInjector.NONE);
+        if (!state.blocked || !LEGACY_MIGRATION_REASON.equals(state.reasonCode)) throw new IOException("P7_LEGACY_MIGRATION_OUTCOME");
+        var head = state.headRecord;
+        var proof = verifyLegacyMigrationProofLocked(context, root, state.installation, head, keys);
+        if (!candidate.registration.toJson().toString().equals(head.previousGeneration.toJson().toString())
+                || !candidate.authDigest.equals(proof.getString("authDigest"))
+                || !candidate.receiptDigest.equals(proof.getString("receiptDigest"))
+                || !candidate.primaryFingerprint.equals(proof.getString("primaryFingerprint"))
+                || !candidate.migrationFingerprint.equals(proof.getString("migrationFingerprint")))
+            throw new IOException("P7_LEGACY_MIGRATION_BINDING_CHANGED");
+        var scope = KanataP7EnrollmentAuthRecord.Scope.genesis(context.getPackageName(),
+                state.installation.installationId, candidate.registration.generationId, candidate.registration.datasetIdentity,
+                candidate.registration.envelopeSha256Hex);
+        byte[] read = readQaFreshVerifier(new File(generationDir(root, candidate.registration.generationId), LEGACY_MIGRATION_AUTH),
+                state.installation.aeadKeyAlias, legacyMigrationAad(state.installation.installationId, candidate.registration.generationId),
+                keys, scope);
+        try {
+            String actual = new String(read, StandardCharsets.US_ASCII);
+            if (!actual.equals(verifier) || !candidate.authDigest.equals(KanataP7LegacyMigrationCandidate.authDigest(actual)))
+                throw new IOException("P7_LEGACY_MIGRATION_AUTH_CHANGED");
+        } finally { Arrays.fill(read, (byte) 0); }
+        candidate.verifyPublishedDatabase(context, root, lock, kek, current);
+        requireMigrationFence(context, root, lock, sqliteEpoch, writerEpoch, verifier, current);
+        verifyLegacyMigrationProofLocked(context, root, state.installation, head, keys);
+    }
+
     private record OrdinaryResumeClaim(InstallationRegistry install, ControlRecord record, String intentDigest,
             P7CredentialFilePin database, P7CredentialFilePin envelope, P7CredentialFilePin auth) {
         boolean same(OrdinaryResumeClaim other) {
@@ -4719,6 +4931,18 @@ public final class KanataDurableTxControl {
         } catch (Exception e) {
             return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
                     "TX_CONTROL_RECORD_CORRUPT", installation, null, legacy);
+        }
+
+        if (legacyMigrationAlias(context, installation)) {
+            try {
+                if (!legacy.clean) throw new IOException("P7_LEGACY_MIGRATION_INVENTORY");
+                verifyLegacyMigrationProofLocked(context, controlRoot, installation, headRecord, kb);
+                return new AuthoritativeState(true, true, "BLOCKED_ORDINARY_LEGACY_MIGRATION",
+                        LEGACY_MIGRATION_REASON, installation, headRecord, legacy);
+            } catch (Exception refused) {
+                return new AuthoritativeState(true, true, "BLOCKED_CORRUPT_OR_UNKNOWN",
+                        "P7_LEGACY_MIGRATION_BINDING_INVALID", installation, headRecord, legacy);
+            }
         }
 
         // A disposable ordinary rehearsal can publish a real authenticated genesis,
