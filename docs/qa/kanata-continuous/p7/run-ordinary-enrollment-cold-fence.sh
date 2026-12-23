@@ -84,3 +84,10 @@ for scenario in normal pre-head-interrupt; do
         [[ "$active_pid" =~ ^[1-9][0-9]*$ && "$active_pid" != "$writer_pid" && "$active_pid" != "$resumed_pid" && "$active_pid" != "$cold_pid" && "$active_pid" != "$publish_pid" ]]
     fi
 done
+
+# Independent legacy-source fixture; do not reuse enrollment or active-store state.
+adb shell am force-stop "$app.test"
+adb shell am force-stop "$app"
+adb shell pm clear "$app" | tr -d '\r' | grep -Fxq Success
+run_case legacyNativeSourceReadsPinnedEncryptedPrimaryAndArchive "$results/legacy-native-source.txt"
+grep -Eq '^INSTRUMENTATION_STATUS: ordinaryNativeLegacySourceReadPid=[1-9][0-9]*$' "$results/legacy-native-source.txt"
