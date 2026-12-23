@@ -299,6 +299,16 @@ settings_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: ordinaryNativeSettingsBackupP
         [[ "$reply_pid" =~ ^[1-9][0-9]*$ && "$reply_pid" != "$prior_pid" ]]
         prior_pid="$reply_pid"
     done
+    for cold_ui_reply in false true; do
+        reply_ui_marker=ordinaryNativeSyntheticReplyUiCommitPid
+        if [[ "$cold_ui_reply" == true ]]; then reply_ui_marker=ordinaryNativeSyntheticReplyUiColdPid; fi
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeSyntheticReplyUiRoundTrip "$results/legacy-restored-synthetic-reply-ui-$scenario-$cold_ui_reply.txt" -e p7PriorFixturePid "$prior_pid" -e p7MigratedRotationRollback "$rollback" -e p7SyntheticReplyUiCold "$cold_ui_reply"
+        reply_ui_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: $reply_ui_marker=\\([0-9][0-9]*\\)$/\\1/p" "$results/legacy-restored-synthetic-reply-ui-$scenario-$cold_ui_reply.txt")"
+        [[ "$reply_ui_pid" =~ ^[1-9][0-9]*$ && "$reply_ui_pid" != "$prior_pid" ]]
+        prior_pid="$reply_ui_pid"
+    done
 done
 
 

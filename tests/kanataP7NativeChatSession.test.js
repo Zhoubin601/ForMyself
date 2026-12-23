@@ -239,3 +239,64 @@ test('native directory pages retain exact scope and cursor; forged and ambiguous
     await assert.rejects(candidate.execute('chat', { type: 'listConversations', worldId: 'world-1' }), /UNAVAILABLE/)
   }
 })
+
+const prepare = { type: 'prepareSyntheticReply', worldId: read.worldId, conversationId: read.conversationId, sourceId: 'source' }
+const ticket = '12345678-1234-1234-1234-123456789abc'
+const commit = { type: 'commitSyntheticReply', worldId: read.worldId, conversationId: read.conversationId, ticket }
+
+test('synthetic reply ticket only accepts exact scoped preparation and commit DTO', async () => {
+  const calls = []
+  const adapter = createKanataP7NativeChatSession({
+    async adopt() { return live() },
+    async execute(input) {
+      calls.push(input)
+      return input.command.type === 'prepareSyntheticReply'
+        ? ok({ worldId: prepare.worldId, conversationId: prepare.conversationId, sourceId: prepare.sourceId, ticket })
+        : ok({ worldId: prepare.worldId, conversationId: prepare.conversationId, sourceId: prepare.sourceId, messageId: 'assistant' })
+    },
+  })
+  adapter.resume()
+  assert.equal(await adapter.adopt('chat'), true)
+  await assert.rejects(adapter.execute('chat', { ...prepare, password: 'not-a-credential' }), /UNAVAILABLE/)
+  await assert.rejects(adapter.execute('chat', { ...commit, text: 'forged response' }), /UNAVAILABLE/)
+  await assert.rejects(adapter.execute('chat', { ...commit, ticket: 'forged' }), /UNAVAILABLE/)
+  assert.deepEqual(await adapter.execute('chat', prepare), {
+    worldId: prepare.worldId, conversationId: prepare.conversationId, sourceId: 'source', ticket,
+  })
+  assert.deepEqual(await adapter.execute('chat', commit), {
+    worldId: prepare.worldId, conversationId: prepare.conversationId, sourceId: 'source', messageId: 'assistant',
+  })
+  assert.deepEqual(calls.map(call => call.command), [prepare, commit])
+})
+
+test('backgrounded synthetic reply commit remains unconfirmed and no implicit replay occurs', async () => {
+  const pending = deferred()
+  const calls = []
+  const adapter = createKanataP7NativeChatSession({
+    async adopt() { return live(1 + calls.length) },
+    async execute(input) { calls.push(input); return pending.promise },
+  })
+  adapter.resume()
+  await adapter.adopt('chat')
+  const inFlight = adapter.execute('chat', commit)
+  adapter.suspend()
+  adapter.resume()
+  pending.resolve(ok({ worldId: prepare.worldId, conversationId: prepare.conversationId, sourceId: 'source', messageId: 'assistant' }))
+  await assert.rejects(inFlight, /SEND_UNCONFIRMED/)
+  await assert.rejects(adapter.execute('chat', commit), /UNAVAILABLE/)
+  assert.equal(calls.length, 1)
+})
+
+test('malformed reply preparation or unconfirmed commit revoke old receipt', async () => {
+  for (const [command, result] of [
+    [prepare, ok({ worldId: prepare.worldId, conversationId: prepare.conversationId, sourceId: 'other', ticket })],
+    [commit, ok({ worldId: 'other', conversationId: prepare.conversationId, sourceId: 'source', messageId: 'assistant' })],
+    [commit, ok({ worldId: prepare.worldId, conversationId: prepare.conversationId, sourceId: 'source', messageId: 'source' })],
+  ]) {
+    const adapter = createKanataP7NativeChatSession({ async adopt() { return live() }, async execute() { return result } })
+    adapter.resume()
+    await adapter.adopt('chat')
+    await assert.rejects(adapter.execute('chat', command), command === commit ? /SEND_UNCONFIRMED/ : /UNAVAILABLE/)
+    await assert.rejects(adapter.execute('chat', read), /UNAVAILABLE/)
+  }
+})

@@ -31,6 +31,12 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     private KanataDurableTxControl.OrdinaryEnrollmentReadSession session;
     private KanataDurableTxControl.MigratedConversationSession migratedSession;
     private KanataDurableTxControl.RotatedConversationSession rotatedSession;
+    // Worker-confined, one-use synthetic reply ticket. The native plan/credentials
+    // never cross to the page. The session itself separately binds plan identity.
+    private KanataP7NativePrivateReply.Plan replyPlan;
+    private String replyTicket;
+    private long replyDeadline;
+
     private final boolean migrated;
     private final long sqliteEpoch, writerEpoch;
     // Main-thread only.
@@ -146,10 +152,15 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
             try {
                 if (live.get() && !result.isCancelled()) {
                     if (migrated && (migratedSession != null || rotatedSession != null)) {
-                        @SuppressWarnings("unchecked")
-                        Map<String, Object> read = (Map<String, Object>) (rotatedSession != null ?
-                                rotatedSession.execute(request, null) : migratedSession.execute(request, null));
-                        value = read;
+                        if (request.kind() == KanataP7NativeChatCommand.Kind.PREPARE_SYNTHETIC_REPLY
+                                || request.kind() == KanataP7NativeChatCommand.Kind.COMMIT_SYNTHETIC_REPLY) {
+                            value = executeSyntheticReply(request);
+                        } else {
+                            @SuppressWarnings("unchecked")
+                            Map<String, Object> read = (Map<String, Object>) (rotatedSession != null ?
+                                    rotatedSession.execute(request, null) : migratedSession.execute(request, null));
+                            value = read;
+                        }
                     } else if (!migrated && session != null) value = session.read(request);
                 }
             } catch (Exception | LinkageError refused) {
@@ -165,6 +176,31 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
             });
         });
         return result;
+    }
+
+    private Map<String, Object> executeSyntheticReply(KanataP7NativeChatCommand.Request request) throws Exception {
+        if (!workerCurrent() || rotatedSession == null) throw new IllegalStateException("P7_PRIVATE_REPLY_SESSION_REFUSED");
+        if (request.kind() == KanataP7NativeChatCommand.Kind.PREPARE_SYNTHETIC_REPLY) {
+            if (replyPlan != null || replyTicket != null) throw new IllegalStateException("P7_PRIVATE_REPLY_ALREADY_PREPARED");
+            replyPlan = rotatedSession.preparePrivateReply(request.worldId(),request.conversationId(),request.text());
+            if (!workerCurrent() || !request.text().equals(replyPlan.source()))
+                throw new IllegalStateException("P7_PRIVATE_REPLY_SESSION_REFUSED");
+            replyTicket = java.util.UUID.randomUUID().toString();
+            replyDeadline = Math.min(commandDeadline, android.os.SystemClock.elapsedRealtime() + 60_000L);
+            return Map.of("state","OK","data",Map.of("worldId",replyPlan.world(),"conversationId",replyPlan.conversation(),
+                    "sourceId",replyPlan.source(),"ticket",replyTicket));
+        }
+        if (request.kind() != KanataP7NativeChatCommand.Kind.COMMIT_SYNTHETIC_REPLY || replyPlan == null
+                || replyTicket == null || !replyTicket.equals(request.text())
+                || !replyPlan.world().equals(request.worldId()) || !replyPlan.conversation().equals(request.conversationId())
+                || android.os.SystemClock.elapsedRealtime() >= replyDeadline)
+            throw new IllegalStateException("P7_PRIVATE_REPLY_SESSION_REFUSED");
+        var plan = replyPlan;
+        replyPlan = null; replyTicket = null; replyDeadline = 0;
+        var receipt = rotatedSession.commitPrivateReply(plan);
+        if (!workerCurrent() || !plan.source().equals(receipt.sourceId())) throw new IllegalStateException("P7_PRIVATE_REPLY_SESSION_REFUSED");
+        return Map.of("state","OK","data",Map.of("worldId",plan.world(),"conversationId",plan.conversation(),
+                "sourceId",receipt.sourceId(),"messageId",receipt.messageId()));
     }
 
     /** Renderer-shaped entry for disposable Android rehearsal. The dialog owns
@@ -251,6 +287,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     }
 
     private void releaseWorkerSession() {
+        replyPlan = null; replyTicket = null; replyDeadline = 0;
         var rotatedPrevious = rotatedSession; rotatedSession = null;
         if (rotatedPrevious != null) {
             try { rotatedPrevious.close(); } catch (RuntimeException refused) { closeFailed.set(true); }

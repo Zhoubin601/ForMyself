@@ -43,6 +43,13 @@ let stopActivity
 const canSave = computed(() => unlocked.value && !busy.value && !uncertain.value
   && Boolean(world.value && conversation.value && draft.value.trim()) && draft.value.length <= 4000)
 
+const latestUserSource = computed(() => {
+  const latest = messages.value[messages.value.length - 1]
+  return latest && latest.role === 'user' && !latest.truncated ? latest.id : ''
+})
+const canSyntheticReply = computed(() => unlocked.value && !busy.value && !uncertain.value
+  && Boolean(world.value && conversation.value && latestUserSource.value))
+
 function clearData() {
   epoch++
   unlocked.value = false
@@ -332,6 +339,40 @@ async function save() {
   })
 }
 
+// Explicitly synthetic debug-only rehearsal. Native owns the reply plan, ticket,
+// response and all database changes; this page supplies no assistant bytes.
+async function syntheticReply() {
+  if (!canSyntheticReply.value) return
+  const worldId = world.value, conversationId = conversation.value, sourceId = latestUserSource.value
+  await perform(async current => {
+    const prepared = await nativeSession.execute('chat', { type: 'prepareSyntheticReply', worldId, conversationId, sourceId })
+    if (!current()) return
+    if (prepared.sourceId !== sourceId) throw new Error('P7_NATIVE_REPLY_SCOPE')
+    // After dispatch the write may have committed. Never resend on a missing
+    // acknowledgement, including lifecycle changes between prepare and commit.
+    uncertain.value = true
+    uncertainScope = { worldId, conversationId }
+    uncertainMessageId = null
+    reviewed.value = false
+    const receipt = await nativeSession.execute('chat', { type: 'commitSyntheticReply', worldId, conversationId, ticket: prepared.ticket })
+    if (!current()) return
+    if (receipt.sourceId !== sourceId) throw new Error('P7_NATIVE_REPLY_SCOPE')
+    uncertainMessageId = receipt.messageId
+    const page = await nativeSession.execute('chat', { type: 'readConversation', worldId, conversationId })
+    if (!current()) return
+    messages.value = [...page.messages].reverse()
+    if (!messages.value.some(row => row.id === receipt.messageId && row.role === 'assistant')) {
+      status.value = '合成回复结果未确认，请核对记录。'
+      return
+    }
+    uncertain.value = false
+    uncertainScope = null
+    uncertainMessageId = null
+    reviewed.value = false
+    status.value = '合成回复已保存并读回（未调用 AI 模型）。'
+  })
+}
+
 onMounted(() => {
   window.addEventListener('kanata-p7-native-chat-lifecycle', nativeLifecycleBoundary)
   stopActivity = observeKanataP7NativeChatActivity({ setForeground }, App)
@@ -382,6 +423,7 @@ onBeforeUnmount(() => {
         </ol>
         <label>消息 <textarea v-model="draft" data-test="p7-native-draft" maxlength="4000" :disabled="busy || uncertain" /></label>
         <button data-test="p7-native-save" :disabled="!canSave" @click="save">保存消息</button>
+        <button data-test="p7-native-synthetic-reply" :disabled="!canSyntheticReply" @click="syntheticReply">单角色合成回复（验收）</button>
         <button v-if="uncertain" :disabled="busy" @click="chooseConversation(conversation)">核对记录</button>
         <button v-if="uncertain && reviewed && uncertainScope?.worldId === world && uncertainScope?.conversationId === conversation"
           :disabled="busy" @click="acknowledgeReview">确认已核对，不重发上一条</button>

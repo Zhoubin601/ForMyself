@@ -1,0 +1,111 @@
+import { mount, flushPromises } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import NativeView from '../src/features/chat/KanataP7NativeChatRehearsalView.vue'
+
+const mocked = vi.hoisted(() => ({
+  chat: { probe: vi.fn(), adopt: vi.fn(), execute: vi.fn(), revoke: vi.fn() },
+  app: { addListener: vi.fn(), getState: vi.fn() },
+}))
+vi.mock('@capacitor/core', () => ({
+  Capacitor: { isPluginAvailable: () => false },
+  registerPlugin: () => mocked.chat,
+}))
+vi.mock('@capacitor/app', () => ({ App: mocked.app }))
+const button = name => `[data-test=p7-native-${name}]`
+const event = active => window.dispatchEvent(new CustomEvent('kanata-p7-native-chat-lifecycle', { detail: active }))
+const ticket = '12345678-1234-1234-1234-123456789abc'
+const scope = { worldId: 'w', conversationId: 'c' }
+const prepare = { state: 'OK', data: { ...scope, sourceId: 'source', ticket } }
+const receipt = { state: 'OK', data: { ...scope, sourceId: 'source', messageId: 'reply' } }
+const messages = [{ id: 'source', role: 'user', text: 'source only' }]
+const defer = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  mocked.chat.probe.mockResolvedValue({ state: 'REHEARSAL_READY' })
+  mocked.chat.revoke.mockResolvedValue({})
+  mocked.chat.adopt.mockResolvedValue({ state: 'READY', lease: 'opaque', revision: 1 })
+  mocked.app.addListener.mockResolvedValue({ remove: vi.fn(async () => {}) })
+  mocked.app.getState.mockResolvedValue({ isActive: true })
+})
+function mockCommands({ preparing = Promise.resolve(prepare), committing = Promise.resolve(receipt) } = {}) {
+  let committed = false
+  mocked.chat.execute.mockImplementation(async ({ command }) => {
+    switch (command.type) {
+      case 'listWorlds': return { state: 'OK', data: { entries: [{ id: 'w', title: 'world' }] } }
+      case 'listConversations': return { state: 'OK', data: { worldId: 'w', entries: [{ id: 'c', title: 'chat' }] } }
+      case 'readConversation': return { state: 'OK', data: { ...scope, messages: committed
+        ? [{ id: 'reply', role: 'assistant', text: '合成' }, ...messages] : messages } }
+      case 'prepareSyntheticReply': return preparing
+      case 'commitSyntheticReply': {
+        const response = await committing
+        committed = true
+        return response
+      }
+      default: throw Error('unexpected command')
+    }
+  })
+}
+async function openConversation(view) {
+  await flushPromises()
+  await view.get(button('chat-unlock')).trigger('click')
+  await flushPromises()
+  await view.get(button('world')).trigger('click')
+  await flushPromises()
+  await view.get(button('conversation')).trigger('click')
+  await flushPromises()
+}
+const calls = type => mocked.chat.execute.mock.calls.map(([input]) => input.command).filter(command => command.type === type)
+
+describe('native fixed synthetic reply UI', () => {
+  it('prepares by exact source then commits only the opaque ticket and reads back the assistant', async () => {
+    mockCommands()
+    const view = mount(NativeView)
+    try {
+      await openConversation(view)
+      await view.get(button('synthetic-reply')).trigger('click')
+      await flushPromises()
+      expect(calls('prepareSyntheticReply')).toEqual([{ type: 'prepareSyntheticReply', ...scope, sourceId: 'source' }])
+      expect(calls('commitSyntheticReply')).toEqual([{ type: 'commitSyntheticReply', ...scope, ticket }])
+      expect(view.get(button('messages')).text()).toContain('合成')
+      expect(view.get(button('synthetic-reply')).attributes('disabled')).toBeDefined()
+      expect(view.text()).toContain('未调用 AI 模型')
+    } finally { view.unmount() }
+  })
+  it('never dispatches a commit from a late preparation across backgrounding', async () => {
+    const pending = defer()
+    mockCommands({ preparing: pending.promise })
+    const view = mount(NativeView)
+    try {
+      await openConversation(view)
+      await view.get(button('synthetic-reply')).trigger('click')
+      await flushPromises()
+      event(false); event(true)
+      await flushPromises()
+      pending.resolve(prepare)
+      await flushPromises()
+      expect(calls('prepareSyntheticReply')).toHaveLength(1)
+      expect(calls('commitSyntheticReply')).toHaveLength(0)
+      expect(view.find(button('messages')).exists()).toBe(false)
+      expect(view.text()).not.toContain('上次保存结果未确认')
+    } finally { view.unmount() }
+  })
+  it('preserves uncertainty without replay after a late commit acknowledgement', async () => {
+    const pending = defer()
+    mockCommands({ committing: pending.promise })
+    const view = mount(NativeView)
+    try {
+      await openConversation(view)
+      await view.get(button('synthetic-reply')).trigger('click')
+      await flushPromises()
+      expect(calls('commitSyntheticReply')).toHaveLength(1)
+      event(false); event(true)
+      await flushPromises()
+      pending.resolve(receipt)
+      await flushPromises()
+      expect(calls('commitSyntheticReply')).toHaveLength(1)
+      expect(view.find(button('messages')).exists()).toBe(false)
+      expect(view.text()).toContain('上次保存结果未确认')
+    } finally { view.unmount() }
+  })
+})

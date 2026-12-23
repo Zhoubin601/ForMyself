@@ -48,6 +48,21 @@ public final class KanataP7NativeChatCommandTest {
         assertInvalid(Map.of("type", "listConversations", "worldId", "w", "limit", 1000));
     }
 
+    @Test public void syntheticReplyAcceptsOnlyExactSourceAndTicketWithoutAssistantBytes() {
+        var prepare = KanataP7NativeChatCommand.parse(Map.of("type","prepareSyntheticReply","worldId","w",
+                "conversationId","c","sourceId","source"));
+        assertEquals(KanataP7NativeChatCommand.Kind.PREPARE_SYNTHETIC_REPLY,prepare.kind());
+        assertEquals("source",prepare.text());
+        String ticket = "12345678-1234-1234-1234-123456789abc";
+        var commit = KanataP7NativeChatCommand.parse(Map.of("type","commitSyntheticReply","worldId","w",
+                "conversationId","c","ticket",ticket));
+        assertEquals(KanataP7NativeChatCommand.Kind.COMMIT_SYNTHETIC_REPLY,commit.kind());
+        assertEquals(ticket,commit.text());
+        assertInvalid(Map.of("type","commitSyntheticReply","worldId","w","conversationId","c","ticket","forged"));
+        assertInvalid(Map.of("type","commitSyntheticReply","worldId","w","conversationId","c","ticket",ticket,"text","fake"));
+        assertInvalid(Map.of("type","prepareSyntheticReply","worldId","w","conversationId","c","sourceId","source","password","fake"));
+    }
+
     private static void assertInvalid(Map<?, ?> input) {
         assertEquals("P7_NATIVE_CHAT_COMMAND_INVALID", assertThrows(IllegalArgumentException.class,
                 () -> KanataP7NativeChatCommand.parse(input)).getMessage());

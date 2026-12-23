@@ -9,7 +9,7 @@ import java.util.Map;
  * This class does not register an entry point or execute SQL.
  */
 final class KanataP7NativeChatCommand {
-    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS }
+    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY }
 
     record Request(Kind kind, String worldId, String conversationId, String text, String cursor) {
         Request(Kind kind, String worldId, String conversationId, String text) {
@@ -35,6 +35,16 @@ final class KanataP7NativeChatCommand {
             String world = worlds ? null : requireText(input.get("worldId"), 128);
             String cursor = paged ? requireText(input.get("cursor"), 128) : null;
             return new Request(worlds ? Kind.LIST_WORLDS : Kind.LIST_CONVERSATIONS, world, null, null, cursor);
+        }
+        if ("prepareSyntheticReply".equals(type) || "commitSyntheticReply".equals(type)) {
+            boolean prepare = "prepareSyntheticReply".equals(type);
+            String payload = prepare ? "sourceId" : "ticket";
+            if (!input.keySet().equals(java.util.Set.of("type","worldId","conversationId",payload))) throw invalid();
+            String world = requireText(input.get("worldId"),128);
+            String conversation = requireText(input.get("conversationId"),128);
+            String value = requireText(input.get(payload),128);
+            if (!prepare && !value.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")) throw invalid();
+            return new Request(prepare ? Kind.PREPARE_SYNTHETIC_REPLY : Kind.COMMIT_SYNTHETIC_REPLY,world,conversation,value);
         }
         if (!"readConversation".equals(type) && !"sendMessage".equals(type)) throw invalid();
         boolean read = "readConversation".equals(type);

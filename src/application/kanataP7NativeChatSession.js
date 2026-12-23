@@ -11,7 +11,7 @@ const unconfirmed = () => new Error('P7_NATIVE_CHAT_SEND_UNCONFIRMED')
 const CHAT = 'chat'
 
 /** @typedef {{state: 'READY', lease: string, revision: number}} LiveSession */
-/** @typedef {{type: 'readConversation', worldId: string, conversationId: string} | {type: 'sendMessage', worldId: string, conversationId: string, text: string} | {type: 'listWorlds', cursor?: string} | {type: 'listConversations', worldId: string, cursor?: string}} ChatCommand */
+/** @typedef {{type: 'readConversation', worldId: string, conversationId: string} | {type: 'sendMessage', worldId: string, conversationId: string, text: string} | {type: 'prepareSyntheticReply', worldId: string, conversationId: string, sourceId: string} | {type: 'commitSyntheticReply', worldId: string, conversationId: string, ticket: string} | {type: 'listWorlds', cursor?: string} | {type: 'listConversations', worldId: string, cursor?: string}} ChatCommand */
 /** @typedef {{adopt(): Promise<unknown>, execute(input: {session: LiveSession, command: ChatCommand}): Promise<unknown>}} NativeChatTransport */
 
 /** @param {unknown} data @param {string} keys @returns {data is Record<string, unknown>} */
@@ -43,6 +43,15 @@ function toCommand(request) {
     return { type: 'listConversations', worldId: request.worldId,
       ...(typeof request.cursor === 'string' && { cursor: request.cursor }) }
   }
+  if (exact(request, 'conversationId,sourceId,type,worldId') && request.type === 'prepareSyntheticReply'
+    && bounded(request.worldId, 128) && bounded(request.conversationId, 128) && bounded(request.sourceId, 128)) {
+    return { type: 'prepareSyntheticReply', worldId: request.worldId, conversationId: request.conversationId, sourceId: request.sourceId }
+  }
+  if (exact(request, 'conversationId,ticket,type,worldId') && request.type === 'commitSyntheticReply'
+    && bounded(request.worldId, 128) && bounded(request.conversationId, 128)
+    && typeof request.ticket === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(request.ticket)) {
+    return { type: 'commitSyntheticReply', worldId: request.worldId, conversationId: request.conversationId, ticket: request.ticket }
+  }
   if (!exact(request, 'conversationId,type,worldId') && !exact(request, 'conversationId,text,type,worldId')) throw unavailable()
   if (!bounded(request.worldId, 128) || !bounded(request.conversationId, 128)) throw unavailable()
   if (request.type === 'readConversation' && exact(request, 'conversationId,type,worldId')) {
@@ -71,6 +80,18 @@ function resultForCommand(command, data) {
     })
     if (paged && (entries.length !== 50 || !bounded(data.cursor, 128) || entries[49].id !== data.cursor)) throw unavailable()
     return { entries, ...(!worlds && { worldId: command.worldId }), ...(paged && { cursor: data.cursor }) }
+  }
+  if (command.type === 'prepareSyntheticReply') {
+    if (!exact(data, 'conversationId,sourceId,ticket,worldId') || data.worldId !== command.worldId
+      || data.conversationId !== command.conversationId || data.sourceId !== command.sourceId
+      || typeof data.ticket !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(data.ticket)) throw unavailable()
+    return { worldId: command.worldId, conversationId: command.conversationId, sourceId: command.sourceId, ticket: data.ticket }
+  }
+  if (command.type === 'commitSyntheticReply') {
+    if (!exact(data, 'conversationId,messageId,sourceId,worldId') || data.worldId !== command.worldId
+      || data.conversationId !== command.conversationId || !bounded(data.sourceId, 128)
+      || !bounded(data.messageId, 128) || data.messageId === data.sourceId) throw unavailable()
+    return { worldId: command.worldId, conversationId: command.conversationId, sourceId: data.sourceId, messageId: data.messageId }
   }
   if (command.type === 'sendMessage') {
     if (!exact(data, 'conversationId,messageId,worldId') || data.worldId !== command.worldId
@@ -185,7 +206,7 @@ export function createKanataP7NativeChatSession(native) {
         if (epoch === started && session === owner) clear()
         // After dispatch a write might have committed. Do not claim it failed
         // before execution or resend it automatically; reconcile via readback.
-        throw command.type === 'sendMessage' ? unconfirmed() : unavailable()
+        throw command.type === 'sendMessage' || command.type === 'commitSyntheticReply' ? unconfirmed() : unavailable()
       }
     },
   })
