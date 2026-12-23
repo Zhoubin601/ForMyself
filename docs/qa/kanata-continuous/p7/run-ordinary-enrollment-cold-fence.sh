@@ -210,4 +210,14 @@ fi
         [[ "$backup_pid" =~ ^[1-9][0-9]*$ && "$backup_pid" != "$prior_pid" ]]
         prior_pid="$backup_pid"
     done
+    for stage_phase in stage stageCold; do
+        marker=ordinaryActiveRestoreStagePid
+        if [[ "$stage_phase" == stageCold ]]; then marker=ordinaryActiveRestoreStageColdPid; fi
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        klass=com.yubin.formyself.KanataP7OrdinaryActiveBackupTest run_case ordinaryActiveBackupNativeStage "$results/legacy-rotated-restore-$scenario-$stage_phase.txt" -e p7PriorFixturePid "$prior_pid" -e p7MigratedRotationRollback "$rollback" -e p7ActiveBackupPhase "$stage_phase"
+        restore_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: $marker=\\([0-9][0-9]*\\)$/\\1/p" "$results/legacy-rotated-restore-$scenario-$stage_phase.txt")"
+        [[ "$restore_pid" =~ ^[1-9][0-9]*$ && "$restore_pid" != "$prior_pid" ]]
+        prior_pid="$restore_pid"
+    done
 done

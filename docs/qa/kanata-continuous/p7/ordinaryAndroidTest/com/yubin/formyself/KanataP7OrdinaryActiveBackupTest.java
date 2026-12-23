@@ -203,4 +203,112 @@ public final class KanataP7OrdinaryActiveBackupTest {
                 + phase.substring(1) + "Pid", Integer.toString(Process.myPid()));
         instr.sendStatus(0, marker);
     }
+    @Test public void ordinaryActiveBackupNativeStage() throws Exception {
+        var instr = InstrumentationRegistry.getInstrumentation();
+        var args = InstrumentationRegistry.getArguments();
+        var assets = instr.getContext();
+        var context = instr.getTargetContext();
+        assertEquals("true", args.getString("p7DisposableOrdinaryEmulator"));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")), Process.myPid());
+        boolean rollback = "true".equals(args.getString("p7MigratedRotationRollback"));
+        boolean cold = "stageCold".equals(args.getString("p7ActiveBackupPhase"));
+        char[] password = (rollback ? "字🙂-test-only" : "轮换🙂-next-only").toCharArray();
+        char[] wrong = (rollback ? "轮换🙂-next-only" : "字🙂-test-only").toCharArray();
+        var root = KanataDurableTxControl.defaultControlRoot(context);
+        var before = KanataDurableTxControl.probe(context, root, null, null);
+        assertTrue(before.blocked);
+        assertEquals(cold ? "P7_MIGRATED_RESTORE_PREPARED_VETO" : "P7_MIGRATED_ROTATION_FINALIZED_VETO", before.reasonCode);
+        String active = before.headRecord.activeGenerationId;
+        File live = KanataDurableTxControl.generationDbFile(root, active);
+        String liveHash = KanataDurableTxControl.sha256FileHex(live);
+        String liveEnvHash = KanataDurableTxControl.sha256FileHex(KanataDurableTxControl.generationEnvelopeFile(root, active));
+        File dir = new File(context.getNoBackupFilesDir(), "ordinary-p7-active-backup-rehearsal");
+        File backup = new File(dir, "current.kpb1"), receipt = new File(dir, "export.json");
+        var exported = new JSONObject(new String(Files.readAllBytes(receipt.toPath()), StandardCharsets.UTF_8));
+        assertEquals(exported.getString("hash"), KanataDurableTxControl.sha256FileHex(backup));
+        assertEquals(exported.getString("chosenDb"), liveHash);
+        var foreground = new AtomicBoolean(true);
+        KanataSqlitePlugin.closeAdmission();
+        long sqliteEpoch = KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();
+        long writerEpoch = KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();
+        KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        try {
+            if (!cold) {
+                var catalog = KanataM6PortableCatalog.load(assets);
+                var cancelled = new AtomicBoolean(false);
+                KanataDurableTxControl.MigratedRestoreDecoder decode = (source, target, key) -> {
+                    File work = new File(dir, "native-restore-work");
+                    assertTrue(work.mkdir());
+                    var decoded = KanataM6SchemeCImporter.importAndVerifyToIsolatedTarget(source, BACKUP_PASSWORD,
+                            catalog, work, target, key, cancelled);
+                    assertEquals(50, decoded.footerVerifiers.size());
+                    assertEquals(exported.getString("transcript"), decoded.transcriptHex);
+                    return decoded.transcriptHex;
+                };
+                assertThrows(IOException.class, () -> KanataDurableTxControl.prepareMigratedRestoreRehearsal(
+                        context, assets, wrong, sqliteEpoch, writerEpoch, foreground::get,
+                        new FileInputStream(backup), backup.length(), exported.getString("hash"), decode, rollback));
+                var staged = KanataDurableTxControl.prepareMigratedRestoreRehearsal(context, assets,
+                        password, sqliteEpoch, writerEpoch, foreground::get,
+                        new FileInputStream(backup), backup.length(), exported.getString("hash"), decode, rollback);
+                if (rollback) {
+                    assertEquals(before.headRecord.recordDigest, staged.recordDigest);
+                } else {
+                    assertEquals(KanataDurableTxControl.STATE_PREPARED, staged.state);
+                    assertEquals(KanataDurableTxControl.DIR_NONE, staged.decisionDirection);
+                    assertEquals(active, staged.activeGenerationId);
+                }
+            } else {
+                assertThrows(IOException.class, () -> KanataDurableTxControl.verifyPreparedMigratedRestoreRehearsal(
+                        context, assets, wrong, sqliteEpoch, writerEpoch, foreground::get));
+                var staged = KanataDurableTxControl.verifyPreparedMigratedRestoreRehearsal(context, assets,
+                        password, sqliteEpoch, writerEpoch, foreground::get);
+                assertEquals(KanataDurableTxControl.STATE_PREPARED, staged.state);
+                assertEquals(KanataDurableTxControl.DIR_NONE, staged.decisionDirection);
+                assertEquals(active, staged.activeGenerationId);
+                assertNotEquals(staged.previousGeneration.generationId, staged.targetGeneration.generationId);
+                assertEquals(liveHash, staged.previousGeneration.dbSha256Hex);
+                assertNotEquals(liveEnvHash, staged.targetGeneration.envelopeSha256Hex);
+                var target = KanataDurableTxControl.generationDbFile(root, staged.targetGeneration.generationId);
+                var env = KanataKeyEnvelope.readHeader(new android.util.AtomicFile(
+                        KanataDurableTxControl.generationEnvelopeFile(root, staged.targetGeneration.generationId)));
+                byte[] kek = null, dek = null, raw = null;
+                try {
+                    kek = KanataP7NativeCredentialKdf.derive(password, env.getString("salt"));
+                    dek = KanataKeyEnvelope.unwrap(kek, env);
+                    raw = KanataKeyEnvelope.rawSqlCipherKey(dek);
+                    var fixture = asset(assets, "kanata-p7-migrated-chat-fixture.json");
+                    var scope = KanataP7NativeChatCommand.parse(Map.of("type", "readConversation",
+                            "worldId", fixture.getString("worldId"), "conversationId", fixture.getString("conversationId")));
+                    try (var db = SQLiteDatabase.openDatabase(target.getPath(), raw, null,
+                            SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS, (unused, error) -> {}, null)) {
+                        verifyMessage(KanataP7NativeConversationQuery.read(db, asset(context, "kanata-sqlite-catalog.json"), scope));
+                    }
+                } finally {
+                    for (var secret : new byte[][] {kek, dek, raw}) if (secret != null) Arrays.fill(secret, (byte) 0);
+                }
+                var replay = KanataDurableTxControl.verifyPreparedMigratedRestoreRehearsal(context, assets,
+                        password, sqliteEpoch, writerEpoch, foreground::get);
+                assertEquals(staged.recordDigest, replay.recordDigest);
+            }
+        } finally {
+            foreground.set(false);
+            Arrays.fill(password, '\0');
+            Arrays.fill(wrong, '\0');
+        }
+        var after = KanataDurableTxControl.probe(context, root, null, null);
+        assertTrue(after.blocked);
+        assertEquals("P7_MIGRATED_RESTORE_PREPARED_VETO", after.reasonCode);
+        assertEquals(active, after.headRecord.activeGenerationId);
+        assertEquals(liveHash, KanataDurableTxControl.sha256FileHex(live));
+        assertEquals(liveEnvHash, KanataDurableTxControl.sha256FileHex(KanataDurableTxControl.generationEnvelopeFile(root, active)));
+        assertThrows(KanataDurableTxControl.TxControlException.class, () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var marker = new Bundle();
+        marker.putString(cold ? "ordinaryActiveRestoreStageColdPid" : "ordinaryActiveRestoreStagePid", Integer.toString(Process.myPid()));
+        instr.sendStatus(0, marker);
+    }
+
 }
