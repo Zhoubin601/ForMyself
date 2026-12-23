@@ -124,6 +124,15 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
             assertTrue(KanataDurableTxControl.observeOrdinaryFreshInputsLocked(
                     context, outer, sqliteEpoch, writerEpoch));
 
+            // Real ordinary debug APK, canonical schema and native password. Candidate
+            // lives in cache and is not a recognized source for a generation publisher.
+            // Wrong epoch must be refused before any staging occurs.
+            prepareOrdinarySealedCandidate(context, outer, sqliteEpoch, writerEpoch);
+            assertTrue(KanataDurableTxControl.observeOrdinaryFreshInputsLocked(
+                    context, outer, sqliteEpoch, writerEpoch));
+            assertArrayEquals(new String[] { "control.lock" }, root.list());
+            reportPhase("ordinarySealedCandidateStaged");
+
             // A durable intent without HEAD must not become eligible for a
             // second fresh enrollment, even with the same valid lock and epochs.
             KanataDurableTxControl.persistP7EnrollmentIntentSentinel(noBackup);
@@ -171,6 +180,91 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         assertArrayEquals("Cold refusal must not rewrite the intent",
                 retainedIntent, java.nio.file.Files.readAllBytes(marker.toPath()));
         assertArrayEquals(new String[] { "control.lock" }, root.list());
+        readOrdinarySealedCandidateCold(context);
+        assertArrayEquals(new String[] { "control.lock" }, root.list());
+        assertEquals(KanataP7SettingsStorageRoute.State.UNKNOWN, KanataP7SettingsStorageRoute.observe(context));
+        reportPhase("ordinarySealedCandidateColdReadback");
         reportPhase("ordinaryFenceColdPid");
+    }
+    private static final String CANDIDATE_CHECKPOINT = "p7-ordinary-sealed-stage-test.json";
+    private static final String CANDIDATE_PASSWORD = "Synthetic-P7-ordinary-stage-4681";
+
+    private static void prepareOrdinarySealedCandidate(android.content.Context context,
+            KanataDurableTxControl.StableControlLock lock, long sqliteEpoch, long writerEpoch) throws Exception {
+        var testAssets = InstrumentationRegistry.getInstrumentation().getContext();
+        char[] password = CANDIDATE_PASSWORD.toCharArray();
+        byte[] kek = null;
+        try {
+            var header = KanataKeyEnvelope.newHeader();
+            kek = KanataP7NativeCredentialKdf.derive(password, header.getString("salt"));
+            final byte[] nativeKey = kek;
+            var refusal = assertThrows(Exception.class, () -> KanataP7FirstGenerationStage.buildOrdinaryRehearsal(
+                    context, testAssets, lock, sqliteEpoch - 1, writerEpoch, header, nativeKey));
+            assertEquals("P7_ORDINARY_REHEARSAL_PREFLIGHT_REFUSED", refusal.getMessage());
+            var candidate = KanataP7FirstGenerationStage.buildOrdinaryRehearsal(
+                    context, testAssets, lock, sqliteEpoch, writerEpoch, header, nativeKey);
+            assertEquals(context.getCacheDir().getCanonicalFile(), candidate.root.getParentFile().getCanonicalFile());
+            KanataP7FirstGenerationStage.verifySealedMaterial(candidate.root, candidate.registration);
+            var checkpoint = new File(context.getCacheDir(), CANDIDATE_CHECKPOINT);
+            assertTrue(checkpoint.createNewFile());
+            try (var stream = new java.io.FileOutputStream(checkpoint)) {
+                var receipt = new org.json.JSONObject().put("stageName", candidate.root.getName())
+                        .put("registration", candidate.registration.toJson());
+                stream.write(receipt.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                stream.getFD().sync();
+            }
+        } finally {
+            java.util.Arrays.fill(password, '\0');
+            if (kek != null) java.util.Arrays.fill(kek, (byte) 0);
+        }
+    }
+
+    private static void readOrdinarySealedCandidateCold(android.content.Context context) throws Exception {
+        var cache = context.getCacheDir().getCanonicalFile();
+        var checkpoint = new File(cache, CANDIDATE_CHECKPOINT);
+        assertTrue(java.nio.file.Files.isRegularFile(checkpoint.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        byte[] bytes;
+        try (var stream = java.nio.file.Files.newInputStream(checkpoint.toPath())) {
+            bytes = stream.readNBytes(4097);
+            assertTrue(bytes.length > 0 && bytes.length <= 4096 && stream.read() == -1);
+        }
+        var receipt = new org.json.JSONObject(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
+        String name = receipt.getString("stageName");
+        assertTrue(name.matches("p7-ordinary-stage-rehearsal-[0-9]+"));
+        var stage = new File(cache, name);
+        assertEquals(stage, stage.getCanonicalFile());
+        var registration = KanataDurableTxControl.GenerationRegistration.fromJson(receipt.getJSONObject("registration"));
+        assertNotNull(registration);
+        KanataP7FirstGenerationStage.verifySealedMaterial(stage, registration);
+        var envelope = KanataDurableTxControl.generationEnvelopeFile(stage, registration.generationId);
+        var dbFile = KanataDurableTxControl.generationDbFile(stage, registration.generationId);
+        var header = KanataKeyEnvelope.readHeader(new android.util.AtomicFile(envelope));
+        char[] wrong = "Synthetic-P7-ordinary-wrong".toCharArray(), password = CANDIDATE_PASSWORD.toCharArray();
+        try {
+            assertThrows(Exception.class, () -> {
+                try (var ignored = KanataP7NativeReadOnlyOpenKey.deriveOutsideLock(wrong, header)) {
+                    fail("Synthetic wrong password must not unwrap the candidate");
+                }
+            });
+            try (var key = KanataP7NativeReadOnlyOpenKey.deriveOutsideLock(password, header);
+                 var db = key.openPinnedReadOnly(dbFile);
+                 var row = db.rawQuery("SELECT user_id,data_version FROM dataset_metadata WHERE singleton=1", new Object[0]);
+                 var integrity = db.rawQuery("PRAGMA cipher_integrity_check", new Object[0]);
+                 var structure = db.rawQuery("PRAGMA quick_check(1)", new Object[0])) {
+                assertTrue(db.isReadOnly());
+                assertTrue(row.moveToFirst());
+                assertEquals(registration.datasetIdentity, row.getString(0));
+                assertEquals(1L, row.getLong(1));
+                assertFalse(row.moveToNext());
+                assertFalse(integrity.moveToFirst());
+                assertTrue(structure.moveToFirst());
+                assertEquals("ok", structure.getString(0));
+                assertFalse(structure.moveToNext());
+            }
+            KanataP7FirstGenerationStage.verifySealedMaterial(stage, registration);
+        } finally {
+            java.util.Arrays.fill(wrong, '\0');
+            java.util.Arrays.fill(password, '\0');
+        }
     }
 }

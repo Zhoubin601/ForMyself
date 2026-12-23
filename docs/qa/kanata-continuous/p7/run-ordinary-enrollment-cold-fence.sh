@@ -4,7 +4,7 @@ set -euo pipefail
 results="$PWD/p7-ordinary-fence-results"
 mkdir -p "$results"
 cd android
-bash ./gradlew --no-daemon --max-workers=2 :app:assembleDebug :app:assembleDebugAndroidTest
+bash ./gradlew --no-daemon --max-workers=2 -PkanataOrdinaryEnrollmentRehearsal=true :app:assembleDebug :app:assembleDebugAndroidTest
 cd ..
 
 # This entry point is for the dedicated, disposable emulator only.
@@ -28,10 +28,12 @@ run_case() {
 }
 
 run_case unfinishedEnrollmentBlocksOrdinaryWritesBeforeAnyHeadExists "$results/setup.txt"
+grep -Eq '^INSTRUMENTATION_STATUS: ordinarySealedCandidateStaged=[1-9][0-9]*$' "$results/setup.txt"
 pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFenceSetupPid=\([0-9][0-9]*\)$/\1/p' "$results/setup.txt")"
 [[ "$pid" =~ ^[1-9][0-9]*$ ]]
 adb shell am force-stop "$app.test"
 adb shell am force-stop "$app"
 run_case coldOrdinaryProcessRefusesPendingEnrollmentWithoutHead "$results/cold.txt" -e p7PriorFixturePid "$pid"
+grep -Eq '^INSTRUMENTATION_STATUS: ordinarySealedCandidateColdReadback=[1-9][0-9]*$' "$results/cold.txt"
 cold="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFenceColdPid=\([0-9][0-9]*\)$/\1/p' "$results/cold.txt")"
 [[ "$cold" =~ ^[1-9][0-9]*$ && "$cold" != "$pid" ]]

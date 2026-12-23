@@ -57,14 +57,53 @@ final class KanataP7FirstGenerationStage {
         require(context != null && BuildConfig.DEBUG && BuildConfig.KANATA_P7_SYNTHETIC
                 && !BuildConfig.KANATA_M2_SYNTHETIC
                 && "com.yubin.formyself.p7qa".equals(context.getPackageName()), "P7_BOOTSTRAP_IDENTITY_REJECTED");
+        return buildUnpublished(context, context, context.getNoBackupFilesDir(),
+                ".kanata-p7-stage-", freshHeader, kek, detachedReadOnly);
+    }
+
+    /**
+     * Positive staging rehearsal in the disposable ordinary debug instrumentation
+     * installation. Only a private cache candidate is built; it cannot be transferred
+     * by the QA publisher. No release route, no durable enrollment intent, no HEAD.
+     */
+    static Staged buildOrdinaryRehearsal(Context context, Context testAssets,
+            KanataDurableTxControl.StableControlLock lock, long sqliteEpoch, long writerEpoch,
+            JSONObject freshHeader, byte[] kek) throws Exception {
+        require(context != null && testAssets != null && BuildConfig.DEBUG
+                && !BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC
+                && "com.yubin.formyself".equals(BuildConfig.APPLICATION_ID)
+                && "com.yubin.formyself".equals(context.getPackageName())
+                && "com.yubin.formyself.test".equals(testAssets.getPackageName())
+                && android.os.Build.VERSION.SDK_INT == 34 && android.os.Build.PRODUCT.startsWith("sdk_gphone")
+                && ("ranchu".equals(android.os.Build.HARDWARE) || "goldfish".equals(android.os.Build.HARDWARE))
+                && context.getPackageManager().checkSignatures(context.getPackageName(), testAssets.getPackageName())
+                        == android.content.pm.PackageManager.SIGNATURE_MATCH,
+                "P7_ORDINARY_REHEARSAL_IDENTITY_REJECTED");
+        require(KanataDurableTxControl.observeOrdinaryFreshInputsLocked(context, lock, sqliteEpoch, writerEpoch),
+                "P7_ORDINARY_REHEARSAL_PREFLIGHT_REFUSED");
+        // The schema plan is packaged in the test APK only. The canonical catalog
+        // comes from the target ordinary APK; validate the full plan against it.
+        var staged = buildUnpublished(context, testAssets, context.getCacheDir(),
+                "p7-ordinary-stage-rehearsal-", freshHeader, kek, true);
+        require(KanataDurableTxControl.observeOrdinaryFreshInputsLocked(context, lock, sqliteEpoch, writerEpoch),
+                "P7_ORDINARY_REHEARSAL_FENCE_CHANGED");
+        return staged;
+    }
+
+    private static Staged buildUnpublished(Context context, Context planAssets,
+            File stageParent, String prefix, JSONObject freshHeader, byte[] kek, boolean detachedReadOnly)
+            throws Exception {
         require(freshHeader != null && kek != null && kek.length == 32, "P7_BOOTSTRAP_KEY_REJECTED");
-        JSONObject plan = readAsset(context, PLAN_ASSET);
+        JSONObject plan = readAsset(planAssets, PLAN_ASSET);
         JSONObject catalog = readAsset(context, CATALOG_ASSET);
         validatePlan(plan, catalog);
+        require(stageParent != null && Files.isDirectory(stageParent.toPath(), LinkOption.NOFOLLOW_LINKS),
+                "P7_STAGE_PARENT_REJECTED");
+        stageParent = stageParent.getCanonicalFile();
 
         String generation = "gen-" + UUID.randomUUID();
         String dataset = "p7-" + UUID.randomUUID();
-        File stage = Files.createTempDirectory(context.getNoBackupFilesDir().toPath(), ".kanata-p7-stage-").toFile();
+        File stage = Files.createTempDirectory(stageParent.toPath(), prefix).toFile();
         require(KanataDurableTxControl.generationDir(stage, generation).mkdirs(), "P7_STAGE_CREATE_FAILED");
         File dbFile = KanataDurableTxControl.generationDbFile(stage, generation);
         File envelope = KanataDurableTxControl.generationEnvelopeFile(stage, generation);

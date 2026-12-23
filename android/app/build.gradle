@@ -4,6 +4,11 @@ def kanataM2Synthetic = providers.gradleProperty('kanataM2Synthetic').map { it =
 def kanataM5Synthetic = providers.gradleProperty('kanataM5Synthetic').map { it == 'true' }.orElse(false)
 def kanataM6Synthetic = providers.gradleProperty('kanataM6Synthetic').map { it == 'true' }.orElse(false)
 def kanataP7Synthetic = providers.gradleProperty('kanataP7Synthetic').map { it == 'true' }.orElse(false)
+def kanataOrdinaryEnrollmentRehearsal = providers.gradleProperty('kanataOrdinaryEnrollmentRehearsal').map { it == 'true' }.orElse(false)
+if (kanataOrdinaryEnrollmentRehearsal.get() && (kanataM2Synthetic.get() || kanataM5Synthetic.get()
+        || kanataM6Synthetic.get() || kanataP7Synthetic.get())) {
+    throw new GradleException('Ordinary enrollment rehearsal must use the ordinary debug package')
+}
 if (kanataP7Synthetic.get() && (kanataM2Synthetic.get() || kanataM5Synthetic.get() || kanataM6Synthetic.get())) {
     throw new GradleException('P7 isolated QA build cannot be combined with M2/M5/M6 QA switches')
 }
@@ -65,7 +70,7 @@ if (kanataP7Synthetic.get()) {
         commandLine 'node', 'scripts/build-kanata-p7-send-fixture.mjs', kanataP7SendFixtureAssets.get().asFile.absolutePath
     }
 }
-if (kanataP7Synthetic.get()) {
+if (kanataP7Synthetic.get() || kanataOrdinaryEnrollmentRehearsal.get()) {
     tasks.register('generateKanataP7Bootstrap', Exec) {
         workingDir kanataRepository
         inputs.file new File(kanataRepository, 'scripts/build-kanata-p7-bootstrap.mjs')
@@ -128,6 +133,7 @@ android {
         }
         main.assets.srcDir kanataCatalog
         androidTest.assets.srcDirs += ["../../tests/fixtures"]
+        if (kanataOrdinaryEnrollmentRehearsal.get()) androidTest.assets.srcDir kanataP7BootstrapAssets
         if (kanataM5Synthetic.get()) {
             androidTest.java.srcDir new File(kanataRepository, 'docs/qa/kanata-sqlite-m5/androidTest')
         }
@@ -172,15 +178,18 @@ android {
 
 androidComponents {
     beforeVariants(selector().withBuildType('release')) { variant ->
-        if (kanataM2Synthetic.get() || kanataM5Synthetic.get() || kanataM6Synthetic.get() || kanataP7Synthetic.get()) {
+        if (kanataM2Synthetic.get() || kanataM5Synthetic.get() || kanataM6Synthetic.get() || kanataP7Synthetic.get()
+                || kanataOrdinaryEnrollmentRehearsal.get()) {
             variant.enable = false
         }
     }
 }
 
 tasks.named('preBuild').configure { dependsOn(generateKanataSqliteCatalog) }
-if (kanataP7Synthetic.get()) tasks.named('preBuild').configure {
+if (kanataP7Synthetic.get() || kanataOrdinaryEnrollmentRehearsal.get()) tasks.named('preBuild').configure {
     dependsOn(tasks.named('generateKanataP7Bootstrap'))
+}
+if (kanataP7Synthetic.get()) tasks.named('preBuild').configure {
     dependsOn(tasks.named('packageKanataP7PortableCatalog'))
 }
 if (kanataP7Synthetic.get()) tasks.named('preBuild').configure {
