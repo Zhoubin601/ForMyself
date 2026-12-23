@@ -300,10 +300,11 @@ test('M5-05 cancellation during archive validation prevents later page reads and
 test('M5-05 cancellation inside a batch rolls back rows and cursor, then resumes', async t => {
   const legacy = await fixture()
   seal(t, legacy)
-  let cancelled = false, cancelOnCommit = true, messageInserts = 0
+  let cancelled = false, cancelOnCommit = true, messageInserts = 0, revokedWrites = 0
   const { db, migrate } = await target(t, legacy, {
     assertCurrent: () => assertNotCancelled(cancelled),
     beforeExecute(sql) {
+      if (cancelled) revokedWrites++
       if (sql.startsWith('INSERT INTO messages(')) messageInserts++
       if (cancelOnCommit && messageInserts === 3 && sql.startsWith("UPDATE data_migrations SET state='running'")) cancelled = true
     },
@@ -313,10 +314,12 @@ test('M5-05 cancellation inside a batch rolls back rows and cursor, then resumes
     assert.equal(db.prepare('SELECT count(*) AS n FROM ' + table).get().n, 2, table)
   }
   const row = db.prepare("SELECT state, cursor_json, imported_count, extensions_json FROM data_migrations WHERE collection='messages.archive'").get()
-  assert.equal(row.state, 'failed')
+  // Cancellation leaves the last committed progress intact; revoked owners cannot write a failure marker.
+  assert.equal(row.state, 'running')
+  assert.equal(revokedWrites, 0)
   assert.equal(row.imported_count, 2)
   assert.deepEqual(JSON.parse(row.cursor_json), { archiveIndex: 0, messageOffset: 2 })
-  assert.equal(JSON.parse(row.extensions_json).lastFailureCode, 'KANATA_MIGRATION_CANCELLED')
+  assert.equal(JSON.parse(row.extensions_json).lastFailureCode, undefined)
   const [first, second] = legacy.descriptors.map(archivePath)
   assert.deepEqual(archiveReads(legacy), [second, first, first])
 
