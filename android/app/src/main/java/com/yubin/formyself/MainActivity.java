@@ -19,6 +19,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(KanataSqlitePlugin.class);
         registerPlugin(KanataDurableWriterPlugin.class);
         registerPlugin(KanataRuntimeCapabilityPlugin.class);
+        if (KanataP7NativeChatPlugin.rehearsalBuild(this)) {
+            registerPlugin(KanataP7NativeChatPlugin.class);
+        }
         if (BuildConfig.KANATA_M2_SYNTHETIC && "com.yubin.formyself.m2qa".equals(getPackageName())) {
             try {
                 Class.forName("com.yubin.formyself.KanataM6SyntheticPluginRegistrar")

@@ -133,6 +133,7 @@ android {
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField 'boolean', 'KANATA_M2_SYNTHETIC', 'false'
         buildConfigField 'boolean', 'KANATA_P7_SYNTHETIC', 'false'
+        buildConfigField 'boolean', 'KANATA_ORDINARY_ENROLLMENT_REHEARSAL', 'false'
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
@@ -149,6 +150,7 @@ android {
         main.assets.srcDir kanataCatalog
         androidTest.assets.srcDirs += ["../../tests/fixtures"]
         if (kanataOrdinaryEnrollmentRehearsal.get()) {
+            debug.manifest.srcFile new File(kanataRepository, 'docs/qa/kanata-continuous/p7/ordinaryDebug/AndroidManifest.xml')
             androidTest.assets.srcDir kanataP7BootstrapAssets
             androidTest.assets.srcDir kanataP7SendFixtureAssets
             androidTest.assets.srcDir kanataP7LegacyMigrationFixtureAssets
@@ -182,6 +184,9 @@ android {
 
     buildTypes {
         debug {
+            if (kanataOrdinaryEnrollmentRehearsal.get()) {
+                buildConfigField 'boolean', 'KANATA_ORDINARY_ENROLLMENT_REHEARSAL', 'true'
+            }
             if (kanataM2Synthetic.get()) {
                 applicationIdSuffix '.m2qa'
                 buildConfigField 'boolean', 'KANATA_M2_SYNTHETIC', 'true'

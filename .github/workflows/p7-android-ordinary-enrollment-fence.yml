@@ -10,6 +10,10 @@ on:
       - 'docs/qa/kanata-sqlite-m6/syntheticDebug/java/**/KanataM6SnapshotOwner.java'
       - 'android/app/build.gradle'
       - 'android/app/src/**/KanataP7OrdinaryEnrollmentFenceTest.java'
+      - 'android/app/src/**/KanataP7OrdinaryCapacitorChatTest.java'
+      - 'android/app/src/main/java/**/KanataP7NativeChatPlugin.java'
+      - 'android/app/src/main/java/**/MainActivity.java'
+      - 'docs/qa/kanata-continuous/p7/ordinaryDebug/**'
       - 'android/app/src/main/java/**/KanataDurable*.java'
       - 'android/app/src/main/java/**/KanataP7SettingsStorageRoute.java'
   workflow_dispatch:

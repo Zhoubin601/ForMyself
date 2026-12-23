@@ -1,0 +1,177 @@
+package com.yubin.formyself;
+
+import android.os.Process;
+import androidx.lifecycle.Lifecycle;
+import androidx.test.core.app.ActivityScenario;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import org.json.JSONObject;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import static org.junit.Assert.*;
+import static androidx.test.espresso.Espresso.onView;
+import static androidx.test.espresso.matcher.RootMatchers.isDialog;
+import static androidx.test.espresso.matcher.ViewMatchers.*;
+import static androidx.test.espresso.action.ViewActions.*;
+
+@RunWith(AndroidJUnit4.class)
+public final class KanataP7OrdinaryCapacitorChatTest {
+    private static final String SOURCE = "真实 WebView 命令写入";
+    private static final String PLUGIN = "window.Capacitor.Plugins.KanataP7NativeChat";
+    private static final String SLOT = "window.__p7OrdinaryBridgeResult";
+
+    private static String eval(ActivityScenario<MainActivity> ui, String js) throws Exception {
+        var answer = new CompletableFuture<String>();
+        ui.onActivity(a -> a.getBridge().getWebView().evaluateJavascript(js, answer::complete));
+        return answer.get(30, TimeUnit.SECONDS);
+    }
+
+    private static void ready(ActivityScenario<MainActivity> ui) throws Exception {
+        long deadline = android.os.SystemClock.elapsedRealtime() + 45_000;
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            if ("true".equals(eval(ui, "Boolean(window.Capacitor && window.Capacitor.Plugins && " + PLUGIN
+                    + " && typeof " + PLUGIN + ".adopt==='function')"))) return;
+            Thread.sleep(200);
+        }
+        throw new AssertionError("P7_CAPACITOR_CHAT_PLUGIN_NOT_REGISTERED");
+    }
+
+    private static void launch(ActivityScenario<MainActivity> ui, String method, JSONObject data) throws Exception {
+        eval(ui, "(function(){" + SLOT + "=null; Promise.resolve(" + PLUGIN + "." + method + "(" + data.toString()
+                + ")).then(v=>" + SLOT + "={ok:true,value:v??null},()=>" + SLOT + "={ok:false});return true})()");
+    }
+
+    private static JSONObject result(ActivityScenario<MainActivity> ui) throws Exception {
+        long deadline = android.os.SystemClock.elapsedRealtime() + 60_000;
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            String raw = eval(ui, SLOT + "===undefined||" + SLOT + "===null?null:JSON.stringify(" + SLOT + ")");
+            if (!"null".equals(raw)) {
+                Object decoded = new org.json.JSONTokener(raw).nextValue();
+                if (decoded instanceof String json) return new JSONObject(json);
+            }
+            Thread.sleep(100);
+        }
+        throw new AssertionError("P7_CAPACITOR_CHAT_CALLBACK_TIMEOUT");
+    }
+
+    private static JSONObject command(ActivityScenario<MainActivity> ui, JSONObject session, JSONObject command) throws Exception {
+        launch(ui, "execute", new JSONObject().put("session", session).put("command", command));
+        return result(ui);
+    }
+
+    private static JSONObject adopt(ActivityScenario<MainActivity> ui, String password) throws Exception {
+        launch(ui, "adopt", new JSONObject());
+        // Real native dialog, not evaluateJavascript for password or storage setup.
+        long deadline = android.os.SystemClock.elapsedRealtime() + 30_000;
+        for (;;) {
+            try {
+                onView(isAssignableFrom(android.widget.EditText.class)).inRoot(isDialog()).perform(replaceText(password));
+                break;
+            } catch (RuntimeException | AssertionError notYet) {
+                if (android.os.SystemClock.elapsedRealtime() >= deadline) throw notYet;
+                Thread.sleep(150);
+            }
+        }
+        onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click());
+        return result(ui);
+    }
+
+    private static JSONObject read(String world, String conversation) throws Exception {
+        return new JSONObject().put("type", "readConversation").put("worldId", world).put("conversationId", conversation);
+    }
+
+    private static JSONObject send(String world, String conversation, String message) throws Exception {
+        return new JSONObject().put("type", "sendMessage").put("worldId", world)
+                .put("conversationId", conversation).put("text", message);
+    }
+
+    private static String findSource(JSONObject reply) throws Exception {
+        assertTrue(reply.getBoolean("ok"));
+        var page = reply.getJSONObject("value").getJSONObject("data").getJSONArray("messages");
+        String id = null;
+        for (int i = 0; i < page.length(); i++) {
+            var row = page.getJSONObject(i);
+            if (SOURCE.equals(row.getString("text"))) {
+                assertNull("Only one source message may be present", id);
+                assertEquals("user", row.getString("role"));
+                id = row.getString("id");
+            }
+        }
+        return id;
+    }
+
+    @Test public void ordinaryCapacitorChatRoundTrip() throws Exception {
+        var instr = InstrumentationRegistry.getInstrumentation();
+        var context = instr.getTargetContext();
+        var args = InstrumentationRegistry.getArguments();
+        assertEquals("true", args.getString("p7DisposableOrdinaryEmulator"));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, instr.getContext());
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")), Process.myPid());
+        boolean rollback = "true".equals(args.getString("p7MigratedRotationRollback"));
+        boolean writing = "true".equals(args.getString("p7CapacitorChatWrite"));
+        String password = rollback ? "字🙂-test-only" : "轮换🙂-next-only";
+        String wrong = rollback ? "轮换🙂-next-only" : "字🙂-test-only";
+        var root = KanataDurableTxControl.defaultControlRoot(context);
+        var before = KanataDurableTxControl.probe(context, root, null, null);
+        assertEquals("P7_MIGRATED_RESTORE_FINALIZED_VETO", before.reasonCode);
+        var unchosen = rollback ? before.headRecord.targetGeneration : before.headRecord.previousGeneration;
+        var unchosenDb = KanataDurableTxControl.generationDbFile(root, unchosen.generationId);
+        String unchosenHash = KanataDurableTxControl.sha256FileHex(unchosenDb);
+        JSONObject fixture;
+        try (var in = instr.getContext().getAssets().open("kanata-p7-migrated-chat-fixture.json")) {
+            fixture = new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+        }
+        String world = fixture.getString("worldId"), conversation = fixture.getString("conversationId");
+        var read = read(world, conversation);
+        var send = send(world, conversation, SOURCE);
+        var fake = new JSONObject().put("state", "READY").put("lease", "forged").put("revision", 1);
+        try (var ui = ActivityScenario.launch(MainActivity.class)) {
+            ready(ui);
+            assertFalse(command(ui, fake, send).getBoolean("ok"));
+            // Password supplied as a JS field must be rejected without a native dialog.
+            launch(ui, "adopt", new JSONObject().put("password", "forged"));
+            assertFalse(result(ui).getBoolean("ok"));
+            assertFalse(adopt(ui, wrong).getBoolean("ok"));
+            var response = adopt(ui, password);
+            assertTrue(response.getBoolean("ok"));
+            var session = response.getJSONObject("value");
+            assertEquals("READY", session.getString("state"));
+            assertEquals(3, session.length());
+            String message = findSource(command(ui, session, read));
+            if (writing) {
+                assertNull(message);
+                var actual = command(ui, session, send);
+                assertTrue(actual.getBoolean("ok"));
+                var receipt = actual.getJSONObject("value").getJSONObject("data");
+                assertEquals(world, receipt.getString("worldId"));
+                assertEquals(conversation, receipt.getString("conversationId"));
+                message = receipt.getString("messageId");
+            }
+            assertNotNull(message);
+            assertEquals(message, findSource(command(ui, session, read)));
+            launch(ui, "revoke", new JSONObject());
+            assertTrue(result(ui).getBoolean("ok"));
+            assertFalse(command(ui, session, send).getBoolean("ok"));
+            response = adopt(ui, password);
+            assertTrue(response.getBoolean("ok"));
+            var fresh = response.getJSONObject("value");
+            assertNotEquals(session.getString("lease"), fresh.getString("lease"));
+            assertEquals(message, findSource(command(ui, fresh, read)));
+            ui.moveToState(Lifecycle.State.STARTED);
+            ui.moveToState(Lifecycle.State.RESUMED);
+            assertFalse(command(ui, fresh, send).getBoolean("ok"));
+        }
+        var after = KanataDurableTxControl.probe(context, root, null, null);
+        assertEquals(before.headRecord.recordDigest, after.headRecord.recordDigest);
+        assertEquals("P7_MIGRATED_RESTORE_FINALIZED_VETO", after.reasonCode);
+        assertEquals(unchosenHash, KanataDurableTxControl.sha256FileHex(unchosenDb));
+        assertThrows(KanataDurableTxControl.TxControlException.class,
+                () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var status = new android.os.Bundle();
+        status.putString(writing ? "ordinaryCapacitorChatWritePid" : "ordinaryCapacitorChatColdPid", String.valueOf(Process.myPid()));
+        instr.sendStatus(0, status);
+    }
+}

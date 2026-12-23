@@ -1,0 +1,193 @@
+package com.yubin.formyself;
+
+import android.content.Context;
+import android.net.Uri;
+import android.os.Build;
+import androidx.lifecycle.Lifecycle;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import org.json.JSONObject;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Actual Capacitor entry point for the disposable ordinary Android rehearsal.
+ * Not registered in ordinary debug/release, isolated QA, or physical hardware.
+ * No renderer password, key, path, SQL, sender or revision may open a store.
+ */
+@CapacitorPlugin(name = "KanataP7NativeChat")
+public final class KanataP7NativeChatPlugin extends Plugin {
+    private static final String DENIED = "P7_NATIVE_CHAT_UNAVAILABLE";
+    private final ExecutorService preflight = Executors.newSingleThreadExecutor();
+    // The activity main thread exclusively owns this host and pending adoption.
+    private KanataP7OrdinaryNativeReadHost host;
+    private KanataP7OrdinaryNativeReadHost retiringHost;
+    private PluginCall pending;
+    private volatile long epoch;
+    private volatile boolean destroyed;
+
+    static boolean rehearsalBuild(Context context) {
+        return context != null && BuildConfig.DEBUG && BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL
+                && !BuildConfig.KANATA_M2_SYNTHETIC && !BuildConfig.KANATA_P7_SYNTHETIC
+                && "com.yubin.formyself".equals(BuildConfig.APPLICATION_ID)
+                && "com.yubin.formyself".equals(context.getPackageName())
+                && Build.VERSION.SDK_INT == 34 && Build.PRODUCT.startsWith("sdk_gphone")
+                && ("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE));
+    }
+
+    private MainActivity activity() {
+        return getActivity() instanceof MainActivity main ? main : null;
+    }
+
+    private boolean current(MainActivity main) {
+        if (destroyed || main == null || main != activity() || !rehearsalBuild(main)
+                || main.isDestroyed() || main.isFinishing()
+                || !main.getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED)) return false;
+        String url = getBridge().getWebView().getUrl();
+        if (url == null) return false;
+        Uri uri = Uri.parse(url);
+        return ("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))
+                && "localhost".equals(uri.getHost()) && uri.getPort() == -1
+                && uri.getUserInfo() == null;
+    }
+
+    private static Context signedTestAssets(MainActivity main) throws Exception {
+        if (!rehearsalBuild(main)) throw new IllegalStateException(DENIED);
+        Context assets = main.createPackageContext("com.yubin.formyself.test", 0);
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(main, assets);
+        return assets;
+    }
+
+    @PluginMethod public void adopt(PluginCall call) {
+        MainActivity main = activity();
+        if (main == null) { call.reject(DENIED); return; }
+        main.runOnUiThread(() -> {
+            if (!current(main) || call.getData().length() != 0 || pending != null || host != null) {
+                call.reject(DENIED); return;
+            }
+            final long started = ++epoch;
+            pending = call;
+            var retiring = retiringHost;
+            try {
+                preflight.execute(() -> {
+                    Context assets;
+                    long sqliteEpoch, writerEpoch;
+                    try {
+                        if (retiring != null) retiring.awaitDrained(60, java.util.concurrent.TimeUnit.SECONDS);
+                        assets = signedTestAssets(main);
+                        if (!KanataDurableTxControl.isFinalizedMigratedRestoreRehearsal(main, assets)
+                                && !KanataDurableTxControl.isFinalizedMigratedRotationRehearsal(main, assets))
+                            throw new IllegalStateException(DENIED);
+                        if (destroyed || epoch != started) throw new IllegalStateException(DENIED);
+                        KanataSqlitePlugin.closeAdmission();
+                        sqliteEpoch = KanataSqlitePlugin.getAdmissionBarrierEpoch();
+                        KanataDurableWriterCoordinator.closeAdmission();
+                        writerEpoch = KanataDurableWriterCoordinator.getBarrierEpoch();
+                        KanataSqlitePlugin.drainAndRevokeAllInstances();
+                        KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+                    } catch (Exception | LinkageError refused) {
+                        main.runOnUiThread(() -> rejectPending(call, started)); return;
+                    }
+                    main.runOnUiThread(() -> {
+                        if (pending != call || epoch != started || !current(main)) {
+                            rejectPending(call, started); return;
+                        }
+                        try {
+                            if (retiringHost == retiring) retiringHost = null;
+                            host = new KanataP7OrdinaryNativeReadHost(main, assets, true, sqliteEpoch, writerEpoch);
+                            var adoption = host.adoptCommandSession();
+                            if (adoption == null) { rejectPending(call, started); return; }
+                            adoption.response().whenComplete((receipt, error) -> main.runOnUiThread(() -> {
+                                if (pending != call || epoch != started) return;
+                                if (error != null || receipt == null || !current(main)) {
+                                    rejectPending(call, started); return;
+                                }
+                                pending = null;
+                                call.resolve(wire(receipt));
+                            }));
+                        } catch (Exception | LinkageError refused) { rejectPending(call, started); }
+                    });
+                });
+            } catch (RuntimeException refused) { rejectPending(call, started); }
+        });
+    }
+
+    @PluginMethod public void execute(PluginCall call) {
+        MainActivity main = activity();
+        if (main == null) { call.reject(DENIED); return; }
+        main.runOnUiThread(() -> {
+            if (!current(main) || pending != null || host == null) { call.reject(DENIED); return; }
+            final Map<String, Object> request;
+            try {
+                JSONObject data = call.getData();
+                if (data.length() != 2) throw new IllegalArgumentException();
+                request = Map.of("session", leaf(data.getJSONObject("session")), "command", leaf(data.getJSONObject("command")));
+            } catch (Exception malformed) { call.reject(DENIED); return; }
+            var bound = host;
+            long started = epoch;
+            bound.dispatchCommand(request).whenComplete((reply, error) -> main.runOnUiThread(() -> {
+                if (error != null || reply == null || host != bound || epoch != started || !current(main)) {
+                    // A native refusal may mean a source committed but its reply was lost.
+                    // Never replay; the caller must reconcile via fresh authenticated read.
+                    if (host == bound && epoch == started) revokeNow();
+                    call.reject(DENIED); return;
+                }
+                call.resolve(wire(reply));
+            }));
+        });
+    }
+
+    @PluginMethod public void revoke(PluginCall call) {
+        MainActivity main = activity();
+        if (main == null || call.getData().length() != 0) { call.reject(DENIED); return; }
+        main.runOnUiThread(() -> { revokeNow(); call.resolve(); });
+    }
+
+    private static Map<String, Object> leaf(JSONObject values) throws Exception {
+        if (values.length() > 4) throw new IllegalArgumentException();
+        var result = new LinkedHashMap<String, Object>();
+        var iterator = values.keys();
+        while (iterator.hasNext()) {
+            String key = iterator.next();
+            Object value = values.get(key);
+            if (!(value instanceof String) && !(value instanceof Number)) throw new IllegalArgumentException();
+            result.put(key, value);
+        }
+        return result;
+    }
+
+    private static JSObject wire(Map<String, Object> response) {
+        var result = new JSObject();
+        for (var entry : response.entrySet()) result.put(entry.getKey(), JSONObject.wrap(entry.getValue()));
+        return result;
+    }
+
+    private void rejectPending(PluginCall call, long started) {
+        if (pending != call || epoch != started) return;
+        pending = null; revokeNow(); call.reject(DENIED);
+    }
+
+    private void revokeNow() {
+        ++epoch;
+        var awaiting = pending; pending = null;
+        var old = host; host = null;
+        if (old != null) { retiringHost = old; old.close(); }
+        if (awaiting != null) awaiting.reject(DENIED);
+    }
+
+    @Override protected void handleOnPause() {
+        MainActivity main = activity();
+        if (main != null) main.runOnUiThread(this::revokeNow);
+    }
+
+    @Override protected void handleOnDestroy() {
+        MainActivity main = activity();
+        if (main != null) main.runOnUiThread(() -> { destroyed = true; revokeNow(); });
+        preflight.shutdownNow();
+    }
+}
