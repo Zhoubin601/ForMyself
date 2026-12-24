@@ -423,6 +423,76 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
         marker.putString("ordinaryFreshRotationPhaseActive",after.activeGenerationId);instr.sendStatus(0,marker);
     }
 
+    @Test public void freshRotatedNativeSessionAndIndependentReadback() throws Exception {
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        assertEquals("true",args.getString("p7DisposableOrdinaryEmulator"));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean cold="true".equals(args.getString("p7FreshRotationResumeCold"));
+        boolean target="target".equals(args.getString("p7FreshRotationDirection"));
+        String head=args.getString("p7FreshRotationExpectedHead"),digest=args.getString("p7FreshRotationDigest");
+        var root=KanataDurableTxControl.defaultControlRoot(context);
+        var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_FIRSTGEN_ROTATION_FINALIZED_VETO",before.reasonCode);
+        assertEquals(head,before.headRecord.recordDigest);
+        assertEquals(args.getString("p7FreshRotationSelected"),before.headRecord.activeGenerationId);
+        assertEquals(target?KanataDurableTxControl.DIR_TARGET:KanataDurableTxControl.DIR_PREVIOUS,before.headRecord.decisionDirection);
+        var source=KanataDurableTxControl.generationDbFile(root,args.getString("p7FreshRotationOriginal"));
+        String sourceHash=KanataDurableTxControl.sha256FileHex(source);
+        var other=KanataDurableTxControl.generationDbFile(root,target?before.headRecord.previousGeneration.generationId:before.headRecord.targetGeneration.generationId);
+        String otherHash=KanataDurableTxControl.sha256FileHex(other);
+        JSONObject fixture;
+        try(var in=assets.getAssets().open("kanata-p7-send-fixture.json")){
+            fixture=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+        }
+        String world=fixture.getString("worldId"),conversation=fixture.getString("conversationId");
+        String text="Fresh rotated native write";
+        var send=KanataP7NativeChatCommand.parse(java.util.Map.of("type","sendMessage","worldId",world,"conversationId",conversation,"text",text));
+        var read=KanataP7NativeChatCommand.parse(java.util.Map.of("type","readConversation","worldId",world,"conversationId",conversation));
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] old="Synthetic-P7-ordinary-stage-4681".toCharArray(),next="原生改密🙂-fixture-only".toCharArray(),wrong="wrong-fixture-password".toCharArray();
+        char[] selected=target?next:old;
+        String id,reply;
+        try{
+            assertThrows(Exception.class,()->KanataDurableTxControl.openFreshRotatedConversationSession(context,assets,wrong,se,we,()->true,head,digest));
+            assertThrows(Exception.class,()->KanataDurableTxControl.openFreshRotatedConversationSession(context,assets,target?old:next,se,we,()->true,head,digest));
+            assertThrows(Exception.class,()->KanataDurableTxControl.openFreshRotatedConversationSession(context,assets,selected,se,we,()->false,head,digest));
+            assertThrows(Exception.class,()->KanataDurableTxControl.openFreshRotatedConversationSession(context,assets,selected,se,we,()->true,"0".repeat(64),digest));
+            assertThrows(Exception.class,()->KanataDurableTxControl.openFreshRotatedConversationSession(context,assets,selected,se,we,()->true,head,"0".repeat(64)));
+            try(var session=KanataDurableTxControl.openFreshRotatedConversationSession(context,assets,selected,se,we,()->true,head,digest)){
+                if(cold){id=args.getString("p7FreshRotationResumeMessage");reply=args.getString("p7FreshRotationResumeReply");}
+                else{
+                    id=(String)data(session.execute(send)).get("messageId");
+                    var plan=session.preparePrivateReply(world,conversation,id);
+                    var receipt=session.commitPrivateReply(plan);assertEquals(id,receipt.sourceId());reply=receipt.messageId();
+                    assertThrows(Exception.class,()->session.commitPrivateReply(plan));
+                }
+                assertTrue(id.matches("[0-9a-f-]{36}"));assertTrue(reply.matches("[0-9a-f-]{36}"));
+                var rows=(java.util.List<java.util.Map<String,Object>>)data(session.execute(read)).get("messages");
+                assertEquals(1L,rows.stream().filter(r->id.equals(r.get("id"))&&text.equals(r.get("text"))).count());
+                assertEquals(1L,rows.stream().filter(r->reply.equals(r.get("id"))).count());
+                assertEquals(Boolean.TRUE,session.backup((db,guard)->{
+                    assertTrue(db.isReadOnly());guard.check();
+                    assertRow(db,world,conversation,id,null,1);assertRow(db,world,conversation,reply,id,1);
+                    assertRow(db,world,conversation,args.getString("p7FreshRestoredFullSource"),null,1);
+                    assertRow(db,world,conversation,args.getString("p7FreshRestoredFullReply"),args.getString("p7FreshRestoredFullSource"),1);
+                    guard.check();return Boolean.TRUE;
+                }));
+            }
+            assertThrows(Exception.class,()->KanataDurableTxControl.openFreshRestoredConversationSession(context,assets,old,se,we,()->true));
+        }finally{for(char[] p:new char[][]{old,next,wrong})java.util.Arrays.fill(p,'\0');}
+        var after=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_FIRSTGEN_ROTATION_FINALIZED_VETO",after.reasonCode);assertEquals(head,after.headRecord.recordDigest);
+        assertEquals(sourceHash,KanataDurableTxControl.sha256FileHex(source));assertEquals(otherHash,KanataDurableTxControl.sha256FileHex(other));
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        Bundle marker=new Bundle();marker.putString("ordinaryFreshRotationResumePid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryFreshRotationResumeCold",String.valueOf(cold));marker.putString("ordinaryFreshRotationResumeMessage",id);
+        marker.putString("ordinaryFreshRotationResumeReply",reply);instr.sendStatus(0,marker);
+    }
+
     private static void assertRow(net.zetetic.database.sqlcipher.SQLiteDatabase db,String world,String conversation,
                                   String id,String replyTo,int count) {
         String sql="SELECT reply_to_message_id FROM messages WHERE world_id=? AND conversation_id=? AND id=?";
