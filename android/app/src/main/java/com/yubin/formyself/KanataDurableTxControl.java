@@ -4244,7 +4244,21 @@ public final class KanataDurableTxControl {
     static FreshVaultAppendProgress startFreshNativeVaultAppend(Context context,Context assets,char[] password,byte[] plaintext,
             long se,long we,java.util.function.BooleanSupplier current,String expectedHead,String expectedRevision,
             FreshVaultAppendCut cut)throws Exception{
+        return startFreshNativeVaultAppend(context,assets,password,plaintext,null,se,we,current,expectedHead,expectedRevision,cut);
+    }
+
+    static FreshVaultAppendProgress editFreshNativeVaultRehearsal(Context context,Context assets,char[] password,
+            java.util.List<KanataP7NativeVaultSnapshot.Edit> edits,long se,long we,java.util.function.BooleanSupplier current,
+            String expectedHead,String expectedRevision,FreshVaultAppendCut cut)throws Exception{
+        return startFreshNativeVaultAppend(context,assets,password,null,edits,se,we,current,expectedHead,expectedRevision,cut);
+    }
+
+    private static FreshVaultAppendProgress startFreshNativeVaultAppend(Context context,Context assets,char[] password,
+            byte[] plaintext,java.util.List<KanataP7NativeVaultSnapshot.Edit> edits,
+            long se,long we,java.util.function.BooleanSupplier current,String expectedHead,String expectedRevision,
+            FreshVaultAppendCut cut)throws Exception{
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        if((plaintext==null)==(edits==null))throw new IOException("P7_VAULT_EDIT_INPUT");
         if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper()||cut==null)throw new IOException("P7_FRESH_VAULT_WORKER");
         var root=defaultControlRoot(context).getCanonicalFile();var keys=AndroidKeyStoreBackend.INSTANCE;
         try(var lock=acquireExistingControlLock(root)){
@@ -4253,8 +4267,15 @@ public final class KanataDurableTxControl {
             String baseDigest=sha256FileHex(new File(root,FRESH_NATIVE_VAULT_SOURCE));
             if(prior.frame==null||!freshVaultFrameDigest(prior.frame).equals(expectedRevision)
                     ||prior.history.length()>=FRESH_VAULT_MAX_REVISIONS)throw new IOException("P7_VAULT_REVISION_CAS");
-            KanataP7NativeVaultSnapshot.wipe(KanataP7NativeVaultSnapshot.open(freshSourceVaultScope(claim),password,prior.frame));
-            byte[] encrypted=KanataP7NativeVaultSnapshot.seal(freshSourceVaultScope(claim),password,plaintext);
+            byte[] previousPlain=KanataP7NativeVaultSnapshot.open(freshSourceVaultScope(claim),password,prior.frame);
+            byte[] edited=null,encrypted;
+            try{
+                if(edits!=null)edited=KanataP7NativeVaultSnapshot.applyEdits(previousPlain,edits);
+                encrypted=KanataP7NativeVaultSnapshot.seal(freshSourceVaultScope(claim),password,edits==null?plaintext:edited);
+            }finally{
+                KanataP7NativeVaultSnapshot.wipe(previousPlain);
+                KanataP7NativeVaultSnapshot.wipe(edited);
+            }
             String digest=sha256Hex(encrypted);
             var file=new File(root,FRESH_VAULT_REVISION_PREFIX+digest+".v1");
             if(lstatMode(file)!=0)throw new IOException("P7_VAULT_REVISION_EXISTS");

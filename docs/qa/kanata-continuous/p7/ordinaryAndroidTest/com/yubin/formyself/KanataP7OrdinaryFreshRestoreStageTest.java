@@ -300,15 +300,25 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
     }
 
     private static byte[] nativeVaultFixture(){
-        return ("{\"records\":[{\"id\":\"p7-vault-test-1\",\"title\":\"合成密码条目\","
-                +"\"account\":\"synthetic-ordinary-only\",\"password\":\"fixture-not-a-real-password\"}],"
+        return ("{\"records\":[{\"id\":\"p7-vault-test-1\",\"appName\":\"合成密码条目\","
+                +"\"account\":\"synthetic-ordinary-only\",\"password\":\"fixture-not-a-real-password\","
+                +"\"category\":\"合成分类\",\"favorite\":false,\"extraFields\":[{\"fieldName\":\"初始备注\",\"fieldValue\":\"原始合成值\"}]}],"
                 +"\"categories\":[\"合成分类\",\"未分类\"]}").getBytes(StandardCharsets.UTF_8);
     }
 
     private static byte[] nativeVaultEditedFixture(){
-        return ("{\"records\":[{\"id\":\"p7-vault-test-1\",\"title\":\"改名后的合成条目\","
-                +"\"account\":\"synthetic-ordinary-only\",\"password\":\"fixture-edited-not-a-real-password\"}],"
-                +"\"categories\":[\"合成新分类\"]}").getBytes(StandardCharsets.UTF_8);
+        return ("{\"records\":[{\"id\":\"p7-vault-test-1\",\"appName\":\"改名后的合成条目\","
+                +"\"account\":\"synthetic-edited-account\",\"password\":\"fixture-edited-not-a-real-password\","
+                +"\"category\":\"合成新分类\",\"favorite\":true,\"extraFields\":[{\"fieldName\":\"新备注\",\"fieldValue\":\"带换行\\n的合成值\"},{\"fieldName\":\"PIN\",\"fieldValue\":\"synthetic-only\"}]}],"
+                +"\"categories\":[\"合成新分类\",\"未分类\"]}").getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static org.json.JSONObject vaultRecord(byte[] document)throws Exception{
+        return new org.json.JSONObject(new String(document,StandardCharsets.UTF_8)).getJSONArray("records").getJSONObject(0);
+    }
+
+    private static KanataP7NativeVaultSnapshot.Edit vaultEdit(KanataP7NativeVaultSnapshot.EditKind kind,String subject,org.json.JSONObject record){
+        return new KanataP7NativeVaultSnapshot.Edit(kind,subject,record);
     }
 
     @Test public void freshNativeVaultSeedAndColdVerification()throws Exception{
@@ -337,6 +347,17 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
                 assertThrows(Exception.class,()->KanataDurableTxControl.seedFreshNativeVaultRehearsal(context,assets,master,data,se,we,()->true,"0".repeat(64)));
                 assertThrows(Exception.class,()->KanataDurableTxControl.seedFreshNativeVaultRehearsal(context,assets,master,data,se,we,()->false,head));
                 assertFalse(file.exists());
+                var duplicateDoc=new org.json.JSONObject(new String(data,StandardCharsets.UTF_8));
+                duplicateDoc.getJSONArray("records").put(vaultRecord(data));
+                var duplicateBytes=duplicateDoc.toString().getBytes(StandardCharsets.UTF_8);
+                var invalidCategoryDoc=new org.json.JSONObject(new String(data,StandardCharsets.UTF_8));
+                invalidCategoryDoc.getJSONArray("categories").put("未分类");
+                var invalidCategoryBytes=invalidCategoryDoc.toString().getBytes(StandardCharsets.UTF_8);
+                try{
+                    assertThrows(Exception.class,()->KanataDurableTxControl.seedFreshNativeVaultRehearsal(context,assets,master,duplicateBytes,se,we,()->true,head));
+                    assertThrows(Exception.class,()->KanataDurableTxControl.seedFreshNativeVaultRehearsal(context,assets,master,invalidCategoryBytes,se,we,()->true,head));
+                }finally{java.util.Arrays.fill(duplicateBytes,(byte)0);java.util.Arrays.fill(invalidCategoryBytes,(byte)0);}
+                assertFalse(file.exists());
                 KanataDurableTxControl.seedFreshNativeVaultRehearsal(context,assets,master,data,se,we,()->true,head);
                 assertThrows(Exception.class,()->KanataDurableTxControl.seedFreshNativeVaultRehearsal(context,assets,master,data,se,we,()->true,head));
             }
@@ -348,11 +369,39 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
                 assertThrows(Exception.class,()->KanataDurableTxControl.replaceFreshNativeVaultRehearsal(context,assets,master,edited,se,we,()->false,head,originalDigest));
                 assertThrows(Exception.class,()->KanataDurableTxControl.replaceFreshNativeVaultRehearsal(context,assets,master,edited,se,we,()->true,head,"0".repeat(64)));
                 assertFalse(revHead.exists());
-                String first=KanataDurableTxControl.replaceFreshNativeVaultRehearsal(context,assets,master,data,se,we,()->true,head,originalDigest);
+                var addCategory=vaultEdit(KanataP7NativeVaultSnapshot.EditKind.ADD_CATEGORY,"合成新分类",null);
+                var temporary=vaultRecord(data).put("id","p7-vault-temp").put("category","合成新分类");
+                var addTemporary=vaultEdit(KanataP7NativeVaultSnapshot.EditKind.ADD_RECORD,"p7-vault-temp",temporary);
+                var invalidDefault=vaultEdit(KanataP7NativeVaultSnapshot.EditKind.DELETE_CATEGORY,"未分类",null);
+                var invalidInUse=vaultEdit(KanataP7NativeVaultSnapshot.EditKind.DELETE_CATEGORY,"合成分类",null);
+                var duplicate=vaultEdit(KanataP7NativeVaultSnapshot.EditKind.ADD_RECORD,"p7-vault-test-1",vaultRecord(data));
+                var badRecord=vaultRecord(data);badRecord.remove("favorite");
+                var invalidRecord=vaultEdit(KanataP7NativeVaultSnapshot.EditKind.UPDATE_RECORD,"p7-vault-test-1",badRecord);
+                for(var invalid:java.util.List.of(invalidDefault,invalidInUse,duplicate,invalidRecord)){
+                    assertThrows(Exception.class,()->KanataDurableTxControl.editFreshNativeVaultRehearsal(context,assets,master,
+                            java.util.List.of(addCategory,invalid),se,we,()->true,head,originalDigest,KanataDurableTxControl.FreshVaultAppendCut.COMPLETE));
+                }
+                assertFalse(revHead.exists());assertFalse(new File(root,"ordinary-native-vault-append-intent.v1").exists());
+                assertTrue(KanataDurableTxControl.readFreshNativeVaultRehearsal(context,assets,master,se,we,()->true,head,v->assertArrayEquals(data,v)));
+                String first=KanataDurableTxControl.editFreshNativeVaultRehearsal(context,assets,master,
+                        java.util.List.of(addCategory,addTemporary),se,we,()->true,head,originalDigest,KanataDurableTxControl.FreshVaultAppendCut.COMPLETE).frameDigest();
                 assertNotEquals(originalDigest,first);
+                assertTrue(KanataDurableTxControl.readFreshNativeVaultRehearsal(context,assets,master,se,we,()->true,head,v->{
+                    var doc=new org.json.JSONObject(new String(v,StandardCharsets.UTF_8));
+                    assertEquals(2,doc.getJSONArray("records").length());
+                    assertEquals("p7-vault-temp",doc.getJSONArray("records").getJSONObject(1).getString("id"));
+                    assertEquals("合成新分类",doc.getJSONArray("categories").getString(1));
+                }));
                 byte[] firstHead=java.nio.file.Files.readAllBytes(revHead.toPath());
-                digest=KanataDurableTxControl.replaceFreshNativeVaultRehearsal(context,assets,master,edited,se,we,()->true,head,first);
+                var update=vaultEdit(KanataP7NativeVaultSnapshot.EditKind.UPDATE_RECORD,"p7-vault-test-1",vaultRecord(edited).put("favorite",false));
+                var favorite=vaultEdit(KanataP7NativeVaultSnapshot.EditKind.TOGGLE_FAVORITE,"p7-vault-test-1",null);
+                var remove=vaultEdit(KanataP7NativeVaultSnapshot.EditKind.DELETE_RECORD,"p7-vault-temp",null);
+                var removeOldCategory=vaultEdit(KanataP7NativeVaultSnapshot.EditKind.DELETE_CATEGORY,"合成分类",null);
+                digest=KanataDurableTxControl.editFreshNativeVaultRehearsal(context,assets,master,
+                        java.util.List.of(update,favorite,remove,removeOldCategory),se,we,()->true,head,first,KanataDurableTxControl.FreshVaultAppendCut.COMPLETE).frameDigest();
                 assertNotEquals(first,digest);
+                assertThrows(Exception.class,()->KanataDurableTxControl.editFreshNativeVaultRehearsal(context,assets,master,
+                        java.util.List.of(favorite),se,we,()->true,head,first,KanataDurableTxControl.FreshVaultAppendCut.COMPLETE));
                 assertThrows(Exception.class,()->KanataDurableTxControl.replaceFreshNativeVaultRehearsal(context,assets,master,data,se,we,()->true,head,first));
                 // A stale authenticated append head with a newer immutable frame
                 // must not expose the old revision. Restore exact current bytes.
@@ -400,9 +449,10 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
     }
 
     private static byte[] nativeVaultRecoveredFixture(){
-        return ("{\"records\":[{\"id\":\"p7-vault-test-1\",\"title\":\"中断后恢复的合成条目\","
-                +"\"account\":\"synthetic-ordinary-only\",\"password\":\"fixture-recovered-not-a-real-password\"}],"
-                +"\"categories\":[\"恢复后分类\"]}").getBytes(StandardCharsets.UTF_8);
+        return ("{\"records\":[{\"id\":\"p7-vault-test-1\",\"appName\":\"中断后恢复的合成条目\","
+                +"\"account\":\"synthetic-recovered-account\",\"password\":\"fixture-recovered-not-a-real-password\","
+                +"\"category\":\"恢复后分类\",\"favorite\":true,\"extraFields\":[{\"fieldName\":\"恢复备注\",\"fieldValue\":\"保留合成中文\"},{\"fieldName\":\"PIN\",\"fieldValue\":\"synthetic-only\"}]}],"
+                +"\"categories\":[\"恢复后分类\",\"未分类\"]}").getBytes(StandardCharsets.UTF_8);
     }
 
     @Test public void freshNativeVaultAppendInterruptedCold()throws Exception{
@@ -437,8 +487,11 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
             if("intent".equals(mode)){
                 assertFalse(intent.exists());
                 assertTrue(KanataDurableTxControl.readFreshNativeVaultRehearsal(context,assets,master,se,we,()->true,head,v->assertArrayEquals(edited,v)));
-                var progress=KanataDurableTxControl.startFreshNativeVaultAppend(context,assets,master,recovered,se,we,()->true,head,prior,
-                        KanataDurableTxControl.FreshVaultAppendCut.AFTER_INTENT);
+                var progress=KanataDurableTxControl.editFreshNativeVaultRehearsal(context,assets,master,java.util.List.of(
+                        vaultEdit(KanataP7NativeVaultSnapshot.EditKind.ADD_CATEGORY,"恢复后分类",null),
+                        vaultEdit(KanataP7NativeVaultSnapshot.EditKind.UPDATE_RECORD,"p7-vault-test-1",vaultRecord(recovered)),
+                        vaultEdit(KanataP7NativeVaultSnapshot.EditKind.DELETE_CATEGORY,"合成新分类",null)),
+                        se,we,()->true,head,prior,KanataDurableTxControl.FreshVaultAppendCut.AFTER_INTENT);
                 assertFalse(progress.completed());
                 resultIntent=progress.intentDigest();resultTarget=progress.frameDigest();
                 assertNotEquals(prior,resultTarget);

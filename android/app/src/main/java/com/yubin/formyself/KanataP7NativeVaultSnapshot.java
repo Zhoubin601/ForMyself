@@ -6,6 +6,9 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
@@ -36,14 +39,124 @@ final class KanataP7NativeVaultSnapshot {
         }
     }
 
-    static void validatePlain(byte[] plain)throws Exception{
+    // Canonical native editing model aligned with passwordVaultRecords.js.
+    // No legacy field guessing or ID regeneration: conversion of existing
+    // legacy archives is a separate migration and must preserve their data.
+    static final String DEFAULT_CATEGORY="未分类";
+    enum EditKind { ADD_RECORD, UPDATE_RECORD, DELETE_RECORD, TOGGLE_FAVORITE, ADD_CATEGORY, DELETE_CATEGORY }
+    record Edit(EditKind kind,String subject,JSONObject record) {}
+
+    private static String string(JSONObject object,String key)throws Exception{
+        if(!(object.opt(key) instanceof String value))throw invalid();
+        return value;
+    }
+
+    private static boolean edgeWhitespace(char c){
+        return Character.isWhitespace(c)||Character.isSpaceChar(c)||c=='\ufeff';
+    }
+
+    private static boolean trimmedNonempty(String value){
+        return !value.isEmpty()&&!edgeWhitespace(value.charAt(0))&&!edgeWhitespace(value.charAt(value.length()-1));
+    }
+
+    private static String category(Object value)throws Exception{
+        if(!(value instanceof String name)||!trimmedNonempty(name)||name.length()>20)throw invalid();
+        return name;
+    }
+
+    private static String validateRecord(JSONObject record,Set<String> categories)throws Exception{
+        if(record.length()!=7)throw invalid();
+        String id=string(record,"id"),name=string(record,"appName");
+        if(id.isEmpty()||!trimmedNonempty(name))throw invalid();
+        string(record,"account");string(record,"password");
+        if(!categories.contains(category(record.opt("category")))||!(record.opt("favorite") instanceof Boolean)
+                ||!(record.opt("extraFields") instanceof JSONArray fields))throw invalid();
+        for(int i=0;i<fields.length();i++){
+            if(!(fields.get(i) instanceof JSONObject field)||field.length()!=2)throw invalid();
+            string(field,"fieldName");string(field,"fieldValue");
+        }
+        return id;
+    }
+
+    private static JSONObject parsePlain(byte[] plain)throws Exception{
         if(plain==null||plain.length==0||plain.length>MAX_PLAINTEXT_BYTES)throw invalid();
         var tokener=new JSONTokener(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(plain)).toString());
-        if(!(tokener.nextValue() instanceof JSONObject body)||tokener.nextClean()!=0||body.length()!=2
-                ||!(body.opt("records") instanceof JSONArray records)||!(body.opt("categories") instanceof JSONArray categories))
-            throw invalid();
-        for(int i=0;i<records.length();i++)if(!(records.get(i) instanceof JSONObject))throw invalid();
-        for(int i=0;i<categories.length();i++)if(!(categories.get(i) instanceof String))throw invalid();
+        if(!(tokener.nextValue() instanceof JSONObject body)||tokener.nextClean()!=0)throw invalid();
+        validateDocument(body);
+        return body;
+    }
+
+    private static void validateDocument(JSONObject body)throws Exception{
+        if(body.length()!=2||!(body.opt("records") instanceof JSONArray records)
+                ||!(body.opt("categories") instanceof JSONArray categories)||categories.length()==0
+                ||!DEFAULT_CATEGORY.equals(categories.get(categories.length()-1)))throw invalid();
+        var names=new HashSet<String>();
+        for(int i=0;i<categories.length();i++)if(!names.add(category(categories.get(i))))throw invalid();
+        var ids=new HashSet<String>();
+        for(int i=0;i<records.length();i++){
+            if(!(records.get(i) instanceof JSONObject record)||!ids.add(validateRecord(record,names)))throw invalid();
+        }
+    }
+
+    static void validatePlain(byte[] plain)throws Exception{parsePlain(plain);}
+
+    private static int recordIndex(JSONArray records,String id)throws Exception{
+        for(int i=0;i<records.length();i++)if(id.equals(string(records.getJSONObject(i),"id")))return i;
+        return -1;
+    }
+
+    private static int categoryIndex(JSONArray categories,String name)throws Exception{
+        for(int i=0;i<categories.length();i++)if(name.equals(categories.get(i)))return i;
+        return -1;
+    }
+
+    // No storage or permission here. The durable native caller must decrypt
+    // the exact CAS base under its lock, apply the full batch, seal and publish.
+    // Invalid changes throw before any state is written and don't expose secrets.
+    static byte[] applyEdits(byte[] prior,List<Edit> edits)throws Exception{
+        if(edits==null||edits.isEmpty()||edits.size()>32)throw invalid();
+        var body=parsePlain(prior);
+        var records=body.getJSONArray("records");
+        var categories=body.getJSONArray("categories");
+        for(var edit:edits){
+            if(edit==null||edit.kind==null||edit.subject==null||edit.subject.isEmpty())throw invalid();
+            int index=recordIndex(records,edit.subject);
+            switch(edit.kind){
+                case ADD_RECORD,UPDATE_RECORD -> {
+                    if(edit.record==null||(edit.kind==EditKind.ADD_RECORD?index!=-1:index<0))throw invalid();
+                    var copy=new JSONObject(edit.record.toString());
+                    if(!edit.subject.equals(string(copy,"id")))throw invalid();
+                    if(index<0)records.put(copy);else records.put(index,copy);
+                }
+                case DELETE_RECORD -> {
+                    if(edit.record!=null||index<0)throw invalid();
+                    records.remove(index);
+                }
+                case TOGGLE_FAVORITE -> {
+                    if(edit.record!=null||index<0)throw invalid();
+                    var record=records.getJSONObject(index);
+                    record.put("favorite",!record.getBoolean("favorite"));
+                }
+                case ADD_CATEGORY -> {
+                    String name=category(edit.subject);
+                    if(edit.record!=null||categoryIndex(categories,name)>=0)throw invalid();
+                    categories.put(categories.length()-1,name).put(DEFAULT_CATEGORY);
+                }
+                case DELETE_CATEGORY -> {
+                    String name=category(edit.subject);
+                    int found=categoryIndex(categories,name);
+                    if(edit.record!=null||found<0||DEFAULT_CATEGORY.equals(name))throw invalid();
+                    for(int i=0;i<records.length();i++)
+                        if(name.equals(string(records.getJSONObject(i),"category")))throw invalid();
+                    categories.remove(found);
+                }
+            }
+            validateDocument(body);
+        }
+        byte[] result=body.toString().getBytes(StandardCharsets.UTF_8);
+        boolean accepted=false;
+        try{validatePlain(result);accepted=true;return result;}
+        finally{if(!accepted)wipe(result);}
     }
 
     static byte[] seal(Scope scope,char[] password,byte[] plain)throws Exception{
