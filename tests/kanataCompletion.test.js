@@ -103,3 +103,61 @@ test('conflicting terminal reasons cannot turn filtered text into a completed re
   }),{code:'INVALID_RESPONSE'})
   assert.equal(calls,1)
 })
+
+test('provider accepts terminal delta then a separate usage-only SSE event',async()=>{
+  const result=await run(()=>sse([
+    {choices:[{delta:{content:'Complete'},finish_reason:'stop'}]},
+    {choices:[],usage:{prompt_tokens:13,completion_tokens:4}},
+    '[DONE]',
+  ]))
+  assert.equal(result.result.content,'Complete')
+  assert.deepEqual(result.attempts[1].usage,{promptTokens:13,completionTokens:4,cacheHitTokens:null})
+  assert.equal(result.attempts[1].status,'succeeded')
+})
+
+test('provider refuses appended content or additional data after stream terminal without replay',async()=>{
+  const validTerminal={choices:[{delta:{content:'Complete'},finish_reason:'stop'}],usage:{prompt_tokens:13,completion_tokens:4}}
+  for(const events of [
+    [validTerminal,{choices:[{delta:{content:'Untrusted suffix'}}]},'[DONE]'],
+    [validTerminal,'[DONE]',{choices:[{delta:{content:'Untrusted suffix'}}]}],
+    [validTerminal,'[DONE]','[DONE]'],
+    [validTerminal,'[DONE]',{choices:[],usage:{prompt_tokens:0,completion_tokens:0}}],
+  ]){
+    const attempts=[],deltas=[]
+    let calls=0
+    await assert.rejects(run(()=>{calls++;return sse(events)},{
+      onAttempt:async a=>attempts.push(a),onDelta:text=>deltas.push(text),
+    }),{code:'STREAM_PROTOCOL_VIOLATION'})
+    assert.equal(calls,1)
+    assert.deepEqual(deltas,['Complete'])
+    assert.equal(attempts.length,2)
+    assert.equal(attempts[1].status,'failed')
+    assert.equal(attempts[1].errorCode,'STREAM_PROTOCOL_VIOLATION')
+    assert.deepEqual(attempts[1].usage,{promptTokens:13,completionTokens:4,cacheHitTokens:null})
+    assert.equal(JSON.stringify(attempts).includes('Untrusted suffix'),false)
+  }
+})
+
+test('provider refuses structured non-text content rather than storing a stringified object',async()=>{
+  const attempts=[]
+  let calls=0
+  await assert.rejects(run(()=>{calls++;return json({unexpected:'not a text response'})},{
+    stream:false,onAttempt:async a=>attempts.push(a),
+  }),{code:'INVALID_RESPONSE'})
+  assert.equal(calls,1)
+  assert.equal(attempts[1].status,'failed')
+  assert.equal(attempts[1].estimatedOutputTokens,0)
+})
+
+test('malformed streamed non-text content is finalized once with known usage',async()=>{
+  let calls=0
+  const attempts=[]
+  await assert.rejects(run(()=>{calls++;return sse([
+    {choices:[{delta:{content:{unexpected:'not a text response'}}}],usage:{prompt_tokens:8,completion_tokens:2}},
+    '[DONE]',
+  ])},{onAttempt:async a=>attempts.push(a)}),{code:'STREAM_PROTOCOL_VIOLATION'})
+  assert.equal(calls,1)
+  assert.equal(attempts[1].status,'failed')
+  assert.deepEqual(attempts[1].usage,{promptTokens:8,completionTokens:2,cacheHitTokens:null})
+  assert.equal(attempts[1].estimatedOutputTokens,0)
+})

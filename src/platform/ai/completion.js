@@ -44,14 +44,22 @@ export function createDetailedCompletion(resolveRuntime, fetchProvider = (input,
       const timer = setTimeout(() => { timedOut = true; controller.abort() }, timeout)
       /** @param {any} data */
       const accept = data => {
-        if (data.usage) attempt.usage = parseCompletionUsage(data.usage)
         const choice = data.choices?.[0]
+        const content = stream ? choice?.delta?.content : choice?.message?.content
+        // A finish reason terminates text generation, not necessarily the SSE
+        // connection: compatible providers may still send one usage-only event.
+        // Do not accept appended text after terminal state or auto-recharge.
+        if (stream && attempt.finishReason && content) throw failure('STREAM_PROTOCOL_VIOLATION')
+        if (data.usage) attempt.usage = parseCompletionUsage(data.usage)
+        if (content != null && typeof content !== 'string') {
+          throw failure(stream ? 'STREAM_PROTOCOL_VIOLATION' : 'INVALID_RESPONSE')
+        }
         if (choice?.finish_reason) {
           if (!['stop','length','max_tokens','max_output_tokens','tool_calls','content_filter','insufficient_system_resource'].includes(choice.finish_reason)) throw failure('INVALID_RESPONSE')
           if (attempt.finishReason && attempt.finishReason !== choice.finish_reason) throw failure('INVALID_RESPONSE')
           attempt.finishReason = choice.finish_reason
         }
-        const delta = String(stream ? choice?.delta?.content || '' : choice?.message?.content || '')
+        const delta = content || ''
         text += delta
         if (text.length > 64000) throw failure('OUTPUT_TOO_LARGE')
         if (delta) options.onDelta?.(text)
@@ -71,8 +79,12 @@ export function createDetailedCompletion(resolveRuntime, fetchProvider = (input,
           const consume = event => {
             const lines = event.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trim())
             for (const line of lines) {
-              if (line === '[DONE]') { done = true; continue }
               if (!line) continue
+              // DONE is terminal for the entire stream, including any following
+              // data lines in the same network chunk. Keep previously verified
+              // accounting but refuse the response instead of committing it.
+              if (done) throw failure('STREAM_PROTOCOL_VIOLATION')
+              if (line === '[DONE]') { done = true; continue }
               let data
               try { data = JSON.parse(line) } catch { throw failure('INVALID_RESPONSE') }
               accept(data)
