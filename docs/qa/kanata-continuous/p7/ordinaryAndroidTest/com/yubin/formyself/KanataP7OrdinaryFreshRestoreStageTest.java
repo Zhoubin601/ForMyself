@@ -305,6 +305,12 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
                 +"\"categories\":[\"合成分类\",\"未分类\"]}").getBytes(StandardCharsets.UTF_8);
     }
 
+    private static byte[] nativeVaultEditedFixture(){
+        return ("{\"records\":[{\"id\":\"p7-vault-test-1\",\"title\":\"改名后的合成条目\","
+                +"\"account\":\"synthetic-ordinary-only\",\"password\":\"fixture-edited-not-a-real-password\"}],"
+                +"\"categories\":[\"合成新分类\"]}").getBytes(StandardCharsets.UTF_8);
+    }
+
     @Test public void freshNativeVaultSeedAndColdVerification()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();
@@ -322,8 +328,8 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
         KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
         KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
         char[] master="Synthetic-P7-ordinary-stage-4681".toCharArray(),wrong="wrong-fixture-password".toCharArray();
-        byte[] data=nativeVaultFixture();
-        String digest;
+        byte[] data=nativeVaultFixture(),edited=nativeVaultEditedFixture();
+        String digest,originalDigest;
         try{
             if(!cold){
                 assertFalse(file.exists());
@@ -335,10 +341,41 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
                 assertThrows(Exception.class,()->KanataDurableTxControl.seedFreshNativeVaultRehearsal(context,assets,master,data,se,we,()->true,head));
             }
             assertTrue(file.isFile());
-            digest=KanataDurableTxControl.sha256FileHex(file);
-            if(cold)assertEquals(args.getString("p7NativeVaultDigest"),digest);
-            byte[] cipher=java.nio.file.Files.readAllBytes(file.toPath());
-            assertFalse(new String(cipher,StandardCharsets.ISO_8859_1).contains("fixture-not-a-real-password"));
+            originalDigest=KanataDurableTxControl.sha256FileHex(file);
+            var revHead=new File(root,"ordinary-native-vault-revision-head.v1");
+            if(!cold){
+                assertThrows(Exception.class,()->KanataDurableTxControl.replaceFreshNativeVaultRehearsal(context,assets,wrong,edited,se,we,()->true,head,originalDigest));
+                assertThrows(Exception.class,()->KanataDurableTxControl.replaceFreshNativeVaultRehearsal(context,assets,master,edited,se,we,()->false,head,originalDigest));
+                assertThrows(Exception.class,()->KanataDurableTxControl.replaceFreshNativeVaultRehearsal(context,assets,master,edited,se,we,()->true,head,"0".repeat(64)));
+                assertFalse(revHead.exists());
+                String first=KanataDurableTxControl.replaceFreshNativeVaultRehearsal(context,assets,master,data,se,we,()->true,head,originalDigest);
+                assertNotEquals(originalDigest,first);
+                byte[] firstHead=java.nio.file.Files.readAllBytes(revHead.toPath());
+                digest=KanataDurableTxControl.replaceFreshNativeVaultRehearsal(context,assets,master,edited,se,we,()->true,head,first);
+                assertNotEquals(first,digest);
+                assertThrows(Exception.class,()->KanataDurableTxControl.replaceFreshNativeVaultRehearsal(context,assets,master,data,se,we,()->true,head,first));
+                // A stale authenticated append head with a newer immutable frame
+                // must not expose the old revision. Restore exact current bytes.
+                byte[] currentHead=java.nio.file.Files.readAllBytes(revHead.toPath());
+                try{
+                    java.nio.file.Files.write(revHead.toPath(),firstHead);
+                    assertThrows(Exception.class,()->KanataDurableTxControl.readFreshNativeVaultRehearsal(context,assets,master,se,we,()->true,head,value->fail("stale revision exposed")));
+                }finally{java.nio.file.Files.write(revHead.toPath(),currentHead);}
+                // Simulate an interrupted publication (durable new frame but no
+                // append head). The old head must not silently expose old data.
+                var orphan=new File(root,"ordinary-native-vault-revision-"+"0".repeat(64)+".v1");
+                try{
+                    java.nio.file.Files.write(orphan.toPath(),new byte[]{1},java.nio.file.StandardOpenOption.CREATE_NEW);
+                    assertThrows(Exception.class,()->KanataDurableTxControl.readFreshNativeVaultRehearsal(context,assets,master,se,we,()->true,head,value->fail("orphan revision exposed")));
+                }finally{java.nio.file.Files.deleteIfExists(orphan.toPath());}
+                assertTrue(new File(root,"ordinary-native-vault-revision-"+first+".v1").isFile());
+                assertEquals(first,KanataDurableTxControl.sha256FileHex(new File(root,"ordinary-native-vault-revision-"+first+".v1")));
+            }else digest=args.getString("p7NativeVaultDigest");
+            assertTrue(revHead.isFile());
+            var selected=new File(root,"ordinary-native-vault-revision-"+digest+".v1");
+            assertEquals(digest,KanataDurableTxControl.sha256FileHex(selected));
+            byte[] cipher=java.nio.file.Files.readAllBytes(selected.toPath());
+            assertFalse(new String(cipher,StandardCharsets.ISO_8859_1).contains("fixture-edited-not-a-real-password"));
             var scope=new KanataP7NativeVaultSnapshot.Scope(before.headRecord.installationId,before.headRecord.inputDigest,before.headRecord.activeGenerationId);
             assertThrows(javax.crypto.AEADBadTagException.class,()->KanataP7NativeVaultSnapshot.open(scope,wrong,cipher));
             var foreign=new KanataP7NativeVaultSnapshot.Scope(before.headRecord.installationId,before.headRecord.inputDigest,"gen-00000000-0000-4000-8000-000000000000");
@@ -350,13 +387,13 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
             assertThrows(Exception.class,()->KanataDurableTxControl.readFreshNativeVaultRehearsal(context,assets,master,se,we,()->false,head,value->invoked.set(true)));
             assertFalse(invoked.get());
             assertTrue(KanataDurableTxControl.readFreshNativeVaultRehearsal(context,assets,master,se,we,()->true,head,value->{
-                assertTrue(invoked.compareAndSet(false,true));assertArrayEquals(data,value);
+                assertTrue(invoked.compareAndSet(false,true));assertArrayEquals(edited,value);
             }));
             assertTrue(invoked.get());
-        }finally{java.util.Arrays.fill(master,'\0');java.util.Arrays.fill(wrong,'\0');java.util.Arrays.fill(data,(byte)0);}
+        }finally{java.util.Arrays.fill(master,'\0');java.util.Arrays.fill(wrong,'\0');java.util.Arrays.fill(data,(byte)0);java.util.Arrays.fill(edited,(byte)0);}
         assertEquals(head,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
         assertEquals(dbHash,KanataDurableTxControl.sha256FileHex(db));
-        assertEquals(digest,KanataDurableTxControl.sha256FileHex(file));
+        assertEquals(originalDigest,KanataDurableTxControl.sha256FileHex(file));
         var status=new Bundle();status.putString("ordinaryFreshNativeVaultPid",String.valueOf(Process.myPid()));
         status.putString("ordinaryFreshNativeVaultCold",String.valueOf(cold));status.putString("ordinaryFreshNativeVaultDigest",digest);
         instr.sendStatus(0,status);
@@ -571,8 +608,8 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
             assertThrows(Exception.class,()->KanataDurableTxControl.openFreshRestoredConversationSession(context,assets,old,se,we,()->true));
             var vaultSource=new File(root,"ordinary-native-vault-source.v1");
             assertTrue(vaultSource.isFile());
-            assertEquals(args.getString("p7NativeVaultDigest"),KanataDurableTxControl.sha256FileHex(vaultSource));
-            byte[] exact=nativeVaultFixture();
+            assertEquals(args.getString("p7NativeVaultDigest"),KanataDurableTxControl.sha256FileHex(new File(root,"ordinary-native-vault-revision-"+args.getString("p7NativeVaultDigest")+".v1")));
+            byte[] exact=nativeVaultEditedFixture();
             var invoked=new AtomicBoolean(false);
             try{
                 assertThrows(Exception.class,()->KanataDurableTxControl.readFreshNativeVaultRehearsal(context,assets,target?old:next,se,we,()->true,head,value->invoked.set(true)));
@@ -582,7 +619,7 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
                 }));
                 assertTrue(invoked.get());
             }finally{java.util.Arrays.fill(exact,(byte)0);}
-            assertEquals(args.getString("p7NativeVaultDigest"),KanataDurableTxControl.sha256FileHex(vaultSource));
+            assertEquals(args.getString("p7NativeVaultDigest"),KanataDurableTxControl.sha256FileHex(new File(root,"ordinary-native-vault-revision-"+args.getString("p7NativeVaultDigest")+".v1")));
         }finally{for(char[] p:new char[][]{old,next,wrong})java.util.Arrays.fill(p,'\0');}
         var after=KanataDurableTxControl.probe(context,root,null,null);
         assertEquals("P7_ORDINARY_FIRSTGEN_ROTATION_FINALIZED_VETO",after.reasonCode);assertEquals(head,after.headRecord.recordDigest);
