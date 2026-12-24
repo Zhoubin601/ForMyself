@@ -5,6 +5,7 @@ import { App } from '@capacitor/app'
 import { createKanataP7NativeChatSession } from '../../application/kanataP7NativeChatSession.js'
 import { observeKanataP7NativeChatActivity } from '../../application/kanataP7NativeChatHost.js'
 import { createDetailedCompletion } from '../../platform/ai/completion.js'
+import { runKanataP7NativeFullReply } from '../../application/kanataP7NativeFullReply.js'
 
 const bridge = registerPlugin('KanataP7NativeChat')
 const portableSettings = registerPlugin('KanataP7NativePortableSettings')
@@ -401,31 +402,22 @@ async function fullReply() {
     const controller=new AbortController()
     providerAbort=controller
     try {
-      const prepared=await nativeSession.execute('chat',{type:'prepareFullReply',worldId,conversationId,sourceId})
+      const outcome=await runKanataP7NativeFullReply({
+        execute:nativeSession.execute,complete:offlineCompletion,scope:{worldId,conversationId,sourceId},
+        signal:controller.signal,current,
+        beforeCommit:()=>{
+          uncertain.value=true
+          uncertainScope={worldId,conversationId}
+          uncertainMessageId=null
+          reviewed.value=false
+        },
+        // A full reply needs exact content readback, not ID-only reconciliation.
+        // If interrupted, retain uncertainty without keeping response text on lock.
+        onReceipt:()=>{},
+      })
       if(!current())return
-      if(prepared.sourceId!==sourceId)throw new Error('P7_NATIVE_REPLY_SCOPE')
-      const result=await offlineCompletion({messages:prepared.messages,signal:controller.signal,stream:true,
-        onAttempt:async attempt=>{
-          if(!current()||controller.signal.aborted)throw new Error('ABORTED')
-          const recorded=await nativeSession.execute('chat',{type:'recordFullReplyAttempt',worldId,conversationId,
-            ticket:prepared.ticket,attemptJson:JSON.stringify(attempt)})
-          if(!current()||recorded.attemptId!==attempt.id||recorded.status!==attempt.status)throw new Error('P7_PROVIDER_USAGE_REFUSED')
-        }})
-      if(!current()||controller.signal.aborted)return
-      if(typeof result.content!=='string'||!result.content.trim()||result.content.length>4000)throw new Error('P7_NATIVE_REPLY_OUTPUT_LIMIT')
-      uncertain.value=true
-      uncertainScope={worldId,conversationId}
-      uncertainMessageId=null
-      reviewed.value=false
-      const receipt=await nativeSession.execute('chat',{type:'commitFullReply',worldId,conversationId,
-        ticket:prepared.ticket,responseContent:result.content})
-      if(!current())return
-      if(receipt.sourceId!==sourceId)throw new Error('P7_NATIVE_REPLY_SCOPE')
-      uncertainMessageId=receipt.messageId
-      const page=await nativeSession.execute('chat',{type:'readConversation',worldId,conversationId})
-      if(!current())return
-      messages.value=[...page.messages].reverse()
-      if(!messages.value.some(row=>row.id===receipt.messageId&&row.role==='assistant')){
+      messages.value=[...outcome.page.messages].reverse()
+      if(!outcome.verified){
         status.value='完整回复结果未确认，请核对记录。'
         return
       }
