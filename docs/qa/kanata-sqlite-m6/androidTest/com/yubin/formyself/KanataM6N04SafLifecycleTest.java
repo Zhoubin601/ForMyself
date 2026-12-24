@@ -377,7 +377,7 @@ public class KanataM6N04SafLifecycleTest {
         return hdr != null && hdr.getText() != null && hdr.getText().toString().contains(KanataM6SyntheticSafProvider.ROOT_TITLE);
     }
 
-    private static void driveDocumentsUiCreate(UiAutomation uia, String expectedFileName) throws InterruptedException {
+    private static void driveLegacyDocumentsUiCreate(UiAutomation uia, String expectedFileName) throws InterruptedException {
         long deadline = SystemClock.elapsedRealtime() + 25_000L;
         boolean drawerOpened = false;
         boolean selectedOurRoot = false;
@@ -423,6 +423,135 @@ public class KanataM6N04SafLifecycleTest {
             Thread.sleep(300);
         }
         fail("Timed out driving DocumentsUI ACTION_CREATE_DOCUMENT for " + expectedFileName);
+    }
+
+    // Modern DocumentsUI and IntentResolver can expose several accessibility
+    // windows. Only act inside the visible system picker, on the exact fixture
+    // provider/receiver. A click acknowledgement is not an observed selection.
+    private static int enablePickerViewIds(UiAutomation uia) {
+        var info = uia.getServiceInfo();
+        int prior = info.flags;
+        info.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+                | android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+        uia.setServiceInfo(info);
+        return prior;
+    }
+
+    private static void restorePickerViewIds(UiAutomation uia,int flags) {
+        var info=uia.getServiceInfo();info.flags=flags;uia.setServiceInfo(info);
+    }
+
+    private static String pickerText(AccessibilityNodeInfo node) {
+        return node==null||node.getText()==null?"":node.getText().toString();
+    }
+
+    private static boolean isPickerWindow(AccessibilityNodeInfo root,boolean documents) {
+        if(root==null||!root.isVisibleToUser())return false;
+        String pkg=String.valueOf(root.getPackageName());
+        return documents?("com.android.documentsui".equals(pkg)||"com.google.android.documentsui".equals(pkg)):
+                ("android".equals(pkg)||"com.android.systemui".equals(pkg)||pkg.endsWith(".intentresolver"));
+    }
+
+    private static AccessibilityNodeInfo visiblePickerRoot(UiAutomation uia,boolean documents) {
+        var active=uia.getRootInActiveWindow();
+        if(isPickerWindow(active,documents))return active;
+        for(var window:uia.getWindows()){
+            var root=window.getRoot();
+            if(isPickerWindow(root,documents)&&(window.isActive()||window.isFocused()
+                    ||window.getType()==AccessibilityWindowInfo.TYPE_APPLICATION))return root;
+        }
+        return null;
+    }
+
+    private static AccessibilityNodeInfo exactPickerText(AccessibilityNodeInfo root,String wanted,boolean editable) {
+        if(root==null)return null;
+        ArrayDeque<AccessibilityNodeInfo> queue=new ArrayDeque<>();queue.add(root);
+        while(!queue.isEmpty()){
+            var node=queue.remove();
+            if(node.isVisibleToUser()&&node.isEnabled()&&(!editable||node.isEditable())
+                    &&(wanted.equals(pickerText(node))||(!editable&&wanted.equals(String.valueOf(node.getContentDescription())))))return node;
+            for(int i=0;i<node.getChildCount();i++){var child=node.getChild(i);if(child!=null)queue.add(child);}
+        }
+        return null;
+    }
+
+    private static void driveDocumentsUiCreate(UiAutomation uia,String expectedFileName,
+            CountDownLatch createLatch)throws InterruptedException{
+        if(android.os.Build.VERSION.SDK_INT<33){driveLegacyDocumentsUiCreate(uia,expectedFileName);return;}
+        int flags=enablePickerViewIds(uia);
+        boolean pickerSeen=false,drawerSeen=false,rootSeen=false,nameSeen=false,saveSeen=false,rootClicked=false;
+        try{
+            long deadline=SystemClock.elapsedRealtime()+25_000L;
+            while(SystemClock.elapsedRealtime()<deadline){
+                if(createLatch!=null&&createLatch.getCount()==0L)return;
+                if(dismissAnrIfPresent(uia)){Thread.sleep(400);continue;}
+                var root=visiblePickerRoot(uia,true);
+                if(root!=null){
+                    pickerSeen=true;
+                    var drawer=findNodeByViewIdSuffix(root,":id/roots_list");
+                    boolean drawerVisible=drawer!=null&&drawer.isVisibleToUser();
+                    drawerSeen|=drawerVisible;
+                    if(drawerVisible){
+                        var item=exactPickerText(drawer,KanataM6SyntheticSafProvider.ROOT_TITLE,false);
+                        if(item!=null&&clickClickableSelfOrParent(uia,item)){rootClicked=true;Thread.sleep(500);continue;}
+                    }else{
+                        var crumb=findNodeByViewIdSuffix(root,":id/breadcrumb_text");
+                        var header=findNodeByViewIdSuffix(root,":id/header_title");
+                        boolean selected=KanataM6SyntheticSafProvider.ROOT_TITLE.equals(pickerText(crumb))
+                                ||KanataM6SyntheticSafProvider.ROOT_TITLE.equals(pickerText(header));
+                        rootSeen|=selected;
+                        var name=exactPickerText(root,expectedFileName,true);
+                        var save=findNodeByViewIdSuffix(root,":id/button1");
+                        if(save==null)save=exactPickerText(root,"Save",false);
+                        if(save==null)save=exactPickerText(root,"SAVE",false);
+                        if(save==null)save=exactPickerText(root,"保存",false);
+                        boolean saveOk=save!=null&&save.isVisibleToUser()&&save.isEnabled()
+                                &&("save".equalsIgnoreCase(pickerText(save))||"保存".equals(pickerText(save)));
+                        nameSeen|=name!=null;saveSeen|=saveOk;
+                        if(selected&&name!=null&&saveOk){
+                            if(clickClickableSelfOrParent(uia,save))return;
+                        }else if(!selected){
+                            var open=findNodeByTextOrDesc(root,"Show roots","显示根目录","Open navigation drawer");
+                            if(open!=null&&open.isVisibleToUser()&&clickClickableSelfOrParent(uia,open)){
+                                Thread.sleep(500);continue;
+                            }
+                        }
+                    }
+                }
+                Thread.sleep(200);
+            }
+            fail("DocumentsUI CREATE: picker="+pickerSeen+", drawer="+drawerSeen+", rootClicked="+rootClicked
+                    +", providerRoot="+rootSeen+", filename="+nameSeen+", saveButton="+saveSeen);
+        }finally{restorePickerViewIds(uia,flags);}
+    }
+
+    private static void driveShareChooserIfShown(UiAutomation uia,File expectedReportFile)throws InterruptedException{
+        if(android.os.Build.VERSION.SDK_INT<33){driveLegacyShareChooserIfShown(uia,expectedReportFile);return;}
+        int flags=enablePickerViewIds(uia);
+        boolean resolverSeen=false,targetSeen=false,targetClicked=false,onceSeen=false,onceClicked=false;
+        try{
+            long deadline=SystemClock.elapsedRealtime()+20_000L;
+            while(SystemClock.elapsedRealtime()<deadline){
+                if(expectedReportFile.exists())return;
+                if(dismissAnrIfPresent(uia)){Thread.sleep(400);continue;}
+                var root=visiblePickerRoot(uia,false);
+                if(root!=null){
+                    resolverSeen=true;
+                    var target=exactPickerText(root,"Kanata Share Test Receiver",false);
+                    targetSeen|=target!=null;
+                    var once=findNodeByViewIdSuffix(root,":id/button_once");
+                    if(targetClicked&&!onceClicked&&once!=null&&once.isVisibleToUser()&&once.isEnabled()){
+                        onceSeen=true;
+                        if(clickClickableSelfOrParent(uia,once))onceClicked=true;
+                    }else if(!targetClicked&&target!=null&&clickClickableSelfOrParent(uia,target)){
+                        targetClicked=true;
+                    }
+                }
+                Thread.sleep(200);
+            }
+            assertTrue("Share receiver report missing: resolver="+resolverSeen+", exactTarget="+targetSeen
+                    +", selected="+targetClicked+", justOnce="+onceSeen+", confirmed="+onceClicked,expectedReportFile.exists());
+        }finally{restorePickerViewIds(uia,flags);}
     }
 
     private static void driveDocumentsUiOpen(
@@ -524,7 +653,7 @@ public class KanataM6N04SafLifecycleTest {
         fail("Timed out driving DocumentsUI ACTION_OPEN_DOCUMENT for " + targetFileName);
     }
 
-    private static void driveShareChooserIfShown(UiAutomation uia, File expectedReportFile) throws InterruptedException {
+    private static void driveLegacyShareChooserIfShown(UiAutomation uia, File expectedReportFile) throws InterruptedException {
         long deadline = SystemClock.elapsedRealtime() + 20_000L;
         while (SystemClock.elapsedRealtime() < deadline) {
             if (expectedReportFile.exists()) return;
@@ -605,7 +734,7 @@ public class KanataM6N04SafLifecycleTest {
                             .putExtra(DocumentsContract.EXTRA_INITIAL_URI, KanataM6SyntheticSafProvider.rootUri());
                     createLatchRef.set(act.prepareForActivityResult(KanataM6BridgeActivity.REQ_SAF_CREATE, createIntent));
                 });
-                driveDocumentsUiCreate(uia, docTitle);
+                driveDocumentsUiCreate(uia, docTitle, createLatchRef.get());
                 assertTrue("Timed out waiting for ACTION_CREATE_DOCUMENT result",
                         createLatchRef.get().await(15_000L, java.util.concurrent.TimeUnit.MILLISECONDS));
                 AtomicReference<Uri> createdUriRef = new AtomicReference<>();
