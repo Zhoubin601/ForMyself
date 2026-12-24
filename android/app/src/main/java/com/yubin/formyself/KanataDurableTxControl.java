@@ -4259,6 +4259,225 @@ public final class KanataDurableTxControl {
         }
     }
 
+    private static final String FRESH_ROTATION_KIND="ordinary-firstgen-native-rotation-rehearsal";
+    private static final String FRESH_ROTATION_SCOPE="p7-firstgen-native-rotation-v1";
+    private static final String FRESH_ROTATION_OWNER="native-ordinary-firstgen-rotation";
+    private static final List<String> FRESH_ROTATION_PARTICIPANTS=List.of("auth","kanata-sqlite");
+    private static final String FRESH_ROTATION_PREPARED="P7_ORDINARY_FIRSTGEN_ROTATION_PREPARED_VETO";
+    private static final String FRESH_ROTATION_DECIDED="P7_ORDINARY_FIRSTGEN_ROTATION_DECIDED_VETO";
+    private static final String FRESH_ROTATION_FINALIZED="P7_ORDINARY_FIRSTGEN_ROTATION_FINALIZED_VETO";
+    private static final String FRESH_ROTATION_VERIFIED="ordinary-firstgen-rotation-verified.v1";
+
+    private static ControlRecord freshRotationBaseLocked(File root,InstallationRegistry install,KeyBackend keys)throws Exception{
+        var marker=new File(root,FRESH_ROTATION_STAGE);
+        P7CredentialFilePin.capture(marker);
+        var body=verifyAuthenticatedEnvelopeBytes(readBoundedFile(marker,MAX_CONTROL_FILE_BYTES),keys,FaultInjector.NONE,
+                install.hmacKeyAlias,install.installationId,FRESH_ROTATION_STAGE);
+        return readImmutableRestorePredecessor(root,install,keys,body.getString("head"));
+    }
+
+    private static String freshRotationTxn(FreshRotationStage stage){return "txn-firstgen-rotation-"+stage.digest.substring(0,32);}
+
+    private static String freshRotationReason(FreshRotationStage stage,ControlRecord base,ControlRecord head,InstallationRegistry install)throws Exception{
+        if(base.recordDigest.equals(head.recordDigest))return FRESH_ROTATION_STAGED;
+        String txn=freshRotationTxn(stage);
+        if(!FRESH_ROTATION_KIND.equals(head.kind)||!FRESH_ROTATION_SCOPE.equals(head.scope)||!FRESH_ROTATION_OWNER.equals(head.ownerId)
+                || !txn.equals(head.txnId)||head.epoch!=base.epoch+1||head.protocolVersion!=PROTOCOL_VERSION
+                || !install.installationId.equals(head.installationId)||head.abortOnly||!head.participants.equals(FRESH_ROTATION_PARTICIPANTS)
+                || !head.inputDigest.equals(stage.digest)||!head.payloadId.isEmpty()||!sameGenerationRegistration(head.previousGeneration,stage.previous)
+                || !head.cleanupPendingParticipants.isEmpty()||!head.cleanupCompletedParticipants.isEmpty())throw new IOException("P7_FRESH_ROTATION_HEAD_BINDING");
+        if(head.sequence==base.sequence+1&&STATE_GATE.equals(head.state)&&DIR_NONE.equals(head.decisionDirection)
+                &&head.preparedDigest.isEmpty()&&head.targetGeneration==null&&base.activeGenerationId.equals(head.activeGenerationId))
+            return FRESH_ROTATION_STAGED;
+        String prepared=computePreparedDigest(install.installationId,txn,false,stage.digest,FRESH_ROTATION_SCOPE,
+                FRESH_ROTATION_PARTICIPANTS,stage.previous,stage.target);
+        if(!prepared.equals(head.preparedDigest)||!sameGenerationRegistration(head.targetGeneration,stage.target))
+            throw new IOException("P7_FRESH_ROTATION_HEAD_BINDING");
+        if(head.sequence==base.sequence+2&&STATE_PREPARED.equals(head.state)&&DIR_NONE.equals(head.decisionDirection)
+                &&base.activeGenerationId.equals(head.activeGenerationId))return FRESH_ROTATION_PREPARED;
+        if((DIR_TARGET.equals(head.decisionDirection)&&stage.target.generationId.equals(head.activeGenerationId))
+                ||(DIR_PREVIOUS.equals(head.decisionDirection)&&stage.previous.generationId.equals(head.activeGenerationId))){
+            if(head.sequence==base.sequence+3&&STATE_DECISION.equals(head.state))return FRESH_ROTATION_DECIDED;
+            if(head.sequence==base.sequence+4&&STATE_FINALIZED.equals(head.state))return FRESH_ROTATION_FINALIZED;
+        }
+        throw new IOException("P7_FRESH_ROTATION_HEAD_BINDING");
+    }
+
+    private static GenerationRegistration freshRotationChosen(FreshRotationStage stage,ControlRecord head)throws Exception{
+        if(DIR_TARGET.equals(head.decisionDirection))return stage.target;
+        if(DIR_PREVIOUS.equals(head.decisionDirection))return stage.previous;
+        throw new IOException("P7_FRESH_ROTATION_DIRECTION");
+    }
+
+    private static JSONObject freshRotationReceipt(FreshRotationStage stage,ControlRecord head)throws Exception{
+        if(!STATE_DECISION.equals(head.state))throw new IOException("P7_FRESH_ROTATION_DECISION");
+        var selected=freshRotationChosen(stage,head);
+        return new JSONObject().put("format",1).put("installation",head.installationId).put("decision",head.recordDigest)
+                .put("stage",stage.digest).put("prepared",head.preparedDigest).put("direction",head.decisionDirection)
+                .put("generation",selected.generationId).put("db",selected.dbSha256Hex).put("envelope",selected.envelopeSha256Hex);
+    }
+
+    private static void verifyFreshRotationReceiptLocked(File root,FreshRotationStage stage,ControlRecord base,ControlRecord head,
+            InstallationRegistry install,KeyBackend keys)throws Exception{
+        var marker=new File(root,FRESH_ROTATION_VERIFIED);P7CredentialFilePin.capture(marker);
+        var body=verifyAuthenticatedEnvelopeBytes(readBoundedFile(marker,4096),keys,FaultInjector.NONE,install.hmacKeyAlias,
+                install.installationId,FRESH_ROTATION_VERIFIED);
+        var decided=readImmutableRestorePredecessor(root,install,keys,body.getString("decision"));
+        if(!FRESH_ROTATION_DECIDED.equals(freshRotationReason(stage,base,decided,install))
+                ||(!STATE_DECISION.equals(head.state)&&!STATE_FINALIZED.equals(head.state))
+                ||(STATE_DECISION.equals(head.state)&&!decided.recordDigest.equals(head.recordDigest))
+                ||(STATE_FINALIZED.equals(head.state)&&head.sequence!=decided.sequence+1)
+                ||!head.txnId.equals(decided.txnId)||!head.preparedDigest.equals(decided.preparedDigest)
+                ||!head.decisionDirection.equals(decided.decisionDirection)||!head.activeGenerationId.equals(decided.activeGenerationId)
+                ||!freshRotationReceipt(stage,decided).toString().equals(body.toString()))
+            throw new IOException("P7_FRESH_ROTATION_RECEIPT");
+    }
+
+    private static void requireFreshRotationTargetAuth(FreshRotationStage stage,ControlRecord base,InstallationRegistry install,
+            KeyBackend keys,char[] password)throws Exception{
+        if(password==null)throw new IOException("P7_FRESH_ROTATION_AUTH");
+        var frame=stage.body.getJSONObject("auth");
+        byte[] material=keys.aeadDecrypt(install.aeadKeyAlias,Base64.decode(frame.getString("iv"),Base64.NO_WRAP),
+                Base64.decode(frame.getString("ciphertext"),Base64.NO_WRAP),
+                freshRotationAuthAad(install.installationId,base.recordDigest,stage.target.generationId));
+        try{if(!KanataP7CredentialAuthMaterial.verifyPassword(material,password))throw new IOException("P7_FRESH_ROTATION_AUTH");}
+        finally{Arrays.fill(material,(byte)0);}
+    }
+
+    private static ControlRecord publishFreshRotationStateLocked(Context context,File root,StableControlLock lock,
+            InstallationRegistry install,ControlRecord base,FreshRotationStage stage,ControlRecord before,String nextState,String direction,
+            LockedWork<Void> fence)throws Exception{
+        var keys=AndroidKeyStoreBackend.INSTANCE;
+        fence.run();
+        boolean gate=STATE_GATE.equals(nextState);
+        if(STATE_FINALIZED.equals(nextState)){
+            if(!STATE_DECISION.equals(before.state)||!before.decisionDirection.equals(direction))throw new IOException("P7_FRESH_ROTATION_DIRECTION");
+            verifyFreshRotationReceiptLocked(root,stage,base,before,install,keys);
+        }
+        validateLegalEdge(before,nextState,direction,false,before.preparedDigest,stage.previous,gate?null:stage.target);
+        String txn=freshRotationTxn(stage);
+        String digest=gate?"":computePreparedDigest(install.installationId,txn,false,stage.digest,FRESH_ROTATION_SCOPE,
+                FRESH_ROTATION_PARTICIPANTS,stage.previous,stage.target);
+        var next=new ControlRecord(PROTOCOL_VERSION,install.installationId,before.sequence+1,txn,FRESH_ROTATION_KIND,
+                FRESH_ROTATION_SCOPE,FRESH_ROTATION_PARTICIPANTS,FRESH_ROTATION_OWNER,base.epoch+1,nextState,direction,false,digest,
+                stage.previous,gate?null:stage.target,DIR_TARGET.equals(direction)?stage.target.generationId:
+                DIR_PREVIOUS.equals(direction)?stage.previous.generationId:base.activeGenerationId,stage.digest,"",
+                "ordinary-firstgen-rehearsal-rotation",System.currentTimeMillis(),"");
+        String expected=freshRotationReason(stage,base,next,install);
+        var fault=new FaultInjector(){
+            @Override public void beforeRename(String label)throws IOException{
+                if(!"record".equals(label)&&!"head".equals(label))return;
+                try{
+                    fence.run();var now=probeLocked(context,root,keys,FaultInjector.NONE);
+                    if(now.headRecord==null||!before.recordDigest.equals(now.headRecord.recordDigest))throw new IOException("P7_FRESH_ROTATION_CAS");
+                }catch(Exception refused){throw new IOException("P7_FRESH_ROTATION_CAS",refused);}
+            }
+        };
+        String saved=persistImmutableRecordLocked(root,keys,fault,install.hmacKeyAlias,install.installationId,next);
+        persistAuthoritativeHeadLocked(root,keys,fault,install.hmacKeyAlias,next,saved);
+        var after=probeLocked(context,root,keys,FaultInjector.NONE);
+        if(!after.blocked||after.headRecord==null||!saved.equals(after.headRecord.recordDigest)||!expected.equals(after.reasonCode))
+            throw new IOException("P7_FRESH_ROTATION_CAS_OUTCOME");
+        return after.headRecord;
+    }
+
+    enum FreshRotationPhase { PREPARE,DECIDE_TARGET,DECIDE_PREVIOUS,VERIFY,FINALIZE,READ_FINALIZED }
+
+    // The old verifier is used only for PREPARE / explicit previous recovery.
+    // After decisions, the selected credential is the only admitted one.
+    static ControlRecord advanceFreshRestoredRotationRehearsal(Context context,Context assets,char[] password,char[] candidate,
+            long se,long we,java.util.function.BooleanSupplier current,String expectedHead,String expectedStage,
+            FreshRotationPhase phase,FreshRestoreRead reader)throws Exception{
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper()||phase==null||expectedHead==null||expectedStage==null
+                ||(phase==FreshRotationPhase.READ_FINALIZED)!=(reader!=null))throw new IOException("P7_FRESH_ROTATION_PHASE");
+        File root=defaultControlRoot(context).getCanonicalFile();var keys=AndroidKeyStoreBackend.INSTANCE;
+        try(var lock=acquireExistingControlLock(root)){
+            requireFreshRestoreFence(root,lock,se,we,current);
+            var state=probeLocked(context,root,keys,FaultInjector.NONE);
+            if(!state.blocked||state.installation==null||state.headRecord==null||!expectedHead.equals(state.headRecord.recordDigest)
+                    ||!List.of(FRESH_ROTATION_STAGED,FRESH_ROTATION_PREPARED,FRESH_ROTATION_DECIDED,FRESH_ROTATION_FINALIZED).contains(state.reasonCode))
+                throw new IOException("P7_FRESH_ROTATION_STATE");
+            var head=state.headRecord;var install=state.installation;
+            var claim=readOrdinaryResumeClaimLocked(context,root,install,keys,false);
+            var base=freshRotationBaseLocked(root,install,keys);
+            var restored=readFreshRestoreStageLocked(context,root,install,claim.record,claim,keys,base);
+            var stage=readFreshRotationStageLocked(context,root,install,base,restored,keys);
+            if(!stage.digest.equals(expectedStage))throw new IOException("P7_FRESH_ROTATION_STAGE_PIN");
+            LockedWork<Void> fence=()->{
+                requireFreshRestoreFence(root,lock,se,we,current);
+                var observed=readOrdinaryResumeClaimLocked(context,root,install,keys,false);
+                if(!claim.same(observed)||!ordinaryWriterPreparationMatches(context,root,install,claim.record,observed,keys)
+                        ||!ordinaryActiveRehearsalMatches(context,root,install,claim.record,observed,keys))
+                    throw new IOException("P7_FRESH_ROTATION_FENCE");
+                var again=readFreshRestoreStageLocked(context,root,install,claim.record,observed,keys,base);
+                verifyFreshRestoreReceiptLocked(root,again,claim.record,base,install,keys);
+                if(!stage.digest.equals(readFreshRotationStageLocked(context,root,install,base,again,keys).digest))
+                    throw new IOException("P7_FRESH_ROTATION_FENCE");
+                return null;
+            };
+            System.loadLibrary("sqlcipher");
+            if(phase==FreshRotationPhase.PREPARE){
+                if(!FRESH_ROTATION_STAGED.equals(state.reasonCode))throw new IOException("P7_FRESH_ROTATION_STATE");
+                requireFreshRestoreAuth(context,root,claim,keys,password);
+                requireFreshRotationTargetAuth(stage,base,install,keys,candidate);
+                verifyMigratedRotationDb(root,stage.previous,password,1);verifyMigratedRotationDb(root,stage.target,candidate,1);
+                if(base.recordDigest.equals(head.recordDigest))head=publishFreshRotationStateLocked(context,root,lock,install,base,stage,head,STATE_GATE,DIR_NONE,fence);
+                return publishFreshRotationStateLocked(context,root,lock,install,base,stage,head,STATE_PREPARED,DIR_NONE,fence);
+            }
+            if(phase==FreshRotationPhase.DECIDE_TARGET||phase==FreshRotationPhase.DECIDE_PREVIOUS){
+                if(!FRESH_ROTATION_PREPARED.equals(state.reasonCode))throw new IOException("P7_FRESH_ROTATION_STATE");
+                requireFreshRestoreAuth(context,root,claim,keys,password);
+                boolean target=phase==FreshRotationPhase.DECIDE_TARGET;
+                if(target)requireFreshRotationTargetAuth(stage,base,install,keys,candidate);
+                verifyMigratedRotationDb(root,target?stage.target:stage.previous,target?candidate:password,1);
+                return publishFreshRotationStateLocked(context,root,lock,install,base,stage,head,STATE_DECISION,target?DIR_TARGET:DIR_PREVIOUS,fence);
+            }
+            boolean target=DIR_TARGET.equals(head.decisionDirection);
+            if(target)requireFreshRotationTargetAuth(stage,base,install,keys,password);
+            else requireFreshRestoreAuth(context,root,claim,keys,password);
+            var reg=freshRotationChosen(stage,head);
+            verifyMigratedRotationDb(root,reg,password,1);
+            var marker=new File(root,FRESH_ROTATION_VERIFIED);
+            if(phase==FreshRotationPhase.READ_FINALIZED){
+                if(!FRESH_ROTATION_FINALIZED.equals(state.reasonCode))throw new IOException("P7_FRESH_ROTATION_STATE");
+                verifyFreshRotationReceiptLocked(root,stage,base,head,install,keys);
+                byte[] kek=null,dek=null,raw=null;
+                try{
+                    var header=KanataKeyEnvelope.readHeader(new android.util.AtomicFile(generationEnvelopeFile(root,reg.generationId)));
+                    kek=KanataP7NativeCredentialKdf.derive(password,header.getString("salt"));dek=KanataKeyEnvelope.unwrap(kek,header);
+                    raw=KanataKeyEnvelope.rawSqlCipherKey(dek);
+                    try(var db=net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(generationDbFile(root,reg.generationId).getPath(),raw,null,
+                            net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY|net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS,(unused,error)->{},null)){
+                        verifyMigratedLiveDataset(db,reg.datasetIdentity,1);reader.read(target,db);
+                    }
+                }finally{for(byte[] secret:new byte[][]{kek,dek,raw})if(secret!=null)Arrays.fill(secret,(byte)0);}
+                fence.run();return head;
+            }
+            if(!FRESH_ROTATION_DECIDED.equals(state.reasonCode))throw new IOException("P7_FRESH_ROTATION_STATE");
+            if(phase==FreshRotationPhase.FINALIZE){
+                verifyFreshRotationReceiptLocked(root,stage,base,head,install,keys);
+                return publishFreshRotationStateLocked(context,root,lock,install,base,stage,head,STATE_FINALIZED,head.decisionDirection,fence);
+            }
+            if(phase!=FreshRotationPhase.VERIFY)throw new IOException("P7_FRESH_ROTATION_PHASE");
+            fence.run();
+            if(lstatMode(marker)==0){
+                final var decision=head;
+                var fault=new FaultInjector(){
+                    @Override public void beforeRename(String label)throws IOException{
+                        try{fence.run();var now=probeLocked(context,root,keys,FaultInjector.NONE);
+                            if(now.headRecord==null||!decision.recordDigest.equals(now.headRecord.recordDigest)||lstatMode(marker)!=0)
+                                throw new IOException("P7_FRESH_ROTATION_RECEIPT_CHANGED");
+                        }catch(Exception refused){throw new IOException("P7_FRESH_ROTATION_RECEIPT_CHANGED",refused);}
+                    }
+                };
+                writeAtomicDurableVerified(marker,buildAuthenticatedEnvelope(keys,fault,install.hmacKeyAlias,install.installationId,
+                        FRESH_ROTATION_VERIFIED,freshRotationReceipt(stage,head)),"p7-firstgen-rotation-verified",fault);
+            }
+            verifyFreshRotationReceiptLocked(root,stage,base,head,install,keys);return head;
+        }
+    }
+
     static boolean isFinalizedFreshRestoreRehearsal(Context context,Context assets) throws Exception {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
         var state=probe(context,defaultControlRoot(context),null,null);
@@ -8535,14 +8754,19 @@ public final class KanataDurableTxControl {
                     if (!ordinaryWriterPreparationMatches(context, controlRoot, installation, original.record, original, kb)
                             || !ordinaryActiveRehearsalMatches(context, controlRoot, installation, original.record, original, kb))
                         throw new IOException("P7_FRESH_RESTORE_ORIGINAL_BINDING");
-                    var stage = readFreshRestoreStageLocked(context, controlRoot, installation, original.record, original, kb, headRecord);
-                    String reason = freshRestoreReason(stage, original.record, headRecord, installation);
+                    boolean rotation=lstatMode(new File(controlRoot,FRESH_ROTATION_STAGE))!=0;
+                    var restoreHead=rotation?freshRotationBaseLocked(controlRoot,installation,kb):headRecord;
+                    var stage = readFreshRestoreStageLocked(context, controlRoot, installation, original.record, original, kb, restoreHead);
+                    String reason = freshRestoreReason(stage, original.record, restoreHead, installation);
                     if (FRESH_RESTORE_FINALIZED.equals(reason))
-                        verifyFreshRestoreReceiptLocked(controlRoot, stage, original.record, headRecord, installation, kb);
-                    if (lstatMode(new File(controlRoot,FRESH_ROTATION_STAGE))!=0) {
+                        verifyFreshRestoreReceiptLocked(controlRoot, stage, original.record, restoreHead, installation, kb);
+                    if (rotation) {
                         if(!FRESH_RESTORE_FINALIZED.equals(reason))throw new IOException("P7_FRESH_ROTATION_STATE");
-                        readFreshRotationStageLocked(context,controlRoot,installation,headRecord,stage,kb);
-                        return new AuthoritativeState(true,true,"BLOCKED_ORDINARY_FIRSTGEN_ROTATION",FRESH_ROTATION_STAGED,
+                        var staged=readFreshRotationStageLocked(context,controlRoot,installation,restoreHead,stage,kb);
+                        String rotationReason=freshRotationReason(staged,restoreHead,headRecord,installation);
+                        if(FRESH_ROTATION_FINALIZED.equals(rotationReason))
+                            verifyFreshRotationReceiptLocked(controlRoot,staged,restoreHead,headRecord,installation,kb);
+                        return new AuthoritativeState(true,true,"BLOCKED_ORDINARY_FIRSTGEN_ROTATION",rotationReason,
                                 installation,headRecord,legacy);
                     }
                     return new AuthoritativeState(true, true, "BLOCKED_ORDINARY_FIRSTGEN_RESTORE", reason,

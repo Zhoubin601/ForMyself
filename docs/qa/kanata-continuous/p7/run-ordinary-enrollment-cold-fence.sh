@@ -395,6 +395,28 @@ for scenario in "${fresh_scenarios[@]}"; do
             rotation_digest="$observed_digest"
             rotation_head="$observed_head"
             previous_pid="$rotation_pid"
+            rotation_original="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationOriginal=\(gen-[0-9a-f-]*\)$/\1/p' "$log")"
+            [[ "$rotation_original" =~ ^gen-[0-9a-f-]{36}$ ]]
+        done
+        rotation_direction=target
+        rotation_decide=DECIDE_TARGET
+        if [[ "$scenario" == pre-head-rollback ]]; then rotation_direction=previous; rotation_decide=DECIDE_PREVIOUS; fi
+        for rotation_phase in PREPARE "$rotation_decide" VERIFY FINALIZE READ_FINALIZED; do
+            adb shell am force-stop "$app.test"
+            adb shell am force-stop "$app"
+            log="$results/publish-$scenario-fresh-rotation-phase-$rotation_phase.txt"
+            klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoredRotationDecisionAndColdReadback "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRotationPhase "$rotation_phase" -e p7FreshRotationExpectedHead "$rotation_head" -e p7FreshRotationDigest "$rotation_digest" -e p7FreshRotationDirection "$rotation_direction" -e p7FreshRotationOriginal "$rotation_original" -e p7FreshRestoredFullSource "$restored_full_source" -e p7FreshRestoredFullReply "$restored_full_reply"
+            rotation_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationPhasePid=\([0-9][0-9]*\)$/\1/p' "$log")"
+            observed_head="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationPhaseHead=\([0-9a-f]*\)$/\1/p' "$log")"
+            observed_active="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationPhaseActive=\(gen-[0-9a-f-]*\)$/\1/p' "$log")"
+            [[ "$rotation_pid" =~ ^[1-9][0-9]*$ && "$rotation_pid" != "$previous_pid" && "$observed_head" =~ ^[0-9a-f]{64}$ && "$observed_active" =~ ^gen-[0-9a-f-]{36}$ ]]
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRotationPhase=$rotation_phase" "$log"
+            if [[ "$rotation_phase" == VERIFY || "$rotation_phase" == READ_FINALIZED ]]; then [[ "$observed_head" == "$rotation_head" ]]; else [[ "$observed_head" != "$rotation_head" ]]; fi
+            if [[ "$rotation_phase" == PREPARE ]]; then [[ "$observed_active" == "$rotation_original" ]]; elif [[ "$rotation_phase" == "$rotation_decide" ]]; then
+                [[ "$observed_active" != "$rotation_original" ]]; rotation_selected="$observed_active"
+            else [[ "$observed_active" == "$rotation_selected" ]]; fi
+            rotation_head="$observed_head"
+            previous_pid="$rotation_pid"
         done
     fi
 done
