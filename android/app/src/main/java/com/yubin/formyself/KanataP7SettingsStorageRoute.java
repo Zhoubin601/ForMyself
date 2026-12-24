@@ -17,24 +17,13 @@ final class KanataP7SettingsStorageRoute {
     private KanataP7SettingsStorageRoute() {}
 
     static State observe(Context context) {
-        return observe(context, false);
-    }
-
-    // Chat routing may load the old recovery participants for an existing
-    // legacy-only restore. The native writer/restore barriers remain in force;
-    // this observation does not authorize a write or certify restored data.
-    static State observeChat(Context context) {
-        return observe(context, true);
-    }
-
-    private static State observe(Context context, boolean allowLegacyRecovery) {
         if (context == null || context.isDeviceProtectedStorage()) return State.UNKNOWN;
         String runtimePackage = context.getPackageName();
         boolean sqliteConfigured = KanataSqliteActivationPolicy.isSqliteBridgeDispatchActivated(
                 BuildConfig.DEBUG, BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, runtimePackage);
         if (!PRODUCT_PACKAGE.equals(runtimePackage) || !PRODUCT_PACKAGE.equals(BuildConfig.APPLICATION_ID)
                 || BuildConfig.KANATA_P7_SYNTHETIC || BuildConfig.KANATA_M2_SYNTHETIC) return State.UNKNOWN;
-        return classify(sqliteConfigured, !sqliteConfigured && confirmNoExistingSqliteAuthority(context, allowLegacyRecovery));
+        return classify(sqliteConfigured, !sqliteConfigured && confirmNoExistingSqliteAuthority(context));
     }
 
     static State classify(boolean sqliteConfigured, boolean noExistingSqliteAuthority) {
@@ -42,19 +31,16 @@ final class KanataP7SettingsStorageRoute {
         return noExistingSqliteAuthority ? State.LEGACY : State.UNKNOWN;
     }
 
-    private static boolean confirmNoExistingSqliteAuthority(Context context, boolean allowLegacyRecovery) {
+    private static boolean confirmNoExistingSqliteAuthority(Context context) {
         try {
             // Inspect the default private filesystem route, ignoring test overrides.
             // getNoBackupFilesDir can create a directory; do not call it here.
             File data = context.getDataDir();
             if (data == null || !data.isAbsolute()) return false;
             File ordinaryFiles = new File(data, "files");
-            if (!absent(ordinaryFiles)) {
-                if (!OsConstants.S_ISDIR(Os.lstat(ordinaryFiles.getPath()).st_mode)) return false;
-                var legacy = KanataDurableTxControl.inspectLegacyRestoreArtifacts(context);
-                if (!legacy.clean && !(allowLegacyRecovery && !legacy.orphanOrConflict
-                        && "LEGACY_PENDING".equals(legacy.status))) return false;
-            }
+            if (!absent(ordinaryFiles)
+                    && (!OsConstants.S_ISDIR(Os.lstat(ordinaryFiles.getPath()).st_mode)
+                        || !KanataDurableTxControl.inspectLegacyRestoreArtifacts(context).clean)) return false;
             File noBackup = new File(data, "no_backup");
             try {
                 if (!OsConstants.S_ISDIR(Os.lstat(noBackup.getPath()).st_mode)) return false;

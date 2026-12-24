@@ -1373,29 +1373,6 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         assertFalse("Use a disposable ordinary package with no durable state", root.exists());
         assertFalse(marker.exists());
         assertEquals(KanataP7SettingsStorageRoute.State.LEGACY, KanataP7SettingsStorageRoute.observe(context));
-        assertEquals(KanataP7SettingsStorageRoute.State.LEGACY, KanataP7SettingsStorageRoute.observeChat(context));
-        // Legacy restore recovery still needs the existing protected participants.
-        // A regular pending legacy file alone is not SQLite authority; the strict
-        // Settings route remains blocked. A conflicting native marker is unknown.
-        var legacyDirectory = context.getFilesDir().toPath().resolve("formyself");
-        boolean createdDirectory = !java.nio.file.Files.exists(legacyDirectory);
-        if (createdDirectory) java.nio.file.Files.createDirectory(legacyDirectory);
-        var legacyPending = legacyDirectory.resolve("restore-v1.enc");
-        var legacyConflict = legacyDirectory.resolve("restore-v1.enc.tmp");
-        byte[] legacyProof = { 4, 2, 6 };
-        java.nio.file.Files.write(legacyPending, legacyProof, java.nio.file.StandardOpenOption.CREATE_NEW);
-        try {
-            assertEquals(KanataP7SettingsStorageRoute.State.UNKNOWN, KanataP7SettingsStorageRoute.observe(context));
-            assertEquals(KanataP7SettingsStorageRoute.State.LEGACY, KanataP7SettingsStorageRoute.observeChat(context));
-            java.nio.file.Files.write(legacyConflict, legacyProof, java.nio.file.StandardOpenOption.CREATE_NEW);
-            try {
-                assertEquals(KanataP7SettingsStorageRoute.State.UNKNOWN, KanataP7SettingsStorageRoute.observeChat(context));
-                assertArrayEquals(legacyProof, java.nio.file.Files.readAllBytes(legacyPending));
-            } finally { java.nio.file.Files.delete(legacyConflict); }
-        } finally {
-            java.nio.file.Files.delete(legacyPending);
-            if (createdDirectory) java.nio.file.Files.delete(legacyDirectory);
-        }
         KanataDurableTxControl.assertOrdinaryWriteAllowed(context);
         // Exercise the binding path with an already OPEN in-process gate, not
         // just the cold-start rejection. No actual credential write is made.
@@ -1410,7 +1387,6 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         KanataDurableTxControl.persistP7EnrollmentIntentSentinel(noBackup);
         try {
             assertEquals(KanataP7SettingsStorageRoute.State.UNKNOWN, KanataP7SettingsStorageRoute.observe(context));
-            assertEquals(KanataP7SettingsStorageRoute.State.UNKNOWN, KanataP7SettingsStorageRoute.observeChat(context));
             assertThrows(KanataDurableTxControl.TxControlException.class,
                     () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
             assertThrows(KanataDurableTxControl.TxControlException.class,

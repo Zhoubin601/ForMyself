@@ -18,8 +18,6 @@ const mocks = vi.hoisted(() => ({
   isNativePlatform: vi.fn(),
   isPluginAvailable: vi.fn(),
   registerPlugin: vi.fn(),
-  storageRoute: vi.fn(),
-  migrationStorageRoute: vi.fn(),
   restorePreviewProbe: vi.fn(),
   verifyRestoreReadOnly: vi.fn(),
   checkRestorePicker: vi.fn(),
@@ -47,7 +45,7 @@ vi.mock('@capacitor/core', () => ({
   },
   registerPlugin: (name, ...args) => name === 'KanataP7RestorePreview'
     ? { probe: mocks.restorePreviewProbe, verifyReadOnly: mocks.verifyRestoreReadOnly, checkSystemPicker: mocks.checkRestorePicker }
-    : name === 'KanataRuntimeCapability' ? { getChatStorageRoute: mocks.storageRoute, getSettingsStorageRoute: mocks.migrationStorageRoute } : mocks.registerPlugin(name, ...args),
+    : mocks.registerPlugin(name, ...args),
 }))
 
 vi.mock('@capacitor/app', () => ({
@@ -117,7 +115,6 @@ import {
   KANATA_ENTRY_IDENTITY_UNAVAILABLE_CODE,
   KANATA_P7_RUNTIME_UNAVAILABLE_CODE,
   createKanataP7ProtectedChatAdapter,
-  confirmLegacyChatStorage,
 } from '../src/application/kanataP7ProtectedChatRuntime.js'
 import { KANATA_P7_QA_PACKAGE_ID } from '../src/platform/runtime/kanataEntryIdentity.js'
 import KanataView from '../src/features/chat/KanataView.vue'
@@ -174,8 +171,6 @@ describe('Kanata P7 pre-mount protected module routing', () => {
     mocks.isNativePlatform.mockReset().mockReturnValue(false)
     mocks.isPluginAvailable.mockReset().mockReturnValue(false)
     mocks.registerPlugin.mockReset().mockReturnValue({})
-    mocks.storageRoute.mockReset().mockResolvedValue({ packageId: 'com.yubin.formyself', state: 'LEGACY' })
-    mocks.migrationStorageRoute.mockReset().mockImplementation(() => mocks.storageRoute())
     mocks.getAppInfo.mockReset().mockResolvedValue({ id: 'com.yubin.formyself' })
 
     legacyStore = buildLegacyStoreStub()
@@ -334,66 +329,6 @@ describe('Kanata P7 pre-mount protected module routing', () => {
       await nextTick()
       await vi.waitFor(() => expect(mocks.legacyRelease).toHaveBeenCalledTimes(1))
     }
-  })
-
-  it('refuses ordinary legacy route on native SQLite, pending/unknown state, malformed or failed observation', async () => {
-    mocks.getPlatform.mockReturnValue('android')
-    mocks.isNativePlatform.mockReturnValue(true)
-    mocks.getAppInfo.mockResolvedValue({ id: 'com.yubin.formyself' })
-    for (const route of [
-      { packageId: 'com.yubin.formyself', state: 'SQLITE_CONFIGURED' },
-      { packageId: 'com.yubin.formyself', state: 'UNKNOWN' },
-      { packageId: 'com.yubin.formyself.m2qa', state: 'LEGACY' },
-      { packageId: 'com.yubin.formyself', state: 'LEGACY', authority: true },
-      null,
-    ]) {
-      mocks.storageRoute.mockResolvedValue(route)
-      await expect(protectedModules.resolve('chat')).rejects.toMatchObject({ code: KANATA_ENTRY_IDENTITY_UNAVAILABLE_CODE })
-      await expect(protectedModules.allowsLegacyMigration()).resolves.toBe(false)
-      const wrapper = mount(KanataView)
-      await flushPromises()
-      expect(wrapper.find('[data-test="kanata-entry-unverified"]').exists()).toBe(true)
-      expect(wrapper.find('[data-test="kanata-legacy-view-stub"]').exists()).toBe(false)
-      wrapper.unmount()
-    }
-    mocks.storageRoute.mockRejectedValue(new Error('bridge unavailable'))
-    await expect(protectedModules.resolve('chat')).rejects.toMatchObject({ code: KANATA_ENTRY_IDENTITY_UNAVAILABLE_CODE })
-    assertNoLegacyKanataCalls()
-    expect(mocks.legacyViewSetup).not.toHaveBeenCalled()
-  })
-
-  it('retains legacy recovery participants while refusing credential cleanup during a legacy-only restore', async () => {
-    mocks.getPlatform.mockReturnValue('android')
-    mocks.isNativePlatform.mockReturnValue(true)
-    mocks.getAppInfo.mockResolvedValue({ id: 'com.yubin.formyself' })
-    mocks.storageRoute.mockResolvedValue({ packageId: 'com.yubin.formyself', state: 'LEGACY' })
-    mocks.migrationStorageRoute.mockResolvedValue({ packageId: 'com.yubin.formyself', state: 'UNKNOWN' })
-    const resolved = await protectedModules.resolve('chat')
-    await resolved.load('Synthetic-QA-2026')
-    expect(mocks.legacyLoad).toHaveBeenCalledTimes(1)
-    await expect(protectedModules.allowsLegacyMigration()).resolves.toBe(false)
-  })
-
-  it('bounds a stalled native observation and refuses rather than trying an old storage route', async () => {
-    vi.useFakeTimers()
-    try {
-      const reply = confirmLegacyChatStorage({ status: 'legacy', platform: 'android',
-        packageId: 'com.yubin.formyself', isP7Qa: false }, () => new Promise(() => {}))
-      await vi.advanceTimersByTimeAsync(2500)
-      await expect(reply).resolves.toBe(false)
-    } finally { vi.useRealTimers() }
-  })
-
-  it('a previously resolved legacy loader refuses the password after native storage becomes unknown', async () => {
-    mocks.getPlatform.mockReturnValue('android')
-    mocks.isNativePlatform.mockReturnValue(true)
-    mocks.getAppInfo.mockResolvedValue({ id: 'com.yubin.formyself' })
-    const resolved = await protectedModules.resolve('chat')
-    expect(mocks.useKanataStore).toHaveBeenCalledTimes(1)
-    mocks.storageRoute.mockResolvedValue({ packageId: 'com.yubin.formyself', state: 'UNKNOWN' })
-    await expect(resolved.load('Synthetic-QA-2026')).rejects.toMatchObject({ code: KANATA_ENTRY_IDENTITY_UNAVAILABLE_CODE })
-    expect(mocks.legacyLoad).not.toHaveBeenCalled()
-    await expect(protectedModules.allowsLegacyMigration()).resolves.toBe(false)
   })
 
   it('calls pre-mount load before view mount on legacy and keeps existing view guard intact on P7/unknown', async () => {

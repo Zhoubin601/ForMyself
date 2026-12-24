@@ -1,4 +1,4 @@
-import { createKanataProtectedChatModule, confirmLegacyMigrationStorage } from './kanataP7ProtectedChatRuntime.js'
+import { createKanataProtectedChatModule, isConfirmedLegacyKanataIdentity } from './kanataP7ProtectedChatRuntime.js'
 import { resolveKanataChatEntryIdentity } from '../platform/runtime/kanataEntryIdentity.js'
 
 export function createProtectedModuleRegistry(modules, { allowsLegacyMigration = async () => true } = {}) {
@@ -42,7 +42,7 @@ export function createDefaultProtectedModules(options = {}) {
   ], {
     async allowsLegacyMigration() {
       try {
-        return await confirmLegacyMigrationStorage(await (options.resolveEntryIdentity ?? resolveKanataChatEntryIdentity)(), options.readNativeRoute)
+        return isConfirmedLegacyKanataIdentity(await (options.resolveEntryIdentity ?? resolveKanataChatEntryIdentity)())
       } catch {
         return false
       }
