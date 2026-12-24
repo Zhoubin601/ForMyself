@@ -105,18 +105,21 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
         org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, instr.getContext());
         assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")), Process.myPid());
+        boolean restored="true".equals(args.getString("p7FreshRestoredBackup"));
         String master = "Synthetic-P7-ordinary-stage-4681";
         var root = KanataDurableTxControl.defaultControlRoot(context);
         var before = KanataDurableTxControl.probe(context, root, null, null);
-        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO", before.reasonCode);
-        assertTrue(KanataDurableTxControl.isOrdinaryActiveBackupRehearsal(context, instr.getContext(), before));
-        assertTrue(KanataDurableTxControl.isPortableRestoreRehearsal(context, instr.getContext(), before));
+        assertEquals(restored?"P7_ORDINARY_FIRSTGEN_RESTORE_FINALIZED_VETO":"P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        assertTrue(restored?KanataDurableTxControl.isFreshRestoredBackupRehearsal(context,instr.getContext(),before):
+                KanataDurableTxControl.isOrdinaryActiveBackupRehearsal(context,instr.getContext(),before));
+        assertEquals(!restored,KanataDurableTxControl.isPortableRestoreRehearsal(context,instr.getContext(),before));
         var selectedDb = KanataDurableTxControl.generationDbFile(root, before.headRecord.activeGenerationId);
         String selectedHash = KanataDurableTxControl.sha256FileHex(selectedDb);
         String filename, refusedFilename;
         try (var ui = ActivityScenario.launch(MainActivity.class)) {
             waitDom(ui, BUTTON + "&&!" + BUTTON + ".disabled");
-            waitDom(ui, "document.querySelector('[data-test=p7-native-backup-import]')");
+            if(restored)assertEquals("false",eval(ui,"Boolean(document.querySelector('[data-test=p7-native-backup-import]'))"));
+            else waitDom(ui, "document.querySelector('[data-test=p7-native-backup-import]')");
             assertEquals("true", eval(ui, "document.querySelector('input[type=password]')===null"));
             // Refuse the wrong post-picker credential without writing the document.
             eval(ui, BUTTON + ".click()");
@@ -153,6 +156,7 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
         assertThrows(KanataDurableTxControl.TxControlException.class, () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
         var marker = new android.os.Bundle();
         marker.putString("ordinaryFreshBackupPid", String.valueOf(Process.myPid()));
+        if(restored)marker.putString("ordinaryFreshRestoredBackupUi","true");
         marker.putString("ordinaryFreshExportFilename", filename);
         marker.putString("ordinaryFreshRefusedFilename", refusedFilename);
         instr.sendStatus(0, marker);
@@ -307,16 +311,17 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, assets);
         assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")), Process.myPid());
         var root = KanataDurableTxControl.defaultControlRoot(context);
+        boolean restored="true".equals(args.getString("p7FreshRestoredBackup"));
         var before = KanataDurableTxControl.probe(context, root, null, null);
-        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO", before.reasonCode);
-        assertTrue(KanataDurableTxControl.isActiveOrdinaryConversationRehearsal(context, assets));
+        assertEquals(restored?"P7_ORDINARY_FIRSTGEN_RESTORE_FINALIZED_VETO":"P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        assertTrue(restored?KanataDurableTxControl.isFinalizedFreshRestoreRehearsal(context,assets):KanataDurableTxControl.isActiveOrdinaryConversationRehearsal(context, assets));
         var sourceDb = KanataDurableTxControl.generationDbFile(root, before.headRecord.activeGenerationId);
         String sourceHash = KanataDurableTxControl.sha256FileHex(sourceDb);
-        var file = new java.io.File(context.getCacheDir(), "p7-fresh-export.kpb1");
+        var file = new java.io.File(context.getCacheDir(),restored?"p7-fresh-restored-export.kpb1":"p7-fresh-export.kpb1");
         String expectedHash = args.getString("p7ExportedSha");
         assertTrue(expectedHash.matches("[0-9a-f]{64}"));
         assertEquals(expectedHash, KanataDurableTxControl.sha256FileHex(file));
-        var dir = new java.io.File(context.getNoBackupFilesDir(), "p7-fresh-cold-decode");
+        var dir = new java.io.File(context.getNoBackupFilesDir(),restored?"p7-fresh-restored-cold-decode":"p7-fresh-cold-decode");
         assertTrue(dir.mkdir());
         var work = new java.io.File(dir, "work");
         assertTrue(work.mkdir());
@@ -353,6 +358,23 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
                     (unused, error) -> {}, null)) {
                 assertTrue(db.isReadOnly());
                 decodedRows = KanataP7NativeConversationQuery.read(db, queryCatalog, live);
+                if(restored){
+                    String fullSource=args.getString("p7FreshRestoredFullSource"),fullReply=args.getString("p7FreshRestoredFullReply");
+                    String turn;
+                    try(var row=db.rawQuery("SELECT turn_id FROM messages WHERE world_id=? AND conversation_id=? AND id=?",
+                            new Object[]{world,conversation,fullSource})){
+                        assertTrue(row.moveToFirst());turn=row.getString(0);assertFalse(row.moveToNext());
+                    }
+                    try(var row=db.rawQuery("SELECT id FROM messages WHERE world_id=? AND conversation_id=? AND role='assistant' AND reply_to_message_id=?",
+                            new Object[]{world,conversation,fullSource})){
+                        assertTrue(row.moveToFirst());assertEquals(fullReply,row.getString(0));assertFalse(row.moveToNext());
+                    }
+                    try(var row=db.rawQuery("SELECT status,model,prompt_tokens,completion_tokens FROM usage_events WHERE world_id=? AND conversation_id=? AND turn_id=?",
+                            new Object[]{world,conversation,turn})){
+                        assertTrue(row.moveToFirst());assertEquals("succeeded",row.getString(0));
+                        assertEquals("p7-offline-rehearsal",row.getString(1));assertEquals(12,row.getInt(2));assertEquals(4,row.getInt(3));assertFalse(row.moveToNext());
+                    }
+                }
                 String source = args.getString("p7FreshSyntheticUiSourceId");
                 String reply = args.getString("p7FreshSyntheticUiReplyId");
                 assertTrue(source.matches("[0-9a-f-]{36}"));
@@ -371,14 +393,18 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
             long we = KanataDurableWriterCoordinator.getBarrierEpoch();
             KanataSqlitePlugin.drainAndRevokeAllInstances();
             KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
-            try (var session = KanataDurableTxControl.openOrdinaryActiveConversationSession(context, assets, master, se, we, () -> true)) {
+            try (KanataDurableTxControl.NativeReplySession session = restored?
+                    KanataDurableTxControl.openFreshRestoredConversationSession(context,assets,master,se,we,()->true):
+                    KanataDurableTxControl.openOrdinaryActiveConversationSession(context, assets, master, se, we, () -> true)) {
                 assertNotNull(session);
                 var leaked = new java.util.concurrent.atomic.AtomicBoolean(false);
                 assertThrows(Exception.class, () -> session.backupPinned(before.headRecord.recordDigest, "0".repeat(64),
                         (db, guard) -> { leaked.set(true); return null; }));
                 assertFalse(leaked.get());
             }
-            try (var session = KanataDurableTxControl.openOrdinaryActiveConversationSession(context, assets, master, se, we, () -> true)) {
+            try (KanataDurableTxControl.NativeReplySession session = restored?
+                    KanataDurableTxControl.openFreshRestoredConversationSession(context,assets,master,se,we,()->true):
+                    KanataDurableTxControl.openOrdinaryActiveConversationSession(context, assets, master, se, we, () -> true)) {
                 assertNotNull(session);
                 Object sourceRows = session.backupPinned(before.headRecord.recordDigest, sourceHash,
                         (db, guard) -> { guard.check(); return KanataP7NativeConversationQuery.read(db, queryCatalog, live); });
@@ -396,6 +422,7 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
         var marker = new android.os.Bundle();
         marker.putString("ordinaryFreshBackupColdPid", String.valueOf(Process.myPid()));
         marker.putString("ordinaryFreshBackupSemanticVerified", "true");
+        if(restored)marker.putString("ordinaryFreshRestoredBackupColdVerified","true");
         instr.sendStatus(0, marker);
     }
 

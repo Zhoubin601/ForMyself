@@ -53,7 +53,7 @@ const latestUserSource = computed(() => {
   const latest = messages.value[messages.value.length - 1]
   return latest && latest.role === 'user' && !latest.truncated ? latest.id : ''
 })
-const canSyntheticReply = computed(() => !freshRestoredLimited.value && unlocked.value && !busy.value && !uncertain.value
+const canSyntheticReply = computed(() => unlocked.value && !busy.value && !uncertain.value
   && Boolean(world.value && conversation.value && latestUserSource.value))
 
 function clearData() {
@@ -101,7 +101,7 @@ async function probe() {
     freshRestoredLimited.value = state === 'REHEARSAL_FRESH_RESTORED_READY'
     ready.value = state === 'REHEARSAL_READY' || freshLimited.value || freshRestoredLimited.value
     recoveryState.value = ['REHEARSAL_RESTORE_PREPARED', 'REHEARSAL_RESTORE_DECIDED'].includes(state) ? state : ''
-    status.value = freshRestoredLimited.value ? '恢复后的原生会话：请通过 Android 原生窗口解锁，目前验收读取和保存。'
+    status.value = freshRestoredLimited.value ? '恢复后的原生会话：请通过 Android 原生窗口解锁，目前验收读取、保存、回复和备份。'
       : freshLimited.value ? '首次建库会话：请通过 Android 原生窗口解锁，目前验收读取、保存、原生回复与离线完整上下文。'
       : ready.value ? '请通过 Android 原生窗口解锁本地会话。'
       : recoveryState.value === 'REHEARSAL_RESTORE_PREPARED' ? '已发现待处理的恢复，必须通过原生确认。'
@@ -163,7 +163,7 @@ function lock() {
 // Dedicated native Settings ceremony owns the picker pause. Chat admission is
 // revoked first; the renderer only observes the final VERIFIED status.
 async function exportBackup() {
-  if (freshRestoredLimited.value || !portableAvailable || portableBusy.value || !ready.value || unlocked.value || busy.value || disposed || !foreground.value) return
+  if (!portableAvailable || portableBusy.value || !ready.value || unlocked.value || busy.value || disposed || !foreground.value) return
   portableBusy.value = true
   portableStatus.value = '正在进行原生备份，请按系统窗口操作。'
   revokeNative()
@@ -465,7 +465,7 @@ onBeforeUnmount(() => {
       <button v-if="recoveryState" data-test="p7-native-restore-recover" :disabled="busy || portableBusy || !foreground" @click="resolveRestore">恢复处理</button>
       <button v-else-if="!ready" data-test="p7-native-chat-probe" :disabled="busy || portableBusy || !foreground" @click="retryProbe">重试检查</button>
       <button v-else data-test="p7-native-chat-unlock" :disabled="busy || portableBusy" @click="unlock">原生密码解锁</button>
-      <button v-if="portableAvailable && ready && !freshRestoredLimited" data-test="p7-native-backup-export" :disabled="busy || portableBusy"
+      <button v-if="portableAvailable && ready" data-test="p7-native-backup-export" :disabled="busy || portableBusy"
         @click="exportBackup">导出备份（验收）</button>
       <button v-if="portableImportReady && ready" data-test="p7-native-backup-import" :disabled="busy || portableBusy"
         @click="importBackup">导入备份（验收）</button>
@@ -492,8 +492,8 @@ onBeforeUnmount(() => {
         </ol>
         <label>消息 <textarea v-model="draft" data-test="p7-native-draft" maxlength="4000" :disabled="busy || uncertain" /></label>
         <button data-test="p7-native-save" :disabled="!canSave" @click="save">保存消息</button>
-        <button v-if="!freshRestoredLimited" data-test="p7-native-synthetic-reply" :disabled="!canSyntheticReply" @click="syntheticReply">单角色合成回复（验收）</button>
-        <button v-if="!freshRestoredLimited" data-test="p7-native-full-reply" :disabled="!canSyntheticReply" @click="fullReply">完整上下文离线回复（验收）</button>
+        <button data-test="p7-native-synthetic-reply" :disabled="!canSyntheticReply" @click="syntheticReply">单角色合成回复（验收）</button>
+        <button data-test="p7-native-full-reply" :disabled="!canSyntheticReply" @click="fullReply">完整上下文离线回复（验收）</button>
         <button v-if="uncertain" :disabled="busy" @click="chooseConversation(conversation)">核对记录</button>
         <button v-if="uncertain && reviewed && uncertainScope?.worldId === world && uncertainScope?.conversationId === conversation"
           :disabled="busy" @click="acknowledgeReview">确认已核对，不重发上一条</button>

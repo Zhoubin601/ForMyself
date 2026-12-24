@@ -329,6 +329,53 @@ for scenario in "${fresh_scenarios[@]}"; do
             if [[ "$cold" == true ]]; then [[ "$ui_msg" == "$restored_ui_message" ]]; else restored_ui_message="$ui_msg"; fi
             previous_pid="$ui_pid"
         done
+        restored_synthetic="none"
+        restored_full_source="none"
+        restored_full_reply="none"
+        for cold in false true; do
+            adb shell am force-stop "$app.test"
+            adb shell am force-stop "$app"
+            log="$results/publish-$scenario-fresh-restored-reply-$cold.txt"
+            klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryFreshRestoredReplyUiRoundTrip "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRestoredReplyCold "$cold" -e p7FreshRestoredUiMessageId "$restored_ui_message" -e p7FreshRestoredSyntheticId "$restored_synthetic" -e p7FreshRestoredFullSource "$restored_full_source" -e p7FreshRestoredFullReply "$restored_full_reply" -e p7FreshRestoreExpectedHead "$fresh_decision_head" -e p7FreshRestoreOriginalGen "$fresh_original" -e p7FreshRestoreOriginalHash "$fresh_original_hash"
+            reply_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoredReplyPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+            a="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoredSyntheticId=\([0-9a-f-]*\)$/\1/p' "$log")"
+            b="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoredFullSource=\([0-9a-f-]*\)$/\1/p' "$log")"
+            c="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoredFullReply=\(message-batch-[0-9a-f-]*-0\)$/\1/p' "$log")"
+            [[ "$reply_pid" =~ ^[1-9][0-9]*$ && "$reply_pid" != "$previous_pid" && "$a" =~ ^[0-9a-f-]{36}$ && "$b" =~ ^[0-9a-f-]{36}$ && "$c" =~ ^message-batch-[0-9a-f-]{36}-0$ ]]
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRestoredReplyCold=$cold" "$log"
+            if [[ "$cold" == true ]]; then
+                [[ "$a" == "$restored_synthetic" && "$b" == "$restored_full_source" && "$c" == "$restored_full_reply" ]]
+            else
+                restored_synthetic="$a"; restored_full_source="$b"; restored_full_reply="$c"
+            fi
+            previous_pid="$reply_pid"
+        done
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        log="$results/publish-$scenario-fresh-restored-backup-ui.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryPortableSettingsUiTest run_case exportsFirstGenerationFromActualSettingsUi "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRestoredBackup true
+        export_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshBackupPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+        restored_filename="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshExportFilename=\(p7-ordinary-backup-[0-9a-f-]*\.kpb1\)$/\1/p' "$log")"
+        restored_refused="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRefusedFilename=\(p7-ordinary-backup-[0-9a-f-]*\.kpb1\)$/\1/p' "$log")"
+        [[ "$export_pid" =~ ^[1-9][0-9]*$ && "$export_pid" != "$previous_pid" && "$restored_filename" =~ ^p7-ordinary-backup-[0-9a-f-]{36}\.kpb1$ && "$restored_refused" =~ ^p7-ordinary-backup-[0-9a-f-]{36}\.kpb1$ && "$restored_filename" != "$restored_refused" && "$restored_filename" != "$filename" ]]
+        grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryFreshRestoredBackupUi=true' "$log"
+        [[ "$(adb shell stat -c %s "/sdcard/Download/$restored_refused" | tr -d '\r')" == 0 ]]
+        exported="$(mktemp)"
+        trap 'rm -f "$exported"' EXIT
+        adb pull "/sdcard/Download/$restored_filename" "$exported"
+        [[ -s "$exported" ]]
+        restored_export_hash="$(sha256sum "$exported" | cut -d' ' -f1)"
+        [[ "$restored_export_hash" =~ ^[0-9a-f]{64}$ ]]
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        adb shell -T "run-as $app sh -c 'umask 077; mkdir -p cache; cat > cache/p7-fresh-restored-export.kpb1'" < "$exported"
+        rm -f "$exported"
+        trap - EXIT
+        log="$results/publish-$scenario-fresh-restored-backup-cold.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryPortableSettingsUiTest run_case firstGenerationSettingsExportColdSemanticReadback "$log" -e p7PriorFixturePid "$export_pid" -e p7FreshRestoredBackup true -e p7ExportedSha "$restored_export_hash" -e p7FreshSyntheticUiSourceId "$fresh_synthetic_source" -e p7FreshSyntheticUiReplyId "$fresh_synthetic_reply" -e p7FreshRestoredFullSource "$restored_full_source" -e p7FreshRestoredFullReply "$restored_full_reply"
+        restored_backup_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshBackupColdPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+        [[ "$restored_backup_pid" =~ ^[1-9][0-9]*$ && "$restored_backup_pid" != "$export_pid" ]]
+        grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryFreshRestoredBackupColdVerified=true' "$log"
     fi
 done
 

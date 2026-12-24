@@ -162,11 +162,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
             Map<String, Object> value = null;
             try {
                 if (live.get() && !result.isCancelled()) {
-                    if(commandMode && freshRestoredSession!=null){
-                        @SuppressWarnings("unchecked")
-                        Map<String,Object> answer=(Map<String,Object>)freshRestoredSession.execute(request);
-                        value=answer;
-                    } else if (commandMode && freshSession != null) {
+                    if (commandMode && (freshRestoredSession!=null || freshSession != null)) {
                         // Same signed offline provider ceremony, authenticated against
                         // the fresh session's own native Auth/HEAD, never a legacy alias.
                         if (request.kind() == KanataP7NativeChatCommand.Kind.PREPARE_SYNTHETIC_REPLY
@@ -178,7 +174,8 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                             value = executeFullReply(request);
                         } else {
                             @SuppressWarnings("unchecked")
-                            Map<String, Object> answer = (Map<String, Object>) freshSession.execute(request);
+                            Map<String,Object> answer=(Map<String,Object>)(freshRestoredSession!=null?
+                                    freshRestoredSession.execute(request):freshSession.execute(request));
                             value = answer;
                         }
                     } else if (commandMode && (migratedSession != null || rotatedSession != null)) {
@@ -213,7 +210,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     }
 
     private KanataDurableTxControl.NativeReplySession replySession() {
-        return freshSession != null ? freshSession : rotatedSession != null ? rotatedSession : migratedSession;
+        return freshRestoredSession!=null?freshRestoredSession:freshSession != null ? freshSession : rotatedSession != null ? rotatedSession : migratedSession;
     }
 
     private Map<String, Object> executeSyntheticReply(KanataP7NativeChatCommand.Request request) throws Exception {
