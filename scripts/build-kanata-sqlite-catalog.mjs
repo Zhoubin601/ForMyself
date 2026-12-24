@@ -76,6 +76,15 @@ add('query', 'business', [
   "SELECT id,substr(name,1,256) AS title FROM worlds WHERE coalesce(archived,0)=0 AND id>? ORDER BY id LIMIT ?",
   "SELECT c.id,c.world_id,substr(c.title,1,256) AS title FROM conversations c JOIN worlds w ON w.id=c.world_id WHERE c.world_id=? AND c.id>? AND coalesce(w.archived,0)=0 AND c.type IN ('private','group') ORDER BY c.id LIMIT ?",
 ])
+// Scoped native directory edits; exact revision CAS and active world checks.
+add('query', 'business', [
+  "SELECT id,name AS title,revision FROM worlds WHERE id=? AND coalesce(archived,0)=0",
+  "SELECT c.id,c.title,c.revision FROM conversations c JOIN worlds w ON w.id=c.world_id WHERE c.world_id=? AND c.id=? AND coalesce(w.archived,0)=0 AND c.type IN ('private','group')"
+])
+add('write', 'business', [
+  "UPDATE worlds SET name=?,revision=revision+1 WHERE id=? AND revision=? AND coalesce(archived,0)=0",
+  "UPDATE conversations SET title=?,revision=revision+1 WHERE world_id=? AND id=? AND revision=? AND type IN ('private','group') AND EXISTS (SELECT 1 FROM worlds w WHERE w.id=conversations.world_id AND coalesce(w.archived,0)=0)"
+])
 add('write', 'business', [...replyProofWrites,...messageSnapshotWrites])
 add('query', 'business', [...Object.values(messageQueries), ...Object.values(conversationQueries), ...Object.values(dependentQueries),
   ...Object.values(deferredReplyQueries), ...historyArchiveQueries])
@@ -138,3 +147,4 @@ await writeFile(join(output, 'kanata-sqlite-catalog.json'), JSON.stringify({
   legacyAuditChecks: KANATA_AUDIT_VALIDATION_QUERIES,
   legacyRegistryChecks: KANATA_REGISTRY_VALIDATION_QUERIES,
 }) + '\n')
+

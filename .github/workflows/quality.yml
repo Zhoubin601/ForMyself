@@ -44,6 +44,8 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
       - run: npm ci
+      - name: Native P7 directory transaction host regression
+        run: node docs/qa/kanata-continuous/p7/host-native-directory/host-directory-sqlite.mjs
       - run: npm run build
       - run: node node_modules/playwright-core/cli.js install android
       - run: npx cap sync android

@@ -213,3 +213,10 @@
 `f7598e5` 的 [API24 安装失败](https://github.com/Zhoubin601/ForMyself/actions/runs/51664323910/job/159700930452) 与 [API25 安装失败](https://github.com/Zhoubin601/ForMyself/actions/runs/51664323910/job/159700930320) 均为 APK install-write 阶段退出，保留原始失败；本提交普通 Android、web 回归已过，M6 API33/34 待完成。不将安装失败或前轮通过写成当前全通过。
 
 下一复验是再次恢复后实际 SAF 系统创建、错主密码拒绝无写入、正确凭据导出，再由独立进程使用独立 SQLCipher 目标验证 50 项 footer 与聊天语义；密码库不属于此次聊天备份内容，单独核对其不变。**正式 P7 仍 NO-GO**：release Auth/SQLite 权威及完整业务、真实模型和正式迁移/恢复/改密连接、代表性 ARM N-03 和正式参数批准仍需独立证据。已有专用演练不能当作正式 release 或真机签核。
+
+
+## 2026-12-25 06:15 CST：二次恢复后的导出与密码记录管理
+
+- `15e1c4b3e0a998a61e8169601be5bfce0d03c4d1` [实际界面回归，首次库回退分片](https://github.com/Zhoubin601/ForMyself/actions/runs/51672800568/job/159729060850) 65/65：真实 Android 系统 CREATE 后再次原生认证正确通过；独立冷进程解码并核对选定 HEAD 与聊天数据，`ordinaryRepeatExportUiVerified=true`、`ordinaryRepeatExportSemanticVerified=true`，选择绑定摘要一致；原有记录通过原生安全窗口修改密码、删除，第三个独立冷进程确认同一最终修订。其余分片尚未结束。前一提交 `5203012` 的四个有数据分片仍保留失败证据（选档后误走旧凭据验证），不可覆盖。
+- 停止扩展合成恢复次数，转向实际业务功能：原生世界/会话改名事务适配器按现有 SQLite schema 保留其他字段、校验精确 revision、世界归属和归档标记，失败或写前/提交前撤销时事务回滚。主机实际 SQLite schema 与打包目录复验通过；Android 原生连接/正式 UI 尚待接入，不新增正式入口，不改变发行权限。
+- 仍为 **NO-GO**：普通发行版权限、完整真实业务与代表性 ARM N-03 尚未签核。
