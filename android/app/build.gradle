@@ -98,6 +98,17 @@ if (kanataP7Synthetic.get() || kanataOrdinaryEnrollmentRehearsal.get()) {
         commandLine 'node', 'scripts/build-kanata-p7-bootstrap.mjs', kanataP7BootstrapAssets.get().asFile.absolutePath
     }
 }
+// The detached reply computation is owned by the application package. It is
+// staged but not a release authorization or native plugin registration.
+def kanataNativeReplyAssets = layout.buildDirectory.dir('generated/kanataNativeReply/assets')
+def generateKanataNativeReply = tasks.register('generateKanataNativeReply', Exec) {
+    workingDir kanataRepository
+    inputs.file new File(kanataRepository, 'scripts/build-kanata-native-reply-asset.mjs')
+    inputs.file new File(kanataRepository, 'package-lock.json')
+    inputs.dir new File(kanataRepository, 'src')
+    outputs.dir kanataNativeReplyAssets
+    commandLine 'node', 'scripts/build-kanata-native-reply-asset.mjs', kanataNativeReplyAssets.get().asFile.absolutePath
+}
 def generateKanataSqliteCatalog = tasks.register('generateKanataSqliteCatalog', Exec) {
     workingDir kanataRepository
     inputs.file new File(kanataRepository, 'scripts/build-kanata-sqlite-catalog.mjs')
@@ -152,6 +163,7 @@ android {
             debug.assets.srcDir new File(kanataRepository, 'docs/qa/kanata-sqlite-m2/candidate-assets')
         }
         main.assets.srcDir kanataCatalog
+        main.assets.srcDir kanataNativeReplyAssets
         androidTest.assets.srcDirs += ["../../tests/fixtures"]
         if (kanataOrdinaryEnrollmentRehearsal.get()) {
             debug.manifest.srcFile new File(kanataRepository, 'docs/qa/kanata-continuous/p7/ordinaryDebug/AndroidManifest.xml')
@@ -220,7 +232,7 @@ androidComponents {
     }
 }
 
-tasks.named('preBuild').configure { dependsOn(generateKanataSqliteCatalog) }
+tasks.named('preBuild').configure { dependsOn(generateKanataSqliteCatalog, generateKanataNativeReply) }
 if (kanataP7Synthetic.get() || kanataOrdinaryEnrollmentRehearsal.get()) tasks.named('preBuild').configure {
     dependsOn(tasks.named('generateKanataP7Bootstrap'))
 }

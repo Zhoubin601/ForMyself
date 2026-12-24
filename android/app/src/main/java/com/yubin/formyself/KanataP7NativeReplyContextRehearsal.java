@@ -100,7 +100,7 @@ public final class KanataP7NativeReplyContextRehearsal {
         var plan=session.preparePrivateReply(world,conversation,source);
         String script;
         JSONObject catalog;
-        try(var in=assets.getAssets().open("kanata-p7-native-reply-context-device.js")){
+        try(var in=host.getAssets().open("kanata-sqlite-native-reply.js")){
             script=new String(in.readAllBytes(),StandardCharsets.UTF_8);
         }
         try(var in=host.getAssets().open("kanata-sqlite-catalog.json")){
@@ -143,7 +143,7 @@ public final class KanataP7NativeReplyContextRehearsal {
         KanataP7NativeChatCommand.requireText(responseContent,4000);
         String script;
         JSONObject catalog;
-        try(var in=assets.getAssets().open("kanata-p7-native-reply-context-device.js")){
+        try(var in=host.getAssets().open("kanata-sqlite-native-reply.js")){
             script=new String(in.readAllBytes(),StandardCharsets.UTF_8);
         }
         try(var in=host.getAssets().open("kanata-sqlite-catalog.json")){
