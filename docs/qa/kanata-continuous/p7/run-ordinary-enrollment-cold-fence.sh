@@ -266,6 +266,19 @@ for scenario in normal pre-head-interrupt; do
             fresh_decision_head="$decision_head"
             previous_pid="$decision_pid"
         done
+        fresh_resumed_message=""
+        for cold in false true; do
+            adb shell am force-stop "$app.test"
+            adb shell am force-stop "$app"
+            log="$results/publish-$scenario-fresh-restore-resume-$cold.txt"
+            klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoreWriteAndIndependentReadback "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRestoreCold "$cold" -e p7FreshRestoreExpectedHead "$fresh_decision_head" -e p7FreshRestoreStageDigest "$fresh_stage_digest" -e p7FreshRestoreSelected "$fresh_selected" -e p7FreshRestoreOriginalGen "$fresh_original" -e p7FreshRestoreOriginalHash "$fresh_original_hash" -e p7FreshFullSourceId "$fresh_full_source" -e p7FreshSyntheticUiSourceId "$fresh_synthetic_source" -e p7FreshRestoreMessageId "${fresh_resumed_message:-none}"
+            resume_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreResumePid=\([0-9][0-9]*\)$/\1/p' "$log")"
+            resume_msg="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreResumeMessage=\([0-9a-f-]*\)$/\1/p' "$log")"
+            [[ "$resume_pid" =~ ^[1-9][0-9]*$ && "$resume_pid" != "$previous_pid" && "$resume_msg" =~ ^[0-9a-f-]{36}$ ]]
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRestoreResumeCold=$cold" "$log"
+            if [[ "$cold" == true ]]; then [[ "$resume_msg" == "$fresh_resumed_message" ]]; else fresh_resumed_message="$resume_msg"; fi
+            previous_pid="$resume_pid"
+        done
     fi
 done
 
