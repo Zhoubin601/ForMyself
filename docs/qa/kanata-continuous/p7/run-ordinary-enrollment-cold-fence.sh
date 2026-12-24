@@ -111,12 +111,13 @@ run_fresh_rotation() {
         adb shell am force-stop "$app.test"
         adb shell am force-stop "$app"
         log="$results/publish-$scenario-fresh-rotation-resume-$rotation_resume_cold.txt"
-        klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRotatedNativeSessionAndIndependentReadback "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRotationResumeCold "$rotation_resume_cold" -e p7FreshRotationDigest "$rotation_digest" -e p7FreshRotationExpectedHead "$rotation_head" -e p7FreshRotationDirection "$rotation_direction" -e p7FreshRotationSelected "$rotation_selected" -e p7FreshRotationOriginal "$rotation_original" -e p7FreshRotationResumeMessage "$rotation_message" -e p7FreshRotationResumeReply "$rotation_reply" -e p7FreshInitialRotation "$initial" -e p7FreshRestoredFullSource "$rotation_source" -e p7FreshRestoredFullReply "$rotation_prior_reply"
+        klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRotatedNativeSessionAndIndependentReadback "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRotationResumeCold "$rotation_resume_cold" -e p7FreshRotationDigest "$rotation_digest" -e p7FreshRotationExpectedHead "$rotation_head" -e p7FreshRotationDirection "$rotation_direction" -e p7FreshRotationSelected "$rotation_selected" -e p7FreshRotationOriginal "$rotation_original" -e p7FreshRotationResumeMessage "$rotation_message" -e p7FreshRotationResumeReply "$rotation_reply" -e p7NativeVaultDigest "$native_vault_digest" -e p7FreshInitialRotation "$initial" -e p7FreshRestoredFullSource "$rotation_source" -e p7FreshRestoredFullReply "$rotation_prior_reply"
         rotation_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationResumePid=\([0-9][0-9]*\)$/\1/p' "$log")"
         observed_message="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationResumeMessage=\([0-9a-f-]*\)$/\1/p' "$log")"
         observed_reply="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationResumeReply=\([0-9a-f-]*\)$/\1/p' "$log")"
         [[ "$rotation_pid" =~ ^[1-9][0-9]*$ && "$rotation_pid" != "$previous_pid" && "$observed_message" =~ ^[0-9a-f-]{36}$ && "$observed_reply" =~ ^[0-9a-f-]{36}$ ]]
         grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRotationResumeCold=$rotation_resume_cold" "$log"
+        grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryFreshRotationVaultVerified=true' "$log"
         grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRotationInitial=$initial" "$log"
         if [[ "$rotation_resume_cold" == true ]]; then [[ "$rotation_message" == "$observed_message" && "$rotation_reply" == "$observed_reply" ]]; fi
         rotation_message="$observed_message"
@@ -343,6 +344,22 @@ for scenario in "${fresh_scenarios[@]}"; do
                 fresh_full_reply="$observed_reply"
             fi
             previous_pid="$full_pid"
+        done
+        # Independent native vault source revision, encrypted separately from
+        # the chat image and immutable Auth frame. Both passwords are synthetic.
+        native_vault_digest=none
+        for vault_cold in false true; do
+            adb shell am force-stop "$app.test"
+            adb shell am force-stop "$app"
+            log="$results/publish-$scenario-fresh-native-vault-$vault_cold.txt"
+            klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshNativeVaultSeedAndColdVerification "$log" -e p7PriorFixturePid "$previous_pid" -e p7NativeVaultCold "$vault_cold" -e p7NativeVaultDigest "$native_vault_digest"
+            vault_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshNativeVaultPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+            observed_vault="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshNativeVaultDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+            [[ "$vault_pid" =~ ^[1-9][0-9]*$ && "$vault_pid" != "$previous_pid" && "$observed_vault" =~ ^[0-9a-f]{64}$ ]]
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshNativeVaultCold=$vault_cold" "$log"
+            if [[ "$vault_cold" == true ]]; then [[ "$native_vault_digest" == "$observed_vault" ]]; fi
+            native_vault_digest="$observed_vault"
+            previous_pid="$vault_pid"
         done
         if [[ "$suite" == fresh-initial || "$suite" == fresh-initial-rollback ]]; then
             # This lane must not create a restore artifact. The actual initial
