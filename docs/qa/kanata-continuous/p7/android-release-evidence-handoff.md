@@ -197,3 +197,19 @@
 `7c88542` [普通 Android Quality 失败记录](https://github.com/Zhoubin601/ForMyself/actions/runs/51632967078/job/159596578140) 为新专用验收测试缺少普通构建跳过条件（预期 true，实际无验收参数），不是业务数据断言。已在 `4680d5c` 按同类测试限定验收身份；[普通 Android 回归](https://github.com/Zhoubin601/ForMyself/actions/runs/51637639405/job/159612180670) 正确跳过该专用测试并通过。仍保留失败原始日志。
 
 全部属于专用云端普通 debug 演练，不是 release 放行；反复恢复、正式 Auth/SQLite/业务权限、真实模型、密码库原生全部界面与迁移、代表性 ARM N-03 及正式 KPB1 参数仍需独立证据。**P7 正式 NO-GO。**
+
+
+## 2026-12-25 05:17（北京时间）：再次恢复、原生会话与密码库独立修订
+
+以下全部为签名匹配的普通 debug 专用 API34 云端模拟器、合成数据演练。普通 release 准入、KPB1 0x0001 和 main 均未开放。
+
+| 固定提交 | 原始云端证据 | 实际覆盖 |
+| --- | --- | --- |
+| `350ddbc6b054b3e43833c616e17bce099acb3ad9` | [普通演练 384/384](https://github.com/Zhoubin601/ForMyself/actions/runs/51651280765) | 已改密或回退后实际备份再次导入，两个恢复选择，持久决定、独立确认、冷读；保留当前 Auth 和密码库修订。 |
+| `0609374206fe018b830f573dd57c639190bb0640` | [普通演练 392/392](https://github.com/Zhoubin601/ForMyself/actions/runs/51655637953)，[Quality 6/6](https://github.com/Zhoubin601/ForMyself/actions/runs/51655638547) | 再次恢复选定 SQLCipher 代次后新消息及原生合成回复实际写入，独立进程读回精确 ID 和 DB 哈希；未选定副本、历史库、现有密码库不变。 |
+| `98f8eb8287ec9b5ccfcf4e611e429ff019f13812` | [普通演练 404/404](https://github.com/Zhoubin601/ForMyself/actions/runs/51659995988)，[Quality 6/6](https://github.com/Zhoubin601/ForMyself/actions/runs/51659996040) | 再次恢复后独立密码库修订意图、完成、冷启；待处理期间拒绝旧会话，冷读三条合成密码记录，旧密码库密文与聊天 DB 不变。 |
+| `f7598e54449bfebbcfe14853cd8891a2fe75de5c` | [恢复目标 77/77](https://github.com/Zhoubin601/ForMyself/actions/runs/51664323925/job/159700929953)、[首次回退 60/60](https://github.com/Zhoubin601/ForMyself/actions/runs/51664323925/job/159700930157) | 实际 Android 原生主密码弹窗、错误密码拒绝、聊天页保存、密码记录原生新增及独立冷读。其他三条套件在记录时仍运行，不算全过。 |
+
+`f7598e5` 的 [API24 安装失败](https://github.com/Zhoubin601/ForMyself/actions/runs/51664323910/job/159700930452) 与 [API25 安装失败](https://github.com/Zhoubin601/ForMyself/actions/runs/51664323910/job/159700930320) 均为 APK install-write 阶段退出，保留原始失败；本提交普通 Android、web 回归已过，M6 API33/34 待完成。不将安装失败或前轮通过写成当前全通过。
+
+下一复验是再次恢复后实际 SAF 系统创建、错主密码拒绝无写入、正确凭据导出，再由独立进程使用独立 SQLCipher 目标验证 50 项 footer 与聊天语义；密码库不属于此次聊天备份内容，单独核对其不变。**正式 P7 仍 NO-GO**：release Auth/SQLite 权威及完整业务、真实模型和正式迁移/恢复/改密连接、代表性 ARM N-03 和正式参数批准仍需独立证据。已有专用演练不能当作正式 release 或真机签核。

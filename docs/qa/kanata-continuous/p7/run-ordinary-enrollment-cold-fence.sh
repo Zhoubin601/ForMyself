@@ -318,6 +318,36 @@ run_fresh_rotated_ui_and_backup() {
         repeat_ui_vault="$observed_revision"
         previous_pid="$repeat_pid"
     done
+    adb shell am force-stop "$app.test"
+    adb shell am force-stop "$app"
+    log="$results/publish-$scenario-repeat-backup-ui.txt"
+    klass=com.yubin.formyself.KanataP7OrdinaryPortableSettingsUiTest run_case repeatRestoredSettingsExportViaActualPicker "$log" -e p7PriorFixturePid "$previous_pid" -e p7RepeatRestoreHead "$repeat_head" -e p7RepeatRestoreSelected "$repeat_selected" -e p7RepeatRestoreSourceHash "$repeat_source_hash" -e p7RepeatRestoreVaultDigest "$selected_vault_ui_digest" -e p7RepeatUiVaultRevision "$repeat_ui_vault" -e p7FreshRotationExpectedHead "$rotation_head" -e p7FreshRotationDirection "$rotation_direction" -e p7FreshRotationSelected "$rotation_selected"
+    export_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatExportPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+    repeat_filename="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatExportFilename=\(p7-ordinary-backup-[0-9a-f-]*\.kpb1\)$/\1/p' "$log")"
+    repeat_refused="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatRefusedFilename=\(p7-ordinary-backup-[0-9a-f-]*\.kpb1\)$/\1/p' "$log")"
+    repeat_export_selected_hash="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatExportSelectedHash=\([0-9a-f]*\)$/\1/p' "$log")"
+    [[ "$export_pid" =~ ^[1-9][0-9]*$ && "$export_pid" != "$previous_pid" && "$repeat_filename" =~ ^p7-ordinary-backup-[0-9a-f-]{36}\.kpb1$ && "$repeat_refused" =~ ^p7-ordinary-backup-[0-9a-f-]{36}\.kpb1$ && "$repeat_filename" != "$repeat_refused" && "$repeat_filename" != "$rotated_filename" && "$repeat_export_selected_hash" =~ ^[0-9a-f]{64}$ ]]
+    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryRepeatExportUiVerified=true' "$log"
+    [[ "$(adb shell stat -c %s "/sdcard/Download/$repeat_refused" | tr -d '\r')" == 0 ]]
+    exported="$(mktemp)"
+    trap 'rm -f "$exported"' EXIT
+    adb pull "/sdcard/Download/$repeat_filename" "$exported"
+    [[ -s "$exported" ]]
+    repeat_export_hash="$(sha256sum "$exported" | cut -d' ' -f1)"
+    [[ "$repeat_export_hash" =~ ^[0-9a-f]{64}$ ]]
+    adb shell am force-stop "$app.test"
+    adb shell am force-stop "$app"
+    adb shell -T "run-as $app sh -c 'umask 077; mkdir -p cache; cat > cache/p7-repeat-restored-export.kpb1'" < "$exported"
+    rm -f "$exported"
+    trap - EXIT
+    log="$results/publish-$scenario-repeat-backup-cold.txt"
+    klass=com.yubin.formyself.KanataP7OrdinaryPortableSettingsUiTest run_case repeatRestoredSettingsExportIndependentSemanticReadback "$log" -e p7PriorFixturePid "$export_pid" -e p7RepeatRestoreHead "$repeat_head" -e p7RepeatRestoreSelected "$repeat_selected" -e p7RepeatRestoreDirection "$repeat_direction" -e p7RepeatRestoreSourceHash "$repeat_source_hash" -e p7RepeatRestoreSourceOnly "$repeat_source_only" -e p7RepeatRestoreVaultDigest "$selected_vault_ui_digest" -e p7RepeatUiVaultRevision "$repeat_ui_vault" -e p7RepeatUiMessage "$repeat_ui_message" -e p7RepeatResumeMessage "$repeat_message" -e p7RepeatResumeReply "$repeat_reply" -e p7FreshRotationExpectedHead "$rotation_head" -e p7FreshRotationDirection "$rotation_direction" -e p7FreshRotationSelected "$rotation_selected" -e p7FreshRotatedUiMessageId "$rotated_ui_message" -e p7FreshRotationResumeMessage "$rotation_message" -e p7FreshRotationResumeReply "$rotation_reply" -e p7RepeatExportSelectedHash "$repeat_export_selected_hash" -e p7ExportedSha "$repeat_export_hash"
+    repeat_backup_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatExportColdPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+    [[ "$repeat_backup_pid" =~ ^[1-9][0-9]*$ && "$repeat_backup_pid" != "$export_pid" ]]
+    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryRepeatExportSemanticVerified=true' "$log"
+    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryRepeatExportColdFileHash=$repeat_export_hash" "$log"
+    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryRepeatExportColdSelectedHash=$repeat_export_selected_hash" "$log"
+    previous_pid="$repeat_backup_pid"
 }
 
 if [[ "$suite" != legacy ]]; then
