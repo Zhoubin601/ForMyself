@@ -11,12 +11,15 @@ import java.security.MessageDigest;
 final class KanataP7NativeDirectorySqlTransaction {
     private KanataP7NativeDirectorySqlTransaction(){}
     static KanataP7NativeDirectoryEdit.Transaction bind(SQLiteDatabase db,JSONObject catalog){
-        if(db==null||catalog==null||!db.isOpen()||db.isReadOnly()||!db.inTransaction())throw denied();
+        return bindMode(db,catalog,true);
+    }
+    private static KanataP7NativeDirectoryEdit.Transaction bindMode(SQLiteDatabase db,JSONObject catalog,boolean writable){
+        if(db==null||catalog==null||!db.isOpen()||(writable?db.isReadOnly()||!db.inTransaction():!db.isReadOnly()))throw denied();
         Thread owner=Thread.currentThread();
         return new KanataP7NativeDirectoryEdit.Transaction(){
             private String checked(KanataP7NativeDirectoryEdit.Statement s,boolean write,Object[] args)throws Exception{
-                if(Thread.currentThread()!=owner||!db.isOpen()||db.isReadOnly()||!db.inTransaction()
-                        ||s==null||s.write!=write||s.arity!=args.length)throw denied();
+                if(Thread.currentThread()!=owner||!db.isOpen()||(writable?db.isReadOnly()||!db.inTransaction():!db.isReadOnly())
+                        ||(write&&!writable)||s==null||s.write!=write||s.arity!=args.length)throw denied();
                 var digest=MessageDigest.getInstance("SHA-256").digest(s.sql.getBytes(StandardCharsets.UTF_8));
                 var hex=new StringBuilder();
                 for(byte b:digest)hex.append(Character.forDigit((b>>>4)&15,16)).append(Character.forDigit(b&15,16));
@@ -45,6 +48,22 @@ final class KanataP7NativeDirectorySqlTransaction {
                 }
             }
         };
+    }
+    static Map<String,Object> execute(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,
+            KanataP7NativeChatCommand.Request command)throws Exception{
+        boolean rename=KanataP7NativeChatCommand.isDirectoryRename(command);
+        if(!rename&&!KanataP7NativeChatCommand.isDirectoryInspect(command))throw denied();
+        boolean world=command.kind()==KanataP7NativeChatCommand.Kind.RENAME_WORLD
+                ||command.kind()==KanataP7NativeChatCommand.Kind.INSPECT_WORLD_TITLE;
+        var kind=world?KanataP7NativeDirectoryEdit.Kind.WORLD:KanataP7NativeDirectoryEdit.Kind.CONVERSATION;
+        var tx=bindMode(db,catalog,rename);
+        var entry=rename?KanataP7NativeDirectoryEdit.rename(tx,guard::check,new KanataP7NativeDirectoryEdit.Request(
+                kind,command.worldId(),command.conversationId(),command.expectedRevision(),command.text())):
+                KanataP7NativeDirectoryEdit.inspect(tx,guard::check,kind,command.worldId(),command.conversationId());
+        var data=new java.util.LinkedHashMap<String,Object>();
+        data.put("worldId",command.worldId());if(!world)data.put("conversationId",command.conversationId());
+        data.put("title",entry.title());data.put("revision",entry.revision());
+        return Map.of("state","OK","data",Map.copyOf(data));
     }
     private static IllegalStateException denied(){return new IllegalStateException("P7_NATIVE_DIRECTORY_CATALOG_REFUSED");}
 }

@@ -791,6 +791,90 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         instr.sendStatus(0,marker);
     }
 
+    @Test public void ordinaryRepeatDirectoryRenameAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean cold="true".equals(args.getString("p7DirectoryCold"));
+        String head=args.getString("p7RepeatRestoreHead"),vaultRevision=args.getString("p7VaultManagePrior");
+        String master="target".equals(args.getString("p7FreshRotationDirection"))?
+                "原生改密🙂-fixture-only":"Synthetic-P7-ordinary-stage-4681";
+        var root=KanataDurableTxControl.defaultControlRoot(context);
+        var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_REPEAT_RESTORE_FINALIZED_VETO",before.reasonCode);assertEquals(head,before.headRecord.recordDigest);
+        var db=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String dbHash=KanataDurableTxControl.sha256FileHex(db);assertEquals(args.getString("p7DirectoryPriorDb"),dbHash);
+        var vault=new java.io.File(new java.io.File(root,"ordinary-native-vault-repeat-"+head),
+                "ordinary-native-vault-revision-"+vaultRevision+".v1");
+        assertEquals(vaultRevision,KanataDurableTxControl.sha256FileHex(vault));
+        JSONObject fixture;try(var in=assets.getAssets().open("kanata-p7-send-fixture.json")){
+            fixture=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+        }
+        String world=fixture.getString("worldId"),conversation=fixture.getString("conversationId");
+        var inspectWorld=new JSONObject().put("type","inspectWorldTitle").put("worldId",world);
+        var inspectConv=new JSONObject().put("type","inspectConversationTitle").put("worldId",world).put("conversationId",conversation);
+        String worldTitle="再次恢复世界名称",convTitle="再次恢复会话名称";
+        long wr,cr;
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            var admission=adopt(ui,master);assertTrue(admission.getBoolean("ok"));var lease=admission.getJSONObject("value");
+            var w=command(ui,lease,inspectWorld).getJSONObject("value").getJSONObject("data");
+            var c=command(ui,lease,inspectConv).getJSONObject("value").getJSONObject("data");
+            wr=w.getLong("revision");cr=c.getLong("revision");
+            if(cold){
+                assertEquals(Long.parseLong(args.getString("p7DirectoryWorldRevision")),wr);
+                assertEquals(Long.parseLong(args.getString("p7DirectoryConvRevision")),cr);
+                assertEquals(worldTitle,w.getString("title"));assertEquals(convTitle,c.getString("title"));
+            }else{
+                var stale=new JSONObject().put("type","renameWorld").put("worldId",world)
+                        .put("expectedRevision",wr+1).put("title","不可写入的过期名称");
+                assertFalse(command(ui,lease,stale).getBoolean("ok"));
+                assertEquals(dbHash,KanataDurableTxControl.sha256FileHex(db));
+            }
+            launch(ui,"revoke",new JSONObject());assertTrue(result(ui).getBoolean("ok"));
+            clickControl(ui,"p7-native-chat-unlock");enterDialog(master);
+            choose(ui,"p7-native-world",world);choose(ui,"p7-native-conversation",conversation);
+            String rows=uiRowsWith("再次恢复选中库后原生界面消息");
+            waitDom(ui,rows+".length===1");String messageId=uiRowId(ui,rows+"[0]");
+            if(!cold){
+                clickControl(ui,"p7-native-world-rename");
+                waitDom(ui,control("p7-native-title-input"));
+                eval(ui,"(function(){let el="+control("p7-native-title-input")+";el.value="+JSONObject.quote(worldTitle)+";el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                clickControl(ui,"p7-native-title-save");
+                waitDom(ui,"!"+control("p7-native-title-input"));
+                clickControl(ui,"p7-native-conversation-rename");
+                waitDom(ui,control("p7-native-title-input"));
+                eval(ui,"(function(){let el="+control("p7-native-title-input")+";el.value="+JSONObject.quote(convTitle)+";el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                clickControl(ui,"p7-native-title-save");
+                waitDom(ui,"!"+control("p7-native-title-input"));
+                wr++;cr++;
+            }
+            String wb="Array.from(document.querySelectorAll('[data-test=p7-native-world]')).find(e=>e.dataset.id==="+JSONObject.quote(world)+")";
+            String cb="Array.from(document.querySelectorAll('[data-test=p7-native-conversation]')).find(e=>e.dataset.id==="+JSONObject.quote(conversation)+")";
+            waitDom(ui,wb+"?.textContent==="+JSONObject.quote(worldTitle)+"&&"+cb+"?.textContent==="+JSONObject.quote(convTitle));
+            assertEquals(messageId,uiRowId(ui,rows+"[0]"));
+            if(cold)assertEquals(args.getString("p7DirectoryMessage"),messageId);
+            clickControl(ui,"p7-native-chat-lock");waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            var next=adopt(ui,master);assertTrue(next.getBoolean("ok"));var nextLease=next.getJSONObject("value");
+            var finalW=command(ui,nextLease,inspectWorld).getJSONObject("value").getJSONObject("data");
+            var finalC=command(ui,nextLease,inspectConv).getJSONObject("value").getJSONObject("data");
+            assertEquals(wr,finalW.getLong("revision"));assertEquals(cr,finalC.getLong("revision"));
+            assertEquals(worldTitle,finalW.getString("title"));assertEquals(convTitle,finalC.getString("title"));
+            launch(ui,"revoke",new JSONObject());assertTrue(result(ui).getBoolean("ok"));
+            var marker=new android.os.Bundle();marker.putString("ordinaryDirectoryPid",String.valueOf(Process.myPid()));
+            marker.putString("ordinaryDirectoryCold",String.valueOf(cold));marker.putString("ordinaryDirectoryWorldRevision",String.valueOf(wr));
+            marker.putString("ordinaryDirectoryConvRevision",String.valueOf(cr));marker.putString("ordinaryDirectoryMessage",messageId);
+            String finalDb=KanataDurableTxControl.sha256FileHex(db);
+            if(cold)assertEquals(dbHash,finalDb);else assertNotEquals(dbHash,finalDb);
+            assertEquals(vaultRevision,KanataDurableTxControl.sha256FileHex(vault));
+            assertEquals(head,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
+            assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+            marker.putString("ordinaryDirectoryDb",finalDb);instr.sendStatus(0,marker);
+        }
+    }
+
     static void assertRotatedOrigin(java.io.File root,boolean initial){
         for(String name:new String[]{"ordinary-firstgen-restore-stage.v1","ordinary-firstgen-restore-verified.v1",
                 "ordinary-firstgen-restore-resumed.v1"})assertEquals(!initial,new java.io.File(root,name).isFile());

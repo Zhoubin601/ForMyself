@@ -362,6 +362,30 @@ run_fresh_rotated_ui_and_backup() {
         manage_revision="$observed_revision"
         previous_pid="$manage_pid"
     done
+    directory_db="$repeat_export_selected_hash"
+    directory_wr=""
+    directory_cr=""
+    directory_message=""
+    for directory_cold in false true; do
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        log="$results/publish-$scenario-directory-rename-$directory_cold.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryRepeatDirectoryRenameAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7RepeatRestoreHead "$repeat_head" -e p7VaultManagePrior "$manage_revision" -e p7FreshRotationDirection "$rotation_direction" -e p7DirectoryCold "$directory_cold" -e p7DirectoryPriorDb "$directory_db" -e p7DirectoryWorldRevision "$directory_wr" -e p7DirectoryConvRevision "$directory_cr" -e p7DirectoryMessage "$directory_message"
+        directory_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDirectoryPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+        obs_wr="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDirectoryWorldRevision=\([0-9][0-9]*\)$/\1/p' "$log")"
+        obs_cr="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDirectoryConvRevision=\([0-9][0-9]*\)$/\1/p' "$log")"
+        obs_message="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDirectoryMessage=\([0-9a-f-]*\)$/\1/p' "$log")"
+        obs_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDirectoryDb=\([0-9a-f]*\)$/\1/p' "$log")"
+        [[ "$directory_pid" =~ ^[1-9][0-9]*$ && "$directory_pid" != "$previous_pid" && "$obs_wr" =~ ^[1-9][0-9]*$ && "$obs_cr" =~ ^[1-9][0-9]*$ && "$obs_message" =~ ^[0-9a-f-]{36}$ && "$obs_db" =~ ^[0-9a-f]{64}$ ]]
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryDirectoryCold=$directory_cold" "$log"
+        if [[ "$directory_cold" == true ]]; then
+            [[ "$directory_wr" == "$obs_wr" && "$directory_cr" == "$obs_cr" && "$directory_message" == "$obs_message" && "$directory_db" == "$obs_db" ]]
+        else
+            [[ "$directory_db" != "$obs_db" ]]
+        fi
+        directory_wr="$obs_wr"; directory_cr="$obs_cr"; directory_message="$obs_message"; directory_db="$obs_db"; previous_pid="$directory_pid"
+    done
+
 }
 
 if [[ "$suite" != legacy ]]; then

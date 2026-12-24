@@ -220,3 +220,9 @@
 - `15e1c4b3e0a998a61e8169601be5bfce0d03c4d1` [实际界面回归，首次库回退分片](https://github.com/Zhoubin601/ForMyself/actions/runs/51672800568/job/159729060850) 65/65：真实 Android 系统 CREATE 后再次原生认证正确通过；独立冷进程解码并核对选定 HEAD 与聊天数据，`ordinaryRepeatExportUiVerified=true`、`ordinaryRepeatExportSemanticVerified=true`，选择绑定摘要一致；原有记录通过原生安全窗口修改密码、删除，第三个独立冷进程确认同一最终修订。其余分片尚未结束。前一提交 `5203012` 的四个有数据分片仍保留失败证据（选档后误走旧凭据验证），不可覆盖。
 - 停止扩展合成恢复次数，转向实际业务功能：原生世界/会话改名事务适配器按现有 SQLite schema 保留其他字段、校验精确 revision、世界归属和归档标记，失败或写前/提交前撤销时事务回滚。主机实际 SQLite schema 与打包目录复验通过；Android 原生连接/正式 UI 尚待接入，不新增正式入口，不改变发行权限。
 - 仍为 **NO-GO**：普通发行版权限、完整真实业务与代表性 ARM N-03 尚未签核。
+
+
+## 2026-12-25 06:45 CST：四个恢复分片全部完成
+
+- 固定 `15e1c4b3e0a998a61e8169601be5bfce0d03c4d1` 的 [普通 Android 验收矩阵](https://github.com/Zhoubin601/ForMyself/actions/runs/51672800568) **432/432**（首次目标 65、首次回退 65、恢复目标 82、恢复回退 78、已有旧数据 142）。四个有数据分片实际 SAF 选档和再次认证、独立冷进程读回、已有密码修改/删除与冷重开均通过；[Quality](https://github.com/Zhoubin601/ForMyself/actions/runs/51672800549) 六个适用作业全部通过。仅签名一次性普通验收包，不是 release 签核。
+- `4b3441936e77e08c581dc641089da67c17c5a766` [Quality Android](https://github.com/Zhoubin601/ForMyself/actions/runs/51677055543/job/159743076435) 的新目录事务 host 回归通过，APK 编译通过；旧 P6 普通 UI 在聊天首次初始化等待 120s 超时，未得出产品根因，保留原始失败，不算整组成功。后续新增世界/会话改名通过已有原生 Auth/worker、固定 SQL 和修订 CAS 接入签名验收界面，实际 Android 冷读回尚待本轮执行，不开放正式发行权限。

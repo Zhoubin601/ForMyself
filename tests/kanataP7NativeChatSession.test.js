@@ -360,3 +360,31 @@ test('refuses malformed native full prompt and revoked full reply commit without
   await assert.rejects(a.execute('chat',cmd),/UNAVAILABLE/)
   assert.equal(calls,1)
 })
+
+test('directory rename sends exact CAS, permits independent inspect, never replays unconfirmed write', async () => {
+  const seen=[]
+  const adapter=createKanataP7NativeChatSession({
+    async adopt(){return live()},
+    async execute({command}){
+      seen.push(command)
+      if(command.type==='inspectWorldTitle')return ok({worldId:'world-1',title:'旧名称',revision:7})
+      if(command.type==='renameWorld')return ok({worldId:'world-1',title:command.title,revision:8})
+      if(command.type==='inspectConversationTitle')return ok({worldId:'world-1',conversationId:'room-1',title:'会话',revision:3})
+      return ok({worldId:'other',conversationId:'room-1',title:command.title,revision:4})
+    },
+  })
+  adapter.resume();assert.equal(await adapter.adopt('chat'),true)
+  assert.deepEqual(await adapter.execute('chat',{type:'inspectWorldTitle',worldId:'world-1'}),{worldId:'world-1',title:'旧名称',revision:7})
+  const rename={type:'renameWorld',worldId:'world-1',expectedRevision:7,title:'新名称'}
+  for(const bad of [{...rename,expectedRevision:'7'},{...rename,expectedRevision:7.5},{...rename,title:' 空格'},
+    {...rename,title:'\u0000'}, {...rename,conversationId:'unexpected'}, {...rename,sql:'not allowed'}]){
+    await assert.rejects(adapter.execute('chat',bad),/UNAVAILABLE/)
+  }
+  assert.deepEqual(await adapter.execute('chat',rename),{worldId:'world-1',title:'新名称',revision:8})
+  assert.deepEqual(await adapter.execute('chat',{type:'inspectConversationTitle',worldId:'world-1',conversationId:'room-1'}),
+    {worldId:'world-1',conversationId:'room-1',title:'会话',revision:3})
+  const uncertain={type:'renameConversation',worldId:'world-1',conversationId:'room-1',expectedRevision:3,title:'新会话'}
+  await assert.rejects(adapter.execute('chat',uncertain),/SEND_UNCONFIRMED/)
+  await assert.rejects(adapter.execute('chat',uncertain),/UNAVAILABLE/)
+  assert.equal(seen.length,4)
+})

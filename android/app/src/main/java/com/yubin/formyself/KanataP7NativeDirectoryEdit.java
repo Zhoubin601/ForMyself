@@ -37,6 +37,15 @@ final class KanataP7NativeDirectoryEdit {
         long revision=(Long)row.get("revision");require(revision>0&&revision<=9007199254740991L);
         return new Entry((String)row.get("id"),(String)row.get("title"),revision);
     }
+    static Entry inspect(Transaction tx,Guard guard,Kind kind,String world,String conversation)throws Exception{
+        require(tx!=null&&guard!=null&&kind!=null);
+        token(world,128);
+        if(kind==Kind.WORLD)require(conversation==null);
+        else token(conversation,128);
+        guard.check();var entry=read(tx,kind,world,conversation);
+        require(entry.title.length()<=512);
+        guard.check();return entry;
+    }
     static Entry rename(Transaction tx,Guard guard,Request request)throws Exception{
         require(tx!=null&&guard!=null&&request!=null&&request.kind!=null);
         String world=token(request.worldId,128);

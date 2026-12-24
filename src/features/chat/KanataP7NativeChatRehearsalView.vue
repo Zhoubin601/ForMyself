@@ -40,6 +40,10 @@ const conversationCursor = ref(null)
 const world = ref('')
 const conversation = ref('')
 const draft = ref('')
+const titleEdit = shallowRef(null)
+const titleDraft = ref('')
+const directoryUncertain = ref(false)
+function clearTitleEdit(){titleEdit.value=null;titleDraft.value=''}
 // A lost commit response is never approval to resend. Retain only the uncertainty
 // flag across reauthentication, not the previous message text or displayed data.
 const uncertain = ref(false)
@@ -83,6 +87,7 @@ function clearData() {
   worldCursor.value = null
   conversationCursor.value = null
   draft.value = ''
+  clearTitleEdit()
   reviewed.value = false
 }
 
@@ -304,6 +309,39 @@ async function perform(work) {
   } finally { if (current()) busy.value = false }
 }
 
+function inspectTitle(worldOnly) {
+  if(!world.value || (!worldOnly&&!conversation.value) || uncertain.value || directoryUncertain.value)return
+  const worldId=world.value,conversationId=worldOnly?null:conversation.value
+  return perform(async current=>{
+    const entry=await nativeSession.execute('chat',worldOnly?{type:'inspectWorldTitle',worldId}:
+      {type:'inspectConversationTitle',worldId,conversationId})
+    if(!current())return
+    titleEdit.value={worldOnly,worldId,conversationId,revision:entry.revision,original:entry.title}
+    titleDraft.value=entry.title
+  })
+}
+
+function saveTitle() {
+  const edit=titleEdit.value,title=titleDraft.value
+  if(!edit||!title.trim()||title!==title.trim()||title.length>200||title===edit.original
+    ||uncertain.value||directoryUncertain.value||edit.worldId!==world.value
+    ||(!edit.worldOnly&&edit.conversationId!==conversation.value))return
+  return perform(async current=>{
+    // A dispatched rename is never replayed after an ambiguous result. Lock clears
+    // the draft; the next explicit unlock re-reads the directory from native storage.
+    directoryUncertain.value=true
+    const input={worldId:edit.worldId,expectedRevision:edit.revision,title}
+    const receipt=await nativeSession.execute('chat',edit.worldOnly?{type:'renameWorld',...input}:
+      {type:'renameConversation',...input,conversationId:edit.conversationId})
+    if(!current())return
+    if(edit.worldOnly)worlds.value=worlds.value.map(row=>row.id===edit.worldId?{...row,title:receipt.title}:row)
+    else conversations.value=conversations.value.map(row=>row.id===edit.conversationId?{...row,title:receipt.title}:row)
+    directoryUncertain.value=false
+    clearTitleEdit()
+    status.value='名称已更新。'
+  })
+}
+
 function moreWorlds() {
   if (worldCursor.value === null) return
   const cursor = worldCursor.value
@@ -317,6 +355,7 @@ function moreWorlds() {
 
 function chooseWorld(id) {
   return perform(async current => {
+    clearTitleEdit()
     world.value = id
     conversation.value = ''
     reviewed.value = false
@@ -343,6 +382,7 @@ function moreConversations() {
 }
 
 function chooseConversation(id) {
+  clearTitleEdit()
   const worldId = world.value
   return perform(async current => {
     conversation.value = id
@@ -513,6 +553,7 @@ onBeforeUnmount(() => {
     <p role="status">{{ status }}</p>
     <p v-if="vaultStatus" data-test="p7-native-vault-status" role="status">{{ vaultStatus }}</p>
     <p v-if="portableStatus" data-test="p7-native-backup-status" role="status">{{ portableStatus }}</p>
+    <p v-if="directoryUncertain" role="alert">上次改名结果未确认，重新解锁并核对当前名称，不会自动重试。 <button v-if="unlocked" :disabled="busy" @click="directoryUncertain=false">已核对名称</button></p>
     <p v-if="uncertain" role="alert">上次保存结果未确认，请先核对会话记录，勿重复提交。</p>
     <template v-if="!unlocked">
       <button v-if="recoveryState" data-test="p7-native-restore-recover" :disabled="busy || portableBusy || !foreground" @click="resolveRestore">恢复处理</button>
@@ -543,6 +584,16 @@ onBeforeUnmount(() => {
         </li>
       </ul>
       <button v-if="conversationCursor" :disabled="busy" @click="moreConversations">更多会话</button>
+      <button v-if="world" data-test="p7-native-world-rename" :disabled="busy || uncertain || directoryUncertain"
+        @click="inspectTitle(true)">修改世界名称</button>
+      <button v-if="conversation" data-test="p7-native-conversation-rename" :disabled="busy || uncertain || directoryUncertain"
+        @click="inspectTitle(false)">修改会话名称</button>
+      <div v-if="titleEdit">
+        <label>新名称 <input v-model="titleDraft" data-test="p7-native-title-input" maxlength="200" :disabled="busy" /></label>
+        <button data-test="p7-native-title-save" :disabled="busy || !titleDraft.trim() || titleDraft===titleEdit.original"
+          @click="saveTitle">保存名称</button>
+        <button :disabled="busy" @click="clearTitleEdit">取消改名</button>
+      </div>
       <template v-if="conversation">
         <ol aria-label="最近消息" data-test="p7-native-messages">
           <li v-for="row in messages" :key="row.id" :data-id="row.id">{{ row.text }}</li>

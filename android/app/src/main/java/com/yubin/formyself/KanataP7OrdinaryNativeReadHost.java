@@ -168,6 +168,8 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
             Map<String, Object> value = null;
             try {
                 if (live.get() && !result.isCancelled()) {
+                    if(KanataP7NativeChatCommand.isDirectoryRename(request)&&(replyPlan!=null||fullReply!=null))
+                        throw new IllegalStateException("P7_DIRECTORY_REPLY_PENDING");
                     if (commandMode && (freshRestoredSession!=null || freshSession != null)) {
                         // Same signed offline provider ceremony, authenticated against
                         // the fresh session's own native Auth/HEAD, never a legacy alias.
