@@ -254,15 +254,15 @@ async function rotatePassword() {
   }
 }
 
-async function editVault() {
+async function editVault(manage = false) {
   if (!vaultReady.value || !ready.value || unlocked.value || busy.value || portableBusy.value || disposed || !foreground.value) return
   const ticket = ++epoch
   busy.value = true
   vaultStatus.value = ''
   try {
     await revocation
-    const reply = await bridge.vaultEditor({})
-    if (!disposed && foreground.value && ticket === epoch && reply?.state === 'SAVED') vaultStatus.value = '原生密码记录已保存。'
+    const reply = await (manage ? bridge.vaultManage({}) : bridge.vaultEditor({}))
+    if (!disposed && foreground.value && ticket === epoch && reply?.state === 'SAVED') vaultStatus.value = manage ? '原生密码记录修改已保存。' : '原生密码记录已保存。'
   } catch {
     if (!disposed && foreground.value && ticket === epoch) vaultStatus.value = '未确认保存，请先核对当前状态。'
   } finally {
@@ -519,7 +519,8 @@ onBeforeUnmount(() => {
       <button v-else-if="rotationState" data-test="p7-native-rotation" :disabled="busy || portableBusy || !foreground" @click="rotatePassword">继续原生改密</button>
       <button v-else-if="!ready" data-test="p7-native-chat-probe" :disabled="busy || portableBusy || !foreground" @click="retryProbe">重试检查</button>
       <button v-else data-test="p7-native-chat-unlock" :disabled="busy || portableBusy" @click="unlock">原生密码解锁</button>
-      <button v-if="vaultReady && ready" data-test="p7-native-vault-editor" :disabled="busy || portableBusy || !foreground" @click="editVault">新增密码记录（原生验收）</button>
+      <button v-if="vaultReady && ready" data-test="p7-native-vault-editor" :disabled="busy || portableBusy || !foreground" @click="editVault(false)">新增密码记录（原生验收）</button>
+      <button v-if="vaultReady && ready" data-test="p7-native-vault-manage" :disabled="busy || portableBusy || !foreground" @click="editVault(true)">管理已有密码记录（原生验收）</button>
       <button v-if="rotationReady && ready" data-test="p7-native-rotation" :disabled="busy || portableBusy || !foreground" @click="rotatePassword">修改主密码（验收）</button>
       <button v-if="portableAvailable && ready" data-test="p7-native-backup-export" :disabled="busy || portableBusy"
         @click="exportBackup">导出备份（验收）</button>

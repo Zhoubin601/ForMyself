@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Secure native add-record form for the signed ordinary rehearsal only.
+/** Secure native record management for the signed ordinary rehearsal only.
  * Never displays an existing secret or bypasses biometric reveal policy.
  * Renderer can ask to open the form, and receives only a fixed result code. */
 final class KanataP7OrdinaryVaultEditorHost implements DefaultLifecycleObserver,AutoCloseable {
@@ -43,19 +43,26 @@ final class KanataP7OrdinaryVaultEditorHost implements DefaultLifecycleObserver,
     private AlertDialog dialog;
     private EditText[] inputs;
     private Form pending;
+    private final boolean manage;
+    private char[] pendingReplacement;
+    private record Entry(String id,String label) {}
     private record Form(String name,char[] account,char[] password,String category,boolean favorite,String extraName,char[] extraValue){
         void wipe(){Arrays.fill(account,'\0');Arrays.fill(password,'\0');Arrays.fill(extraValue,'\0');}
     }
     private KanataP7OrdinaryVaultEditorHost(MainActivity activity,Context assets,KanataP7OrdinaryNativeReadHost chat,
-            KanataP7OrdinaryRotationCeremonyHost rotation,KanataP7OrdinaryVaultEditorHost vault){
-        this.activity=activity;this.assets=assets;retiringChat=chat;retiringRotation=rotation;retiringVault=vault;
+            KanataP7OrdinaryRotationCeremonyHost rotation,KanataP7OrdinaryVaultEditorHost vault,boolean manage){
+        this.activity=activity;this.assets=assets;retiringChat=chat;retiringRotation=rotation;retiringVault=vault;this.manage=manage;
     }
     static KanataP7OrdinaryVaultEditorHost start(MainActivity activity,Context assets,KanataP7OrdinaryNativeReadHost chat,
             KanataP7OrdinaryRotationCeremonyHost rotation,KanataP7OrdinaryVaultEditorHost vault)throws Exception{
+        return start(activity,assets,chat,rotation,vault,false);
+    }
+    static KanataP7OrdinaryVaultEditorHost start(MainActivity activity,Context assets,KanataP7OrdinaryNativeReadHost chat,
+            KanataP7OrdinaryRotationCeremonyHost rotation,KanataP7OrdinaryVaultEditorHost vault,boolean manage)throws Exception{
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(activity,assets);
         if(!KanataP7NativeChatPlugin.rehearsalBuild(activity)||Looper.myLooper()!=Looper.getMainLooper()
                 ||activity.getLifecycle().getCurrentState()!=Lifecycle.State.RESUMED)throw new IOException("P7_VAULT_EDITOR_UNAVAILABLE");
-        var host=new KanataP7OrdinaryVaultEditorHost(activity,assets,chat,rotation,vault);
+        var host=new KanataP7OrdinaryVaultEditorHost(activity,assets,chat,rotation,vault,manage);
         activity.getLifecycle().addObserver(host);
         try{host.worker.execute(host::preflight);return host;}
         catch(RuntimeException refused){host.finish(null);throw refused;}
@@ -80,7 +87,7 @@ final class KanataP7OrdinaryVaultEditorHost implements DefaultLifecycleObserver,
             if(!pinned.canEdit())throw new IOException("P7_VAULT_EDITOR_UNAVAILABLE");
             main.post(()->{
                 if(!foreground()){finish(null);return;}
-                binding=pinned;se=sqlite;we=writer;showForm();
+                binding=pinned;se=sqlite;we=writer;if(manage)authenticateList();else showForm();
             });
         }catch(Exception|LinkageError refused){main.post(()->finish(null));}
     }
@@ -94,6 +101,117 @@ final class KanataP7OrdinaryVaultEditorHost implements DefaultLifecycleObserver,
         input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(length)});
         input.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
         input.setSaveEnabled(false);layout.addView(input);return input;
+    }
+    // Authenticate before a native list is shown. Only non-secret labels and
+    // exact IDs cross from worker to native dialog; password buffers are wiped.
+    private void authenticateList(){
+        try{dialog=KanataNativePasswordDialog.show(activity,"验证主密码以管理记录",borrowed->{
+            if(!foreground()||borrowed.length<4||borrowed.length>1024){finish(null);return;}
+            char[] password=borrowed.clone();
+            try{worker.execute(()->loadEntries(password));}
+            catch(RuntimeException refused){Arrays.fill(password,'\0');finish(null);}
+        },()->finish(null));}catch(RuntimeException refused){finish(null);}
+    }
+    private void loadEntries(char[] password){
+        try{
+            var entries=new java.util.ArrayList<Entry>();
+            KanataDurableTxControl.readFreshVaultEditSnapshot(activity,assets,password,se,we,live::get,binding.head(),binding.revision(),plain->{
+                var records=new JSONObject(new String(plain,java.nio.charset.StandardCharsets.UTF_8)).getJSONArray("records");
+                for(int i=0;i<records.length();i++){
+                    var r=records.getJSONObject(i);entries.add(new Entry(r.getString("id"),
+                            (i+1)+". "+r.getString("appName")+"（"+r.getString("category")+"）"));
+                }
+            });
+            main.post(()->{if(foreground())showEntries(entries);else finish(null);});
+        }catch(Exception|LinkageError refused){main.post(()->finish(null));}
+        finally{Arrays.fill(password,'\0');}
+    }
+    private void secureShow(AlertDialog next){
+        dialog=next;
+        if(dialog.getWindow()!=null)dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.show();
+    }
+    private void showEntries(java.util.List<Entry> entries){
+        if(entries.isEmpty()){finish(null);return;}
+        try{
+            var labels=entries.stream().map(Entry::label).toArray(String[]::new);
+            secureShow(new AlertDialog.Builder(activity).setTitle("选择要管理的密码记录")
+                    .setItems(labels,(d,index)->{if(foreground())showRecordActions(entries.get(index));else finish(null);})
+                    .setNegativeButton("取消",(d,w)->finish(null)).setOnCancelListener(d->finish(null)).create());
+        }catch(RuntimeException refused){finish(null);}
+    }
+    private void showRecordActions(Entry entry){
+        try{
+            secureShow(new AlertDialog.Builder(activity).setTitle("管理选中记录")
+                    .setItems(new String[]{"修改密码","切换收藏","删除记录"},(d,index)->{
+                        if(!foreground()){finish(null);return;}
+                        if(index==0)showReplacement(entry);
+                        else if(index==1)authenticateChange(entry,KanataP7NativeVaultSnapshot.EditKind.TOGGLE_FAVORITE);
+                        else confirmDelete(entry);
+                    }).setNegativeButton("取消",(d,w)->finish(null)).setOnCancelListener(d->finish(null)).create());
+        }catch(RuntimeException refused){finish(null);}
+    }
+    private void showReplacement(Entry entry){
+        try{
+            var layout=new LinearLayout(activity);layout.setOrientation(LinearLayout.VERTICAL);layout.setPadding(24,8,24,8);
+            inputs=new EditText[]{field(layout,"替换密码（不会显示旧密码）",true,1024)};
+            var scroll=new ScrollView(activity);scroll.addView(layout);
+            secureShow(new AlertDialog.Builder(activity).setTitle("修改选中记录密码").setView(scroll)
+                    .setPositiveButton("验证并保存",(d,w)->{
+                        if(!foreground()||inputs==null){finish(null);return;}
+                        pendingReplacement=copy(inputs[0]);clearInputs();
+                        authenticateChange(entry,KanataP7NativeVaultSnapshot.EditKind.UPDATE_RECORD);
+                    }).setNegativeButton("取消",(d,w)->finish(null)).setOnCancelListener(d->finish(null)).create());
+        }catch(RuntimeException refused){finish(null);}
+    }
+    private void confirmDelete(Entry entry){
+        try{
+            secureShow(new AlertDialog.Builder(activity).setTitle("确认删除选中记录").setMessage(entry.label)
+                    .setPositiveButton("确认删除",(d,w)->authenticateChange(entry,KanataP7NativeVaultSnapshot.EditKind.DELETE_RECORD))
+                    .setNegativeButton("取消",(d,w)->finish(null)).setOnCancelListener(d->finish(null)).create());
+        }catch(RuntimeException refused){finish(null);}
+    }
+    private void authenticateChange(Entry entry,KanataP7NativeVaultSnapshot.EditKind kind){
+        if(!foreground()){finish(null);return;}
+        try{dialog=KanataNativePasswordDialog.show(activity,"再次验证主密码以提交修改",borrowed->{
+            if(!foreground()||borrowed.length<4||borrowed.length>1024){finish(null);return;}
+            char[] password=borrowed.clone(),replacement=pendingReplacement;pendingReplacement=null;
+            try{worker.execute(()->saveChange(entry,kind,password,replacement));}
+            catch(RuntimeException refused){Arrays.fill(password,'\0');if(replacement!=null)Arrays.fill(replacement,'\0');finish(null);}
+        },()->finish(null));}catch(RuntimeException refused){finish(null);}
+    }
+    private void saveChange(Entry entry,KanataP7NativeVaultSnapshot.EditKind kind,char[] password,char[] replacement){
+        String outcome=null;
+        try{
+            if(!live.get())throw new IOException("P7_VAULT_EDITOR_REVOKED");
+            var exact=new java.util.concurrent.atomic.AtomicReference<JSONObject>();
+            // Authenticate again against the exact list revision and preserve
+            // every other field when changing a password. No retry on CAS loss.
+            KanataDurableTxControl.readFreshVaultEditSnapshot(activity,assets,password,se,we,live::get,binding.head(),binding.revision(),plain->{
+                var records=new JSONObject(new String(plain,java.nio.charset.StandardCharsets.UTF_8)).getJSONArray("records");
+                for(int i=0;i<records.length();i++){
+                    var r=records.getJSONObject(i);
+                    if(entry.id.equals(r.getString("id"))){
+                        if(kind==KanataP7NativeVaultSnapshot.EditKind.UPDATE_RECORD){
+                            if(replacement==null)throw new IOException("P7_VAULT_EDITOR_INPUT");
+                            r.put("password",new String(replacement));exact.set(r);
+                        }else exact.set(new JSONObject());
+                        return;
+                    }
+                }
+                throw new IOException("P7_VAULT_EDITOR_RECORD_CHANGED");
+            });
+            if(exact.get()==null)throw new IOException("P7_VAULT_EDITOR_RECORD_CHANGED");
+            var edit=new KanataP7NativeVaultSnapshot.Edit(kind,entry.id,
+                    kind==KanataP7NativeVaultSnapshot.EditKind.UPDATE_RECORD?exact.get():null);
+            var progress=KanataDurableTxControl.editFreshNativeVaultRehearsal(activity,assets,password,List.of(edit),se,we,live::get,
+                    binding.head(),binding.revision(),KanataDurableTxControl.FreshVaultAppendCut.COMPLETE);
+            if(progress.completed())outcome="SAVED";
+        }catch(Exception|LinkageError refused){
+        }finally{
+            Arrays.fill(password,'\0');if(replacement!=null)Arrays.fill(replacement,'\0');
+            String done=outcome;main.post(()->finish(done));
+        }
     }
     private void showForm(){
         try{
@@ -153,6 +271,7 @@ final class KanataP7OrdinaryVaultEditorHost implements DefaultLifecycleObserver,
     private void finish(String outcome){
         if(!live.compareAndSet(true,false))return;
         clearInputs();if(pending!=null){pending.wipe();pending=null;}
+        if(pendingReplacement!=null){Arrays.fill(pendingReplacement,'\0');pendingReplacement=null;}
         activity.getLifecycle().removeObserver(this);
         if(dialog!=null){dialog.dismiss();dialog=null;}
         worker.shutdown();result.complete(outcome);

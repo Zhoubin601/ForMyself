@@ -155,7 +155,9 @@ public final class KanataP7NativeChatPlugin extends Plugin {
         });
     }
 
-    @PluginMethod public void vaultEditor(PluginCall call) {
+    @PluginMethod public void vaultEditor(PluginCall call) { vaultEditor(call,false); }
+    @PluginMethod public void vaultManage(PluginCall call) { vaultEditor(call,true); }
+    private void vaultEditor(PluginCall call,boolean manage) {
         MainActivity main=activity();
         if(main==null){call.reject(DENIED);return;}
         main.runOnUiThread(()->{
@@ -164,7 +166,7 @@ public final class KanataP7NativeChatPlugin extends Plugin {
             }
             long started=++epoch;pending=call;
             try{
-                var bound=KanataP7OrdinaryVaultEditorHost.start(main,signedTestAssets(main),retiringHost,retiringRotation,retiringVault);
+                var bound=KanataP7OrdinaryVaultEditorHost.start(main,signedTestAssets(main),retiringHost,retiringRotation,retiringVault,manage);
                 vault=bound;
                 bound.result().whenComplete((state,error)->main.runOnUiThread(()->{
                     if(pending!=call||epoch!=started||vault!=bound)return;

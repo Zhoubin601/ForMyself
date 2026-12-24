@@ -348,6 +348,20 @@ run_fresh_rotated_ui_and_backup() {
     grep -Fxq "INSTRUMENTATION_STATUS: ordinaryRepeatExportColdFileHash=$repeat_export_hash" "$log"
     grep -Fxq "INSTRUMENTATION_STATUS: ordinaryRepeatExportColdSelectedHash=$repeat_export_selected_hash" "$log"
     previous_pid="$repeat_backup_pid"
+    manage_revision="$repeat_ui_vault"
+    for manage_phase in edit delete cold; do
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        log="$results/publish-$scenario-repeat-vault-manage-$manage_phase.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryRepeatVaultManageExistingAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7VaultManagePhase "$manage_phase" -e p7VaultManagePrior "$manage_revision" -e p7RepeatRestoreHead "$repeat_head" -e p7RepeatRestoreVaultDigest "$selected_vault_ui_digest" -e p7FreshRotationExpectedHead "$rotation_head" -e p7FreshRotationDirection "$rotation_direction" -e p7RepeatExportSelectedHash "$repeat_export_selected_hash"
+        manage_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryVaultManagePid=\([0-9][0-9]*\)$/\1/p' "$log")"
+        observed_revision="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryVaultManageRevision=\([0-9a-f]*\)$/\1/p' "$log")"
+        [[ "$manage_pid" =~ ^[1-9][0-9]*$ && "$manage_pid" != "$previous_pid" && "$observed_revision" =~ ^[0-9a-f]{64}$ ]]
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryVaultManagePhase=$manage_phase" "$log"
+        if [[ "$manage_phase" == cold ]]; then [[ "$manage_revision" == "$observed_revision" ]]; else [[ "$manage_revision" != "$observed_revision" ]]; fi
+        manage_revision="$observed_revision"
+        previous_pid="$manage_pid"
+    done
 }
 
 if [[ "$suite" != legacy ]]; then

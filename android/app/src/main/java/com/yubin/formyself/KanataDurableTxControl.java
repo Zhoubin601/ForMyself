@@ -4927,6 +4927,26 @@ public final class KanataDurableTxControl {
         }
     }
 
+    // Native editor selection is tied to the exact authenticated revision.
+    // The borrowed plaintext cannot become a renderer credential or authority.
+    static void readFreshVaultEditSnapshot(Context context,Context assets,char[] password,long se,long we,
+            java.util.function.BooleanSupplier current,String expectedHead,String expectedRevision,FreshVaultRead reader)throws Exception{
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper()||reader==null||expectedRevision==null)
+            throw new IOException("P7_VAULT_EDITOR_STATE");
+        var root=defaultControlRoot(context).getCanonicalFile();var keys=AndroidKeyStoreBackend.INSTANCE;
+        try(var lock=acquireExistingControlLock(root)){
+            var lane=requireFreshVaultAppendLane(context,root,lock,keys,password,se,we,current,expectedHead);
+            var selected=readFreshVaultLane(lane,keys,null);
+            if(selected.frame==null||!expectedRevision.equals(freshVaultFrameDigest(selected.frame))
+                    ||selected.history.length()>=FRESH_VAULT_MAX_REVISIONS)
+                throw new IOException("P7_VAULT_REVISION_CAS");
+            byte[] plain=KanataP7NativeVaultSnapshot.open(lane.scope,password,selected.frame);
+            try{reader.read(plain);requireFreshRestoreFence(root,lock,se,we,current);}
+            finally{KanataP7NativeVaultSnapshot.wipe(plain);}
+        }
+    }
+
     // Signed disposable fixture only. Explicit durable cut points are exercised
     // by separate Android instrumentation processes and are not renderer actions.
     enum FreshVaultAppendCut { COMPLETE, AFTER_INTENT, AFTER_FRAME, AFTER_HEAD }

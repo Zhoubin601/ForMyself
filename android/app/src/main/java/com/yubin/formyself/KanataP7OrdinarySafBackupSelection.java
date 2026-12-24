@@ -136,7 +136,8 @@ final class KanataP7OrdinarySafBackupSelection implements DefaultLifecycleObserv
         // Legacy-derived paths retain their independent verifier check.
         if (!KanataDurableTxControl.isOrdinaryActiveBackupRehearsal(host,testAssets,state)
                 && !KanataDurableTxControl.isFreshRestoredBackupRehearsal(host,testAssets,state)
-                && !KanataDurableTxControl.isFreshRotatedBackupRehearsal(host,testAssets,state)) {
+                && !KanataDurableTxControl.isFreshRotatedBackupRehearsal(host,testAssets,state)
+                && !KanataDurableTxControl.isRepeatRestoredBackupRehearsal(host,testAssets,state)) {
             var prefs = host.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
             String verifier = KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
             if (!KanataP7PersistedAuthProbe.verifyValue(verifier, password)) throw new IOException("P7_BACKUP_AUTH");
