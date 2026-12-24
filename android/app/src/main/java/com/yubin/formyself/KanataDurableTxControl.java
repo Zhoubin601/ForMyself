@@ -4074,6 +4074,191 @@ public final class KanataDurableTxControl {
             throw new IOException("P7_FRESH_RESTORE_RESUME_BINDING");
     }
 
+    private static final String FRESH_ROTATION_STAGE = "ordinary-firstgen-rotation-stage.v1";
+    private static final String FRESH_ROTATION_STAGED = "P7_ORDINARY_FIRSTGEN_ROTATION_STAGED_VETO";
+
+    private record FreshRotationStage(GenerationRegistration previous, GenerationRegistration target,
+            String digest, JSONObject body) {}
+
+    // This is an unpublished pair, not a password change. The source HEAD and
+    // original encrypted data remain untouched. A durable marker blocks even
+    // the signed restored conversation worker until an authenticated decision.
+    private static FreshRotationStage readFreshRotationStageLocked(Context context, File root,
+            InstallationRegistry install, ControlRecord head, FreshRestoreStage restored, KeyBackend keys) throws Exception {
+        var source = freshRestoreChosen(restored, head);
+        var marker = new File(root, FRESH_ROTATION_STAGE);
+        P7CredentialFilePin.capture(marker);
+        var bytes = readBoundedFile(marker, MAX_CONTROL_FILE_BYTES);
+        var body = verifyAuthenticatedEnvelopeBytes(bytes, keys, FaultInjector.NONE, install.hmacKeyAlias,
+                install.installationId, FRESH_ROTATION_STAGE);
+        var prev = GenerationRegistration.fromJson(body.getJSONObject("previous"));
+        var target = GenerationRegistration.fromJson(body.getJSONObject("target"));
+        if (body.length()!=11 || body.getInt("format")!=1 || body.getLong("version")!=1 || !install.installationId.equals(body.getString("installation"))
+                || !head.recordDigest.equals(body.getString("head")) || !restored.digest.equals(body.getString("restore"))
+                || !source.generationId.equals(body.getString("source")) || !sha256FileHex(generationDbFile(root,source.generationId)).equals(body.getString("sourceHash"))
+                || !sha256FileHex(new File(root,FRESH_RESTORE_RESUMED)).equals(body.getString("resume"))
+                || prev.absent || target.absent || prev.generationId.equals(target.generationId)
+                || source.generationId.equals(prev.generationId) || source.generationId.equals(target.generationId)
+                || !prev.dbSha256Hex.equals(body.getString("sourceHash")) || !target.dbSha256Hex.equals(prev.dbSha256Hex)
+                || !prev.envelopeSha256Hex.equals(source.envelopeSha256Hex) || prev.envelopeSha256Hex.equals(target.envelopeSha256Hex)
+                || prev.totalBusinessRows!=target.totalBusinessRows || body.getJSONObject("auth").length()!=2)
+            throw new IOException("P7_FRESH_ROTATION_STAGE_BINDING");
+        for (var reg : new GenerationRegistration[]{prev,target}) {
+            if (!reg.generationId.matches("gen-[0-9a-f-]{36}") || !reg.relativeDir.equals("generations/"+reg.generationId)
+                    || !source.datasetIdentity.equals(reg.datasetIdentity) || !source.schemaFingerprint.equals(reg.schemaFingerprint)
+                    || !source.cipherProfile.equals(reg.cipherProfile) || !source.kekBindingDomain.equals(reg.kekBindingDomain)
+                    || source.tableCount!=reg.tableCount || reg.totalBusinessRows<0)
+                throw new IOException("P7_FRESH_ROTATION_STAGE_BINDING");
+            KanataP7FirstGenerationStage.verifySealedMaterial(root,reg);
+        }
+        return new FreshRotationStage(prev,target,sha256Hex(bytes),body);
+    }
+
+    private static byte[] freshRotationAuthAad(String installation, String head, String generation) {
+        return ("p7-firstgen-rotation-auth-v1\n"+installation+"\n"+head+"\n"+generation).getBytes(StandardCharsets.US_ASCII);
+    }
+
+    static String stageFreshRestoredRotationRehearsal(Context context,Context assets,char[] oldPassword,char[] newPassword,
+            long se,long we,java.util.function.BooleanSupplier current) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper() || oldPassword==null || newPassword==null
+                || newPassword.length<4 || newPassword.length>1024 || Arrays.equals(oldPassword,newPassword))
+            throw new IOException("P7_FRESH_ROTATION_AUTH");
+        File root=defaultControlRoot(context).getCanonicalFile();
+        var keys=AndroidKeyStoreBackend.INSTANCE;
+        try(var lock=acquireExistingControlLock(root)){
+            requireFreshRestoreFence(root,lock,se,we,current);
+            var state=probeLocked(context,root,keys,FaultInjector.NONE);
+            if(!FRESH_RESTORE_FINALIZED.equals(state.reasonCode) || state.headRecord==null || state.installation==null)
+                throw new IOException("P7_FRESH_ROTATION_STATE");
+            var head=state.headRecord;var install=state.installation;
+            var claim=readOrdinaryResumeClaimLocked(context,root,install,keys,false);
+            requireFreshRestoreAuth(context,root,claim,keys,oldPassword);
+            var restored=readFreshRestoreStageLocked(context,root,install,claim.record,claim,keys,head);
+            verifyFreshRestoreReceiptLocked(root,restored,claim.record,head,install,keys);
+            verifyFreshRestoreResumeLocked(root,install,restored,head,keys);
+            var source=freshRestoreChosen(restored,head);
+            File sourceDb=generationDbFile(root,source.generationId),sourceEnv=generationEnvelopeFile(root,source.generationId);
+            var sourcePin=P7CredentialFilePin.capture(sourceDb);
+            String sourceHash=sha256FileHex(sourceDb),resume=sha256FileHex(new File(root,FRESH_RESTORE_RESUMED));
+            var marker=new File(root,FRESH_ROTATION_STAGE);
+            if(lstatMode(marker)!=0)throw new IOException("P7_FRESH_ROTATION_EXISTS");
+            LockedWork<Void> fence=()->{
+                requireFreshRestoreFence(root,lock,se,we,current);
+                var observed=probeLocked(context,root,keys,FaultInjector.NONE);
+                if(!FRESH_RESTORE_FINALIZED.equals(observed.reasonCode)||observed.headRecord==null
+                        || !head.recordDigest.equals(observed.headRecord.recordDigest)
+                        || !sourcePin.equals(P7CredentialFilePin.capture(sourceDb))||!sourceHash.equals(sha256FileHex(sourceDb))
+                        || !resume.equals(sha256FileHex(new File(root,FRESH_RESTORE_RESUMED))))
+                    throw new IOException("P7_FRESH_ROTATION_SOURCE_CHANGED");
+                return null;
+            };
+            var fault=new FaultInjector(){
+                @Override public void beforeRename(String label)throws IOException{
+                    try{fence.run();}catch(Exception refused){throw new IOException("P7_FRESH_ROTATION_FENCE",refused);}
+                }
+            };
+            JSONObject tables;
+            try(var in=assets.getAssets().open("kanata-p7-legacy-migration-catalog.json")){
+                tables=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8)).getJSONObject("expectedCounts");
+            }
+            byte[] kek=null,dek=null,raw=null;
+            long rows;
+            try{
+                System.loadLibrary("sqlcipher");
+                var header=KanataKeyEnvelope.readHeader(new android.util.AtomicFile(sourceEnv));
+                kek=KanataP7NativeCredentialKdf.derive(oldPassword,header.getString("salt"));
+                dek=KanataKeyEnvelope.unwrap(kek,header);raw=KanataKeyEnvelope.rawSqlCipherKey(dek);
+                try(var db=net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(sourceDb.getPath(),raw,null,
+                        net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY|net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS,(unused,error)->{},null)){
+                    verifyMigratedLiveDataset(db,source.datasetIdentity,1);
+                    rows=restoreBusinessCount(db,tables);
+                }
+            }finally{for(byte[] secret:new byte[][]{kek,dek,raw})if(secret!=null)Arrays.fill(secret,(byte)0);}
+            fence.run();
+            String previousId="gen-"+UUID.randomUUID(),targetId="gen-"+UUID.randomUUID();
+            java.nio.file.Files.createDirectory(generationDir(root,previousId).toPath());
+            java.nio.file.Files.copy(sourceDb.toPath(),generationDbFile(root,previousId).toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            java.nio.file.Files.copy(sourceEnv.toPath(),generationEnvelopeFile(root,previousId).toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            var previous=new GenerationRegistration(previousId,false,"generations/"+previousId,sourceHash,
+                    source.envelopeSha256Hex,source.schemaFingerprint,source.cipherProfile,source.kekBindingDomain,source.datasetIdentity,rows,source.tableCount);
+            sealGenerationDirectory(root,previous,fault);
+            java.nio.file.Files.createDirectory(generationDir(root,targetId).toPath());
+            var target=KanataP7SettingsRotationPrepare.rewrapPrivateGeneration(root,previous,targetId,oldPassword,newPassword);
+            sealGenerationDirectory(root,target,fault);
+            verifyMigratedRotationDb(root,previous,oldPassword,1);verifyMigratedRotationDb(root,target,newPassword,1);
+            byte[] verifier=KanataP7PersistedAuthProbe.buildNativeCandidateVerifier(newPassword).getBytes(StandardCharsets.US_ASCII);
+            byte[] material=null;
+            EncryptedPayload encrypted;
+            try {
+                material=KanataP7CredentialAuthMaterial.encodeVerifier(verifier);
+                encrypted=keys.aeadEncrypt(install.aeadKeyAlias,material,freshRotationAuthAad(install.installationId,head.recordDigest,target.generationId));
+            }finally{Arrays.fill(verifier,(byte)0);if(material!=null)Arrays.fill(material,(byte)0);}
+            var frame=new JSONObject().put("iv",Base64.encodeToString(encrypted.iv,Base64.NO_WRAP))
+                    .put("ciphertext",Base64.encodeToString(encrypted.ciphertext,Base64.NO_WRAP));
+            var body=new JSONObject().put("format",1).put("installation",install.installationId).put("head",head.recordDigest)
+                    .put("restore",restored.digest).put("source",source.generationId).put("sourceHash",sourceHash).put("resume",resume)
+                    .put("previous",previous.toJson()).put("target",target.toJson()).put("auth",frame)
+                    .put("version",1);
+            writeAtomicDurableVerified(marker,buildAuthenticatedEnvelope(keys,fault,install.hmacKeyAlias,install.installationId,FRESH_ROTATION_STAGE,body),
+                    "p7-firstgen-rotation-stage",fault);
+            var after=probeLocked(context,root,keys,FaultInjector.NONE);
+            if(!FRESH_ROTATION_STAGED.equals(after.reasonCode)||after.headRecord==null||!head.recordDigest.equals(after.headRecord.recordDigest))
+                throw new IOException("P7_FRESH_ROTATION_STAGE_OUTCOME");
+            return sha256FileHex(marker);
+        }
+    }
+
+    static String verifyFreshRestoredRotationStageRehearsal(Context context,Context assets,char[] oldPassword,char[] newPassword,
+            long se,long we,java.util.function.BooleanSupplier current,String expected,FreshRestoreRead reader)throws Exception{
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper()||reader==null)throw new IOException("P7_FRESH_ROTATION_COLD");
+        File root=defaultControlRoot(context).getCanonicalFile();
+        var keys=AndroidKeyStoreBackend.INSTANCE;
+        try(var lock=acquireExistingControlLock(root)){
+            requireFreshRestoreFence(root,lock,se,we,current);
+            var state=probeLocked(context,root,keys,FaultInjector.NONE);
+            if(!FRESH_ROTATION_STAGED.equals(state.reasonCode)||state.headRecord==null||state.installation==null)
+                throw new IOException("P7_FRESH_ROTATION_STATE");
+            var head=state.headRecord;var install=state.installation;
+            var claim=readOrdinaryResumeClaimLocked(context,root,install,keys,false);
+            requireFreshRestoreAuth(context,root,claim,keys,oldPassword);
+            var restored=readFreshRestoreStageLocked(context,root,install,claim.record,claim,keys,head);
+            var stage=readFreshRotationStageLocked(context,root,install,head,restored,keys);
+            if(!stage.digest.equals(expected))throw new IOException("P7_FRESH_ROTATION_STAGE_PIN");
+            var target=stage.target;
+            var frame=stage.body.getJSONObject("auth");
+            byte[] material=keys.aeadDecrypt(install.aeadKeyAlias,Base64.decode(frame.getString("iv"),Base64.NO_WRAP),
+                    Base64.decode(frame.getString("ciphertext"),Base64.NO_WRAP),freshRotationAuthAad(install.installationId,head.recordDigest,target.generationId));
+            try{
+                if(!KanataP7CredentialAuthMaterial.verifyPassword(material,newPassword)
+                        || KanataP7CredentialAuthMaterial.verifyPassword(material,oldPassword))
+                    throw new IOException("P7_FRESH_ROTATION_AUTH");
+            }finally{Arrays.fill(material,(byte)0);}
+            System.loadLibrary("sqlcipher");
+            try{verifyMigratedRotationDb(root,target,oldPassword,1);throw new IOException("P7_FRESH_ROTATION_OLD_ACCEPTED");}
+            catch(javax.crypto.AEADBadTagException expectedWrongKey){}
+            for(var reg:new GenerationRegistration[]{stage.previous,stage.target}){
+                requireFreshRestoreFence(root,lock,se,we,current);
+                char[] password=reg==target?newPassword:oldPassword;
+                byte[] kek=null,dek=null,raw=null;
+                try{
+                    var header=KanataKeyEnvelope.readHeader(new android.util.AtomicFile(generationEnvelopeFile(root,reg.generationId)));
+                    kek=KanataP7NativeCredentialKdf.derive(password,header.getString("salt"));dek=KanataKeyEnvelope.unwrap(kek,header);
+                    raw=KanataKeyEnvelope.rawSqlCipherKey(dek);
+                    try(var db=net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(generationDbFile(root,reg.generationId).getPath(),
+                            raw,null,net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY|net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS,(unused,error)->{},null)){
+                        verifyMigratedLiveDataset(db,reg.datasetIdentity,1);reader.read(reg==target,db);
+                    }
+                }finally{for(byte[] secret:new byte[][]{kek,dek,raw})if(secret!=null)Arrays.fill(secret,(byte)0);}
+            }
+            requireFreshRestoreFence(root,lock,se,we,current);
+            if(!stage.digest.equals(readFreshRotationStageLocked(context,root,install,head,restored,keys).digest))
+                throw new IOException("P7_FRESH_ROTATION_STAGE_CHANGED");
+            return stage.digest;
+        }
+    }
+
     static boolean isFinalizedFreshRestoreRehearsal(Context context,Context assets) throws Exception {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
         var state=probe(context,defaultControlRoot(context),null,null);
@@ -8354,6 +8539,12 @@ public final class KanataDurableTxControl {
                     String reason = freshRestoreReason(stage, original.record, headRecord, installation);
                     if (FRESH_RESTORE_FINALIZED.equals(reason))
                         verifyFreshRestoreReceiptLocked(controlRoot, stage, original.record, headRecord, installation, kb);
+                    if (lstatMode(new File(controlRoot,FRESH_ROTATION_STAGE))!=0) {
+                        if(!FRESH_RESTORE_FINALIZED.equals(reason))throw new IOException("P7_FRESH_ROTATION_STATE");
+                        readFreshRotationStageLocked(context,controlRoot,installation,headRecord,stage,kb);
+                        return new AuthoritativeState(true,true,"BLOCKED_ORDINARY_FIRSTGEN_ROTATION",FRESH_ROTATION_STAGED,
+                                installation,headRecord,legacy);
+                    }
                     return new AuthoritativeState(true, true, "BLOCKED_ORDINARY_FIRSTGEN_RESTORE", reason,
                             installation, headRecord, legacy);
                 }

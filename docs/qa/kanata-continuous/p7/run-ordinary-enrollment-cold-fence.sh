@@ -376,6 +376,26 @@ for scenario in "${fresh_scenarios[@]}"; do
         restored_backup_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshBackupColdPid=\([0-9][0-9]*\)$/\1/p' "$log")"
         [[ "$restored_backup_pid" =~ ^[1-9][0-9]*$ && "$restored_backup_pid" != "$export_pid" ]]
         grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryFreshRestoredBackupColdVerified=true' "$log"
+        previous_pid="$restored_backup_pid"
+        rotation_digest="none"
+        rotation_head="none"
+        for rotation_cold in false true; do
+            adb shell am force-stop "$app.test"
+            adb shell am force-stop "$app"
+            log="$results/publish-$scenario-fresh-rotation-stage-$rotation_cold.txt"
+            klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoredRotationStageAndColdVerification "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRotationCold "$rotation_cold" -e p7FreshRotationDigest "$rotation_digest" -e p7FreshRestoredFullSource "$restored_full_source" -e p7FreshRestoredFullReply "$restored_full_reply"
+            rotation_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+            observed_digest="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+            observed_head="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationHead=\([0-9a-f]*\)$/\1/p' "$log")"
+            [[ "$rotation_pid" =~ ^[1-9][0-9]*$ && "$rotation_pid" != "$previous_pid" && "$observed_digest" =~ ^[0-9a-f]{64}$ && "$observed_head" =~ ^[0-9a-f]{64}$ ]]
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRotationCold=$rotation_cold" "$log"
+            if [[ "$rotation_cold" == true ]]; then
+                [[ "$observed_digest" == "$rotation_digest" && "$observed_head" == "$rotation_head" ]]
+            fi
+            rotation_digest="$observed_digest"
+            rotation_head="$observed_head"
+            previous_pid="$rotation_pid"
+        done
     fi
 done
 
