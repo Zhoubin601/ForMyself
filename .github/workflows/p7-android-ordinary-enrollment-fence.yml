@@ -12,6 +12,7 @@ on:
       - 'android/app/src/**/KanataP7OrdinaryEnrollmentFenceTest.java'
       - 'android/app/src/**/KanataP7OrdinaryCapacitorChatTest.java'
       - 'android/app/src/main/java/**/KanataP7NativeChatPlugin.java'
+      - 'android/app/src/main/java/**/KanataP7OrdinaryNativeReadHost.java'
       - 'android/app/src/main/java/**/MainActivity.java'
       - 'docs/qa/kanata-continuous/p7/ordinaryDebug/**'
       - 'src/main.js'
@@ -53,6 +54,10 @@ jobs:
   disposable-ordinary-api34:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [fresh, legacy]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -84,9 +89,9 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -accel on
-          script: bash docs/qa/kanata-continuous/p7/run-ordinary-enrollment-cold-fence.sh
+          script: bash docs/qa/kanata-continuous/p7/run-ordinary-enrollment-cold-fence.sh ${{ matrix.suite }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: p7-ordinary-enrollment-fence-test
+          name: p7-ordinary-enrollment-fence-test-${{ matrix.suite }}
           path: p7-ordinary-fence-results/

@@ -220,7 +220,10 @@ public final class KanataP7OrdinaryCapacitorChatTest {
     @Test public void ordinaryFreshGenerationChatUiRoundTrip() throws Exception {
         var instr=InstrumentationRegistry.getInstrumentation();
         var args=InstrumentationRegistry.getArguments();
-        assertEquals("true",args.getString("p7DisposableOrdinaryEmulator"));
+        // The normal debug/release regression has no disposable fixture.
+        // The selected rehearsal runner supplies this argument explicitly;
+        // identity validation below still fails closed on the wrong package.
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
         var context=instr.getTargetContext();
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,instr.getContext());
         assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());

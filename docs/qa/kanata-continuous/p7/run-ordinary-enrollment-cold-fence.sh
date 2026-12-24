@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Fresh enrollment and legacy migration are independent, destructive only
+# within their own dedicated disposable emulator. Default remains all cases.
+suite="${1:-all}"
+[[ "$#" -le 1 ]]
+case "$suite" in all|fresh|legacy) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
+
 results="$PWD/p7-ordinary-fence-results"
 mkdir -p "$results"
 cd android
@@ -20,13 +26,29 @@ adb install -t android/app/build/outputs/apk/androidTest/debug/app-debug-android
 run_case() {
     local method="$1" log="$2"
     shift 2
-    adb shell am instrument -w -r -e class "$klass#$method" \
-        -e p7DisposableOrdinaryEmulator true "$@" "$runner" | tr -d '\r' | tee "$log"
+    # Hang watchdog for CI transport only, not an app performance gate.
+    # Preserve the incomplete output and fail the job rather than skip, retry,
+    # or silently count the case. Only the disposable packages may be stopped.
+    local status
+    if timeout --kill-after=20s 10m adb shell am instrument -w -r -e class "$klass#$method" \
+        -e p7DisposableOrdinaryEmulator true "$@" "$runner" | tr -d '\r' | tee "$log"; then
+        :
+    else
+        status=$?
+        printf 'P7_CI_CASE_TRANSPORT_FAILURE method=%s exit=%s\n' "$method" "$status" | tee -a "$log" >&2
+        if [[ "$status" == 124 || "$status" == 137 ]]; then
+            printf 'P7_CI_CASE_WATCHDOG method=%s\n' "$method" | tee -a "$log" >&2
+            timeout 15s adb shell am force-stop "$app.test" || true
+            timeout 15s adb shell am force-stop "$app" || true
+        fi
+        return "$status"
+    fi
     grep -Fxq 'OK (1 test)' "$log"
     grep -Fxq 'INSTRUMENTATION_CODE: -1' "$log"
     ! grep -Eq '^(FAILURES|INSTRUMENTATION_FAILED:|INSTRUMENTATION_ABORTED:)' "$log"
 }
 
+if [[ "$suite" != legacy ]]; then
 run_case unfinishedEnrollmentBlocksOrdinaryWritesBeforeAnyHeadExists "$results/setup.txt"
 grep -Eq '^INSTRUMENTATION_STATUS: ordinarySealedCandidateStaged=[1-9][0-9]*$' "$results/setup.txt"
 pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFenceSetupPid=\([0-9][0-9]*\)$/\1/p' "$results/setup.txt")"
@@ -113,6 +135,12 @@ for scenario in normal pre-head-interrupt; do
         done
     fi
 done
+
+fi
+if [[ "$suite" == fresh ]]; then
+    echo "P7_CI_FRESH_SUITE_COMPLETE"
+    exit 0
+fi
 
 # Independent legacy-source fixture; do not reuse enrollment or active-store state.
 adb shell am force-stop "$app.test"
@@ -473,3 +501,5 @@ adb shell am force-stop "$app"
 run_case legacySealedCandidateReopensAfterProcessDeath "$results/legacy-dynamic-105-cold.txt" -e p7PriorFixturePid "$dynamic_pid" -e p7LegacyDynamicOnly true
 dynamic_cold="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeLegacyDynamicColdReadbackPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-dynamic-105-cold.txt")"
 [[ "$dynamic_cold" =~ ^[1-9][0-9]*$ && "$dynamic_cold" != "$dynamic_pid" ]]
+
+echo "P7_CI_LEGACY_SUITE_COMPLETE"
