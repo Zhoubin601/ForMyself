@@ -229,6 +229,31 @@ run_fresh_rotated_ui_and_backup() {
         repeat_source_hash="$observed_hash"
         previous_pid="$repeat_pid"
     done
+    repeat_head="$rotation_head"
+    repeat_direction="$rotation_direction"
+    repeat_decide=DECIDE_PREVIOUS
+    [[ "$repeat_direction" != target ]] || repeat_decide=DECIDE_TARGET
+    repeat_selected=none
+    for repeat_phase in PREPARE "$repeat_decide" VERIFY FINALIZE READ_FINALIZED; do
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        log="$results/publish-$scenario-repeat-restore-decision-$repeat_phase.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case repeatRestoreDecisionAndIndependentColdReadback "$log" -e p7PriorFixturePid "$previous_pid" -e p7RepeatRestorePhase "$repeat_phase" -e p7RepeatRestoreDirection "$repeat_direction" -e p7RepeatRestoreHead "$repeat_head" -e p7RepeatRestoreStage "$repeat_stage" -e p7RepeatRestoreSourceOnly "$repeat_source_only" -e p7RepeatRestoreSourceHash "$repeat_source_hash" -e p7RepeatRestoreVaultDigest "$selected_vault_ui_digest" -e p7FreshRotationExpectedHead "$rotation_head" -e p7FreshRotationDigest "$rotation_digest" -e p7FreshRotationDirection "$rotation_direction" -e p7FreshRotationSelected "$rotation_selected" -e p7FreshRotatedUiMessageId "$rotated_ui_message" -e p7FreshRotationResumeMessage "$rotation_message" -e p7FreshRotationResumeReply "$rotation_reply"
+        repeat_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatDecisionPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+        observed_head="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatDecisionHead=\([0-9a-f]*\)$/\1/p' "$log")"
+        observed_active="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatDecisionActive=\(gen-[0-9a-f-]*\)$/\1/p' "$log")"
+        [[ "$repeat_pid" =~ ^[1-9][0-9]*$ && "$repeat_pid" != "$previous_pid" && "$observed_head" =~ ^[0-9a-f]{64}$ && "$observed_active" =~ ^gen-[0-9a-f-]{36}$ ]]
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryRepeatDecisionPhase=$repeat_phase" "$log"
+        if [[ "$repeat_phase" == VERIFY || "$repeat_phase" == READ_FINALIZED ]]; then [[ "$observed_head" == "$repeat_head" ]]; else [[ "$observed_head" != "$repeat_head" ]]; fi
+        if [[ "$repeat_phase" == PREPARE ]]; then [[ "$observed_active" == "$rotation_selected" ]]; elif [[ "$repeat_phase" == "$repeat_decide" ]]; then
+            [[ "$observed_active" != "$rotation_selected" ]]; repeat_selected="$observed_active"
+        else [[ "$observed_active" == "$repeat_selected" ]]; fi
+        if [[ "$repeat_phase" == READ_FINALIZED ]]; then
+            grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryRepeatDecisionVaultAndDbVerified=true' "$log"
+        fi
+        repeat_head="$observed_head"
+        previous_pid="$repeat_pid"
+    done
 }
 
 if [[ "$suite" != legacy ]]; then

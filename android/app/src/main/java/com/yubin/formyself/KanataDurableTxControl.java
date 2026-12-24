@@ -4091,7 +4091,7 @@ public final class KanataDurableTxControl {
 
     // Signed rehearsal only: materialize a second real restore after completed
     // password rotation, freeze the chosen native credential and current vault,
-    // and durably veto writers. This intentionally has no decision authority yet.
+    // and durably veto writers. Decisions use a separate signed native protocol.
     static String stageRepeatRestoreAfterRotation(Context context,Context assets,char[] password,long se,long we,
             java.util.function.BooleanSupplier current,java.io.InputStream ownedBackup,long bytes,String expectedHash,
             MigratedRestoreDecoder decoder,String expectedHead,String expectedVault)throws Exception{
@@ -4180,6 +4180,229 @@ public final class KanataDurableTxControl {
             if(!stage.digest.equals(readRepeatRestoreStageLocked(context,root,state.installation,state.headRecord,keys).digest))
                 throw new IOException("P7_REPEAT_RESTORE_STAGE_CHANGED");
             return stage.digest;
+        }
+    }
+
+    private static ControlRecord repeatRestoreBaseLocked(File root,InstallationRegistry install,KeyBackend keys)throws Exception{
+        var marker=new File(root,FRESH_REPEAT_RESTORE_STAGE);
+        var pin=P7CredentialFilePin.capture(marker);
+        var body=verifyAuthenticatedEnvelopeBytes(readBoundedFile(marker,MAX_CONTROL_FILE_BYTES),keys,FaultInjector.NONE,
+                install.hmacKeyAlias,install.installationId,FRESH_REPEAT_RESTORE_STAGE);
+        if(!pin.equals(P7CredentialFilePin.capture(marker))||body.length()!=6)
+            throw new IOException("P7_REPEAT_RESTORE_MARKER_CHANGED");
+        return readImmutableRestorePredecessor(root,install,keys,body.getJSONObject("origin").getString("head"));
+    }
+
+    private static final String REPEAT_RESTORE_KIND = "ordinary-repeat-portable-restore-rehearsal";
+    private static final String REPEAT_RESTORE_SCOPE = "p7-repeat-portable-restore-v1";
+    private static final String REPEAT_RESTORE_OWNER = "native-ordinary-repeat-restore";
+    private static final String REPEAT_RESTORE_PREPARED = "P7_ORDINARY_REPEAT_RESTORE_PREPARED_VETO";
+    private static final String REPEAT_RESTORE_DECIDED = "P7_ORDINARY_REPEAT_RESTORE_DECIDED_VETO";
+    private static final String REPEAT_RESTORE_FINALIZED = "P7_ORDINARY_REPEAT_RESTORE_FINALIZED_VETO";
+    private static final String REPEAT_RESTORE_VERIFIED = "ordinary-after-rotation-restore-verified.v1";
+    private static final List<String> REPEAT_RESTORE_PARTICIPANTS = List.of("kanata-sqlite");
+
+    private static String repeatRestoreTxn(RepeatRestoreStage stage) { return "txn-repeat-restore-" + stage.digest.substring(0,32); }
+
+    private static String repeatRestoreReason(RepeatRestoreStage stage, ControlRecord original,
+            ControlRecord head, InstallationRegistry install) throws Exception {
+        if (original.recordDigest.equals(head.recordDigest)) return FRESH_REPEAT_RESTORE_STAGED;
+        String txn = repeatRestoreTxn(stage);
+        if (!REPEAT_RESTORE_KIND.equals(head.kind) || !REPEAT_RESTORE_SCOPE.equals(head.scope)
+                || !REPEAT_RESTORE_OWNER.equals(head.ownerId) || !txn.equals(head.txnId)
+                || head.epoch != original.epoch + 1 || head.protocolVersion != PROTOCOL_VERSION
+                || !install.installationId.equals(head.installationId) || head.abortOnly
+                || !head.participants.equals(REPEAT_RESTORE_PARTICIPANTS) || !head.inputDigest.equals(stage.digest)
+                || !head.payloadId.isEmpty() || !sameGenerationRegistration(head.previousGeneration, stage.previous)
+                || !head.cleanupPendingParticipants.isEmpty() || !head.cleanupCompletedParticipants.isEmpty())
+            throw new IOException("P7_REPEAT_RESTORE_HEAD_BINDING");
+        if (head.sequence == original.sequence + 1 && STATE_GATE.equals(head.state)
+                && DIR_NONE.equals(head.decisionDirection) && head.preparedDigest.isEmpty()
+                && head.targetGeneration == null && original.activeGenerationId.equals(head.activeGenerationId))
+            return FRESH_REPEAT_RESTORE_STAGED;
+        String prepared = computePreparedDigest(install.installationId, txn, false, stage.digest,
+                REPEAT_RESTORE_SCOPE, REPEAT_RESTORE_PARTICIPANTS, stage.previous, stage.target);
+        if (!prepared.equals(head.preparedDigest) || !sameGenerationRegistration(head.targetGeneration, stage.target))
+            throw new IOException("P7_REPEAT_RESTORE_HEAD_BINDING");
+        if (head.sequence == original.sequence + 2 && STATE_PREPARED.equals(head.state)
+                && DIR_NONE.equals(head.decisionDirection) && original.activeGenerationId.equals(head.activeGenerationId))
+            return REPEAT_RESTORE_PREPARED;
+        if ((DIR_TARGET.equals(head.decisionDirection) && stage.target.generationId.equals(head.activeGenerationId))
+                || (DIR_PREVIOUS.equals(head.decisionDirection) && stage.previous.generationId.equals(head.activeGenerationId))) {
+            if (head.sequence == original.sequence + 3 && STATE_DECISION.equals(head.state)) return REPEAT_RESTORE_DECIDED;
+            if (head.sequence == original.sequence + 4 && STATE_FINALIZED.equals(head.state)) return REPEAT_RESTORE_FINALIZED;
+        }
+        throw new IOException("P7_REPEAT_RESTORE_HEAD_BINDING");
+    }
+
+    private static GenerationRegistration repeatRestoreChosen(RepeatRestoreStage stage, ControlRecord head) throws Exception {
+        if (DIR_TARGET.equals(head.decisionDirection)) return stage.target;
+        if (DIR_PREVIOUS.equals(head.decisionDirection)) return stage.previous;
+        throw new IOException("P7_REPEAT_RESTORE_DIRECTION");
+    }
+
+    private static JSONObject repeatRestoreReceipt(RepeatRestoreStage stage, ControlRecord decision) throws Exception {
+        if (!STATE_DECISION.equals(decision.state)) throw new IOException("P7_REPEAT_RESTORE_DECISION_REQUIRED");
+        var selected = repeatRestoreChosen(stage, decision);
+        return new JSONObject().put("format",1).put("installation",decision.installationId)
+                .put("decision",decision.recordDigest).put("stage",stage.digest).put("prepared",decision.preparedDigest)
+                .put("direction",decision.decisionDirection).put("generation",selected.generationId)
+                .put("db",selected.dbSha256Hex).put("envelope",selected.envelopeSha256Hex).put("vault",stage.body.getJSONObject("origin").getString("vault"))
+                .put("origin",stage.body.getJSONObject("origin"));
+    }
+
+    private static void verifyRepeatRestoreReceiptLocked(File root, RepeatRestoreStage stage, ControlRecord original,
+            ControlRecord head, InstallationRegistry install, KeyBackend keys) throws Exception {
+        var file = new File(root,REPEAT_RESTORE_VERIFIED);
+        P7CredentialFilePin.capture(file);
+        var verified = verifyAuthenticatedEnvelopeBytes(readBoundedFile(file,4096),keys,FaultInjector.NONE,
+                install.hmacKeyAlias,install.installationId,REPEAT_RESTORE_VERIFIED);
+        var decided = readImmutableRestorePredecessor(root,install,keys,verified.getString("decision"));
+        if (!REPEAT_RESTORE_DECIDED.equals(repeatRestoreReason(stage,original,decided,install))
+                || (!STATE_DECISION.equals(head.state) && !STATE_FINALIZED.equals(head.state))
+                || (STATE_DECISION.equals(head.state) && !decided.recordDigest.equals(head.recordDigest))
+                || (STATE_FINALIZED.equals(head.state) && decided.sequence + 1 != head.sequence)
+                || !decided.txnId.equals(head.txnId) || !decided.preparedDigest.equals(head.preparedDigest)
+                || !decided.decisionDirection.equals(head.decisionDirection) || !decided.activeGenerationId.equals(head.activeGenerationId)
+                || !repeatRestoreReceipt(stage,decided).toString().equals(verified.toString()))
+            throw new IOException("P7_REPEAT_RESTORE_RECEIPT_BINDING");
+    }
+
+    private static ControlRecord publishRepeatRestoreStateLocked(Context context, File root, StableControlLock lock,
+            InstallationRegistry install, ControlRecord base, RepeatRestoreStage stage, ControlRecord before, String nextState,
+            String direction, LockedWork<Void> fence) throws Exception {
+        var keys = AndroidKeyStoreBackend.INSTANCE;
+        fence.run();
+        boolean gate=STATE_GATE.equals(nextState);
+        if (STATE_FINALIZED.equals(nextState)) {
+            if (!STATE_DECISION.equals(before.state) || !before.decisionDirection.equals(direction))
+                throw new IOException("P7_REPEAT_RESTORE_DIRECTION");
+            verifyRepeatRestoreReceiptLocked(root,stage,base,before,install,keys);
+        }
+        validateLegalEdge(before,nextState,direction,false,before.preparedDigest,stage.previous,gate?null:stage.target);
+        String txn=repeatRestoreTxn(stage);
+        String digest=gate?"":computePreparedDigest(install.installationId,txn,false,stage.digest,REPEAT_RESTORE_SCOPE,
+                REPEAT_RESTORE_PARTICIPANTS,stage.previous,stage.target);
+        var next=new ControlRecord(PROTOCOL_VERSION,install.installationId,before.sequence+1,txn,REPEAT_RESTORE_KIND,
+                REPEAT_RESTORE_SCOPE,REPEAT_RESTORE_PARTICIPANTS,REPEAT_RESTORE_OWNER,base.epoch+1,
+                nextState,direction,false,digest,stage.previous,gate?null:stage.target,
+                DIR_TARGET.equals(direction)?stage.target.generationId:DIR_PREVIOUS.equals(direction)?stage.previous.generationId:base.activeGenerationId,
+                stage.digest,"","ordinary-repeat-rehearsal-restore",System.currentTimeMillis(),"");
+        String expectedReason=repeatRestoreReason(stage,base,next,install);
+        var fault=new FaultInjector(){
+            @Override public void beforeRename(String label)throws IOException{
+                if(!"record".equals(label)&&!"head".equals(label))return;
+                try{
+                    fence.run();
+                    var state=probeLocked(context,root,keys,FaultInjector.NONE);
+                    if(state.headRecord==null || !before.recordDigest.equals(state.headRecord.recordDigest)
+                            || !stage.digest.equals(readRepeatRestoreStageLocked(context,root,install,base,keys).digest))
+                        throw new IOException("P7_REPEAT_RESTORE_CAS_CHANGED");
+                }catch(Exception refused){throw new IOException("P7_REPEAT_RESTORE_CAS_CHANGED",refused);}
+            }
+        };
+        String stored=persistImmutableRecordLocked(root,keys,fault,install.hmacKeyAlias,install.installationId,next);
+        persistAuthoritativeHeadLocked(root,keys,fault,install.hmacKeyAlias,next,stored);
+        var after=probeLocked(context,root,keys,FaultInjector.NONE);
+        if(!after.blocked||after.headRecord==null||!stored.equals(after.headRecord.recordDigest)||!expectedReason.equals(after.reasonCode))
+            throw new IOException("P7_REPEAT_RESTORE_CAS_OUTCOME");
+        return after.headRecord;
+    }
+
+    static ControlRecord advanceRepeatRestoreRehearsal(Context context, Context assets, char[] password, long se, long we,
+            java.util.function.BooleanSupplier current, String expectedHead, String expectedStage,
+            FreshRestorePhase phase, FreshRestoreRead reader,FreshVaultRead vaultReader) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper() || phase==null || expectedHead==null
+                || expectedStage==null || (phase==FreshRestorePhase.READ_FINALIZED)!=(reader!=null)
+                || (phase==FreshRestorePhase.READ_FINALIZED)!=(vaultReader!=null))
+            throw new IOException("P7_REPEAT_RESTORE_PHASE");
+        File root=defaultControlRoot(context).getCanonicalFile();
+        var keys=AndroidKeyStoreBackend.INSTANCE;
+        try(var lock=acquireExistingControlLock(root)){
+            requireFreshRestoreFence(root,lock,se,we,current);
+            var state=probeLocked(context,root,keys,FaultInjector.NONE);
+            if(!state.blocked||state.installation==null||state.headRecord==null||!expectedHead.equals(state.headRecord.recordDigest)
+                    || !List.of(FRESH_REPEAT_RESTORE_STAGED,REPEAT_RESTORE_PREPARED,REPEAT_RESTORE_DECIDED,REPEAT_RESTORE_FINALIZED).contains(state.reasonCode))
+                throw new IOException("P7_REPEAT_RESTORE_STATE");
+            var install=state.installation;
+            var base=repeatRestoreBaseLocked(root,install,keys);
+            var origin=readRepeatRestoreOriginLocked(context,root,install,base,keys);
+            requireRepeatRestoreAuth(context,root,install,base,keys,origin,password);
+            var stage=readRepeatRestoreStageLocked(context,root,install,base,keys);
+            if(!stage.digest.equals(expectedStage))throw new IOException("P7_REPEAT_RESTORE_STAGE_PIN");
+            LockedWork<Void> fence=()->{
+                requireFreshRestoreFence(root,lock,se,we,current);
+                if(!base.recordDigest.equals(repeatRestoreBaseLocked(root,install,keys).recordDigest)
+                        ||!stage.digest.equals(readRepeatRestoreStageLocked(context,root,install,base,keys).digest))
+                    throw new IOException("P7_REPEAT_RESTORE_FENCE");
+                return null;
+            };
+            var head=state.headRecord;
+            System.loadLibrary("sqlcipher");
+            if(phase==FreshRestorePhase.PREPARE){
+                if(!FRESH_REPEAT_RESTORE_STAGED.equals(state.reasonCode))throw new IOException("P7_REPEAT_RESTORE_PREPARE_STATE");
+                verifyMigratedRotationDb(root,stage.previous,password,1);verifyMigratedRotationDb(root,stage.target,password,1);
+                if(base.recordDigest.equals(head.recordDigest))
+                    head=publishRepeatRestoreStateLocked(context,root,lock,install,base,stage,head,STATE_GATE,DIR_NONE,fence);
+                if(!STATE_GATE.equals(head.state))throw new IOException("P7_REPEAT_RESTORE_PREPARE_STATE");
+                return publishRepeatRestoreStateLocked(context,root,lock,install,base,stage,head,STATE_PREPARED,DIR_NONE,fence);
+            }
+            if(phase==FreshRestorePhase.DECIDE_TARGET || phase==FreshRestorePhase.DECIDE_PREVIOUS){
+                if(!REPEAT_RESTORE_PREPARED.equals(state.reasonCode))throw new IOException("P7_REPEAT_RESTORE_PREPARED_REQUIRED");
+                boolean target=phase==FreshRestorePhase.DECIDE_TARGET;
+                verifyMigratedRotationDb(root,target?stage.target:stage.previous,password,1);
+                return publishRepeatRestoreStateLocked(context,root,lock,install,base,stage,head,STATE_DECISION,target?DIR_TARGET:DIR_PREVIOUS,fence);
+            }
+            if(phase==FreshRestorePhase.READ_FINALIZED){
+                if(!REPEAT_RESTORE_FINALIZED.equals(state.reasonCode))throw new IOException("P7_REPEAT_RESTORE_FINALIZED_REQUIRED");
+                verifyRepeatRestoreReceiptLocked(root,stage,base,head,install,keys);
+                var reg=repeatRestoreChosen(stage,head);
+                var header=KanataKeyEnvelope.readHeader(new android.util.AtomicFile(generationEnvelopeFile(root,reg.generationId)));
+                byte[] kek=null,dek=null,raw=null;
+                try{
+                    kek=KanataP7NativeCredentialKdf.derive(password,header.getString("salt"));
+                    dek=KanataKeyEnvelope.unwrap(kek,header);raw=KanataKeyEnvelope.rawSqlCipherKey(dek);
+                    try(var db=net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(generationDbFile(root,reg.generationId).getPath(),
+                            raw,null,net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY
+                            |net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS,(unused,error)->{},null)){
+                        verifyMigratedLiveDataset(db,reg.datasetIdentity,1);
+                        reader.read(DIR_TARGET.equals(head.decisionDirection),db);
+                    }
+                }finally{for(byte[] secret:new byte[][]{kek,dek,raw})if(secret!=null)Arrays.fill(secret,(byte)0);}
+                byte[] plain=openFreshVaultLane(origin.lane,keys,password);
+                try{if(plain==null)throw new IOException("P7_REPEAT_RESTORE_VAULT_MISSING");vaultReader.read(plain);}
+                finally{KanataP7NativeVaultSnapshot.wipe(plain);}
+                fence.run();
+                return head;
+            }
+            if(!REPEAT_RESTORE_DECIDED.equals(state.reasonCode))throw new IOException("P7_REPEAT_RESTORE_DECIDED_REQUIRED");
+            var chosen=repeatRestoreChosen(stage,head);
+            verifyMigratedRotationDb(root,chosen,password,1);
+            var receipt=new File(root,REPEAT_RESTORE_VERIFIED);
+            if(phase==FreshRestorePhase.FINALIZE){
+                verifyRepeatRestoreReceiptLocked(root,stage,base,head,install,keys);
+                return publishRepeatRestoreStateLocked(context,root,lock,install,base,stage,head,STATE_FINALIZED,head.decisionDirection,fence);
+            }
+            if(phase!=FreshRestorePhase.VERIFY)throw new IOException("P7_REPEAT_RESTORE_PHASE");
+            fence.run();
+            if(lstatMode(receipt)==0){
+                final var decisionHead=head;
+                var fault=new FaultInjector(){
+                    @Override public void beforeRename(String label)throws IOException{
+                        try{
+                            fence.run();var now=probeLocked(context,root,keys,FaultInjector.NONE);
+                            if(now.headRecord==null||!decisionHead.recordDigest.equals(now.headRecord.recordDigest)||lstatMode(receipt)!=0)
+                                throw new IOException("P7_REPEAT_RESTORE_RECEIPT_CHANGED");
+                        }catch(Exception e){throw new IOException("P7_REPEAT_RESTORE_RECEIPT_CHANGED",e);}
+                    }
+                };
+                writeAtomicDurableVerified(receipt,buildAuthenticatedEnvelope(keys,fault,install.hmacKeyAlias,
+                        install.installationId,REPEAT_RESTORE_VERIFIED,repeatRestoreReceipt(stage,head)),
+                        "p7-repeat-restore-verified",fault);
+            }
+            verifyRepeatRestoreReceiptLocked(root,stage,base,head,install,keys);
+            return head;
         }
     }
 
@@ -9686,9 +9909,13 @@ public final class KanataDurableTxControl {
                         || !(defaultAeadAlias(context) + ORDINARY_REHEARSAL_SUFFIX).equals(installation.aeadKeyAlias)
                         || !OsConstants.S_ISREG(lstatMode(sentinel)) || !legacy.clean)
                     throw new IOException("P7_ORDINARY_REHEARSAL_BINDING_INVALID");
-                if(lstatMode(new File(controlRoot,FRESH_REPEAT_RESTORE_STAGE))!=0){
-                    readRepeatRestoreStageLocked(context,controlRoot,installation,headRecord,kb);
-                    return new AuthoritativeState(true,true,"BLOCKED_ORDINARY_REPEAT_RESTORE",FRESH_REPEAT_RESTORE_STAGED,
+                if(lstatMode(new File(controlRoot,FRESH_REPEAT_RESTORE_STAGE))!=0||REPEAT_RESTORE_KIND.equals(headRecord.kind)){
+                    var base=repeatRestoreBaseLocked(controlRoot,installation,kb);
+                    var repeat=readRepeatRestoreStageLocked(context,controlRoot,installation,base,kb);
+                    String reason=repeatRestoreReason(repeat,base,headRecord,installation);
+                    if(REPEAT_RESTORE_FINALIZED.equals(reason))
+                        verifyRepeatRestoreReceiptLocked(controlRoot,repeat,base,headRecord,installation,kb);
+                    return new AuthoritativeState(true,true,"BLOCKED_ORDINARY_REPEAT_RESTORE",reason,
                             installation,headRecord,legacy);
                 }
                 if(lstatMode(new File(controlRoot,FRESH_ROTATION_STAGE))!=0||FRESH_ROTATION_KIND.equals(headRecord.kind)){
