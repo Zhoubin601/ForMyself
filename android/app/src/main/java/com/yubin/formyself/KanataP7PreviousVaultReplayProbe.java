@@ -40,12 +40,43 @@ final class KanataP7PreviousVaultReplayProbe {
                 && decryptsExistingSlotsFenced(context, password);
     }
 
+    /**
+     * Same captured Auth + Vault bytes are checked under the caller's durable
+     * lock. Never authenticate a different getAll() sample from the one selected
+     * by the decision record. A fence is still required; this is not authority.
+     */
+    static boolean verifiesOrdinaryCredentialSnapshot(Context context, Context testAssets,
+            char[] password, java.util.Map<String, ?> snapshot) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
+        if (context.isDeviceProtectedStorage() || android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+                || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()
+                || snapshot == null) return false;
+        var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
+        if (!sameCredentialSlots(snapshot, prefs.getAll())
+                || !KanataP7PersistedAuthProbe.verifyValue(KanataP7PersistedAuthProbe.stableSlotFromSnapshot(snapshot), password)
+                || !decryptsSnapshot(snapshot, password)) return false;
+        return KanataP7PreviousReplayDatabaseVerifier.writersFenced()
+                && sameCredentialSlots(snapshot, prefs.getAll());
+    }
+
+    static boolean sameCredentialSlots(java.util.Map<String, ?> captured, java.util.Map<String, ?> current) {
+        String auth = KanataP7PersistedAuthProbe.stableSlotFromSnapshot(captured);
+        return KanataP7PersistedAuthProbe.isCanonicalNativeVerifier(auth)
+                && auth.equals(KanataP7PersistedAuthProbe.stableSlotFromSnapshot(current))
+                && sameVaultSlots(captured, current);
+    }
+
     private static boolean decryptsExistingSlotsFenced(Context context, char[] password) {
+        try {
+            var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
+            return decryptsSnapshot(prefs.getAll(), password);
+        } catch (Exception refused) { return false; }
+    }
+
+    private static boolean decryptsSnapshot(java.util.Map<String, ?> snapshot, char[] password) {
         byte[] utf8 = null, records = null, categories = null;
         try {
             utf8 = passwordBytes(password);
-            var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
-            var snapshot = prefs.getAll();
             var layout = persistedLayout(snapshot);
             if (layout == KanataP7RotationVaultLayout.Layout.ABSENT) return true;
             if (layout != KanataP7RotationVaultLayout.Layout.POPULATED

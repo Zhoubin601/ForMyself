@@ -49,4 +49,29 @@ public final class KanataP7RotationVaultLayoutTest {
         assertFalse(isSameLayout(Layout.ABSENT, CATEGORY_ONLY_VERSION));
         assertFalse(isSameLayout(Layout.POPULATED, CATEGORY_ONLY_VERSION));
     }
+
+    @Test public void credentialObservationBindsAuthAndVaultTogether() {
+        var a = "my_master_password_verifier_v1";
+        var r = "my_password_vault_encrypted";
+        var c = "my_password_vault_categories_encrypted";
+        String old = "{\"version\":1,\"algorithm\":\"PBKDF2-HMAC-SHA256\",\"iterations\":210000,\"salt\":\"" + "a".repeat(32)
+                + "\",\"verifier\":\"" + "b".repeat(64) + "\"}";
+        String next = old.replace("b".repeat(64), "c".repeat(64));
+        var selected = java.util.Map.of(a, old, r, "records", c, "categories");
+        assertTrue(KanataP7PreviousVaultReplayProbe.sameCredentialSlots(selected, selected));
+        assertTrue(KanataP7PreviousVaultReplayProbe.sameCredentialSlots(selected,
+                java.util.Map.of(a, old, r, "records", c, "categories", "unrelated", true)));
+        assertFalse(KanataP7PreviousVaultReplayProbe.sameCredentialSlots(selected,
+                java.util.Map.of(a, next, r, "records", c, "categories")));
+        assertFalse(KanataP7PreviousVaultReplayProbe.sameCredentialSlots(selected,
+                java.util.Map.of(a, old, r, "changed", c, "categories")));
+        assertFalse(KanataP7PreviousVaultReplayProbe.sameCredentialSlots(selected,
+                java.util.Map.of(a, old, r, "records", c, "categories", "my_master_password_rotation_tx_v1", "pending")));
+        assertFalse(KanataP7PreviousVaultReplayProbe.sameCredentialSlots(
+                java.util.Map.of(a, "invalid"), java.util.Map.of(a, "invalid")));
+        assertTrue(KanataP7PreviousVaultReplayProbe.sameCredentialSlots(java.util.Map.of(a, old), java.util.Map.of(a, old)));
+        assertFalse(KanataP7PreviousVaultReplayProbe.sameCredentialSlots(java.util.Map.of(a, old), java.util.Map.of(a, old, c, "categories")));
+        assertFalse(KanataP7PreviousVaultReplayProbe.sameCredentialSlots(
+                java.util.Map.of(a, old, c, "categories"), java.util.Map.of(a, old, r, "records", c, "categories")));
+    }
 }
