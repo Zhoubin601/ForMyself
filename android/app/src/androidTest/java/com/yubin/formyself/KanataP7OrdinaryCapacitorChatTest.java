@@ -302,7 +302,9 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,instr.getContext());
         assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
         boolean cold="true".equals(args.getString("p7FreshRotatedUiCold"));
+        boolean initial="true".equals(args.getString("p7FreshInitialRotation"));
         var root=KanataDurableTxControl.defaultControlRoot(context);
+        assertRotatedOrigin(root,initial);
         var before=KanataDurableTxControl.probe(context,root,null,null);
         assertEquals("P7_ORDINARY_FIRSTGEN_ROTATION_FINALIZED_VETO",before.reasonCode);
         assertEquals(args.getString("p7FreshRotationExpectedHead"),before.headRecord.recordDigest);
@@ -335,8 +337,11 @@ public final class KanataP7OrdinaryCapacitorChatTest {
             assertEquals(args.getString("p7FreshRotationResumeMessage"),uiRowId(ui,uiRowsWith("Fresh rotated native write")+"[0]"));
             assertEquals("true",eval(ui,"Boolean("+control("p7-native-full-reply")+")"));
             assertEquals("true",eval(ui,"Boolean("+control("p7-native-synthetic-reply")+")"));
-            String post=args.getString("p7FreshRotationResumeReply");
-            assertEquals("true",eval(ui,"Array.from(document.querySelectorAll('[data-test=p7-native-messages] [data-id]')).some(el=>el.dataset.id==="+JSONObject.quote(post)+")"));
+            for(String prior:new String[]{args.getString("p7FreshRotationResumeReply"),args.getString("p7FreshRotatedPriorSource"),
+                    args.getString("p7FreshRotatedPriorReply")}){
+                assertNotNull(prior);
+                waitDom(ui,"Array.from(document.querySelectorAll('[data-test=p7-native-messages] [data-id]')).filter(el=>el.dataset.id==="+JSONObject.quote(prior)+").length===1");
+            }
             String rows=uiRowsWith(text);
             if(!cold){
                 assertEquals("0",eval(ui,rows+".length"));
@@ -368,8 +373,15 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryFreshRotatedUiPid",String.valueOf(Process.myPid()));
         marker.putString("ordinaryFreshRotatedUiMessage",id);
         marker.putString("ordinaryFreshRotatedUiCold",String.valueOf(cold));
+        assertRotatedOrigin(root,initial);
+        marker.putString("ordinaryFreshRotatedInitial",String.valueOf(initial));
         marker.putString("ordinaryFreshRotatedUiDirection",before.headRecord.decisionDirection);
         instr.sendStatus(0,marker);
+    }
+
+    static void assertRotatedOrigin(java.io.File root,boolean initial){
+        for(String name:new String[]{"ordinary-firstgen-restore-stage.v1","ordinary-firstgen-restore-verified.v1",
+                "ordinary-firstgen-restore-resumed.v1"})assertEquals(!initial,new java.io.File(root,name).isFile());
     }
 
     @Test public void ordinaryFreshRestoredReplyUiRoundTrip() throws Exception {

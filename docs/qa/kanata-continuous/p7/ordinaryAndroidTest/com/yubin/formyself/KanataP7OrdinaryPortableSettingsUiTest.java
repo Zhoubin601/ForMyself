@@ -107,8 +107,10 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
         assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")), Process.myPid());
         boolean rotated="true".equals(args.getString("p7FreshRotatedBackup"));
         boolean restored=rotated||"true".equals(args.getString("p7FreshRestoredBackup"));
+        boolean initial="true".equals(args.getString("p7FreshInitialRotation"));
         String master = rotated && "target".equals(args.getString("p7FreshRotationDirection"))?"原生改密🙂-fixture-only":"Synthetic-P7-ordinary-stage-4681";
         var root = KanataDurableTxControl.defaultControlRoot(context);
+        if(rotated)KanataP7OrdinaryCapacitorChatTest.assertRotatedOrigin(root,initial);
         var before = KanataDurableTxControl.probe(context, root, null, null);
         assertEquals(rotated?"P7_ORDINARY_FIRSTGEN_ROTATION_FINALIZED_VETO":restored?"P7_ORDINARY_FIRSTGEN_RESTORE_FINALIZED_VETO":"P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
         assertTrue(rotated?KanataDurableTxControl.isFreshRotatedBackupRehearsal(context,instr.getContext(),before):restored?KanataDurableTxControl.isFreshRestoredBackupRehearsal(context,instr.getContext(),before):
@@ -116,6 +118,7 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
         assertEquals(!restored,KanataDurableTxControl.isPortableRestoreRehearsal(context,instr.getContext(),before));
         var selectedDb = KanataDurableTxControl.generationDbFile(root, before.headRecord.activeGenerationId);
         String selectedHash = KanataDurableTxControl.sha256FileHex(selectedDb);
+        var preserved=rotated?captureRotatedOriginals(root,before,args.getString("p7FreshRotationOriginal")):java.util.Map.<java.io.File,String>of();
         String filename, refusedFilename;
         try (var ui = ActivityScenario.launch(MainActivity.class)) {
             waitDom(ui, BUTTON + "&&!" + BUTTON + ".disabled");
@@ -132,7 +135,8 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
             while (ui.getState() != Lifecycle.State.RESUMED && SystemClock.elapsedRealtime() < refusedDeadline)
                 Thread.sleep(100);
             assertEquals(Lifecycle.State.RESUMED, ui.getState());
-            enterDialog("wrong-fixture-password");
+            enterDialog(rotated?("target".equals(args.getString("p7FreshRotationDirection"))?
+                    "Synthetic-P7-ordinary-stage-4681":"原生改密🙂-fixture-only"):"wrong-fixture-password");
             waitDom(ui, STATUS + "&&" + STATUS + ".textContent.includes('备份未确认成功')");
             assertEquals(selectedHash, KanataDurableTxControl.sha256FileHex(selectedDb));
             waitDom(ui, BUTTON + "&&!" + BUTTON + ".disabled");
@@ -157,7 +161,12 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
         assertThrows(KanataDurableTxControl.TxControlException.class, () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
         var marker = new android.os.Bundle();
         marker.putString("ordinaryFreshBackupPid", String.valueOf(Process.myPid()));
-        if(rotated)marker.putString("ordinaryFreshRotatedBackupUi","true");
+        if(rotated){
+            KanataP7OrdinaryCapacitorChatTest.assertRotatedOrigin(root,initial);
+            verifyRotatedOriginals(preserved);
+            marker.putString("ordinaryFreshRotatedInitial",String.valueOf(initial));
+            marker.putString("ordinaryFreshRotatedBackupUi","true");
+        }
         else if(restored)marker.putString("ordinaryFreshRestoredBackupUi","true");
         marker.putString("ordinaryFreshExportFilename", filename);
         marker.putString("ordinaryFreshRefusedFilename", refusedFilename);
@@ -315,11 +324,14 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
         var root = KanataDurableTxControl.defaultControlRoot(context);
         boolean rotated="true".equals(args.getString("p7FreshRotatedBackup"));
         boolean restored=rotated||"true".equals(args.getString("p7FreshRestoredBackup"));
+        boolean initial="true".equals(args.getString("p7FreshInitialRotation"));
+        if(rotated)KanataP7OrdinaryCapacitorChatTest.assertRotatedOrigin(root,initial);
         var before = KanataDurableTxControl.probe(context, root, null, null);
         assertEquals(rotated?"P7_ORDINARY_FIRSTGEN_ROTATION_FINALIZED_VETO":restored?"P7_ORDINARY_FIRSTGEN_RESTORE_FINALIZED_VETO":"P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
         assertTrue(rotated?KanataDurableTxControl.isFinalizedFreshRotationRehearsal(context,assets):restored?KanataDurableTxControl.isFinalizedFreshRestoreRehearsal(context,assets):KanataDurableTxControl.isActiveOrdinaryConversationRehearsal(context, assets));
         var sourceDb = KanataDurableTxControl.generationDbFile(root, before.headRecord.activeGenerationId);
         String sourceHash = KanataDurableTxControl.sha256FileHex(sourceDb);
+        var preserved=rotated?captureRotatedOriginals(root,before,args.getString("p7FreshRotationOriginal")):java.util.Map.<java.io.File,String>of();
         var file = new java.io.File(context.getCacheDir(),rotated?"p7-fresh-rotated-export.kpb1":restored?"p7-fresh-restored-export.kpb1":"p7-fresh-export.kpb1");
         String expectedHash = args.getString("p7ExportedSha");
         assertTrue(expectedHash.matches("[0-9a-f]{64}"));
@@ -432,9 +444,33 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
         var marker = new android.os.Bundle();
         marker.putString("ordinaryFreshBackupColdPid", String.valueOf(Process.myPid()));
         marker.putString("ordinaryFreshBackupSemanticVerified", "true");
-        if(rotated)marker.putString("ordinaryFreshRotatedBackupColdVerified","true");
+        if(rotated){
+            KanataP7OrdinaryCapacitorChatTest.assertRotatedOrigin(root,initial);
+            verifyRotatedOriginals(preserved);
+            marker.putString("ordinaryFreshRotatedInitial",String.valueOf(initial));
+            marker.putString("ordinaryFreshRotatedBackupColdVerified","true");
+        }
         else if(restored)marker.putString("ordinaryFreshRestoredBackupColdVerified","true");
         instr.sendStatus(0, marker);
+    }
+
+    private static java.util.Map<java.io.File,String> captureRotatedOriginals(java.io.File root,
+            KanataDurableTxControl.AuthoritativeState state,String original)throws Exception{
+        assertNotNull(original);
+        assertTrue(original.matches("gen-[0-9a-f-]{36}"));
+        boolean target=KanataDurableTxControl.DIR_TARGET.equals(state.headRecord.decisionDirection);
+        var other=target?state.headRecord.previousGeneration:state.headRecord.targetGeneration;
+        assertNotEquals(state.headRecord.activeGenerationId,original);
+        assertNotEquals(other.generationId,original);
+        var source=KanataDurableTxControl.generationDbFile(root,original);
+        var unused=KanataDurableTxControl.generationDbFile(root,other.generationId);
+        return java.util.Map.of(source,KanataDurableTxControl.sha256FileHex(source),
+                unused,KanataDurableTxControl.sha256FileHex(unused));
+    }
+
+    private static void verifyRotatedOriginals(java.util.Map<java.io.File,String> preserved)throws Exception{
+        for(var entry:preserved.entrySet())
+            assertEquals(entry.getValue(),KanataDurableTxControl.sha256FileHex(entry.getKey()));
     }
 
     private static final String AFTER_EXPORT = "原迁移恢复前新增，仅回退路径保留";
