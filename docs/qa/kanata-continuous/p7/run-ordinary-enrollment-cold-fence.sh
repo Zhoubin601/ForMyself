@@ -5,7 +5,7 @@ set -euo pipefail
 # within their own dedicated disposable emulator. Default remains all cases.
 suite="${1:-all}"
 [[ "$#" -le 1 ]]
-case "$suite" in all|fresh|fresh-rollback|legacy) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
+case "$suite" in all|fresh|fresh-rollback|fresh-initial|fresh-initial-rollback|legacy) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
 
 results="$PWD/p7-ordinary-fence-results"
 mkdir -p "$results"
@@ -48,6 +48,73 @@ run_case() {
     ! grep -Eq '^(FAILURES|INSTRUMENTATION_FAILED:|INSTRUMENTATION_ABORTED:)' "$log"
 }
 
+# Common nine independent native stages for initial and restored sources.
+# Callers retain selected HEAD / IDs for the later UI proof.
+run_fresh_rotation() {
+    local initial="$1" rotation_source="$2" rotation_prior_reply="$3"
+    rotation_digest="none"
+    rotation_head="none"
+    for rotation_cold in false true; do
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        log="$results/publish-$scenario-fresh-rotation-stage-$rotation_cold.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoredRotationStageAndColdVerification "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRotationCold "$rotation_cold" -e p7FreshRotationDigest "$rotation_digest" -e p7FreshInitialRotation "$initial" -e p7FreshRestoredFullSource "$rotation_source" -e p7FreshRestoredFullReply "$rotation_prior_reply"
+        rotation_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+        observed_digest="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+        observed_head="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationHead=\([0-9a-f]*\)$/\1/p' "$log")"
+        [[ "$rotation_pid" =~ ^[1-9][0-9]*$ && "$rotation_pid" != "$previous_pid" && "$observed_digest" =~ ^[0-9a-f]{64}$ && "$observed_head" =~ ^[0-9a-f]{64}$ ]]
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRotationCold=$rotation_cold" "$log"
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRotationInitial=$initial" "$log"
+        if [[ "$rotation_cold" == true ]]; then
+            [[ "$observed_digest" == "$rotation_digest" && "$observed_head" == "$rotation_head" ]]
+        fi
+        rotation_digest="$observed_digest"
+        rotation_head="$observed_head"
+        previous_pid="$rotation_pid"
+        rotation_original="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationOriginal=\(gen-[0-9a-f-]*\)$/\1/p' "$log")"
+        [[ "$rotation_original" =~ ^gen-[0-9a-f-]{36}$ ]]
+    done
+    rotation_direction=target
+    rotation_decide=DECIDE_TARGET
+    if [[ "$scenario" == pre-head-rollback ]]; then rotation_direction=previous; rotation_decide=DECIDE_PREVIOUS; fi
+    for rotation_phase in PREPARE "$rotation_decide" VERIFY FINALIZE READ_FINALIZED; do
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        log="$results/publish-$scenario-fresh-rotation-phase-$rotation_phase.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoredRotationDecisionAndColdReadback "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRotationPhase "$rotation_phase" -e p7FreshRotationExpectedHead "$rotation_head" -e p7FreshRotationDigest "$rotation_digest" -e p7FreshRotationDirection "$rotation_direction" -e p7FreshRotationOriginal "$rotation_original" -e p7FreshInitialRotation "$initial" -e p7FreshRestoredFullSource "$rotation_source" -e p7FreshRestoredFullReply "$rotation_prior_reply"
+        rotation_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationPhasePid=\([0-9][0-9]*\)$/\1/p' "$log")"
+        observed_head="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationPhaseHead=\([0-9a-f]*\)$/\1/p' "$log")"
+        observed_active="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationPhaseActive=\(gen-[0-9a-f-]*\)$/\1/p' "$log")"
+        [[ "$rotation_pid" =~ ^[1-9][0-9]*$ && "$rotation_pid" != "$previous_pid" && "$observed_head" =~ ^[0-9a-f]{64}$ && "$observed_active" =~ ^gen-[0-9a-f-]{36}$ ]]
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRotationPhase=$rotation_phase" "$log"
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRotationInitial=$initial" "$log"
+        if [[ "$rotation_phase" == VERIFY || "$rotation_phase" == READ_FINALIZED ]]; then [[ "$observed_head" == "$rotation_head" ]]; else [[ "$observed_head" != "$rotation_head" ]]; fi
+        if [[ "$rotation_phase" == PREPARE ]]; then [[ "$observed_active" == "$rotation_original" ]]; elif [[ "$rotation_phase" == "$rotation_decide" ]]; then
+            [[ "$observed_active" != "$rotation_original" ]]; rotation_selected="$observed_active"
+        else [[ "$observed_active" == "$rotation_selected" ]]; fi
+        rotation_head="$observed_head"
+        previous_pid="$rotation_pid"
+    done
+    rotation_message=none
+    rotation_reply=none
+    for rotation_resume_cold in false true; do
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        log="$results/publish-$scenario-fresh-rotation-resume-$rotation_resume_cold.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRotatedNativeSessionAndIndependentReadback "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRotationResumeCold "$rotation_resume_cold" -e p7FreshRotationDigest "$rotation_digest" -e p7FreshRotationExpectedHead "$rotation_head" -e p7FreshRotationDirection "$rotation_direction" -e p7FreshRotationSelected "$rotation_selected" -e p7FreshRotationOriginal "$rotation_original" -e p7FreshRotationResumeMessage "$rotation_message" -e p7FreshRotationResumeReply "$rotation_reply" -e p7FreshInitialRotation "$initial" -e p7FreshRestoredFullSource "$rotation_source" -e p7FreshRestoredFullReply "$rotation_prior_reply"
+        rotation_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationResumePid=\([0-9][0-9]*\)$/\1/p' "$log")"
+        observed_message="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationResumeMessage=\([0-9a-f-]*\)$/\1/p' "$log")"
+        observed_reply="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationResumeReply=\([0-9a-f-]*\)$/\1/p' "$log")"
+        [[ "$rotation_pid" =~ ^[1-9][0-9]*$ && "$rotation_pid" != "$previous_pid" && "$observed_message" =~ ^[0-9a-f-]{36}$ && "$observed_reply" =~ ^[0-9a-f-]{36}$ ]]
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRotationResumeCold=$rotation_resume_cold" "$log"
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRotationInitial=$initial" "$log"
+        if [[ "$rotation_resume_cold" == true ]]; then [[ "$rotation_message" == "$observed_message" && "$rotation_reply" == "$observed_reply" ]]; fi
+        rotation_message="$observed_message"
+        rotation_reply="$observed_reply"
+        previous_pid="$rotation_pid"
+    done
+}
+
 if [[ "$suite" != legacy ]]; then
 run_case unfinishedEnrollmentBlocksOrdinaryWritesBeforeAnyHeadExists "$results/setup.txt"
 grep -Eq '^INSTRUMENTATION_STATUS: ordinarySealedCandidateStaged=[1-9][0-9]*$' "$results/setup.txt"
@@ -64,7 +131,8 @@ cold="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFenceColdPid=\([0-9][0-9]*\)$
 # publication fixture from a cleared disposable emulator, never a user's device.
 case "$suite" in
     fresh) fresh_scenarios=(normal pre-head-interrupt) ;;
-    fresh-rollback) fresh_scenarios=(pre-head-rollback) ;;
+    fresh-rollback|fresh-initial-rollback) fresh_scenarios=(pre-head-rollback) ;;
+    fresh-initial) fresh_scenarios=(pre-head-interrupt) ;;
     all) fresh_scenarios=(normal pre-head-interrupt pre-head-rollback) ;;
 esac
 for scenario in "${fresh_scenarios[@]}"; do
@@ -218,6 +286,13 @@ for scenario in "${fresh_scenarios[@]}"; do
             fi
             previous_pid="$full_pid"
         done
+        if [[ "$suite" == fresh-initial || "$suite" == fresh-initial-rollback ]]; then
+            # This lane must not create a restore artifact. The actual initial
+            # native source already contains the verified offline provider turn.
+            run_fresh_rotation true "$fresh_full_source" "$fresh_full_reply"
+            echo "P7_CI_INITIAL_ROTATION_COMPLETE suite=$suite direction=$rotation_direction"
+            continue
+        fi
         fresh_stage_digest="none"
         fresh_stage_head="none"
         if [[ "$scenario" == pre-head-rollback ]]; then
@@ -377,64 +452,7 @@ for scenario in "${fresh_scenarios[@]}"; do
         [[ "$restored_backup_pid" =~ ^[1-9][0-9]*$ && "$restored_backup_pid" != "$export_pid" ]]
         grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryFreshRestoredBackupColdVerified=true' "$log"
         previous_pid="$restored_backup_pid"
-        rotation_digest="none"
-        rotation_head="none"
-        for rotation_cold in false true; do
-            adb shell am force-stop "$app.test"
-            adb shell am force-stop "$app"
-            log="$results/publish-$scenario-fresh-rotation-stage-$rotation_cold.txt"
-            klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoredRotationStageAndColdVerification "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRotationCold "$rotation_cold" -e p7FreshRotationDigest "$rotation_digest" -e p7FreshRestoredFullSource "$restored_full_source" -e p7FreshRestoredFullReply "$restored_full_reply"
-            rotation_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationPid=\([0-9][0-9]*\)$/\1/p' "$log")"
-            observed_digest="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationDigest=\([0-9a-f]*\)$/\1/p' "$log")"
-            observed_head="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationHead=\([0-9a-f]*\)$/\1/p' "$log")"
-            [[ "$rotation_pid" =~ ^[1-9][0-9]*$ && "$rotation_pid" != "$previous_pid" && "$observed_digest" =~ ^[0-9a-f]{64}$ && "$observed_head" =~ ^[0-9a-f]{64}$ ]]
-            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRotationCold=$rotation_cold" "$log"
-            if [[ "$rotation_cold" == true ]]; then
-                [[ "$observed_digest" == "$rotation_digest" && "$observed_head" == "$rotation_head" ]]
-            fi
-            rotation_digest="$observed_digest"
-            rotation_head="$observed_head"
-            previous_pid="$rotation_pid"
-            rotation_original="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationOriginal=\(gen-[0-9a-f-]*\)$/\1/p' "$log")"
-            [[ "$rotation_original" =~ ^gen-[0-9a-f-]{36}$ ]]
-        done
-        rotation_direction=target
-        rotation_decide=DECIDE_TARGET
-        if [[ "$scenario" == pre-head-rollback ]]; then rotation_direction=previous; rotation_decide=DECIDE_PREVIOUS; fi
-        for rotation_phase in PREPARE "$rotation_decide" VERIFY FINALIZE READ_FINALIZED; do
-            adb shell am force-stop "$app.test"
-            adb shell am force-stop "$app"
-            log="$results/publish-$scenario-fresh-rotation-phase-$rotation_phase.txt"
-            klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoredRotationDecisionAndColdReadback "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRotationPhase "$rotation_phase" -e p7FreshRotationExpectedHead "$rotation_head" -e p7FreshRotationDigest "$rotation_digest" -e p7FreshRotationDirection "$rotation_direction" -e p7FreshRotationOriginal "$rotation_original" -e p7FreshRestoredFullSource "$restored_full_source" -e p7FreshRestoredFullReply "$restored_full_reply"
-            rotation_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationPhasePid=\([0-9][0-9]*\)$/\1/p' "$log")"
-            observed_head="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationPhaseHead=\([0-9a-f]*\)$/\1/p' "$log")"
-            observed_active="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationPhaseActive=\(gen-[0-9a-f-]*\)$/\1/p' "$log")"
-            [[ "$rotation_pid" =~ ^[1-9][0-9]*$ && "$rotation_pid" != "$previous_pid" && "$observed_head" =~ ^[0-9a-f]{64}$ && "$observed_active" =~ ^gen-[0-9a-f-]{36}$ ]]
-            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRotationPhase=$rotation_phase" "$log"
-            if [[ "$rotation_phase" == VERIFY || "$rotation_phase" == READ_FINALIZED ]]; then [[ "$observed_head" == "$rotation_head" ]]; else [[ "$observed_head" != "$rotation_head" ]]; fi
-            if [[ "$rotation_phase" == PREPARE ]]; then [[ "$observed_active" == "$rotation_original" ]]; elif [[ "$rotation_phase" == "$rotation_decide" ]]; then
-                [[ "$observed_active" != "$rotation_original" ]]; rotation_selected="$observed_active"
-            else [[ "$observed_active" == "$rotation_selected" ]]; fi
-            rotation_head="$observed_head"
-            previous_pid="$rotation_pid"
-        done
-        rotation_message=none
-        rotation_reply=none
-        for rotation_resume_cold in false true; do
-            adb shell am force-stop "$app.test"
-            adb shell am force-stop "$app"
-            log="$results/publish-$scenario-fresh-rotation-resume-$rotation_resume_cold.txt"
-            klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRotatedNativeSessionAndIndependentReadback "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRotationResumeCold "$rotation_resume_cold" -e p7FreshRotationDigest "$rotation_digest" -e p7FreshRotationExpectedHead "$rotation_head" -e p7FreshRotationDirection "$rotation_direction" -e p7FreshRotationSelected "$rotation_selected" -e p7FreshRotationOriginal "$rotation_original" -e p7FreshRotationResumeMessage "$rotation_message" -e p7FreshRotationResumeReply "$rotation_reply" -e p7FreshRestoredFullSource "$restored_full_source" -e p7FreshRestoredFullReply "$restored_full_reply"
-            rotation_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationResumePid=\([0-9][0-9]*\)$/\1/p' "$log")"
-            observed_message="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationResumeMessage=\([0-9a-f-]*\)$/\1/p' "$log")"
-            observed_reply="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationResumeReply=\([0-9a-f-]*\)$/\1/p' "$log")"
-            [[ "$rotation_pid" =~ ^[1-9][0-9]*$ && "$rotation_pid" != "$previous_pid" && "$observed_message" =~ ^[0-9a-f-]{36}$ && "$observed_reply" =~ ^[0-9a-f-]{36}$ ]]
-            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRotationResumeCold=$rotation_resume_cold" "$log"
-            if [[ "$rotation_resume_cold" == true ]]; then [[ "$rotation_message" == "$observed_message" && "$rotation_reply" == "$observed_reply" ]]; fi
-            rotation_message="$observed_message"
-            rotation_reply="$observed_reply"
-            previous_pid="$rotation_pid"
-        done
+        run_fresh_rotation false "$restored_full_source" "$restored_full_reply"
         rotated_ui_message=none
         for ui_cold in false true; do
             adb shell am force-stop "$app.test"
@@ -479,7 +497,7 @@ for scenario in "${fresh_scenarios[@]}"; do
 done
 
 fi
-if [[ "$suite" == fresh || "$suite" == fresh-rollback ]]; then
+if [[ "$suite" == fresh || "$suite" == fresh-rollback || "$suite" == fresh-initial || "$suite" == fresh-initial-rollback ]]; then
     echo "P7_CI_FRESH_SUITE_COMPLETE suite=$suite"
     exit 0
 fi

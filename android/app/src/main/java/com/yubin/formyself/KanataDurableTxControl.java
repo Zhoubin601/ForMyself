@@ -4096,17 +4096,44 @@ public final class KanataDurableTxControl {
     private record FreshRotationStage(GenerationRegistration previous, GenerationRegistration target,
             String digest, JSONObject body) {}
 
+    // The initial genesis and a finalized restored generation are distinct
+    // sources. Authenticate the exact ordinary native lineage before allowing
+    // either to be copied. A missing or partial restore cannot be treated as the
+    // initial source. Existing restored stage markers retain their exact format.
+    private record FreshRotationSource(GenerationRegistration generation, String restoreDigest,
+            String resumeDigest, FreshRestoreStage restored) {}
+
+    private static FreshRotationSource readFreshRotationSourceLocked(Context context,File root,
+            InstallationRegistry install,ControlRecord base,OrdinaryResumeClaim claim,KeyBackend keys)throws Exception{
+        if(!ordinaryWriterPreparationMatches(context,root,install,claim.record,claim,keys)
+                || !ordinaryActiveRehearsalMatches(context,root,install,claim.record,claim,keys))
+            throw new IOException("P7_FRESH_ROTATION_ORIGINAL_BINDING");
+        if(base.recordDigest.equals(claim.record.recordDigest)){
+            for(String name:new String[]{FRESH_RESTORE_STAGE,FRESH_RESTORE_VERIFIED,FRESH_RESTORE_RESUMED})
+                if(lstatMode(new File(root,name))!=0)throw new IOException("P7_FRESH_ROTATION_SOURCE_CONFLICT");
+            return new FreshRotationSource(claim.record.previousGeneration,"initial",
+                    sha256FileHex(new File(root,ORDINARY_ACTIVE_REHEARSAL)),null);
+        }
+        var restored=readFreshRestoreStageLocked(context,root,install,claim.record,claim,keys,base);
+        if(!FRESH_RESTORE_FINALIZED.equals(freshRestoreReason(restored,claim.record,base,install)))
+            throw new IOException("P7_FRESH_ROTATION_SOURCE_STATE");
+        verifyFreshRestoreReceiptLocked(root,restored,claim.record,base,install,keys);
+        verifyFreshRestoreResumeLocked(root,install,restored,base,keys);
+        return new FreshRotationSource(freshRestoreChosen(restored,base),restored.digest,
+                sha256FileHex(new File(root,FRESH_RESTORE_RESUMED)),restored);
+    }
+
     // This is an unpublished pair, not a password change. The source HEAD and
     // original encrypted data remain untouched. A durable marker blocks even
-    // the signed restored conversation worker until an authenticated decision.
+    // the signed conversation worker until an authenticated decision.
     private static FreshRotationStage readFreshRotationStageLocked(Context context, File root,
-            InstallationRegistry install, ControlRecord head, FreshRestoreStage restored, KeyBackend keys) throws Exception {
-        return readFreshRotationStageLocked(context,root,install,head,restored,keys,null);
+            InstallationRegistry install, ControlRecord head, FreshRotationSource origin, KeyBackend keys) throws Exception {
+        return readFreshRotationStageLocked(context,root,install,head,origin,keys,null);
     }
 
     private static FreshRotationStage readFreshRotationStageLocked(Context context, File root,
-            InstallationRegistry install, ControlRecord head, FreshRestoreStage restored, KeyBackend keys,ControlRecord observed) throws Exception {
-        var source = freshRestoreChosen(restored, head);
+            InstallationRegistry install, ControlRecord head, FreshRotationSource origin, KeyBackend keys,ControlRecord observed) throws Exception {
+        var source = origin.generation;
         var marker = new File(root, FRESH_ROTATION_STAGE);
         P7CredentialFilePin.capture(marker);
         var bytes = readBoundedFile(marker, MAX_CONTROL_FILE_BYTES);
@@ -4115,9 +4142,9 @@ public final class KanataDurableTxControl {
         var prev = GenerationRegistration.fromJson(body.getJSONObject("previous"));
         var target = GenerationRegistration.fromJson(body.getJSONObject("target"));
         if (body.length()!=11 || body.getInt("format")!=1 || body.getLong("version")!=1 || !install.installationId.equals(body.getString("installation"))
-                || !head.recordDigest.equals(body.getString("head")) || !restored.digest.equals(body.getString("restore"))
+                || !head.recordDigest.equals(body.getString("head")) || !origin.restoreDigest.equals(body.getString("restore"))
                 || !source.generationId.equals(body.getString("source")) || !sha256FileHex(generationDbFile(root,source.generationId)).equals(body.getString("sourceHash"))
-                || !sha256FileHex(new File(root,FRESH_RESTORE_RESUMED)).equals(body.getString("resume"))
+                || !origin.resumeDigest.equals(body.getString("resume"))
                 || prev.absent || target.absent || prev.generationId.equals(target.generationId)
                 || source.generationId.equals(prev.generationId) || source.generationId.equals(target.generationId)
                 || !prev.dbSha256Hex.equals(body.getString("sourceHash")) || !target.dbSha256Hex.equals(prev.dbSha256Hex)
@@ -4150,6 +4177,16 @@ public final class KanataDurableTxControl {
 
     static String stageFreshRestoredRotationRehearsal(Context context,Context assets,char[] oldPassword,char[] newPassword,
             long se,long we,java.util.function.BooleanSupplier current) throws Exception {
+        return stageFreshRotationRehearsal(context,assets,oldPassword,newPassword,se,we,current,false);
+    }
+
+    static String stageFreshInitialRotationRehearsal(Context context,Context assets,char[] oldPassword,char[] newPassword,
+            long se,long we,java.util.function.BooleanSupplier current) throws Exception {
+        return stageFreshRotationRehearsal(context,assets,oldPassword,newPassword,se,we,current,true);
+    }
+
+    private static String stageFreshRotationRehearsal(Context context,Context assets,char[] oldPassword,char[] newPassword,
+            long se,long we,java.util.function.BooleanSupplier current,boolean initial) throws Exception {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
         if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper() || oldPassword==null || newPassword==null
                 || newPassword.length<4 || newPassword.length>1024 || Arrays.equals(oldPassword,newPassword))
@@ -4159,27 +4196,29 @@ public final class KanataDurableTxControl {
         try(var lock=acquireExistingControlLock(root)){
             requireFreshRestoreFence(root,lock,se,we,current);
             var state=probeLocked(context,root,keys,FaultInjector.NONE);
-            if(!FRESH_RESTORE_FINALIZED.equals(state.reasonCode) || state.headRecord==null || state.installation==null)
+            String sourceReason=initial?ORDINARY_ACTIVE_REASON:FRESH_RESTORE_FINALIZED;
+            if(!sourceReason.equals(state.reasonCode) || state.headRecord==null || state.installation==null)
                 throw new IOException("P7_FRESH_ROTATION_STATE");
             var head=state.headRecord;var install=state.installation;
             var claim=readOrdinaryResumeClaimLocked(context,root,install,keys,false);
             requireFreshRestoreAuth(context,root,claim,keys,oldPassword);
-            var restored=readFreshRestoreStageLocked(context,root,install,claim.record,claim,keys,head);
-            verifyFreshRestoreReceiptLocked(root,restored,claim.record,head,install,keys);
-            verifyFreshRestoreResumeLocked(root,install,restored,head,keys);
-            var source=freshRestoreChosen(restored,head);
+            var origin=readFreshRotationSourceLocked(context,root,install,head,claim,keys);
+            if(initial!=(origin.restored==null))throw new IOException("P7_FRESH_ROTATION_SOURCE_STATE");
+            var source=origin.generation;
             File sourceDb=generationDbFile(root,source.generationId),sourceEnv=generationEnvelopeFile(root,source.generationId);
             var sourcePin=P7CredentialFilePin.capture(sourceDb);
-            String sourceHash=sha256FileHex(sourceDb),resume=sha256FileHex(new File(root,FRESH_RESTORE_RESUMED));
+            String sourceHash=sha256FileHex(sourceDb),resume=origin.resumeDigest;
             var marker=new File(root,FRESH_ROTATION_STAGE);
             if(lstatMode(marker)!=0)throw new IOException("P7_FRESH_ROTATION_EXISTS");
             LockedWork<Void> fence=()->{
                 requireFreshRestoreFence(root,lock,se,we,current);
                 var observed=probeLocked(context,root,keys,FaultInjector.NONE);
-                if(!FRESH_RESTORE_FINALIZED.equals(observed.reasonCode)||observed.headRecord==null
-                        || !head.recordDigest.equals(observed.headRecord.recordDigest)
+                var freshClaim=readOrdinaryResumeClaimLocked(context,root,install,keys,false);
+                var freshOrigin=readFreshRotationSourceLocked(context,root,install,head,freshClaim,keys);
+                if(!sourceReason.equals(observed.reasonCode)||observed.headRecord==null
+                        || !head.recordDigest.equals(observed.headRecord.recordDigest)||!claim.same(freshClaim)
                         || !sourcePin.equals(P7CredentialFilePin.capture(sourceDb))||!sourceHash.equals(sha256FileHex(sourceDb))
-                        || !resume.equals(sha256FileHex(new File(root,FRESH_RESTORE_RESUMED))))
+                        || !origin.restoreDigest.equals(freshOrigin.restoreDigest)||!resume.equals(freshOrigin.resumeDigest))
                     throw new IOException("P7_FRESH_ROTATION_SOURCE_CHANGED");
                 return null;
             };
@@ -4227,7 +4266,7 @@ public final class KanataDurableTxControl {
             var frame=new JSONObject().put("iv",Base64.encodeToString(encrypted.iv,Base64.NO_WRAP))
                     .put("ciphertext",Base64.encodeToString(encrypted.ciphertext,Base64.NO_WRAP));
             var body=new JSONObject().put("format",1).put("installation",install.installationId).put("head",head.recordDigest)
-                    .put("restore",restored.digest).put("source",source.generationId).put("sourceHash",sourceHash).put("resume",resume)
+                    .put("restore",origin.restoreDigest).put("source",source.generationId).put("sourceHash",sourceHash).put("resume",resume)
                     .put("previous",previous.toJson()).put("target",target.toJson()).put("auth",frame)
                     .put("version",1);
             writeAtomicDurableVerified(marker,buildAuthenticatedEnvelope(keys,fault,install.hmacKeyAlias,install.installationId,FRESH_ROTATION_STAGE,body),
@@ -4250,16 +4289,19 @@ public final class KanataDurableTxControl {
             var state=probeLocked(context,root,keys,FaultInjector.NONE);
             if(!FRESH_ROTATION_STAGED.equals(state.reasonCode)||state.headRecord==null||state.installation==null)
                 throw new IOException("P7_FRESH_ROTATION_STATE");
-            var head=state.headRecord;var install=state.installation;
+            var install=state.installation;
             var claim=readOrdinaryResumeClaimLocked(context,root,install,keys,false);
             requireFreshRestoreAuth(context,root,claim,keys,oldPassword);
-            var restored=readFreshRestoreStageLocked(context,root,install,claim.record,claim,keys,head);
-            var stage=readFreshRotationStageLocked(context,root,install,head,restored,keys);
+            var base=freshRotationBaseLocked(root,install,keys);
+            var origin=readFreshRotationSourceLocked(context,root,install,base,claim,keys);
+            var stage=readFreshRotationStageLocked(context,root,install,base,origin,keys);
+            if(!FRESH_ROTATION_STAGED.equals(freshRotationReason(stage,base,state.headRecord,install)))
+                throw new IOException("P7_FRESH_ROTATION_STATE");
             if(!stage.digest.equals(expected))throw new IOException("P7_FRESH_ROTATION_STAGE_PIN");
             var target=stage.target;
             var frame=stage.body.getJSONObject("auth");
             byte[] material=keys.aeadDecrypt(install.aeadKeyAlias,Base64.decode(frame.getString("iv"),Base64.NO_WRAP),
-                    Base64.decode(frame.getString("ciphertext"),Base64.NO_WRAP),freshRotationAuthAad(install.installationId,head.recordDigest,target.generationId));
+                    Base64.decode(frame.getString("ciphertext"),Base64.NO_WRAP),freshRotationAuthAad(install.installationId,base.recordDigest,target.generationId));
             try{
                 if(!KanataP7CredentialAuthMaterial.verifyPassword(material,newPassword)
                         || KanataP7CredentialAuthMaterial.verifyPassword(material,oldPassword))
@@ -4283,7 +4325,7 @@ public final class KanataDurableTxControl {
                 }finally{for(byte[] secret:new byte[][]{kek,dek,raw})if(secret!=null)Arrays.fill(secret,(byte)0);}
             }
             requireFreshRestoreFence(root,lock,se,we,current);
-            if(!stage.digest.equals(readFreshRotationStageLocked(context,root,install,head,restored,keys).digest))
+            if(!stage.digest.equals(readFreshRotationStageLocked(context,root,install,base,origin,keys).digest))
                 throw new IOException("P7_FRESH_ROTATION_STAGE_CHANGED");
             return stage.digest;
         }
@@ -4431,8 +4473,8 @@ public final class KanataDurableTxControl {
             var head=state.headRecord;var install=state.installation;
             var claim=readOrdinaryResumeClaimLocked(context,root,install,keys,false);
             var base=freshRotationBaseLocked(root,install,keys);
-            var restored=readFreshRestoreStageLocked(context,root,install,claim.record,claim,keys,base);
-            var stage=readFreshRotationStageLocked(context,root,install,base,restored,keys);
+            var origin=readFreshRotationSourceLocked(context,root,install,base,claim,keys);
+            var stage=readFreshRotationStageLocked(context,root,install,base,origin,keys);
             if(!stage.digest.equals(expectedStage))throw new IOException("P7_FRESH_ROTATION_STAGE_PIN");
             LockedWork<Void> fence=()->{
                 requireFreshRestoreFence(root,lock,se,we,current);
@@ -4440,8 +4482,7 @@ public final class KanataDurableTxControl {
                 if(!claim.same(observed)||!ordinaryWriterPreparationMatches(context,root,install,claim.record,observed,keys)
                         ||!ordinaryActiveRehearsalMatches(context,root,install,claim.record,observed,keys))
                     throw new IOException("P7_FRESH_ROTATION_FENCE");
-                var again=readFreshRestoreStageLocked(context,root,install,claim.record,observed,keys,base);
-                verifyFreshRestoreReceiptLocked(root,again,claim.record,base,install,keys);
+                var again=readFreshRotationSourceLocked(context,root,install,base,observed,keys);
                 if(!stage.digest.equals(readFreshRotationStageLocked(context,root,install,base,again,keys).digest))
                     throw new IOException("P7_FRESH_ROTATION_FENCE");
                 return null;
@@ -4548,8 +4589,8 @@ public final class KanataDurableTxControl {
             var head=state.headRecord;var install=state.installation;
             var claim=readOrdinaryResumeClaimLocked(context,root,install,keys,false);
             var base=freshRotationBaseLocked(root,install,keys);
-            var restored=readFreshRestoreStageLocked(context,root,install,claim.record,claim,keys,base);
-            var stage=readFreshRotationStageLocked(context,root,install,base,restored,keys,head);
+            var origin=readFreshRotationSourceLocked(context,root,install,base,claim,keys);
+            var stage=readFreshRotationStageLocked(context,root,install,base,origin,keys,head);
             if(expectedStage!=null&&!stage.digest.equals(expectedStage))throw new IOException("P7_FRESH_ROTATION_STAGE_PIN");
             verifyFreshRotationReceiptLocked(root,stage,base,head,install,keys);
             if(DIR_TARGET.equals(head.decisionDirection))requireFreshRotationTargetAuth(stage,base,install,keys,password);
@@ -4583,11 +4624,18 @@ public final class KanataDurableTxControl {
             }
             verifyFreshRotationResumeLocked(root,install,stage,head,keys);
             var pinned=new java.util.LinkedHashMap<File,String>();
-            for(String name:new String[]{HEAD_FILE_NAME,INSTALLATION_FILE_NAME,FRESH_RESTORE_STAGE,FRESH_RESTORE_VERIFIED,FRESH_RESTORE_RESUMED,
+            for(String name:new String[]{HEAD_FILE_NAME,INSTALLATION_FILE_NAME,
                     FRESH_ROTATION_STAGE,FRESH_ROTATION_VERIFIED,FRESH_ROTATION_RESUMED,ORDINARY_ACTIVE_REHEARSAL,
                     ORDINARY_WRITER_PREPARATION,ORDINARY_RESUME_INTENT_FILE}){var f=new File(root,name);pinned.put(f,sha256FileHex(f));}
             var other=DIR_TARGET.equals(head.decisionDirection)?stage.previous:stage.target;
-            for(var material:new GenerationRegistration[]{claim.record.previousGeneration,restored.previous,restored.target,other,reg}){
+            var materials=new java.util.ArrayList<>(List.of(claim.record.previousGeneration,other,reg));
+            if(origin.restored!=null){
+                for(String name:new String[]{FRESH_RESTORE_STAGE,FRESH_RESTORE_VERIFIED,FRESH_RESTORE_RESUMED}){
+                    var f=new File(root,name);pinned.put(f,sha256FileHex(f));
+                }
+                materials.add(origin.restored.previous);materials.add(origin.restored.target);
+            }
+            for(var material:materials){
                 for(var f:new File[]{generationEnvelopeFile(root,material.generationId),generationManifestFile(root,material.generationId)})
                     pinned.put(f,sha256FileHex(f));
                 if(!reg.generationId.equals(material.generationId)){var f=generationDbFile(root,material.generationId);pinned.put(f,sha256FileHex(f));}
@@ -8878,26 +8926,26 @@ public final class KanataDurableTxControl {
                         || !(defaultAeadAlias(context) + ORDINARY_REHEARSAL_SUFFIX).equals(installation.aeadKeyAlias)
                         || !OsConstants.S_ISREG(lstatMode(sentinel)) || !legacy.clean)
                     throw new IOException("P7_ORDINARY_REHEARSAL_BINDING_INVALID");
+                if(lstatMode(new File(controlRoot,FRESH_ROTATION_STAGE))!=0||FRESH_ROTATION_KIND.equals(headRecord.kind)){
+                    var original=readOrdinaryResumeClaimLocked(context,controlRoot,installation,kb,false);
+                    var base=freshRotationBaseLocked(controlRoot,installation,kb);
+                    var origin=readFreshRotationSourceLocked(context,controlRoot,installation,base,original,kb);
+                    var staged=readFreshRotationStageLocked(context,controlRoot,installation,base,origin,kb,headRecord);
+                    String rotationReason=freshRotationReason(staged,base,headRecord,installation);
+                    if(FRESH_ROTATION_FINALIZED.equals(rotationReason))
+                        verifyFreshRotationReceiptLocked(controlRoot,staged,base,headRecord,installation,kb);
+                    return new AuthoritativeState(true,true,"BLOCKED_ORDINARY_FIRSTGEN_ROTATION",rotationReason,
+                            installation,headRecord,legacy);
+                }
                 if (lstatMode(new File(controlRoot, FRESH_RESTORE_STAGE)) != 0 || FRESH_RESTORE_KIND.equals(headRecord.kind)) {
                     var original = readOrdinaryResumeClaimLocked(context, controlRoot, installation, kb, false);
                     if (!ordinaryWriterPreparationMatches(context, controlRoot, installation, original.record, original, kb)
                             || !ordinaryActiveRehearsalMatches(context, controlRoot, installation, original.record, original, kb))
                         throw new IOException("P7_FRESH_RESTORE_ORIGINAL_BINDING");
-                    boolean rotation=lstatMode(new File(controlRoot,FRESH_ROTATION_STAGE))!=0;
-                    var restoreHead=rotation?freshRotationBaseLocked(controlRoot,installation,kb):headRecord;
-                    var stage = readFreshRestoreStageLocked(context, controlRoot, installation, original.record, original, kb, restoreHead);
-                    String reason = freshRestoreReason(stage, original.record, restoreHead, installation);
+                    var stage = readFreshRestoreStageLocked(context, controlRoot, installation, original.record, original, kb, headRecord);
+                    String reason = freshRestoreReason(stage, original.record, headRecord, installation);
                     if (FRESH_RESTORE_FINALIZED.equals(reason))
-                        verifyFreshRestoreReceiptLocked(controlRoot, stage, original.record, restoreHead, installation, kb);
-                    if (rotation) {
-                        if(!FRESH_RESTORE_FINALIZED.equals(reason))throw new IOException("P7_FRESH_ROTATION_STATE");
-                        var staged=readFreshRotationStageLocked(context,controlRoot,installation,restoreHead,stage,kb,headRecord);
-                        String rotationReason=freshRotationReason(staged,restoreHead,headRecord,installation);
-                        if(FRESH_ROTATION_FINALIZED.equals(rotationReason))
-                            verifyFreshRotationReceiptLocked(controlRoot,staged,restoreHead,headRecord,installation,kb);
-                        return new AuthoritativeState(true,true,"BLOCKED_ORDINARY_FIRSTGEN_ROTATION",rotationReason,
-                                installation,headRecord,legacy);
-                    }
+                        verifyFreshRestoreReceiptLocked(controlRoot, stage, original.record, headRecord, installation, kb);
                     return new AuthoritativeState(true, true, "BLOCKED_ORDINARY_FIRSTGEN_RESTORE", reason,
                             installation, headRecord, legacy);
                 }
