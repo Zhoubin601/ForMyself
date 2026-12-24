@@ -29,6 +29,7 @@ public final class KanataP7NativeChatPlugin extends Plugin {
     private KanataP7OrdinaryNativeReadHost retiringHost;
     private PluginCall pending;
     private KanataP7OrdinaryRestoreRecoveryHost recovery;
+    private KanataP7OrdinaryRotationCeremonyHost rotation,retiringRotation;
     private volatile long epoch;
     private volatile boolean destroyed;
 
@@ -90,6 +91,9 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                                     KanataDurableTxControl.isActiveOrdinaryConversationRehearsal(main, assets) ? "REHEARSAL_FRESH_READY" : "BLOCKED";
                                 case "P7_ORDINARY_LEGACY_MIGRATION_VETO" ->
                                     KanataDurableTxControl.isActiveMigratedConversationRehearsal(main, assets) ? "REHEARSAL_READY" : "BLOCKED";
+                                case "P7_ORDINARY_FIRSTGEN_ROTATION_STAGED_VETO" -> "REHEARSAL_ROTATION_STAGED";
+                                case "P7_ORDINARY_FIRSTGEN_ROTATION_PREPARED_VETO" -> "REHEARSAL_ROTATION_PREPARED";
+                                case "P7_ORDINARY_FIRSTGEN_ROTATION_DECIDED_VETO" -> "REHEARSAL_ROTATION_DECIDED";
                                 case "P7_MIGRATED_RESTORE_PREPARED_VETO", "P7_ORDINARY_FIRSTGEN_RESTORE_STAGED_VETO", "P7_ORDINARY_FIRSTGEN_RESTORE_PREPARED_VETO" -> "REHEARSAL_RESTORE_PREPARED";
                                 case "P7_MIGRATED_RESTORE_DECIDED_VETO", "P7_ORDINARY_FIRSTGEN_RESTORE_DECIDED_VETO" -> "REHEARSAL_RESTORE_DECIDED";
                                 default -> "BLOCKED";
@@ -127,6 +131,27 @@ public final class KanataP7NativeChatPlugin extends Plugin {
         });
     }
 
+    @PluginMethod public void rotationCeremony(PluginCall call) {
+        MainActivity main=activity();
+        if(main==null){call.reject(DENIED);return;}
+        main.runOnUiThread(()->{
+            if(!current(main)||call.getData().length()!=0||pending!=null||host!=null||recovery!=null||rotation!=null){
+                call.reject(DENIED);return;
+            }
+            long started=++epoch;pending=call;
+            try{
+                var bound=KanataP7OrdinaryRotationCeremonyHost.start(main,signedTestAssets(main),retiringHost,retiringRotation);
+                rotation=bound;
+                bound.result().whenComplete((state,error)->main.runOnUiThread(()->{
+                    if(pending!=call||epoch!=started||rotation!=bound)return;
+                    pending=null;rotation=null;retiringRotation=bound;
+                    if(error!=null||state==null||!current(main))call.reject(DENIED);
+                    else call.resolve(new JSObject().put("state",state));
+                }));
+            }catch(Exception|LinkageError refused){rejectPending(call,started);}
+        });
+    }
+
     @PluginMethod public void adopt(PluginCall call) {
         MainActivity main = activity();
         if (main == null) { call.reject(DENIED); return; }
@@ -137,12 +162,14 @@ public final class KanataP7NativeChatPlugin extends Plugin {
             final long started = ++epoch;
             pending = call;
             var retiring = retiringHost;
+            var retiredRotation=retiringRotation;
             try {
                 preflight.execute(() -> {
                     Context assets;
                     long sqliteEpoch, writerEpoch;
                     try {
                         if (retiring != null) retiring.awaitDrained(60, java.util.concurrent.TimeUnit.SECONDS);
+                        if (retiredRotation != null) retiredRotation.awaitDrained();
                         assets = signedTestAssets(main);
                         if (!KanataDurableTxControl.isFinalizedFreshRotationRehearsal(main,assets)
                                 && !KanataDurableTxControl.isFinalizedFreshRestoreRehearsal(main,assets)
@@ -167,6 +194,7 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                         }
                         try {
                             if (retiringHost == retiring) retiringHost = null;
+                            if (retiringRotation==retiredRotation)retiringRotation=null;
                             host = new KanataP7OrdinaryNativeReadHost(main, assets, true, sqliteEpoch, writerEpoch);
                             var adoption = host.adoptCommandSession();
                             if (adoption == null) { rejectPending(call, started); return; }
@@ -245,6 +273,8 @@ public final class KanataP7NativeChatPlugin extends Plugin {
         var awaiting = pending; pending = null;
         var restore = recovery; recovery = null;
         if (restore != null) restore.close();
+        var rotating=rotation;rotation=null;
+        if(rotating!=null){retiringRotation=rotating;rotating.close();}
         var old = host; host = null;
         if (old != null) { retiringHost = old; old.close(); }
         if (awaiting != null) awaiting.reject(DENIED);

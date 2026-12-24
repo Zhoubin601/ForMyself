@@ -58,7 +58,12 @@ run_fresh_rotation() {
         adb shell am force-stop "$app.test"
         adb shell am force-stop "$app"
         log="$results/publish-$scenario-fresh-rotation-stage-$rotation_cold.txt"
-        klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoredRotationStageAndColdVerification "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRotationCold "$rotation_cold" -e p7FreshRotationDigest "$rotation_digest" -e p7FreshInitialRotation "$initial" -e p7FreshRestoredFullSource "$rotation_source" -e p7FreshRestoredFullReply "$rotation_prior_reply"
+        if [[ "$initial" == true && "$rotation_cold" == false ]]; then
+            klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryFreshInitialRotationNativeCeremony "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshInitialRotation true -e p7FreshRotationPhase STAGE
+            grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryFreshRotationNativeCeremony=STAGE' "$log"
+        else
+            klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoredRotationStageAndColdVerification "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRotationCold "$rotation_cold" -e p7FreshRotationDigest "$rotation_digest" -e p7FreshInitialRotation "$initial" -e p7FreshRestoredFullSource "$rotation_source" -e p7FreshRestoredFullReply "$rotation_prior_reply"
+        fi
         rotation_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationPid=\([0-9][0-9]*\)$/\1/p' "$log")"
         observed_digest="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationDigest=\([0-9a-f]*\)$/\1/p' "$log")"
         observed_head="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationHead=\([0-9a-f]*\)$/\1/p' "$log")"
@@ -81,7 +86,12 @@ run_fresh_rotation() {
         adb shell am force-stop "$app.test"
         adb shell am force-stop "$app"
         log="$results/publish-$scenario-fresh-rotation-phase-$rotation_phase.txt"
-        klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoredRotationDecisionAndColdReadback "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRotationPhase "$rotation_phase" -e p7FreshRotationExpectedHead "$rotation_head" -e p7FreshRotationDigest "$rotation_digest" -e p7FreshRotationDirection "$rotation_direction" -e p7FreshRotationOriginal "$rotation_original" -e p7FreshInitialRotation "$initial" -e p7FreshRestoredFullSource "$rotation_source" -e p7FreshRestoredFullReply "$rotation_prior_reply"
+        if [[ "$initial" == true && "$rotation_phase" != VERIFY && "$rotation_phase" != READ_FINALIZED ]]; then
+            klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryFreshInitialRotationNativeCeremony "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRotationPhase "$rotation_phase" -e p7FreshRotationExpectedHead "$rotation_head" -e p7FreshRotationDigest "$rotation_digest" -e p7FreshRotationDirection "$rotation_direction" -e p7FreshRotationOriginal "$rotation_original" -e p7FreshInitialRotation true
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRotationNativeCeremony=$rotation_phase" "$log"
+        else
+            klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoredRotationDecisionAndColdReadback "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRotationPhase "$rotation_phase" -e p7FreshRotationExpectedHead "$rotation_head" -e p7FreshRotationDigest "$rotation_digest" -e p7FreshRotationDirection "$rotation_direction" -e p7FreshRotationOriginal "$rotation_original" -e p7FreshInitialRotation "$initial" -e p7FreshRestoredFullSource "$rotation_source" -e p7FreshRestoredFullReply "$rotation_prior_reply"
+        fi
         rotation_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationPhasePid=\([0-9][0-9]*\)$/\1/p' "$log")"
         observed_head="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationPhaseHead=\([0-9a-f]*\)$/\1/p' "$log")"
         observed_active="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotationPhaseActive=\(gen-[0-9a-f-]*\)$/\1/p' "$log")"

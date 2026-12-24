@@ -4177,16 +4177,22 @@ public final class KanataDurableTxControl {
 
     static String stageFreshRestoredRotationRehearsal(Context context,Context assets,char[] oldPassword,char[] newPassword,
             long se,long we,java.util.function.BooleanSupplier current) throws Exception {
-        return stageFreshRotationRehearsal(context,assets,oldPassword,newPassword,se,we,current,false);
+        return stageFreshRotationRehearsal(context,assets,oldPassword,newPassword,se,we,current,false,null);
     }
 
     static String stageFreshInitialRotationRehearsal(Context context,Context assets,char[] oldPassword,char[] newPassword,
             long se,long we,java.util.function.BooleanSupplier current) throws Exception {
-        return stageFreshRotationRehearsal(context,assets,oldPassword,newPassword,se,we,current,true);
+        return stageFreshRotationRehearsal(context,assets,oldPassword,newPassword,se,we,current,true,null);
+    }
+
+    static String stageFreshRotationFromNativePrompt(Context context,Context assets,char[] oldPassword,char[] newPassword,
+            long se,long we,java.util.function.BooleanSupplier current,boolean initial,String expectedHead)throws Exception{
+        if(expectedHead==null||!expectedHead.matches("[a-f0-9]{64}"))throw new IOException("P7_FRESH_ROTATION_SOURCE_PIN");
+        return stageFreshRotationRehearsal(context,assets,oldPassword,newPassword,se,we,current,initial,expectedHead);
     }
 
     private static String stageFreshRotationRehearsal(Context context,Context assets,char[] oldPassword,char[] newPassword,
-            long se,long we,java.util.function.BooleanSupplier current,boolean initial) throws Exception {
+            long se,long we,java.util.function.BooleanSupplier current,boolean initial,String expectedHead) throws Exception {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
         if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper() || oldPassword==null || newPassword==null
                 || newPassword.length<4 || newPassword.length>1024 || Arrays.equals(oldPassword,newPassword))
@@ -4197,7 +4203,8 @@ public final class KanataDurableTxControl {
             requireFreshRestoreFence(root,lock,se,we,current);
             var state=probeLocked(context,root,keys,FaultInjector.NONE);
             String sourceReason=initial?ORDINARY_ACTIVE_REASON:FRESH_RESTORE_FINALIZED;
-            if(!sourceReason.equals(state.reasonCode) || state.headRecord==null || state.installation==null)
+            if(!sourceReason.equals(state.reasonCode) || state.headRecord==null || state.installation==null
+                    ||(expectedHead!=null&&!expectedHead.equals(state.headRecord.recordDigest)))
                 throw new IOException("P7_FRESH_ROTATION_STATE");
             var head=state.headRecord;var install=state.installation;
             var claim=readOrdinaryResumeClaimLocked(context,root,install,keys,false);
@@ -4346,6 +4353,21 @@ public final class KanataDurableTxControl {
         var body=verifyAuthenticatedEnvelopeBytes(readBoundedFile(marker,MAX_CONTROL_FILE_BYTES),keys,FaultInjector.NONE,
                 install.hmacKeyAlias,install.installationId,FRESH_ROTATION_STAGE);
         return readImmutableRestorePredecessor(root,install,keys,body.getString("head"));
+    }
+
+    static String freshRotationStageDigest(Context context,Context assets,String expectedHead)throws Exception{
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        var root=defaultControlRoot(context).getCanonicalFile();var keys=AndroidKeyStoreBackend.INSTANCE;
+        try(var lock=acquireExistingControlLock(root)){
+            var state=probeLocked(context,root,keys,FaultInjector.NONE);
+            if(!state.blocked||state.headRecord==null||state.installation==null||!state.headRecord.recordDigest.equals(expectedHead)
+                    ||!List.of(FRESH_ROTATION_STAGED,FRESH_ROTATION_PREPARED,FRESH_ROTATION_DECIDED).contains(state.reasonCode))
+                throw new IOException("P7_FRESH_ROTATION_STATE");
+            var claim=readOrdinaryResumeClaimLocked(context,root,state.installation,keys,false);
+            var base=freshRotationBaseLocked(root,state.installation,keys);
+            var origin=readFreshRotationSourceLocked(context,root,state.installation,base,claim,keys);
+            return readFreshRotationStageLocked(context,root,state.installation,base,origin,keys,state.headRecord).digest;
+        }
     }
 
     private static String freshRotationTxn(FreshRotationStage stage){return "txn-firstgen-rotation-"+stage.digest.substring(0,32);}

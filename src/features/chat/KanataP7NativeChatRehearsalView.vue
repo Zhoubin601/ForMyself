@@ -25,6 +25,8 @@ const ready = ref(false)
 const freshLimited = ref(false)
 const freshRestoredLimited = ref(false)
 const recoveryState = ref('')
+const rotationState = ref('')
+const rotationReady = ref(false)
 const unlocked = ref(false)
 const busy = ref(false)
 const status = ref('正在确认本地数据库…')
@@ -66,6 +68,8 @@ function clearData() {
   freshRestoredLimited.value = false
   portableImportReady.value = false
   recoveryState.value = ''
+  rotationState.value = ''
+  rotationReady.value = false
   busy.value = false
   worlds.value = []
   conversations.value = []
@@ -101,10 +105,15 @@ async function probe() {
     freshRestoredLimited.value = ['REHEARSAL_FRESH_RESTORED_READY', 'REHEARSAL_FRESH_ROTATED_READY'].includes(state)
     ready.value = state === 'REHEARSAL_READY' || freshLimited.value || freshRestoredLimited.value
     recoveryState.value = ['REHEARSAL_RESTORE_PREPARED', 'REHEARSAL_RESTORE_DECIDED'].includes(state) ? state : ''
+    rotationReady.value = ['REHEARSAL_FRESH_READY', 'REHEARSAL_FRESH_RESTORED_READY'].includes(state)
+    rotationState.value = ['REHEARSAL_ROTATION_STAGED', 'REHEARSAL_ROTATION_PREPARED', 'REHEARSAL_ROTATION_DECIDED'].includes(state) ? state : ''
     status.value = state === 'REHEARSAL_FRESH_ROTATED_READY' ? '改密后的原生会话：请使用当前有效密码解锁。'
       : freshRestoredLimited.value ? '恢复后的原生会话：请通过 Android 原生窗口解锁，目前验收读取、保存、回复和备份。'
       : freshLimited.value ? '首次建库会话：请通过 Android 原生窗口解锁，目前验收读取、保存、原生回复与离线完整上下文。'
       : ready.value ? '请通过 Android 原生窗口解锁本地会话。'
+      : rotationState.value === 'REHEARSAL_ROTATION_STAGED' ? '新密码候选已封存，尚未改变当前密码。'
+      : rotationState.value === 'REHEARSAL_ROTATION_PREPARED' ? '改密准备完成，请原生确认生效或回退。'
+      : rotationState.value === 'REHEARSAL_ROTATION_DECIDED' ? '改密方向已保存，请验证选定密码并完成。'
       : recoveryState.value === 'REHEARSAL_RESTORE_PREPARED' ? '已发现待处理的恢复，必须通过原生确认。'
         : recoveryState.value === 'REHEARSAL_RESTORE_DECIDED' ? '恢复决策已保存，请验证并完成恢复。'
           : '本地数据库暂不可用，不会使用旧存储。' 
@@ -214,6 +223,23 @@ async function resolveRestore() {
     await bridge.restoreRecovery({})
   } catch {
     // A decision may already be durable; do not offer an old direction or retry.
+  } finally {
+    if (!disposed && foreground.value && ticket === epoch) {
+      busy.value = false
+      await probe()
+    }
+  }
+}
+
+async function rotatePassword() {
+  if ((!rotationReady.value && !rotationState.value) || unlocked.value || busy.value || portableBusy.value || disposed || !foreground.value) return
+  const ticket = ++epoch
+  busy.value = true
+  try {
+    await revocation
+    await bridge.rotationCeremony({})
+  } catch {
+    // Do not repeat a phase or infer success from a dropped dialog response.
   } finally {
     if (!disposed && foreground.value && ticket === epoch) {
       busy.value = false
@@ -464,8 +490,10 @@ onBeforeUnmount(() => {
     <p v-if="uncertain" role="alert">上次保存结果未确认，请先核对会话记录，勿重复提交。</p>
     <template v-if="!unlocked">
       <button v-if="recoveryState" data-test="p7-native-restore-recover" :disabled="busy || portableBusy || !foreground" @click="resolveRestore">恢复处理</button>
+      <button v-else-if="rotationState" data-test="p7-native-rotation" :disabled="busy || portableBusy || !foreground" @click="rotatePassword">继续原生改密</button>
       <button v-else-if="!ready" data-test="p7-native-chat-probe" :disabled="busy || portableBusy || !foreground" @click="retryProbe">重试检查</button>
       <button v-else data-test="p7-native-chat-unlock" :disabled="busy || portableBusy" @click="unlock">原生密码解锁</button>
+      <button v-if="rotationReady && ready" data-test="p7-native-rotation" :disabled="busy || portableBusy || !foreground" @click="rotatePassword">修改主密码（验收）</button>
       <button v-if="portableAvailable && ready" data-test="p7-native-backup-export" :disabled="busy || portableBusy"
         @click="exportBackup">导出备份（验收）</button>
       <button v-if="portableImportReady && ready" data-test="p7-native-backup-import" :disabled="busy || portableBusy"

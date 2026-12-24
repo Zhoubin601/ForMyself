@@ -295,6 +295,112 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         instr.sendStatus(0,marker);
     }
 
+    // Exercise the actual native password prompts and native direction buttons.
+    // Every phase is started from an independent process by the disposable runner.
+    @Test public void ordinaryFreshInitialRotationNativeCeremony() throws Exception {
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        assertEquals("true",args.getString("p7FreshInitialRotation"));
+        String phase=args.getString("p7FreshRotationPhase","STAGE");
+        boolean target="target".equals(args.getString("p7FreshRotationDirection","target"));
+        String old="Synthetic-P7-ordinary-stage-4681",next="原生改密🙂-fixture-only";
+        var root=KanataDurableTxControl.defaultControlRoot(context);assertRotatedOrigin(root,true);
+        var before=KanataDurableTxControl.probe(context,root,null,null);
+        String expectedBefore=switch(phase){
+            case "STAGE" -> "P7_ORDINARY_ACTIVE_REHEARSAL_VETO";
+            case "PREPARE" -> "P7_ORDINARY_FIRSTGEN_ROTATION_STAGED_VETO";
+            case "DECIDE_TARGET","DECIDE_PREVIOUS" -> "P7_ORDINARY_FIRSTGEN_ROTATION_PREPARED_VETO";
+            case "FINALIZE" -> "P7_ORDINARY_FIRSTGEN_ROTATION_DECIDED_VETO";
+            default -> throw new AssertionError(phase);
+        };
+        assertEquals(expectedBefore,before.reasonCode);
+        String original="STAGE".equals(phase)?before.headRecord.activeGenerationId:args.getString("p7FreshRotationOriginal");
+        var originalFile=KanataDurableTxControl.generationDbFile(root,original);
+        String originalHash=KanataDurableTxControl.sha256FileHex(originalFile);
+        if(!"STAGE".equals(phase))assertEquals(args.getString("p7FreshRotationExpectedHead"),before.headRecord.recordDigest);
+        // Native accepts no renderer credentials, decisions or HEAD pins.
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            waitDom(ui,control("p7-native-rotation")+"&&!"+control("p7-native-rotation")+".disabled");
+            assertEquals("true",eval(ui,"document.querySelector('input[type=password]')===null"));
+            launch(ui,"rotationCeremony",new JSONObject().put("direction","target"));
+            assertFalse(result(ui).getBoolean("ok"));
+            clickControl(ui,"p7-native-rotation");
+            if("STAGE".equals(phase)){
+                enterDialog(old);enterDialog(next);enterDialog("mismatched-confirmation");
+            }else if("PREPARE".equals(phase)){
+                enterDialog(old);enterDialog("wrong-fixture-password");
+            }else if(phase.startsWith("DECIDE_")){
+                clickRotationChoice("稍后");
+            }else enterDialog(target?old:next);
+            waitDom(ui,control("p7-native-rotation")+"&&!"+control("p7-native-rotation")+".disabled");
+            var refused=KanataDurableTxControl.probe(context,root,null,null);
+            assertEquals(before.headRecord.recordDigest,refused.headRecord.recordDigest);
+            assertEquals(expectedBefore,refused.reasonCode);
+            assertEquals(originalHash,KanataDurableTxControl.sha256FileHex(originalFile));
+
+            clickControl(ui,"p7-native-rotation");
+            switch(phase){
+                case "STAGE" -> {enterDialog(old);enterDialog(next);enterDialog(next);}
+                case "PREPARE" -> {enterDialog(old);enterDialog(next);}
+                case "DECIDE_TARGET" -> {assertTrue(target);clickRotationChoice("启用新密码");enterDialog(old);enterDialog(next);}
+                case "DECIDE_PREVIOUS" -> {assertFalse(target);clickRotationChoice("保留旧密码");enterDialog(old);}
+                case "FINALIZE" -> enterDialog(target?next:old);
+                default -> throw new AssertionError(phase);
+            }
+            String expectedText=switch(phase){
+                case "STAGE" -> "新密码候选已封存";
+                case "PREPARE" -> "改密准备完成";
+                case "DECIDE_TARGET","DECIDE_PREVIOUS" -> "改密方向已保存";
+                case "FINALIZE" -> "改密后的原生会话";
+                default -> throw new AssertionError(phase);
+            };
+            waitDom(ui,"Array.from(document.querySelectorAll('[role=status]')).some(el=>el.textContent.includes("+JSONObject.quote(expectedText)+"))");
+            assertEquals("true",eval(ui,"document.querySelector('input[type=password]')===null"));
+        }
+        var after=KanataDurableTxControl.probe(context,root,null,null);assertRotatedOrigin(root,true);
+        assertEquals(originalHash,KanataDurableTxControl.sha256FileHex(originalFile));
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var marker=new android.os.Bundle();
+        marker.putString("ordinaryFreshRotationInitial","true");
+        marker.putString("ordinaryFreshRotationNativeCeremony",phase);
+        if("STAGE".equals(phase)){
+            assertEquals("P7_ORDINARY_FIRSTGEN_ROTATION_STAGED_VETO",after.reasonCode);
+            assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
+            marker.putString("ordinaryFreshRotationPid",String.valueOf(Process.myPid()));
+            marker.putString("ordinaryFreshRotationCold","false");
+            marker.putString("ordinaryFreshRotationDigest",KanataDurableTxControl.freshRotationStageDigest(context,assets,after.headRecord.recordDigest));
+            marker.putString("ordinaryFreshRotationHead",after.headRecord.recordDigest);
+            marker.putString("ordinaryFreshRotationOriginal",original);
+        }else{
+            switch(phase){
+                case "PREPARE" -> {assertEquals("PREPARED",after.headRecord.state);assertEquals(original,after.headRecord.activeGenerationId);}
+                case "DECIDE_TARGET","DECIDE_PREVIOUS" -> assertEquals("DECISION",after.headRecord.state);
+                case "FINALIZE" -> assertEquals("FINALIZED",after.headRecord.state);
+                default -> throw new AssertionError(phase);
+            }
+            if(!"PREPARE".equals(phase))assertEquals(target?KanataDurableTxControl.DIR_TARGET:KanataDurableTxControl.DIR_PREVIOUS,after.headRecord.decisionDirection);
+            marker.putString("ordinaryFreshRotationPhasePid",String.valueOf(Process.myPid()));
+            marker.putString("ordinaryFreshRotationPhase",phase);
+            marker.putString("ordinaryFreshRotationPhaseHead",after.headRecord.recordDigest);
+            marker.putString("ordinaryFreshRotationPhaseActive",after.headRecord.activeGenerationId);
+        }
+        instr.sendStatus(0,marker);
+    }
+
+    private static void clickRotationChoice(String label)throws Exception{
+        long deadline=android.os.SystemClock.elapsedRealtime()+30_000;
+        for(;;){
+            try{onView(withText(label)).inRoot(isDialog()).perform(click());return;}
+            catch(RuntimeException|AssertionError notYet){
+                if(android.os.SystemClock.elapsedRealtime()>=deadline)throw notYet;
+                Thread.sleep(150);
+            }
+        }
+    }
+
     @Test public void ordinaryFreshRotatedUiColdRoundTrip() throws Exception {
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();
