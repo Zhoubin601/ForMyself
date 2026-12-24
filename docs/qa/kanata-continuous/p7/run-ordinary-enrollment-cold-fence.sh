@@ -231,7 +231,40 @@ for scenario in normal pre-head-interrupt; do
                 fresh_stage_digest="$observed_stage"
                 fresh_stage_head="$observed_head"
             fi
+            observed_original="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreStageOriginalGen=\(gen-[0-9a-f-]*\)$/\1/p' "$log")"
+            observed_hash="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreStageOriginalHash=\([0-9a-f]*\)$/\1/p' "$log")"
+            [[ "$observed_original" =~ ^gen-[0-9a-f-]{36}$ && "$observed_hash" =~ ^[0-9a-f]{64}$ ]]
+            if [[ "$fresh_stage_cold" == true ]]; then
+                [[ "$fresh_original" == "$observed_original" && "$fresh_original_hash" == "$observed_hash" ]]
+            else
+                fresh_original="$observed_original"
+                fresh_original_hash="$observed_hash"
+            fi
             previous_pid="$stage_pid"
+        done
+        fresh_decision_head="$fresh_stage_head"
+        fresh_selected=""
+        for fresh_phase in PREPARE DECIDE_TARGET VERIFY FINALIZE READ_FINALIZED; do
+            adb shell am force-stop "$app.test"
+            adb shell am force-stop "$app"
+            log="$results/publish-$scenario-fresh-restore-$fresh_phase.txt"
+            klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoreDecisionAndColdReadback "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRestorePhase "$fresh_phase" -e p7FreshRestoreDirection target -e p7FreshRestoreExpectedHead "$fresh_decision_head" -e p7FreshRestoreStageDigest "$fresh_stage_digest" -e p7FreshRestoreOriginalGen "$fresh_original" -e p7FreshRestoreOriginalHash "$fresh_original_hash" -e p7FreshFullSourceId "$fresh_full_source" -e p7FreshFullReplyId "$fresh_full_reply" -e p7FreshSyntheticUiSourceId "$fresh_synthetic_source" -e p7FreshSyntheticUiReplyId "$fresh_synthetic_reply"
+            decision_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreDecisionPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+            decision_head="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreDecisionHead=\([0-9a-f]*\)$/\1/p' "$log")"
+            selected="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreDecisionActive=\(gen-[0-9a-f-]*\)$/\1/p' "$log")"
+            [[ "$decision_pid" =~ ^[1-9][0-9]*$ && "$decision_pid" != "$previous_pid" && "$decision_head" =~ ^[0-9a-f]{64}$ && "$selected" =~ ^gen-[0-9a-f-]{36}$ ]]
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRestoreDecisionPhase=$fresh_phase" "$log"
+            if [[ "$fresh_phase" == PREPARE ]]; then
+                [[ "$selected" == "$fresh_original" && "$decision_head" != "$fresh_decision_head" ]]
+            elif [[ "$fresh_phase" == DECIDE_TARGET ]]; then
+                [[ "$selected" != "$fresh_original" && "$decision_head" != "$fresh_decision_head" ]]
+                fresh_selected="$selected"
+            else
+                [[ "$selected" == "$fresh_selected" ]]
+                if [[ "$fresh_phase" == FINALIZE ]]; then [[ "$decision_head" != "$fresh_decision_head" ]]; else [[ "$decision_head" == "$fresh_decision_head" ]]; fi
+            fi
+            fresh_decision_head="$decision_head"
+            previous_pid="$decision_pid"
         done
     fi
 done
