@@ -3285,6 +3285,20 @@ public final class KanataDurableTxControl {
                 && state.headRecord.recordDigest.equals(current.headRecord.recordDigest);
     }
 
+    static boolean isFreshRotatedBackupRehearsal(Context context,Context assets,AuthoritativeState state)throws Exception{
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        if(state==null||!state.blocked||state.headRecord==null||!FRESH_ROTATION_FINALIZED.equals(state.reasonCode))return false;
+        var now=probe(context,defaultControlRoot(context),null,null);
+        return now.blocked&&FRESH_ROTATION_FINALIZED.equals(now.reasonCode)&&now.headRecord!=null
+                &&state.headRecord.recordDigest.equals(now.headRecord.recordDigest);
+    }
+
+    static boolean isFinalizedFreshRotationRehearsal(Context context,Context assets)throws Exception{
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        var state=probe(context,defaultControlRoot(context),null,null);
+        return state.blocked&&state.headRecord!=null&&FRESH_ROTATION_FINALIZED.equals(state.reasonCode);
+    }
+
     static boolean isFreshRestoredBackupRehearsal(Context context,Context assets,AuthoritativeState state)throws Exception{
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
         if(state==null||!state.blocked||state.headRecord==null||!FRESH_RESTORE_FINALIZED.equals(state.reasonCode))return false;
@@ -3298,6 +3312,7 @@ public final class KanataDurableTxControl {
         if (state == null || !state.blocked || state.headRecord == null) return false;
         return isOrdinaryActiveBackupRehearsal(context, assets, state)
                 || isFreshRestoredBackupRehearsal(context,assets,state)
+                || isFreshRotatedBackupRehearsal(context,assets,state)
                 || MIGRATED_ROTATION_FINALIZED_REASON.equals(state.reasonCode)
                 || MIGRATED_RESTORE_FINALIZED.equals(state.reasonCode)
                 || (LEGACY_MIGRATION_REASON.equals(state.reasonCode)
@@ -3311,6 +3326,7 @@ public final class KanataDurableTxControl {
         if (!isPortableBackupRehearsal(context, assets, state)) return null;
         return switch (state.reasonCode) {
             case ORDINARY_ACTIVE_REASON -> openOrdinaryActiveConversationSession(context, assets, password, sqliteEpoch, writerEpoch, current);
+            case FRESH_ROTATION_FINALIZED -> openFreshRotatedConversationSession(context,assets,password,sqliteEpoch,writerEpoch,current,state.headRecord.recordDigest,null);
             case FRESH_RESTORE_FINALIZED -> openFreshRestoredConversationSession(context,assets,password,sqliteEpoch,writerEpoch,current,state.headRecord.recordDigest,null);
             case LEGACY_MIGRATION_REASON -> openMigratedConversationSession(context, assets, password, sqliteEpoch, writerEpoch, current);
             case MIGRATED_ROTATION_FINALIZED_REASON -> openRotatedConversationSession(context, assets, password, sqliteEpoch, writerEpoch, current);

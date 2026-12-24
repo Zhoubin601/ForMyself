@@ -435,6 +435,46 @@ for scenario in "${fresh_scenarios[@]}"; do
             rotation_reply="$observed_reply"
             previous_pid="$rotation_pid"
         done
+        rotated_ui_message=none
+        for ui_cold in false true; do
+            adb shell am force-stop "$app.test"
+            adb shell am force-stop "$app"
+            log="$results/publish-$scenario-fresh-rotated-ui-$ui_cold.txt"
+            klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryFreshRotatedUiColdRoundTrip "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRotatedUiCold "$ui_cold" -e p7FreshRotationExpectedHead "$rotation_head" -e p7FreshRotationDirection "$rotation_direction" -e p7FreshRotationSelected "$rotation_selected" -e p7FreshRotationOriginal "$rotation_original" -e p7FreshRotationResumeMessage "$rotation_message" -e p7FreshRotationResumeReply "$rotation_reply" -e p7FreshRotatedUiMessageId "$rotated_ui_message"
+            ui_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotatedUiPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+            observed_message="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRotatedUiMessage=\([0-9a-f-]*\)$/\1/p' "$log")"
+            [[ "$ui_pid" =~ ^[1-9][0-9]*$ && "$ui_pid" != "$previous_pid" && "$observed_message" =~ ^[0-9a-f-]{36}$ ]]
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRotatedUiCold=$ui_cold" "$log"
+            if [[ "$ui_cold" == true ]]; then [[ "$rotated_ui_message" == "$observed_message" ]]; fi
+            rotated_ui_message="$observed_message"
+            previous_pid="$ui_pid"
+        done
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        log="$results/publish-$scenario-fresh-rotated-backup-ui.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryPortableSettingsUiTest run_case exportsFirstGenerationFromActualSettingsUi "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRotatedBackup true -e p7FreshRotationDirection "$rotation_direction"
+        export_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshBackupPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+        rotated_filename="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshExportFilename=\(p7-ordinary-backup-[0-9a-f-]*\.kpb1\)$/\1/p' "$log")"
+        rotated_refused="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRefusedFilename=\(p7-ordinary-backup-[0-9a-f-]*\.kpb1\)$/\1/p' "$log")"
+        [[ "$export_pid" =~ ^[1-9][0-9]*$ && "$export_pid" != "$previous_pid" && "$rotated_filename" =~ ^p7-ordinary-backup-[0-9a-f-]{36}\.kpb1$ && "$rotated_refused" =~ ^p7-ordinary-backup-[0-9a-f-]{36}\.kpb1$ && "$rotated_filename" != "$rotated_refused" && "$rotated_filename" != "$filename" ]]
+        grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryFreshRotatedBackupUi=true' "$log"
+        [[ "$(adb shell stat -c %s "/sdcard/Download/$rotated_refused" | tr -d '\r')" == 0 ]]
+        exported="$(mktemp)"
+        trap 'rm -f "$exported"' EXIT
+        adb pull "/sdcard/Download/$rotated_filename" "$exported"
+        [[ -s "$exported" ]]
+        rotated_export_hash="$(sha256sum "$exported" | cut -d' ' -f1)"
+        [[ "$rotated_export_hash" =~ ^[0-9a-f]{64}$ ]]
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        adb shell -T "run-as $app sh -c 'umask 077; mkdir -p cache; cat > cache/p7-fresh-rotated-export.kpb1'" < "$exported"
+        rm -f "$exported"
+        trap - EXIT
+        log="$results/publish-$scenario-fresh-rotated-backup-cold.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryPortableSettingsUiTest run_case firstGenerationSettingsExportColdSemanticReadback "$log" -e p7PriorFixturePid "$export_pid" -e p7FreshRotatedBackup true -e p7FreshRotationDirection "$rotation_direction" -e p7ExportedSha "$rotated_export_hash" -e p7FreshSyntheticUiSourceId "$fresh_synthetic_source" -e p7FreshSyntheticUiReplyId "$fresh_synthetic_reply" -e p7FreshRestoredFullSource "$restored_full_source" -e p7FreshRestoredFullReply "$restored_full_reply" -e p7FreshRotationResumeMessage "$rotation_message" -e p7FreshRotationResumeReply "$rotation_reply" -e p7FreshRotatedUiMessageId "$rotated_ui_message"
+        rotated_backup_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshBackupColdPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+        [[ "$rotated_backup_pid" =~ ^[1-9][0-9]*$ && "$rotated_backup_pid" != "$export_pid" ]]
+        grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryFreshRotatedBackupColdVerified=true' "$log"
     fi
 done
 

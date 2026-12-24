@@ -98,7 +98,10 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                         try {
                             if (live.get()) {
                                 if (commandMode) {
-                                    if (KanataDurableTxControl.isFinalizedFreshRestoreRehearsal(context,testAssets))
+                                    if (KanataDurableTxControl.isFinalizedFreshRotationRehearsal(context,testAssets))
+                                        freshRestoredSession=KanataDurableTxControl.openFreshRotatedConversationSession(
+                                                context,testAssets,owned,sqliteEpoch,writerEpoch,this::workerCurrent,null,null);
+                                    else if (KanataDurableTxControl.isFinalizedFreshRestoreRehearsal(context,testAssets))
                                         freshRestoredSession=KanataDurableTxControl.openFreshRestoredConversationSession(
                                                 context,testAssets,owned,sqliteEpoch,writerEpoch,this::workerCurrent);
                                     else if (KanataDurableTxControl.isFinalizedMigratedRestoreRehearsal(context, testAssets))

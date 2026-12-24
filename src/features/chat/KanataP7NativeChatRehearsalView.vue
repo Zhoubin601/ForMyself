@@ -98,10 +98,11 @@ async function probe() {
     if (!current()) return
     const state = reply && Object.keys(reply).length === 1 ? reply.state : 'BLOCKED'
     freshLimited.value = state === 'REHEARSAL_FRESH_READY'
-    freshRestoredLimited.value = state === 'REHEARSAL_FRESH_RESTORED_READY'
+    freshRestoredLimited.value = ['REHEARSAL_FRESH_RESTORED_READY', 'REHEARSAL_FRESH_ROTATED_READY'].includes(state)
     ready.value = state === 'REHEARSAL_READY' || freshLimited.value || freshRestoredLimited.value
     recoveryState.value = ['REHEARSAL_RESTORE_PREPARED', 'REHEARSAL_RESTORE_DECIDED'].includes(state) ? state : ''
-    status.value = freshRestoredLimited.value ? '恢复后的原生会话：请通过 Android 原生窗口解锁，目前验收读取、保存、回复和备份。'
+    status.value = state === 'REHEARSAL_FRESH_ROTATED_READY' ? '改密后的原生会话：请使用当前有效密码解锁。'
+      : freshRestoredLimited.value ? '恢复后的原生会话：请通过 Android 原生窗口解锁，目前验收读取、保存、回复和备份。'
       : freshLimited.value ? '首次建库会话：请通过 Android 原生窗口解锁，目前验收读取、保存、原生回复与离线完整上下文。'
       : ready.value ? '请通过 Android 原生窗口解锁本地会话。'
       : recoveryState.value === 'REHEARSAL_RESTORE_PREPARED' ? '已发现待处理的恢复，必须通过原生确认。'

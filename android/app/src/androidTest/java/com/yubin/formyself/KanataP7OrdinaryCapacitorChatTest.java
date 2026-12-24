@@ -295,6 +295,83 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         instr.sendStatus(0,marker);
     }
 
+    @Test public void ordinaryFreshRotatedUiColdRoundTrip() throws Exception {
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,instr.getContext());
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean cold="true".equals(args.getString("p7FreshRotatedUiCold"));
+        var root=KanataDurableTxControl.defaultControlRoot(context);
+        var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_FIRSTGEN_ROTATION_FINALIZED_VETO",before.reasonCode);
+        assertEquals(args.getString("p7FreshRotationExpectedHead"),before.headRecord.recordDigest);
+        assertEquals(args.getString("p7FreshRotationSelected"),before.headRecord.activeGenerationId);
+        assertEquals(args.getString("p7FreshRotationDirection"),before.headRecord.decisionDirection);
+        boolean target=KanataDurableTxControl.DIR_TARGET.equals(before.headRecord.decisionDirection);
+        var source=KanataDurableTxControl.generationDbFile(root,args.getString("p7FreshRotationOriginal"));
+        var other=KanataDurableTxControl.generationDbFile(root,target?before.headRecord.previousGeneration.generationId:before.headRecord.targetGeneration.generationId);
+        String originalHash=KanataDurableTxControl.sha256FileHex(source),otherHash=KanataDurableTxControl.sha256FileHex(other);
+        JSONObject fixture;
+        try(var in=instr.getContext().getAssets().open("kanata-p7-send-fixture.json")){
+            fixture=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+        }
+        String world=fixture.getString("worldId"),conversation=fixture.getString("conversationId");
+        String text="Fresh rotated native UI message",master=target?"原生改密🙂-fixture-only":"Synthetic-P7-ordinary-stage-4681",id;
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            waitDom(ui,control("p7-native-chat-unlock"));
+            assertEquals("true",eval(ui,"document.querySelector('input[type=password]')===null"));
+            assertEquals("true",eval(ui,"Boolean("+control("p7-native-backup-export")+")"));
+            clickControl(ui,"p7-native-chat-unlock");
+            enterDialog(target?"Synthetic-P7-ordinary-stage-4681":"原生改密🙂-fixture-only");
+            waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            assertEquals("false",eval(ui,"Boolean("+control("p7-native-world")+")"));
+            clickControl(ui,"p7-native-chat-unlock");
+            enterDialog(master);
+            choose(ui,"p7-native-world",world);
+            choose(ui,"p7-native-conversation",conversation);
+            waitDom(ui,control("p7-native-draft")+"&&!"+control("p7-native-draft")+".disabled");
+            waitDom(ui,uiRowsWith("Fresh rotated native write")+".length===1");
+            assertEquals(args.getString("p7FreshRotationResumeMessage"),uiRowId(ui,uiRowsWith("Fresh rotated native write")+"[0]"));
+            assertEquals("true",eval(ui,"Boolean("+control("p7-native-full-reply")+")"));
+            assertEquals("true",eval(ui,"Boolean("+control("p7-native-synthetic-reply")+")"));
+            String post=args.getString("p7FreshRotationResumeReply");
+            assertEquals("true",eval(ui,"Array.from(document.querySelectorAll('[data-test=p7-native-messages] [data-id]')).some(el=>el.dataset.id==="+JSONObject.quote(post)+")"));
+            String rows=uiRowsWith(text);
+            if(!cold){
+                assertEquals("0",eval(ui,rows+".length"));
+                eval(ui,"(function(){const el="+control("p7-native-draft")+";el.value="+JSONObject.quote(text)
+                        +";el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                clickControl(ui,"p7-native-save");
+            }
+            waitDom(ui,rows+".length===1");
+            id=uiRowId(ui,rows+"[0]");
+            assertTrue(id.matches("[0-9a-f-]{36}"));
+            if(cold)assertEquals(args.getString("p7FreshRotatedUiMessageId"),id);
+            ui.moveToState(Lifecycle.State.STARTED);
+            ui.moveToState(Lifecycle.State.RESUMED);
+            waitDom(ui,"!"+control("p7-native-messages"));
+            waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            clickControl(ui,"p7-native-chat-unlock");
+            enterDialog(master);
+            choose(ui,"p7-native-world",world);
+            choose(ui,"p7-native-conversation",conversation);
+            waitDom(ui,rows+".length===1");
+            assertEquals(id,uiRowId(ui,rows+"[0]"));
+        }
+        var after=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
+        assertEquals(originalHash,KanataDurableTxControl.sha256FileHex(source));
+        assertEquals(otherHash,KanataDurableTxControl.sha256FileHex(other));
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var marker=new android.os.Bundle();
+        marker.putString("ordinaryFreshRotatedUiPid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryFreshRotatedUiMessage",id);
+        marker.putString("ordinaryFreshRotatedUiCold",String.valueOf(cold));
+        marker.putString("ordinaryFreshRotatedUiDirection",before.headRecord.decisionDirection);
+        instr.sendStatus(0,marker);
+    }
+
     @Test public void ordinaryFreshRestoredReplyUiRoundTrip() throws Exception {
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
