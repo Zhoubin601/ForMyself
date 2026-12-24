@@ -255,14 +255,46 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
             }
             var source = KanataDurableTxControl.generationDbFile(root, before.headRecord.activeGenerationId);
             String hash = KanataDurableTxControl.sha256FileHex(source);
-            var prepared = KanataP7OrdinarySafFixtureDriver.importViaSettings(context,
-                    args.getString("p7ExportedFilename"), BACKUP_PASSWORD, master);
-            assertEquals(KanataDurableTxControl.STATE_PREPARED, prepared.state);
-            assertEquals(KanataDurableTxControl.DIR_NONE, prepared.decisionDirection);
+            boolean preHead = "true".equals(args.getString("p7RestorePreHead"));
+            KanataDurableTxControl.ControlRecord prepared;
+            if (preHead) {
+                // Deliberate interruption of the shared native staging path,
+                // using the exact document previously exported and cold-decoded.
+                // This is not a simulated Settings OPEN callback.
+                var backup = new java.io.File(context.getCacheDir(), "p7-before-rotation-export.kpb1");
+                String expected = args.getString("p7ExportedSha");
+                assertEquals(expected, KanataDurableTxControl.sha256FileHex(backup));
+                var work = new java.io.File(context.getNoBackupFilesDir(), "p7-original-restore-interrupt-work");
+                assertTrue(work.mkdir());
+                var backupPassword = BACKUP_PASSWORD.toCharArray();
+                try {
+                    var catalog = KanataM6PortableCatalog.load(assets);
+                    prepared = KanataDurableTxControl.prepareMigratedRestoreRehearsal(context, assets,
+                            master, epochs[0], epochs[1], () -> true, new java.io.FileInputStream(backup),
+                            backup.length(), expected, (input, target, raw) -> {
+                                var decoded = KanataM6SchemeCImporter.importBorrowedCredentialToIsolatedTarget(
+                                        input, backupPassword, catalog, work, target, raw,
+                                        new java.util.concurrent.atomic.AtomicBoolean(false));
+                                assertEquals(50, decoded.footerVerifiers.size());
+                                return decoded.transcriptHex;
+                            }, true, before.headRecord.recordDigest);
+                } finally { java.util.Arrays.fill(backupPassword, '\0'); }
+                assertEquals(before.headRecord.recordDigest, prepared.recordDigest);
+                var pending = KanataDurableTxControl.probe(context, root, null, null);
+                assertEquals("P7_MIGRATED_RESTORE_PREPARED_VETO", pending.reasonCode);
+                assertEquals(before.headRecord.recordDigest, pending.headRecord.recordDigest);
+                assertNull(KanataDurableTxControl.openRestoredConversationSession(context, assets,
+                        master, epochs[0], epochs[1], () -> true));
+            } else {
+                prepared = KanataP7OrdinarySafFixtureDriver.importViaSettings(context,
+                        args.getString("p7ExportedFilename"), BACKUP_PASSWORD, master);
+                assertEquals(KanataDurableTxControl.STATE_PREPARED, prepared.state);
+                assertEquals(KanataDurableTxControl.DIR_NONE, prepared.decisionDirection);
+            }
             assertEquals(before.headRecord.activeGenerationId, prepared.activeGenerationId);
             assertEquals(hash, KanataDurableTxControl.sha256FileHex(source));
             var proof = new org.json.JSONObject().put("source", before.headRecord.activeGenerationId)
-                    .put("hash", hash).put("prepared", prepared.recordDigest);
+                    .put("hash", hash).put("prepared", prepared.recordDigest).put("preHead", preHead);
             try (var out = new java.io.FileOutputStream(new java.io.File(context.getNoBackupFilesDir(), "p7-before-rotation-restore-test.json"))) {
                 out.write(proof.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)); out.getFD().sync();
             }
@@ -270,6 +302,8 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
         } finally { java.util.Arrays.fill(master, '\0'); }
         var marker = new android.os.Bundle();
         marker.putString("ordinaryBeforeRotationRestorePreparedPid", String.valueOf(Process.myPid()));
+        if ("true".equals(args.getString("p7RestorePreHead")))
+            marker.putString("ordinaryBeforeRotationRestorePreHeadUnchanged", "true");
         instr.sendStatus(0, marker);
     }
 
@@ -302,6 +336,25 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
                     assertEquals(proof.getString("prepared"), before.headRecord.recordDigest);
                     assertThrows(Exception.class, () -> KanataDurableTxControl.verifyPreparedMigratedRestoreRehearsal(
                             context, assets, wrong, epochs[0], epochs[1], live));
+                    assertEquals(before.headRecord.recordDigest,
+                            KanataDurableTxControl.probe(context, root, null, null).headRecord.recordDigest);
+                    if (proof.getBoolean("preHead")) {
+                        assertTrue(rollback);
+                        assertNotEquals(KanataDurableTxControl.STATE_PREPARED, before.headRecord.state);
+                        assertThrows(Exception.class, () -> KanataDurableTxControl.recoverMigratedRestorePreviousRehearsal(
+                                context, assets, master, epochs[0], epochs[1], live));
+                        var resumed = KanataDurableTxControl.verifyPreparedMigratedRestoreRehearsal(
+                                context, assets, master, epochs[0], epochs[1], live);
+                        assertEquals(KanataDurableTxControl.STATE_PREPARED, resumed.state);
+                        assertEquals(KanataDurableTxControl.DIR_NONE, resumed.decisionDirection);
+                        assertEquals(proof.getString("source"), resumed.activeGenerationId);
+                        assertNotEquals(before.headRecord.recordDigest, resumed.recordDigest);
+                        assertNull(KanataDurableTxControl.openRestoredConversationSession(context, assets,
+                                master, epochs[0], epochs[1], live));
+                        var resumedMarker = new android.os.Bundle();
+                        resumedMarker.putString("ordinaryBeforeRotationRestoreColdPrepared", "true");
+                        instr.sendStatus(0, resumedMarker);
+                    }
                     if (rollback) outcome = KanataDurableTxControl.recoverMigratedRestorePreviousRehearsal(
                             context, assets, master, epochs[0], epochs[1], live);
                     else {

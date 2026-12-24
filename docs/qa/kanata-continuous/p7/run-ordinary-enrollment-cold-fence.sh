@@ -99,7 +99,7 @@ adb shell pm clear "$app" | tr -d '\r' | grep -Fxq Success
 run_case legacyNativeSnapshotVerifiesFullDatasetAndEveryArchive "$results/legacy-native-snapshot.txt"
 grep -Eq '^INSTRUMENTATION_STATUS: ordinaryNativeLegacySnapshotReadPid=[1-9][0-9]*$' "$results/legacy-native-snapshot.txt"
 
-for scenario in normal pre-head-interrupt before-rotation-reply before-rotation-rollback; do
+for scenario in normal pre-head-interrupt before-rotation-reply before-rotation-rollback before-rotation-interrupted; do
     interrupt=false
     [[ "$scenario" != pre-head-interrupt ]] || interrupt=true
 # Dynamic source -> M5 importer -> unpublished encrypted SQLite; test normal publication and an independent interrupted publication.
@@ -212,11 +212,16 @@ fi
         adb shell am force-stop "$app.test"
         adb shell am force-stop "$app"
         log="$results/legacy-$scenario-restore-prepare.txt"
-        klass=com.yubin.formyself.KanataP7OrdinaryPortableSettingsUiTest run_case beforeRotationRestoreActualSettingsPrepare "$log" -e p7PriorFixturePid "$cold_pid" -e p7ExportedFilename "$filename"
+        restore_pre_head=false
+        [[ "$scenario" != before-rotation-interrupted ]] || restore_pre_head=true
+        klass=com.yubin.formyself.KanataP7OrdinaryPortableSettingsUiTest run_case beforeRotationRestoreActualSettingsPrepare "$log" -e p7PriorFixturePid "$cold_pid" -e p7ExportedFilename "$filename" -e p7RestorePreHead "$restore_pre_head" -e p7ExportedSha "$export_hash"
         prior_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryBeforeRotationRestorePreparedPid=\([0-9][0-9]*\)$/\1/p' "$log")"
         [[ "$prior_pid" =~ ^[1-9][0-9]*$ && "$prior_pid" != "$cold_pid" ]]
+        if [[ "$restore_pre_head" == true ]]; then
+            grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryBeforeRotationRestorePreHeadUnchanged=true' "$log"
+        fi
         previous=false
-        [[ "$scenario" != before-rotation-rollback ]] || previous=true
+        [[ "$scenario" != before-rotation-rollback && "$restore_pre_head" != true ]] || previous=true
         for phase in decide verify finalize write cold; do
             adb shell am force-stop "$app.test"
             adb shell am force-stop "$app"
@@ -225,6 +230,9 @@ fi
             restore_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryBeforeRotationRestorePhasePid=\([0-9][0-9]*\)$/\1/p' "$log")"
             [[ "$restore_pid" =~ ^[1-9][0-9]*$ && "$restore_pid" != "$prior_pid" ]]
             grep -Fxq "INSTRUMENTATION_STATUS: ordinaryBeforeRotationRestorePhase=$phase" "$log"
+            if [[ "$restore_pre_head" == true && "$phase" == decide ]]; then
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryBeforeRotationRestoreColdPrepared=true' "$log"
+            fi
             prior_pid="$restore_pid"
         done
         continue
