@@ -31,6 +31,17 @@ public final class KanataRuntimeCapabilityPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void getChatStorageRoute(PluginCall call) {
+        var out = new JSObject();
+        var context = getContext();
+        out.put("packageId", context == null ? "" : context.getPackageName());
+        // Read-only candidate diagnostic; do not expose a production route.
+        out.put("state", (BuildConfig.DEBUG ? KanataP7SettingsStorageRoute.observeChat(context)
+                : KanataP7SettingsStorageRoute.State.UNKNOWN).name());
+        call.resolve(out);
+    }
+
+    @PluginMethod
     public void handshake(PluginCall call) {
         String nonce = call.getString("nonce", "");
         if (nonce == null || nonce.isEmpty() || nonce.length() > MAX_NONCE_LENGTH) {

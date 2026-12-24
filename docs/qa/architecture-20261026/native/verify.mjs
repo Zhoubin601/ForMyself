@@ -47,6 +47,48 @@ const runtimeAsset = files.find(name => name.startsWith('fullBackupRuntime-') &&
 const restoreStateProbeAsset = files.find(name => name.startsWith('restoreStateQaProbe-') && name.endsWith('.js'))
 if (!runtimeAsset || !restoreStateProbeAsset) throw new Error('Missing matching production build')
 const evaluate = (page, body) => bounded(page.evaluate(`(async () => { const stores = ${storeExpression}; ${body} })()`),'WebView evaluate',90000)
+// Diagnostic observation only, on the verifier's own disposable emulator.
+// A candidate route must never control legacy recovery before this actual
+// cold-start sequence has been verified. Record only fixed state enums and
+// presence bits for known control/restore paths, never file content or keys.
+const recordChatRoute = async (page, phase) => {
+  const route = await bounded(page.evaluate(async () => {
+    const cap = window.Capacitor?.Plugins?.KanataRuntimeCapability
+    const read = async method => {
+      let timer
+      try {
+        if (typeof cap?.[method] !== 'function') return 'UNAVAILABLE'
+        const reply = await Promise.race([
+          cap[method](),
+          new Promise(resolve => { timer = setTimeout(() => resolve(null), 2500) }),
+        ])
+        return reply?.packageId === 'com.yubin.formyself'
+          && ['LEGACY','UNKNOWN','SQLITE_CONFIGURED'].includes(reply.state) ? reply.state : 'UNAVAILABLE'
+      } catch { return 'UNAVAILABLE' }
+      finally { if (timer !== undefined) clearTimeout(timer) }
+    }
+    return { settings: await read('getSettingsStorageRoute'), chat: await read('getChatStorageRoute') }
+  }), 'Read-only chat route diagnostic', 6500).catch(() => ({ settings: 'UNAVAILABLE', chat: 'UNAVAILABLE' }))
+  const paths = [
+    'no_backup/kanata-tx-control-v1',
+    'no_backup/kanata-tx-control-v1/control.lock',
+    'no_backup/kanata-tx-control-v1/installation.json',
+    'no_backup/kanata-tx-control-v1/head.json',
+    'no_backup/kanata-tx-control-v1/generations',
+    'no_backup/.kanata-p7-enrollment.pending',
+    'no_backup/.kanata-p7-bootstrap.lock',
+    'no_backup/kanata-sqlite-v1',
+    'files/formyself/restore-v1.enc', 'files/formyself/restore-v1.commit',
+    'files/formyself/restore-v1.tmp', 'files/formyself/restore-v1.enc.commit',
+    'files/formyself/restore-v1.enc.tmp',
+  ]
+  const command = "for f in " + paths.join(' ') + "; do if [ -e \"$f\" ] || [ -L \"$f\" ]; then echo 1; else echo 0; fi; done"
+  const bits = await executeFile(adb, ['-s',device.serial(),'shell','run-as',pkg,'sh','-c', "'" + command + "'"], { timeout: 10000 })
+    .then(({stdout}) => stdout.trim().split(/\s+/)).catch(() => [])
+  const presence = bits.length === paths.length && bits.every(bit => /^(0|1)$/.test(bit))
+    ? Object.fromEntries(paths.map((path,i) => [path,bits[i] === '1'])) : 'UNAVAILABLE'
+  ;(results.chatRouteDiagnostics ||= []).push({ phase, ...route, presence })
+}
 const waitState = (page, body, options) => waitForStoreState(page,storeExpression,body,options)
 const waitReady = page => waitState(page,"return ['settings','weight','debt','mood','schedule','todo'].every(k=>stores.get(k)?.isDataLoaded)")
 const waitRestoreIdle = async page => {
@@ -361,6 +403,7 @@ try {
   } else {
     throw Error('Chat view rendered without supported message composer or Kanata store')
   }
+  await recordChatRoute(page, 'legacy-chat-ready')
   await checkpoint('Chat checked')
   const taskId = await evaluate(page,"await stores.get('todo').add({title:'合成深链待办',startDate:'2026-10-26',recurrence:{type:'none'}});return stores.get('todo').snapshot.tasks.find(t=>t.title==='合成深链待办').id;")
   results.nativeAppProbe = await evaluate(page,`window.__qaNativeUrlEvents=[];const cap=window.Capacitor,app=cap?.Plugins?.App;
@@ -392,10 +435,12 @@ try {
   await page.waitForFunction('window.__qaPartial===true')
   page=await coldStart(); await page.getByRole('button',{name:'验证并重试恢复',exact:true}).waitFor()
   results.pendingRestoreBlocksColdStart = await evaluate(page,"return !stores.get('auth').savedMasterPwd;")
+  await recordChatRoute(page, 'uncommitted-cold-before-recovery')
   await verifyIdentity(page)
   await waitState(page,"return stores.get('weight').weightRecords[0]?.id==='native-original'")
   await waitRestoreIdle(page)
   results.uncommittedForceStopRollback = true
+  await recordChatRoute(page, 'uncommitted-recovered')
   await checkpoint('Uncommitted rollback checked')
   await loadRuntime(page)
   await evaluate(page,`const entry=await import(document.querySelector('script[type=module]').src);
@@ -412,10 +457,13 @@ try {
     const record=await journal.inspect();info.recordPresent=Boolean(record);info.committed=record?.committed;
     if(!record?.committed)throw Error('Missing durable commit: '+JSON.stringify(info));
     if(info.error?.message!=='synthetic cleanup failure')throw Error('Unexpected committed restore error: '+JSON.stringify(info));return true;`)
-  page=await coldStart(); await page.getByRole('button',{name:'验证并重试恢复',exact:true}).waitFor(); await verifyIdentity(page)
+  page=await coldStart(); await page.getByRole('button',{name:'验证并重试恢复',exact:true}).waitFor();
+  await recordChatRoute(page, 'committed-cold-before-recovery')
+  await verifyIdentity(page)
   await waitState(page,"return stores.get('weight').weightRecords[0]?.id==='native-committed'")
   await waitRestoreIdle(page)
   results.committedForceStopRetainsTarget = true
+  await recordChatRoute(page, 'committed-recovered')
   await checkpoint('Committed restore checked')
   await evaluate(page,"stores.get('settings').openGeneralSettingsSection('security');return true;")
   await tapButton(page,'传统密码验证修改')
@@ -426,6 +474,7 @@ try {
   await tapButton(page,'保存')
   await page.getByPlaceholder('原主密码',{exact:true}).waitFor({state:'hidden'})
   await page.getByText(/主密码已重设|主密码已更新；生物/).waitFor()
+  await recordChatRoute(page, 'legacy-password-rotation-complete')
   password = nextPassword
   page = await coldStart(); await waitReady(page)
   await evaluate(page,"stores.get('settings').switchView('chat');return true;")
