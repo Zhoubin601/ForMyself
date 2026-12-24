@@ -47,6 +47,7 @@ export function createDetailedCompletion(resolveRuntime) {
         const choice = data.choices?.[0]
         if (choice?.finish_reason) {
           if (!['stop','length','max_tokens','max_output_tokens','tool_calls','content_filter','insufficient_system_resource'].includes(choice.finish_reason)) throw failure('INVALID_RESPONSE')
+          if (attempt.finishReason && attempt.finishReason !== choice.finish_reason) throw failure('INVALID_RESPONSE')
           attempt.finishReason = choice.finish_reason
         }
         const delta = String(stream ? choice?.delta?.content || '' : choice?.message?.content || '')
@@ -96,6 +97,13 @@ export function createDetailedCompletion(resolveRuntime) {
           accept(data); stream = originalStream
         }
         if (['length','max_tokens','max_output_tokens'].includes(attempt.finishReason)) throw failure('OUTPUT_TRUNCATED')
+        // A nonempty prefix is not a completed assistant reply when the
+        // provider explicitly terminated for filtering/tools/resources.
+        // Keep the actual usage record, but never automatically recharge or
+        // pass the partial text to the native/SQLite commit boundary.
+        if (['tool_calls','content_filter','insufficient_system_resource'].includes(attempt.finishReason)) {
+          throw failure('OUTPUT_INCOMPLETE')
+        }
         if (!text.trim()) throw failure('EMPTY_RESPONSE')
         if (controller.signal.aborted) throw failure(timedOut ? 'TIMEOUT' : 'ABORTED')
         attempt.status = 'succeeded'

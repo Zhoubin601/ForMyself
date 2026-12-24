@@ -73,7 +73,7 @@ const name=id=>candidateView
 const scroll=async()=>{const owner=scrollOwner;await nextTick();if(mounted&&owner===scrollOwner&&timeline.value&&!anchorBusy.value&&!browsingEarlier.value)timeline.value.scrollTop=timeline.value.scrollHeight}
 watch(()=>visibleMessages.value.length,scroll)
 watch(()=>preview.value?.content,scroll)
-const errors={MISSING_KEY:'请先在全局设置中配置 DeepSeek。',ABORTED:'本次回复已停止；已经保存的内容会保留。',TIMEOUT:'请求超时，可以重试。',MENTION_UNKNOWN_OR_AMBIGUOUS:'未找到唯一的 @角色，请使用下方角色按钮。',OUTPUT_TRUNCATED:'回复达到长度上限，完整内容未保存，可以重试。',STALE_CONTEXT:'设定已变化，旧回复已停止。',STALE_TURN:'已经有新的发言，旧回复已停止。'}
+const errors={MISSING_KEY:'请先在全局设置中配置 DeepSeek。',ABORTED:'本次回复已停止；已经保存的内容会保留。',TIMEOUT:'请求超时，可以重试。',MENTION_UNKNOWN_OR_AMBIGUOUS:'未找到唯一的 @角色，请使用下方角色按钮。',OUTPUT_TRUNCATED:'回复达到长度上限，完整内容未保存，可以重试。',OUTPUT_INCOMPLETE:'模型未正常完成回复，已保留你的发言，未保存不完整回复。',STALE_CONTEXT:'设定已变化，旧回复已停止。',STALE_TURN:'已经有新的发言，旧回复已停止。'}
 const send=async options=>{
   if(busy.value||!canSend.value)return
   const owner=scrollOwner

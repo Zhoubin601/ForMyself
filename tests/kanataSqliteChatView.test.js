@@ -539,7 +539,7 @@ test('MR2 wide chat keeps ordered legacy tags and rolls back its SQL work set', 
 })
 
 test('actual SQLite chat uses the real completion pipeline outside transactions with durable usage and stale-context refusal', async t => {
-  for (const mode of ['success', 'context-changed', 'usage-refused']) {
+  for (const mode of ['success', 'context-changed', 'usage-refused', 'provider-incomplete']) {
     const { db, operation, fixture, failOn } = await setup(t)
     const conversation = fixture.conversations[0]
     const scope = { worldId: conversation.worldId, conversationId: conversation.id }
@@ -596,7 +596,7 @@ test('actual SQLite chat uses the real completion pipeline outside transactions 
       if (mode === 'context-changed') await domains.lorebook.save({ ...lore, revision: 2, content: '模型执行期间已修改的背景' }, 1)
       return new Response([
         'data: '+JSON.stringify({ choices: [{ delta: { content: '实际解析的' } }] }),
-        'data: '+JSON.stringify({ choices: [{ delta: { content: '合成回复' }, finish_reason: 'stop' }], usage: { prompt_tokens: 12, completion_tokens: 4 } }),
+        'data: '+JSON.stringify({ choices: [{ delta: { content: '合成回复' }, finish_reason: mode === 'provider-incomplete' ? 'content_filter' : 'stop' }], usage: { prompt_tokens: 12, completion_tokens: 4 } }),
         'data: [DONE]',
       ].join('\n\n')+'\n\n', { headers: { 'content-type': 'text/event-stream' } })
     }
@@ -611,7 +611,7 @@ test('actual SQLite chat uses the real completion pipeline outside transactions 
         assert.equal(replies[0].senderId, speaker.id)
         assert.equal(replies[0].replyToMessageId, result.messageId)
       } else await assert.rejects(runtime.send(scope.conversationId, { text: sourceContent, timing: 'immediate' }),
-        { code: mode === 'context-changed' ? 'STALE_CONTEXT' : 'INJECTED_WRITE_FAILURE', sourceSaved: true })
+        { code: mode === 'context-changed' ? 'STALE_CONTEXT' : mode === 'provider-incomplete' ? 'OUTPUT_INCOMPLETE' : 'INJECTED_WRITE_FAILURE', sourceSaved: true })
       const source = db.prepare('SELECT id,turn_id FROM messages WHERE world_id=? AND conversation_id=? AND content=?')
         .get(scope.worldId, scope.conversationId, sourceContent)
       assert.ok(source, 'source survives provider/usage or stale-context refusal')
@@ -622,7 +622,7 @@ test('actual SQLite chat uses the real completion pipeline outside transactions 
         assert.deepEqual(rows, [])
       } else {
         assert.equal(calls, 1)
-        assert.deepEqual(rows.map(row => ({ ...row })), [{ status: 'succeeded', prompt_tokens: 12, completion_tokens: 4 }])
+        assert.deepEqual(rows.map(row => ({ ...row })), [{ status: mode === 'provider-incomplete' ? 'failed' : 'succeeded', prompt_tokens: 12, completion_tokens: 4 }])
       }
       if (mode !== 'success') assert.equal((await messages.replies(scope, source.id)).messages.length, 0)
     } finally {

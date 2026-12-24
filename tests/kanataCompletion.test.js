@@ -68,3 +68,38 @@ test('P4 HTTP errors never serialize provider credentials or private payload',as
   await assert.rejects(run(()=>new Response(JSON.stringify({error:{message:'synthetic-key private input'}}),{status:401}),{onAttempt:async a=>attempts.push(a)}),{code:'HTTP_401'})
   assert.equal(JSON.stringify(attempts).includes('synthetic-key'),false)
 })
+
+
+test('provider terminal refusal retains usage but never returns partial text or automatically retries', async()=>{
+  for(const reason of ['tool_calls','content_filter','insufficient_system_resource']){
+    for(const stream of [true,false]){
+      let calls=0
+      const attempts=[]
+      await assert.rejects(run(()=>{
+        calls++
+        return stream?sse([
+          {choices:[{delta:{content:'Partial output'}}]},
+          {choices:[{delta:{},finish_reason:reason}],usage:{prompt_tokens:12,completion_tokens:3}},
+          '[DONE]',
+        ]):json('Partial output',{prompt_tokens:12,completion_tokens:3},reason)
+      },{stream,onAttempt:async a=>attempts.push(a)}),{code:'OUTPUT_INCOMPLETE'})
+      assert.equal(calls,1)
+      assert.equal(attempts.length,2)
+      assert.equal(attempts[0].status,'pending')
+      assert.equal(attempts[1].status,'failed')
+      assert.equal(attempts[1].finishReason,reason)
+      assert.deepEqual(attempts[1].usage,{promptTokens:12,completionTokens:3,cacheHitTokens:null})
+      assert.equal(JSON.stringify(attempts).includes('Partial output'),false)
+    }
+  }
+})
+
+test('conflicting terminal reasons cannot turn filtered text into a completed reply',async()=>{
+  let calls=0
+  await assert.rejects(run(()=>{
+    calls++
+    return sse([{choices:[{delta:{content:'Partial'},finish_reason:'content_filter'}]},
+      {choices:[{delta:{},finish_reason:'stop'}]},'[DONE]'])
+  }),{code:'INVALID_RESPONSE'})
+  assert.equal(calls,1)
+})
