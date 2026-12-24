@@ -133,6 +133,19 @@ for scenario in normal pre-head-interrupt; do
             if [[ "$fresh_ui_cold" == true ]]; then [[ "$fresh_ui_id" == "$observed_ui_id" ]]; else fresh_ui_id="$observed_ui_id"; fi
             previous_pid="$fresh_ui_pid"
         done
+        fresh_reply_id="none"
+        for fresh_reply_cold in false true; do
+            adb shell am force-stop "$app.test"
+            adb shell am force-stop "$app"
+            log="$results/publish-$scenario-fresh-reply-$fresh_reply_cold.txt"
+            klass=com.yubin.formyself.KanataP7OrdinaryFreshReplySessionTest run_case freshPrivateReplyColdReadback "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshReplyCold "$fresh_reply_cold" -e p7FreshReplySource "$fresh_ui_id" -e p7FreshReplyId "$fresh_reply_id"
+            fresh_reply_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshReplyPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+            observed_reply_id="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshReplyId=\([0-9a-f-]*\)$/\1/p' "$log")"
+            [[ "$fresh_reply_pid" =~ ^[1-9][0-9]*$ && "$fresh_reply_pid" != "$previous_pid" && "$observed_reply_id" =~ ^[0-9a-f-]{36}$ ]]
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshReplyCold=$fresh_reply_cold" "$log"
+            if [[ "$fresh_reply_cold" == true ]]; then [[ "$fresh_reply_id" == "$observed_reply_id" ]]; else fresh_reply_id="$observed_reply_id"; fi
+            previous_pid="$fresh_reply_pid"
+        done
     fi
 done
 

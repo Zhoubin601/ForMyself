@@ -4797,7 +4797,7 @@ public final class KanataDurableTxControl {
                 if (!claim.same(observeOrdinaryActiveLocked(context, root, lock, sqliteEpoch, writerEpoch,
                         activate, foreground))) return null;
                 return runOrdinaryActiveAuthorized(context, testAssets, root, lock, claim, sqliteEpoch,
-                        writerEpoch, foreground, action, turn, read, raw);
+                        writerEpoch, foreground, action, turn, read, raw, null, null, null);
             }
         } finally {
             if (kek != null) Arrays.fill(kek, (byte) 0);
@@ -4812,9 +4812,16 @@ public final class KanataDurableTxControl {
     private static Object runOrdinaryActiveAuthorized(Context context, Context testAssets, File root,
             StableControlLock lock, OrdinaryResumeClaim claim, long sqliteEpoch, long writerEpoch,
             java.util.function.BooleanSupplier foreground, OrdinaryActiveRehearsalAction action,
-            KanataP7NativeTurnWrite.Turn turn, KanataP7NativeChatCommand.Request read, byte[] raw) throws Exception {
+            KanataP7NativeTurnWrite.Turn turn, KanataP7NativeChatCommand.Request read, byte[] raw,
+            RotatedConversationSession.BackupRead exporter, KanataP7NativePrivateReply.Plan replyPlan,
+            RotatedConversationSession.FullReplyWrite fullWriter) throws Exception {
         var keys = AndroidKeyStoreBackend.INSTANCE;
         boolean activate = action == OrdinaryActiveRehearsalAction.ACTIVATE_AND_SEED;
+        if ((exporter != null || replyPlan != null)
+                && (action != OrdinaryActiveRehearsalAction.NATIVE_COMMAND || turn != null || read != null
+                    || (exporter != null && replyPlan != null)))
+            throw new IOException("P7_ORDINARY_OPERATION_REFUSED");
+        if (fullWriter != null && replyPlan == null) throw new IOException("P7_ORDINARY_OPERATION_REFUSED");
         var reg = claim.record.previousGeneration;
         File dbFile = generationDbFile(root, reg.generationId);
         if (activate) {
@@ -4854,9 +4861,10 @@ public final class KanataDurableTxControl {
         try (var input = context.getAssets().open("kanata-sqlite-catalog.json")) {
             catalog = new JSONObject(new String(input.readAllBytes(), StandardCharsets.UTF_8));
         }
-        boolean writing = action != OrdinaryActiveRehearsalAction.READ_CONVERSATION
-            && (action != OrdinaryActiveRehearsalAction.NATIVE_COMMAND
-                    || read.kind() == KanataP7NativeChatCommand.Kind.SEND_MESSAGE);
+        boolean writing = replyPlan != null || (exporter == null
+                && action != OrdinaryActiveRehearsalAction.READ_CONVERSATION
+                && (action != OrdinaryActiveRehearsalAction.NATIVE_COMMAND
+                    || (read != null && read.kind() == KanataP7NativeChatCommand.Kind.SEND_MESSAGE)));
         int flags = (writing ? net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READWRITE
                 : net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY)
                 | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
@@ -4888,8 +4896,18 @@ public final class KanataDurableTxControl {
                     throw new IOException("P7_ACTIVE_OPERATION_REVOKED");
             };
             guard.check();
-            if (!writing) result = KanataP7NativeConversationQuery.read(db, catalog, read);
-            else {
+            if (exporter != null) {
+                var sourcePin = P7CredentialFilePin.capture(dbFile);
+                String sourceDigest = sha256FileHex(dbFile);
+                result = exporter.export(db, guard);
+                guard.check();
+                if (!db.isReadOnly() || db.inTransaction() || !sourcePin.equals(P7CredentialFilePin.capture(dbFile))
+                        || !sourceDigest.equals(sha256FileHex(dbFile)))
+                    throw new IOException("P7_ORDINARY_READ_SOURCE_CHANGED");
+            } else if (!writing) {
+                result = KanataP7NativeConversationQuery.read(db, catalog, read);
+                guard.check();
+            } else {
                 // Only DELETE-journal databases enter this test-only writer.
                 try (var mode = db.rawQuery("PRAGMA journal_mode", new Object[0])) {
                     if (!mode.moveToFirst() || !"delete".equalsIgnoreCase(mode.getString(0)) || mode.moveToNext()) return null;
@@ -4897,9 +4915,18 @@ public final class KanataDurableTxControl {
                 db.beginTransactionNonExclusive();
                 try {
                     if (activate) { seedOrdinaryActiveFixture(db, testAssets, reg.datasetIdentity); result = Boolean.TRUE; }
-                    else if (action == OrdinaryActiveRehearsalAction.NATIVE_COMMAND)
-                        result = KanataP7NativeTurnWrite.saveFresh(KanataP7NativeTurnSqlTransaction.bind(db, catalog), guard, read);
-                    else result = KanataP7NativeTurnWrite.save(KanataP7NativeTurnSqlTransaction.bind(db, catalog), guard, turn);
+                    else {
+                        var tx = KanataP7NativeTurnSqlTransaction.bind(db, catalog);
+                        if (fullWriter != null) {
+                            var actual = KanataP7NativePrivateReply.prepare(tx, guard, replyPlan.world(),
+                                    replyPlan.conversation(), replyPlan.source());
+                            if (!replyPlan.equals(actual)) throw new IOException("P7_PRIVATE_REPLY_CONTEXT_STALE");
+                            result = fullWriter.commit(db, guard, replyPlan);
+                        } else if (replyPlan != null) result = KanataP7NativePrivateReply.commit(tx, guard, replyPlan);
+                        else if (action == OrdinaryActiveRehearsalAction.NATIVE_COMMAND)
+                            result = KanataP7NativeTurnWrite.saveFresh(tx, guard, read);
+                        else result = KanataP7NativeTurnWrite.save(tx, guard, turn);
+                    }
                     guard.check();
                     db.setTransactionSuccessful();
                 } finally { db.endTransaction(); }
@@ -4923,7 +4950,7 @@ public final class KanataDurableTxControl {
     // First-generation command session, still restricted to signed disposable
     // ordinary packages. A native worker owns the KEK; the password does not
     // survive open(), and the general writer veto is never cleared.
-    static final class OrdinaryActiveConversationSession implements AutoCloseable {
+    static final class OrdinaryActiveConversationSession implements NativeReplySession {
         private final Context context, assets;
         private final File root;
         private final OrdinaryResumeClaim claim;
@@ -4932,7 +4959,8 @@ public final class KanataDurableTxControl {
         private final byte[] kek;
         private final java.util.function.BooleanSupplier foreground;
         private final Thread worker = Thread.currentThread();
-        private boolean closed;
+        private boolean closed, inOperation;
+        private KanataP7NativePrivateReply.Plan privateReplyPlan;
 
         private OrdinaryActiveConversationSession(Context context, Context assets, File root, OrdinaryResumeClaim claim,
                 StableControlLock lock, long sqliteEpoch, long writerEpoch, String activeDigest,
@@ -4951,29 +4979,92 @@ public final class KanataDurableTxControl {
                     && command.kind()!=KanataP7NativeChatCommand.Kind.LIST_WORLDS
                     && command.kind()!=KanataP7NativeChatCommand.Kind.LIST_CONVERSATIONS))
                 throw new IOException("P7_ORDINARY_COMMAND_REFUSED");
+            return executePinned(command, null, null, null);
+        }
+
+        @Override public Object backup(RotatedConversationSession.BackupRead exporter) throws Exception {
+            if (exporter == null) throw new IOException("P7_ORDINARY_READ_REQUIRED");
+            return executePinned(null, exporter, null, null);
+        }
+
+        @Override public Object backupPinned(String expectedHead, String expectedDb,
+                RotatedConversationSession.BackupRead exporter) throws Exception {
+            return backup(pinBackup(claim.record.recordDigest, generationDbFile(root, claim.record.activeGenerationId),
+                    expectedHead, expectedDb, exporter));
+        }
+
+        @Override public KanataP7NativePrivateReply.Plan preparePrivateReply(String world, String conversation, String source) throws Exception {
+            if (closed || Thread.currentThread()!=worker || privateReplyPlan!=null)
+                throw new IOException("P7_PRIVATE_REPLY_SESSION_REFUSED");
+            privateReplyPlan = (KanataP7NativePrivateReply.Plan) backup((db,guard) -> {
+                JSONObject catalog;
+                try (var in=context.getAssets().open("kanata-sqlite-catalog.json")) {
+                    catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+                }
+                return KanataP7NativePrivateReply.prepare(KanataP7NativeTurnSqlTransaction.observe(db,catalog),
+                        guard,world,conversation,source);
+            });
+            return privateReplyPlan;
+        }
+
+        private void requirePlan(KanataP7NativePrivateReply.Plan plan) throws IOException {
+            if (closed || Thread.currentThread()!=worker || plan==null || privateReplyPlan!=plan || inOperation)
+                throw new IOException("P7_PRIVATE_REPLY_SESSION_REFUSED");
+        }
+
+        @Override public KanataP7NativePrivateReply.Receipt commitPrivateReply(KanataP7NativePrivateReply.Plan plan) throws Exception {
+            requirePlan(plan);
+            privateReplyPlan=null;
+            return (KanataP7NativePrivateReply.Receipt)executePinned(null,null,plan,null);
+        }
+
+        @Override public Object commitFullReplyRehearsal(KanataP7NativePrivateReply.Plan plan,
+                RotatedConversationSession.FullReplyWrite writer) throws Exception {
+            requirePlan(plan);
+            if(writer==null)throw new IOException("P7_PRIVATE_REPLY_SESSION_REFUSED");
+            privateReplyPlan=null;
+            return executePinned(null,null,plan,writer);
+        }
+
+        @Override public Object writeFullReplyUsageRehearsal(KanataP7NativePrivateReply.Plan plan,
+                RotatedConversationSession.FullReplyWrite writer) throws Exception {
+            requirePlan(plan);
+            if(writer==null)throw new IOException("P7_PRIVATE_REPLY_SESSION_REFUSED");
+            return executePinned(null,null,plan,writer);
+        }
+
+        private Object executePinned(KanataP7NativeChatCommand.Request command,
+                RotatedConversationSession.BackupRead exporter, KanataP7NativePrivateReply.Plan plan,
+                RotatedConversationSession.FullReplyWrite writer) throws Exception {
+            if(Thread.currentThread()!=worker) throw new IOException("P7_ORDINARY_SESSION_WRONG_WORKER");
+            if(closed || inOperation)throw new IOException("P7_ORDINARY_SESSION_REVOKED");
+            if ((command==null?0:1)+(exporter==null?0:1)+(plan==null?0:1)!=1 || (writer!=null && plan==null))
+                throw new IOException("P7_ORDINARY_OPERATION_REFUSED");
+            inOperation=true;
             byte[] dek=null, raw=null;
+            java.util.function.BooleanSupplier currentLife=()->!closed && foreground.getAsBoolean();
             try (var lock=acquireExistingControlLock(root)) {
-                if (lock.dev!=lockDev || lock.ino!=lockIno || !foreground.getAsBoolean()
+                if (lock.dev!=lockDev || lock.ino!=lockIno || !currentLife.getAsBoolean()
                         || !activeDigest.equals(sha256Hex(readBoundedFile(new File(root, ORDINARY_ACTIVE_REHEARSAL),8192)))
                         || !preparationDigest.equals(sha256Hex(readBoundedFile(new File(root, ORDINARY_WRITER_PREPARATION),8192))))
                     throw new IOException("P7_ORDINARY_SESSION_REVOKED");
-                var current=observeOrdinaryActiveLocked(context,root,lock,sqliteEpoch,writerEpoch,false,foreground);
+                var current=observeOrdinaryActiveLocked(context,root,lock,sqliteEpoch,writerEpoch,false,currentLife);
                 if (!sameActiveSessionClaim(claim,current)) throw new IOException("P7_ORDINARY_SESSION_REVOKED");
                 var env=generationEnvelopeFile(root,current.record.activeGenerationId);
                 dek=KanataKeyEnvelope.unwrap(kek, KanataKeyEnvelope.readHeader(new android.util.AtomicFile(env)));
                 raw=KanataKeyEnvelope.rawSqlCipherKey(dek);
                 var answer=runOrdinaryActiveAuthorized(context,assets,root,lock,current,sqliteEpoch,writerEpoch,
-                        foreground,OrdinaryActiveRehearsalAction.NATIVE_COMMAND,null,command,raw);
+                        currentLife,OrdinaryActiveRehearsalAction.NATIVE_COMMAND,null,command,raw,exporter,plan,writer);
                 if (answer==null) throw new IOException("P7_ORDINARY_COMMAND_REFUSED");
                 return answer;
             } catch (Exception | LinkageError refused) { close(); throw refused; }
-            finally { if (dek!=null) Arrays.fill(dek,(byte)0); if (raw!=null) Arrays.fill(raw,(byte)0); }
+            finally { inOperation=false; if (dek!=null) Arrays.fill(dek,(byte)0); if (raw!=null) Arrays.fill(raw,(byte)0); }
         }
 
         @Override public void close() {
             if (Thread.currentThread()!=worker) throw new IllegalStateException("P7_ORDINARY_SESSION_WRONG_WORKER");
             if (closed) return;
-            closed=true; Arrays.fill(kek,(byte)0);
+            closed=true; privateReplyPlan=null; Arrays.fill(kek,(byte)0);
         }
     }
 
