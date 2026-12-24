@@ -172,7 +172,13 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
                                 KanataDurableTxControl.FreshRestorePhase.DECIDE_TARGET,null));
             }
             assertEquals(expectedHead,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
-            result=KanataDurableTxControl.advanceFreshRestoreRehearsal(context,assets,master,se,we,()->true,expectedHead,stage,phase,reader);
+            boolean throughUi="true".equals(args.getString("p7FreshRestoreActualRecoveryUi"));
+            if(throughUi&&(phase==KanataDurableTxControl.FreshRestorePhase.DECIDE_TARGET
+                    ||phase==KanataDurableTxControl.FreshRestorePhase.DECIDE_PREVIOUS
+                    ||phase==KanataDurableTxControl.FreshRestorePhase.FINALIZE)){
+                result=KanataP7OrdinarySafFixtureDriver.recoverFreshViaSettings(context,
+                        "target".equals(args.getString("p7FreshRestoreDirection")),phase==KanataDurableTxControl.FreshRestorePhase.FINALIZE,master);
+            }else result=KanataDurableTxControl.advanceFreshRestoreRehearsal(context,assets,master,se,we,()->true,expectedHead,stage,phase,reader);
             assertEquals(reader!=null,invoked.get());
             assertNull(KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,master,se,we,()->true));
         }finally{java.util.Arrays.fill(master,'\0');java.util.Arrays.fill(wrong,'\0');}
@@ -207,6 +213,10 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
         marker.putString("ordinaryFreshRestoreDecisionHead",result.recordDigest);
         marker.putString("ordinaryFreshRestoreDecisionActive",result.activeGenerationId);
         marker.putString("ordinaryFreshRestoreDecisionPhase",phase.name());
+        if("true".equals(args.getString("p7FreshRestoreActualRecoveryUi"))
+                &&(phase==KanataDurableTxControl.FreshRestorePhase.DECIDE_TARGET||phase==KanataDurableTxControl.FreshRestorePhase.DECIDE_PREVIOUS
+                   ||phase==KanataDurableTxControl.FreshRestorePhase.FINALIZE))
+            marker.putString("ordinaryFreshRestoreActualUiRecovery","true");
         instr.sendStatus(0,marker);
     }
     @SuppressWarnings("unchecked")

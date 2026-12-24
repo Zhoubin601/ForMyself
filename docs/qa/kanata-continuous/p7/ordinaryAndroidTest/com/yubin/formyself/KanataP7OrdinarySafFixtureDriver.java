@@ -90,6 +90,54 @@ final class KanataP7OrdinarySafFixtureDriver {
         }
     }
 
+    // Actual native restore decision / verification: no renderer direction
+    // or credential arguments. The UI button only opens the native ceremony.
+    static KanataDurableTxControl.ControlRecord recoverFreshViaSettings(Context context,
+            boolean target,boolean finalize,char[] master) throws Exception {
+        var root=KanataDurableTxControl.defaultControlRoot(context);
+        var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals(finalize?"P7_ORDINARY_FIRSTGEN_RESTORE_DECIDED_VETO":
+                "P7_ORDINARY_FIRSTGEN_RESTORE_PREPARED_VETO",before.reasonCode);
+        String button="document.querySelector('[data-test=p7-native-restore-recover]')";
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            waitDom(ui,button+"&&!"+button+".disabled");
+            assertEquals("true",evaluate(ui,"document.querySelector('input[type=password]')===null"));
+            evaluate(ui,button+".click()");
+            if(!finalize)clickNativeDirection(target);
+            enterSettingsDialog("wrong-fixture-password");
+            waitDom(ui,button+"&&!"+button+".disabled");
+            var refused=KanataDurableTxControl.probe(context,root,null,null);
+            assertEquals(before.headRecord.recordDigest,refused.headRecord.recordDigest);
+            assertEquals(before.reasonCode,refused.reasonCode);
+            evaluate(ui,button+".click()");
+            if(!finalize)clickNativeDirection(target);
+            enterSettingsDialog(new String(master));
+            if(finalize)waitDom(ui,"document.querySelector('[data-test=p7-native-chat-unlock]')");
+            else waitDom(ui,button+"&&!"+button+".disabled&&document.body.textContent.includes('恢复决策已保存')");
+            var after=KanataDurableTxControl.probe(context,root,null,null);
+            assertEquals(finalize?"P7_ORDINARY_FIRSTGEN_RESTORE_FINALIZED_VETO":"P7_ORDINARY_FIRSTGEN_RESTORE_DECIDED_VETO",after.reasonCode);
+            assertEquals(finalize?KanataDurableTxControl.STATE_FINALIZED:KanataDurableTxControl.STATE_DECISION,after.headRecord.state);
+            assertEquals(target?KanataDurableTxControl.DIR_TARGET:KanataDurableTxControl.DIR_PREVIOUS,after.headRecord.decisionDirection);
+            assertNotEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
+            return after.headRecord;
+        }
+    }
+
+    private static void clickNativeDirection(boolean target)throws Exception{
+        long deadline=SystemClock.elapsedRealtime()+30_000;
+        for(;;){
+            try{
+                androidx.test.espresso.Espresso.onView(androidx.test.espresso.matcher.ViewMatchers.withText(target?"恢复备份":"保留当前库"))
+                        .inRoot(androidx.test.espresso.matcher.RootMatchers.isDialog())
+                        .perform(androidx.test.espresso.action.ViewActions.click());
+                return;
+            }catch(RuntimeException|AssertionError notYet){
+                if(SystemClock.elapsedRealtime()>=deadline)throw notYet;
+                Thread.sleep(150);
+            }
+        }
+    }
+
     private static String evaluate(ActivityScenario<MainActivity> ui, String js) throws Exception {
         var answer = new CompletableFuture<String>();
         ui.onActivity(a -> a.getBridge().getWebView().evaluateJavascript(js, answer::complete));
