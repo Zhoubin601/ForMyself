@@ -3205,11 +3205,11 @@ public final class KanataDurableTxControl {
 
         Object backup(BackupRead exporter) throws Exception {
             if (exporter == null) throw new IOException("P7_ROTATED_BACKUP_REQUIRED");
-            return executePinned(null, null, exporter, null);
+            return executePinned(null, null, exporter, null, null);
         }
 
         Object execute(KanataP7NativeChatCommand.Request read, KanataP7NativeTurnWrite.Turn turn) throws Exception {
-            return executePinned(read, turn, null, null);
+            return executePinned(read, turn, null, null, null);
         }
 
         // Native-only rehearsal: the plan never crosses the WebView, is bound to
@@ -3227,7 +3227,7 @@ public final class KanataDurableTxControl {
             if (closed || Thread.currentThread() != worker || plan == null || privateReplyPlan != plan)
                 throw new IOException("P7_PRIVATE_REPLY_SESSION_REFUSED");
             privateReplyPlan = null;
-            return (KanataP7NativePrivateReply.Receipt) executePinned(null, null, null, plan);
+            return (KanataP7NativePrivateReply.Receipt) executePinned(null, null, null, plan, null);
         }
 
         KanataP7NativePrivateReply.Receipt verifyPrivateReplyCold(String world, String conversation, String source) throws Exception {
@@ -3236,9 +3236,25 @@ public final class KanataDurableTxControl {
                             guard, world, conversation, source));
         }
 
+        // Signed disposable instrumentation only: no WebView plugin exposes a
+        // callback or raw connection. The same native transaction owns the
+        // complete context recheck and provenance-aware write.
+        interface FullReplyWrite {
+            Object commit(net.zetetic.database.sqlcipher.SQLiteDatabase db, KanataP7NativeTurnWrite.Guard guard,
+                          KanataP7NativePrivateReply.Plan plan) throws Exception;
+        }
+
+        Object commitFullReplyRehearsal(KanataP7NativePrivateReply.Plan plan, FullReplyWrite writer) throws Exception {
+            if (closed || Thread.currentThread() != worker || plan == null || privateReplyPlan != plan || writer == null)
+                throw new IOException("P7_PRIVATE_REPLY_SESSION_REFUSED");
+            privateReplyPlan = null;
+            return executePinned(null,null,null,plan,writer);
+        }
+
         private Object executePinned(KanataP7NativeChatCommand.Request read, KanataP7NativeTurnWrite.Turn turn,
-                                     BackupRead exporter, KanataP7NativePrivateReply.Plan replyPlan) throws Exception {
-            if (closed || Thread.currentThread() != worker
+                                     BackupRead exporter, KanataP7NativePrivateReply.Plan replyPlan,
+                                     FullReplyWrite fullWriter) throws Exception {
+            if (closed || Thread.currentThread() != worker || (fullWriter != null && replyPlan == null)
                     || (read == null ? 0 : 1) + (turn == null ? 0 : 1) + (exporter == null ? 0 : 1) + (replyPlan == null ? 0 : 1) != 1)
                 throw new IOException("P7_ROTATED_SESSION_REVOKED");
             try (var lock = acquireExistingControlLock(root)) {
@@ -3306,9 +3322,15 @@ public final class KanataDurableTxControl {
                         db.beginTransactionNonExclusive();
                         try {
                             var tx = KanataP7NativeTurnSqlTransaction.bind(db, catalog);
-                            result = replyPlan != null ? KanataP7NativePrivateReply.commit(tx, guard, replyPlan)
-                                    : turn != null ? KanataP7NativeTurnWrite.save(tx, guard, turn)
-                                    : KanataP7NativeTurnWrite.saveFresh(tx, guard, read);
+                            if (fullWriter != null) {
+                                var actual = KanataP7NativePrivateReply.prepare(tx,guard,replyPlan.world(),replyPlan.conversation(),replyPlan.source());
+                                if (!replyPlan.equals(actual)) throw new IOException("P7_PRIVATE_REPLY_CONTEXT_STALE");
+                                result = fullWriter.commit(db,guard,replyPlan);
+                            } else {
+                                result = replyPlan != null ? KanataP7NativePrivateReply.commit(tx, guard, replyPlan)
+                                        : turn != null ? KanataP7NativeTurnWrite.save(tx, guard, turn)
+                                        : KanataP7NativeTurnWrite.saveFresh(tx, guard, read);
+                            }
                             guard.check();
                             db.setTransactionSuccessful();
                         } finally { db.endTransaction(); }

@@ -32,6 +32,7 @@ on:
       - 'docs/qa/kanata-continuous/p7/ordinary-native-reply-context-device.mjs'
       - 'android/app/src/androidTest/java/**/KanataP7NativeReplyContextRehearsal.java'
       - 'src/application/kanataSqliteReplyContext.js'
+      - 'src/application/kanataSqliteReplyCommit.js'
       - 'android/app/src/androidTest/java/**/KanataP7LegacyMigrationRehearsal.java'
       - 'src/features/chat/storage/sqlite/kanataNativeMigrationSource.js'
       - 'src/features/chat/storage/sqlite/kanataDataMigrator.js'

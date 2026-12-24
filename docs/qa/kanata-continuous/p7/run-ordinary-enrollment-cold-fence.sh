@@ -322,6 +322,19 @@ settings_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: ordinaryNativeSettingsBackupP
         if [[ "$cold_context" == true ]]; then [[ "$current_hash" == "$context_hash" ]]; else context_hash="$current_hash"; fi
         prior_pid="$context_pid"
     done
+    full_reply_id=""
+    for cold_full_reply in false true; do
+        full_reply_marker=ordinaryNativeFullReplyCommitPid
+        if [[ "$cold_full_reply" == true ]]; then full_reply_marker=ordinaryNativeFullReplyColdPid; fi
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        run_case restoredNativeFullReplyCommitRehearsal "$results/legacy-restored-full-reply-$scenario-$cold_full_reply.txt" -e p7PriorFixturePid "$prior_pid" -e p7MigratedRotationRollback "$rollback" -e p7NativeFullReplyCold "$cold_full_reply"
+        full_reply_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: $full_reply_marker=\\([0-9][0-9]*\\)$/\\1/p" "$results/legacy-restored-full-reply-$scenario-$cold_full_reply.txt")"
+        current_reply="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeFullReplyId=\(message-batch-[0-9a-f-]*-0\)$/\1/p' "$results/legacy-restored-full-reply-$scenario-$cold_full_reply.txt")"
+        [[ "$full_reply_pid" =~ ^[1-9][0-9]*$ && "$full_reply_pid" != "$prior_pid" && "$current_reply" =~ ^message-batch-[0-9a-f-]{36}-0$ ]]
+        if [[ "$cold_full_reply" == true ]]; then [[ "$current_reply" == "$full_reply_id" ]]; else full_reply_id="$current_reply"; fi
+        prior_pid="$full_reply_pid"
+    done
 done
 
 

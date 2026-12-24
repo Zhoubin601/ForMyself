@@ -24,7 +24,7 @@ import net.zetetic.database.sqlcipher.SQLiteDatabase;
  * This broad fixed query-ID bridge is NOT registered in ordinary application
  * WebView, does not accept SQL, and is not production authorization. */
 public final class KanataP7NativeReplyContextRehearsal {
-    record Proof(String fingerprint,int history,int prompt,int memories,int events,int queries) {}
+    record Proof(String fingerprint,int history,int prompt,int memories,int events,int queries,String replyId) {}
     private record Call(String json, CompletableFuture<String> answer) {}
     private static final int MAX_REPLY_CHARS=2*1024*1024;
     private static final String REFUSED="{\"ok\":false}";
@@ -46,12 +46,34 @@ public final class KanataP7NativeReplyContextRehearsal {
             if(!db.isReadOnly() || db.inTransaction())throw refused();
             var plan=KanataP7NativePrivateReply.prepare(KanataP7NativeTurnSqlTransaction.observe(db,catalog),
                     guard,world,conversation,source);
-            return runPinned(host,db,guard,catalog,plan,script);
+            return runPinned(host,db,guard,catalog,plan,script,null);
         });
     }
 
+    static Proof commit(Context host,Context assets,KanataDurableTxControl.RotatedConversationSession session,
+                        KanataP7NativePrivateReply.Plan plan,String expectedFingerprint)throws Exception{
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host,assets);
+        if(session==null || plan==null || expectedFingerprint==null || !expectedFingerprint.matches("[0-9a-f]{64}"))throw refused();
+        String script;
+        JSONObject catalog;
+        try(var in=assets.getAssets().open("kanata-p7-native-reply-context-device.js")){
+            script=new String(in.readAllBytes(),StandardCharsets.UTF_8);
+        }
+        try(var in=host.getAssets().open("kanata-sqlite-catalog.json")){
+            catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+        }
+        if(script.length()>MAX_REPLY_CHARS)throw refused();
+        return (Proof)session.commitFullReplyRehearsal(plan,(db,guard,owned)->
+                runPinned(host,db,guard,catalog,owned,script,expectedFingerprint));
+    }
+
     private static Proof runPinned(Context host,SQLiteDatabase db,KanataP7NativeTurnWrite.Guard guard,
-                                   JSONObject catalog,KanataP7NativePrivateReply.Plan plan,String script) throws Exception {
+                                   JSONObject catalog,KanataP7NativePrivateReply.Plan plan,String script,
+                                   String expectedFingerprint) throws Exception {
+        boolean committing=expectedFingerprint!=null;
+        if(committing ? db.isReadOnly()||!db.inTransaction() : !db.isReadOnly()||db.inTransaction())throw refused();
+        String seed=committing?java.util.UUID.randomUUID().toString():"";
+        long createdAt=committing?Math.max(System.currentTimeMillis(),plan.sourceCreatedAt()+1):0L;
         var instrument=InstrumentationRegistry.getInstrumentation();
         var bridge=new Bridge();
         AtomicReference<WebView> view=new AtomicReference<>();
@@ -88,24 +110,38 @@ public final class KanataP7NativeReplyContextRehearsal {
                     if("scope".equals(op)){
                         if(scopeIssued || request.length()!=1)throw refused();
                         scopeIssued=true;
-                        call.answer().complete(ok(new JSONObject().put("worldId",plan.world())
+                        var scope=new JSONObject().put("worldId",plan.world())
                                 .put("conversationId",plan.conversation()).put("sourceId",plan.source())
                                 .put("sourceRevision",plan.sourceRevision()).put("conversationRevision",plan.conversationRevision())
-                                .put("speakerId",plan.speaker())));
+                                .put("speakerId",plan.speaker());
+                        if(committing)scope.put("mode","commit").put("expectedFingerprint",expectedFingerprint)
+                                .put("replySeed",seed).put("replyCreatedAt",createdAt).put("turnId",plan.turnId());
+                        call.answer().complete(ok(scope));
                     }else if("current".equals(op) && request.length()==1 && scopeIssued){
                         guard.check();call.answer().complete(ok(JSONObject.NULL));
                     }else if("query".equals(op) && request.length()==3 && scopeIssued){
                         if(++queries>5000)throw refused();
                         JSONArray rows=query(db,catalog,request.getString("id"),request.getJSONArray("args"));
                         guard.check();call.answer().complete(ok(rows));
-                    }else if("finish".equals(op) && request.length()==8 && scopeIssued){
+                    }else if("execute".equals(op) && request.length()==3 && scopeIssued && committing){
+                        guard.check();
+                        int changed=execute(db,catalog,request.getString("id"),request.getJSONArray("args"));
+                        guard.check();call.answer().complete(ok(new JSONObject().put("affectedRows",changed)));
+                    }else if("finish".equals(op) && request.length()==(committing?9:8) && scopeIssued){
                         String fingerprint=request.getString("fingerprint");
                         if(!fingerprint.matches("[0-9a-f]{64}") || !plan.source().equals(request.getString("sourceId"))
                                 || !plan.speaker().equals(request.getString("speakerId")) || queries<1)throw refused();
                         int history=bounded(request,"historyCount",1,50), prompt=bounded(request,"promptCount",2,51);
                         int memories=bounded(request,"memoryCount",1,250), events=bounded(request,"eventCount",1,12);
+                        String replyId=null;
+                        if(committing){
+                            if(!expectedFingerprint.equals(fingerprint))throw refused();
+                            replyId=request.getString("replyId");
+                            if(!replyId.equals("message-batch-"+seed+"-0")
+                                    || !replyId.equals(verifyFullReply(db,catalog,guard,plan.world(),plan.conversation(),plan.source())))throw refused();
+                        }
                         guard.check();call.answer().complete(ok(JSONObject.NULL));
-                        return new Proof(fingerprint,history,prompt,memories,events,queries);
+                        return new Proof(fingerprint,history,prompt,memories,events,queries,replyId);
                     }else if("fail".equals(op) && request.length()==2){
                         String code=request.optString("code");
                         // Only a fixed sanitized status code may leave the test bridge.
@@ -125,7 +161,7 @@ public final class KanataP7NativeReplyContextRehearsal {
     }
 
     private static JSONArray query(SQLiteDatabase db,JSONObject catalog,String id,JSONArray parameters) throws Exception {
-        if(!db.isReadOnly() || !id.matches("[0-9a-f]{64}") || parameters.length()>128)throw refused();
+        if((!db.isReadOnly() && !db.inTransaction()) || !id.matches("[0-9a-f]{64}") || parameters.length()>128)throw refused();
         JSONObject entry=catalog.getJSONObject("statements").getJSONObject(id);
         if(!"business".equals(entry.getString("phase")) || !"query".equals(entry.getString("mode"))
                 || entry.getInt("arity")!=parameters.length())throw refused();
@@ -164,6 +200,84 @@ public final class KanataP7NativeReplyContextRehearsal {
             }
         }
         return rows;
+    }
+
+    // Exact IDs of existing M5 insertReplyBatch and its transaction-local
+    // provenance work set. This is signed instrumentation only, not a generic
+    // WebView write API. All other writes and DDL are refused.
+    private static final java.util.Set<String> REPLY_WRITES=java.util.Set.of(
+            "34006875c57c9c8641c5e0af540483b58834d7438345c7623b798491cae8034c",
+            "ef719c1acf98dff8e6d818a3fb7a5772cd6a4ceaa9528391832786b6c45bc00f",
+            "a11563e7bf289b9c3b16b1ad75cfe806a1f791d70fe5badbb5d1d0840f524b58",
+            "b67ff4ae1c4b83ed80b0348ba92073790c211eafb1120258113489e8bf6b1ad1",
+            "9b7fe21bfcddd6c1d17be792e4367541d48d0ba0c9598cc1ac151be2e447b400",
+            "bf951382a2e5f081f5273f2654ded96f603fb9c2feba73fb4f4641de60e9a8e0",
+            "526cb97f4d5bd4201c6af7143384b91be5fbc1484462e0c5a4c7a1be99a272e3",
+            "e64c7b72ab3710f480218c9426b3cd19d0e304710cc0bf9bfc117fe3abc86f8b");
+    private static int execute(SQLiteDatabase db,JSONObject catalog,String id,JSONArray args)throws Exception{
+        if(db.isReadOnly()||!db.inTransaction()||!REPLY_WRITES.contains(id)||args.length()>128)throw refused();
+        var entry=catalog.getJSONObject("statements").getJSONObject(id);
+        if(!"business".equals(entry.getString("phase"))||entry.getInt("arity")!=args.length())throw refused();
+        String mode=entry.getString("mode"),sql=entry.getString("sql");
+        if("ddl".equals(mode)&&args.length()==0){db.execSQL(sql);return 0;}
+        if(!"write".equals(mode))throw refused();
+        try(var statement=db.compileStatement(sql)){
+            for(int i=0;i<args.length();i++){
+                Object value=args.get(i);
+                if(value==JSONObject.NULL)statement.bindNull(i+1);
+                else if(value instanceof String text&&text.length()<=65536)statement.bindString(i+1,text);
+                else if(value instanceof Number number&&Double.isFinite(number.doubleValue())
+                        &&Math.abs(number.doubleValue())<=9_007_199_254_740_991d){
+                    if(number.doubleValue()==number.longValue())statement.bindLong(i+1,number.longValue());
+                    else statement.bindDouble(i+1,number.doubleValue());
+                }else throw refused();
+            }
+            return statement.executeUpdateDelete();
+        }
+    }
+
+    static String coldReply(Context host,Context assets,KanataDurableTxControl.RotatedConversationSession session,
+                            String world,String conversation,String source)throws Exception{
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host,assets);
+        JSONObject catalog;
+        try(var in=host.getAssets().open("kanata-sqlite-catalog.json")){
+            catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+        }
+        return (String)session.backup((db,guard)->verifyFullReply(db,catalog,guard,world,conversation,source));
+    }
+
+    private static String verifyFullReply(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,
+                                          String world,String conversation,String source)throws Exception{
+        guard.check();
+        var tx=db.isReadOnly()?KanataP7NativeTurnSqlTransaction.observe(db,catalog):KanataP7NativeTurnSqlTransaction.bind(db,catalog);
+        var context=KanataP7NativeTurnWrite.context(tx,guard,world,conversation);
+        var original=tx.one(KanataP7NativeTurnWrite.Statement.REPLY_SOURCE,world,conversation,source);
+        var member=tx.one(KanataP7NativeTurnWrite.Statement.SPEAKER,world,conversation,-1,2);
+        var reply=tx.one(KanataP7NativeTurnWrite.Statement.COMPLETED,world,conversation,source,2);
+        if(original==null||member==null||reply==null||!"user".equals(original.get("role"))
+                ||!context.senderId().equals(original.get("sender_id"))||!"complete".equals(original.get("status"))
+                ||!member.get("id").equals(reply.get("sender_id")))throw refused();
+        String id=(String)reply.get("id");
+        var row=tx.one(KanataP7NativeTurnWrite.Statement.REPLY_SOURCE,world,conversation,id);
+        if(row==null||!"assistant".equals(row.get("role"))||!"character".equals(row.get("sender_type"))
+                ||!member.get("id").equals(row.get("sender_id"))||!source.equals(row.get("reply_to_message_id"))
+                ||!original.get("revision").equals(row.get("reply_to_revision"))
+                ||!original.get("turn_id").equals(row.get("turn_id"))
+                ||!"原生完整上下文合成回复".equals(row.get("content")))throw refused();
+        var link=tx.one(KanataP7NativeTurnWrite.Statement.LIFE_SOURCE,world,id,"",0L,"",2);
+        String fingerprint="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        if(link==null||!"grant-one".equals(link.get("grant_id"))||!member.get("id").equals(link.get("instance_id"))
+                ||!"todo".equals(link.get("module_id"))||!Long.valueOf(2).equals(link.get("grant_revision"))
+                ||!fingerprint.equals(link.get("fingerprint")))throw refused();
+        var extension=tx.one(KanataP7NativeTurnWrite.Statement.MESSAGE_DETAIL,"extensions",1,world,conversation,id,1);
+        var tags=new JSONObject((String)extension.get("part")).getJSONArray("lifeSources");
+        if(tags.length()!=1)throw refused();
+        var tag=tags.getJSONObject(0);
+        if(!"grant-one".equals(tag.getString("grantId"))||!member.get("id").equals(tag.getString("instanceId"))
+                ||!"todo".equals(tag.getString("moduleId"))||tag.getLong("revision")!=2
+                ||!fingerprint.equals(tag.getString("fingerprint")))throw refused();
+        guard.check();
+        return id;
     }
 
     private static int bounded(JSONObject row,String key,int min,int max)throws Exception{

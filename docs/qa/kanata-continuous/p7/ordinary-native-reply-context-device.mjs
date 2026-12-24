@@ -1,6 +1,7 @@
 // Signed disposable offline WebView only. The native worker supplies the
 // authenticated source/speaker selection and a read-only fixed-ID query bridge.
 // This asset calls the exact M5 context engine, never the model or a life store.
+import { commitKanataSqlitePreparedReply } from '../../../../src/application/kanataSqliteReplyCommit.js'
 import { readKanataSqliteReplyContext } from '../../../../src/application/kanataSqliteReplyContext.js'
 import { createKanataMessageRepository } from '../../../../src/features/chat/storage/sqlite/kanataMessageRepository.js'
 import { createKanataSqliteDomains } from '../../../../src/features/chat/storage/sqlite/kanataSqliteDomains.js'
@@ -15,26 +16,31 @@ function call(op, fields = {}) {
 async function run() {
   const scope = call('scope')
   const current = () => call('current')
+  const committing = scope.mode === 'commit'
   const operation = {
     async transaction(action) {
       current()
       const result = await action({
         async query(sql, args = []) { return call('query', { id: sha256Text(sql), args }) },
-        async execute() { throw Object.assign(new Error('P7_REPLY_CONTEXT_WRITE_DENIED'), { code: 'P7_REPLY_CONTEXT_WRITE_DENIED' }) },
+        async execute(sql, args = []) {
+          if (!committing) throw Object.assign(new Error('P7_REPLY_CONTEXT_WRITE_DENIED'), { code: 'P7_REPLY_CONTEXT_WRITE_DENIED' })
+          return call('execute', { id: sha256Text(sql), args })
+        },
       })
       current()
       return result
     },
   }
   const tools = { id: () => { throw new Error('P7_REPLY_CONTEXT_ID_DENIED') }, clock: () => 0 }
-  const result = await readKanataSqliteReplyContext({
+  const messages = createKanataMessageRepository(operation, tools)
+  const domains = createKanataSqliteDomains(operation, tools)
+  const readCurrent = () => readKanataSqliteReplyContext({
     scope: { worldId: scope.worldId, conversationId: scope.conversationId },
     source: { id: scope.sourceId, revision: scope.sourceRevision },
     conversationRevision: scope.conversationRevision, instanceId: scope.speakerId,
-    messages: createKanataMessageRepository(operation, tools),
-    domains: createKanataSqliteDomains(operation, tools),
-    lifeReaders: {}, assertOwner: current,
+    messages, domains, lifeReaders: {}, assertOwner: current,
   })
+  const result = await readCurrent()
   // The exact M5 system prompt and source both came from the authenticated
   // fixture connection. Do not return prompt, body, names or any life content.
   const prompt = result.prompt.messages
@@ -52,10 +58,25 @@ async function run() {
     throw Object.assign(new Error('P7_REPLY_CONTEXT_PROOF_MISMATCH'), { code: 'P7_REPLY_CONTEXT_PROOF_MISMATCH' })
   }
   current()
+  let replyId
+  if (committing) {
+    const saved = await commitKanataSqlitePreparedReply({
+      scope: { worldId: scope.worldId, conversationId: scope.conversationId },
+      source: { id: scope.sourceId, revision: scope.sourceRevision, turnId: scope.turnId },
+      conversationRevision: scope.conversationRevision, instanceId: scope.speakerId,
+      expectedFingerprint: scope.expectedFingerprint, readCurrent, messages,
+      responseContent: '原生完整上下文合成回复', bubbleLimit: 1,
+      clock: () => scope.replyCreatedAt, id: () => scope.replySeed, assertOwner: current,
+    })
+    if (saved.sourceId !== scope.sourceId || saved.messageIds.length !== 1
+        || saved.messageIds[0] !== 'message-batch-' + scope.replySeed + '-0') throw new Error('P7_REPLY_CONTEXT_COMMIT_MISMATCH')
+    replyId = saved.messageIds[0]
+  }
   call('finish', {
     fingerprint: result.fingerprint, sourceId: scope.sourceId, speakerId: scope.speakerId,
     historyCount: result.provenance.history.length, promptCount: prompt.length,
     memoryCount: result.provenance.memories.length, eventCount: result.provenance.events.length,
+    ...(committing && { replyId }),
   })
 }
 

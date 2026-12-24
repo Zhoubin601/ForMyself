@@ -35,7 +35,9 @@ function migrationFixture(count) {
     data.memories.push({ id: 'p7-context-memory', worldId, ownerType: 'character', ownerId: speaker.id,
       layer: 'L3', key: '原生完整上下文专项来源', content: '原生验收许可记忆', sourceRefs: [],
       status: 'active', revision: 1, visibility: 'private', knownBy: [speaker.id],
-      conversationId: conversation.id, sourceEventIds: [], lifeSources: [] })
+      conversationId: conversation.id, sourceEventIds: [], lifeSources: [{
+        grantId: 'grant-one', revision: 2, moduleId: 'todo', instanceId: speaker.id, fingerprint: 'b'.repeat(64),
+      }] })
     data.events.push({ id: 'p7-context-event', worldId, participantIds: [speaker.id], sourceRefs: [],
       causedByEventIds: [], status: 'committed', visibility: 'public', summary: '原生验收许可事件',
       effectiveAt: 1001, recordedAt: 1001, revision: 1, kind: 'note', causality: 'explicit', lifeSources: [] })

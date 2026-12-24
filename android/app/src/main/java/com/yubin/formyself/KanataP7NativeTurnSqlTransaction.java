@@ -65,7 +65,7 @@ final class KanataP7NativeTurnSqlTransaction {
                     case SPEAKER_HISTORY -> new String[]{"id", "revision"};
                     case SPEAKER_REVISION -> new String[]{"revision"};
                     case COMPLETED -> new String[]{"id", "revision", "sender_id"};
-                    case LIFE_SOURCE -> new String[]{"grant_id"};
+                    case LIFE_SOURCE -> new String[]{"grant_id","instance_id","module_id","grant_revision","fingerprint"};
                     case MESSAGE_DETAIL -> new String[]{"part"};
                     case IDENTITY -> new String[]{"table_name"};
                     case WORLD -> new String[]{"id", "identity_id", "archived"};

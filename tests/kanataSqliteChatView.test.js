@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { shallowRef } from 'vue'
 import { createKanataSqliteChatRuntime } from '../src/application/kanataSqliteChatRuntime.js'
+import { createAIClient } from '../src/platform/ai/client.js'
 import { readKanataSqliteReplyContext } from '../src/application/kanataSqliteReplyContext.js'
 import { commitKanataSqlitePreparedReply } from '../src/application/kanataSqliteReplyCommit.js'
 import { createKanataSqliteDomains } from '../src/features/chat/storage/sqlite/kanataSqliteDomains.js'
@@ -534,5 +535,100 @@ test('MR2 wide chat keeps ordered legacy tags and rolls back its SQL work set', 
     assert.ok(current.every(row => row.id !== reply.id && row.id !== source.id))
     await assert.rejects(append(), /KANATA_MESSAGE_REPLY_STALE/)
     t.diagnostic(JSON.stringify({ size, tags:order.tags, normalized:order.links, rollback:true, afterRevocation:'excluded' }))
+  }
+})
+
+test('actual SQLite chat uses the real completion pipeline outside transactions with durable usage and stale-context refusal', async t => {
+  for (const mode of ['success', 'context-changed', 'usage-refused']) {
+    const { db, operation, fixture, failOn } = await setup(t)
+    const conversation = fixture.conversations[0]
+    const scope = { worldId: conversation.worldId, conversationId: conversation.id }
+    const speaker = fixture.instances.find(row => row.worldId === scope.worldId && conversation.participantIds.includes(row.id))
+    const alternate = fixture.worlds.find(row => row.id !== scope.worldId)
+    let seq = 0, calls = 0, tail = Promise.resolve(), active = 0
+    const tools = { id: () => `provider-proof-${mode}-${++seq}`, clock: () => 1800000 }
+    const observed = { transaction: action => operation.transaction(async tx => {
+      active++
+      try { return await action(tx) } finally { active-- }
+    }) }
+    const domains = createKanataSqliteDomains(observed, tools)
+    const messages = createKanataMessageRepository(observed, tools)
+    const conversations = createKanataConversationRepository(observed)
+    const deferred = createKanataDeferredReplyRepository(observed)
+    const lore = { id: 'provider-proof-lore', worldId: scope.worldId, scope: 'world', ownerId: scope.worldId,
+      keys: ['专项目标词'], content: '许可的角色背景', priority: 20, activationRule: 'keyword', visibility: 'public',
+      sourceTag: 'synthetic', revision: 1, enabled: true, knownBy: [] }
+    await domains.lorebook.save(lore, null)
+    await domains.lorebook.save({ ...lore, id: 'provider-proof-other', worldId: alternate.id, ownerId: alternate.id,
+      content: '不应发送的隔离世界背景' }, null)
+    const run = (request, action) => {
+      const result = tail.then(async () => { request.assertOwner(); const value = await action(); request.assertOwner(); return value })
+      tail = result.catch(() => {})
+      return result
+    }
+    const generation = shallowRef(0)
+    const candidate = { generation, isAvailable: () => true, release: async () => { generation.value++ },
+      withRepositories: (request, work) => run(request, () => work(messages, conversations, deferred, domains)),
+      withDomains: (request, work) => run(request, () => work(domains)) }
+    const { completeChat } = createAIClient(() => ({ aiProviderUrl: 'https://provider.invalid', aiApiKey: 'synthetic-only', aiModel: 'offline-test-model' }))
+    const runtime = createKanataSqliteChatRuntime({ candidate, auth: { sessionRevision: 1, isLocked: false }, ...tools, completion: completeChat })
+    const sourceContent = '专项目标词：真实调用链测试'
+    const beforeFetch = globalThis.fetch
+    globalThis.fetch = async (url, request) => {
+      calls++
+      assert.equal(active, 0, 'the provider runs outside database transactions')
+      assert.equal(db.isTransaction, false)
+      assert.equal(url, 'https://provider.invalid/v1/chat/completions')
+      const payload = JSON.parse(request.body)
+      assert.equal(payload.model, 'offline-test-model')
+      assert.equal(payload.stream, true)
+      assert.ok(payload.messages.some(row => row.role === 'user' && row.content.includes(sourceContent)))
+      assert.ok(payload.messages.some(row => row.role === 'system' && row.content.includes('许可的角色背景')))
+      assert.ok(!JSON.stringify(payload).includes('不应发送的隔离世界背景'))
+      const source = db.prepare('SELECT turn_id FROM messages WHERE world_id=? AND conversation_id=? AND content=?')
+        .get(scope.worldId, scope.conversationId, sourceContent)
+      assert.ok(source)
+      const pending = db.prepare('SELECT status,instance_id,model FROM usage_events WHERE world_id=? AND conversation_id=? AND turn_id=?')
+        .get(scope.worldId, scope.conversationId, source.turn_id)
+      assert.equal(pending.status, 'pending', 'usage must exist before chargeable work')
+      assert.equal(pending.instance_id, speaker.id)
+      assert.equal(pending.model, 'offline-test-model')
+      if (mode === 'context-changed') await domains.lorebook.save({ ...lore, revision: 2, content: '模型执行期间已修改的背景' }, 1)
+      return new Response([
+        'data: '+JSON.stringify({ choices: [{ delta: { content: '实际解析的' } }] }),
+        'data: '+JSON.stringify({ choices: [{ delta: { content: '合成回复' }, finish_reason: 'stop' }], usage: { prompt_tokens: 12, completion_tokens: 4 } }),
+        'data: [DONE]',
+      ].join('\n\n')+'\n\n', { headers: { 'content-type': 'text/event-stream' } })
+    }
+    try {
+      runtime.activate(scope)
+      if (mode === 'usage-refused') failOn('INSERT INTO usage_events')
+      if (mode === 'success') {
+        const result = await runtime.send(scope.conversationId, { text: sourceContent, timing: 'immediate' })
+        const replies = (await messages.replies(scope, result.messageId)).messages
+        assert.equal(replies.length, 1)
+        assert.equal(replies[0].content, '实际解析的合成回复')
+        assert.equal(replies[0].senderId, speaker.id)
+        assert.equal(replies[0].replyToMessageId, result.messageId)
+      } else await assert.rejects(runtime.send(scope.conversationId, { text: sourceContent, timing: 'immediate' }),
+        { code: mode === 'context-changed' ? 'STALE_CONTEXT' : 'INJECTED_WRITE_FAILURE', sourceSaved: true })
+      const source = db.prepare('SELECT id,turn_id FROM messages WHERE world_id=? AND conversation_id=? AND content=?')
+        .get(scope.worldId, scope.conversationId, sourceContent)
+      assert.ok(source, 'source survives provider/usage or stale-context refusal')
+      const rows = db.prepare('SELECT status,prompt_tokens,completion_tokens FROM usage_events WHERE world_id=? AND conversation_id=? AND turn_id=?')
+        .all(scope.worldId, scope.conversationId, source.turn_id)
+      if (mode === 'usage-refused') {
+        assert.equal(calls, 0)
+        assert.deepEqual(rows, [])
+      } else {
+        assert.equal(calls, 1)
+        assert.deepEqual(rows.map(row => ({ ...row })), [{ status: 'succeeded', prompt_tokens: 12, completion_tokens: 4 }])
+      }
+      if (mode !== 'success') assert.equal((await messages.replies(scope, source.id)).messages.length, 0)
+    } finally {
+      globalThis.fetch = beforeFetch
+      await runtime.dispose()
+      await tail
+    }
   }
 })

@@ -1063,6 +1063,82 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         InstrumentationRegistry.getInstrumentation().sendStatus(0,status);
     }
 
+    @Test public void restoredNativeFullReplyCommitRehearsal() throws Exception {
+        var context=requireDisposableOrdinaryContext();
+        var assets=InstrumentationRegistry.getInstrumentation().getContext();
+        var args=InstrumentationRegistry.getArguments();
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean rollback="true".equals(args.getString("p7MigratedRotationRollback"));
+        boolean cold="true".equals(args.getString("p7NativeFullReplyCold"));
+        char[] password=(rollback?"字🙂-test-only":"轮换🙂-next-only").toCharArray();
+        var root=KanataDurableTxControl.defaultControlRoot(context);
+        var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_MIGRATED_RESTORE_FINALIZED_VETO",before.reasonCode);
+        var chosen=rollback?before.headRecord.previousGeneration:before.headRecord.targetGeneration;
+        var unchosen=rollback?before.headRecord.targetGeneration:before.headRecord.previousGeneration;
+        var chosenDb=KanataDurableTxControl.generationDbFile(root,chosen.generationId);
+        var unchosenDb=KanataDurableTxControl.generationDbFile(root,unchosen.generationId);
+        String unchosenHash=KanataDurableTxControl.sha256FileHex(unchosenDb);
+        org.json.JSONObject fixture;
+        try(var in=assets.getAssets().open("kanata-p7-migrated-chat-fixture.json")){
+            fixture=new org.json.JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+        }
+        var scope=fixtureRead(fixture);
+        String world=scope.worldId(),conversation=scope.conversationId();
+        var active=new java.util.concurrent.atomic.AtomicBoolean(true);
+        long[] epochs=closeBothOrdinaryWriters();
+        String reply;
+        try{
+            if(!cold){
+                String hash=KanataDurableTxControl.sha256FileHex(chosenDb);
+                String expected;
+                try(var session=KanataDurableTxControl.openRestoredConversationSession(context,assets,password,
+                        epochs[0],epochs[1],active::get)){
+                    assertNotNull(session);
+                    String source=privateReplySourceId(session.execute(scope,null),FULL_CONTEXT_SOURCE);
+                    var plan=session.preparePrivateReply(world,conversation,source);
+                    expected=KanataP7NativeReplyContextRehearsal.read(context,assets,session,world,conversation,source).fingerprint();
+                    String stale=(expected.charAt(0)=='f'?"e":"f")+expected.substring(1);
+                    assertThrows(Exception.class,()->KanataP7NativeReplyContextRehearsal.commit(context,assets,session,plan,stale));
+                    assertThrows(Exception.class,()->KanataP7NativeReplyContextRehearsal.commit(context,assets,session,plan,expected));
+                }
+                assertEquals(hash,KanataDurableTxControl.sha256FileHex(chosenDb));
+                try(var session=KanataDurableTxControl.openRestoredConversationSession(context,assets,password,
+                        epochs[0],epochs[1],active::get)){
+                    assertNotNull(session);
+                    var initial=session.execute(scope,null);
+                    assertFalse(migratedRows(initial).stream().anyMatch(row->"原生完整上下文合成回复".equals(row.get("text"))));
+                    String source=privateReplySourceId(initial,FULL_CONTEXT_SOURCE);
+                    var plan=session.preparePrivateReply(world,conversation,source);
+                    var proof=KanataP7NativeReplyContextRehearsal.read(context,assets,session,world,conversation,source);
+                    assertEquals(expected,proof.fingerprint());
+                    reply=KanataP7NativeReplyContextRehearsal.commit(context,assets,session,plan,proof.fingerprint()).replyId();
+                    assertNotNull(reply);
+                    assertEquals(reply,KanataP7NativeReplyContextRehearsal.coldReply(context,assets,session,world,conversation,source));
+                    assertThrows(Exception.class,()->KanataP7NativeReplyContextRehearsal.commit(context,assets,session,plan,proof.fingerprint()));
+                }
+            }else{
+                try(var session=KanataDurableTxControl.openRestoredConversationSession(context,assets,password,
+                        epochs[0],epochs[1],active::get)){
+                    assertNotNull(session);
+                    var read=session.execute(scope,null);
+                    String source=privateReplySourceId(read,FULL_CONTEXT_SOURCE);
+                    reply=KanataP7NativeReplyContextRehearsal.coldReply(context,assets,session,world,conversation,source);
+                    assertEquals(1L,migratedRows(read).stream().filter(row->reply.equals(row.get("id"))
+                            &&"assistant".equals(row.get("role"))&&"原生完整上下文合成回复".equals(row.get("text"))).count());
+                }
+            }
+        }finally{active.set(false);java.util.Arrays.fill(password,'\0');}
+        var after=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
+        assertEquals(unchosenHash,KanataDurableTxControl.sha256FileHex(unchosenDb));
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var status=new android.os.Bundle();
+        status.putString(cold?"ordinaryNativeFullReplyColdPid":"ordinaryNativeFullReplyCommitPid",String.valueOf(Process.myPid()));
+        status.putString("ordinaryNativeFullReplyId",reply);
+        InstrumentationRegistry.getInstrumentation().sendStatus(0,status);
+    }
+
     private static final String RESTORED_SESSION_MESSAGE = "ordinary-restore-resumed-session-message";
     private static final String RESTORED_SESSION_TEXT = "恢复完成后继续业务写入";
 
