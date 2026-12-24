@@ -82,6 +82,8 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                         if (state.blocked && state.headRecord != null) {
                             status = switch (state.reasonCode) {
                                 case "P7_MIGRATED_RESTORE_FINALIZED_VETO", "P7_MIGRATED_ROTATION_FINALIZED_VETO" -> "REHEARSAL_READY";
+                                case "P7_ORDINARY_ACTIVE_REHEARSAL_VETO" ->
+                                    KanataDurableTxControl.isActiveOrdinaryConversationRehearsal(main, assets) ? "REHEARSAL_FRESH_READY" : "BLOCKED";
                                 case "P7_ORDINARY_LEGACY_MIGRATION_VETO" ->
                                     KanataDurableTxControl.isActiveMigratedConversationRehearsal(main, assets) ? "REHEARSAL_READY" : "BLOCKED";
                                 case "P7_MIGRATED_RESTORE_PREPARED_VETO" -> "REHEARSAL_RESTORE_PREPARED";
@@ -140,7 +142,8 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                         assets = signedTestAssets(main);
                         if (!KanataDurableTxControl.isFinalizedMigratedRestoreRehearsal(main, assets)
                                 && !KanataDurableTxControl.isFinalizedMigratedRotationRehearsal(main, assets)
-                                && !KanataDurableTxControl.isActiveMigratedConversationRehearsal(main, assets))
+                                && !KanataDurableTxControl.isActiveMigratedConversationRehearsal(main, assets)
+                                && !KanataDurableTxControl.isActiveOrdinaryConversationRehearsal(main, assets))
                             throw new IllegalStateException(DENIED);
                         if (destroyed || epoch != started) throw new IllegalStateException(DENIED);
                         KanataSqlitePlugin.closeAdmission();

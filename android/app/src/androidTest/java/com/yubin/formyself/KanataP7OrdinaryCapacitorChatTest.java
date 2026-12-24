@@ -215,6 +215,92 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         instr.sendStatus(0, status);
     }
 
+    private static final String FRESH_UI_SOURCE = "首次建库原生界面保存消息";
+
+    @Test public void ordinaryFreshGenerationChatUiRoundTrip() throws Exception {
+        var instr=InstrumentationRegistry.getInstrumentation();
+        var args=InstrumentationRegistry.getArguments();
+        assertEquals("true",args.getString("p7DisposableOrdinaryEmulator"));
+        var context=instr.getTargetContext();
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,instr.getContext());
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean cold="true".equals(args.getString("p7FreshUiCold"));
+        var root=KanataDurableTxControl.defaultControlRoot(context);
+        var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        assertTrue(KanataDurableTxControl.isActiveOrdinaryConversationRehearsal(context,instr.getContext()));
+        JSONObject fixture;
+        try(var in=instr.getContext().getAssets().open("kanata-p7-send-fixture.json")){
+            fixture=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+        }
+        String world=fixture.getString("worldId"),conversation=fixture.getString("conversationId");
+        String master="Synthetic-P7-ordinary-stage-4681", id;
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            waitDom(ui,control("p7-native-chat-rehearsal"));
+            waitDom(ui,control("p7-native-chat-unlock"));
+            assertEquals("true",eval(ui,"document.querySelector('input[type=password]')===null"));
+            assertEquals("false",eval(ui,"Boolean("+control("p7-native-backup-export")+")"));
+            assertEquals("false",eval(ui,"Boolean("+control("p7-native-backup-import")+")"));
+            clickControl(ui,"p7-native-chat-unlock");
+            enterDialog("wrong-fixture-password");
+            waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            assertEquals("false",eval(ui,"Boolean("+control("p7-native-world")+")"));
+            clickControl(ui,"p7-native-chat-unlock");
+            enterDialog(master);
+            choose(ui,"p7-native-world",world);
+            choose(ui,"p7-native-conversation",conversation);
+            waitDom(ui,control("p7-native-draft")+"&&!"+control("p7-native-draft")+".disabled");
+            waitDom(ui,uiRowsWith("First generation native command session")+".length===1");
+            assertEquals("false",eval(ui,"Boolean("+control("p7-native-full-reply")+")"));
+            assertEquals("false",eval(ui,"Boolean("+control("p7-native-synthetic-reply")+")"));
+            String rows=uiRowsWith(FRESH_UI_SOURCE);
+            if(!cold){
+                assertEquals("0",eval(ui,rows+".length"));
+                eval(ui,"(function(){const el="+control("p7-native-draft")+";el.value="+JSONObject.quote(FRESH_UI_SOURCE)
+                        +";el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                clickControl(ui,"p7-native-save");
+            }
+            waitDom(ui,rows+".length===1");
+            id=uiRowId(ui,rows+"[0]");
+            assertTrue(id.matches("[0-9a-f-]{36}"));
+            if(cold)assertEquals(args.getString("p7FreshUiMessageId"),id);
+            clickControl(ui,"p7-native-chat-lock");
+            waitDom(ui,"!"+control("p7-native-messages"));
+            clickControl(ui,"p7-native-chat-unlock");
+            enterDialog(master);
+            choose(ui,"p7-native-world",world);
+            choose(ui,"p7-native-conversation",conversation);
+            waitDom(ui,rows+".length===1");
+            assertEquals(id,uiRowId(ui,rows+"[0]"));
+            if(cold){
+                ui.moveToState(Lifecycle.State.STARTED);
+                ui.moveToState(Lifecycle.State.RESUMED);
+                waitDom(ui,"!"+control("p7-native-messages"));
+                waitDom(ui,control("p7-native-chat-unlock"));
+            }else{
+                // Direct forged unsupported reply request must also fail natively,
+                // rather than rely solely on hiding its button in Vue.
+                clickControl(ui,"p7-native-chat-lock");
+                waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+                var admitted=adopt(ui,master);
+                assertTrue(admitted.getBoolean("ok"));
+                var lease=admitted.getJSONObject("value");
+                assertFalse(command(ui,lease,new JSONObject().put("type","prepareFullReply")
+                        .put("worldId",world).put("conversationId",conversation).put("sourceId",id)).getBoolean("ok"));
+                assertFalse(command(ui,lease,read(world,conversation)).getBoolean("ok"));
+            }
+        }
+        var after=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",after.reasonCode);
+        assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var marker=new android.os.Bundle();
+        marker.putString("ordinaryFreshUiPid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryFreshUiMessageId",id);
+        marker.putString("ordinaryFreshUiCold",String.valueOf(cold));
+        instr.sendStatus(0,marker);
+    }
+
     private static final String UI_REPLY_SOURCE = "应用界面合成回复专项来源";
 
     private static String uiRowsWith(String text) {

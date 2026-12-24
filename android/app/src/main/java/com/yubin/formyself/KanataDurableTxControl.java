@@ -4977,6 +4977,15 @@ public final class KanataDurableTxControl {
         }
     }
 
+    // Advisory only. Actual command admission repeats authenticated marker,
+    // identity, writer fences and native credential verification.
+    static boolean isActiveOrdinaryConversationRehearsal(Context context, Context testAssets) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
+        var observed = probe(context, defaultControlRoot(context), null, null);
+        return observed.blocked && ORDINARY_ACTIVE_REASON.equals(observed.reasonCode)
+                && observed.headRecord != null && observed.installation != null;
+    }
+
     static OrdinaryActiveConversationSession openOrdinaryActiveConversationSession(Context context, Context testAssets,
             char[] password, long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier foreground) throws Exception {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,testAssets);

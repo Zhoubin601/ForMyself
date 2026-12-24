@@ -98,6 +98,19 @@ for scenario in normal pre-head-interrupt; do
             if [[ "$fresh_cold" == true ]]; then [[ "$command_id" == "$observed_id" ]]; else command_id="$observed_id"; fi
             previous_pid="$command_pid"
         done
+        fresh_ui_id="none"
+        for fresh_ui_cold in false true; do
+            adb shell am force-stop "$app.test"
+            adb shell am force-stop "$app"
+            log="$results/publish-$scenario-fresh-ui-$fresh_ui_cold.txt"
+            klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryFreshGenerationChatUiRoundTrip "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshUiCold "$fresh_ui_cold" -e p7FreshUiMessageId "$fresh_ui_id"
+            fresh_ui_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshUiPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+            observed_ui_id="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshUiMessageId=\([0-9a-f-]*\)$/\1/p' "$log")"
+            [[ "$fresh_ui_pid" =~ ^[1-9][0-9]*$ && "$fresh_ui_pid" != "$previous_pid" && "$observed_ui_id" =~ ^[0-9a-f-]{36}$ ]]
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshUiCold=$fresh_ui_cold" "$log"
+            if [[ "$fresh_ui_cold" == true ]]; then [[ "$fresh_ui_id" == "$observed_ui_id" ]]; else fresh_ui_id="$observed_ui_id"; fi
+            previous_pid="$fresh_ui_pid"
+        done
     fi
 done
 

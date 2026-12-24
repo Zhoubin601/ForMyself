@@ -31,6 +31,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     private KanataDurableTxControl.OrdinaryEnrollmentReadSession session;
     private KanataDurableTxControl.MigratedConversationSession migratedSession;
     private KanataDurableTxControl.RotatedConversationSession rotatedSession;
+    private KanataDurableTxControl.OrdinaryActiveConversationSession freshSession;
     // Worker-confined, one-use synthetic reply ticket. The native plan/credentials
     // never cross to the page. The session itself separately binds plan identity.
     private KanataP7NativePrivateReply.Plan replyPlan;
@@ -40,7 +41,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     private KanataP7NativeProviderAttempt.Attempt pendingProvider,lastProvider;
     private int providerAttempts;
 
-    private final boolean migrated;
+    private final boolean commandMode;
     private final long sqliteEpoch, writerEpoch;
     // Main-thread only.
     private boolean pending, admitted;
@@ -57,14 +58,14 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
         this(activity, testAssets, false, -1, -1);
     }
 
-    KanataP7OrdinaryNativeReadHost(MainActivity activity, Context testAssets, boolean migrated,
+    KanataP7OrdinaryNativeReadHost(MainActivity activity, Context testAssets, boolean commandMode,
             long sqliteEpoch, long writerEpoch) throws Exception {
         if (Looper.myLooper() != Looper.getMainLooper() || activity == null
                 || !activity.getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED))
             throw new IllegalStateException("P7_ORDINARY_HOST_NOT_RESUMED");
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(activity, testAssets);
         this.activity = activity; this.context = activity.getApplicationContext(); this.testAssets = testAssets;
-        this.migrated = migrated; this.sqliteEpoch = sqliteEpoch; this.writerEpoch = writerEpoch;
+        this.commandMode = commandMode; this.sqliteEpoch = sqliteEpoch; this.writerEpoch = writerEpoch;
         activity.getApplication().registerActivityLifecycleCallbacks(this);
     }
 
@@ -95,12 +96,15 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                         boolean opened = false;
                         try {
                             if (live.get()) {
-                                if (migrated) {
+                                if (commandMode) {
                                     if (KanataDurableTxControl.isFinalizedMigratedRestoreRehearsal(context, testAssets))
                                         rotatedSession = KanataDurableTxControl.openRestoredConversationSession(
                                                 context, testAssets, owned, sqliteEpoch, writerEpoch, this::workerCurrent);
                                     else if (KanataDurableTxControl.isFinalizedMigratedRotationRehearsal(context, testAssets))
                                         rotatedSession = KanataDurableTxControl.openRotatedConversationSession(
+                                                context, testAssets, owned, sqliteEpoch, writerEpoch, this::workerCurrent);
+                                    else if (KanataDurableTxControl.isActiveOrdinaryConversationRehearsal(context, testAssets))
+                                        freshSession = KanataDurableTxControl.openOrdinaryActiveConversationSession(
                                                 context, testAssets, owned, sqliteEpoch, writerEpoch, this::workerCurrent);
                                     else migratedSession = KanataDurableTxControl.openMigratedConversationSession(
                                             context, testAssets, owned, sqliteEpoch, writerEpoch, this::workerCurrent);
@@ -108,7 +112,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                                 else session = KanataDurableTxControl.openOrdinaryEnrollmentReadSession(
                                         context, testAssets, owned);
                             }
-                            opened = live.get() && (migrated ? migratedSession != null || rotatedSession != null : session != null);
+                            opened = live.get() && (commandMode ? migratedSession != null || rotatedSession != null || freshSession != null : session != null);
                         } catch (Exception | LinkageError refused) {
                             opened = false;
                         } finally {
@@ -147,14 +151,21 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     private CompletableFuture<Map<String, Object>> executeCommand(KanataP7NativeChatCommand.Request request) {
         var result = new CompletableFuture<Map<String, Object>>();
         if (!foreground() || !admitted || request == null
-                || (!migrated && request.kind() != KanataP7NativeChatCommand.Kind.READ_CONVERSATION)) {
+                || (!commandMode && request.kind() != KanataP7NativeChatCommand.Kind.READ_CONVERSATION)) {
             result.complete(null); return result;
         }
         worker.execute(() -> {
             Map<String, Object> value = null;
             try {
                 if (live.get() && !result.isCancelled()) {
-                    if (migrated && (migratedSession != null || rotatedSession != null)) {
+                    if (commandMode && freshSession != null) {
+                        // Fresh-generation admission is limited to the native
+                        // directory/read/send contract. Unsupported reply routes
+                        // refuse and revoke; never substitute a migrated session.
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> answer = (Map<String, Object>) freshSession.execute(request);
+                        value = answer;
+                    } else if (commandMode && (migratedSession != null || rotatedSession != null)) {
                         if (request.kind() == KanataP7NativeChatCommand.Kind.PREPARE_SYNTHETIC_REPLY
                                 || request.kind() == KanataP7NativeChatCommand.Kind.COMMIT_SYNTHETIC_REPLY) {
                             value = executeSyntheticReply(request);
@@ -168,7 +179,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                                     rotatedSession.execute(request, null) : migratedSession.execute(request, null));
                             value = read;
                         }
-                    } else if (!migrated && session != null) value = session.read(request);
+                    } else if (!commandMode && session != null) value = session.read(request);
                 }
             } catch (Exception | LinkageError refused) {
                 releaseWorkerSession();
@@ -262,7 +273,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
      * the password; the returned receipt is opaque and only this host can use it.
      * Still not registered as a production Capacitor plugin. */
     CommandAdoption adoptCommandSession() {
-        if (!foreground() || !migrated || commandBusy || commandReceipt != null) return null;
+        if (!foreground() || !commandMode || commandBusy || commandReceipt != null) return null;
         var prompt = prompt();
         if (prompt == null) return null;
         var response = prompt.authenticated().thenApply(accepted -> {
@@ -319,7 +330,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     // as WebView plugin input. Refusal revokes the admitted session, never retries.
     CompletableFuture<KanataP7NativeTurnWrite.Receipt> writeMigratedTurn(KanataP7NativeTurnWrite.Turn turn) {
         var result = new CompletableFuture<KanataP7NativeTurnWrite.Receipt>();
-        if (!foreground() || !admitted || !migrated || turn == null) {
+        if (!foreground() || !admitted || !commandMode || turn == null) {
             result.complete(null); return result;
         }
         worker.execute(() -> {
@@ -344,6 +355,10 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     private void releaseWorkerSession() {
         replyPlan = null; replyTicket = null; replyDeadline = 0;
         fullReply=null;pendingProvider=null;lastProvider=null;providerAttempts=0;
+        var freshPrevious = freshSession; freshSession = null;
+        if (freshPrevious != null) {
+            try { freshPrevious.close(); } catch (RuntimeException refused) { closeFailed.set(true); }
+        }
         var rotatedPrevious = rotatedSession; rotatedSession = null;
         if (rotatedPrevious != null) {
             try { rotatedPrevious.close(); } catch (RuntimeException refused) { closeFailed.set(true); }
