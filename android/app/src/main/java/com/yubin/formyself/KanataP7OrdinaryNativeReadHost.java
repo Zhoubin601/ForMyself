@@ -32,6 +32,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     private KanataDurableTxControl.MigratedConversationSession migratedSession;
     private KanataDurableTxControl.RotatedConversationSession rotatedSession;
     private KanataDurableTxControl.OrdinaryActiveConversationSession freshSession;
+    private KanataDurableTxControl.FreshRestoredConversationSession freshRestoredSession;
     // Worker-confined, one-use synthetic reply ticket. The native plan/credentials
     // never cross to the page. The session itself separately binds plan identity.
     private KanataP7NativePrivateReply.Plan replyPlan;
@@ -97,7 +98,10 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                         try {
                             if (live.get()) {
                                 if (commandMode) {
-                                    if (KanataDurableTxControl.isFinalizedMigratedRestoreRehearsal(context, testAssets))
+                                    if (KanataDurableTxControl.isFinalizedFreshRestoreRehearsal(context,testAssets))
+                                        freshRestoredSession=KanataDurableTxControl.openFreshRestoredConversationSession(
+                                                context,testAssets,owned,sqliteEpoch,writerEpoch,this::workerCurrent);
+                                    else if (KanataDurableTxControl.isFinalizedMigratedRestoreRehearsal(context, testAssets))
                                         rotatedSession = KanataDurableTxControl.openRestoredConversationSession(
                                                 context, testAssets, owned, sqliteEpoch, writerEpoch, this::workerCurrent);
                                     else if (KanataDurableTxControl.isFinalizedMigratedRotationRehearsal(context, testAssets))
@@ -112,7 +116,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                                 else session = KanataDurableTxControl.openOrdinaryEnrollmentReadSession(
                                         context, testAssets, owned);
                             }
-                            opened = live.get() && (commandMode ? migratedSession != null || rotatedSession != null || freshSession != null : session != null);
+                            opened = live.get() && (commandMode ? migratedSession != null || rotatedSession != null || freshSession != null || freshRestoredSession != null : session != null);
                         } catch (Exception | LinkageError refused) {
                             opened = false;
                         } finally {
@@ -158,7 +162,11 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
             Map<String, Object> value = null;
             try {
                 if (live.get() && !result.isCancelled()) {
-                    if (commandMode && freshSession != null) {
+                    if(commandMode && freshRestoredSession!=null){
+                        @SuppressWarnings("unchecked")
+                        Map<String,Object> answer=(Map<String,Object>)freshRestoredSession.execute(request);
+                        value=answer;
+                    } else if (commandMode && freshSession != null) {
                         // Same signed offline provider ceremony, authenticated against
                         // the fresh session's own native Auth/HEAD, never a legacy alias.
                         if (request.kind() == KanataP7NativeChatCommand.Kind.PREPARE_SYNTHETIC_REPLY
@@ -363,6 +371,10 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     private void releaseWorkerSession() {
         replyPlan = null; replyTicket = null; replyDeadline = 0;
         fullReply=null;pendingProvider=null;lastProvider=null;providerAttempts=0;
+        var restoredFreshPrevious=freshRestoredSession; freshRestoredSession=null;
+        if(restoredFreshPrevious!=null){
+            try{restoredFreshPrevious.close();}catch(RuntimeException refused){closeFailed.set(true);}
+        }
         var freshPrevious = freshSession; freshSession = null;
         if (freshPrevious != null) {
             try { freshPrevious.close(); } catch (RuntimeException refused) { closeFailed.set(true); }

@@ -217,6 +217,84 @@ public final class KanataP7OrdinaryCapacitorChatTest {
 
     private static final String FRESH_UI_SOURCE = "首次建库原生界面保存消息";
 
+    @Test public void ordinaryFreshRestoredUiColdRoundTrip() throws Exception {
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,instr.getContext());
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean cold="true".equals(args.getString("p7FreshRestoredUiCold"));
+        var root=KanataDurableTxControl.defaultControlRoot(context);
+        var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_FIRSTGEN_RESTORE_FINALIZED_VETO",before.reasonCode);
+        assertEquals(args.getString("p7FreshRestoreExpectedHead"),before.headRecord.recordDigest);
+        assertEquals(args.getString("p7FreshRestoreSelected"),before.headRecord.activeGenerationId);
+        assertEquals(args.getString("p7FreshRestoreDirection"),before.headRecord.decisionDirection);
+        boolean target=KanataDurableTxControl.DIR_TARGET.equals(before.headRecord.decisionDirection);
+        var source=KanataDurableTxControl.generationDbFile(root,args.getString("p7FreshRestoreOriginalGen"));
+        var other=KanataDurableTxControl.generationDbFile(root,target?before.headRecord.previousGeneration.generationId:before.headRecord.targetGeneration.generationId);
+        String originalHash=KanataDurableTxControl.sha256FileHex(source),otherHash=KanataDurableTxControl.sha256FileHex(other);
+        assertEquals(args.getString("p7FreshRestoreOriginalHash"),originalHash);
+        JSONObject fixture;
+        try(var in=instr.getContext().getAssets().open("kanata-p7-send-fixture.json")){
+            fixture=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+        }
+        String world=fixture.getString("worldId"),conversation=fixture.getString("conversationId");
+        String text="Fresh restored native UI message",master="Synthetic-P7-ordinary-stage-4681",id;
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            waitDom(ui,control("p7-native-chat-unlock"));
+            assertEquals("true",eval(ui,"document.querySelector('input[type=password]')===null"));
+            assertEquals("false",eval(ui,"Boolean("+control("p7-native-backup-export")+")"));
+            clickControl(ui,"p7-native-chat-unlock");
+            enterDialog("wrong-fixture-password");
+            waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            assertEquals("false",eval(ui,"Boolean("+control("p7-native-world")+")"));
+            clickControl(ui,"p7-native-chat-unlock");
+            enterDialog(master);
+            choose(ui,"p7-native-world",world);
+            choose(ui,"p7-native-conversation",conversation);
+            waitDom(ui,control("p7-native-draft")+"&&!"+control("p7-native-draft")+".disabled");
+            waitDom(ui,uiRowsWith("Fresh restored selected native write")+".length===1");
+            assertEquals(args.getString("p7FreshRestoreMessageId"),uiRowId(ui,uiRowsWith("Fresh restored selected native write")+"[0]"));
+            assertEquals("false",eval(ui,"Boolean("+control("p7-native-full-reply")+")"));
+            assertEquals("false",eval(ui,"Boolean("+control("p7-native-synthetic-reply")+")"));
+            String post=args.getString("p7FreshFullSourceId");
+            assertEquals(target?"false":"true",eval(ui,"Array.from(document.querySelectorAll('[data-test=p7-native-messages] [data-id]')).some(el=>el.dataset.id==="+JSONObject.quote(post)+")"));
+            String rows=uiRowsWith(text);
+            if(!cold){
+                assertEquals("0",eval(ui,rows+".length"));
+                eval(ui,"(function(){const el="+control("p7-native-draft")+";el.value="+JSONObject.quote(text)
+                        +";el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                clickControl(ui,"p7-native-save");
+            }
+            waitDom(ui,rows+".length===1");
+            id=uiRowId(ui,rows+"[0]");
+            assertTrue(id.matches("[0-9a-f-]{36}"));
+            if(cold)assertEquals(args.getString("p7FreshRestoredUiMessageId"),id);
+            ui.moveToState(Lifecycle.State.STARTED);
+            ui.moveToState(Lifecycle.State.RESUMED);
+            waitDom(ui,"!"+control("p7-native-messages"));
+            waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            clickControl(ui,"p7-native-chat-unlock");
+            enterDialog(master);
+            choose(ui,"p7-native-world",world);
+            choose(ui,"p7-native-conversation",conversation);
+            waitDom(ui,rows+".length===1");
+            assertEquals(id,uiRowId(ui,rows+"[0]"));
+        }
+        var after=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
+        assertEquals(originalHash,KanataDurableTxControl.sha256FileHex(source));
+        assertEquals(otherHash,KanataDurableTxControl.sha256FileHex(other));
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var marker=new android.os.Bundle();
+        marker.putString("ordinaryFreshRestoredUiPid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryFreshRestoredUiMessage",id);
+        marker.putString("ordinaryFreshRestoredUiCold",String.valueOf(cold));
+        marker.putString("ordinaryFreshRestoredUiDirection",before.headRecord.decisionDirection);
+        instr.sendStatus(0,marker);
+    }
+
     @Test public void ordinaryFreshGenerationChatUiRoundTrip() throws Exception {
         var instr=InstrumentationRegistry.getInstrumentation();
         var args=InstrumentationRegistry.getArguments();

@@ -308,6 +308,20 @@ for scenario in "${fresh_scenarios[@]}"; do
             if [[ "$cold" == true ]]; then [[ "$resume_msg" == "$fresh_resumed_message" ]]; else fresh_resumed_message="$resume_msg"; fi
             previous_pid="$resume_pid"
         done
+        restored_ui_message="none"
+        for cold in false true; do
+            adb shell am force-stop "$app.test"
+            adb shell am force-stop "$app"
+            log="$results/publish-$scenario-fresh-restored-ui-$cold.txt"
+            klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryFreshRestoredUiColdRoundTrip "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRestoredUiCold "$cold" -e p7FreshRestoredUiMessageId "$restored_ui_message" -e p7FreshRestoreMessageId "$fresh_resumed_message" -e p7FreshRestoreDirection "$fresh_direction" -e p7FreshRestoreExpectedHead "$fresh_decision_head" -e p7FreshRestoreSelected "$fresh_selected" -e p7FreshRestoreOriginalGen "$fresh_original" -e p7FreshRestoreOriginalHash "$fresh_original_hash" -e p7FreshFullSourceId "$fresh_full_source"
+            ui_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoredUiPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+            ui_msg="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoredUiMessage=\([0-9a-f-]*\)$/\1/p' "$log")"
+            [[ "$ui_pid" =~ ^[1-9][0-9]*$ && "$ui_pid" != "$previous_pid" && "$ui_msg" =~ ^[0-9a-f-]{36}$ ]]
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRestoredUiCold=$cold" "$log"
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRestoredUiDirection=$fresh_direction" "$log"
+            if [[ "$cold" == true ]]; then [[ "$ui_msg" == "$restored_ui_message" ]]; else restored_ui_message="$ui_msg"; fi
+            previous_pid="$ui_pid"
+        done
     fi
 done
 

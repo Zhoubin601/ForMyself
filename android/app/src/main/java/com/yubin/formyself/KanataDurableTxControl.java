@@ -4064,30 +4064,39 @@ public final class KanataDurableTxControl {
             throw new IOException("P7_FRESH_RESTORE_RESUME_BINDING");
     }
 
-    // Native command only, signed disposable ordinary instrumentation. Each
-    // invocation reauthenticates the original encrypted Auth and exact finalized
-    // selected image. No ordinary writer, Web fallback or release admission.
-    static Object executeFreshRestoredRehearsal(Context context,Context assets,char[] password,long se,long we,
-            java.util.function.BooleanSupplier foreground,String expectedHead,String expectedStage,
-            KanataP7NativeChatCommand.Request command) throws Exception {
+    static boolean isFinalizedFreshRestoreRehearsal(Context context,Context assets) throws Exception {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
-        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper() || command==null ||
-                (command.kind()!=KanataP7NativeChatCommand.Kind.READ_CONVERSATION
-                 && command.kind()!=KanataP7NativeChatCommand.Kind.SEND_MESSAGE))
+        var state=probe(context,defaultControlRoot(context),null,null);
+        return state.blocked&&state.headRecord!=null&&FRESH_RESTORE_FINALIZED.equals(state.reasonCode);
+    }
+
+    // Signed disposable native host only. Password is borrowed only during
+    // admission; subsequent operations own the derived raw key on one worker.
+    static FreshRestoredConversationSession openFreshRestoredConversationSession(Context context,Context assets,
+            char[] password,long se,long we,java.util.function.BooleanSupplier foreground) throws Exception {
+        return openFreshRestoredConversationSession(context,assets,password,se,we,foreground,null,null);
+    }
+
+    private static FreshRestoredConversationSession openFreshRestoredConversationSession(Context context,Context assets,
+            char[] password,long se,long we,java.util.function.BooleanSupplier foreground,
+            String expectedHead,String expectedStage) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper()||foreground==null)
             throw new IOException("P7_FRESH_RESTORE_COMMAND");
         File root=defaultControlRoot(context).getCanonicalFile();
         var keys=AndroidKeyStoreBackend.INSTANCE;
         byte[] kek=null,dek=null,raw=null;
+        boolean transferred=false;
         try(var lock=acquireExistingControlLock(root)){
             requireFreshRestoreFence(root,lock,se,we,foreground);
             var state=probeLocked(context,root,keys,FaultInjector.NONE);
             if(!state.blocked||!FRESH_RESTORE_FINALIZED.equals(state.reasonCode)||state.headRecord==null
-                    ||!state.headRecord.recordDigest.equals(expectedHead))throw new IOException("P7_FRESH_RESTORE_FINALIZED_REQUIRED");
+                    ||(expectedHead!=null&&!state.headRecord.recordDigest.equals(expectedHead)))throw new IOException("P7_FRESH_RESTORE_FINALIZED_REQUIRED");
             var head=state.headRecord;var install=state.installation;
             var claim=readOrdinaryResumeClaimLocked(context,root,install,keys,false);
             requireFreshRestoreAuth(context,root,claim,keys,password);
             var stage=readFreshRestoreStageLocked(context,root,install,claim.record,claim,keys,head);
-            if(!stage.digest.equals(expectedStage))throw new IOException("P7_FRESH_RESTORE_STAGE_PIN");
+            if(expectedStage!=null&&!stage.digest.equals(expectedStage))throw new IOException("P7_FRESH_RESTORE_STAGE_PIN");
             verifyFreshRestoreReceiptLocked(root,stage,claim.record,head,install,keys);
             var reg=freshRestoreChosen(stage,head);
             var file=generationDbFile(root,reg.generationId);
@@ -4138,43 +4147,113 @@ public final class KanataDurableTxControl {
             try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
                 catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
             }
-            boolean writing=command.kind()==KanataP7NativeChatCommand.Kind.SEND_MESSAGE;
-            Object result;
-            try(var db=net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(file.getPath(),raw,null,flags|
-                    (writing?net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READWRITE:net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY),
-                    (unused,error)->{},null)){
-                if(db.isReadOnly()==writing)throw new IOException("P7_FRESH_RESTORE_DB");
-                if(writing)db.setForeignKeyConstraintsEnabled(true);
-                verifyMigratedLiveDataset(db,reg.datasetIdentity,1);
-                KanataP7NativeTurnWrite.Guard guard=()->{
-                    requireFreshRestoreFence(root,lock,se,we,foreground);
-                    if(!db.isOpen()||!sameOrdinaryFileIdentity(dbPin,P7CredentialFilePin.capture(file)))
-                        throw new IOException("P7_FRESH_RESTORE_COMMAND_REVOKED");
-                    for(var material:pinned.entrySet())
-                        if(!material.getValue().equals(sha256FileHex(material.getKey())))
-                            throw new IOException("P7_FRESH_RESTORE_COMMAND_REVOKED");
-                };
-                guard.check();
-                if(!writing){result=KanataP7NativeConversationQuery.read(db,catalog,command);guard.check();}
-                else{
-                    try(var mode=db.rawQuery("PRAGMA journal_mode",new Object[0])){
-                        if(!mode.moveToFirst()||!"delete".equalsIgnoreCase(mode.getString(0))||mode.moveToNext())
-                            throw new IOException("P7_FRESH_RESTORE_JOURNAL");
-                    }
-                    db.beginTransactionNonExclusive();
-                    try{
-                        result=KanataP7NativeTurnWrite.saveFresh(KanataP7NativeTurnSqlTransaction.bind(db,catalog),guard,command);
-                        guard.check();db.setTransactionSuccessful();
-                    }finally{db.endTransaction();}
-                }
-            }
             requireFreshRestoreFence(root,lock,se,we,foreground);
-            var after=probeLocked(context,root,keys,FaultInjector.NONE);
-            if(!FRESH_RESTORE_FINALIZED.equals(after.reasonCode)||after.headRecord==null
-                    ||!head.recordDigest.equals(after.headRecord.recordDigest))
+            var admitted=probeLocked(context,root,keys,FaultInjector.NONE);
+            if(!FRESH_RESTORE_FINALIZED.equals(admitted.reasonCode)||admitted.headRecord==null
+                    ||!head.recordDigest.equals(admitted.headRecord.recordDigest))
                 throw new IOException("P7_FRESH_RESTORE_COMMAND_OUTCOME");
-            return result;
-        }finally{for(byte[] secret:new byte[][]{kek,dek,raw})if(secret!=null)Arrays.fill(secret,(byte)0);}
+            var session=new FreshRestoredConversationSession(context,root,head,reg,lock,se,we,foreground,
+                    raw,catalog,pinned,dbPin);
+            transferred=true;
+            return session;
+        }finally{
+            for(byte[] secret:new byte[][]{kek,dek})if(secret!=null)Arrays.fill(secret,(byte)0);
+            if(!transferred&&raw!=null)Arrays.fill(raw,(byte)0);
+        }
+    }
+
+    // Existing test-only one-shot entry delegates to the exact same worker path.
+    static Object executeFreshRestoredRehearsal(Context context,Context assets,char[] password,long se,long we,
+            java.util.function.BooleanSupplier foreground,String expectedHead,String expectedStage,
+            KanataP7NativeChatCommand.Request command) throws Exception {
+        if(expectedHead==null||expectedStage==null)throw new IOException("P7_FRESH_RESTORE_COMMAND");
+        try(var session=openFreshRestoredConversationSession(context,assets,password,se,we,foreground,expectedHead,expectedStage)){
+            return session.execute(command);
+        }
+    }
+
+    static final class FreshRestoredConversationSession implements AutoCloseable {
+        private final Context context;
+        private final File root;
+        private final ControlRecord head;
+        private final GenerationRegistration reg;
+        private final long se,we,lockDev,lockIno;
+        private final java.util.function.BooleanSupplier foreground;
+        private final byte[] raw;
+        private final JSONObject catalog;
+        private final java.util.Map<File,String> pinned;
+        private final P7CredentialFilePin dbPin;
+        private final Thread worker=Thread.currentThread();
+        private boolean closed,inOperation;
+
+        private FreshRestoredConversationSession(Context context,File root,ControlRecord head,GenerationRegistration reg,
+                StableControlLock lock,long se,long we,java.util.function.BooleanSupplier foreground,byte[] raw,
+                JSONObject catalog,java.util.Map<File,String> pinned,P7CredentialFilePin dbPin){
+            this.context=context;this.root=root;this.head=head;this.reg=reg;
+            this.se=se;this.we=we;this.lockDev=lock.dev;this.lockIno=lock.ino;
+            this.foreground=foreground;this.raw=raw;this.catalog=catalog;this.pinned=java.util.Map.copyOf(pinned);this.dbPin=dbPin;
+        }
+        private boolean live(){return !closed&&foreground.getAsBoolean();}
+        private void fence(StableControlLock lock,File file)throws Exception{
+            requireFreshRestoreFence(root,lock,se,we,this::live);
+            if(lock.dev!=lockDev||lock.ino!=lockIno||!sameOrdinaryFileIdentity(dbPin,P7CredentialFilePin.capture(file)))
+                throw new IOException("P7_FRESH_RESTORE_COMMAND_REVOKED");
+            for(var material:pinned.entrySet())
+                if(!material.getValue().equals(sha256FileHex(material.getKey())))
+                    throw new IOException("P7_FRESH_RESTORE_COMMAND_REVOKED");
+        }
+        private void requireFinalized()throws Exception{
+            var state=probeLocked(context,root,AndroidKeyStoreBackend.INSTANCE,FaultInjector.NONE);
+            if(!FRESH_RESTORE_FINALIZED.equals(state.reasonCode)||state.headRecord==null
+                    ||!head.recordDigest.equals(state.headRecord.recordDigest)||!reg.generationId.equals(state.headRecord.activeGenerationId))
+                throw new IOException("P7_FRESH_RESTORE_COMMAND_OUTCOME");
+        }
+        Object execute(KanataP7NativeChatCommand.Request command)throws Exception{
+            if(Thread.currentThread()!=worker||closed||inOperation)throw new IOException("P7_FRESH_RESTORE_SESSION_REVOKED");
+            if(command==null||!java.util.List.of(KanataP7NativeChatCommand.Kind.READ_CONVERSATION,
+                    KanataP7NativeChatCommand.Kind.SEND_MESSAGE,KanataP7NativeChatCommand.Kind.LIST_WORLDS,
+                    KanataP7NativeChatCommand.Kind.LIST_CONVERSATIONS).contains(command.kind()))
+                throw new IOException("P7_FRESH_RESTORE_COMMAND");
+            inOperation=true;
+            File file=generationDbFile(root,reg.generationId);
+            try(var lock=acquireExistingControlLock(root)){
+                fence(lock,file);requireFinalized();
+                int flags=net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
+                boolean writing=command.kind()==KanataP7NativeChatCommand.Kind.SEND_MESSAGE;
+                Object result;
+                try(var db=net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(file.getPath(),raw,null,flags|
+                        (writing?net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READWRITE:net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY),
+                        (unused,error)->{},null)){
+                    if(db.isReadOnly()==writing)throw new IOException("P7_FRESH_RESTORE_DB");
+                    if(writing)db.setForeignKeyConstraintsEnabled(true);
+                    verifyMigratedLiveDataset(db,reg.datasetIdentity,1);
+                    KanataP7NativeTurnWrite.Guard guard=()->{
+                        fence(lock,file);
+                        if(!db.isOpen())throw new IOException("P7_FRESH_RESTORE_COMMAND_REVOKED");
+                    };
+                    guard.check();
+                    if(!writing){result=KanataP7NativeConversationQuery.read(db,catalog,command);guard.check();}
+                    else{
+                        try(var mode=db.rawQuery("PRAGMA journal_mode",new Object[0])){
+                            if(!mode.moveToFirst()||!"delete".equalsIgnoreCase(mode.getString(0))||mode.moveToNext())
+                                throw new IOException("P7_FRESH_RESTORE_JOURNAL");
+                        }
+                        db.beginTransactionNonExclusive();
+                        try{
+                            result=KanataP7NativeTurnWrite.saveFresh(KanataP7NativeTurnSqlTransaction.bind(db,catalog),guard,command);
+                            guard.check();db.setTransactionSuccessful();
+                        }finally{db.endTransaction();}
+                    }
+                }
+                fence(lock,file);requireFinalized();
+                return result;
+            }catch(Exception|LinkageError refused){close();throw refused;}
+            finally{inOperation=false;}
+        }
+        @Override public void close(){
+            if(Thread.currentThread()!=worker)throw new IllegalStateException("P7_FRESH_RESTORE_WRONG_WORKER");
+            if(!closed){closed=true;Arrays.fill(raw,(byte)0);}
+        }
     }
 
     private static ControlRecord publishFreshRestoreStateLocked(Context context, File root, StableControlLock lock,
