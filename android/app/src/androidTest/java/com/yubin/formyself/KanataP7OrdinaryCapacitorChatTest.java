@@ -306,12 +306,12 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         }
     }
 
-    private static void enterNewVaultRecord()throws Exception{
-        enterVaultField("软件或网站名称","原生界面新增条目");
-        enterVaultField("账号","ui-fixture-account");
-        enterVaultField("新记录密码","ui-fixture-secret-not-real");
+    private static void enterNewVaultRecord(boolean rotated)throws Exception{
+        enterVaultField("软件或网站名称",rotated?"改密后原生新增条目":"原生界面新增条目");
+        enterVaultField("账号",rotated?"rotated-ui-fixture-account":"ui-fixture-account");
+        enterVaultField("新记录密码",rotated?"rotated-ui-fixture-secret-not-real":"ui-fixture-secret-not-real");
         enterVaultField("扩展字段名称","原生备注");
-        enterVaultField("扩展字段内容","ui-fixture-extra");
+        enterVaultField("扩展字段内容",rotated?"rotated-ui-fixture-extra":"ui-fixture-extra");
         onView(withText("收藏")).inRoot(isDialog()).perform(scrollTo(),click());
         onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click());
     }
@@ -326,19 +326,26 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
         assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
         boolean cold="true".equals(args.getString("p7VaultUiCold"));
+        boolean rotated="true".equals(args.getString("p7VaultUiRotated"));
+        boolean target="target".equals(args.getString("p7FreshRotationDirection"));
         String prior=args.getString("p7NativeVaultDigest");
         var root=KanataDurableTxControl.defaultControlRoot(context);
         var before=KanataDurableTxControl.probe(context,root,null,null);
-        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        assertEquals(rotated?"P7_ORDINARY_FIRSTGEN_ROTATION_FINALIZED_VETO":"P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        if(rotated)assertEquals(args.getString("p7FreshRotationExpectedHead"),before.headRecord.recordDigest);
         var db=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
         String dbHash=KanataDurableTxControl.sha256FileHex(db),head=before.headRecord.recordDigest;
         var original=new java.io.File(root,"ordinary-native-vault-source.v1");
         String originalHash=KanataDurableTxControl.sha256FileHex(original);
-        var priorFile=new java.io.File(root,"ordinary-native-vault-revision-"+prior+".v1");
+        var lane=rotated?new java.io.File(root,"ordinary-native-vault-selected-"+head):root;
+        var priorFile=new java.io.File(lane,"ordinary-native-vault-revision-"+prior+".v1");
+        var selectedBase=rotated?new java.io.File(db.getParentFile(),"ordinary-native-vault.v1"):original;
+        String baseHash=KanataDurableTxControl.sha256FileHex(selectedBase);
         assertEquals(prior,KanataDurableTxControl.sha256FileHex(priorFile));
-        String oldRevisionHead=KanataDurableTxControl.sha256FileHex(new java.io.File(root,"ordinary-native-vault-revision-head.v1"));
+        String oldRevisionHead=KanataDurableTxControl.sha256FileHex(new java.io.File(lane,"ordinary-native-vault-revision-head.v1"));
         String control="p7-native-vault-editor";
-        String master="Synthetic-P7-ordinary-stage-4681";
+        String master=rotated&&target?"原生改密🙂-fixture-only":"Synthetic-P7-ordinary-stage-4681";
+        String rejected=rotated?(target?"Synthetic-P7-ordinary-stage-4681":"原生改密🙂-fixture-only"):"wrong-fixture-password";
         if(!cold){
             try(var ui=ActivityScenario.launch(MainActivity.class)){
                 waitDom(ui,control(control)+"&&!"+control(control)+".disabled");
@@ -349,12 +356,12 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 enterVaultField("软件或网站名称","cancelled-fixture");
                 onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click());
                 waitDom(ui,control(control)+"&&!"+control(control)+".disabled");
-                assertEquals(oldRevisionHead,KanataDurableTxControl.sha256FileHex(new java.io.File(root,"ordinary-native-vault-revision-head.v1")));
-                clickControl(ui,control);enterNewVaultRecord();enterDialog("wrong-fixture-password");
+                assertEquals(oldRevisionHead,KanataDurableTxControl.sha256FileHex(new java.io.File(lane,"ordinary-native-vault-revision-head.v1")));
+                clickControl(ui,control);enterNewVaultRecord(rotated);enterDialog(rejected);
                 waitDom(ui,control(control)+"&&!"+control(control)+".disabled");
-                assertEquals(oldRevisionHead,KanataDurableTxControl.sha256FileHex(new java.io.File(root,"ordinary-native-vault-revision-head.v1")));
-                assertFalse(new java.io.File(root,"ordinary-native-vault-append-intent.v1").exists());
-                clickControl(ui,control);enterNewVaultRecord();enterDialog(master);
+                assertEquals(oldRevisionHead,KanataDurableTxControl.sha256FileHex(new java.io.File(lane,"ordinary-native-vault-revision-head.v1")));
+                assertFalse(new java.io.File(lane,"ordinary-native-vault-append-intent.v1").exists());
+                clickControl(ui,control);enterNewVaultRecord(rotated);enterDialog(master);
                 waitDom(ui,"document.querySelector('[data-test=p7-native-vault-status]')?.textContent.includes('原生密码记录已保存')");
                 assertEquals("true",eval(ui,"document.querySelector('input[type=password]')===null&&!document.body.innerText.includes('ui-fixture-secret-not-real')&&!document.body.innerText.includes('ui-fixture-account')"));
             }
@@ -363,28 +370,34 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
         KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
         var binding=KanataDurableTxControl.freshNativeVaultEditBinding(context,assets,se,we,()->true);
-        assertEquals(head,binding.head());assertFalse(binding.canEdit());
+        assertEquals(head,binding.head());assertEquals(rotated,binding.canEdit());
         if(cold)assertEquals(args.getString("p7VaultUiDigest"),binding.revision());else assertNotEquals(prior,binding.revision());
         char[] password=master.toCharArray();
         try{
             assertTrue(KanataDurableTxControl.readFreshNativeVaultRehearsal(context,assets,password,se,we,()->true,head,plain->{
                 var doc=new JSONObject(new String(plain,StandardCharsets.UTF_8));
-                var records=doc.getJSONArray("records");assertEquals(2,records.length());
+                var records=doc.getJSONArray("records");assertEquals(rotated?3:2,records.length());
                 assertEquals("p7-vault-test-1",records.getJSONObject(0).getString("id"));
-                assertEquals("fixture-recovered-not-a-real-password",records.getJSONObject(0).getString("password"));
-                var added=records.getJSONObject(1);
+                assertEquals(rotated?"selected-epoch-fixture-password":"fixture-recovered-not-a-real-password",records.getJSONObject(0).getString("password"));
+                if(rotated){
+                    assertFalse(records.getJSONObject(0).getBoolean("favorite"));
+                    assertEquals("ui-fixture-secret-not-real",records.getJSONObject(1).getString("password"));
+                }
+                var added=records.getJSONObject(rotated?2:1);
                 assertTrue(added.getString("id").matches("[a-f0-9-]{36}"));
-                assertEquals("原生界面新增条目",added.getString("appName"));assertEquals("ui-fixture-account",added.getString("account"));
-                assertEquals("ui-fixture-secret-not-real",added.getString("password"));assertEquals("未分类",added.getString("category"));
+                assertEquals(rotated?"改密后原生新增条目":"原生界面新增条目",added.getString("appName"));assertEquals(rotated?"rotated-ui-fixture-account":"ui-fixture-account",added.getString("account"));
+                assertEquals(rotated?"rotated-ui-fixture-secret-not-real":"ui-fixture-secret-not-real",added.getString("password"));assertEquals("未分类",added.getString("category"));
                 assertTrue(added.getBoolean("favorite"));assertEquals(1,added.getJSONArray("extraFields").length());
                 assertEquals("原生备注",added.getJSONArray("extraFields").getJSONObject(0).getString("fieldName"));
-                assertEquals("ui-fixture-extra",added.getJSONArray("extraFields").getJSONObject(0).getString("fieldValue"));
+                assertEquals(rotated?"rotated-ui-fixture-extra":"ui-fixture-extra",added.getJSONArray("extraFields").getJSONObject(0).getString("fieldValue"));
             }));
         }finally{java.util.Arrays.fill(password,'\0');}
         assertEquals(dbHash,KanataDurableTxControl.sha256FileHex(db));assertEquals(originalHash,KanataDurableTxControl.sha256FileHex(original));
         assertEquals(prior,KanataDurableTxControl.sha256FileHex(priorFile));
+        assertEquals(baseHash,KanataDurableTxControl.sha256FileHex(selectedBase));
         assertEquals(head,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
         var marker=new android.os.Bundle();marker.putString("ordinaryFreshVaultUiPid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryFreshVaultUiRotated",String.valueOf(rotated));
         marker.putString("ordinaryFreshVaultUiCold",String.valueOf(cold));marker.putString("ordinaryFreshVaultUiDigest",binding.revision());
         instr.sendStatus(0,marker);
     }

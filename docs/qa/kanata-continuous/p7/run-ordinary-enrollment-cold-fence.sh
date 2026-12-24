@@ -143,6 +143,21 @@ run_fresh_rotation() {
         selected_vault_target="$observed_target"
         previous_pid="$vault_pid"
     done
+    selected_vault_ui_digest=none
+    for selected_vault_ui_cold in false true; do
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        log="$results/publish-$scenario-fresh-rotated-vault-ui-$selected_vault_ui_cold.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryFreshVaultUiAddAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7VaultUiCold "$selected_vault_ui_cold" -e p7VaultUiRotated true -e p7NativeVaultDigest "$selected_vault_target" -e p7VaultUiDigest "$selected_vault_ui_digest" -e p7FreshRotationDirection "$rotation_direction" -e p7FreshRotationExpectedHead "$rotation_head"
+        vault_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshVaultUiPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+        observed_ui="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshVaultUiDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+        [[ "$vault_pid" =~ ^[1-9][0-9]*$ && "$vault_pid" != "$previous_pid" && "$observed_ui" =~ ^[0-9a-f]{64}$ && "$selected_vault_target" != "$observed_ui" ]]
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshVaultUiCold=$selected_vault_ui_cold" "$log"
+        grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryFreshVaultUiRotated=true' "$log"
+        if [[ "$selected_vault_ui_cold" == true ]]; then [[ "$selected_vault_ui_digest" == "$observed_ui" ]]; fi
+        selected_vault_ui_digest="$observed_ui"
+        previous_pid="$vault_pid"
+    done
 }
 
 # Selected native password, real WebView controls and portable SAF file.
@@ -415,6 +430,7 @@ for scenario in "${fresh_scenarios[@]}"; do
             observed_ui="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshVaultUiDigest=\([0-9a-f]*\)$/\1/p' "$log")"
             [[ "$ui_pid" =~ ^[1-9][0-9]*$ && "$ui_pid" != "$previous_pid" && "$observed_ui" =~ ^[0-9a-f]{64}$ && "$native_vault_digest" != "$observed_ui" ]]
             grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshVaultUiCold=$vault_ui_cold" "$log"
+            grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryFreshVaultUiRotated=false' "$log"
             if [[ "$vault_ui_cold" == true ]]; then [[ "$vault_ui_digest" == "$observed_ui" ]]; fi
             vault_ui_digest="$observed_ui"
             previous_pid="$ui_pid"

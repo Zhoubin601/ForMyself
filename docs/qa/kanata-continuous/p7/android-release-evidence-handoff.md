@@ -183,3 +183,17 @@
 同一 `8b61ad2` [AOSP 双方向](https://github.com/Zhoubin601/ForMyself/actions/runs/51618139808) 18/18、[重新认证](https://github.com/Zhoubin601/ForMyself/actions/runs/51618139843) 6/6；保留既往偶发失败及未证实的根因。M6 修改仅为系统文件选择器测试驱动，[afc4048 Quality 6/6](https://github.com/Zhoubin601/ForMyself/actions/runs/51608489173)。
 
 仍未关闭：正式 release 的原生 Auth/SQLite 与完整业务、任意普通密码库编辑及中断恢复、反复改密/恢复后的编辑、实际模型接入、代表性 ARM 真机 N-03 与正式 KPB1 参数批准。上述初始密码库修订上限是合成演练边界，不是生产容量限制；不以 CPU、模拟器或重复测试代替真机。**P7 正式 NO-GO。**
+
+
+## 2026-12-25 02:15（北京时间）：原生密码库发布中断、实际编辑与改密后选定凭据
+
+| 固定提交 | 原始云端证据 | 实际覆盖 |
+| --- | --- | --- |
+| `b3bdc09313c057719e495836058928c7b302333a` | [普通包 328/328](https://github.com/Zhoubin601/ForMyself/actions/runs/51623200505)，[Quality 6/6](https://github.com/Zhoubin601/ForMyself/actions/runs/51623200523) | 原生密码库编辑的意图、密文、指针、完成、独立进程冷启五阶段；错误凭据和旧/孤立修订不能被采用。 |
+| `3768de306447fbeb5e4ca32213f781c4fd82d84b` | [普通包 328/328](https://github.com/Zhoubin601/ForMyself/actions/runs/51628051520)，[Quality 6/6](https://github.com/Zhoubin601/ForMyself/actions/runs/51628051800) | 真实业务字段、记录增删改、收藏、分类和扩展字段；错误批次不写入，改密后冷读一致。 |
+| `7c885427796f7f490d692753e8de47396e2beb3f` | [普通包 336/336](https://github.com/Zhoubin601/ForMyself/actions/runs/51632967030) | 真实原生新增表单、取消、错误主密码拒绝、成功保存与独立进程读回；页面不接收凭据或记录内容。 |
+| `4680d5c975a0768f66b5694720c600779ed292ad` | [首次改密目标 44/44](https://github.com/Zhoubin601/ForMyself/actions/runs/51637639539/job/159612180444)、[首次回退 44/44](https://github.com/Zhoubin601/ForMyself/actions/runs/51637639539/job/159612179904) | 改密后按选定 Auth/库代次打开独立密码库修订，旧凭据拒绝；待处理编辑期间拒绝密码库及 SQLite，续接并冷读成功后恢复实际会话。旧初始及选定/未选定的不可变密文不覆写。其他普通包行在记录时仍运行。 |
+
+`7c88542` [普通 Android Quality 失败记录](https://github.com/Zhoubin601/ForMyself/actions/runs/51632967078/job/159596578140) 为新专用验收测试缺少普通构建跳过条件（预期 true，实际无验收参数），不是业务数据断言。已在 `4680d5c` 按同类测试限定验收身份；[普通 Android 回归](https://github.com/Zhoubin601/ForMyself/actions/runs/51637639405/job/159612180670) 正确跳过该专用测试并通过。仍保留失败原始日志。
+
+全部属于专用云端普通 debug 演练，不是 release 放行；反复恢复、正式 Auth/SQLite/业务权限、真实模型、密码库原生全部界面与迁移、代表性 ARM N-03 及正式 KPB1 参数仍需独立证据。**P7 正式 NO-GO。**

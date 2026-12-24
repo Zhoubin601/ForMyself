@@ -28,6 +28,7 @@ const recoveryState = ref('')
 const rotationState = ref('')
 const rotationReady = ref(false)
 const vaultStatus = ref('')
+const vaultReady = ref(false)
 const unlocked = ref(false)
 const busy = ref(false)
 const status = ref('正在确认本地数据库…')
@@ -72,6 +73,7 @@ function clearData() {
   rotationState.value = ''
   rotationReady.value = false
   vaultStatus.value = ''
+  vaultReady.value = false
   busy.value = false
   worlds.value = []
   conversations.value = []
@@ -104,6 +106,7 @@ async function probe() {
     if (!current()) return
     const state = reply && Object.keys(reply).length === 1 ? reply.state : 'BLOCKED'
     freshLimited.value = state === 'REHEARSAL_FRESH_READY'
+    vaultReady.value = ['REHEARSAL_FRESH_READY', 'REHEARSAL_FRESH_ROTATED_READY'].includes(state)
     freshRestoredLimited.value = ['REHEARSAL_FRESH_RESTORED_READY', 'REHEARSAL_FRESH_ROTATED_READY'].includes(state)
     ready.value = state === 'REHEARSAL_READY' || freshLimited.value || freshRestoredLimited.value
     recoveryState.value = ['REHEARSAL_RESTORE_PREPARED', 'REHEARSAL_RESTORE_DECIDED'].includes(state) ? state : ''
@@ -251,7 +254,7 @@ async function rotatePassword() {
 }
 
 async function editVault() {
-  if (!freshLimited.value || !ready.value || unlocked.value || busy.value || portableBusy.value || disposed || !foreground.value) return
+  if (!vaultReady.value || !ready.value || unlocked.value || busy.value || portableBusy.value || disposed || !foreground.value) return
   const ticket = ++epoch
   busy.value = true
   vaultStatus.value = ''
@@ -515,7 +518,7 @@ onBeforeUnmount(() => {
       <button v-else-if="rotationState" data-test="p7-native-rotation" :disabled="busy || portableBusy || !foreground" @click="rotatePassword">继续原生改密</button>
       <button v-else-if="!ready" data-test="p7-native-chat-probe" :disabled="busy || portableBusy || !foreground" @click="retryProbe">重试检查</button>
       <button v-else data-test="p7-native-chat-unlock" :disabled="busy || portableBusy" @click="unlock">原生密码解锁</button>
-      <button v-if="freshLimited && ready" data-test="p7-native-vault-editor" :disabled="busy || portableBusy || !foreground" @click="editVault">新增密码记录（原生验收）</button>
+      <button v-if="vaultReady && ready" data-test="p7-native-vault-editor" :disabled="busy || portableBusy || !foreground" @click="editVault">新增密码记录（原生验收）</button>
       <button v-if="rotationReady && ready" data-test="p7-native-rotation" :disabled="busy || portableBusy || !foreground" @click="rotatePassword">修改主密码（验收）</button>
       <button v-if="portableAvailable && ready" data-test="p7-native-backup-export" :disabled="busy || portableBusy"
         @click="exportBackup">导出备份（验收）</button>
