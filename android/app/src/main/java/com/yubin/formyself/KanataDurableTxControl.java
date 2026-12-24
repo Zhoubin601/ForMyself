@@ -2242,7 +2242,7 @@ public final class KanataDurableTxControl {
         if (candidate == null || !KanataP7PersistedAuthProbe.verifyValue(verifier, password))
             throw new IOException("P7_LEGACY_MIGRATION_AUTH_REFUSED");
         return runMigratedConversationAuthorized(context, lock, sqliteEpoch, writerEpoch, candidate, verifier,
-                kek, current, activate, read, turn);
+                kek, current, activate, read, turn, null, null, null);
     }
 
     // Only native credential-verified callers above or a worker-owned admitted session
@@ -2250,9 +2250,12 @@ public final class KanataDurableTxControl {
     private static Object runMigratedConversationAuthorized(Context context, StableControlLock lock,
             long sqliteEpoch, long writerEpoch, KanataP7LegacyMigrationCandidate.Claim candidate,
             String verifier, byte[] kek, Runnable current, boolean activate,
-            KanataP7NativeChatCommand.Request read, KanataP7NativeTurnWrite.Turn turn) throws Exception {
+            KanataP7NativeChatCommand.Request read, KanataP7NativeTurnWrite.Turn turn,
+            RotatedConversationSession.BackupRead exporter, KanataP7NativePrivateReply.Plan replyPlan,
+            RotatedConversationSession.FullReplyWrite fullWriter) throws Exception {
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
-                || (read == null) == (turn == null)
+                || (fullWriter != null && replyPlan == null)
+                || (read == null ? 0 : 1) + (turn == null ? 0 : 1) + (exporter == null ? 0 : 1) + (replyPlan == null ? 0 : 1) != 1
                 || (activate && (read == null || read.kind() != KanataP7NativeChatCommand.Kind.READ_CONVERSATION))
                 || candidate == null)
             throw new IOException("P7_LEGACY_MIGRATION_AUTH_REFUSED");
@@ -2326,7 +2329,7 @@ public final class KanataDurableTxControl {
         try {
             dek = KanataKeyEnvelope.unwrap(kek, KanataKeyEnvelope.readHeader(new android.util.AtomicFile(envFile)));
             raw = KanataKeyEnvelope.rawSqlCipherKey(dek);
-            boolean writing = turn != null || (read != null && read.kind() == KanataP7NativeChatCommand.Kind.SEND_MESSAGE);
+            boolean writing = replyPlan != null || turn != null || (read != null && read.kind() == KanataP7NativeChatCommand.Kind.SEND_MESSAGE);
             int flags = (writing ? net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READWRITE
                     : net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY)
                     | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
@@ -2351,7 +2354,14 @@ public final class KanataDurableTxControl {
                     candidate.recheck(context, lock, current);
                 };
                 guard.check();
-                if (!writing) { result = KanataP7NativeConversationQuery.read(db, catalog, read); guard.check(); }
+                if (exporter != null) {
+                    String sourceDigest = sha256FileHex(dbFile);
+                    result = exporter.export(db, guard);
+                    guard.check();
+                    if (db.inTransaction() || !dbPin.equals(P7CredentialFilePin.capture(dbFile))
+                            || !sourceDigest.equals(sha256FileHex(dbFile)))
+                        throw new IOException("P7_MIGRATED_READ_SOURCE_CHANGED");
+                } else if (!writing) { result = KanataP7NativeConversationQuery.read(db, catalog, read); guard.check(); }
                 else {
                     try (var mode = db.rawQuery("PRAGMA journal_mode", new Object[0])) {
                         if (!mode.moveToFirst() || !"delete".equalsIgnoreCase(mode.getString(0)) || mode.moveToNext())
@@ -2360,7 +2370,13 @@ public final class KanataDurableTxControl {
                     db.beginTransactionNonExclusive();
                     try {
                         var tx = KanataP7NativeTurnSqlTransaction.bind(db, catalog);
-                        result = turn != null ? KanataP7NativeTurnWrite.save(tx, guard, turn)
+                        if (fullWriter != null) {
+                            var actual = KanataP7NativePrivateReply.prepare(tx, guard, replyPlan.world(),
+                                    replyPlan.conversation(), replyPlan.source());
+                            if (!replyPlan.equals(actual)) throw new IOException("P7_PRIVATE_REPLY_CONTEXT_STALE");
+                            result = fullWriter.commit(db, guard, replyPlan);
+                        } else result = replyPlan != null ? KanataP7NativePrivateReply.commit(tx, guard, replyPlan)
+                                : turn != null ? KanataP7NativeTurnWrite.save(tx, guard, turn)
                                 : KanataP7NativeTurnWrite.saveFresh(tx, guard, read);
                         guard.check();
                         db.setTransactionSuccessful();
@@ -2380,7 +2396,15 @@ public final class KanataDurableTxControl {
     // Durable migrated session admission is separate from one-shot fixture calls.
     // One native foreground authorization owns a worker-bound derived key; no
     // password survives open(), no lock is held across UI callbacks.
-    static final class MigratedConversationSession implements AutoCloseable {
+    interface NativeReplySession extends AutoCloseable {
+        Object backup(RotatedConversationSession.BackupRead exporter) throws Exception;
+        KanataP7NativePrivateReply.Plan preparePrivateReply(String world, String conversation, String source) throws Exception;
+        KanataP7NativePrivateReply.Receipt commitPrivateReply(KanataP7NativePrivateReply.Plan plan) throws Exception;
+        Object commitFullReplyRehearsal(KanataP7NativePrivateReply.Plan plan, RotatedConversationSession.FullReplyWrite writer) throws Exception;
+        Object writeFullReplyUsageRehearsal(KanataP7NativePrivateReply.Plan plan, RotatedConversationSession.FullReplyWrite writer) throws Exception;
+    }
+
+    static final class MigratedConversationSession implements NativeReplySession {
         private final Context context;
         private final File root;
         private final long sqliteEpoch, writerEpoch, lockDev, lockIno;
@@ -2391,6 +2415,7 @@ public final class KanataDurableTxControl {
         private final java.util.concurrent.atomic.AtomicReference<StableControlLock> activeLock;
         private final Thread worker = Thread.currentThread();
         private boolean closed;
+        private KanataP7NativePrivateReply.Plan privateReplyPlan;
 
         private MigratedConversationSession(Context context, File root, long sqliteEpoch, long writerEpoch,
                 StableControlLock lock, String verifier, AuthoritativeState state, String activeDigest,
@@ -2404,6 +2429,55 @@ public final class KanataDurableTxControl {
         }
 
         Object execute(KanataP7NativeChatCommand.Request read, KanataP7NativeTurnWrite.Turn turn) throws Exception {
+            return executePinned(read, turn, null, null, null);
+        }
+
+        @Override public Object backup(RotatedConversationSession.BackupRead exporter) throws Exception {
+            if (exporter == null) throw new IOException("P7_MIGRATED_READ_REQUIRED");
+            return executePinned(null, null, exporter, null, null);
+        }
+
+        @Override public KanataP7NativePrivateReply.Plan preparePrivateReply(String world, String conversation, String source) throws Exception {
+            if (closed || Thread.currentThread() != worker || privateReplyPlan != null)
+                throw new IOException("P7_PRIVATE_REPLY_SESSION_REFUSED");
+            privateReplyPlan = (KanataP7NativePrivateReply.Plan) backup((db, guard) -> {
+                JSONObject catalog;
+                try (var in = context.getAssets().open("kanata-sqlite-catalog.json")) {
+                    catalog = new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+                }
+                return KanataP7NativePrivateReply.prepare(KanataP7NativeTurnSqlTransaction.observe(db, catalog),
+                        guard, world, conversation, source);
+            });
+            return privateReplyPlan;
+        }
+
+        private void requirePlan(KanataP7NativePrivateReply.Plan plan) throws IOException {
+            if (closed || Thread.currentThread() != worker || plan == null || privateReplyPlan != plan)
+                throw new IOException("P7_PRIVATE_REPLY_SESSION_REFUSED");
+        }
+
+        @Override public KanataP7NativePrivateReply.Receipt commitPrivateReply(KanataP7NativePrivateReply.Plan plan) throws Exception {
+            requirePlan(plan);
+            privateReplyPlan = null;
+            return (KanataP7NativePrivateReply.Receipt) executePinned(null, null, null, plan, null);
+        }
+
+        @Override public Object commitFullReplyRehearsal(KanataP7NativePrivateReply.Plan plan, RotatedConversationSession.FullReplyWrite writer) throws Exception {
+            requirePlan(plan);
+            if (writer == null) throw new IOException("P7_PRIVATE_REPLY_SESSION_REFUSED");
+            privateReplyPlan = null;
+            return executePinned(null, null, null, plan, writer);
+        }
+
+        @Override public Object writeFullReplyUsageRehearsal(KanataP7NativePrivateReply.Plan plan, RotatedConversationSession.FullReplyWrite writer) throws Exception {
+            requirePlan(plan);
+            if (writer == null) throw new IOException("P7_PRIVATE_REPLY_SESSION_REFUSED");
+            return executePinned(null, null, null, plan, writer);
+        }
+
+        private Object executePinned(KanataP7NativeChatCommand.Request read, KanataP7NativeTurnWrite.Turn turn,
+                                     RotatedConversationSession.BackupRead exporter, KanataP7NativePrivateReply.Plan replyPlan,
+                                     RotatedConversationSession.FullReplyWrite fullWriter) throws Exception {
             if (closed || Thread.currentThread() != worker) throw new IOException("P7_MIGRATED_SESSION_REVOKED");
             try (var lock = acquireExistingControlLock(root)) {
                 if (!activeLock.compareAndSet(null, lock)) throw new IOException("P7_MIGRATED_SESSION_REENTRANT");
@@ -2417,7 +2491,7 @@ public final class KanataDurableTxControl {
                             || !activeDigest.equals(sha256Hex(readBoundedFile(new File(root, LEGACY_MIGRATION_ACTIVE), 4096))))
                         throw new IOException("P7_MIGRATED_SESSION_REVOKED");
                     return runMigratedConversationAuthorized(context, lock, sqliteEpoch, writerEpoch, candidate,
-                            verifier, kek, current, false, read, turn);
+                            verifier, kek, current, false, read, turn, exporter, replyPlan, fullWriter);
                 } finally { activeLock.set(null); }
             } catch (Exception | LinkageError refused) {
                 close(); throw refused;
@@ -2427,7 +2501,7 @@ public final class KanataDurableTxControl {
         @Override public void close() {
             if (Thread.currentThread() != worker) throw new IllegalStateException("P7_MIGRATED_SESSION_WRONG_WORKER");
             if (closed) return;
-            closed = true;
+            closed = true; privateReplyPlan = null;
             Arrays.fill(kek, (byte) 0);
         }
     }
@@ -3158,13 +3232,31 @@ public final class KanataDurableTxControl {
         return migratedVaultDigest(slots);
     }
 
+    // Advisory admission: an authenticated active marker, not merely a
+    // published migration HEAD. The native session rechecks all credentials
+    // and source/target fences before opening any SQL connection.
+    static boolean isActiveMigratedConversationRehearsal(Context context, Context testAssets) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
+        File root = defaultControlRoot(context).getCanonicalFile();
+        try (var lock = acquireExistingControlLock(root)) {
+            var keys = AndroidKeyStoreBackend.INSTANCE;
+            var state = probeLocked(context, root, keys, FaultInjector.NONE);
+            if (!state.blocked || !LEGACY_MIGRATION_REASON.equals(state.reasonCode)
+                    || state.installation == null || state.headRecord == null
+                    || lstatMode(new File(root, LEGACY_MIGRATION_ACTIVE)) == 0
+                    || lstatMode(new File(root, MIGRATED_ROTATION_INTENT)) != 0) return false;
+            verifyLegacyMigrationProofLocked(context, root, state.installation, state.headRecord, keys);
+            return verifyLegacyMigrationActiveLocked(context, root, state.installation, state.headRecord, keys) > 0;
+        }
+    }
+
     static boolean isFinalizedMigratedRotationRehearsal(Context context, Context testAssets) throws Exception {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
         var state = probe(context, defaultControlRoot(context), AndroidKeyStoreBackend.INSTANCE, FaultInjector.NONE);
         return state.blocked && MIGRATED_ROTATION_FINALIZED_REASON.equals(state.reasonCode);
     }
 
-    static final class RotatedConversationSession implements AutoCloseable {
+    static final class RotatedConversationSession implements NativeReplySession {
         private final Context context;
         private final File root;
         private final String verifier, vault, installation, headDigest, stageDigest, markerDigest;
@@ -3210,7 +3302,7 @@ public final class KanataDurableTxControl {
                           KanataP7NativeTurnWrite.Guard guard) throws Exception;
         }
 
-        Object backup(BackupRead exporter) throws Exception {
+        @Override public Object backup(BackupRead exporter) throws Exception {
             if (exporter == null) throw new IOException("P7_ROTATED_BACKUP_REQUIRED");
             return executePinned(null, null, exporter, null, null);
         }
@@ -3221,7 +3313,7 @@ public final class KanataDurableTxControl {
 
         // Native-only rehearsal: the plan never crosses the WebView, is bound to
         // this worker/session and is consumed before any attempt at commit.
-        KanataP7NativePrivateReply.Plan preparePrivateReply(String world, String conversation, String source) throws Exception {
+        @Override public KanataP7NativePrivateReply.Plan preparePrivateReply(String world, String conversation, String source) throws Exception {
             if (closed || Thread.currentThread() != worker || privateReplyPlan != null)
                 throw new IOException("P7_PRIVATE_REPLY_SESSION_REFUSED");
             privateReplyPlan = (KanataP7NativePrivateReply.Plan) backup((db, guard) ->
@@ -3230,7 +3322,7 @@ public final class KanataDurableTxControl {
             return privateReplyPlan;
         }
 
-        KanataP7NativePrivateReply.Receipt commitPrivateReply(KanataP7NativePrivateReply.Plan plan) throws Exception {
+        @Override public KanataP7NativePrivateReply.Receipt commitPrivateReply(KanataP7NativePrivateReply.Plan plan) throws Exception {
             if (closed || Thread.currentThread() != worker || plan == null || privateReplyPlan != plan)
                 throw new IOException("P7_PRIVATE_REPLY_SESSION_REFUSED");
             privateReplyPlan = null;
@@ -3251,7 +3343,7 @@ public final class KanataDurableTxControl {
                           KanataP7NativePrivateReply.Plan plan) throws Exception;
         }
 
-        Object commitFullReplyRehearsal(KanataP7NativePrivateReply.Plan plan, FullReplyWrite writer) throws Exception {
+        @Override public Object commitFullReplyRehearsal(KanataP7NativePrivateReply.Plan plan, FullReplyWrite writer) throws Exception {
             if (closed || Thread.currentThread() != worker || plan == null || privateReplyPlan != plan || writer == null)
                 throw new IOException("P7_PRIVATE_REPLY_SESSION_REFUSED");
             privateReplyPlan = null;
@@ -3261,7 +3353,7 @@ public final class KanataDurableTxControl {
         // Persist a scoped provider attempt while the one-use reply plan
         // remains worker-owned. The native lease and stable store fence still
         // guard this independent, short transaction; no network under lock.
-        Object writeFullReplyUsageRehearsal(KanataP7NativePrivateReply.Plan plan, FullReplyWrite writer) throws Exception {
+        @Override public Object writeFullReplyUsageRehearsal(KanataP7NativePrivateReply.Plan plan, FullReplyWrite writer) throws Exception {
             if (closed || Thread.currentThread() != worker || plan == null || privateReplyPlan != plan || writer == null)
                 throw new IOException("P7_PRIVATE_REPLY_SESSION_REFUSED");
             return executePinned(null,null,null,plan,writer);

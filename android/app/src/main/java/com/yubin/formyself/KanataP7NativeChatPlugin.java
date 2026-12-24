@@ -76,12 +76,14 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                 preflight.execute(() -> {
                     String status = "BLOCKED";
                     try {
-                        signedTestAssets(main);
+                        Context assets = signedTestAssets(main);
                         var root = KanataDurableTxControl.defaultControlRoot(main);
                         var state = KanataDurableTxControl.probe(main, root, null, null);
                         if (state.blocked && state.headRecord != null) {
                             status = switch (state.reasonCode) {
                                 case "P7_MIGRATED_RESTORE_FINALIZED_VETO", "P7_MIGRATED_ROTATION_FINALIZED_VETO" -> "REHEARSAL_READY";
+                                case "P7_ORDINARY_LEGACY_MIGRATION_VETO" ->
+                                    KanataDurableTxControl.isActiveMigratedConversationRehearsal(main, assets) ? "REHEARSAL_READY" : "BLOCKED";
                                 case "P7_MIGRATED_RESTORE_PREPARED_VETO" -> "REHEARSAL_RESTORE_PREPARED";
                                 case "P7_MIGRATED_RESTORE_DECIDED_VETO" -> "REHEARSAL_RESTORE_DECIDED";
                                 default -> "BLOCKED";
@@ -137,7 +139,8 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                         if (retiring != null) retiring.awaitDrained(60, java.util.concurrent.TimeUnit.SECONDS);
                         assets = signedTestAssets(main);
                         if (!KanataDurableTxControl.isFinalizedMigratedRestoreRehearsal(main, assets)
-                                && !KanataDurableTxControl.isFinalizedMigratedRotationRehearsal(main, assets))
+                                && !KanataDurableTxControl.isFinalizedMigratedRotationRehearsal(main, assets)
+                                && !KanataDurableTxControl.isActiveMigratedConversationRehearsal(main, assets))
                             throw new IllegalStateException(DENIED);
                         if (destroyed || epoch != started) throw new IllegalStateException(DENIED);
                         KanataSqlitePlugin.closeAdmission();

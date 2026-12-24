@@ -444,13 +444,15 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
         boolean rollback="true".equals(args.getString("p7MigratedRotationRollback"));
         boolean cold="true".equals(args.getString("p7FullProviderUiCold"));
-        String password=rollback?"字🙂-test-only":"轮换🙂-next-only";
+        boolean migrated="true".equals(args.getString("p7BeforeRotation"));
+        String password=migrated||rollback?"字🙂-test-only":"轮换🙂-next-only";
         var root=KanataDurableTxControl.defaultControlRoot(context);
         var before=KanataDurableTxControl.probe(context,root,null,null);
-        assertEquals("P7_MIGRATED_RESTORE_FINALIZED_VETO",before.reasonCode);
-        var unchosen=rollback?before.headRecord.targetGeneration:before.headRecord.previousGeneration;
-        var unchosenDb=KanataDurableTxControl.generationDbFile(root,unchosen.generationId);
-        String unchosenHash=KanataDurableTxControl.sha256FileHex(unchosenDb);
+        assertEquals(migrated?"P7_ORDINARY_LEGACY_MIGRATION_VETO":"P7_MIGRATED_RESTORE_FINALIZED_VETO",before.reasonCode);
+        if(migrated)assertTrue(KanataDurableTxControl.isActiveMigratedConversationRehearsal(context,instr.getContext()));
+        var unchosen=migrated?null:rollback?before.headRecord.targetGeneration:before.headRecord.previousGeneration;
+        var unchosenDb=unchosen==null?null:KanataDurableTxControl.generationDbFile(root,unchosen.generationId);
+        String unchosenHash=unchosenDb==null?null:KanataDurableTxControl.sha256FileHex(unchosenDb);
         JSONObject fixture;
         try(var in=instr.getContext().getAssets().open("kanata-p7-migrated-chat-fixture.json")){
             fixture=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
@@ -468,7 +470,9 @@ public final class KanataP7OrdinaryCapacitorChatTest {
             KanataSqlitePlugin.drainAndRevokeAllInstances();
             KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
             char[] pwd=password.toCharArray();
-            try(var session=KanataDurableTxControl.openRestoredConversationSession(context,instr.getContext(),pwd,se,we,()->true)){
+            try(KanataDurableTxControl.NativeReplySession session=migrated?
+                    KanataDurableTxControl.openMigratedConversationSession(context,instr.getContext(),pwd,se,we,()->true):
+                    KanataDurableTxControl.openRestoredConversationSession(context,instr.getContext(),pwd,se,we,()->true)){
                 assertNotNull(session);
                 coldId=(String)session.backup((db,guard)->{
                     guard.check();
@@ -544,7 +548,8 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         }
         var after=KanataDurableTxControl.probe(context,root,null,null);
         assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
-        assertEquals(unchosenHash,KanataDurableTxControl.sha256FileHex(unchosenDb));
+        if(unchosenDb!=null)assertEquals(unchosenHash,KanataDurableTxControl.sha256FileHex(unchosenDb));
+        if(migrated)assertTrue(KanataDurableTxControl.isActiveMigratedConversationRehearsal(context,instr.getContext()));
         assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
         var status=new android.os.Bundle();
         status.putString(cold?"ordinaryNativeFullProviderUiColdPid":"ordinaryNativeFullProviderUiCommitPid",String.valueOf(Process.myPid()));

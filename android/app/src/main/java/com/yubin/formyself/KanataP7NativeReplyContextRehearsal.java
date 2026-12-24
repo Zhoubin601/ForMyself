@@ -54,7 +54,7 @@ public final class KanataP7NativeReplyContextRehearsal {
         catch (Exception refused) { task.cancel(false); throw refused; }
     }
 
-    static Proof read(Context host, Context assets, KanataDurableTxControl.RotatedConversationSession session,
+    static Proof read(Context host, Context assets, KanataDurableTxControl.NativeReplySession session,
                       String world, String conversation, String source) throws Exception {
         requireRehearsal(host,assets);
         String script;
@@ -74,7 +74,7 @@ public final class KanataP7NativeReplyContextRehearsal {
         });
     }
 
-    static Proof commit(Context host,Context assets,KanataDurableTxControl.RotatedConversationSession session,
+    static Proof commit(Context host,Context assets,KanataDurableTxControl.NativeReplySession session,
                         KanataP7NativePrivateReply.Plan plan,String expectedFingerprint)throws Exception{
         requireRehearsal(host,assets);
         if(session==null || plan==null || expectedFingerprint==null || !expectedFingerprint.matches("[0-9a-f]{64}"))throw refused();
@@ -93,7 +93,7 @@ public final class KanataP7NativeReplyContextRehearsal {
 
     // Main host only: the returned bounded prompt belongs to an authenticated
     // private-conversation source. The plan is retained privately on the worker.
-    static UiPrepared prepareUi(Context host,Context assets,KanataDurableTxControl.RotatedConversationSession session,
+    static UiPrepared prepareUi(Context host,Context assets,KanataDurableTxControl.NativeReplySession session,
                                 String world,String conversation,String source)throws Exception{
         requireRehearsal(host,assets);
         if(session==null)throw refused();
@@ -117,7 +117,7 @@ public final class KanataP7NativeReplyContextRehearsal {
         return new UiPrepared(plan,proof);
     }
 
-    static void recordUiUsage(Context host,Context assets,KanataDurableTxControl.RotatedConversationSession session,
+    static void recordUiUsage(Context host,Context assets,KanataDurableTxControl.NativeReplySession session,
                               UiPrepared prepared,KanataP7NativeProviderAttempt.Attempt before,
                               KanataP7NativeProviderAttempt.Attempt attempt)throws Exception{
         requireRehearsal(host,assets);
@@ -135,7 +135,7 @@ public final class KanataP7NativeReplyContextRehearsal {
     // Caller must first consume its authenticated one-use ticket and prove the
     // provider attempt was finalized successfully. No renderer SQL, sender,
     // password, fingerprint, scope substitutions, or raw key are accepted here.
-    static Proof commitUi(Context host,Context assets,KanataDurableTxControl.RotatedConversationSession session,
+    static Proof commitUi(Context host,Context assets,KanataDurableTxControl.NativeReplySession session,
                           UiPrepared prepared,String responseContent)throws Exception{
         requireRehearsal(host,assets);
         if(session==null||prepared==null||prepared.proof()==null||prepared.plan()==null||
@@ -335,7 +335,7 @@ public final class KanataP7NativeReplyContextRehearsal {
         }
     }
 
-    static String coldReply(Context host,Context assets,KanataDurableTxControl.RotatedConversationSession session,
+    static String coldReply(Context host,Context assets,KanataDurableTxControl.NativeReplySession session,
                             String world,String conversation,String source)throws Exception{
         requireRehearsal(host,assets);
         JSONObject catalog;

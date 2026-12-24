@@ -99,9 +99,9 @@ adb shell pm clear "$app" | tr -d '\r' | grep -Fxq Success
 run_case legacyNativeSnapshotVerifiesFullDatasetAndEveryArchive "$results/legacy-native-snapshot.txt"
 grep -Eq '^INSTRUMENTATION_STATUS: ordinaryNativeLegacySnapshotReadPid=[1-9][0-9]*$' "$results/legacy-native-snapshot.txt"
 
-for scenario in normal pre-head-interrupt; do
+for scenario in normal pre-head-interrupt before-rotation-reply; do
     interrupt=false
-    [[ "$scenario" == normal ]] || interrupt=true
+    [[ "$scenario" != pre-head-interrupt ]] || interrupt=true
 # Dynamic source -> M5 importer -> unpublished encrypted SQLite; test normal publication and an independent interrupted publication.
 adb shell am force-stop "$app.test"
 adb shell am force-stop "$app"
@@ -159,6 +159,29 @@ fi
     run_case legacyMigratedForegroundSession "$results/legacy-migrated-session-cold-$scenario.txt" -e p7PriorFixturePid "$session_pid"
     session_cold_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryMigratedForegroundSessionColdPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-migrated-session-cold-$scenario.txt")"
     [[ "$session_cold_pid" =~ ^[1-9][0-9]*$ && "$session_cold_pid" != "$session_pid" && "$session_cold_pid" != "$business_cold_pid" ]]
+    if [[ "$scenario" == before-rotation-reply ]]; then
+        # Independently seeded migration: do not change the other 100 cases or
+        # require a password rotation/restore to use the native reply flow.
+        prior_pid="$session_cold_pid"
+        full_ui_reply=""
+        for cold_full_ui in false true; do
+            marker=ordinaryNativeFullProviderUiCommitPid
+            if [[ "$cold_full_ui" == true ]]; then marker=ordinaryNativeFullProviderUiColdPid; fi
+            adb shell am force-stop "$app.test"
+            adb shell am force-stop "$app"
+            log="$results/legacy-before-rotation-provider-ui-$cold_full_ui.txt"
+            klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeFullProviderUiRoundTrip "$log" -e p7PriorFixturePid "$prior_pid" -e p7BeforeRotation true -e p7FullProviderUiCold "$cold_full_ui"
+            ui_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: $marker=\([0-9][0-9]*\)$/\1/p" "$log")"
+            current_reply="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeFullProviderUiReplyId=\(message-batch-[0-9a-f-]*-0\)$/\1/p' "$log")"
+            [[ "$ui_pid" =~ ^[1-9][0-9]*$ && "$ui_pid" != "$prior_pid" && "$current_reply" =~ ^message-batch-[0-9a-f-]{36}-0$ ]]
+            if [[ "$cold_full_ui" == true ]]; then
+                [[ "$current_reply" == "$full_ui_reply" ]]
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryNativeFullProviderUsageColdVerified=true' "$log"
+            else full_ui_reply="$current_reply"; fi
+            prior_pid="$ui_pid"
+        done
+        continue
+    fi
     adb shell am force-stop "$app.test"
     adb shell am force-stop "$app"
     run_case legacyMigratedRotationPreparation "$results/legacy-migrated-rotation-prepared-$scenario.txt" -e p7PriorFixturePid "$session_cold_pid" -e p7MigratedRotationPrepare true
