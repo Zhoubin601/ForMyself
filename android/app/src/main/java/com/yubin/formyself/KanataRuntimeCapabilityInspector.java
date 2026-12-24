@@ -67,6 +67,36 @@ public final class KanataRuntimeCapabilityInspector {
         }
     }
 
+    private record P7Authority(boolean identityActive, boolean bridgeActivated) {}
+
+    // Same positive identity and authoritative HEAD proof for both the legacy
+    // capability report and the narrow P7 read-only observation.
+    private static P7Authority observeP7Authority(Context context, boolean sqliteRegistered,
+            boolean sqlcipherAvailable) {
+        String packageName = context != null ? context.getPackageName() : null;
+        boolean allowed = KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(
+                BuildConfig.DEBUG, BuildConfig.KANATA_P7_SYNTHETIC,
+                BuildConfig.KANATA_M2_SYNTHETIC, packageName);
+        boolean active = KanataSqliteActivationPolicy.isP7CapabilityIdentityObserved(
+                allowed, sqliteRegistered, sqlcipherAvailable);
+        boolean ready = active && KanataSqlitePlugin.isP7AuthoritativeBridgeReady(context);
+        return new P7Authority(active, KanataSqliteActivationPolicy.isP7BridgeActivated(
+                allowed, sqliteRegistered, sqlcipherAvailable, ready));
+    }
+
+    // No PackageManager intent resolution, WebView version lookup, portable
+    // capability report, or cached positive result on the protected chat path.
+    static JSObject inspectP7Authority(Context context, Bridge bridge) {
+        boolean registered = bridge != null && bridge.getPlugin("KanataRuntimeCapability") != null
+                && bridge.getPlugin("KanataSqlite") != null;
+        P7Authority p7 = observeP7Authority(context, registered, registered && isSqlCipherClassAvailable());
+        var out = new JSObject();
+        out.put("platform", "android");
+        out.put("p7SyntheticIdentityActive", p7.identityActive());
+        out.put("p7SqliteBridgeActivated", p7.bridgeActivated());
+        return out;
+    }
+
     public static JSObject inspect(Context context, Bridge bridge) {
         String webviewPackage = "";
         String webviewVersion = "";
@@ -90,17 +120,7 @@ public final class KanataRuntimeCapabilityInspector {
         boolean sqliteActivated = KanataSqliteActivationPolicy.isM2Activated(
                 BuildConfig.KANATA_M2_SYNTHETIC, packageName);
         boolean sqlcipherAvailable = isSqlCipherClassAvailable();
-        boolean p7IdentityAllowed = KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(
-                BuildConfig.DEBUG,
-                BuildConfig.KANATA_P7_SYNTHETIC,
-                BuildConfig.KANATA_M2_SYNTHETIC,
-                packageName);
-        boolean p7IdentityActive = KanataSqliteActivationPolicy.isP7CapabilityIdentityObserved(
-                p7IdentityAllowed, sqliteRegistered, sqlcipherAvailable);
-        boolean p7AuthoritativeReady = p7IdentityActive
-                && KanataSqlitePlugin.isP7AuthoritativeBridgeReady(context);
-        boolean p7BridgeActivated = KanataSqliteActivationPolicy.isP7BridgeActivated(
-                p7IdentityAllowed, sqliteRegistered, sqlcipherAvailable, p7AuthoritativeReady);
+        P7Authority p7 = observeP7Authority(context, sqliteRegistered, sqlcipherAvailable);
 
         boolean safOpen = isSafIntentResolvable(context, Intent.ACTION_OPEN_DOCUMENT, "*/*");
         boolean safCreate = isSafIntentResolvable(context, Intent.ACTION_CREATE_DOCUMENT, "application/octet-stream");
@@ -124,8 +144,8 @@ public final class KanataRuntimeCapabilityInspector {
         out.put("capabilityPluginRegistered", capabilityRegistered);
         out.put("sqlitePluginRegistered", sqliteRegistered);
         out.put("sqlitePluginActivated", sqliteActivated);
-        out.put("p7SyntheticIdentityActive", p7IdentityActive);
-        out.put("p7SqliteBridgeActivated", p7BridgeActivated);
+        out.put("p7SyntheticIdentityActive", p7.identityActive());
+        out.put("p7SqliteBridgeActivated", p7.bridgeActivated());
         out.put("portablePluginRegistered", portableRegistered);
         out.put("safOpenDocumentSupported", safOpen);
         out.put("safCreateDocumentSupported", safCreate);

@@ -7,7 +7,7 @@ import { createKanataSqliteCandidate } from './kanataSqliteCandidate.js'
 import { createKanataSqliteChatRuntime } from './kanataSqliteChatRuntime.js'
 import { retryP7ReadOnlyHandshake } from './p7ReadOnlyHandshakeRetry.js'
 
-const native = /** @type {{handshake(input: {nonce: string}): Promise<Record<string, unknown>>}} */ (
+const native = /** @type {{p7Authority(input: {nonce: string}): Promise<Record<string, unknown>>}} */ (
   registerPlugin('KanataRuntimeCapability')
 )
 
@@ -30,7 +30,7 @@ async function observeAuthorityOnce() {
   let timer
   try {
     const reply = await Promise.race([
-      native.handshake({ nonce }),
+      native.p7Authority({ nonce }),
       new Promise((_, reject) => { timer = setTimeout(() => reject(failure('P7_HANDSHAKE_TIMEOUT')), 3000) }),
     ])
     const valid = reply?.nonce === nonce && reply.ok === true && reply.bridgeHandshakeOk === true

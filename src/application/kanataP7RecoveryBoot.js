@@ -3,14 +3,14 @@ import { registerPlugin } from '@capacitor/core'
 import { isExactKanataP7Identity } from './kanataP7ProtectedChatRuntime.js'
 import { resolveKanataChatEntryIdentity } from '../platform/runtime/kanataEntryIdentity.js'
 
-const capability = /** @type {{handshake(input: {nonce: string}): Promise<Record<string, unknown>>}} */ (
+const capability = /** @type {{p7Authority(input: {nonce: string}): Promise<Record<string, unknown>>}} */ (
   registerPlugin('KanataRuntimeCapability')
 )
 
 /** @returns {Promise<boolean>} */
 async function probeReady() {
   const nonce = 'p7-boot-' + crypto.randomUUID()
-  const reply = await capability.handshake({ nonce })
+  const reply = await capability.p7Authority({ nonce })
   return reply?.nonce === nonce && reply.ok === true && reply.bridgeHandshakeOk === true
     && reply.platform === 'android' && reply.p7SyntheticIdentityActive === true
     && reply.p7SqliteBridgeActivated === true
