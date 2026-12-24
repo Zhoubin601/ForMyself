@@ -232,3 +232,9 @@
 
 - 固定 `0cb91128f2f9dc76d2bd91b21ed1a1165b285a3a` [首次回退](https://github.com/Zhoubin601/ForMyself/actions/runs/51681011610/job/159756181083) 65/65、[恢复回退](https://github.com/Zhoubin601/ForMyself/actions/runs/51681011610/job/159756181206) 78/78 完成此前用例，新增改名专项启动前 adb / Activity Manager 返回 `Invalid userId -2`；未执行改名断言。新增脚本初始传入三个空 `-e` 参数，而 adb shell 拼接参数会丢失空字符串，改为明确非空占位（冷进程仍必须核对首轮真实修订和消息 ID）。保留原失败和复验标准。当前 [Quality Android](https://github.com/Zhoubin601/ForMyself/actions/runs/51681011641/job/159756181273) 与 API24/25、Web 通过，上轮普通 UI 超时未复现；上轮 API33 系统选档回调超时另保留。
 - 新建空白世界复用既有 M6 SQL 插入和 schema 触发器，所有者只从现有数据库 dataset_metadata 获取；原生生成世界与身份 UUID，核对默认字段、身份、用户 participant 和全局实体注册。实际完整 SQLite schema host 复验通过（正确写入、重复 ID、身份写入故障、提交前撤销、读回故障时回滚，既有消息/会话不变）。目前事务适配器尚未接入新建业务界面；不新增 release 授权，不改正式 P7 NO-GO。
+
+
+## 2026-12-25 07:45 CST：改名冷重开与短业务验收分片
+
+- 固定 `6dd7cd673c2bd7778fe118687984bb09b33b373d` 的 [首次目标分片](https://github.com/Zhoubin601/ForMyself/actions/runs/51684954768/job/159769135640) 67/67 与 [恢复目标分片](https://github.com/Zhoubin601/ForMyself/actions/runs/51684954768/job/159769135633) 84/84：修正参数后真实世界/会话改名通过，首次修订号均为 2；两个独立 PID 对同一库摘要、原有消息 ID、改名后的读回相同。其余分片进行中，不能提前合计 PASS。[Quality Android](https://github.com/Zhoubin601/ForMyself/actions/runs/51684954652/job/159769135093) 实际完整 schema 新建世界事务 host 通过，普通 Android UI 回归成功。
+- 空白世界创建接入同一原生认证会话、固定 catalog 和事务守卫（JS 仅可提供名称，不可选择 owner、UUID、时区或提交任意 SQL）。未知结果须重新解锁核对，不自动重试。新增 `directory-create` 短分片，先真实 fresh 纳管与既有消息读回，然后实际 UI 创建、确认无会话、旧消息不变、独立冷进程验证同一个新世界 ID、名称、修订号与库摘要；不重复备份/改密的整个流程。仅签名验收包，未开放 release；实际 Android 短分片待验证。

@@ -11,7 +11,7 @@ const unconfirmed = () => new Error('P7_NATIVE_CHAT_SEND_UNCONFIRMED')
 const CHAT = 'chat'
 
 /** @typedef {{state: 'READY', lease: string, revision: number}} LiveSession */
-/** @typedef {{type: 'readConversation', worldId: string, conversationId: string} | {type: 'sendMessage', worldId: string, conversationId: string, text: string} | {type: 'prepareSyntheticReply', worldId: string, conversationId: string, sourceId: string} | {type: 'commitSyntheticReply', worldId: string, conversationId: string, ticket: string} | {type: 'prepareFullReply', worldId:string, conversationId:string, sourceId:string} | {type: 'recordFullReplyAttempt', worldId:string, conversationId:string, ticket:string, attemptJson:string} | {type: 'commitFullReply', worldId:string, conversationId:string, ticket:string, responseContent:string} | {type:'inspectWorldTitle', worldId:string} | {type:'inspectConversationTitle', worldId:string, conversationId:string} | {type:'renameWorld', worldId:string, expectedRevision:number, title:string} | {type:'renameConversation', worldId:string, conversationId:string, expectedRevision:number, title:string} | {type: 'listWorlds', cursor?: string} | {type: 'listConversations', worldId: string, cursor?: string}} ChatCommand */
+/** @typedef {{type: 'readConversation', worldId: string, conversationId: string} | {type: 'sendMessage', worldId: string, conversationId: string, text: string} | {type: 'prepareSyntheticReply', worldId: string, conversationId: string, sourceId: string} | {type: 'commitSyntheticReply', worldId: string, conversationId: string, ticket: string} | {type: 'prepareFullReply', worldId:string, conversationId:string, sourceId:string} | {type: 'recordFullReplyAttempt', worldId:string, conversationId:string, ticket:string, attemptJson:string} | {type: 'commitFullReply', worldId:string, conversationId:string, ticket:string, responseContent:string} | {type:'createWorld',title:string} | {type:'inspectWorldTitle', worldId:string} | {type:'inspectConversationTitle', worldId:string, conversationId:string} | {type:'renameWorld', worldId:string, expectedRevision:number, title:string} | {type:'renameConversation', worldId:string, conversationId:string, expectedRevision:number, title:string} | {type: 'listWorlds', cursor?: string} | {type: 'listConversations', worldId: string, cursor?: string}} ChatCommand */
 /** @typedef {{adopt(): Promise<unknown>, execute(input: {session: LiveSession, command: ChatCommand}): Promise<unknown>}} NativeChatTransport */
 
 /** @param {unknown} data @param {string} keys @returns {data is Record<string, unknown>} */
@@ -37,6 +37,9 @@ const isReady = data => exact(data, 'lease,revision,state') && data.state === 'R
 
 /** @param {unknown} request @returns {ChatCommand} */
 function toCommand(request) {
+  if(exact(request,'title,type') && request.type==='createWorld' && validTitle(request.title)){
+    return {type:'createWorld',title:request.title}
+  }
   if (exact(request,'type,worldId') && request.type==='inspectWorldTitle' && bounded(request.worldId,128)) {
     return {type:'inspectWorldTitle',worldId:request.worldId}
   }
@@ -99,6 +102,11 @@ function toCommand(request) {
 
 /** @param {ChatCommand} command @param {unknown} data */
 function resultForCommand(command, data) {
+  if(command.type==='createWorld'){
+    if(!exact(data,'revision,title,worldId')||data.revision!==1||data.title!==command.title
+      ||typeof data.worldId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(data.worldId))throw unavailable()
+    return {worldId:data.worldId,title:data.title,revision:1}
+  }
   if (command.type==='inspectWorldTitle'||command.type==='inspectConversationTitle'
     ||command.type==='renameWorld'||command.type==='renameConversation') {
     const worldOnly=command.type==='inspectWorldTitle'||command.type==='renameWorld'
@@ -274,7 +282,7 @@ export function createKanataP7NativeChatSession(native) {
         if (epoch === started && session === owner) clear()
         // After dispatch a write might have committed. Do not claim it failed
         // before execution or resend it automatically; reconcile via readback.
-        throw command.type === 'sendMessage' || command.type === 'commitSyntheticReply' || command.type === 'commitFullReply' || command.type==='renameWorld' || command.type==='renameConversation' ? unconfirmed() : unavailable()
+        throw command.type === 'sendMessage' || command.type === 'commitSyntheticReply' || command.type === 'commitFullReply' || command.type==='renameWorld' || command.type==='renameConversation' || command.type==='createWorld' ? unconfirmed() : unavailable()
       }
     },
   })

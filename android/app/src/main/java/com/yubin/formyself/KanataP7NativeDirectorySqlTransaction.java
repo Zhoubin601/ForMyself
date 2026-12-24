@@ -50,7 +50,7 @@ final class KanataP7NativeDirectorySqlTransaction {
             }
         };
     }
-    // Prepared native entry point. No command registration or production authority
+    // Native entry point. No production authority
     // is granted by this method. Caller still owns the pinned transaction.
     static Map<String,Object> createWorld(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,
             String title)throws Exception{
@@ -62,6 +62,10 @@ final class KanataP7NativeDirectorySqlTransaction {
     }
     static Map<String,Object> execute(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,
             KanataP7NativeChatCommand.Request command)throws Exception{
+        if(command!=null&&command.kind()==KanataP7NativeChatCommand.Kind.CREATE_WORLD){
+            if(command.worldId()!=null||command.conversationId()!=null||command.expectedRevision()!=0L)throw denied();
+            return createWorld(db,catalog,guard,command.text());
+        }
         boolean rename=KanataP7NativeChatCommand.isDirectoryRename(command);
         if(!rename&&!KanataP7NativeChatCommand.isDirectoryInspect(command))throw denied();
         boolean world=command.kind()==KanataP7NativeChatCommand.Kind.RENAME_WORLD

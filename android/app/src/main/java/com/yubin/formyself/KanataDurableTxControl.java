@@ -2378,7 +2378,7 @@ public final class KanataDurableTxControl {
                             result = fullWriter.commit(db, guard, replyPlan);
                         } else result = replyPlan != null ? KanataP7NativePrivateReply.commit(tx, guard, replyPlan)
                                 : turn != null ? KanataP7NativeTurnWrite.save(tx, guard, turn)
-                                : KanataP7NativeChatCommand.isDirectoryRename(read)?KanataP7NativeDirectorySqlTransaction.execute(db,catalog,guard,read):KanataP7NativeTurnWrite.saveFresh(tx, guard, read);
+                                : KanataP7NativeChatCommand.isDirectoryMutation(read)?KanataP7NativeDirectorySqlTransaction.execute(db,catalog,guard,read):KanataP7NativeTurnWrite.saveFresh(tx, guard, read);
                         guard.check();
                         db.setTransactionSuccessful();
                     } finally { db.endTransaction(); }
@@ -3587,7 +3587,7 @@ public final class KanataDurableTxControl {
                             } else {
                                 result = replyPlan != null ? KanataP7NativePrivateReply.commit(tx, guard, replyPlan)
                                         : turn != null ? KanataP7NativeTurnWrite.save(tx, guard, turn)
-                                        : KanataP7NativeChatCommand.isDirectoryRename(read)?KanataP7NativeDirectorySqlTransaction.execute(db,catalog,guard,read):KanataP7NativeTurnWrite.saveFresh(tx, guard, read);
+                                        : KanataP7NativeChatCommand.isDirectoryMutation(read)?KanataP7NativeDirectorySqlTransaction.execute(db,catalog,guard,read):KanataP7NativeTurnWrite.saveFresh(tx, guard, read);
                             }
                             guard.check();
                             db.setTransactionSuccessful();
@@ -6057,7 +6057,7 @@ public final class KanataDurableTxControl {
             if(command==null||!java.util.List.of(KanataP7NativeChatCommand.Kind.READ_CONVERSATION,
                     KanataP7NativeChatCommand.Kind.SEND_MESSAGE,KanataP7NativeChatCommand.Kind.LIST_WORLDS,
                     KanataP7NativeChatCommand.Kind.LIST_CONVERSATIONS).contains(command.kind())
-                    && !KanataP7NativeChatCommand.isDirectoryRename(command)&&!KanataP7NativeChatCommand.isDirectoryInspect(command))
+                    && !KanataP7NativeChatCommand.isDirectoryMutation(command)&&!KanataP7NativeChatCommand.isDirectoryInspect(command))
                 throw new IOException("P7_FRESH_RESTORE_COMMAND");
             return executePinned(command,null,null,null);
         }
@@ -6136,7 +6136,7 @@ public final class KanataDurableTxControl {
                                 if(!plan.equals(actual))throw new IOException("P7_PRIVATE_REPLY_CONTEXT_STALE");
                                 result=writer.commit(db,guard,plan);
                             }else if(plan!=null)result=KanataP7NativePrivateReply.commit(tx,guard,plan);
-                            else result=KanataP7NativeChatCommand.isDirectoryRename(command)?KanataP7NativeDirectorySqlTransaction.execute(db,catalog,guard,command):KanataP7NativeTurnWrite.saveFresh(tx,guard,command);
+                            else result=KanataP7NativeChatCommand.isDirectoryMutation(command)?KanataP7NativeDirectorySqlTransaction.execute(db,catalog,guard,command):KanataP7NativeTurnWrite.saveFresh(tx,guard,command);
                             guard.check();db.setTransactionSuccessful();
                         }finally{db.endTransaction();}
                     }
@@ -7542,7 +7542,7 @@ public final class KanataDurableTxControl {
                             result = fullWriter.commit(db, guard, replyPlan);
                         } else if (replyPlan != null) result = KanataP7NativePrivateReply.commit(tx, guard, replyPlan);
                         else if (action == OrdinaryActiveRehearsalAction.NATIVE_COMMAND)
-                            result = KanataP7NativeChatCommand.isDirectoryRename(read)?KanataP7NativeDirectorySqlTransaction.execute(db,catalog,guard,read):KanataP7NativeTurnWrite.saveFresh(tx, guard, read);
+                            result = KanataP7NativeChatCommand.isDirectoryMutation(read)?KanataP7NativeDirectorySqlTransaction.execute(db,catalog,guard,read):KanataP7NativeTurnWrite.saveFresh(tx, guard, read);
                         else result = KanataP7NativeTurnWrite.save(tx, guard, turn);
                     }
                     guard.check();
@@ -7596,7 +7596,7 @@ public final class KanataDurableTxControl {
                     && command.kind()!=KanataP7NativeChatCommand.Kind.SEND_MESSAGE
                     && command.kind()!=KanataP7NativeChatCommand.Kind.LIST_WORLDS
                     && command.kind()!=KanataP7NativeChatCommand.Kind.LIST_CONVERSATIONS
-                    && !KanataP7NativeChatCommand.isDirectoryRename(command)&&!KanataP7NativeChatCommand.isDirectoryInspect(command)))
+                    && !KanataP7NativeChatCommand.isDirectoryMutation(command)&&!KanataP7NativeChatCommand.isDirectoryInspect(command)))
                 throw new IOException("P7_ORDINARY_COMMAND_REFUSED");
             return executePinned(command, null, null, null);
         }

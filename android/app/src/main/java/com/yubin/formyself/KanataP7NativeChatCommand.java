@@ -9,7 +9,7 @@ import java.util.Map;
  * This class does not register an entry point or execute SQL.
  */
 final class KanataP7NativeChatCommand {
-    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, COMMIT_FULL_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION }
+    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, COMMIT_FULL_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD }
 
     record Request(Kind kind, String worldId, String conversationId, String text, String cursor, String payload, long expectedRevision) {
         Request(Kind kind,String worldId,String conversationId,String text,String cursor,String payload){
@@ -32,6 +32,10 @@ final class KanataP7NativeChatCommand {
     static Request parse(Map<?, ?> input) {
         if (input == null) throw invalid();
         Object type = input.get("type");
+        if("createWorld".equals(type)){
+            if(!input.keySet().equals(java.util.Set.of("type","title")))throw invalid();
+            return new Request(Kind.CREATE_WORLD,null,null,requireText(input.get("title"),200));
+        }
         if ("inspectWorldTitle".equals(type)||"inspectConversationTitle".equals(type)
                 ||"renameWorld".equals(type)||"renameConversation".equals(type)) {
             boolean worldOnly="inspectWorldTitle".equals(type)||"renameWorld".equals(type);
@@ -97,7 +101,8 @@ final class KanataP7NativeChatCommand {
 
     static boolean isDirectoryRename(Request r){return r!=null&&(r.kind==Kind.RENAME_WORLD||r.kind==Kind.RENAME_CONVERSATION);}
     static boolean isDirectoryInspect(Request r){return r!=null&&(r.kind==Kind.INSPECT_WORLD_TITLE||r.kind==Kind.INSPECT_CONVERSATION_TITLE);}
-    static boolean isWriting(Request r){return r!=null&&(r.kind==Kind.SEND_MESSAGE||isDirectoryRename(r));}
+    static boolean isDirectoryMutation(Request r){return r!=null&&(r.kind==Kind.CREATE_WORLD||isDirectoryRename(r));}
+    static boolean isWriting(Request r){return r!=null&&(r.kind==Kind.SEND_MESSAGE||isDirectoryMutation(r));}
     static String requireText(Object value, int maxUnits) {
         if (!(value instanceof String text) || text.isEmpty() || text.length() > maxUnits) throw invalid();
         // Match the renderer's blank check without trimming or rewriting a scope ID.

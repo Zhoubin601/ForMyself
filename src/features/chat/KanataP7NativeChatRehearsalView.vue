@@ -309,6 +309,32 @@ async function perform(work) {
   } finally { if (current()) busy.value = false }
 }
 
+function startCreateWorld(){
+  if(!unlocked.value||busy.value||uncertain.value||directoryUncertain.value)return
+  titleEdit.value={create:true,original:''}
+  titleDraft.value=''
+}
+
+async function createWorld(title){
+  return perform(async current=>{
+    directoryUncertain.value=true
+    const receipt=await nativeSession.execute('chat',{type:'createWorld',title})
+    if(!current())return
+    const page=await nativeSession.execute('chat',{type:'listConversations',worldId:receipt.worldId})
+    if(!current())return
+    if(page.entries.length!==0||page.cursor)throw Error('P7_NEW_WORLD_NOT_EMPTY')
+    // Keep the authenticated receipt visible even if its UUID lies beyond the
+    // current directory page. The unmodified native cursor remains authoritative.
+    if(worlds.value.some(row=>row.id===receipt.worldId))throw Error('P7_NEW_WORLD_ID_REUSED')
+    worlds.value=[...worlds.value,{id:receipt.worldId,title:receipt.title}]
+    world.value=receipt.worldId
+    conversation.value='';conversations.value=[];conversationCursor.value=null
+    messages.value=[];draft.value='';reviewed.value=false
+    directoryUncertain.value=false;clearTitleEdit()
+    status.value='空白世界已创建。'
+  })
+}
+
 function inspectTitle(worldOnly) {
   if(!world.value || (!worldOnly&&!conversation.value) || uncertain.value || directoryUncertain.value)return
   const worldId=world.value,conversationId=worldOnly?null:conversation.value
@@ -324,7 +350,9 @@ function inspectTitle(worldOnly) {
 function saveTitle() {
   const edit=titleEdit.value,title=titleDraft.value
   if(!edit||!title.trim()||title!==title.trim()||title.length>200||title===edit.original
-    ||uncertain.value||directoryUncertain.value||edit.worldId!==world.value
+    ||uncertain.value||directoryUncertain.value)return
+  if(edit.create)return createWorld(title)
+  if(edit.worldId!==world.value
     ||(!edit.worldOnly&&edit.conversationId!==conversation.value))return
   return perform(async current=>{
     // A dispatched rename is never replayed after an ambiguous result. Lock clears
@@ -348,7 +376,7 @@ function moreWorlds() {
   return perform(async current => {
     const page = await nativeSession.execute('chat', { type: 'listWorlds', cursor })
     if (!current()) return
-    worlds.value = [...worlds.value, ...page.entries]
+    worlds.value = [...worlds.value, ...page.entries.filter(row=>!worlds.value.some(old=>old.id===row.id))]
     worldCursor.value = page.cursor ?? null
   })
 }
@@ -553,7 +581,7 @@ onBeforeUnmount(() => {
     <p role="status">{{ status }}</p>
     <p v-if="vaultStatus" data-test="p7-native-vault-status" role="status">{{ vaultStatus }}</p>
     <p v-if="portableStatus" data-test="p7-native-backup-status" role="status">{{ portableStatus }}</p>
-    <p v-if="directoryUncertain" role="alert">上次改名结果未确认，重新解锁并核对当前名称，不会自动重试。 <button v-if="unlocked" :disabled="busy" @click="directoryUncertain=false">已核对名称</button></p>
+    <p v-if="directoryUncertain" role="alert">上次目录写入结果未确认，重新解锁并核对世界或会话，不会自动重试。 <button v-if="unlocked" :disabled="busy" @click="directoryUncertain=false">已核对名称</button></p>
     <p v-if="uncertain" role="alert">上次保存结果未确认，请先核对会话记录，勿重复提交。</p>
     <template v-if="!unlocked">
       <button v-if="recoveryState" data-test="p7-native-restore-recover" :disabled="busy || portableBusy || !foreground" @click="resolveRestore">恢复处理</button>
@@ -584,6 +612,7 @@ onBeforeUnmount(() => {
         </li>
       </ul>
       <button v-if="conversationCursor" :disabled="busy" @click="moreConversations">更多会话</button>
+      <button data-test="p7-native-world-create" :disabled="busy || uncertain || directoryUncertain" @click="startCreateWorld">创建空白世界</button>
       <button v-if="world" data-test="p7-native-world-rename" :disabled="busy || uncertain || directoryUncertain"
         @click="inspectTitle(true)">修改世界名称</button>
       <button v-if="conversation" data-test="p7-native-conversation-rename" :disabled="busy || uncertain || directoryUncertain"
@@ -591,8 +620,8 @@ onBeforeUnmount(() => {
       <div v-if="titleEdit">
         <label>新名称 <input v-model="titleDraft" data-test="p7-native-title-input" maxlength="200" :disabled="busy" /></label>
         <button data-test="p7-native-title-save" :disabled="busy || !titleDraft.trim() || titleDraft===titleEdit.original"
-          @click="saveTitle">保存名称</button>
-        <button :disabled="busy" @click="clearTitleEdit">取消改名</button>
+          @click="saveTitle">{{ titleEdit.create ? '确认创建' : '保存名称' }}</button>
+        <button :disabled="busy" @click="clearTitleEdit">取消</button>
       </div>
       <template v-if="conversation">
         <ol aria-label="最近消息" data-test="p7-native-messages">

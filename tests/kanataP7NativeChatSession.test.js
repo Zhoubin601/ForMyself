@@ -388,3 +388,25 @@ test('directory rename sends exact CAS, permits independent inspect, never repla
   await assert.rejects(adapter.execute('chat',uncertain),/UNAVAILABLE/)
   assert.equal(seen.length,4)
 })
+
+test('native world creation accepts only title, exact UUID and revision, and never replays uncertain create', async () => {
+  const seen=[]
+  const id='02000000-0000-4000-8000-000000000001'
+  const adapter=createKanataP7NativeChatSession({
+    async adopt(){return live()},
+    async execute({command}){
+      seen.push(command)
+      return seen.length===1?ok({worldId:id,title:command.title,revision:1}):ok({worldId:id,title:command.title,revision:2})
+    },
+  })
+  adapter.resume();assert.equal(await adapter.adopt('chat'),true)
+  const create={type:'createWorld',title:'空白世界'}
+  for(const invalid of [{...create,userId:'foreign-owner'}, {...create,worldId:id},{...create,timeZone:'UTC'},
+    {...create,title:' '},{...create,title:' X'},{...create,title:'x'.repeat(201)}]){
+    await assert.rejects(adapter.execute('chat',invalid),/UNAVAILABLE/)
+  }
+  assert.deepEqual(await adapter.execute('chat',create),{worldId:id,title:create.title,revision:1})
+  await assert.rejects(adapter.execute('chat',create),/SEND_UNCONFIRMED/)
+  await assert.rejects(adapter.execute('chat',create),/UNAVAILABLE/)
+  assert.deepEqual(seen,[create,create])
+})

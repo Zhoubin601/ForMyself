@@ -1087,6 +1087,78 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         instr.sendStatus(0,marker);
     }
 
+    @Test public void ordinaryFreshCreateWorldAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean cold="true".equals(args.getString("p7CreateWorldCold"));
+        String master="Synthetic-P7-ordinary-stage-4681",title="原生创建专用空白世界";
+        var root=KanataDurableTxControl.defaultControlRoot(context);
+        var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        var db=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String beforeHash=KanataDurableTxControl.sha256FileHex(db),created;
+        if(cold)assertEquals(args.getString("p7CreateWorldDb"),beforeHash);
+        JSONObject fixture;try(var in=assets.getAssets().open("kanata-p7-send-fixture.json")){
+            fixture=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+        }
+        String existingWorld=fixture.getString("worldId"),existingConversation=fixture.getString("conversationId");
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            if(!cold){
+                var auth=adopt(ui,master);assertTrue(auth.getBoolean("ok"));
+                // Renderer cannot manufacture a dataset owner or an ID.
+                assertFalse(command(ui,auth.getJSONObject("value"),new JSONObject().put("type","createWorld")
+                        .put("title",title).put("userId","foreign-owner")).getBoolean("ok"));
+                assertEquals(beforeHash,KanataDurableTxControl.sha256FileHex(db));
+                launch(ui,"revoke",new JSONObject());assertTrue(result(ui).getBoolean("ok"));
+            }
+            clickControl(ui,"p7-native-chat-unlock");enterDialog("wrong-fixture-password");
+            waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            assertEquals("false",eval(ui,"Boolean("+control("p7-native-world-create")+")"));
+            clickControl(ui,"p7-native-chat-unlock");enterDialog(master);
+            choose(ui,"p7-native-world",existingWorld);choose(ui,"p7-native-conversation",existingConversation);
+            String rows=uiRowsWith(FRESH_UI_SOURCE);waitDom(ui,rows+".length===1");
+            assertEquals(args.getString("p7FreshUiMessageId"),uiRowId(ui,rows+"[0]"));
+            String matches="Array.from(document.querySelectorAll('[data-test=p7-native-world]')).filter(e=>e.textContent==="+JSONObject.quote(title)+")";
+            if(!cold){
+                assertEquals("0",eval(ui,matches+".length"));
+                clickControl(ui,"p7-native-world-create");waitDom(ui,control("p7-native-title-input"));
+                eval(ui,"(function(){let el="+control("p7-native-title-input")+";el.value="+JSONObject.quote(title)+";el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                clickControl(ui,"p7-native-title-save");
+                waitDom(ui,"!"+control("p7-native-title-input")+"&&"+matches+".length===1");
+            }
+            waitDom(ui,matches+".length===1");created=uiRowId(ui,matches+"[0]");
+            assertTrue(created.matches("[0-9a-f-]{36}"));assertNotEquals(existingWorld,created);
+            if(cold)assertEquals(args.getString("p7CreateWorldId"),created);
+            choose(ui,"p7-native-world",created);
+            waitDom(ui,matches+"[0]?.getAttribute('aria-pressed')==='true'&&!"+control("p7-native-world-create")+".disabled");
+            assertEquals("0",eval(ui,"document.querySelectorAll('[data-test=p7-native-conversation]').length"));
+            assertEquals("false",eval(ui,"Boolean("+control("p7-native-draft")+")"));
+            choose(ui,"p7-native-world",existingWorld);choose(ui,"p7-native-conversation",existingConversation);
+            waitDom(ui,rows+".length===1");assertEquals(args.getString("p7FreshUiMessageId"),uiRowId(ui,rows+"[0]"));
+            clickControl(ui,"p7-native-chat-lock");waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            var admitted=adopt(ui,master);assertTrue(admitted.getBoolean("ok"));var lease=admitted.getJSONObject("value");
+            var item=command(ui,lease,new JSONObject().put("type","inspectWorldTitle").put("worldId",created)).getJSONObject("value").getJSONObject("data");
+            assertEquals(1L,item.getLong("revision"));assertEquals(title,item.getString("title"));
+            var list=command(ui,lease,new JSONObject().put("type","listConversations").put("worldId",created)).getJSONObject("value").getJSONObject("data");
+            assertEquals(0,list.getJSONArray("entries").length());
+            launch(ui,"revoke",new JSONObject());assertTrue(result(ui).getBoolean("ok"));
+        }
+        var after=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",after.reasonCode);
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        String hash=KanataDurableTxControl.sha256FileHex(db);
+        if(cold)assertEquals(beforeHash,hash);else assertNotEquals(beforeHash,hash);
+        var marker=new android.os.Bundle();marker.putString("ordinaryCreateWorldPid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryCreateWorldCold",String.valueOf(cold));marker.putString("ordinaryCreateWorldId",created);
+        marker.putString("ordinaryCreateWorldDb",hash);marker.putString("ordinaryCreateWorldExistingMessage",args.getString("p7FreshUiMessageId"));
+        instr.sendStatus(0,marker);
+    }
+
     private static final String UI_REPLY_SOURCE = "应用界面合成回复专项来源";
 
     private static String uiRowsWith(String text) {

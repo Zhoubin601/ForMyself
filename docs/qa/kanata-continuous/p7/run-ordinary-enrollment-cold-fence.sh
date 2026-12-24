@@ -5,7 +5,7 @@ set -euo pipefail
 # within their own dedicated disposable emulator. Default remains all cases.
 suite="${1:-all}"
 [[ "$#" -le 1 ]]
-case "$suite" in all|fresh|fresh-rollback|fresh-initial|fresh-initial-rollback|legacy) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
+case "$suite" in all|fresh|fresh-rollback|fresh-initial|fresh-initial-rollback|legacy|directory-create) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
 
 results="$PWD/p7-ordinary-fence-results"
 mkdir -p "$results"
@@ -407,7 +407,7 @@ cold="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFenceColdPid=\([0-9][0-9]*\)$
 case "$suite" in
     fresh) fresh_scenarios=(normal pre-head-interrupt) ;;
     fresh-rollback|fresh-initial-rollback) fresh_scenarios=(pre-head-rollback) ;;
-    fresh-initial) fresh_scenarios=(pre-head-interrupt) ;;
+    fresh-initial|directory-create) fresh_scenarios=(pre-head-interrupt) ;;
     all) fresh_scenarios=(normal pre-head-interrupt pre-head-rollback) ;;
 esac
 for scenario in "${fresh_scenarios[@]}"; do
@@ -481,6 +481,28 @@ for scenario in "${fresh_scenarios[@]}"; do
             if [[ "$fresh_ui_cold" == true ]]; then [[ "$fresh_ui_id" == "$observed_ui_id" ]]; else fresh_ui_id="$observed_ui_id"; fi
             previous_pid="$fresh_ui_pid"
         done
+        # Independent shorter business lane: actual fresh native enrollment, then
+        # create and cold reopen a new world. It doesn't repeat backup/rotation.
+        if [[ "$suite" == directory-create ]]; then
+            new_world="none"
+            new_world_db="none"
+            for new_world_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/create-world-$new_world_cold.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryFreshCreateWorldAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshUiMessageId "$fresh_ui_id" -e p7CreateWorldCold "$new_world_cold" -e p7CreateWorldId "$new_world" -e p7CreateWorldDb "$new_world_db"
+                world_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryCreateWorldPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+                observed_world="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryCreateWorldId=\([0-9a-f-]*\)$/\1/p' "$log")"
+                observed_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryCreateWorldDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                [[ "$world_pid" =~ ^[1-9][0-9]*$ && "$world_pid" != "$previous_pid" && "$observed_world" =~ ^[0-9a-f-]{36}$ && "$observed_db" =~ ^[0-9a-f]{64}$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryCreateWorldCold=$new_world_cold" "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryCreateWorldExistingMessage=$fresh_ui_id" "$log"
+                if [[ "$new_world_cold" == true ]]; then [[ "$new_world" == "$observed_world" && "$new_world_db" == "$observed_db" ]]; fi
+                new_world="$observed_world"; new_world_db="$observed_db"; previous_pid="$world_pid"
+            done
+            echo "P7 fresh native directory creation and independent cold reopen verified"
+            exit 0
+        fi
         fresh_reply_id="none"
         for fresh_reply_cold in false true; do
             adb shell am force-stop "$app.test"
