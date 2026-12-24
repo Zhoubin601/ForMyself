@@ -4734,7 +4734,7 @@ public final class KanataDurableTxControl {
         return true;
     }
 
-    enum OrdinaryActiveRehearsalAction { ACTIVATE_AND_SEED, WRITE_TURN, READ_CONVERSATION }
+    enum OrdinaryActiveRehearsalAction { ACTIVATE_AND_SEED, WRITE_TURN, READ_CONVERSATION, NATIVE_COMMAND }
 
     private static OrdinaryResumeClaim observeOrdinaryActiveLocked(Context context, File root,
             StableControlLock lock, long sqliteEpoch, long writerEpoch, boolean activate,
@@ -4760,6 +4760,7 @@ public final class KanataDurableTxControl {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
                 || foreground == null || !foreground.getAsBoolean() || action == null
+                || action == OrdinaryActiveRehearsalAction.NATIVE_COMMAND
                 || password == null || password.length < 4 || password.length > 1024) return null;
         boolean activate = action == OrdinaryActiveRehearsalAction.ACTIVATE_AND_SEED;
         if (action == OrdinaryActiveRehearsalAction.WRITE_TURN) KanataP7NativeTurnWrite.validate(turn);
@@ -4795,102 +4796,237 @@ public final class KanataDurableTxControl {
             try (var lock = acquireExistingControlLock(root)) {
                 if (!claim.same(observeOrdinaryActiveLocked(context, root, lock, sqliteEpoch, writerEpoch,
                         activate, foreground))) return null;
-                var reg = claim.record.previousGeneration;
-                File dbFile = generationDbFile(root, reg.generationId);
-                if (activate) {
-                    // Verify original sealed bytes under actual SQLCipher before changing the
-                    // authenticated authority of its DB hash from current image to historical seal.
-                    try (var db = net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(dbFile.getPath(), raw, null,
-                            net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY
-                                    | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS,
-                            (unused, error) -> {}, null)) {
-                        if (!ordinaryActiveDatasetVerified(db, reg.datasetIdentity)) return null;
-                    }
-                    if (!claim.same(observeOrdinaryActiveLocked(context, root, lock, sqliteEpoch, writerEpoch,
-                            true, foreground))) return null;
-                    var body = ordinaryActiveRehearsalBody(context, root, claim.record, claim);
-                    var fence = new FaultInjector() {
-                        @Override public void beforeRename(String label) throws IOException {
-                            if ("ordinary-active-rehearsal".equals(label)) {
-                                try {
-                                    if (!claim.same(observeOrdinaryActiveLocked(context, root, lock, sqliteEpoch,
-                                            writerEpoch, true, foreground))) throw new IOException("P7_ACTIVE_FENCE_CHANGED");
-                                } catch (Exception refused) { throw new IOException("P7_ACTIVE_FENCE_CHANGED", refused); }
-                            }
-                        }
-                    };
-                    writeAtomicDurableVerified(new File(root, ORDINARY_ACTIVE_REHEARSAL),
-                            buildAuthenticatedEnvelope(keys, fence, claim.install.hmacKeyAlias,
-                                    claim.install.installationId, ORDINARY_ACTIVE_PURPOSE, body),
-                            "ordinary-active-rehearsal", fence);
-                }
-                var liveClaim = observeOrdinaryActiveLocked(context, root, lock, sqliteEpoch, writerEpoch, false, foreground);
-                if (!claim.same(liveClaim)) return null;
-                var activeFile = new File(root, ORDINARY_ACTIVE_REHEARSAL);
-                var activeDigest = sha256Hex(readBoundedFile(activeFile, 8192));
-                var headDigest = sha256Hex(readBoundedFile(new File(root, HEAD_FILE_NAME), MAX_CONTROL_FILE_BYTES));
-                var installDigest = sha256Hex(readBoundedFile(new File(root, INSTALLATION_FILE_NAME), MAX_CONTROL_FILE_BYTES));
-                JSONObject catalog;
-                try (var input = context.getAssets().open("kanata-sqlite-catalog.json")) {
-                    catalog = new JSONObject(new String(input.readAllBytes(), StandardCharsets.UTF_8));
-                }
-                boolean writing = action != OrdinaryActiveRehearsalAction.READ_CONVERSATION;
-                int flags = (writing ? net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READWRITE
-                        : net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY)
-                        | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
-                Object result;
-                try (var db = net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(dbFile.getPath(), raw, null,
-                        flags, (unused, error) -> {}, null)) {
-                    if (db.isReadOnly() == writing || !ordinaryActiveDatasetVerified(db, reg.datasetIdentity)) return null;
-                    if (writing) db.setForeignKeyConstraintsEnabled(true);
-                    final Thread worker = Thread.currentThread();
-                    // A single native connection and worker under the original stable lock,
-                    // while both general writers remain drained. No renderer-supplied proof.
-                    KanataP7NativeTurnWrite.Guard guard = () -> {
-                        if (Thread.currentThread() != worker || !foreground.getAsBoolean() || !db.isOpen()
-                                || !isP7CredentialControlLockCurrent(root, lock)
-                                || !KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
-                                || !KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch)
-                                || !activeDigest.equals(sha256Hex(readBoundedFile(activeFile, 8192)))
-                                || !headDigest.equals(sha256Hex(readBoundedFile(new File(root, HEAD_FILE_NAME), MAX_CONTROL_FILE_BYTES)))
-                                || !installDigest.equals(sha256Hex(readBoundedFile(new File(root, INSTALLATION_FILE_NAME), MAX_CONTROL_FILE_BYTES)))
-                                || !ordinaryActiveRehearsalMatches(context, root, claim.install, claim.record, claim, keys)
-                                || !ordinaryWriterPreparationMatches(context, root, claim.install, claim.record, claim, keys)
-                                || !sameOrdinaryFileIdentity(claim.database, P7CredentialFilePin.capture(dbFile))
-                                || !claim.envelope.equals(P7CredentialFilePin.capture(generationEnvelopeFile(root, reg.generationId)))
-                                || !claim.auth.equals(P7CredentialFilePin.capture(new File(generationDir(root, reg.generationId),
-                                        ORDINARY_REHEARSAL_AUTH_FILE)))
-                                || !reg.envelopeSha256Hex.equals(sha256FileHex(generationEnvelopeFile(root, reg.generationId)))
-                                || !claim.record.inputDigest.equals(sha256Hex(readBoundedFile(new File(generationDir(root,
-                                        reg.generationId), ORDINARY_REHEARSAL_AUTH_FILE), 2048))))
-                            throw new IOException("P7_ACTIVE_OPERATION_REVOKED");
-                    };
-                    guard.check();
-                    if (!writing) result = KanataP7NativeConversationQuery.read(db, catalog, read);
-                    else {
-                        // Only DELETE-journal databases enter this test-only writer.
-                        try (var mode = db.rawQuery("PRAGMA journal_mode", new Object[0])) {
-                            if (!mode.moveToFirst() || !"delete".equalsIgnoreCase(mode.getString(0)) || mode.moveToNext()) return null;
-                        }
-                        db.beginTransactionNonExclusive();
-                        try {
-                            if (activate) { seedOrdinaryActiveFixture(db, testAssets, reg.datasetIdentity); result = Boolean.TRUE; }
-                            else result = KanataP7NativeTurnWrite.save(KanataP7NativeTurnSqlTransaction.bind(db, catalog), guard, turn);
-                            guard.check();
-                            db.setTransactionSuccessful();
-                        } finally { db.endTransaction(); }
-                    }
-                }
-                var after = observeOrdinaryActiveLocked(context, root, lock, sqliteEpoch, writerEpoch, false, foreground);
-                if (after == null || !claim.record.recordDigest.equals(after.record.recordDigest)
-                        || !sameOrdinaryFileIdentity(claim.database, after.database)
-                        || !claim.envelope.equals(after.envelope) || !claim.auth.equals(after.auth)) return null;
-                return result;
+                return runOrdinaryActiveAuthorized(context, testAssets, root, lock, claim, sqliteEpoch,
+                        writerEpoch, foreground, action, turn, read, raw);
             }
         } finally {
             if (kek != null) Arrays.fill(kek, (byte) 0);
             if (dek != null) Arrays.fill(dek, (byte) 0);
             if (raw != null) Arrays.fill(raw, (byte) 0);
+        }
+    }
+
+    // The original sealed-activation and one-shot fixture APIs retain the same
+    // guard. Native command sessions call this only after their own authentication
+    // and exact owner/HEAD/file pin checks; no renderer supplies a key or a turn ID.
+    private static Object runOrdinaryActiveAuthorized(Context context, Context testAssets, File root,
+            StableControlLock lock, OrdinaryResumeClaim claim, long sqliteEpoch, long writerEpoch,
+            java.util.function.BooleanSupplier foreground, OrdinaryActiveRehearsalAction action,
+            KanataP7NativeTurnWrite.Turn turn, KanataP7NativeChatCommand.Request read, byte[] raw) throws Exception {
+        var keys = AndroidKeyStoreBackend.INSTANCE;
+        boolean activate = action == OrdinaryActiveRehearsalAction.ACTIVATE_AND_SEED;
+        var reg = claim.record.previousGeneration;
+        File dbFile = generationDbFile(root, reg.generationId);
+        if (activate) {
+            // Verify original sealed bytes under actual SQLCipher before changing the
+            // authenticated authority of its DB hash from current image to historical seal.
+            try (var db = net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(dbFile.getPath(), raw, null,
+                    net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY
+                            | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+                    (unused, error) -> {}, null)) {
+                if (!ordinaryActiveDatasetVerified(db, reg.datasetIdentity)) return null;
+            }
+            if (!claim.same(observeOrdinaryActiveLocked(context, root, lock, sqliteEpoch, writerEpoch,
+                    true, foreground))) return null;
+            var body = ordinaryActiveRehearsalBody(context, root, claim.record, claim);
+            var fence = new FaultInjector() {
+                @Override public void beforeRename(String label) throws IOException {
+                    if ("ordinary-active-rehearsal".equals(label)) {
+                        try {
+                            if (!claim.same(observeOrdinaryActiveLocked(context, root, lock, sqliteEpoch,
+                                    writerEpoch, true, foreground))) throw new IOException("P7_ACTIVE_FENCE_CHANGED");
+                        } catch (Exception refused) { throw new IOException("P7_ACTIVE_FENCE_CHANGED", refused); }
+                    }
+                }
+            };
+            writeAtomicDurableVerified(new File(root, ORDINARY_ACTIVE_REHEARSAL),
+                    buildAuthenticatedEnvelope(keys, fence, claim.install.hmacKeyAlias,
+                            claim.install.installationId, ORDINARY_ACTIVE_PURPOSE, body),
+                    "ordinary-active-rehearsal", fence);
+        }
+        var liveClaim = observeOrdinaryActiveLocked(context, root, lock, sqliteEpoch, writerEpoch, false, foreground);
+        if (!claim.same(liveClaim)) return null;
+        var activeFile = new File(root, ORDINARY_ACTIVE_REHEARSAL);
+        var activeDigest = sha256Hex(readBoundedFile(activeFile, 8192));
+        var headDigest = sha256Hex(readBoundedFile(new File(root, HEAD_FILE_NAME), MAX_CONTROL_FILE_BYTES));
+        var installDigest = sha256Hex(readBoundedFile(new File(root, INSTALLATION_FILE_NAME), MAX_CONTROL_FILE_BYTES));
+        JSONObject catalog;
+        try (var input = context.getAssets().open("kanata-sqlite-catalog.json")) {
+            catalog = new JSONObject(new String(input.readAllBytes(), StandardCharsets.UTF_8));
+        }
+        boolean writing = action != OrdinaryActiveRehearsalAction.READ_CONVERSATION
+            && (action != OrdinaryActiveRehearsalAction.NATIVE_COMMAND
+                    || read.kind() == KanataP7NativeChatCommand.Kind.SEND_MESSAGE);
+        int flags = (writing ? net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READWRITE
+                : net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY)
+                | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
+        Object result;
+        try (var db = net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(dbFile.getPath(), raw, null,
+                flags, (unused, error) -> {}, null)) {
+            if (db.isReadOnly() == writing || !ordinaryActiveDatasetVerified(db, reg.datasetIdentity)) return null;
+            if (writing) db.setForeignKeyConstraintsEnabled(true);
+            final Thread worker = Thread.currentThread();
+            // A single native connection and worker under the original stable lock,
+            // while both general writers remain drained. No renderer-supplied proof.
+            KanataP7NativeTurnWrite.Guard guard = () -> {
+                if (Thread.currentThread() != worker || !foreground.getAsBoolean() || !db.isOpen()
+                        || !isP7CredentialControlLockCurrent(root, lock)
+                        || !KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
+                        || !KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch)
+                        || !activeDigest.equals(sha256Hex(readBoundedFile(activeFile, 8192)))
+                        || !headDigest.equals(sha256Hex(readBoundedFile(new File(root, HEAD_FILE_NAME), MAX_CONTROL_FILE_BYTES)))
+                        || !installDigest.equals(sha256Hex(readBoundedFile(new File(root, INSTALLATION_FILE_NAME), MAX_CONTROL_FILE_BYTES)))
+                        || !ordinaryActiveRehearsalMatches(context, root, claim.install, claim.record, claim, keys)
+                        || !ordinaryWriterPreparationMatches(context, root, claim.install, claim.record, claim, keys)
+                        || !sameOrdinaryFileIdentity(claim.database, P7CredentialFilePin.capture(dbFile))
+                        || !claim.envelope.equals(P7CredentialFilePin.capture(generationEnvelopeFile(root, reg.generationId)))
+                        || !claim.auth.equals(P7CredentialFilePin.capture(new File(generationDir(root, reg.generationId),
+                                ORDINARY_REHEARSAL_AUTH_FILE)))
+                        || !reg.envelopeSha256Hex.equals(sha256FileHex(generationEnvelopeFile(root, reg.generationId)))
+                        || !claim.record.inputDigest.equals(sha256Hex(readBoundedFile(new File(generationDir(root,
+                                reg.generationId), ORDINARY_REHEARSAL_AUTH_FILE), 2048))))
+                    throw new IOException("P7_ACTIVE_OPERATION_REVOKED");
+            };
+            guard.check();
+            if (!writing) result = KanataP7NativeConversationQuery.read(db, catalog, read);
+            else {
+                // Only DELETE-journal databases enter this test-only writer.
+                try (var mode = db.rawQuery("PRAGMA journal_mode", new Object[0])) {
+                    if (!mode.moveToFirst() || !"delete".equalsIgnoreCase(mode.getString(0)) || mode.moveToNext()) return null;
+                }
+                db.beginTransactionNonExclusive();
+                try {
+                    if (activate) { seedOrdinaryActiveFixture(db, testAssets, reg.datasetIdentity); result = Boolean.TRUE; }
+                    else if (action == OrdinaryActiveRehearsalAction.NATIVE_COMMAND)
+                        result = KanataP7NativeTurnWrite.saveFresh(KanataP7NativeTurnSqlTransaction.bind(db, catalog), guard, read);
+                    else result = KanataP7NativeTurnWrite.save(KanataP7NativeTurnSqlTransaction.bind(db, catalog), guard, turn);
+                    guard.check();
+                    db.setTransactionSuccessful();
+                } finally { db.endTransaction(); }
+            }
+        }
+        var after = observeOrdinaryActiveLocked(context, root, lock, sqliteEpoch, writerEpoch, false, foreground);
+        if (after == null || !claim.record.recordDigest.equals(after.record.recordDigest)
+                || !sameOrdinaryFileIdentity(claim.database, after.database)
+                || !claim.envelope.equals(after.envelope) || !claim.auth.equals(after.auth)) return null;
+        return result;
+    }
+
+    private static boolean sameActiveSessionClaim(OrdinaryResumeClaim pinned, OrdinaryResumeClaim observed) {
+        return observed != null && pinned.install.installationId.equals(observed.install.installationId)
+                && pinned.record.recordDigest.equals(observed.record.recordDigest)
+                && pinned.intentDigest.equals(observed.intentDigest)
+                && sameOrdinaryFileIdentity(pinned.database, observed.database)
+                && pinned.envelope.equals(observed.envelope) && pinned.auth.equals(observed.auth);
+    }
+
+    // First-generation command session, still restricted to signed disposable
+    // ordinary packages. A native worker owns the KEK; the password does not
+    // survive open(), and the general writer veto is never cleared.
+    static final class OrdinaryActiveConversationSession implements AutoCloseable {
+        private final Context context, assets;
+        private final File root;
+        private final OrdinaryResumeClaim claim;
+        private final long sqliteEpoch, writerEpoch, lockDev, lockIno;
+        private final String activeDigest, preparationDigest;
+        private final byte[] kek;
+        private final java.util.function.BooleanSupplier foreground;
+        private final Thread worker = Thread.currentThread();
+        private boolean closed;
+
+        private OrdinaryActiveConversationSession(Context context, Context assets, File root, OrdinaryResumeClaim claim,
+                StableControlLock lock, long sqliteEpoch, long writerEpoch, String activeDigest,
+                String preparationDigest, byte[] kek, java.util.function.BooleanSupplier foreground) {
+            this.context=context; this.assets=assets; this.root=root; this.claim=claim;
+            this.sqliteEpoch=sqliteEpoch; this.writerEpoch=writerEpoch; lockDev=lock.dev; lockIno=lock.ino;
+            this.activeDigest=activeDigest; this.preparationDigest=preparationDigest;
+            this.kek=kek; this.foreground=foreground;
+        }
+
+        Object execute(KanataP7NativeChatCommand.Request command) throws Exception {
+            if (Thread.currentThread()!=worker) throw new IOException("P7_ORDINARY_SESSION_WRONG_WORKER");
+            if (closed) throw new IOException("P7_ORDINARY_SESSION_REVOKED");
+            if (command==null || (command.kind()!=KanataP7NativeChatCommand.Kind.READ_CONVERSATION
+                    && command.kind()!=KanataP7NativeChatCommand.Kind.SEND_MESSAGE
+                    && command.kind()!=KanataP7NativeChatCommand.Kind.LIST_WORLDS
+                    && command.kind()!=KanataP7NativeChatCommand.Kind.LIST_CONVERSATIONS))
+                throw new IOException("P7_ORDINARY_COMMAND_REFUSED");
+            byte[] dek=null, raw=null;
+            try (var lock=acquireExistingControlLock(root)) {
+                if (lock.dev!=lockDev || lock.ino!=lockIno || !foreground.getAsBoolean()
+                        || !activeDigest.equals(sha256Hex(readBoundedFile(new File(root, ORDINARY_ACTIVE_REHEARSAL),8192)))
+                        || !preparationDigest.equals(sha256Hex(readBoundedFile(new File(root, ORDINARY_WRITER_PREPARATION),8192))))
+                    throw new IOException("P7_ORDINARY_SESSION_REVOKED");
+                var current=observeOrdinaryActiveLocked(context,root,lock,sqliteEpoch,writerEpoch,false,foreground);
+                if (!sameActiveSessionClaim(claim,current)) throw new IOException("P7_ORDINARY_SESSION_REVOKED");
+                var env=generationEnvelopeFile(root,current.record.activeGenerationId);
+                dek=KanataKeyEnvelope.unwrap(kek, KanataKeyEnvelope.readHeader(new android.util.AtomicFile(env)));
+                raw=KanataKeyEnvelope.rawSqlCipherKey(dek);
+                var answer=runOrdinaryActiveAuthorized(context,assets,root,lock,current,sqliteEpoch,writerEpoch,
+                        foreground,OrdinaryActiveRehearsalAction.NATIVE_COMMAND,null,command,raw);
+                if (answer==null) throw new IOException("P7_ORDINARY_COMMAND_REFUSED");
+                return answer;
+            } catch (Exception | LinkageError refused) { close(); throw refused; }
+            finally { if (dek!=null) Arrays.fill(dek,(byte)0); if (raw!=null) Arrays.fill(raw,(byte)0); }
+        }
+
+        @Override public void close() {
+            if (Thread.currentThread()!=worker) throw new IllegalStateException("P7_ORDINARY_SESSION_WRONG_WORKER");
+            if (closed) return;
+            closed=true; Arrays.fill(kek,(byte)0);
+        }
+    }
+
+    static OrdinaryActiveConversationSession openOrdinaryActiveConversationSession(Context context, Context testAssets,
+            char[] password, long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier foreground) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,testAssets);
+        if (android.os.Looper.myLooper()==android.os.Looper.getMainLooper() || foreground==null
+                || !foreground.getAsBoolean() || password==null || password.length<4 || password.length>1024) return null;
+        File root=defaultControlRoot(context).getCanonicalFile();
+        var keys=AndroidKeyStoreBackend.INSTANCE;
+        OrdinaryResumeClaim claim;
+        JSONObject header;
+        byte[] verifier;
+        String active, preparation;
+        try (var lock=acquireExistingControlLock(root)) {
+            claim=observeOrdinaryActiveLocked(context,root,lock,sqliteEpoch,writerEpoch,false,foreground);
+            if (claim==null) return null;
+            var reg=claim.record.previousGeneration;
+            header=KanataKeyEnvelope.readHeader(new android.util.AtomicFile(generationEnvelopeFile(root,reg.generationId)));
+            var scope=KanataP7EnrollmentAuthRecord.Scope.genesis(context.getPackageName(),claim.install.installationId,
+                    reg.generationId,reg.datasetIdentity,reg.envelopeSha256Hex);
+            verifier=readQaFreshVerifier(new File(generationDir(root,reg.generationId),ORDINARY_REHEARSAL_AUTH_FILE),
+                    claim.install.aeadKeyAlias,ordinaryRehearsalAad(claim.install.installationId,reg.generationId),keys,scope);
+            active=sha256Hex(readBoundedFile(new File(root,ORDINARY_ACTIVE_REHEARSAL),8192));
+            preparation=sha256Hex(readBoundedFile(new File(root,ORDINARY_WRITER_PREPARATION),8192));
+        }
+        try {
+            if (!KanataP7PersistedAuthProbe.verifyValue(new String(verifier,StandardCharsets.US_ASCII),password)) return null;
+        } finally { Arrays.fill(verifier,(byte)0); }
+        byte[] kek=null,dek=null,raw=null;
+        boolean transferred=false;
+        try {
+            kek=KanataP7NativeCredentialKdf.derive(password,header.getString("salt"));
+            dek=KanataKeyEnvelope.unwrap(kek,header); raw=KanataKeyEnvelope.rawSqlCipherKey(dek);
+            System.loadLibrary("sqlcipher");
+            try (var lock=acquireExistingControlLock(root)) {
+                if (!claim.same(observeOrdinaryActiveLocked(context,root,lock,sqliteEpoch,writerEpoch,false,foreground))
+                        || !active.equals(sha256Hex(readBoundedFile(new File(root,ORDINARY_ACTIVE_REHEARSAL),8192)))
+                        || !preparation.equals(sha256Hex(readBoundedFile(new File(root,ORDINARY_WRITER_PREPARATION),8192)))) return null;
+                var reg=claim.record.previousGeneration;
+                try (var db=net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(generationDbFile(root,reg.generationId).getPath(),
+                        raw,null,net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY
+                        |net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS,(unused,error)->{},null)) {
+                    if (!db.isReadOnly() || !ordinaryActiveDatasetVerified(db,reg.datasetIdentity)) return null;
+                }
+                if (!claim.same(observeOrdinaryActiveLocked(context,root,lock,sqliteEpoch,writerEpoch,false,foreground))) return null;
+                var result=new OrdinaryActiveConversationSession(context,testAssets,root,claim,lock,sqliteEpoch,writerEpoch,
+                        active,preparation,kek,foreground);
+                transferred=true; return result;
+            }
+        } finally {
+            if (!transferred && kek!=null) Arrays.fill(kek,(byte)0);
+            if (dek!=null) Arrays.fill(dek,(byte)0); if (raw!=null) Arrays.fill(raw,(byte)0);
         }
     }
 

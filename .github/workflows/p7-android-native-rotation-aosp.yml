@@ -5,6 +5,11 @@ on:
     branches: [Kanata]
     paths:
       - '.github/workflows/p7-android-native-rotation-aosp.yml'
+      - '.github/workflows/p7-android-smoke.yml'
+      - 'docs/qa/kanata-continuous/p7/run-android-smoke-ci.sh'
+      - 'android/app/src/main/java/com/yubin/formyself/KanataDurableTxControl.java'
+      - 'android/app/src/**/KanataP7CapacityOpenUiTest.java'
+      - 'docs/qa/kanata-continuous/p7/android*/**/KanataP7CapacityOpenUiTest.java'
   workflow_dispatch:
 
 permissions:

@@ -82,6 +82,22 @@ for scenario in normal pre-head-interrupt; do
         run_case ordinaryActiveNativeTurnColdReadback "$results/publish-$scenario-writer-cold.txt" -e p7PriorFixturePid "$writer_pid"
         active_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActiveNativeTurnColdReadbackPid=\([0-9][0-9]*\)$/\1/p' "$results/publish-$scenario-writer-cold.txt")"
         [[ "$active_pid" =~ ^[1-9][0-9]*$ && "$active_pid" != "$writer_pid" && "$active_pid" != "$resumed_pid" && "$active_pid" != "$cold_pid" && "$active_pid" != "$publish_pid" ]]
+        # Fresh installation, not a migrated legacy dataset. Reuse one native
+        # authenticated worker for read/send/read; independently reopen after death.
+        previous_pid="$active_pid"
+        command_id="none"
+        for fresh_cold in false true; do
+            adb shell am force-stop "$app.test"
+            adb shell am force-stop "$app"
+            log="$results/publish-$scenario-fresh-command-$fresh_cold.txt"
+            klass=com.yubin.formyself.KanataP7OrdinaryFreshCommandSessionTest run_case commandSessionAcrossColdProcess "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshCommandCold "$fresh_cold" -e p7FreshCommandMessageId "$command_id"
+            command_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshCommandSessionPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+            observed_id="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshCommandMessageId=\([0-9a-f-]*\)$/\1/p' "$log")"
+            [[ "$command_pid" =~ ^[1-9][0-9]*$ && "$command_pid" != "$previous_pid" && "$observed_id" =~ ^[0-9a-f-]{36}$ ]]
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshCommandCold=$fresh_cold" "$log"
+            if [[ "$fresh_cold" == true ]]; then [[ "$command_id" == "$observed_id" ]]; else command_id="$observed_id"; fi
+            previous_pid="$command_pid"
+        done
     fi
 done
 
