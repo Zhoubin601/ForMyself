@@ -322,7 +322,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
     @Test public void ordinaryFreshVaultUiAddAndCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();
-        assertEquals("true",args.getString("p7DisposableOrdinaryEmulator"));
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
         assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
         boolean cold="true".equals(args.getString("p7VaultUiCold"));

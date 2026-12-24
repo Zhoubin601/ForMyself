@@ -124,6 +124,25 @@ run_fresh_rotation() {
         rotation_reply="$observed_reply"
         previous_pid="$rotation_pid"
     done
+    selected_vault_intent=none
+    selected_vault_target=none
+    for selected_vault_phase in intent complete cold; do
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        log="$results/publish-$scenario-fresh-rotated-vault-$selected_vault_phase.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRotatedSelectedVaultEditAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7SelectedVaultPhase "$selected_vault_phase" -e p7SelectedVaultIntent "$selected_vault_intent" -e p7SelectedVaultTarget "$selected_vault_target" -e p7FreshRotationExpectedHead "$rotation_head" -e p7FreshRotationDigest "$rotation_digest" -e p7FreshRotationDirection "$rotation_direction" -e p7NativeVaultDigest "$native_vault_digest"
+        vault_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshSelectedVaultPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+        observed_intent="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshSelectedVaultIntent=\([0-9a-f]*\)$/\1/p' "$log")"
+        observed_target="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshSelectedVaultTarget=\([0-9a-f]*\)$/\1/p' "$log")"
+        [[ "$vault_pid" =~ ^[1-9][0-9]*$ && "$vault_pid" != "$previous_pid" && "$observed_intent" =~ ^[0-9a-f]{64}$ && "$observed_target" =~ ^[0-9a-f]{64}$ ]]
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshSelectedVaultPhase=$selected_vault_phase" "$log"
+        if [[ "$selected_vault_phase" != intent ]]; then
+            [[ "$selected_vault_intent" == "$observed_intent" && "$selected_vault_target" == "$observed_target" ]]
+        fi
+        selected_vault_intent="$observed_intent"
+        selected_vault_target="$observed_target"
+        previous_pid="$vault_pid"
+    done
 }
 
 # Selected native password, real WebView controls and portable SAF file.

@@ -4146,7 +4146,17 @@ public final class KanataDurableTxControl {
 
     private static FreshVaultRevision readFreshVaultRevision(File root,InstallationRegistry install,
             KeyBackend keys,String authorizedPendingDigest)throws Exception{
-        byte[] base=readOptionalFreshVault(new File(root,FRESH_NATIVE_VAULT_SOURCE));
+        return readFreshVaultRevision(root,new File(root,FRESH_NATIVE_VAULT_SOURCE),install,keys,authorizedPendingDigest,"");
+    }
+
+    private static FreshVaultRevision readFreshVaultRevision(File root,File baseFile,InstallationRegistry install,
+            KeyBackend keys,String authorizedPendingDigest,String purposeSuffix)throws Exception{
+        byte[] base=readOptionalFreshVault(baseFile);
+        if(!purposeSuffix.isEmpty()&&lstatMode(root)==0){
+            if(authorizedPendingDigest!=null)throw new IOException("P7_VAULT_INTENT_MISSING");
+            return new FreshVaultRevision(base,new JSONArray(),VAULT_ABSENT);
+        }
+        if(!OsConstants.S_ISDIR(lstatMode(root)))throw new IOException("P7_FRESH_VAULT_DIRECTORY");
         var head=new File(root,FRESH_VAULT_REVISION_HEAD);
         String[] names=root.list();
         if(names==null)throw new IOException("P7_FRESH_VAULT_DIRECTORY");
@@ -4160,7 +4170,7 @@ public final class KanataDurableTxControl {
             byte[] bytes=readBoundedFile(head,8192);
             if(!pin.equals(P7CredentialFilePin.capture(head)))throw new IOException("P7_VAULT_REVISION_CHANGED");
             var body=verifyAuthenticatedEnvelopeBytes(bytes,keys,FaultInjector.NONE,install.hmacKeyAlias,
-                    install.installationId,FRESH_VAULT_REVISION_HEAD);
+                    install.installationId,FRESH_VAULT_REVISION_HEAD+purposeSuffix);
             history=body.getJSONArray("revisions");
             if(body.length()!=3||body.getInt("format")!=1||!sha256Hex(base).equals(body.getString("base"))
                     ||history.length()<1||history.length()>FRESH_VAULT_MAX_REVISIONS)
@@ -4184,7 +4194,7 @@ public final class KanataDurableTxControl {
             expected.add(FRESH_VAULT_REVISION_PREFIX+authorizedPendingDigest+".v1");
             expected.add(FRESH_VAULT_APPEND_INTENT);
         }
-        for(String name:names)if((name.startsWith(FRESH_VAULT_REVISION_PREFIX)||name.startsWith(FRESH_VAULT_APPEND_INTENT))&&!expected.contains(name))
+        for(String name:names)if((!purposeSuffix.isEmpty()||name.startsWith(FRESH_VAULT_REVISION_PREFIX)||name.startsWith(FRESH_VAULT_APPEND_INTENT))&&!expected.contains(name))
             throw new IOException("P7_VAULT_REVISION_ORPHAN");
         return new FreshVaultRevision(selected,history,headDigest);
     }
@@ -4195,6 +4205,59 @@ public final class KanataDurableTxControl {
 
     private static String currentFreshVaultDigest(File root,InstallationRegistry install,KeyBackend keys)throws Exception{
         return freshVaultFrameDigest(readFreshVaultRevision(root,install,keys).frame);
+    }
+
+    private static final String FRESH_VAULT_SELECTED_PREFIX="ordinary-native-vault-selected-";
+    private record FreshVaultLane(OrdinaryResumeClaim claim,File journal,File baseFile,
+            KanataP7NativeVaultSnapshot.Scope scope,String reason,String head,String suffix) {}
+
+    // The finalized chosen copy is immutable evidence, never edited in place.
+    // A new mutable lane uses the actual selected Auth scope and HEAD; its
+    // journal HMAC purposes include that HEAD and exact base ciphertext digest.
+    private static FreshVaultLane resolveFreshVaultLaneLocked(Context context,File root,AuthoritativeState state,
+            KeyBackend keys,char[] password,boolean authenticate)throws Exception{
+        if(!state.blocked||state.headRecord==null||state.installation==null)
+            throw new IOException("P7_FRESH_VAULT_STATE");
+        var claim=readOrdinaryResumeClaimLocked(context,root,state.installation,keys,false);
+        String head=state.headRecord.recordDigest;
+        FreshVaultLane lane;
+        if(ORDINARY_ACTIVE_REASON.equals(state.reasonCode)){
+            if(authenticate)requireFreshRestoreAuth(context,root,claim,keys,password);
+            lane=new FreshVaultLane(claim,root,new File(root,FRESH_NATIVE_VAULT_SOURCE),freshSourceVaultScope(claim),state.reasonCode,head,"");
+        }else if(FRESH_ROTATION_FINALIZED.equals(state.reasonCode)){
+            var base=freshRotationBaseLocked(root,state.installation,keys);
+            var origin=readFreshRotationSourceLocked(context,root,state.installation,base,claim,keys);
+            var stage=readFreshRotationStageLocked(context,root,state.installation,base,origin,keys,state.headRecord);
+            verifyFreshRotationReceiptLocked(root,stage,base,state.headRecord,state.installation,keys);
+            boolean target=DIR_TARGET.equals(state.headRecord.decisionDirection);
+            if(authenticate){
+                if(target)requireFreshRotationTargetAuth(stage,base,state.installation,keys,password);
+                else requireFreshRestoreAuth(context,root,claim,keys,password);
+            }
+            var reg=freshRotationChosen(stage,state.headRecord);
+            var file=freshVaultCopy(root,reg);
+            if(!freshVaultDigest(file).equals(target?stage.vault.target:stage.vault.previous))
+                throw new IOException("P7_VAULT_SELECTED_BASE_CHANGED");
+            lane=new FreshVaultLane(claim,new File(root,FRESH_VAULT_SELECTED_PREFIX+head),file,
+                    freshCopyVaultScope(claim,reg,stage.body.getJSONObject("auth"),target),state.reasonCode,head,"/"+head);
+        }else throw new IOException("P7_FRESH_VAULT_STATE");
+        String[] names=root.list();
+        if(names==null)throw new IOException("P7_FRESH_VAULT_DIRECTORY");
+        // Exactly one selected epoch is supported by this rehearsal. An
+        // unexpected old/foreign journal refuses instead of falling back.
+        for(String name:names)if(name.startsWith(FRESH_VAULT_SELECTED_PREFIX)&&
+                (lane.suffix.isEmpty()||!name.equals(lane.journal.getName())))
+            throw new IOException("P7_VAULT_SELECTED_EPOCH_CONFLICT");
+        return lane;
+    }
+
+    private static FreshVaultRevision readFreshVaultLane(FreshVaultLane lane,KeyBackend keys,String pending)throws Exception{
+        return readFreshVaultRevision(lane.journal,lane.baseFile,lane.claim.install,keys,pending,lane.suffix);
+    }
+
+    private static byte[] openFreshVaultLane(FreshVaultLane lane,KeyBackend keys,char[] password)throws Exception{
+        var selected=readFreshVaultLane(lane,keys,null);
+        return selected.frame==null?null:KanataP7NativeVaultSnapshot.open(lane.scope,password,selected.frame);
     }
 
     // Advisory native-only binding; no password, plaintext, record metadata
@@ -4208,12 +4271,10 @@ public final class KanataDurableTxControl {
         try(var lock=acquireExistingControlLock(root)){
             requireFreshRestoreFence(root,lock,se,we,current);
             var state=probeLocked(context,root,keys,FaultInjector.NONE);
-            if(!state.blocked||!ORDINARY_ACTIVE_REASON.equals(state.reasonCode)||state.headRecord==null||state.installation==null)
-                throw new IOException("P7_FRESH_VAULT_STATE");
-            var claim=readOrdinaryResumeClaimLocked(context,root,state.installation,keys,false);
-            var selected=readFreshVaultRevision(root,claim.install,keys);
+            var lane=resolveFreshVaultLaneLocked(context,root,state,keys,null,false);
+            var selected=readFreshVaultLane(lane,keys,null);
             requireFreshRestoreFence(root,lock,se,we,current);
-            return new FreshVaultEditBinding(state.headRecord.recordDigest,freshVaultFrameDigest(selected.frame),
+            return new FreshVaultEditBinding(lane.head,freshVaultFrameDigest(selected.frame),
                     selected.frame!=null&&selected.history.length()<FRESH_VAULT_MAX_REVISIONS);
         }
     }
@@ -4229,33 +4290,30 @@ public final class KanataDurableTxControl {
                 FreshVaultAppendCut.COMPLETE).frameDigest;
     }
 
-    private static OrdinaryResumeClaim requireFreshVaultAppendClaim(Context context,File root,StableControlLock lock,
+    private static FreshVaultLane requireFreshVaultAppendLane(Context context,File root,StableControlLock lock,
             KeyBackend keys,char[] password,long se,long we,java.util.function.BooleanSupplier current,String expectedHead)throws Exception{
         requireFreshRestoreFence(root,lock,se,we,current);
         var state=probeLocked(context,root,keys,FaultInjector.NONE);
-        if(!state.blocked||!ORDINARY_ACTIVE_REASON.equals(state.reasonCode)||state.headRecord==null||state.installation==null
-                ||!state.headRecord.recordDigest.equals(expectedHead))throw new IOException("P7_FRESH_VAULT_STATE");
-        var claim=readOrdinaryResumeClaimLocked(context,root,state.installation,keys,false);
-        requireFreshRestoreAuth(context,root,claim,keys,password);
-        return claim;
+        if(state.headRecord==null||!state.headRecord.recordDigest.equals(expectedHead))throw new IOException("P7_FRESH_VAULT_STATE");
+        return resolveFreshVaultLaneLocked(context,root,state,keys,password,true);
     }
 
     private static FaultInjector freshVaultAppendFence(Context context,File root,StableControlLock lock,KeyBackend keys,
-            long se,long we,java.util.function.BooleanSupplier current,String expectedHead,String baseDigest,
+            FreshVaultLane lane,long se,long we,java.util.function.BooleanSupplier current,String expectedHead,String baseDigest,
             String priorHead,String intentDigest)throws Exception{
         return new FaultInjector(){
             @Override public void beforeRename(String label)throws IOException{
                 try{
                     requireFreshRestoreFence(root,lock,se,we,current);
                     var now=probeLocked(context,root,keys,FaultInjector.NONE);
-                    var head=new File(root,FRESH_VAULT_REVISION_HEAD);
-                    var intent=new File(root,FRESH_VAULT_APPEND_INTENT);
+                    var head=new File(lane.journal,FRESH_VAULT_REVISION_HEAD);
+                    var intent=new File(lane.journal,FRESH_VAULT_APPEND_INTENT);
                     String observed=lstatMode(head)==0?VAULT_ABSENT:sha256FileHex(head);
                     String observedIntent=lstatMode(intent)==0?VAULT_ABSENT:sha256FileHex(intent);
                     if(now.headRecord==null||!expectedHead.equals(now.headRecord.recordDigest)
-                            ||!ORDINARY_ACTIVE_REASON.equals(now.reasonCode)||!priorHead.equals(observed)
-                            ||!intentDigest.equals(observedIntent)
-                            ||!baseDigest.equals(sha256FileHex(new File(root,FRESH_NATIVE_VAULT_SOURCE))))
+                            ||!lane.reason.equals(now.reasonCode)||!priorHead.equals(observed)
+                            ||!intentDigest.equals(observedIntent)||!baseDigest.equals(sha256FileHex(lane.baseFile))
+                            ||!OsConstants.S_ISDIR(lstatMode(lane.journal)))
                         throw new IOException("P7_VAULT_REVISION_CHANGED");
                 }catch(Exception refused){throw new IOException("P7_VAULT_REVISION_CHANGED",refused);}
             }
@@ -4283,34 +4341,41 @@ public final class KanataDurableTxControl {
         if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper()||cut==null)throw new IOException("P7_FRESH_VAULT_WORKER");
         var root=defaultControlRoot(context).getCanonicalFile();var keys=AndroidKeyStoreBackend.INSTANCE;
         try(var lock=acquireExistingControlLock(root)){
-            var claim=requireFreshVaultAppendClaim(context,root,lock,keys,password,se,we,current,expectedHead);
-            var prior=readFreshVaultRevision(root,claim.install,keys);
-            String baseDigest=sha256FileHex(new File(root,FRESH_NATIVE_VAULT_SOURCE));
+            var lane=requireFreshVaultAppendLane(context,root,lock,keys,password,se,we,current,expectedHead);
+            var claim=lane.claim;
+            var prior=readFreshVaultLane(lane,keys,null);
+            String baseDigest=sha256FileHex(lane.baseFile);
             if(prior.frame==null||!freshVaultFrameDigest(prior.frame).equals(expectedRevision)
                     ||prior.history.length()>=FRESH_VAULT_MAX_REVISIONS)throw new IOException("P7_VAULT_REVISION_CAS");
-            byte[] previousPlain=KanataP7NativeVaultSnapshot.open(freshSourceVaultScope(claim),password,prior.frame);
+            byte[] previousPlain=KanataP7NativeVaultSnapshot.open(lane.scope,password,prior.frame);
             byte[] edited=null,encrypted;
             try{
                 if(edits!=null)edited=KanataP7NativeVaultSnapshot.applyEdits(previousPlain,edits);
-                encrypted=KanataP7NativeVaultSnapshot.seal(freshSourceVaultScope(claim),password,edits==null?plaintext:edited);
+                encrypted=KanataP7NativeVaultSnapshot.seal(lane.scope,password,edits==null?plaintext:edited);
             }finally{
                 KanataP7NativeVaultSnapshot.wipe(previousPlain);
                 KanataP7NativeVaultSnapshot.wipe(edited);
             }
             String digest=sha256Hex(encrypted);
-            var file=new File(root,FRESH_VAULT_REVISION_PREFIX+digest+".v1");
+            requireFreshRestoreFence(root,lock,se,we,current);
+            if(lstatMode(lane.journal)==0){
+                if(lane.suffix.isEmpty())throw new IOException("P7_VAULT_SELECTED_DIRECTORY");
+                java.nio.file.Files.createDirectory(lane.journal.toPath());
+                fsyncDirectoryStrict(root);
+            }
+            var file=new File(lane.journal,FRESH_VAULT_REVISION_PREFIX+digest+".v1");
             if(lstatMode(file)!=0)throw new IOException("P7_VAULT_REVISION_EXISTS");
             var body=new JSONObject().put("format",1).put("head",expectedHead).put("base",baseDigest)
                     .put("priorHead",prior.headDigest).put("priorFrame",expectedRevision).put("priorHistory",prior.history)
                     .put("target",digest).put("ciphertext",Base64.encodeToString(encrypted,Base64.NO_WRAP));
-            var fence=freshVaultAppendFence(context,root,lock,keys,se,we,current,expectedHead,baseDigest,prior.headDigest,VAULT_ABSENT);
+            var fence=freshVaultAppendFence(context,root,lock,keys,lane,se,we,current,expectedHead,baseDigest,prior.headDigest,VAULT_ABSENT);
             byte[] encoded=buildAuthenticatedEnvelope(keys,fence,claim.install.hmacKeyAlias,
-                    claim.install.installationId,FRESH_VAULT_APPEND_INTENT,body);
-            var intent=new File(root,FRESH_VAULT_APPEND_INTENT);
+                    claim.install.installationId,FRESH_VAULT_APPEND_INTENT+lane.suffix,body);
+            var intent=new File(lane.journal,FRESH_VAULT_APPEND_INTENT);
             writeAtomicDurableVerified(intent,encoded,"p7-vault-intent",fence);
             String intentDigest=sha256Hex(encoded);
             if(cut==FreshVaultAppendCut.AFTER_INTENT)return new FreshVaultAppendProgress(digest,intentDigest,false);
-            return advanceFreshVaultAppendLocked(context,root,lock,keys,claim,password,se,we,current,expectedHead,intentDigest,digest,cut);
+            return advanceFreshVaultAppendLocked(context,root,lock,keys,lane,password,se,we,current,expectedHead,intentDigest,digest,cut);
         }
     }
 
@@ -4324,48 +4389,49 @@ public final class KanataDurableTxControl {
             throw new IOException("P7_FRESH_VAULT_WORKER");
         var root=defaultControlRoot(context).getCanonicalFile();var keys=AndroidKeyStoreBackend.INSTANCE;
         try(var lock=acquireExistingControlLock(root)){
-            var claim=requireFreshVaultAppendClaim(context,root,lock,keys,password,se,we,current,expectedHead);
-            return advanceFreshVaultAppendLocked(context,root,lock,keys,claim,password,se,we,current,expectedHead,expectedIntent,expectedTarget,cut);
+            var lane=requireFreshVaultAppendLane(context,root,lock,keys,password,se,we,current,expectedHead);
+            return advanceFreshVaultAppendLocked(context,root,lock,keys,lane,password,se,we,current,expectedHead,expectedIntent,expectedTarget,cut);
         }
     }
 
     private static FreshVaultAppendProgress advanceFreshVaultAppendLocked(Context context,File root,StableControlLock lock,
-            KeyBackend keys,OrdinaryResumeClaim claim,char[] password,long se,long we,java.util.function.BooleanSupplier current,
+            KeyBackend keys,FreshVaultLane lane,char[] password,long se,long we,java.util.function.BooleanSupplier current,
             String expectedHead,String expectedIntent,String expectedTarget,FreshVaultAppendCut cut)throws Exception{
         requireFreshRestoreFence(root,lock,se,we,current);
-        var intent=new File(root,FRESH_VAULT_APPEND_INTENT);
+        var claim=lane.claim;
+        var intent=new File(lane.journal,FRESH_VAULT_APPEND_INTENT);
         var intentPin=P7CredentialFilePin.capture(intent);
         byte[] raw=readBoundedFile(intent,MAX_CONTROL_FILE_BYTES);
         if(!intentPin.equals(P7CredentialFilePin.capture(intent))||!sha256Hex(raw).equals(expectedIntent))
             throw new IOException("P7_VAULT_INTENT_BINDING");
         var body=verifyAuthenticatedEnvelopeBytes(raw,keys,FaultInjector.NONE,claim.install.hmacKeyAlias,
-                claim.install.installationId,FRESH_VAULT_APPEND_INTENT);
+                claim.install.installationId,FRESH_VAULT_APPEND_INTENT+lane.suffix);
         String digest=body.getString("target"),baseDigest=body.getString("base"),priorHead=body.getString("priorHead");
         var history=body.getJSONArray("priorHistory");
         String priorFrame=body.getString("priorFrame");
         byte[] encrypted=Base64.decode(body.getString("ciphertext"),Base64.NO_WRAP);
         if(body.length()!=8||body.getInt("format")!=1||!expectedHead.equals(body.getString("head"))
                 ||!expectedTarget.equals(digest)||!digest.matches("[a-f0-9]{64}")||!sha256Hex(encrypted).equals(digest)
-                ||!baseDigest.equals(sha256FileHex(new File(root,FRESH_NATIVE_VAULT_SOURCE)))
+                ||!baseDigest.equals(sha256FileHex(lane.baseFile))
                 ||history.length()>=FRESH_VAULT_MAX_REVISIONS
                 ||!priorFrame.equals(history.length()==0?baseDigest:history.getString(history.length()-1)))
             throw new IOException("P7_VAULT_INTENT_BINDING");
         var nextHistory=new JSONArray(history.toString()).put(digest);
-        var observed=readFreshVaultRevision(root,claim.install,keys,digest);
+        var observed=readFreshVaultLane(lane,keys,digest);
         boolean before=priorHead.equals(observed.headDigest)&&history.toString().equals(observed.history.toString())
                 &&priorFrame.equals(freshVaultFrameDigest(observed.frame));
         boolean after=nextHistory.toString().equals(observed.history.toString())&&digest.equals(freshVaultFrameDigest(observed.frame));
         if(!before&&!after)throw new IOException("P7_VAULT_INTENT_REVISION_CHANGED");
         // Verify both the old selected frame and the exact new ciphertext under
         // the same currently authenticated native lineage before publication.
-        var priorFile=history.length()==0?new File(root,FRESH_NATIVE_VAULT_SOURCE):
-                new File(root,FRESH_VAULT_REVISION_PREFIX+priorFrame+".v1");
+        var priorFile=history.length()==0?lane.baseFile:
+                new File(lane.journal,FRESH_VAULT_REVISION_PREFIX+priorFrame+".v1");
         byte[] old=readOptionalFreshVault(priorFile);
         if(old==null||!priorFrame.equals(sha256Hex(old)))throw new IOException("P7_VAULT_INTENT_PRIOR");
-        KanataP7NativeVaultSnapshot.wipe(KanataP7NativeVaultSnapshot.open(freshSourceVaultScope(claim),password,old));
-        KanataP7NativeVaultSnapshot.wipe(KanataP7NativeVaultSnapshot.open(freshSourceVaultScope(claim),password,encrypted));
-        var file=new File(root,FRESH_VAULT_REVISION_PREFIX+digest+".v1");
-        var fence=freshVaultAppendFence(context,root,lock,keys,se,we,current,expectedHead,baseDigest,observed.headDigest,expectedIntent);
+        KanataP7NativeVaultSnapshot.wipe(KanataP7NativeVaultSnapshot.open(lane.scope,password,old));
+        KanataP7NativeVaultSnapshot.wipe(KanataP7NativeVaultSnapshot.open(lane.scope,password,encrypted));
+        var file=new File(lane.journal,FRESH_VAULT_REVISION_PREFIX+digest+".v1");
+        var fence=freshVaultAppendFence(context,root,lock,keys,lane,se,we,current,expectedHead,baseDigest,observed.headDigest,expectedIntent);
         byte[] existing=readOptionalFreshVault(file);
         if(existing==null){
             if(!before)throw new IOException("P7_VAULT_INTENT_LOST_FRAME");
@@ -4374,22 +4440,22 @@ public final class KanataDurableTxControl {
         }
         if(existing==null||!MessageDigest.isEqual(encrypted,existing))throw new IOException("P7_VAULT_INTENT_FRAME_CONFLICT");
         fsyncExistingFile(file,"p7-vault-revision-frame",fence);
-        fsyncDirectoryStrict(root);
+        fsyncDirectoryStrict(lane.journal);
         if(cut==FreshVaultAppendCut.AFTER_FRAME){
             if(!before)throw new IOException("P7_VAULT_INTENT_CUT_ORDER");
             return new FreshVaultAppendProgress(digest,expectedIntent,false);
         }
         if(before){
             var headBody=new JSONObject().put("format",1).put("base",baseDigest).put("revisions",nextHistory);
-            writeAtomicDurableVerified(new File(root,FRESH_VAULT_REVISION_HEAD),buildAuthenticatedEnvelope(keys,fence,
-                    claim.install.hmacKeyAlias,claim.install.installationId,FRESH_VAULT_REVISION_HEAD,headBody),
+            writeAtomicDurableVerified(new File(lane.journal,FRESH_VAULT_REVISION_HEAD),buildAuthenticatedEnvelope(keys,fence,
+                    claim.install.hmacKeyAlias,claim.install.installationId,FRESH_VAULT_REVISION_HEAD+lane.suffix,headBody),
                     "p7-vault-revision-head",fence);
         }
-        var selected=readFreshVaultRevision(root,claim.install,keys,digest);
+        var selected=readFreshVaultLane(lane,keys,digest);
         if(!nextHistory.toString().equals(selected.history.toString())||!digest.equals(freshVaultFrameDigest(selected.frame)))
             throw new IOException("P7_VAULT_REVISION_READBACK");
-        fsyncExistingFile(new File(root,FRESH_VAULT_REVISION_HEAD),"p7-vault-revision-head",fence);
-        fsyncDirectoryStrict(root);
+        fsyncExistingFile(new File(lane.journal,FRESH_VAULT_REVISION_HEAD),"p7-vault-revision-head",fence);
+        fsyncDirectoryStrict(lane.journal);
         if(cut==FreshVaultAppendCut.AFTER_HEAD)return new FreshVaultAppendProgress(digest,expectedIntent,false);
         requireFreshRestoreFence(root,lock,se,we,current);
         if(!intentPin.equals(P7CredentialFilePin.capture(intent))||!expectedIntent.equals(sha256FileHex(intent)))
@@ -4397,8 +4463,8 @@ public final class KanataDurableTxControl {
         // Only the authenticated, completed temporary intent is removed; all
         // immutable ciphertext revisions remain. A crash before this is resumable.
         java.nio.file.Files.delete(intent.toPath());
-        fsyncDirectoryStrict(root);
-        if(!digest.equals(currentFreshVaultDigest(root,claim.install,keys)))throw new IOException("P7_VAULT_REVISION_READBACK");
+        fsyncDirectoryStrict(lane.journal);
+        if(!digest.equals(freshVaultFrameDigest(readFreshVaultLane(lane,keys,null).frame)))throw new IOException("P7_VAULT_REVISION_READBACK");
         requireFreshRestoreFence(root,lock,se,we,current);
         return new FreshVaultAppendProgress(digest,expectedIntent,true);
     }
@@ -4473,14 +4539,8 @@ public final class KanataDurableTxControl {
                 throw new IOException("P7_FRESH_VAULT_STATE");
             var claim=readOrdinaryResumeClaimLocked(context,root,state.installation,keys,false);
             if(FRESH_ROTATION_FINALIZED.equals(state.reasonCode)){
-                var base=freshRotationBaseLocked(root,state.installation,keys);
-                var origin=readFreshRotationSourceLocked(context,root,state.installation,base,claim,keys);
-                var stage=readFreshRotationStageLocked(context,root,state.installation,base,origin,keys,state.headRecord);
-                verifyFreshRotationReceiptLocked(root,stage,base,state.headRecord,state.installation,keys);
-                boolean target=DIR_TARGET.equals(state.headRecord.decisionDirection);
-                if(target)requireFreshRotationTargetAuth(stage,base,state.installation,keys,password);
-                else requireFreshRestoreAuth(context,root,claim,keys,password);
-                plain=openFreshChosenVault(root,claim,stage,target,password);
+                var lane=resolveFreshVaultLaneLocked(context,root,state,keys,password,true);
+                plain=openFreshVaultLane(lane,keys,password);
             }else if(ORDINARY_ACTIVE_REASON.equals(state.reasonCode)||FRESH_RESTORE_FINALIZED.equals(state.reasonCode)){
                 readFreshRotationSourceLocked(context,root,state.installation,state.headRecord,claim,keys);
                 requireFreshRestoreAuth(context,root,claim,keys,password);
@@ -5108,7 +5168,7 @@ public final class KanataDurableTxControl {
             verifyFreshRotationReceiptLocked(root,stage,base,head,install,keys);
             if(DIR_TARGET.equals(head.decisionDirection))requireFreshRotationTargetAuth(stage,base,install,keys,password);
             else requireFreshRestoreAuth(context,root,claim,keys,password);
-            KanataP7NativeVaultSnapshot.wipe(openFreshChosenVault(root,claim,stage,DIR_TARGET.equals(head.decisionDirection),password));
+            KanataP7NativeVaultSnapshot.wipe(openFreshVaultLane(resolveFreshVaultLaneLocked(context,root,state,keys,password,false),keys,password));
             var reg=freshRotationChosen(stage,head);
             var file=generationDbFile(root,reg.generationId);var env=generationEnvelopeFile(root,reg.generationId);
             var header=KanataKeyEnvelope.readHeader(new android.util.AtomicFile(env));
