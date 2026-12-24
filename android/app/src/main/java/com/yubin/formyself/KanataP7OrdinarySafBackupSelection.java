@@ -130,19 +130,15 @@ final class KanataP7OrdinarySafBackupSelection implements DefaultLifecycleObserv
         if (!KanataP7PersistedAuthProbe.verifyValue(verifier, password)) throw new IOException("P7_BACKUP_AUTH");
         var root = KanataDurableTxControl.defaultControlRoot(host);
         var state = KanataDurableTxControl.probe(host, root, null, null);
-        boolean restored = "P7_MIGRATED_RESTORE_FINALIZED_VETO".equals(state.reasonCode);
-        if (state.headRecord == null || !predecessor.equals(state.headRecord.recordDigest)
-                || (!restored && !"P7_MIGRATED_ROTATION_FINALIZED_VETO".equals(state.reasonCode))
+        if (!KanataDurableTxControl.isPortableBackupRehearsal(host, testAssets, state)
+                || !predecessor.equals(state.headRecord.recordDigest)
                 || !databaseHash.equals(KanataDurableTxControl.sha256FileHex(
                         KanataDurableTxControl.generationDbFile(root, state.headRecord.activeGenerationId)))) throw refused();
         if (!claimed.compareAndSet(false, true)) throw refused();
-        try (var session = restored
-                ? KanataDurableTxControl.openRestoredConversationSession(host, testAssets, password,
-                        sqliteEpoch, writerEpoch, () -> current(uri, sqliteEpoch, writerEpoch))
-                : KanataDurableTxControl.openRotatedConversationSession(host, testAssets, password,
+        try (var session = KanataDurableTxControl.openPortableBackupRehearsal(host, testAssets, state, password,
                         sqliteEpoch, writerEpoch, () -> current(uri, sqliteEpoch, writerEpoch))) {
             if (session == null) throw refused();
-            return (KanataP7SealedDocumentTransfer.Outcome) session.backup((db, fence) -> {
+            return (KanataP7SealedDocumentTransfer.Outcome) session.backupPinned(predecessor, databaseHash, (db, fence) -> {
                 fence.check();
                 // The dedicated name is generated locally, and only an empty, exact
                 // selected new document may be opened in write mode.

@@ -66,7 +66,7 @@ final class KanataP7OrdinaryPortableBackupFlow implements DefaultLifecycleObserv
         try {
             var root = KanataDurableTxControl.defaultControlRoot(activity);
             var state = KanataDurableTxControl.probe(activity, root, null, null);
-            if (!state.blocked || state.headRecord == null || !finalized(state.reasonCode) || !live.get()) throw denied();
+            if (!KanataDurableTxControl.isPortableBackupRehearsal(activity, assets, state) || !live.get()) throw denied();
             String observedHead = state.headRecord.recordDigest;
             String observedDb = KanataDurableTxControl.sha256FileHex(
                     KanataDurableTxControl.generationDbFile(root, state.headRecord.activeGenerationId));
@@ -82,10 +82,6 @@ final class KanataP7OrdinaryPortableBackupFlow implements DefaultLifecycleObserv
                 promptBackupPassword();
             });
         } catch (Exception | LinkageError refused) { main.post(() -> finish(null)); }
-    }
-
-    private static boolean finalized(String reason) {
-        return "P7_MIGRATED_ROTATION_FINALIZED_VETO".equals(reason) || "P7_MIGRATED_RESTORE_FINALIZED_VETO".equals(reason);
     }
 
     private void promptBackupPassword() {
@@ -138,18 +134,16 @@ final class KanataP7OrdinaryPortableBackupFlow implements DefaultLifecycleObserv
             var root = KanataDurableTxControl.defaultControlRoot(activity);
             var state = KanataDurableTxControl.probe(activity, root, null, null);
             if (!state.blocked || state.headRecord == null || !head.equals(state.headRecord.recordDigest)
-                    || !finalized(state.reasonCode)
+                    || !KanataDurableTxControl.isPortableBackupRehearsal(activity, assets, state)
                     || !dbHash.equals(KanataDurableTxControl.sha256FileHex(
                             KanataDurableTxControl.generationDbFile(root, state.headRecord.activeGenerationId)))) throw denied();
             directory = new File(activity.getNoBackupFilesDir(), "p7-native-backup-" + UUID.randomUUID());
             if (!directory.mkdir()) throw denied();
             spool = new File(directory, "current.kpb1");
-            boolean restored = "P7_MIGRATED_RESTORE_FINALIZED_VETO".equals(state.reasonCode);
-            try (var session = restored ? KanataDurableTxControl.openRestoredConversationSession(activity, assets,
-                    master, sqliteEpoch, writerEpoch, live::get) :
-                    KanataDurableTxControl.openRotatedConversationSession(activity, assets, master, sqliteEpoch, writerEpoch, live::get)) {
+            try (var session = KanataDurableTxControl.openPortableBackupRehearsal(activity, assets, state,
+                    master, sqliteEpoch, writerEpoch, live::get)) {
                 if (session == null) throw denied();
-                var metrics = KanataP7OrdinaryPortableRehearsalCodec.export(activity, assets, session, backup, directory, spool, cancelled);
+                var metrics = KanataP7OrdinaryPortableRehearsalCodec.exportPinned(activity, assets, session, backup, directory, spool, cancelled, head, dbHash);
                 if (!"COMMITTED".equals(metrics.commitState) || metrics.finalFileBytes <= 0
                         || metrics.verifiers.size() != 50 || !metrics.packageSha256Hex.equals(KanataDurableTxControl.sha256FileHex(spool))) throw denied();
                 bytes = metrics.finalFileBytes;

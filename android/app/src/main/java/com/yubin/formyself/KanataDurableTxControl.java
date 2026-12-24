@@ -2398,10 +2398,27 @@ public final class KanataDurableTxControl {
     // password survives open(), no lock is held across UI callbacks.
     interface NativeReplySession extends AutoCloseable {
         Object backup(RotatedConversationSession.BackupRead exporter) throws Exception;
+        Object backupPinned(String expectedHead, String expectedDb, RotatedConversationSession.BackupRead exporter) throws Exception;
         KanataP7NativePrivateReply.Plan preparePrivateReply(String world, String conversation, String source) throws Exception;
         KanataP7NativePrivateReply.Receipt commitPrivateReply(KanataP7NativePrivateReply.Plan plan) throws Exception;
         Object commitFullReplyRehearsal(KanataP7NativePrivateReply.Plan plan, RotatedConversationSession.FullReplyWrite writer) throws Exception;
         Object writeFullReplyUsageRehearsal(KanataP7NativePrivateReply.Plan plan, RotatedConversationSession.FullReplyWrite writer) throws Exception;
+    }
+
+    private static RotatedConversationSession.BackupRead pinBackup(String actualHead, File file,
+            String expectedHead, String expectedDb, RotatedConversationSession.BackupRead exporter) throws IOException {
+        if (exporter == null || expectedHead == null || expectedDb == null
+                || !expectedHead.matches("[0-9a-f]{64}") || !expectedDb.matches("[0-9a-f]{64}"))
+            throw new IOException("P7_BACKUP_SOURCE_PIN_REQUIRED");
+        return (db, guard) -> {
+            guard.check();
+            if (!db.isReadOnly() || !actualHead.equals(expectedHead) || !expectedDb.equals(sha256FileHex(file)))
+                throw new IOException("P7_BACKUP_SOURCE_PIN_CHANGED");
+            var result = exporter.export(db, guard);
+            guard.check();
+            if (!expectedDb.equals(sha256FileHex(file))) throw new IOException("P7_BACKUP_SOURCE_PIN_CHANGED");
+            return result;
+        };
     }
 
     static final class MigratedConversationSession implements NativeReplySession {
@@ -2435,6 +2452,11 @@ public final class KanataDurableTxControl {
         @Override public Object backup(RotatedConversationSession.BackupRead exporter) throws Exception {
             if (exporter == null) throw new IOException("P7_MIGRATED_READ_REQUIRED");
             return executePinned(null, null, exporter, null, null);
+        }
+
+        @Override public Object backupPinned(String expectedHead, String expectedDb, RotatedConversationSession.BackupRead exporter) throws Exception {
+            return backup(pinBackup(headDigest, generationDbFile(root, candidate.registration.generationId),
+                    expectedHead, expectedDb, exporter));
         }
 
         @Override public KanataP7NativePrivateReply.Plan preparePrivateReply(String world, String conversation, String source) throws Exception {
@@ -3250,6 +3272,28 @@ public final class KanataDurableTxControl {
         }
     }
 
+    static boolean isPortableBackupRehearsal(Context context, Context assets, AuthoritativeState state) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, assets);
+        if (state == null || !state.blocked || state.headRecord == null) return false;
+        return MIGRATED_ROTATION_FINALIZED_REASON.equals(state.reasonCode)
+                || MIGRATED_RESTORE_FINALIZED.equals(state.reasonCode)
+                || (LEGACY_MIGRATION_REASON.equals(state.reasonCode)
+                    && isActiveMigratedConversationRehearsal(context, assets));
+    }
+
+    // This is native-only selection. The subsequent backupPinned callback
+    // matches the individual session's authenticated HEAD and DB under lock.
+    static NativeReplySession openPortableBackupRehearsal(Context context, Context assets, AuthoritativeState state,
+            char[] password, long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier current) throws Exception {
+        if (!isPortableBackupRehearsal(context, assets, state)) return null;
+        return switch (state.reasonCode) {
+            case LEGACY_MIGRATION_REASON -> openMigratedConversationSession(context, assets, password, sqliteEpoch, writerEpoch, current);
+            case MIGRATED_ROTATION_FINALIZED_REASON -> openRotatedConversationSession(context, assets, password, sqliteEpoch, writerEpoch, current);
+            case MIGRATED_RESTORE_FINALIZED -> openRestoredConversationSession(context, assets, password, sqliteEpoch, writerEpoch, current);
+            default -> null;
+        };
+    }
+
     static boolean isFinalizedMigratedRotationRehearsal(Context context, Context testAssets) throws Exception {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
         var state = probe(context, defaultControlRoot(context), AndroidKeyStoreBackend.INSTANCE, FaultInjector.NONE);
@@ -3313,6 +3357,11 @@ public final class KanataDurableTxControl {
 
         // Native-only rehearsal: the plan never crosses the WebView, is bound to
         // this worker/session and is consumed before any attempt at commit.
+        @Override public Object backupPinned(String expectedHead, String expectedDb, BackupRead exporter) throws Exception {
+            return backup(pinBackup(headDigest, generationDbFile(root, reg.generationId),
+                    expectedHead, expectedDb, exporter));
+        }
+
         @Override public KanataP7NativePrivateReply.Plan preparePrivateReply(String world, String conversation, String source) throws Exception {
             if (closed || Thread.currentThread() != worker || privateReplyPlan != null)
                 throw new IOException("P7_PRIVATE_REPLY_SESSION_REFUSED");

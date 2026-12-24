@@ -180,6 +180,32 @@ fi
             else full_ui_reply="$current_reply"; fi
             prior_pid="$ui_pid"
         done
+        # Actual Settings export must work without first rotating or restoring.
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        log="$results/legacy-before-rotation-settings-export.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryPortableSettingsUiTest run_case exportsCurrentRestoredDatabaseFromActualSettingsUi "$log" -e p7PriorFixturePid "$prior_pid" -e p7BeforeRotation true
+        backup_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeSettingsBackupPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+        filename="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryBeforeRotationExportFilename=\(p7-ordinary-backup-[0-9a-f-]*\.kpb1\)$/\1/p' "$log")"
+        [[ "$backup_pid" =~ ^[1-9][0-9]*$ && "$backup_pid" != "$prior_pid" && "$filename" =~ ^p7-ordinary-backup-[0-9a-f-]{36}\.kpb1$ ]]
+        # Dedicated emulator only: pull the exact freshly created document,
+        # not any other Downloads content, into a temporary local file.
+        exported="$(mktemp)"
+        trap 'rm -f "$exported"' EXIT
+        adb pull "/sdcard/Download/$filename" "$exported"
+        [[ -s "$exported" ]]
+        export_hash="$(sha256sum "$exported" | cut -d' ' -f1)"
+        [[ "$export_hash" =~ ^[0-9a-f]{64}$ ]]
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        adb shell -T "run-as $app sh -c 'umask 077; mkdir -p cache; cat > cache/p7-before-rotation-export.kpb1'" < "$exported"
+        rm -f "$exported"
+        trap - EXIT
+        log="$results/legacy-before-rotation-settings-cold-decode.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryPortableSettingsUiTest run_case beforeRotationSettingsExportColdSemanticReadback "$log" -e p7PriorFixturePid "$backup_pid" -e p7ExportedSha "$export_hash"
+        cold_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryBeforeRotationSettingsBackupColdPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+        [[ "$cold_pid" =~ ^[1-9][0-9]*$ && "$cold_pid" != "$backup_pid" ]]
+        grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryBeforeRotationSettingsBackupSemanticVerified=true' "$log"
         continue
     fi
     adb shell am force-stop "$app.test"

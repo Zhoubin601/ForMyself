@@ -188,7 +188,7 @@ final class KanataP7OrdinarySafFixtureDriver {
     // The real Settings UI does not expose its generated destination title.
     // This disposable instrumentation inspects only the system filename field
     // and then performs the same exact owned-name single Save action.
-    static void saveGeneratedBackup() throws Exception {
+    static String saveGeneratedBackup() throws Exception {
         var instr = InstrumentationRegistry.getInstrumentation();
         UiAutomation ui = instr.getUiAutomation();
         var accessibility = ui.getServiceInfo();
@@ -205,12 +205,12 @@ final class KanataP7OrdinarySafFixtureDriver {
                         final int win = root.getWindowId();
                         var title = first(root, n -> visible(n, pkg, win) && n.isEditable()
                                 && text(n).matches("p7-ordinary-backup-[0-9a-f-]{36}\\.kpb1"));
-                        if (title != null) { saveExactOnce(ui, pkg, text(title)); return; }
+                        if (title != null) { String name = text(title); saveExactOnce(ui, pkg, name); return name; }
                     }
                 }
                 Thread.sleep(100);
             }
-            fail("No exact generated backup CREATE picker");
+            throw new AssertionError("No exact generated backup CREATE picker");
         } finally {
             accessibility.flags = flags;
             ui.setServiceInfo(accessibility);
