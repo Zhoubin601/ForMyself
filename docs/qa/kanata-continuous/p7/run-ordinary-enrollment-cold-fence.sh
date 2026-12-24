@@ -254,6 +254,29 @@ run_fresh_rotated_ui_and_backup() {
         repeat_head="$observed_head"
         previous_pid="$repeat_pid"
     done
+    repeat_message=none
+    repeat_reply=none
+    repeat_hash=none
+    for repeat_resume_cold in false true; do
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        log="$results/publish-$scenario-repeat-restore-resume-$repeat_resume_cold.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case repeatRestoredNativeSessionAndIndependentReadback "$log" -e p7PriorFixturePid "$previous_pid" -e p7RepeatResumeCold "$repeat_resume_cold" -e p7RepeatRestoreDirection "$repeat_direction" -e p7RepeatRestoreHead "$repeat_head" -e p7RepeatRestoreStage "$repeat_stage" -e p7RepeatRestoreSelected "$repeat_selected" -e p7RepeatRestoreSourceOnly "$repeat_source_only" -e p7RepeatRestoreSourceHash "$repeat_source_hash" -e p7RepeatRestoreVaultDigest "$selected_vault_ui_digest" -e p7FreshRotationExpectedHead "$rotation_head" -e p7FreshRotationDigest "$rotation_digest" -e p7FreshRotationDirection "$rotation_direction" -e p7FreshRotationSelected "$rotation_selected" -e p7FreshRotatedUiMessageId "$rotated_ui_message" -e p7FreshRotationResumeMessage "$rotation_message" -e p7FreshRotationResumeReply "$rotation_reply" -e p7RepeatResumeMessage "$repeat_message" -e p7RepeatResumeReply "$repeat_reply" -e p7RepeatResumeHash "$repeat_hash"
+        repeat_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatResumePid=\([0-9][0-9]*\)$/\1/p' "$log")"
+        observed_message="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatResumeMessage=\([0-9a-f-]*\)$/\1/p' "$log")"
+        observed_reply="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatResumeReply=\([0-9a-f-]*\)$/\1/p' "$log")"
+        observed_hash="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatResumeHash=\([0-9a-f]*\)$/\1/p' "$log")"
+        [[ "$repeat_pid" =~ ^[1-9][0-9]*$ && "$repeat_pid" != "$previous_pid" && "$observed_message" =~ ^[0-9a-f-]{36}$ && "$observed_reply" =~ ^[0-9a-f-]{36}$ && "$observed_hash" =~ ^[0-9a-f]{64}$ ]]
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryRepeatResumeCold=$repeat_resume_cold" "$log"
+        grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryRepeatResumeVaultVerified=true' "$log"
+        if [[ "$repeat_resume_cold" == true ]]; then
+            [[ "$repeat_message" == "$observed_message" && "$repeat_reply" == "$observed_reply" && "$repeat_hash" == "$observed_hash" ]]
+        fi
+        repeat_message="$observed_message"
+        repeat_reply="$observed_reply"
+        repeat_hash="$observed_hash"
+        previous_pid="$repeat_pid"
+    done
 }
 
 if [[ "$suite" != legacy ]]; then

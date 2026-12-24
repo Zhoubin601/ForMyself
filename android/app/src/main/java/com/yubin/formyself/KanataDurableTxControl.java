@@ -4060,6 +4060,11 @@ public final class KanataDurableTxControl {
 
     private static RepeatRestoreStage readRepeatRestoreStageLocked(Context context,File root,InstallationRegistry install,
             ControlRecord head,KeyBackend keys)throws Exception{
+        return readRepeatRestoreStageLocked(context,root,install,head,keys,null);
+    }
+
+    private static RepeatRestoreStage readRepeatRestoreStageLocked(Context context,File root,InstallationRegistry install,
+            ControlRecord head,KeyBackend keys,ControlRecord observed)throws Exception{
         var origin=readRepeatRestoreOriginLocked(context,root,install,head,keys);
         var marker=new File(root,FRESH_REPEAT_RESTORE_STAGE);
         var pin=P7CredentialFilePin.capture(marker);
@@ -4084,9 +4089,18 @@ public final class KanataDurableTxControl {
                     ||!source.cipherProfile.equals(reg.cipherProfile)||!source.kekBindingDomain.equals(reg.kekBindingDomain)
                     ||source.tableCount!=reg.tableCount||reg.totalBusinessRows<0)
                 throw new IOException("P7_REPEAT_RESTORE_MATERIAL");
-            KanataP7FirstGenerationStage.verifySealedMaterial(root,reg);
         }
-        return new RepeatRestoreStage(previous,target,sha256Hex(bytes),body);
+        var stage=new RepeatRestoreStage(previous,target,sha256Hex(bytes),body);
+        if(lstatMode(new File(root,REPEAT_RESTORE_RESUMED))!=0){
+            if(observed==null||!REPEAT_RESTORE_FINALIZED.equals(repeatRestoreReason(stage,head,observed,install)))
+                throw new IOException("P7_REPEAT_RESTORE_RESUME_STATE");
+            verifyRepeatRestoreResumeLocked(root,install,stage,observed,keys);
+            KanataP7FirstGenerationStage.verifySealedMaterial(root,DIR_TARGET.equals(observed.decisionDirection)?previous:target);
+        }else{
+            KanataP7FirstGenerationStage.verifySealedMaterial(root,previous);
+            KanataP7FirstGenerationStage.verifySealedMaterial(root,target);
+        }
+        return stage;
     }
 
     // Signed rehearsal only: materialize a second real restore after completed
@@ -4403,6 +4417,146 @@ public final class KanataDurableTxControl {
             }
             verifyRepeatRestoreReceiptLocked(root,stage,base,head,install,keys);
             return head;
+        }
+    }
+
+    private static final String REPEAT_RESTORE_RESUMED="ordinary-after-rotation-restore-resumed.v1";
+
+    private static JSONObject repeatRestoreResumeBody(File root,RepeatRestoreStage stage,ControlRecord head)throws Exception{
+        var selected=repeatRestoreChosen(stage,head);
+        var db=P7CredentialFilePin.capture(generationDbFile(root,selected.generationId));
+        var env=P7CredentialFilePin.capture(generationEnvelopeFile(root,selected.generationId));
+        return new JSONObject().put("format",1).put("installation",head.installationId).put("head",head.recordDigest)
+                .put("stage",stage.digest).put("direction",head.decisionDirection).put("generation",selected.generationId)
+                .put("envelope",selected.envelopeSha256Hex).put("dbDevice",db.device).put("dbInode",db.inode)
+                .put("envDevice",env.device).put("envInode",env.inode)
+                .put("receipt",sha256Hex(readBoundedFile(new File(root,REPEAT_RESTORE_VERIFIED),4096)))
+                .put("origin",stage.body.getJSONObject("origin"));
+    }
+
+    private static void verifyRepeatRestoreResumeLocked(File root,InstallationRegistry install,RepeatRestoreStage stage,
+            ControlRecord head,KeyBackend keys)throws Exception{
+        verifyOrdinaryActiveImmutableMaterial(root,repeatRestoreChosen(stage,head));
+        var marker=new File(root,REPEAT_RESTORE_RESUMED);P7CredentialFilePin.capture(marker);
+        var body=verifyAuthenticatedEnvelopeBytes(readBoundedFile(marker,4096),keys,FaultInjector.NONE,install.hmacKeyAlias,
+                install.installationId,REPEAT_RESTORE_RESUMED);
+        if(!repeatRestoreResumeBody(root,stage,head).toString().equals(body.toString()))
+            throw new IOException("P7_REPEAT_RESTORE_RESUME_BINDING");
+    }
+
+    static FreshRestoredConversationSession openRepeatRestoredConversationSession(Context context,Context assets,
+            char[] password,long se,long we,java.util.function.BooleanSupplier foreground,String expectedHead,String expectedStage)throws Exception{
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper()||foreground==null||expectedHead==null)
+            throw new IOException("P7_REPEAT_RESTORE_COMMAND");
+        File root=defaultControlRoot(context).getCanonicalFile();var keys=AndroidKeyStoreBackend.INSTANCE;
+        byte[] kek=null,dek=null,raw=null;boolean transferred=false;
+        try(var lock=acquireExistingControlLock(root)){
+            requireFreshRestoreFence(root,lock,se,we,foreground);
+            var state=probeLocked(context,root,keys,FaultInjector.NONE);
+            if(!state.blocked||!REPEAT_RESTORE_FINALIZED.equals(state.reasonCode)||state.headRecord==null||state.installation==null
+                    ||(expectedHead!=null&&!expectedHead.equals(state.headRecord.recordDigest)))throw new IOException("P7_REPEAT_RESTORE_COMMAND_STATE");
+            var head=state.headRecord;var install=state.installation;
+            var base=repeatRestoreBaseLocked(root,install,keys);
+            var origin=readRepeatRestoreOriginLocked(context,root,install,base,keys);
+            var stage=readRepeatRestoreStageLocked(context,root,install,base,keys,head);
+            if(expectedStage==null||!stage.digest.equals(expectedStage))throw new IOException("P7_REPEAT_RESTORE_STAGE_PIN");
+            verifyRepeatRestoreReceiptLocked(root,stage,base,head,install,keys);
+            requireRepeatRestoreAuth(context,root,install,base,keys,origin,password);
+            var claim=origin.claim;
+            var reg=repeatRestoreChosen(stage,head);
+            var file=generationDbFile(root,reg.generationId);var env=generationEnvelopeFile(root,reg.generationId);
+            var header=KanataKeyEnvelope.readHeader(new android.util.AtomicFile(env));
+            kek=KanataP7NativeCredentialKdf.derive(password,header.getString("salt"));dek=KanataKeyEnvelope.unwrap(kek,header);
+            raw=KanataKeyEnvelope.rawSqlCipherKey(dek);System.loadLibrary("sqlcipher");
+            try(var db=net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(file.getPath(),raw,null,
+                    net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY|net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS,(unused,error)->{},null)){
+                if(!db.isReadOnly())throw new IOException("P7_REPEAT_RESTORE_DB");
+                verifyMigratedLiveDataset(db,reg.datasetIdentity,1);
+            }
+            var marker=new File(root,REPEAT_RESTORE_RESUMED);
+            if(lstatMode(marker)==0){
+                var body=repeatRestoreResumeBody(root,stage,head);
+                var fault=new FaultInjector(){
+                    @Override public void beforeRename(String label)throws IOException{
+                        try{requireFreshRestoreFence(root,lock,se,we,foreground);var again=probeLocked(context,root,keys,FaultInjector.NONE);
+                            if(!REPEAT_RESTORE_FINALIZED.equals(again.reasonCode)||again.headRecord==null
+                                    ||!head.recordDigest.equals(again.headRecord.recordDigest)||lstatMode(marker)!=0
+                                    ||!body.toString().equals(repeatRestoreResumeBody(root,stage,head).toString()))
+                                throw new IOException("P7_REPEAT_RESTORE_RESUME_CHANGED");
+                            KanataP7FirstGenerationStage.verifySealedMaterial(root,reg);
+                        }catch(Exception refused){throw new IOException("P7_REPEAT_RESTORE_RESUME_CHANGED",refused);}
+                    }
+                };
+                writeAtomicDurableVerified(marker,buildAuthenticatedEnvelope(keys,fault,install.hmacKeyAlias,
+                        install.installationId,REPEAT_RESTORE_RESUMED,body),"p7-repeat-restore-resumed",fault);
+            }
+            verifyRepeatRestoreResumeLocked(root,install,stage,head,keys);
+            var pinned=new java.util.LinkedHashMap<File,String>();
+            for(String name:new String[]{HEAD_FILE_NAME,INSTALLATION_FILE_NAME,FRESH_REPEAT_RESTORE_STAGE,
+                    REPEAT_RESTORE_VERIFIED,REPEAT_RESTORE_RESUMED,FRESH_ROTATION_STAGE,FRESH_ROTATION_VERIFIED,
+                    FRESH_ROTATION_RESUMED,ORDINARY_ACTIVE_REHEARSAL,ORDINARY_WRITER_PREPARATION,ORDINARY_RESUME_INTENT_FILE}){
+                var f=new File(root,name);pinned.put(f,sha256FileHex(f));
+            }
+            var other=DIR_TARGET.equals(head.decisionDirection)?stage.previous:stage.target;
+            var materials=new java.util.ArrayList<>(List.of(claim.record.previousGeneration,origin.rotation.previous,
+                    origin.rotation.target,other,reg));
+            var prior=readFreshRotationSourceLocked(context,root,install,origin.rotationBase,claim,keys);
+            if(prior.restored!=null){
+                for(String name:new String[]{FRESH_RESTORE_STAGE,FRESH_RESTORE_VERIFIED,FRESH_RESTORE_RESUMED}){
+                    var f=new File(root,name);pinned.put(f,sha256FileHex(f));
+                }
+                materials.add(prior.restored.previous);materials.add(prior.restored.target);
+            }
+            for(var material:materials){
+                for(var f:new File[]{generationEnvelopeFile(root,material.generationId),generationManifestFile(root,material.generationId)})
+                    pinned.put(f,sha256FileHex(f));
+                if(!reg.generationId.equals(material.generationId)){var f=generationDbFile(root,material.generationId);pinned.put(f,sha256FileHex(f));}
+            }
+            var auth=new File(generationDir(root,claim.record.activeGenerationId),ORDINARY_REHEARSAL_AUTH_FILE);pinned.put(auth,sha256FileHex(auth));
+            var vaultBase=origin.lane.baseFile;pinned.put(vaultBase,sha256FileHex(vaultBase));
+            if(lstatMode(origin.lane.journal)!=0){
+                File[] entries=origin.lane.journal.listFiles();
+                if(entries==null)throw new IOException("P7_REPEAT_RESTORE_VAULT_DIRECTORY");
+                for(File entry:entries){P7CredentialFilePin.capture(entry);pinned.put(entry,sha256FileHex(entry));}
+            }
+            var dbPin=P7CredentialFilePin.capture(file);JSONObject catalog;
+            try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+            }
+            requireFreshRestoreFence(root,lock,se,we,foreground);
+            var admitted=probeLocked(context,root,keys,FaultInjector.NONE);
+            if(!REPEAT_RESTORE_FINALIZED.equals(admitted.reasonCode)||admitted.headRecord==null||!head.recordDigest.equals(admitted.headRecord.recordDigest))
+                throw new IOException("P7_REPEAT_RESTORE_COMMAND_OUTCOME");
+            var session=new FreshRestoredConversationSession(context,root,head,reg,lock,se,we,foreground,raw,catalog,pinned,dbPin,REPEAT_RESTORE_FINALIZED);
+            transferred=true;return session;
+        }finally{for(byte[] secret:new byte[][]{kek,dek})if(secret!=null)Arrays.fill(secret,(byte)0);if(!transferred&&raw!=null)Arrays.fill(raw,(byte)0);}
+    }
+
+    static void readRepeatRestoredVaultRehearsal(Context context,Context assets,char[] password,long se,long we,
+            java.util.function.BooleanSupplier current,String expectedHead,String expectedStage,FreshVaultRead reader)throws Exception{
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper()||reader==null||expectedHead==null||expectedStage==null)
+            throw new IOException("P7_REPEAT_RESTORE_VAULT_STATE");
+        var root=defaultControlRoot(context).getCanonicalFile();var keys=AndroidKeyStoreBackend.INSTANCE;
+        try(var lock=acquireExistingControlLock(root)){
+            requireFreshRestoreFence(root,lock,se,we,current);
+            var state=probeLocked(context,root,keys,FaultInjector.NONE);
+            if(!REPEAT_RESTORE_FINALIZED.equals(state.reasonCode)||state.headRecord==null||state.installation==null
+                    ||!expectedHead.equals(state.headRecord.recordDigest)||lstatMode(new File(root,REPEAT_RESTORE_RESUMED))==0)
+                throw new IOException("P7_REPEAT_RESTORE_VAULT_STATE");
+            var base=repeatRestoreBaseLocked(root,state.installation,keys);
+            var origin=readRepeatRestoreOriginLocked(context,root,state.installation,base,keys);
+            var stage=readRepeatRestoreStageLocked(context,root,state.installation,base,keys,state.headRecord);
+            if(!expectedStage.equals(stage.digest))throw new IOException("P7_REPEAT_RESTORE_STAGE_PIN");
+            requireRepeatRestoreAuth(context,root,state.installation,base,keys,origin,password);
+            byte[] plain=openFreshVaultLane(origin.lane,keys,password);
+            try{if(plain==null)throw new IOException("P7_REPEAT_RESTORE_VAULT_MISSING");reader.read(plain);}
+            finally{KanataP7NativeVaultSnapshot.wipe(plain);}
+            requireFreshRestoreFence(root,lock,se,we,current);
+            var after=probeLocked(context,root,keys,FaultInjector.NONE);
+            if(!REPEAT_RESTORE_FINALIZED.equals(after.reasonCode)||after.headRecord==null||!expectedHead.equals(after.headRecord.recordDigest))
+                throw new IOException("P7_REPEAT_RESTORE_VAULT_CHANGED");
         }
     }
 
@@ -9911,7 +10065,7 @@ public final class KanataDurableTxControl {
                     throw new IOException("P7_ORDINARY_REHEARSAL_BINDING_INVALID");
                 if(lstatMode(new File(controlRoot,FRESH_REPEAT_RESTORE_STAGE))!=0||REPEAT_RESTORE_KIND.equals(headRecord.kind)){
                     var base=repeatRestoreBaseLocked(controlRoot,installation,kb);
-                    var repeat=readRepeatRestoreStageLocked(context,controlRoot,installation,base,kb);
+                    var repeat=readRepeatRestoreStageLocked(context,controlRoot,installation,base,kb,headRecord);
                     String reason=repeatRestoreReason(repeat,base,headRecord,installation);
                     if(REPEAT_RESTORE_FINALIZED.equals(reason))
                         verifyRepeatRestoreReceiptLocked(controlRoot,repeat,base,headRecord,installation,kb);
