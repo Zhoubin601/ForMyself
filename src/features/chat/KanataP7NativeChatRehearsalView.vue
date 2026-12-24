@@ -103,7 +103,7 @@ async function probe() {
       : recoveryState.value === 'REHEARSAL_RESTORE_PREPARED' ? '已发现待处理的恢复，必须通过原生确认。'
         : recoveryState.value === 'REHEARSAL_RESTORE_DECIDED' ? '恢复决策已保存，请验证并完成恢复。'
           : '本地数据库暂不可用，不会使用旧存储。' 
-    if (ready.value && !freshLimited.value && portableAvailable) {
+    if (ready.value && portableAvailable) {
       try {
         const portable = await portableSettings.probe({})
         if (current()) portableImportReady.value = portable && Object.keys(portable).length === 1
@@ -180,7 +180,7 @@ async function exportBackup() {
 }
 
 async function importBackup() {
-  if (freshLimited.value || !portableImportReady.value || portableBusy.value || !ready.value || unlocked.value || busy.value || disposed || !foreground.value) return
+  if (!portableImportReady.value || portableBusy.value || !ready.value || unlocked.value || busy.value || disposed || !foreground.value) return
   portableBusy.value = true
   portableStatus.value = '请选择备份并按原生窗口验证密码。'
   revokeNative()
@@ -463,7 +463,7 @@ onBeforeUnmount(() => {
       <button v-else data-test="p7-native-chat-unlock" :disabled="busy || portableBusy" @click="unlock">原生密码解锁</button>
       <button v-if="portableAvailable && ready" data-test="p7-native-backup-export" :disabled="busy || portableBusy"
         @click="exportBackup">导出备份（验收）</button>
-      <button v-if="portableImportReady && ready && !freshLimited" data-test="p7-native-backup-import" :disabled="busy || portableBusy"
+      <button v-if="portableImportReady && ready" data-test="p7-native-backup-import" :disabled="busy || portableBusy"
         @click="importBackup">导入备份（验收）</button>
     </template>
     <template v-else>

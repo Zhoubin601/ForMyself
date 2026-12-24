@@ -86,8 +86,8 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                                     KanataDurableTxControl.isActiveOrdinaryConversationRehearsal(main, assets) ? "REHEARSAL_FRESH_READY" : "BLOCKED";
                                 case "P7_ORDINARY_LEGACY_MIGRATION_VETO" ->
                                     KanataDurableTxControl.isActiveMigratedConversationRehearsal(main, assets) ? "REHEARSAL_READY" : "BLOCKED";
-                                case "P7_MIGRATED_RESTORE_PREPARED_VETO" -> "REHEARSAL_RESTORE_PREPARED";
-                                case "P7_MIGRATED_RESTORE_DECIDED_VETO" -> "REHEARSAL_RESTORE_DECIDED";
+                                case "P7_MIGRATED_RESTORE_PREPARED_VETO", "P7_ORDINARY_FIRSTGEN_RESTORE_STAGED_VETO", "P7_ORDINARY_FIRSTGEN_RESTORE_PREPARED_VETO" -> "REHEARSAL_RESTORE_PREPARED";
+                                case "P7_MIGRATED_RESTORE_DECIDED_VETO", "P7_ORDINARY_FIRSTGEN_RESTORE_DECIDED_VETO" -> "REHEARSAL_RESTORE_DECIDED";
                                 default -> "BLOCKED";
                             };
                         }

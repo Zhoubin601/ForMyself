@@ -41,6 +41,11 @@ final class KanataP7OrdinarySafFixtureDriver {
      * has no filename, URI, digest, password or decoder arguments. */
     static KanataDurableTxControl.ControlRecord importViaSettings(Context context, String filename,
             String backupPassword, char[] masterPassword) throws Exception {
+        return importViaSettings(context,filename,backupPassword,masterPassword,"P7_MIGRATED_RESTORE_PREPARED_VETO");
+    }
+
+    static KanataDurableTxControl.ControlRecord importViaSettings(Context context,String filename,
+            String backupPassword,char[] masterPassword,String expectedReason) throws Exception {
         if (filename == null || !filename.matches("p7-ordinary-backup-[0-9a-f-]{36}\\.kpb1"))
             throw new IOException("P7_SAF_EXPORT_RECEIPT_REQUIRED");
         var instr = InstrumentationRegistry.getInstrumentation();
@@ -79,7 +84,7 @@ final class KanataP7OrdinarySafFixtureDriver {
             waitDom(ui, status + "&&" + status + ".textContent.includes('备份已验证并准备恢复')");
             waitDom(ui, "document.querySelector('[data-test=p7-native-restore-recover]')");
             var prepared = KanataDurableTxControl.probe(context, KanataDurableTxControl.defaultControlRoot(context), null, null);
-            assertEquals("P7_MIGRATED_RESTORE_PREPARED_VETO", prepared.reasonCode);
+            assertEquals(expectedReason, prepared.reasonCode);
             assertEquals(KanataDurableTxControl.STATE_PREPARED, prepared.headRecord.state);
             return prepared.headRecord;
         }

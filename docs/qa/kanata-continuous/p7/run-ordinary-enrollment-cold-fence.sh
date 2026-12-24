@@ -220,6 +220,20 @@ for scenario in "${fresh_scenarios[@]}"; do
         done
         fresh_stage_digest="none"
         fresh_stage_head="none"
+        if [[ "$scenario" == pre-head-rollback ]]; then
+            adb shell am force-stop "$app.test"
+            adb shell am force-stop "$app"
+            log="$results/publish-$scenario-fresh-restore-actual-settings.txt"
+            klass=com.yubin.formyself.KanataP7OrdinaryPortableSettingsUiTest run_case freshGenerationRestoreActualSettingsPrepare "$log" -e p7PriorFixturePid "$previous_pid" -e p7ExportedFilename "$filename"
+            stage_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreStagePid=\([0-9][0-9]*\)$/\1/p' "$log")"
+            fresh_stage_digest="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreStageDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+            fresh_stage_head="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreStageHead=\([0-9a-f]*\)$/\1/p' "$log")"
+            fresh_original="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreStageOriginalGen=\(gen-[0-9a-f-]*\)$/\1/p' "$log")"
+            fresh_original_hash="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreStageOriginalHash=\([0-9a-f]*\)$/\1/p' "$log")"
+            [[ "$stage_pid" =~ ^[1-9][0-9]*$ && "$stage_pid" != "$previous_pid" && "$fresh_stage_digest" =~ ^[0-9a-f]{64}$ && "$fresh_stage_head" =~ ^[0-9a-f]{64}$ && "$fresh_original" =~ ^gen-[0-9a-f-]{36}$ && "$fresh_original_hash" =~ ^[0-9a-f]{64}$ ]]
+            grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryFreshRestoreActualSettingsPrepared=true' "$log"
+            previous_pid="$stage_pid"
+        else
         for fresh_stage_cold in false true; do
             adb shell am force-stop "$app.test"
             adb shell am force-stop "$app"
@@ -247,6 +261,7 @@ for scenario in "${fresh_scenarios[@]}"; do
             fi
             previous_pid="$stage_pid"
         done
+        fi
         fresh_decision_head="$fresh_stage_head"
         fresh_selected=""
         fresh_direction=target
@@ -255,7 +270,9 @@ for scenario in "${fresh_scenarios[@]}"; do
             fresh_direction=previous
             fresh_decision_phase=DECIDE_PREVIOUS
         fi
-        for fresh_phase in PREPARE "$fresh_decision_phase" VERIFY FINALIZE READ_FINALIZED; do
+        fresh_phases=(PREPARE "$fresh_decision_phase" VERIFY FINALIZE READ_FINALIZED)
+        if [[ "$scenario" == pre-head-rollback ]]; then fresh_phases=("$fresh_decision_phase" VERIFY FINALIZE READ_FINALIZED); fi
+        for fresh_phase in "${fresh_phases[@]}"; do
             adb shell am force-stop "$app.test"
             adb shell am force-stop "$app"
             log="$results/publish-$scenario-fresh-restore-$fresh_phase.txt"

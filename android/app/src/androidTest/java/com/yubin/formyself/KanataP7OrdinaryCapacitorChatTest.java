@@ -243,7 +243,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
             waitDom(ui,control("p7-native-chat-unlock"));
             assertEquals("true",eval(ui,"document.querySelector('input[type=password]')===null"));
             assertEquals("true",eval(ui,"Boolean("+control("p7-native-backup-export")+")"));
-            assertEquals("false",eval(ui,"Boolean("+control("p7-native-backup-import")+")"));
+            waitDom(ui,control("p7-native-backup-import"));
             clickControl(ui,"p7-native-chat-unlock");
             enterDialog("wrong-fixture-password");
             waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");

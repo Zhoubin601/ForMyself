@@ -26,7 +26,7 @@ final class KanataP7OrdinaryRestoreRecoveryHost implements DefaultLifecycleObser
     private final CompletableFuture<String> result = new CompletableFuture<>();
     private AlertDialog dialog;
     private long sqliteEpoch, writerEpoch;
-    private String expectedHead, action;
+    private String expectedHead, action, freshStage;
 
     private KanataP7OrdinaryRestoreRecoveryHost(MainActivity activity, Context assets) {
         this.activity = activity; this.assets = assets;
@@ -53,7 +53,16 @@ final class KanataP7OrdinaryRestoreRecoveryHost implements DefaultLifecycleObser
             if (state.headRecord == null || !state.blocked) throw new IOException("P7_RESTORE_STATE");
             String head = state.headRecord.recordDigest;
             String next;
-            if ("P7_MIGRATED_RESTORE_PREPARED_VETO".equals(state.reasonCode))
+            boolean fresh = java.util.List.of("P7_ORDINARY_FIRSTGEN_RESTORE_STAGED_VETO",
+                    "P7_ORDINARY_FIRSTGEN_RESTORE_PREPARED_VETO","P7_ORDINARY_FIRSTGEN_RESTORE_DECIDED_VETO").contains(state.reasonCode);
+            String stage=fresh?KanataDurableTxControl.freshRestoreStageDigest(activity,assets,head):null;
+            if (fresh) {
+                next = switch(state.reasonCode) {
+                    case "P7_ORDINARY_FIRSTGEN_RESTORE_STAGED_VETO" -> "PREPARE";
+                    case "P7_ORDINARY_FIRSTGEN_RESTORE_PREPARED_VETO" -> "CHOOSE";
+                    default -> "FINALIZE";
+                };
+            } else if ("P7_MIGRATED_RESTORE_PREPARED_VETO".equals(state.reasonCode))
                 next = KanataDurableTxControl.STATE_PREPARED.equals(state.headRecord.state) ? "CHOOSE" : "PREPARE";
             else if ("P7_MIGRATED_RESTORE_DECIDED_VETO".equals(state.reasonCode)) next = "FINALIZE";
             else throw new IOException("P7_RESTORE_STATE");
@@ -66,7 +75,7 @@ final class KanataP7OrdinaryRestoreRecoveryHost implements DefaultLifecycleObser
             KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
             main.post(() -> {
                 if (!foreground()) { finish(null); return; }
-                expectedHead = head; action = next; sqliteEpoch = sqlite; writerEpoch = writer;
+                expectedHead = head; action = next; freshStage=stage; sqliteEpoch = sqlite; writerEpoch = writer;
                 if ("CHOOSE".equals(action)) chooseDirection(); else askPassword(action);
             });
         } catch (Exception | LinkageError refused) { main.post(() -> finish(null)); }
@@ -107,7 +116,29 @@ final class KanataP7OrdinaryRestoreRecoveryHost implements DefaultLifecycleObser
         String completed = null;
         try {
             if (!live.get()) throw new IOException("P7_RESTORE_REVOKED");
-            switch (chosen) {
+            if(freshStage!=null) {
+                var selected=switch(chosen){
+                    case "PREPARE" -> KanataDurableTxControl.FreshRestorePhase.PREPARE;
+                    case "TARGET" -> KanataDurableTxControl.FreshRestorePhase.DECIDE_TARGET;
+                    case "PREVIOUS" -> KanataDurableTxControl.FreshRestorePhase.DECIDE_PREVIOUS;
+                    case "FINALIZE" -> KanataDurableTxControl.FreshRestorePhase.VERIFY;
+                    default -> throw new IOException("P7_RESTORE_STATE");
+                };
+                var head=KanataDurableTxControl.advanceFreshRestoreRehearsal(activity,assets,password,sqliteEpoch,writerEpoch,
+                        live::get,expectedHead,freshStage,selected,null);
+                if("FINALIZE".equals(chosen)){
+                    // A dropped lifecycle cannot finalize; next native prompt can
+                    // verify the durable decision again without reversing it.
+                    head=KanataDurableTxControl.advanceFreshRestoreRehearsal(activity,assets,password,sqliteEpoch,writerEpoch,
+                            live::get,head.recordDigest,freshStage,KanataDurableTxControl.FreshRestorePhase.FINALIZE,null);
+                }
+                completed=switch(head.state){
+                    case KanataDurableTxControl.STATE_PREPARED -> "PREPARED";
+                    case KanataDurableTxControl.STATE_DECISION -> "DECISION";
+                    case KanataDurableTxControl.STATE_FINALIZED -> "FINALIZED";
+                    default -> throw new IOException("P7_RESTORE_STATE");
+                };
+            } else switch (chosen) {
                 case "PREPARE" -> {
                     var prepared = KanataDurableTxControl.verifyPreparedMigratedRestoreRehearsal(activity, assets,
                             password, sqliteEpoch, writerEpoch, live::get, expectedHead);

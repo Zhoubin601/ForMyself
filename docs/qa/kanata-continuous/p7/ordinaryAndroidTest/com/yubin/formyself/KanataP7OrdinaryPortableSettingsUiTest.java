@@ -110,13 +110,13 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
         var before = KanataDurableTxControl.probe(context, root, null, null);
         assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO", before.reasonCode);
         assertTrue(KanataDurableTxControl.isOrdinaryActiveBackupRehearsal(context, instr.getContext(), before));
-        assertFalse(KanataDurableTxControl.isPortableRestoreRehearsal(context, instr.getContext(), before));
+        assertTrue(KanataDurableTxControl.isPortableRestoreRehearsal(context, instr.getContext(), before));
         var selectedDb = KanataDurableTxControl.generationDbFile(root, before.headRecord.activeGenerationId);
         String selectedHash = KanataDurableTxControl.sha256FileHex(selectedDb);
         String filename, refusedFilename;
         try (var ui = ActivityScenario.launch(MainActivity.class)) {
             waitDom(ui, BUTTON + "&&!" + BUTTON + ".disabled");
-            assertEquals("false", eval(ui, "Boolean(document.querySelector('[data-test=p7-native-backup-import]'))"));
+            waitDom(ui, "document.querySelector('[data-test=p7-native-backup-import]')");
             assertEquals("true", eval(ui, "document.querySelector('input[type=password]')===null"));
             // Refuse the wrong post-picker credential without writing the document.
             eval(ui, BUTTON + ".click()");
@@ -156,6 +156,40 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
         marker.putString("ordinaryFreshExportFilename", filename);
         marker.putString("ordinaryFreshRefusedFilename", refusedFilename);
         instr.sendStatus(0, marker);
+    }
+    @Test public void freshGenerationRestoreActualSettingsPrepare() throws Exception {
+        var instr=InstrumentationRegistry.getInstrumentation();
+        var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        assertEquals("true",args.getString("p7DisposableOrdinaryEmulator"));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        var root=KanataDurableTxControl.defaultControlRoot(context);
+        var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        var source=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String sourceHash=KanataDurableTxControl.sha256FileHex(source);
+        char[] master="Synthetic-P7-ordinary-stage-4681".toCharArray();
+        KanataDurableTxControl.ControlRecord prepared;
+        try{
+            prepared=KanataP7OrdinarySafFixtureDriver.importViaSettings(context,args.getString("p7ExportedFilename"),
+                    BACKUP_PASSWORD,master,"P7_ORDINARY_FIRSTGEN_RESTORE_PREPARED_VETO");
+        }finally{java.util.Arrays.fill(master,'\0');}
+        assertEquals(KanataDurableTxControl.STATE_PREPARED,prepared.state);
+        assertEquals(KanataDurableTxControl.DIR_NONE,prepared.decisionDirection);
+        assertEquals(before.headRecord.activeGenerationId,prepared.activeGenerationId);
+        assertEquals(sourceHash,KanataDurableTxControl.sha256FileHex(source));
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        String stage=KanataDurableTxControl.freshRestoreStageDigest(context,assets,prepared.recordDigest);
+        assertTrue(stage.matches("[a-f0-9]{64}"));
+        var marker=new android.os.Bundle();
+        marker.putString("ordinaryFreshRestoreStagePid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryFreshRestoreStageDigest",stage);
+        marker.putString("ordinaryFreshRestoreStageHead",prepared.recordDigest);
+        marker.putString("ordinaryFreshRestoreStageOriginalGen",prepared.activeGenerationId);
+        marker.putString("ordinaryFreshRestoreStageOriginalHash",sourceHash);
+        marker.putString("ordinaryFreshRestoreActualSettingsPrepared","true");
+        instr.sendStatus(0,marker);
     }
     // The emulator runner copies only the freshly generated exact-named SAF
     // document into private cache. A different process decodes its actual bytes

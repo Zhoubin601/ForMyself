@@ -3692,6 +3692,36 @@ public final class KanataDurableTxControl {
     }
 
     private static final String FRESH_RESTORE_RESUMED = "ordinary-firstgen-restore-resumed.v1";
+    // Native Settings owner must authenticate before claiming the SAF stream.
+    static void authenticateFreshRestoreSource(Context context, Context assets, char[] password,
+            long se,long we,java.util.function.BooleanSupplier current,String expectedHead) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper() || expectedHead==null)
+            throw new IOException("P7_FRESH_RESTORE_STATE");
+        var root=defaultControlRoot(context).getCanonicalFile();
+        try(var lock=acquireExistingControlLock(root)){
+            requireFreshRestoreFence(root,lock,se,we,current);
+            var claim=observeOrdinaryActiveLocked(context,root,lock,se,we,false,current);
+            if(claim==null||!expectedHead.equals(claim.record.recordDigest))throw new IOException("P7_FRESH_RESTORE_STATE");
+            requireFreshRestoreAuth(context,root,claim,AndroidKeyStoreBackend.INSTANCE,password);
+        }
+    }
+
+    // Advisory native stage identity for the foreground recovery ceremony.
+    // Every operation independently reauthenticates and checks HEAD and stage.
+    static String freshRestoreStageDigest(Context context,Context assets,String expectedHead) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        var root=defaultControlRoot(context).getCanonicalFile();
+        var keys=AndroidKeyStoreBackend.INSTANCE;
+        try(var lock=acquireExistingControlLock(root)){
+            var state=probeLocked(context,root,keys,FaultInjector.NONE);
+            if(!state.blocked||state.headRecord==null||state.installation==null||!state.headRecord.recordDigest.equals(expectedHead)
+                    ||!List.of(FRESH_RESTORE_STAGED,FRESH_RESTORE_PREPARED,FRESH_RESTORE_DECIDED).contains(state.reasonCode))
+                throw new IOException("P7_FRESH_RESTORE_STATE");
+            var claim=readOrdinaryResumeClaimLocked(context,root,state.installation,keys,false);
+            return readFreshRestoreStageLocked(context,root,state.installation,claim.record,claim,keys).digest;
+        }
+    }
     private static final String FRESH_RESTORE_STAGE = "ordinary-firstgen-restore-stage.v1";
     private static final String FRESH_RESTORE_STAGED = "P7_ORDINARY_FIRSTGEN_RESTORE_STAGED_VETO";
     private record FreshRestoreStage(GenerationRegistration previous, GenerationRegistration target,
@@ -3781,6 +3811,14 @@ public final class KanataDurableTxControl {
     static String stageFreshRestoreRehearsal(Context context, Context assets, char[] password,
             long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier current,
             java.io.InputStream ownedBackup, long bytes, String expectedHash, MigratedRestoreDecoder decoder) throws Exception {
+        return stageFreshRestoreRehearsal(context,assets,password,sqliteEpoch,writerEpoch,current,
+                ownedBackup,bytes,expectedHash,decoder,null);
+    }
+
+    static String stageFreshRestoreRehearsal(Context context, Context assets, char[] password,
+            long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier current,
+            java.io.InputStream ownedBackup,long bytes,String expectedHash,MigratedRestoreDecoder decoder,
+            String expectedHead) throws Exception {
         if (ownedBackup == null) throw new IOException("P7_FRESH_RESTORE_SOURCE");
         try (var input = new java.io.FilterInputStream(ownedBackup) {
             private boolean closed;
@@ -3795,7 +3833,7 @@ public final class KanataDurableTxControl {
             try (var lock = acquireExistingControlLock(root)) {
                 requireFreshRestoreFence(root, lock, sqliteEpoch, writerEpoch, current);
                 var claim = observeOrdinaryActiveLocked(context, root, lock, sqliteEpoch, writerEpoch, false, current);
-                if (claim == null) throw new IOException("P7_FRESH_RESTORE_STATE");
+                if (claim == null || (expectedHead!=null && !expectedHead.equals(claim.record.recordDigest))) throw new IOException("P7_FRESH_RESTORE_STATE");
                 requireFreshRestoreAuth(context, root, claim, keys, password);
                 var source = claim.record.previousGeneration;
                 File sourceDb = generationDbFile(root, source.generationId), sourceEnv = generationEnvelopeFile(root, source.generationId);
@@ -4365,6 +4403,7 @@ public final class KanataDurableTxControl {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, assets);
         if (state == null || !state.blocked || state.headRecord == null) return false;
         if (MIGRATED_ROTATION_FINALIZED_REASON.equals(state.reasonCode)) return true;
+        if (ORDINARY_ACTIVE_REASON.equals(state.reasonCode)) return isOrdinaryActiveBackupRehearsal(context,assets,state);
         if (!LEGACY_MIGRATION_REASON.equals(state.reasonCode)) return false;
         File root = defaultControlRoot(context).getCanonicalFile();
         try (var lock = acquireExistingControlLock(root)) {

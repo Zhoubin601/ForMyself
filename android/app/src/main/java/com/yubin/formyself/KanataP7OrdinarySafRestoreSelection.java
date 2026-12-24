@@ -128,24 +128,28 @@ final class KanataP7OrdinarySafRestoreSelection implements DefaultLifecycleObser
         if (Looper.myLooper() == Looper.getMainLooper() || !live.get() || !foreground.get()
                 || !Boolean.TRUE.equals(selected.getNow(false))) throw new IOException("P7_ORDINARY_SAF_OWNER");
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host, testAssets);
+        var root = KanataDurableTxControl.defaultControlRoot(host);
+        var state = KanataDurableTxControl.probe(host, root, null, null);
+        if (!KanataDurableTxControl.isPortableRestoreRehearsal(host, testAssets, state)
+                || !predecessor.equals(state.headRecord.recordDigest)) throw new IOException("P7_RESTORE_STATE");
+        boolean fresh=KanataDurableTxControl.isOrdinaryActiveBackupRehearsal(host,testAssets,state);
         var prefs = host.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
-        String verifier = KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
-        if (!KanataP7PersistedAuthProbe.verifyValue(verifier, password)) throw new IOException("P7_RESTORE_AUTH");
+        String verifier = fresh?null:KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
+        if (!fresh && !KanataP7PersistedAuthProbe.verifyValue(verifier, password)) throw new IOException("P7_RESTORE_AUTH");
         KanataP7BoundedDocumentInput.OwnerGuard current = () -> {
             if (!live.get() || !foreground.get()
                     || !KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
                     || !KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch))
                 throw new IOException("P7_ORDINARY_SAF_OWNER");
             try {
-                if (!verifier.equals(KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll())))
+                if (!fresh && !verifier.equals(KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll())))
                     throw new IOException("P7_RESTORE_AUTH");
             } catch (Exception refused) { throw new IOException("P7_ORDINARY_SAF_OWNER", refused); }
         };
         current.assertCurrent();
-        var root = KanataDurableTxControl.defaultControlRoot(host);
-        var state = KanataDurableTxControl.probe(host, root, null, null);
-        if (!KanataDurableTxControl.isPortableRestoreRehearsal(host, testAssets, state)
-                || !predecessor.equals(state.headRecord.recordDigest)) throw new IOException("P7_RESTORE_STATE");
+        if(fresh)KanataDurableTxControl.authenticateFreshRestoreSource(host,testAssets,password,sqliteEpoch,writerEpoch,()->{
+            try{current.assertCurrent();return true;}catch(IOException refused){return false;}
+        },predecessor);
         var value = new AtomicReference<KanataDurableTxControl.ControlRecord>();
         boolean read = owned.withOwnedRead(uri -> true, 16L * 1024 * 1024, current, (stream, guard) -> {
             var file = java.nio.file.Files.createTempFile(host.getNoBackupFilesDir().toPath(), "p7-native-restore-", ".kpb1");
@@ -169,11 +173,16 @@ final class KanataP7OrdinarySafRestoreSelection implements DefaultLifecycleObser
                 if (length <= 0) throw new IOException("P7_RESTORE_SOURCE");
                 var hash = new StringBuilder(64);
                 for(byte b : digest.digest()) hash.append(Character.forDigit((b >>> 4) & 15, 16)).append(Character.forDigit(b & 15, 16));
-                value.set(KanataDurableTxControl.prepareMigratedRestoreRehearsal(host, testAssets, password,
-                        sqliteEpoch, writerEpoch, () -> {
-                            try { guard.assertCurrent(); return true; }
-                            catch (IOException refused) { return false; }
-                        }, new java.io.FileInputStream(file.toFile()), length, hash.toString(), decoder, false, predecessor));
+                java.util.function.BooleanSupplier ownedCurrent=()->{
+                    try{guard.assertCurrent();return true;}catch(IOException refused){return false;}
+                };
+                if(fresh){
+                    String stage=KanataDurableTxControl.stageFreshRestoreRehearsal(host,testAssets,password,sqliteEpoch,writerEpoch,
+                            ownedCurrent,new java.io.FileInputStream(file.toFile()),length,hash.toString(),decoder,predecessor);
+                    value.set(KanataDurableTxControl.advanceFreshRestoreRehearsal(host,testAssets,password,sqliteEpoch,writerEpoch,
+                            ownedCurrent,predecessor,stage,KanataDurableTxControl.FreshRestorePhase.PREPARE,null));
+                }else value.set(KanataDurableTxControl.prepareMigratedRestoreRehearsal(host,testAssets,password,
+                        sqliteEpoch,writerEpoch,ownedCurrent,new java.io.FileInputStream(file.toFile()),length,hash.toString(),decoder,false,predecessor));
                 guard.assertCurrent();
                 return value.get() != null;
             } finally {
