@@ -125,19 +125,23 @@ final class KanataP7OrdinarySafBackupSelection implements DefaultLifecycleObserv
         if (Looper.myLooper() == Looper.getMainLooper() || !Boolean.TRUE.equals(selected.getNow(false))) throw refused();
         Uri uri = destination;
         if (!current(uri, sqliteEpoch, writerEpoch)) throw refused();
-        var prefs = host.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
-        String verifier = KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
-        if (!KanataP7PersistedAuthProbe.verifyValue(verifier, password)) throw new IOException("P7_BACKUP_AUTH");
         var root = KanataDurableTxControl.defaultControlRoot(host);
         var state = KanataDurableTxControl.probe(host, root, null, null);
         if (!KanataDurableTxControl.isPortableBackupRehearsal(host, testAssets, state)
                 || !predecessor.equals(state.headRecord.recordDigest)
                 || !databaseHash.equals(KanataDurableTxControl.sha256FileHex(
                         KanataDurableTxControl.generationDbFile(root, state.headRecord.activeGenerationId)))) throw refused();
-        if (!claimed.compareAndSet(false, true)) throw refused();
+        // The first-generation path reauthenticates against its sealed native
+        // Auth frame in openPortableBackupRehearsal, not a legacy preference.
+        // Legacy-derived paths retain their independent verifier check.
+        if (!KanataDurableTxControl.isOrdinaryActiveBackupRehearsal(host, testAssets, state)) {
+            var prefs = host.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
+            String verifier = KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
+            if (!KanataP7PersistedAuthProbe.verifyValue(verifier, password)) throw new IOException("P7_BACKUP_AUTH");
+        }
         try (var session = KanataDurableTxControl.openPortableBackupRehearsal(host, testAssets, state, password,
                         sqliteEpoch, writerEpoch, () -> current(uri, sqliteEpoch, writerEpoch))) {
-            if (session == null) throw refused();
+            if (session == null || !claimed.compareAndSet(false, true)) throw refused();
             return (KanataP7SealedDocumentTransfer.Outcome) session.backupPinned(predecessor, databaseHash, (db, fence) -> {
                 fence.check();
                 // The dedicated name is generated locally, and only an empty, exact

@@ -98,6 +98,65 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
         if (migrated) marker.putString("ordinaryBeforeRotationExportFilename", filename);
         instr.sendStatus(0, marker);
     }
+    @Test public void exportsFirstGenerationFromActualSettingsUi() throws Exception {
+        var instr = InstrumentationRegistry.getInstrumentation();
+        var context = instr.getTargetContext();
+        var args = InstrumentationRegistry.getArguments();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, instr.getContext());
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")), Process.myPid());
+        String master = "Synthetic-P7-ordinary-stage-4681";
+        var root = KanataDurableTxControl.defaultControlRoot(context);
+        var before = KanataDurableTxControl.probe(context, root, null, null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO", before.reasonCode);
+        assertTrue(KanataDurableTxControl.isOrdinaryActiveBackupRehearsal(context, instr.getContext(), before));
+        assertFalse(KanataDurableTxControl.isPortableRestoreRehearsal(context, instr.getContext(), before));
+        var selectedDb = KanataDurableTxControl.generationDbFile(root, before.headRecord.activeGenerationId);
+        String selectedHash = KanataDurableTxControl.sha256FileHex(selectedDb);
+        String filename, refusedFilename;
+        try (var ui = ActivityScenario.launch(MainActivity.class)) {
+            waitDom(ui, BUTTON + "&&!" + BUTTON + ".disabled");
+            assertEquals("false", eval(ui, "Boolean(document.querySelector('[data-test=p7-native-backup-import]'))"));
+            assertEquals("true", eval(ui, "document.querySelector('input[type=password]')===null"));
+            // Refuse the wrong post-picker credential without writing the document.
+            eval(ui, BUTTON + ".click()");
+            enterDialog(BACKUP_PASSWORD);
+            enterDialog(BACKUP_PASSWORD);
+            enterDialog(master);
+            refusedFilename = KanataP7OrdinarySafFixtureDriver.saveGeneratedBackup();
+            long refusedDeadline = SystemClock.elapsedRealtime() + 60_000;
+            while (ui.getState() != Lifecycle.State.RESUMED && SystemClock.elapsedRealtime() < refusedDeadline)
+                Thread.sleep(100);
+            assertEquals(Lifecycle.State.RESUMED, ui.getState());
+            enterDialog("wrong-fixture-password");
+            waitDom(ui, STATUS + "&&" + STATUS + ".textContent.includes('备份未确认成功')");
+            assertEquals(selectedHash, KanataDurableTxControl.sha256FileHex(selectedDb));
+            waitDom(ui, BUTTON + "&&!" + BUTTON + ".disabled");
+            eval(ui, BUTTON + ".click()");
+            enterDialog(BACKUP_PASSWORD);
+            enterDialog(BACKUP_PASSWORD);
+            enterDialog(master);
+            filename = KanataP7OrdinarySafFixtureDriver.saveGeneratedBackup();
+            long deadline = SystemClock.elapsedRealtime() + 60_000;
+            while (ui.getState() != Lifecycle.State.RESUMED && SystemClock.elapsedRealtime() < deadline)
+                Thread.sleep(100);
+            assertEquals(Lifecycle.State.RESUMED, ui.getState());
+            enterDialog(master);
+            waitDom(ui, STATUS + "&&" + STATUS + ".textContent.includes('备份已导出，读回验证成功。')");
+            assertEquals("true", eval(ui, "document.querySelector('input[type=password]')===null"));
+        }
+        var after = KanataDurableTxControl.probe(context, root, null, null);
+        assertEquals(before.headRecord.recordDigest, after.headRecord.recordDigest);
+        assertEquals(before.reasonCode, after.reasonCode);
+        assertEquals(selectedHash, KanataDurableTxControl.sha256FileHex(selectedDb));
+        assertNotEquals(refusedFilename, filename);
+        assertThrows(KanataDurableTxControl.TxControlException.class, () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var marker = new android.os.Bundle();
+        marker.putString("ordinaryFreshBackupPid", String.valueOf(Process.myPid()));
+        marker.putString("ordinaryFreshExportFilename", filename);
+        marker.putString("ordinaryFreshRefusedFilename", refusedFilename);
+        instr.sendStatus(0, marker);
+    }
     // The emulator runner copies only the freshly generated exact-named SAF
     // document into private cache. A different process decodes its actual bytes
     // into an unpublished synthetic target, without granting active restore.
@@ -202,6 +261,107 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
         var marker = new android.os.Bundle();
         marker.putString("ordinaryBeforeRotationSettingsBackupColdPid", String.valueOf(Process.myPid()));
         marker.putString("ordinaryBeforeRotationSettingsBackupSemanticVerified", "true");
+        instr.sendStatus(0, marker);
+    }
+
+    @Test public void firstGenerationSettingsExportColdSemanticReadback() throws Exception {
+        var instr = InstrumentationRegistry.getInstrumentation();
+        var args = InstrumentationRegistry.getArguments();
+        var context = instr.getTargetContext();
+        var assets = instr.getContext();
+        assertEquals("true", args.getString("p7DisposableOrdinaryEmulator"));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")), Process.myPid());
+        var root = KanataDurableTxControl.defaultControlRoot(context);
+        var before = KanataDurableTxControl.probe(context, root, null, null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO", before.reasonCode);
+        assertTrue(KanataDurableTxControl.isActiveOrdinaryConversationRehearsal(context, assets));
+        var sourceDb = KanataDurableTxControl.generationDbFile(root, before.headRecord.activeGenerationId);
+        String sourceHash = KanataDurableTxControl.sha256FileHex(sourceDb);
+        var file = new java.io.File(context.getCacheDir(), "p7-fresh-export.kpb1");
+        String expectedHash = args.getString("p7ExportedSha");
+        assertTrue(expectedHash.matches("[0-9a-f]{64}"));
+        assertEquals(expectedHash, KanataDurableTxControl.sha256FileHex(file));
+        var dir = new java.io.File(context.getNoBackupFilesDir(), "p7-fresh-cold-decode");
+        assertTrue(dir.mkdir());
+        var work = new java.io.File(dir, "work");
+        assertTrue(work.mkdir());
+        var dbFile = new java.io.File(dir, "target.db");
+        byte[] dek = new byte[32];
+        new java.security.SecureRandom().nextBytes(dek);
+        byte[] raw = KanataKeyEnvelope.rawSqlCipherKey(dek);
+        java.util.Arrays.fill(dek, (byte) 0);
+        char[] password = BACKUP_PASSWORD.toCharArray();
+        char[] master = "Synthetic-P7-ordinary-stage-4681".toCharArray();
+        try {
+            System.loadLibrary("sqlcipher");
+            var cancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
+            var catalog = KanataM6PortableCatalog.load(assets);
+            try (var in = new java.io.FileInputStream(file)) {
+                var result = KanataM6SchemeCImporter.importBorrowedCredentialToIsolatedTarget(in, password,
+                        catalog, work, dbFile, raw, cancelled);
+                assertEquals(50, result.footerVerifiers.size());
+                assertTrue(result.totalBusinessRows > 0);
+            }
+            org.json.JSONObject fixture;
+            try (var in = assets.getAssets().open("kanata-p7-send-fixture.json")) {
+                fixture = new org.json.JSONObject(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+            }
+            String world = fixture.getString("worldId"), conversation = fixture.getString("conversationId");
+            var live = KanataP7NativeChatCommand.parse(java.util.Map.of("type", "readConversation", "worldId", world, "conversationId", conversation));
+            org.json.JSONObject queryCatalog;
+            try (var in = context.getAssets().open("kanata-sqlite-catalog.json")) {
+                queryCatalog = new org.json.JSONObject(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+            }
+            Object decodedRows;
+            try (var db = net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(dbFile.getPath(), raw, null,
+                    net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+                    (unused, error) -> {}, null)) {
+                assertTrue(db.isReadOnly());
+                decodedRows = KanataP7NativeConversationQuery.read(db, queryCatalog, live);
+                String source = args.getString("p7FreshSyntheticUiSourceId");
+                String reply = args.getString("p7FreshSyntheticUiReplyId");
+                assertTrue(source.matches("[0-9a-f-]{36}"));
+                assertTrue(reply.matches("[0-9a-f-]{36}"));
+                var verified = KanataP7NativePrivateReply.verifyCold(
+                        KanataP7NativeTurnSqlTransaction.observe(db, queryCatalog), () -> {}, world, conversation, source);
+                assertEquals(reply, verified.messageId());
+                try (var rows = db.rawQuery("SELECT id FROM messages WHERE world_id=? AND conversation_id=? AND role='user' AND content=?",
+                        new Object[]{world, conversation, "首次建库原生界面合成回复来源"})) {
+                    assertTrue(rows.moveToFirst()); assertEquals(source, rows.getString(0)); assertFalse(rows.moveToNext());
+                }
+            }
+            KanataSqlitePlugin.closeAdmission();
+            long se = KanataSqlitePlugin.getAdmissionBarrierEpoch();
+            KanataDurableWriterCoordinator.closeAdmission();
+            long we = KanataDurableWriterCoordinator.getBarrierEpoch();
+            KanataSqlitePlugin.drainAndRevokeAllInstances();
+            KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+            try (var session = KanataDurableTxControl.openOrdinaryActiveConversationSession(context, assets, master, se, we, () -> true)) {
+                assertNotNull(session);
+                var leaked = new java.util.concurrent.atomic.AtomicBoolean(false);
+                assertThrows(Exception.class, () -> session.backupPinned(before.headRecord.recordDigest, "0".repeat(64),
+                        (db, guard) -> { leaked.set(true); return null; }));
+                assertFalse(leaked.get());
+            }
+            try (var session = KanataDurableTxControl.openOrdinaryActiveConversationSession(context, assets, master, se, we, () -> true)) {
+                assertNotNull(session);
+                Object sourceRows = session.backupPinned(before.headRecord.recordDigest, sourceHash,
+                        (db, guard) -> { guard.check(); return KanataP7NativeConversationQuery.read(db, queryCatalog, live); });
+                assertEquals(sourceRows, decodedRows);
+            }
+        } finally {
+            java.util.Arrays.fill(raw, (byte) 0);
+            java.util.Arrays.fill(password, '\0');
+            java.util.Arrays.fill(master, '\0');
+        }
+        assertEquals(sourceHash, KanataDurableTxControl.sha256FileHex(sourceDb));
+        assertEquals(expectedHash, KanataDurableTxControl.sha256FileHex(file));
+        assertEquals(before.headRecord.recordDigest, KanataDurableTxControl.probe(context, root, null, null).headRecord.recordDigest);
+        assertThrows(KanataDurableTxControl.TxControlException.class, () -> KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var marker = new android.os.Bundle();
+        marker.putString("ordinaryFreshBackupColdPid", String.valueOf(Process.myPid()));
+        marker.putString("ordinaryFreshBackupSemanticVerified", "true");
         instr.sendStatus(0, marker);
     }
 

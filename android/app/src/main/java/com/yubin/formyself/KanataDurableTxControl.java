@@ -3272,10 +3272,24 @@ public final class KanataDurableTxControl {
         }
     }
 
+    // Fresh-generation backup has its own authenticated encrypted Auth frame.
+    // An ordinary HEAD alone is not sufficient; the signed active marker must
+    // still match the current control record.
+    static boolean isOrdinaryActiveBackupRehearsal(Context context, Context assets, AuthoritativeState state) throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, assets);
+        if (state == null || !state.blocked || state.headRecord == null
+                || !ORDINARY_ACTIVE_REASON.equals(state.reasonCode)) return false;
+        var current = probe(context, defaultControlRoot(context), null, null);
+        return current.blocked && ORDINARY_ACTIVE_REASON.equals(current.reasonCode)
+                && current.headRecord != null && current.installation != null
+                && state.headRecord.recordDigest.equals(current.headRecord.recordDigest);
+    }
+
     static boolean isPortableBackupRehearsal(Context context, Context assets, AuthoritativeState state) throws Exception {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, assets);
         if (state == null || !state.blocked || state.headRecord == null) return false;
-        return MIGRATED_ROTATION_FINALIZED_REASON.equals(state.reasonCode)
+        return isOrdinaryActiveBackupRehearsal(context, assets, state)
+                || MIGRATED_ROTATION_FINALIZED_REASON.equals(state.reasonCode)
                 || MIGRATED_RESTORE_FINALIZED.equals(state.reasonCode)
                 || (LEGACY_MIGRATION_REASON.equals(state.reasonCode)
                     && isActiveMigratedConversationRehearsal(context, assets));
@@ -3287,6 +3301,7 @@ public final class KanataDurableTxControl {
             char[] password, long sqliteEpoch, long writerEpoch, java.util.function.BooleanSupplier current) throws Exception {
         if (!isPortableBackupRehearsal(context, assets, state)) return null;
         return switch (state.reasonCode) {
+            case ORDINARY_ACTIVE_REASON -> openOrdinaryActiveConversationSession(context, assets, password, sqliteEpoch, writerEpoch, current);
             case LEGACY_MIGRATION_REASON -> openMigratedConversationSession(context, assets, password, sqliteEpoch, writerEpoch, current);
             case MIGRATED_ROTATION_FINALIZED_REASON -> openRotatedConversationSession(context, assets, password, sqliteEpoch, writerEpoch, current);
             case MIGRATED_RESTORE_FINALIZED -> openRestoredConversationSession(context, assets, password, sqliteEpoch, writerEpoch, current);

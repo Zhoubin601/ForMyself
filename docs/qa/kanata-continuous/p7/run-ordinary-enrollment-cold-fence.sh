@@ -166,6 +166,32 @@ for scenario in normal pre-head-interrupt; do
             fi
             previous_pid="$fresh_synthetic_pid"
         done
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        log="$results/publish-$scenario-fresh-backup-ui.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryPortableSettingsUiTest run_case exportsFirstGenerationFromActualSettingsUi "$log" -e p7PriorFixturePid "$previous_pid"
+        fresh_backup_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshBackupPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+        filename="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshExportFilename=\(p7-ordinary-backup-[0-9a-f-]*\.kpb1\)$/\1/p' "$log")"
+        refused_filename="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRefusedFilename=\(p7-ordinary-backup-[0-9a-f-]*\.kpb1\)$/\1/p' "$log")"
+        [[ "$fresh_backup_pid" =~ ^[1-9][0-9]*$ && "$fresh_backup_pid" != "$previous_pid" && "$filename" =~ ^p7-ordinary-backup-[0-9a-f-]{36}\.kpb1$ && "$refused_filename" =~ ^p7-ordinary-backup-[0-9a-f-]{36}\.kpb1$ && "$filename" != "$refused_filename" ]]
+        [[ "$(adb shell stat -c %s "/sdcard/Download/$refused_filename" | tr -d '\r')" == 0 ]]
+        exported="$(mktemp)"
+        trap 'rm -f "$exported"' EXIT
+        adb pull "/sdcard/Download/$filename" "$exported"
+        [[ -s "$exported" ]]
+        export_hash="$(sha256sum "$exported" | cut -d' ' -f1)"
+        [[ "$export_hash" =~ ^[0-9a-f]{64}$ ]]
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        adb shell -T "run-as $app sh -c 'umask 077; mkdir -p cache; cat > cache/p7-fresh-export.kpb1'" < "$exported"
+        rm -f "$exported"
+        trap - EXIT
+        log="$results/publish-$scenario-fresh-backup-cold.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryPortableSettingsUiTest run_case firstGenerationSettingsExportColdSemanticReadback "$log" -e p7PriorFixturePid "$fresh_backup_pid" -e p7ExportedSha "$export_hash" -e p7FreshSyntheticUiSourceId "$fresh_synthetic_source" -e p7FreshSyntheticUiReplyId "$fresh_synthetic_reply"
+        cold_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshBackupColdPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+        [[ "$cold_pid" =~ ^[1-9][0-9]*$ && "$cold_pid" != "$fresh_backup_pid" ]]
+        grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryFreshBackupSemanticVerified=true' "$log"
+        previous_pid="$cold_pid"
     fi
 done
 

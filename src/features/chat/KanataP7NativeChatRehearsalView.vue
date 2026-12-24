@@ -159,7 +159,7 @@ function lock() {
 // Dedicated native Settings ceremony owns the picker pause. Chat admission is
 // revoked first; the renderer only observes the final VERIFIED status.
 async function exportBackup() {
-  if (freshLimited.value || !portableAvailable || portableBusy.value || !ready.value || unlocked.value || busy.value || disposed || !foreground.value) return
+  if (!portableAvailable || portableBusy.value || !ready.value || unlocked.value || busy.value || disposed || !foreground.value) return
   portableBusy.value = true
   portableStatus.value = '正在进行原生备份，请按系统窗口操作。'
   revokeNative()
@@ -461,7 +461,7 @@ onBeforeUnmount(() => {
       <button v-if="recoveryState" data-test="p7-native-restore-recover" :disabled="busy || portableBusy || !foreground" @click="resolveRestore">恢复处理</button>
       <button v-else-if="!ready" data-test="p7-native-chat-probe" :disabled="busy || portableBusy || !foreground" @click="retryProbe">重试检查</button>
       <button v-else data-test="p7-native-chat-unlock" :disabled="busy || portableBusy" @click="unlock">原生密码解锁</button>
-      <button v-if="portableAvailable && ready && !freshLimited" data-test="p7-native-backup-export" :disabled="busy || portableBusy"
+      <button v-if="portableAvailable && ready" data-test="p7-native-backup-export" :disabled="busy || portableBusy"
         @click="exportBackup">导出备份（验收）</button>
       <button v-if="portableImportReady && ready && !freshLimited" data-test="p7-native-backup-import" :disabled="busy || portableBusy"
         @click="importBackup">导入备份（验收）</button>
