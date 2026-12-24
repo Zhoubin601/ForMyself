@@ -8,6 +8,12 @@ on:
       - '.github/workflows/p7-android-smoke.yml'
       - 'docs/qa/kanata-continuous/p7/run-android-smoke-ci.sh'
       - 'android/app/src/main/java/com/yubin/formyself/KanataDurableTxControl.java'
+      - 'android/app/src/main/java/com/yubin/formyself/KanataSqlitePlugin.java'
+      - 'android/app/src/main/java/com/yubin/formyself/KanataDurableWriterCoordinator.java'
+      - 'android/app/src/main/java/com/yubin/formyself/KanataDurableWriterPlugin.java'
+      - 'src/platform/storage/androidKanataSqliteDriver.js'
+      - 'src/application/kanataP7LoadDiagnostics.js'
+      - 'src/stores/protectedAccess.js'
       - 'android/app/src/**/KanataP7CapacityOpenUiTest.java'
       - 'docs/qa/kanata-continuous/p7/android*/**/KanataP7CapacityOpenUiTest.java'
   workflow_dispatch:
