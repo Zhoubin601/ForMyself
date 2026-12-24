@@ -1,6 +1,7 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { resolveKanataChatEntryIdentity } from '../../platform/runtime/kanataEntryIdentity.js'
+import { confirmLegacyChatStorage } from '../../application/kanataP7ProtectedChatRuntime.js'
 import './kanataManagement.css'
 
 defineOptions({ name: 'KanataView' })
@@ -32,12 +33,19 @@ const verifyEntry = async () => {
       P7View.value = component
       return
     }
-    if (identity.status !== 'legacy') {
+    if (!await confirmLegacyChatStorage(identity)) {
       LegacyView.value = null
       routeStatus.value = 'unverified'
       return
     }
+    if (unmounted || run !== activeRun) return
     const loaded = await import('./KanataLegacyView.vue')
+    if (unmounted || run !== activeRun) return
+    if (!await confirmLegacyChatStorage(await resolveKanataChatEntryIdentity())) {
+      if (unmounted || run !== activeRun) return
+      routeStatus.value = 'unverified'
+      return
+    }
     if (unmounted || run !== activeRun) return
     LegacyView.value = loaded.default ?? loaded
     routeStatus.value = 'legacy'

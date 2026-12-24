@@ -1,4 +1,5 @@
 // @ts-check
+import { registerPlugin } from '@capacitor/core'
 import {
   KANATA_P7_QA_PACKAGE_ID,
   resolveKanataChatEntryIdentity,
@@ -68,6 +69,54 @@ export function isConfirmedLegacyKanataIdentity(identity) {
       && record.packageId !== KANATA_P7_QA_PACKAGE_ID
   }
   return false
+}
+
+/** @type {{getChatStorageRoute:()=>Promise<unknown>,getSettingsStorageRoute:()=>Promise<unknown>} | undefined} */
+let nativeStorageRoute
+function readLegacyNativeRoute(strict = false) {
+  nativeStorageRoute ??= /** @type {{getChatStorageRoute:()=>Promise<unknown>,getSettingsStorageRoute:()=>Promise<unknown>}} */ (registerPlugin('KanataRuntimeCapability'))
+  return strict ? nativeStorageRoute.getSettingsStorageRoute() : nativeStorageRoute.getChatStorageRoute()
+}
+
+/** The package name establishes identity, not the current database route.
+ * Reuse the read-only native filesystem observation: a pending enrollment,
+ * authoritative SQLite files, unknown state, or broken bridge never permits
+ * legacy chat loading. This grants no write or SQLite authority. Web and the
+ * historic exact M2 compatibility package retain their existing routes.
+ * @param {unknown} identity
+ * @param {()=>unknown} [readNativeRoute]
+ */
+export async function confirmLegacyChatStorage(identity, readNativeRoute = () => readLegacyNativeRoute()) {
+  if (!isConfirmedLegacyKanataIdentity(identity)) return false
+  const record = /** @type {Record<string, unknown>} */ (identity)
+  if (record.platform === 'web') return true
+  if (record.packageId === 'com.yubin.formyself.m2qa') return true
+  if (record.packageId !== 'com.yubin.formyself') return false
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer
+  try {
+    const reply = await Promise.race([
+      Promise.resolve().then(readNativeRoute),
+      new Promise(resolve => { timer = setTimeout(() => resolve(null), 2500) }),
+    ])
+    if (!reply || typeof reply !== 'object' || Array.isArray(reply)) return false
+    const route = /** @type {Record<string, unknown>} */ (reply)
+    return Object.keys(route).sort().join(',') === 'packageId,state'
+      && route.packageId === record.packageId && route.state === 'LEGACY'
+  } catch {
+    return false
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+/** Cleanup is stricter than chat participant loading: a legacy recovery in
+ * progress must retain the original credentials and storage artifacts.
+ * @param {unknown} identity
+ * @param {()=>unknown} [readNativeRoute]
+ */
+export function confirmLegacyMigrationStorage(identity, readNativeRoute = () => readLegacyNativeRoute(true)) {
+  return confirmLegacyChatStorage(identity, readNativeRoute)
 }
 
 /**
@@ -142,12 +191,14 @@ const defaultLoadLegacyChatStore = async () => (await import('../features/chat/k
  *   resolveEntryIdentity?: () => Promise<unknown>,
  *   loadLegacyChatStore?: () => Promise<any>,
  *   p7ChatRuntime?: { packageId?: string, resolve: () => Promise<any>, load: (store: any, password: string) => Promise<any> } | null,
+ *   readNativeRoute?: () => unknown,
  * }} [options]
  */
 export function createKanataProtectedChatModule({
   resolveEntryIdentity = resolveKanataChatEntryIdentity,
   loadLegacyChatStore = defaultLoadLegacyChatStore,
   p7ChatRuntime = null,
+  readNativeRoute,
 } = {}) {
   /** @type {WeakMap<object, (store: any, password: string) => Promise<any>>} */
   const resolvedLoaders = new WeakMap()
@@ -166,11 +217,25 @@ export function createKanataProtectedChatModule({
       }
 
       if (isConfirmedLegacyKanataIdentity(identity)) {
+        if (!await confirmLegacyChatStorage(identity, readNativeRoute)) {
+          throw createRoutingError(KANATA_ENTRY_IDENTITY_UNAVAILABLE_CODE, 'LEGACY_STORAGE_NOT_ATTESTED')
+        }
         const legacyStore = await loadLegacyChatStore()
         if (!legacyStore || typeof legacyStore !== 'object') {
           throw new Error('INVALID_PROTECTED_RUNTIME')
         }
-        resolvedLoaders.set(legacyStore, (target, password) => target.load(password))
+        resolvedLoaders.set(legacyStore, async (target, password) => {
+          // The loader can be cached across enrollment/HEAD changes. Do not
+          // forward the password into the old store on stale route evidence.
+          const freshIdentity = await resolveEntryIdentity()
+          const previous = /** @type {Record<string, unknown>} */ (identity)
+          const current = /** @type {Record<string, unknown> | null} */ (freshIdentity)
+          if (!current || current.platform !== previous.platform || current.packageId !== previous.packageId
+              || !await confirmLegacyChatStorage(freshIdentity, readNativeRoute)) {
+            throw createRoutingError(KANATA_ENTRY_IDENTITY_UNAVAILABLE_CODE, 'LEGACY_STORAGE_NOT_ATTESTED')
+          }
+          return target.load(password)
+        })
         return legacyStore
       }
 
