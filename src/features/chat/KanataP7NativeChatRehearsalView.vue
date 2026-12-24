@@ -27,6 +27,7 @@ const freshRestoredLimited = ref(false)
 const recoveryState = ref('')
 const rotationState = ref('')
 const rotationReady = ref(false)
+const vaultStatus = ref('')
 const unlocked = ref(false)
 const busy = ref(false)
 const status = ref('正在确认本地数据库…')
@@ -70,6 +71,7 @@ function clearData() {
   recoveryState.value = ''
   rotationState.value = ''
   rotationReady.value = false
+  vaultStatus.value = ''
   busy.value = false
   worlds.value = []
   conversations.value = []
@@ -240,6 +242,25 @@ async function rotatePassword() {
     await bridge.rotationCeremony({})
   } catch {
     // Do not repeat a phase or infer success from a dropped dialog response.
+  } finally {
+    if (!disposed && foreground.value && ticket === epoch) {
+      busy.value = false
+      await probe()
+    }
+  }
+}
+
+async function editVault() {
+  if (!freshLimited.value || !ready.value || unlocked.value || busy.value || portableBusy.value || disposed || !foreground.value) return
+  const ticket = ++epoch
+  busy.value = true
+  vaultStatus.value = ''
+  try {
+    await revocation
+    const reply = await bridge.vaultEditor({})
+    if (!disposed && foreground.value && ticket === epoch && reply?.state === 'SAVED') vaultStatus.value = '原生密码记录已保存。'
+  } catch {
+    if (!disposed && foreground.value && ticket === epoch) vaultStatus.value = '未确认保存，请先核对当前状态。'
   } finally {
     if (!disposed && foreground.value && ticket === epoch) {
       busy.value = false
@@ -486,6 +507,7 @@ onBeforeUnmount(() => {
   <section class="native-chat-rehearsal" data-test="p7-native-chat-rehearsal" :aria-busy="busy">
     <h2>彼方 · SQLite 原生会话验收</h2>
     <p role="status">{{ status }}</p>
+    <p v-if="vaultStatus" data-test="p7-native-vault-status" role="status">{{ vaultStatus }}</p>
     <p v-if="portableStatus" data-test="p7-native-backup-status" role="status">{{ portableStatus }}</p>
     <p v-if="uncertain" role="alert">上次保存结果未确认，请先核对会话记录，勿重复提交。</p>
     <template v-if="!unlocked">
@@ -493,6 +515,7 @@ onBeforeUnmount(() => {
       <button v-else-if="rotationState" data-test="p7-native-rotation" :disabled="busy || portableBusy || !foreground" @click="rotatePassword">继续原生改密</button>
       <button v-else-if="!ready" data-test="p7-native-chat-probe" :disabled="busy || portableBusy || !foreground" @click="retryProbe">重试检查</button>
       <button v-else data-test="p7-native-chat-unlock" :disabled="busy || portableBusy" @click="unlock">原生密码解锁</button>
+      <button v-if="freshLimited && ready" data-test="p7-native-vault-editor" :disabled="busy || portableBusy || !foreground" @click="editVault">新增密码记录（原生验收）</button>
       <button v-if="rotationReady && ready" data-test="p7-native-rotation" :disabled="busy || portableBusy || !foreground" @click="rotatePassword">修改主密码（验收）</button>
       <button v-if="portableAvailable && ready" data-test="p7-native-backup-export" :disabled="busy || portableBusy"
         @click="exportBackup">导出备份（验收）</button>

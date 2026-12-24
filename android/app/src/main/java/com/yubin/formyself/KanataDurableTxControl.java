@@ -4197,6 +4197,27 @@ public final class KanataDurableTxControl {
         return freshVaultFrameDigest(readFreshVaultRevision(root,install,keys).frame);
     }
 
+    // Advisory native-only binding; no password, plaintext, record metadata
+    // or authority is returned to the renderer. Commit rechecks the full CAS.
+    record FreshVaultEditBinding(String head,String revision,boolean canEdit) {}
+    static FreshVaultEditBinding freshNativeVaultEditBinding(Context context,Context assets,long se,long we,
+            java.util.function.BooleanSupplier current)throws Exception{
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())throw new IOException("P7_FRESH_VAULT_WORKER");
+        var root=defaultControlRoot(context).getCanonicalFile();var keys=AndroidKeyStoreBackend.INSTANCE;
+        try(var lock=acquireExistingControlLock(root)){
+            requireFreshRestoreFence(root,lock,se,we,current);
+            var state=probeLocked(context,root,keys,FaultInjector.NONE);
+            if(!state.blocked||!ORDINARY_ACTIVE_REASON.equals(state.reasonCode)||state.headRecord==null||state.installation==null)
+                throw new IOException("P7_FRESH_VAULT_STATE");
+            var claim=readOrdinaryResumeClaimLocked(context,root,state.installation,keys,false);
+            var selected=readFreshVaultRevision(root,claim.install,keys);
+            requireFreshRestoreFence(root,lock,se,we,current);
+            return new FreshVaultEditBinding(state.headRecord.recordDigest,freshVaultFrameDigest(selected.frame),
+                    selected.frame!=null&&selected.history.length()<FRESH_VAULT_MAX_REVISIONS);
+        }
+    }
+
     // Signed disposable fixture only. Explicit durable cut points are exercised
     // by separate Android instrumentation processes and are not renderer actions.
     enum FreshVaultAppendCut { COMPLETE, AFTER_INTENT, AFTER_FRAME, AFTER_HEAD }

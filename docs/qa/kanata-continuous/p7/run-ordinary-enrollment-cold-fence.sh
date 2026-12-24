@@ -384,6 +384,23 @@ for scenario in "${fresh_scenarios[@]}"; do
             previous_pid="$append_pid"
         done
         native_vault_digest="$vault_append_target"
+        # Actual native secure form, master-password refusal and saved record.
+        # Independent cold process then independently reads the same revision.
+        vault_ui_digest=none
+        for vault_ui_cold in false true; do
+            adb shell am force-stop "$app.test"
+            adb shell am force-stop "$app"
+            log="$results/publish-$scenario-fresh-vault-ui-$vault_ui_cold.txt"
+            klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryFreshVaultUiAddAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7VaultUiCold "$vault_ui_cold" -e p7NativeVaultDigest "$native_vault_digest" -e p7VaultUiDigest "$vault_ui_digest"
+            ui_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshVaultUiPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+            observed_ui="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshVaultUiDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+            [[ "$ui_pid" =~ ^[1-9][0-9]*$ && "$ui_pid" != "$previous_pid" && "$observed_ui" =~ ^[0-9a-f]{64}$ && "$native_vault_digest" != "$observed_ui" ]]
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshVaultUiCold=$vault_ui_cold" "$log"
+            if [[ "$vault_ui_cold" == true ]]; then [[ "$vault_ui_digest" == "$observed_ui" ]]; fi
+            vault_ui_digest="$observed_ui"
+            previous_pid="$ui_pid"
+        done
+        native_vault_digest="$vault_ui_digest"
         if [[ "$suite" == fresh-initial || "$suite" == fresh-initial-rollback ]]; then
             # This lane must not create a restore artifact. The actual initial
             # native source already contains the verified offline provider turn.

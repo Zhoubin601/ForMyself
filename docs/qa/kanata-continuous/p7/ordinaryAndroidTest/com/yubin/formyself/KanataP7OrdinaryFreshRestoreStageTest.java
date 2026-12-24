@@ -758,7 +758,19 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
                 assertThrows(Exception.class,()->KanataDurableTxControl.readFreshNativeVaultRehearsal(context,assets,target?old:next,se,we,()->true,head,value->invoked.set(true)));
                 assertFalse(invoked.get());
                 assertTrue(KanataDurableTxControl.readFreshNativeVaultRehearsal(context,assets,selected,se,we,()->true,head,value->{
-                    assertTrue(invoked.compareAndSet(false,true));assertArrayEquals(exact,value);
+                    assertTrue(invoked.compareAndSet(false,true));
+                    var expectedDoc=new org.json.JSONObject(new String(exact,StandardCharsets.UTF_8));
+                    var actualDoc=new org.json.JSONObject(new String(value,StandardCharsets.UTF_8));
+                    var records=actualDoc.getJSONArray("records");assertEquals(2,records.length());
+                    assertEquals(expectedDoc.getJSONArray("records").getJSONObject(0).toString(),records.getJSONObject(0).toString());
+                    assertEquals(expectedDoc.getJSONArray("categories").toString(),actualDoc.getJSONArray("categories").toString());
+                    var added=records.getJSONObject(1);
+                    assertTrue(added.getString("id").matches("[a-f0-9-]{36}"));
+                    assertEquals("原生界面新增条目",added.getString("appName"));assertEquals("ui-fixture-account",added.getString("account"));
+                    assertEquals("ui-fixture-secret-not-real",added.getString("password"));assertEquals("未分类",added.getString("category"));
+                    assertTrue(added.getBoolean("favorite"));assertEquals(1,added.getJSONArray("extraFields").length());
+                    assertEquals("原生备注",added.getJSONArray("extraFields").getJSONObject(0).getString("fieldName"));
+                    assertEquals("ui-fixture-extra",added.getJSONArray("extraFields").getJSONObject(0).getString("fieldValue"));
                 }));
                 assertTrue(invoked.get());
             }finally{java.util.Arrays.fill(exact,(byte)0);}

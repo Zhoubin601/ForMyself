@@ -24,6 +24,7 @@ final class KanataP7OrdinaryRotationCeremonyHost implements DefaultLifecycleObse
     private final Context assets;
     private KanataP7OrdinaryNativeReadHost retiringChat;
     private KanataP7OrdinaryRotationCeremonyHost retiringRotation;
+    private KanataP7OrdinaryVaultEditorHost retiringVault;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AtomicBoolean live = new AtomicBoolean(true);
@@ -36,17 +37,17 @@ final class KanataP7OrdinaryRotationCeremonyHost implements DefaultLifecycleObse
     private boolean initial;
 
     private KanataP7OrdinaryRotationCeremonyHost(MainActivity activity, Context assets,
-            KanataP7OrdinaryNativeReadHost retiringChat, KanataP7OrdinaryRotationCeremonyHost retiringRotation) {
-        this.activity=activity;this.assets=assets;this.retiringChat=retiringChat;this.retiringRotation=retiringRotation;
+            KanataP7OrdinaryNativeReadHost retiringChat, KanataP7OrdinaryRotationCeremonyHost retiringRotation,KanataP7OrdinaryVaultEditorHost retiringVault) {
+        this.activity=activity;this.assets=assets;this.retiringChat=retiringChat;this.retiringRotation=retiringRotation;this.retiringVault=retiringVault;
     }
 
     static KanataP7OrdinaryRotationCeremonyHost start(MainActivity activity,Context assets,
-            KanataP7OrdinaryNativeReadHost retiringChat,KanataP7OrdinaryRotationCeremonyHost retiringRotation)throws Exception{
+            KanataP7OrdinaryNativeReadHost retiringChat,KanataP7OrdinaryRotationCeremonyHost retiringRotation,KanataP7OrdinaryVaultEditorHost retiringVault)throws Exception{
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(activity,assets);
         if(!KanataP7NativeChatPlugin.rehearsalBuild(activity)||Looper.myLooper()!=Looper.getMainLooper()
                 ||activity.getLifecycle().getCurrentState()!=Lifecycle.State.RESUMED)
             throw new IOException("P7_NATIVE_ROTATION_UNAVAILABLE");
-        var host=new KanataP7OrdinaryRotationCeremonyHost(activity,assets,retiringChat,retiringRotation);
+        var host=new KanataP7OrdinaryRotationCeremonyHost(activity,assets,retiringChat,retiringRotation,retiringVault);
         activity.getLifecycle().addObserver(host);
         try{host.worker.execute(host::preflight);return host;}
         catch(RuntimeException refused){host.finish(null);throw refused;}
@@ -61,8 +62,10 @@ final class KanataP7OrdinaryRotationCeremonyHost implements DefaultLifecycleObse
         try{
             var chat=retiringChat;retiringChat=null;
             var rotation=retiringRotation;retiringRotation=null;
+            var vault=retiringVault;retiringVault=null;
             if(chat!=null)chat.awaitDrained(60,TimeUnit.SECONDS);
             if(rotation!=null)rotation.awaitDrained();
+            if(vault!=null)vault.awaitDrained();
             if(!live.get())throw new IOException("P7_NATIVE_ROTATION_REVOKED");
             var root=KanataDurableTxControl.defaultControlRoot(activity);
             var state=KanataDurableTxControl.probe(activity,root,null,null);
