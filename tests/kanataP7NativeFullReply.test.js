@@ -8,12 +8,12 @@ const bound={worldId:'w',conversationId:'c'}
 const prompt=[{role:'system',content:'test context'},{role:'user',content:'test source'}]
 const ticket='00000000-0000-4000-8000-000000000000'
 const response=(content='complete',finish_reason='stop')=>new Response(JSON.stringify({choices:[{message:{content},finish_reason}],usage:{prompt_tokens:3,completion_tokens:2}}),{headers:{'content-type':'application/json'}})
-function fixture({refuse='',revoke='',stored='complete',firstTruncated=false}={}){
+function fixture({refuse='',revoke='',stored='complete',content='complete',firstTruncated=false}={}){
   const log=[],controller=new AbortController()
   let requests=0
   const complete=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid/v1/chat/completions',apiKey:'synthetic',model:'test'}),async()=>{
     log.push('provider');requests++
-    return firstTruncated&&requests===1?response('partial','length'):response()
+    return firstTruncated&&requests===1?response('partial','length'):response(content)
   })
   const execute=async(module,command)=>{
     assert.equal(module,'chat')
@@ -28,7 +28,7 @@ function fixture({refuse='',revoke='',stored='complete',firstTruncated=false}={}
       return {...bound,attemptId:attempt.id,status:attempt.status}
     }
     if(command.type==='commitFullReply'){
-      assert.equal(command.ticket,ticket);assert.equal(command.responseContent,'complete')
+      assert.equal(command.ticket,ticket);assert.equal(command.responseContent,content.trim())
       log.push('commit')
       if(revoke==='commit')controller.abort()
       return {...bound,sourceId:'s',messageId:'a'}
@@ -86,4 +86,14 @@ test('a bypassed, forged or out-of-order provider completion cannot reach commit
     await assert.rejects(runKanataP7NativeFullReply({...f.options,complete}),/P7_PROVIDER_USAGE_REFUSED/)
     assert.equal(f.log.includes('commit'),false)
   }
+})
+
+test('known M5 one-bubble normalization permits both exact daily and roleplay text, not altered content',async()=>{
+  const content='First paragraph\n  \nSecond paragraph'
+  for(const stored of [content,'First paragraph\n\nSecond paragraph']){
+    const f=fixture({content,stored})
+    assert.equal((await runKanataP7NativeFullReply(f.options)).verified,true)
+  }
+  const wrong=fixture({content,stored:'First paragraph'})
+  assert.equal((await runKanataP7NativeFullReply(wrong.options)).verified,false)
 })

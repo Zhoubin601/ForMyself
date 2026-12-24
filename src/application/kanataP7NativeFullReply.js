@@ -1,3 +1,5 @@
+import { splitKanataBubbles } from '../features/chat/domain/kanataConversation.js'
+
 // Shared application-level provider orchestration. It cannot authorize native
 // access: callers must supply an already authenticated, lifecycle-fenced session.
 // Deliberately no default provider, endpoint, key, legacy storage or retry path.
@@ -54,5 +56,9 @@ export async function runKanataP7NativeFullReply({ execute, complete, scope, sig
   onReceipt(receipt.messageId)
   const page = await call({type:'readConversation', ...bound})
   const row = page.messages.find(message => message.id === receipt.messageId)
-  return { page, verified: row?.role === 'assistant' && !row.truncated && row.text === result.content }
+  // The trusted native transaction already rechecks the exact pinned mode and
+  // its normalized stored content. The renderer does not receive that mode;
+  // accept only the two exact M5 single-bubble normalizations, not arbitrary text.
+  const expected = ['daily','roleplay'].map(mode => splitKanataBubbles(result.content, mode, 1)[0])
+  return { page, verified: row?.role === 'assistant' && !row.truncated && expected.includes(row.text) }
 }
