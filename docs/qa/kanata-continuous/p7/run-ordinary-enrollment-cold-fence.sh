@@ -146,6 +146,26 @@ for scenario in normal pre-head-interrupt; do
             if [[ "$fresh_reply_cold" == true ]]; then [[ "$fresh_reply_id" == "$observed_reply_id" ]]; else fresh_reply_id="$observed_reply_id"; fi
             previous_pid="$fresh_reply_pid"
         done
+        fresh_synthetic_source="none"
+        fresh_synthetic_reply="none"
+        for fresh_synthetic_cold in false true; do
+            adb shell am force-stop "$app.test"
+            adb shell am force-stop "$app"
+            log="$results/publish-$scenario-fresh-synthetic-ui-$fresh_synthetic_cold.txt"
+            klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryFreshSyntheticReplyUiRoundTrip "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshSyntheticUiCold "$fresh_synthetic_cold" -e p7FreshPriorReplyId "$fresh_reply_id" -e p7FreshSyntheticUiSourceId "$fresh_synthetic_source" -e p7FreshSyntheticUiReplyId "$fresh_synthetic_reply"
+            fresh_synthetic_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshSyntheticUiPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+            observed_source="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshSyntheticUiSourceId=\([0-9a-f-]*\)$/\1/p' "$log")"
+            observed_reply="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshSyntheticUiReplyId=\([0-9a-f-]*\)$/\1/p' "$log")"
+            [[ "$fresh_synthetic_pid" =~ ^[1-9][0-9]*$ && "$fresh_synthetic_pid" != "$previous_pid" && "$observed_source" =~ ^[0-9a-f-]{36}$ && "$observed_reply" =~ ^[0-9a-f-]{36}$ && "$observed_reply" != "$fresh_reply_id" ]]
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshSyntheticUiCold=$fresh_synthetic_cold" "$log"
+            if [[ "$fresh_synthetic_cold" == true ]]; then
+                [[ "$fresh_synthetic_source" == "$observed_source" && "$fresh_synthetic_reply" == "$observed_reply" ]]
+            else
+                fresh_synthetic_source="$observed_source"
+                fresh_synthetic_reply="$observed_reply"
+            fi
+            previous_pid="$fresh_synthetic_pid"
+        done
     fi
 done
 

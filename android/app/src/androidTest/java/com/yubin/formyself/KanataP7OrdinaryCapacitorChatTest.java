@@ -255,7 +255,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
             waitDom(ui,control("p7-native-draft")+"&&!"+control("p7-native-draft")+".disabled");
             waitDom(ui,uiRowsWith("First generation native command session")+".length===1");
             assertEquals("false",eval(ui,"Boolean("+control("p7-native-full-reply")+")"));
-            assertEquals("false",eval(ui,"Boolean("+control("p7-native-synthetic-reply")+")"));
+            assertEquals("true",eval(ui,"Boolean("+control("p7-native-synthetic-reply")+")"));
             String rows=uiRowsWith(FRESH_UI_SOURCE);
             if(!cold){
                 assertEquals("0",eval(ui,rows+".length"));
@@ -315,6 +315,125 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         Object id = new org.json.JSONTokener(eval(ui, expression + ".dataset.id")).nextValue();
         assertTrue(id instanceof String);
         return (String) id;
+    }
+
+    private static final String FRESH_SYNTHETIC_UI_SOURCE = "首次建库原生界面合成回复来源";
+
+    @Test public void ordinaryFreshSyntheticReplyUiRoundTrip() throws Exception {
+        var instr = InstrumentationRegistry.getInstrumentation();
+        var args = InstrumentationRegistry.getArguments();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        var context = instr.getTargetContext();
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, instr.getContext());
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")), Process.myPid());
+        boolean cold = "true".equals(args.getString("p7FreshSyntheticUiCold"));
+        String password = "Synthetic-P7-ordinary-stage-4681";
+        var root = KanataDurableTxControl.defaultControlRoot(context);
+        var before = KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        JSONObject fixture;
+        try (var in = instr.getContext().getAssets().open("kanata-p7-send-fixture.json")) {
+            fixture = new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+        }
+        String world = fixture.getString("worldId"), conversation = fixture.getString("conversationId");
+        String sourceId, replyId;
+        String responses = uiRowsWith(KanataP7NativePrivateReply.SYNTHETIC_RESPONSE);
+        String sources = uiRowsWith(FRESH_SYNTHETIC_UI_SOURCE);
+        try (var ui = ActivityScenario.launch(MainActivity.class)) {
+            waitDom(ui,control("p7-native-chat-rehearsal"));
+            clickControl(ui,"p7-native-chat-unlock");
+            enterDialog(password);
+            choose(ui,"p7-native-world",world);
+            choose(ui,"p7-native-conversation",conversation);
+            waitDom(ui,control("p7-native-draft")+"&&!"+control("p7-native-draft")+".disabled");
+            if (!cold) {
+                assertEquals("1",eval(ui,responses+".length")); // native-only prior rehearsal
+                assertEquals("0",eval(ui,sources+".length"));
+                String previous = uiRowId(ui,responses+"[0]");
+                assertEquals(args.getString("p7FreshPriorReplyId"),previous);
+                eval(ui,"(function(){const el="+control("p7-native-draft")+";el.value="+JSONObject.quote(FRESH_SYNTHETIC_UI_SOURCE)
+                        +";el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                clickControl(ui,"p7-native-save");
+                waitDom(ui,sources+".length===1");
+                waitDom(ui,control("p7-native-synthetic-reply")+"&&!"+control("p7-native-synthetic-reply")+".disabled");
+                sourceId = uiRowId(ui,sources+"[0]");
+
+                // Prepare through the real Capacitor bridge, then background the
+                // activity before attempting the old ticket. No assistant write.
+                clickControl(ui,"p7-native-chat-lock");
+                waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+                var adoption = adopt(ui,password);
+                assertTrue(adoption.getBoolean("ok"));
+                var oldSession = adoption.getJSONObject("value");
+                var prepared = command(ui,oldSession,new JSONObject().put("type","prepareSyntheticReply")
+                        .put("worldId",world).put("conversationId",conversation).put("sourceId",sourceId));
+                assertTrue(prepared.getBoolean("ok"));
+                var data = prepared.getJSONObject("value").getJSONObject("data");
+                assertEquals(sourceId,data.getString("sourceId"));
+                var oldCommit = new JSONObject().put("type","commitSyntheticReply").put("worldId",world)
+                        .put("conversationId",conversation).put("ticket",data.getString("ticket"));
+                ui.moveToState(Lifecycle.State.STARTED);
+                ui.moveToState(Lifecycle.State.RESUMED);
+                assertFalse(command(ui,oldSession,oldCommit).getBoolean("ok"));
+                clickControl(ui,"p7-native-chat-unlock");
+                enterDialog(password);
+                choose(ui,"p7-native-world",world);
+                choose(ui,"p7-native-conversation",conversation);
+                waitDom(ui,sources+".length===1");
+                assertEquals("1",eval(ui,responses+".length"));
+                assertEquals(sourceId,uiRowId(ui,sources+"[0]"));
+
+                // Actual app control drives a new prepare/commit and readback,
+                // with no model or renderer-supplied assistant text.
+                clickControl(ui,"p7-native-synthetic-reply");
+                waitDom(ui,responses+".length===2");
+                replyId = uiRowId(ui,responses+"[1]");
+                assertNotEquals(previous,replyId);
+                assertEquals("true",eval(ui,control("p7-native-synthetic-reply")+".disabled"));
+                assertEquals("1",eval(ui,sources+".length"));
+            } else {
+                waitDom(ui,sources+".length===1&&"+responses+".length===2");
+                sourceId = uiRowId(ui,sources+"[0]");
+                replyId = uiRowId(ui,responses+"[1]");
+                assertEquals(args.getString("p7FreshSyntheticUiSourceId"),sourceId);
+                assertEquals(args.getString("p7FreshSyntheticUiReplyId"),replyId);
+                assertEquals("true",eval(ui,control("p7-native-synthetic-reply")+".disabled"));
+            }
+            assertEquals("true",eval(ui,"document.querySelector('input[type=password]')===null"));
+            clickControl(ui,"p7-native-chat-lock");
+            waitDom(ui,"!"+control("p7-native-messages"));
+            waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+        }
+        // The visible exact assistant ID must be the native source-linked reply.
+        KanataSqlitePlugin.closeAdmission();
+        long sqliteEpoch = KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();
+        long writerEpoch = KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();
+        KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] nativePassword = password.toCharArray();
+        try (var session = KanataDurableTxControl.openOrdinaryActiveConversationSession(context,instr.getContext(),
+                nativePassword,sqliteEpoch,writerEpoch,()->true)) {
+            assertNotNull(session);
+            JSONObject catalog;
+            try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+            }
+            var receipt=(KanataP7NativePrivateReply.Receipt)session.backup((db,guard)->
+                KanataP7NativePrivateReply.verifyCold(KanataP7NativeTurnSqlTransaction.observe(db,catalog),
+                    guard,world,conversation,sourceId));
+            assertEquals(replyId,receipt.messageId());
+        } finally { java.util.Arrays.fill(nativePassword,'\0'); }
+        var after = KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",after.reasonCode);
+        assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var status = new android.os.Bundle();
+        status.putString("ordinaryFreshSyntheticUiPid",String.valueOf(Process.myPid()));
+        status.putString("ordinaryFreshSyntheticUiCold",String.valueOf(cold));
+        status.putString("ordinaryFreshSyntheticUiSourceId",sourceId);
+        status.putString("ordinaryFreshSyntheticUiReplyId",replyId);
+        instr.sendStatus(0,status);
     }
 
     @Test public void ordinaryNativeSyntheticReplyUiRoundTrip() throws Exception {

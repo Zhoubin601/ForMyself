@@ -52,7 +52,7 @@ const latestUserSource = computed(() => {
   const latest = messages.value[messages.value.length - 1]
   return latest && latest.role === 'user' && !latest.truncated ? latest.id : ''
 })
-const canSyntheticReply = computed(() => !freshLimited.value && unlocked.value && !busy.value && !uncertain.value
+const canSyntheticReply = computed(() => unlocked.value && !busy.value && !uncertain.value
   && Boolean(world.value && conversation.value && latestUserSource.value))
 
 function clearData() {
@@ -98,7 +98,7 @@ async function probe() {
     freshLimited.value = state === 'REHEARSAL_FRESH_READY'
     ready.value = state === 'REHEARSAL_READY' || freshLimited.value
     recoveryState.value = ['REHEARSAL_RESTORE_PREPARED', 'REHEARSAL_RESTORE_DECIDED'].includes(state) ? state : ''
-    status.value = freshLimited.value ? '首次建库会话：请通过 Android 原生窗口解锁，目前仅验收读取与保存消息。'
+    status.value = freshLimited.value ? '首次建库会话：请通过 Android 原生窗口解锁，目前验收读取、保存与原生合成回复。'
       : ready.value ? '请通过 Android 原生窗口解锁本地会话。'
       : recoveryState.value === 'REHEARSAL_RESTORE_PREPARED' ? '已发现待处理的恢复，必须通过原生确认。'
         : recoveryState.value === 'REHEARSAL_RESTORE_DECIDED' ? '恢复决策已保存，请验证并完成恢复。'
@@ -401,7 +401,7 @@ const offlineCompletion = createDetailedCompletion(
   },
 )
 async function fullReply() {
-  if(!canSyntheticReply.value)return
+  if(freshLimited.value || !canSyntheticReply.value)return
   const worldId=world.value,conversationId=conversation.value,sourceId=latestUserSource.value
   await perform(async current=>{
     const controller=new AbortController()
@@ -488,7 +488,7 @@ onBeforeUnmount(() => {
         </ol>
         <label>消息 <textarea v-model="draft" data-test="p7-native-draft" maxlength="4000" :disabled="busy || uncertain" /></label>
         <button data-test="p7-native-save" :disabled="!canSave" @click="save">保存消息</button>
-        <button v-if="!freshLimited" data-test="p7-native-synthetic-reply" :disabled="!canSyntheticReply" @click="syntheticReply">单角色合成回复（验收）</button>
+        <button data-test="p7-native-synthetic-reply" :disabled="!canSyntheticReply" @click="syntheticReply">单角色合成回复（验收）</button>
         <button v-if="!freshLimited" data-test="p7-native-full-reply" :disabled="!canSyntheticReply" @click="fullReply">完整上下文离线回复（验收）</button>
         <button v-if="uncertain" :disabled="busy" @click="chooseConversation(conversation)">核对记录</button>
         <button v-if="uncertain && reviewed && uncertainScope?.worldId === world && uncertainScope?.conversationId === conversation"
