@@ -180,7 +180,7 @@ const waitForNativeWebViewBounds = async () => {
   } while (performance.now() < deadline)
   throw Error('Native WebView bounds unavailable during UIAutomator startup', {cause:lastError})
 }
-const tapButton = async (page, name, scope = page) => {
+const tapButton = async (page, name, scope = page, beforeTap) => {
   name=name.trim()
   const button=scope.getByRole('button',{name,exact:true})
   await button.waitFor({state:'visible'})
@@ -194,14 +194,16 @@ const tapButton = async (page, name, scope = page) => {
   if(Math.abs(scaleX-scaleY)>0.15)throw Error('Inconsistent WebView coordinate scale: '+JSON.stringify({native,viewport}))
   const point={x:Math.round(native.bounds.x+(box.x+box.width/2)*scaleX),y:Math.round(native.bounds.y+(box.y+box.height/2)*scaleY)}
   ;(results.uiTapTargets||=[]).push({name,point,webViewBounds:native.bounds,viewport})
-  if (name === '验证并重试恢复') {
+  if (name === '验证并重试恢复' || beforeTap) {
     const hit = await button.evaluate(el => {
       const b = el.getBoundingClientRect()
       const target = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)
       return { hitsRecoveryButton: target === el || el.contains(target), targetTag: target?.tagName || null }
     })
-    ;(results.recoveryTapHit ||= []).push(hit)
+    ;(results.recoveryTapHit ||= []).push({name,...hit})
+    if (beforeTap && !hit.hitsRecoveryButton) throw Error('Recovery submit touch target changed')
   }
+  if (beforeTap) await beforeTap()
   await bounded(device.input.tap(point),'Native button touch '+name,30000)
 }
 const captureNative = async name => {
@@ -236,8 +238,18 @@ const verifyIdentity = async page => {
     await tapButton(page,await page.locator('.lock-btn').innerText())
   } else if (await page.getByRole('button',{name:'验证并重试恢复',exact:true}).isVisible()) {
     await tapButton(page,'验证并重试恢复')
-    await page.locator('.feedback-input').fill(password)
-    await tapButton(page,'验证')
+    const input = page.locator('.feedback-input')
+    await input.waitFor({state:'visible'})
+    await input.fill(password)
+    await tapButton(page,'验证',page,async()=>{
+      const enteredPasswordMatches = await input.inputValue() === password
+      ;(results.recoveryAuthInput ||= []).push({enteredPasswordMatches})
+      if(!enteredPasswordMatches)throw Error('Recovery credential input changed before native touch')
+    })
+    // Capture only the non-secret state after the touch. No automatic second
+    // submission; an unexpected dialog still fails the normal assertion below.
+    ;(results.recoveryAuthInput ||= []).push(await evaluate(page,
+      "return {credentialPresent:Boolean(stores.get('auth')?.savedMasterPwd),sessionRevision:stores.get('auth')?.sessionRevision,dialogVisible:Boolean(document.querySelector('.feedback-input')?.getClientRects().length)}").catch(()=>({observation:'UNAVAILABLE'})))
   }
   await waitState(page,"return stores.get('auth').isDataLoaded&&!stores.get('auth').isLocked&&Boolean(stores.get('auth').savedMasterPwd)")
   await waitReady(page)

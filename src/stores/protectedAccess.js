@@ -1,6 +1,6 @@
 import { classifyP7LoadBridgeStage, classifyP7LoadError } from '../application/kanataP7LoadDiagnostics.js'
 import { protectedModules } from '../application/protectedModules.js'
-import { assertOrdinaryWriteAllowed } from '../platform/storage/restoreState.js'
+import { assertOrdinaryWriteAllowed, restoreState } from '../platform/storage/restoreState.js'
 import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { useAuthStore } from './auth.js'
@@ -119,9 +119,12 @@ export const createProtectedAccessStore = (baseRegistry = protectedModules, id =
         markAppPerformance(`protected:${module}:ready`)
         measureAppPerformance(`protected:${module}:load`, `protected:${module}:start`, `protected:${module}:ready`)
         loadStage = 'post-load'
-        if (registry.ids.every(id => status[id] === 'ready')
+        // A current verifier has nothing to migrate. Never start a cleanup
+        // route probe or delete legacy credentials during an active restore.
+        if (auth.isLegacyPasswordPending && !restoreState.blocked && !restoreState.busy
+            && registry.ids.every(id => status[id] === 'ready')
             && (typeof registry.allowsLegacyMigration !== 'function' || await registry.allowsLegacyMigration())
-            && session === auth.sessionRevision && authenticated.value) {
+            && session === auth.sessionRevision && authenticated.value && !restoreState.blocked && !restoreState.busy) {
           await auth.finalizeLegacyMigration()
         }
         return session === auth.sessionRevision

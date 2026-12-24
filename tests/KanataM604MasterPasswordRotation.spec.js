@@ -32,7 +32,12 @@ vi.mock('@capacitor/core', () => ({
     getPlatform: () => (env.isNative ? 'android' : 'web'),
     isPluginAvailable: () => false,
   },
-  registerPlugin: () => ({}),
+  registerPlugin: name => name === 'KanataRuntimeCapability' ? {
+    // This host scenario models the ordinary legacy JSON store, not an
+    // activated native SQLite generation. Exact positive route observation.
+    getChatStorageRoute: async () => ({ packageId: env.packageId, state: 'LEGACY' }),
+    getSettingsStorageRoute: async () => ({ packageId: env.packageId, state: 'LEGACY' }),
+  } : {},
 }))
 
 vi.mock('@capacitor/app', () => ({

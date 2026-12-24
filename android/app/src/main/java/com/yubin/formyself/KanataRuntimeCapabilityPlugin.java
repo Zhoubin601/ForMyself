@@ -35,9 +35,7 @@ public final class KanataRuntimeCapabilityPlugin extends Plugin {
         var out = new JSObject();
         var context = getContext();
         out.put("packageId", context == null ? "" : context.getPackageName());
-        // Read-only candidate diagnostic; do not expose a production route.
-        out.put("state", (BuildConfig.DEBUG ? KanataP7SettingsStorageRoute.observeChat(context)
-                : KanataP7SettingsStorageRoute.State.UNKNOWN).name());
+        out.put("state", KanataP7SettingsStorageRoute.observeChat(context).name());
         call.resolve(out);
     }
 

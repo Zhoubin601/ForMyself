@@ -2,7 +2,7 @@
 import {watch} from 'vue'
 import {restoreState} from '../platform/storage/restoreState.js'
 import {resolveKanataChatEntryIdentity} from '../platform/runtime/kanataEntryIdentity.js'
-import {isConfirmedLegacyKanataIdentity} from './kanataP7ProtectedChatRuntime.js'
+import {confirmLegacyChatStorage} from './kanataP7ProtectedChatRuntime.js'
 /** Lazy protected composition participant. It never unlocks chat, reads private data while
  * locked, or keeps an AI worker alive after backgrounding. Each tick processes at most two
  * worlds and creates at most one bounded scene/contact per world.
@@ -14,7 +14,7 @@ export function createKanataActivityLifecycle(adapters) {
   const ready=()=>!disposed&&active&&visible()&&!adapters.auth.isLocked&&adapters.access.status.chat==='ready'&&adapters.settings.warmHomeEnabled!==false&&!restoreState.blocked
   const release=()=>{generation++;runtime?.world.dispose();runtime?.social.dispose();runtime?.contact.dispose();runtime?.deferred?.dispose();runtime=null}
   const load=adapters.load||(async()=>{
-    if(!isConfirmedLegacyKanataIdentity(await resolveKanataChatEntryIdentity())||!ready())return null
+    if(!await confirmLegacyChatStorage(await resolveKanataChatEntryIdentity())||!ready())return null
     const [{useKanataStore},{createKanataWorldRuntime},{createKanataSocialRuntime},{createKanataContactRuntime},{createKanataDeferredRuntime}]=await Promise.all([import('../features/chat/kanataStore.js'),import('./kanataWorldRuntime.js'),import('./kanataSocialRuntime.js'),import('./kanataContactRuntime.js'),import('./kanataDeferredRuntime.js')])
     const store=useKanataStore()
     return{get snapshot(){return store.snapshot},world:createKanataWorldRuntime(),social:createKanataSocialRuntime(),contact:createKanataContactRuntime(),deferred:createKanataDeferredRuntime()}
@@ -23,6 +23,8 @@ export function createKanataActivityLifecycle(adapters) {
     if(!ready()||busy)return
     busy=true;const owner=generation
     try{
+      if(!adapters.load&&!await confirmLegacyChatStorage(await resolveKanataChatEntryIdentity())){release();return}
+      if(!ready()||owner!==generation)return
       const resolved=runtime||await load()
       if(!resolved)return
       if(!ready()||owner!==generation){resolved.world.dispose();resolved.social.dispose();resolved.contact.dispose();resolved.deferred?.dispose();return}
