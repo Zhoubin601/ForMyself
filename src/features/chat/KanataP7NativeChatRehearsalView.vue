@@ -4,6 +4,7 @@ import { Capacitor, registerPlugin } from '@capacitor/core'
 import { App } from '@capacitor/app'
 import { createKanataP7NativeChatSession } from '../../application/kanataP7NativeChatSession.js'
 import { observeKanataP7NativeChatActivity } from '../../application/kanataP7NativeChatHost.js'
+import { createDetailedCompletion } from '../../platform/ai/completion.js'
 
 const bridge = registerPlugin('KanataP7NativeChat')
 const portableSettings = registerPlugin('KanataP7NativePortableSettings')
@@ -40,6 +41,7 @@ const reviewed = ref(false)
 let epoch = 0
 let disposed = false
 let stopActivity
+let providerAbort
 const canSave = computed(() => unlocked.value && !busy.value && !uncertain.value
   && Boolean(world.value && conversation.value && draft.value.trim()) && draft.value.length <= 4000)
 
@@ -51,6 +53,8 @@ const canSyntheticReply = computed(() => unlocked.value && !busy.value && !uncer
   && Boolean(world.value && conversation.value && latestUserSource.value))
 
 function clearData() {
+  providerAbort?.abort()
+  providerAbort = undefined
   epoch++
   unlocked.value = false
   ready.value = false
@@ -373,6 +377,70 @@ async function syntheticReply() {
   })
 }
 
+// This entry belongs exclusively to the signed disposable rehearsal. It runs
+// the real provider protocol against an in-memory deterministic transport,
+// with no network or user API key. The native worker authorizes each usage
+// receipt and rechecks the exact full context before consuming the reply ticket.
+const offlineCompletion = createDetailedCompletion(
+  () => ({endpoint:'https://p7-provider.invalid/v1/chat/completions',apiKey:'synthetic-only',model:'p7-offline-rehearsal'}),
+  async (url,options) => {
+    if(url!=='https://p7-provider.invalid/v1/chat/completions'||options.signal?.aborted)throw new Error('ABORTED')
+    const payload=JSON.parse(options.body)
+    if(!Array.isArray(payload.messages)||!payload.messages.some(row=>row.role==='user'))throw new Error('INVALID_MESSAGES')
+    return new Response([
+      'data: '+JSON.stringify({choices:[{delta:{content:'完整上下文'}}]}),
+      'data: '+JSON.stringify({choices:[{delta:{content:'离线模型回复'},finish_reason:'stop'}],usage:{prompt_tokens:12,completion_tokens:4}}),
+      'data: [DONE]',
+    ].join('\n\n')+'\n\n',{headers:{'content-type':'text/event-stream'}})
+  },
+)
+async function fullReply() {
+  if(!canSyntheticReply.value)return
+  const worldId=world.value,conversationId=conversation.value,sourceId=latestUserSource.value
+  await perform(async current=>{
+    const controller=new AbortController()
+    providerAbort=controller
+    try {
+      const prepared=await nativeSession.execute('chat',{type:'prepareFullReply',worldId,conversationId,sourceId})
+      if(!current())return
+      if(prepared.sourceId!==sourceId)throw new Error('P7_NATIVE_REPLY_SCOPE')
+      const result=await offlineCompletion({messages:prepared.messages,signal:controller.signal,stream:true,
+        onAttempt:async attempt=>{
+          if(!current()||controller.signal.aborted)throw new Error('ABORTED')
+          const recorded=await nativeSession.execute('chat',{type:'recordFullReplyAttempt',worldId,conversationId,
+            ticket:prepared.ticket,attemptJson:JSON.stringify(attempt)})
+          if(!current()||recorded.attemptId!==attempt.id||recorded.status!==attempt.status)throw new Error('P7_PROVIDER_USAGE_REFUSED')
+        }})
+      if(!current()||controller.signal.aborted)return
+      if(typeof result.content!=='string'||!result.content.trim()||result.content.length>4000)throw new Error('P7_NATIVE_REPLY_OUTPUT_LIMIT')
+      uncertain.value=true
+      uncertainScope={worldId,conversationId}
+      uncertainMessageId=null
+      reviewed.value=false
+      const receipt=await nativeSession.execute('chat',{type:'commitFullReply',worldId,conversationId,
+        ticket:prepared.ticket,responseContent:result.content})
+      if(!current())return
+      if(receipt.sourceId!==sourceId)throw new Error('P7_NATIVE_REPLY_SCOPE')
+      uncertainMessageId=receipt.messageId
+      const page=await nativeSession.execute('chat',{type:'readConversation',worldId,conversationId})
+      if(!current())return
+      messages.value=[...page.messages].reverse()
+      if(!messages.value.some(row=>row.id===receipt.messageId&&row.role==='assistant')){
+        status.value='完整回复结果未确认，请核对记录。'
+        return
+      }
+      uncertain.value=false
+      uncertainScope=null
+      uncertainMessageId=null
+      reviewed.value=false
+      status.value='完整上下文离线模型回复及用量已保存并读回。'
+    }finally{
+      if(providerAbort===controller)providerAbort=undefined
+      controller.abort()
+    }
+  })
+}
+
 onMounted(() => {
   window.addEventListener('kanata-p7-native-chat-lifecycle', nativeLifecycleBoundary)
   stopActivity = observeKanataP7NativeChatActivity({ setForeground }, App)
@@ -424,6 +492,7 @@ onBeforeUnmount(() => {
         <label>消息 <textarea v-model="draft" data-test="p7-native-draft" maxlength="4000" :disabled="busy || uncertain" /></label>
         <button data-test="p7-native-save" :disabled="!canSave" @click="save">保存消息</button>
         <button data-test="p7-native-synthetic-reply" :disabled="!canSyntheticReply" @click="syntheticReply">单角色合成回复（验收）</button>
+        <button data-test="p7-native-full-reply" :disabled="!canSyntheticReply" @click="fullReply">完整上下文离线回复（验收）</button>
         <button v-if="uncertain" :disabled="busy" @click="chooseConversation(conversation)">核对记录</button>
         <button v-if="uncertain && reviewed && uncertainScope?.worldId === world && uncertainScope?.conversationId === conversation"
           :disabled="busy" @click="acknowledgeReview">确认已核对，不重发上一条</button>

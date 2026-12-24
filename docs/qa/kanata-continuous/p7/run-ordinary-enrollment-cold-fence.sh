@@ -335,6 +335,22 @@ settings_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: ordinaryNativeSettingsBackupP
         if [[ "$cold_full_reply" == true ]]; then [[ "$current_reply" == "$full_reply_id" ]]; else full_reply_id="$current_reply"; fi
         prior_pid="$full_reply_pid"
     done
+    full_ui_reply=""
+    for cold_full_ui in false true; do
+        full_ui_marker=ordinaryNativeFullProviderUiCommitPid
+        if [[ "$cold_full_ui" == true ]]; then full_ui_marker=ordinaryNativeFullProviderUiColdPid; fi
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeFullProviderUiRoundTrip "$results/legacy-restored-full-provider-ui-$scenario-$cold_full_ui.txt" -e p7PriorFixturePid "$prior_pid" -e p7MigratedRotationRollback "$rollback" -e p7FullProviderUiCold "$cold_full_ui"
+        full_ui_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: $full_ui_marker=\([0-9][0-9]*\)$/\1/p" "$results/legacy-restored-full-provider-ui-$scenario-$cold_full_ui.txt")"
+        current_reply="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeFullProviderUiReplyId=\(message-batch-[0-9a-f-]*-0\)$/\1/p' "$results/legacy-restored-full-provider-ui-$scenario-$cold_full_ui.txt")"
+        [[ "$full_ui_pid" =~ ^[1-9][0-9]*$ && "$full_ui_pid" != "$prior_pid" && "$current_reply" =~ ^message-batch-[0-9a-f-]{36}-0$ ]]
+        if [[ "$cold_full_ui" == true ]]; then
+            [[ "$current_reply" == "$full_ui_reply" ]]
+            grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryNativeFullProviderUsageColdVerified=true' "$results/legacy-restored-full-provider-ui-$scenario-$cold_full_ui.txt"
+        else full_ui_reply="$current_reply"; fi
+        prior_pid="$full_ui_pid"
+    done
 done
 
 

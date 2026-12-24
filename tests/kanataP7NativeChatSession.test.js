@@ -300,3 +300,63 @@ test('malformed reply preparation or unconfirmed commit revoke old receipt', asy
     await assert.rejects(adapter.execute('chat', read), /UNAVAILABLE/)
   }
 })
+
+test('full reply handoff calls provider only after durable usage acknowledgement, then commits bounded response', async () => {
+  const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+  const scope={worldId:read.worldId,conversationId:read.conversationId}
+  const prompt=[{role:'system',content:'Synthetic native context'},{role:'user',content:'Synthetic source'}]
+  const order=[]
+  let attemptId
+  const adapter=createKanataP7NativeChatSession({async adopt(){return live()},async execute({command}){
+    order.push(command.type)
+    if(command.type==='prepareFullReply')return ok({...scope,sourceId:'source',ticket,messages:prompt})
+    if(command.type==='recordFullReplyAttempt'){
+      const attempt=JSON.parse(command.attemptJson)
+      if(attempt.status==='pending')attemptId=attempt.id
+      else assert.equal(attempt.id,attemptId)
+      return ok({...scope,attemptId:attempt.id,status:attempt.status})
+    }
+    assert.equal(command.responseContent,'Actual parsed fixture reply')
+    return ok({...scope,sourceId:'source',messageId:'assistant'})
+  }})
+  adapter.resume()
+  await adapter.adopt('chat')
+  const prepared=await adapter.execute('chat',{type:'prepareFullReply',...scope,sourceId:'source'})
+  await assert.rejects(adapter.execute('chat',{type:'prepareFullReply',...scope,sourceId:'source',sql:'forged'}),/UNAVAILABLE/)
+  const completeChat=createDetailedCompletion(()=>({endpoint:'https://offline.invalid',apiKey:'synthetic-only',model:'offline'}),async()=>{
+    order.push('provider')
+    assert.deepEqual(order,['prepareFullReply','recordFullReplyAttempt','provider'])
+    return new Response(JSON.stringify({choices:[{message:{content:'Actual parsed fixture reply'},finish_reason:'stop'}],
+      usage:{prompt_tokens:12,completion_tokens:4}}),{headers:{'content-type':'application/json'}})
+  })
+  const reply=await completeChat({messages:prepared.messages,onAttempt:async attempt=>{
+    const ack=await adapter.execute('chat',{type:'recordFullReplyAttempt',...scope,ticket,attemptJson:JSON.stringify(attempt)})
+    assert.equal(ack.attemptId,attempt.id)
+    assert.equal(ack.status,attempt.status)
+  }})
+  const saved=await adapter.execute('chat',{type:'commitFullReply',...scope,ticket,responseContent:reply.content})
+  assert.equal(saved.messageId,'assistant')
+  assert.deepEqual(order,['prepareFullReply','recordFullReplyAttempt','provider','recordFullReplyAttempt','commitFullReply'])
+})
+
+test('refuses malformed native full prompt and revoked full reply commit without replay',async()=>{
+  const scope={worldId:read.worldId,conversationId:read.conversationId}
+  for(const messages of [[{role:'system',content:'x'},{role:'tool',content:'bad'}],
+      [{role:'system',content:'x'.repeat(128000)},{role:'user',content:'too long'}],
+      [{role:'system',content:'x',sql:'bad'},{role:'user',content:'y'}]]){
+    const a=createKanataP7NativeChatSession({async adopt(){return live()},async execute(){return ok({...scope,sourceId:'source',ticket,messages})}})
+    a.resume();await a.adopt('chat')
+    await assert.rejects(a.execute('chat',{type:'prepareFullReply',...scope,sourceId:'source'}),/UNAVAILABLE/)
+    await assert.rejects(a.execute('chat',read),/UNAVAILABLE/)
+  }
+  const delayed=deferred();let calls=0
+  const a=createKanataP7NativeChatSession({async adopt(){return live()},async execute(){calls++;return delayed.promise}})
+  a.resume();await a.adopt('chat')
+  const cmd={type:'commitFullReply',...scope,ticket,responseContent:'content'}
+  const inFlight=a.execute('chat',cmd)
+  a.suspend();a.resume()
+  delayed.resolve(ok({...scope,sourceId:'source',messageId:'assistant'}))
+  await assert.rejects(inFlight,/SEND_UNCONFIRMED/)
+  await assert.rejects(a.execute('chat',cmd),/UNAVAILABLE/)
+  assert.equal(calls,1)
+})

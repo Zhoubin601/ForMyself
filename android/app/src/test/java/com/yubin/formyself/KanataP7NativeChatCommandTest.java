@@ -63,6 +63,22 @@ public final class KanataP7NativeChatCommandTest {
         assertInvalid(Map.of("type","prepareSyntheticReply","worldId","w","conversationId","c","sourceId","source","password","fake"));
     }
 
+    @Test public void fullReplyAllowsOnlyScopedTicketAndBoundedProviderPayload(){
+        String ticket="12345678-1234-1234-1234-123456789abc";
+        var prepare=KanataP7NativeChatCommand.parse(Map.of("type","prepareFullReply","worldId","w","conversationId","c","sourceId","src"));
+        assertEquals(KanataP7NativeChatCommand.Kind.PREPARE_FULL_REPLY,prepare.kind());
+        var attempt=KanataP7NativeChatCommand.parse(Map.of("type","recordFullReplyAttempt","worldId","w","conversationId","c","ticket",ticket,"attemptJson","{}"));
+        assertEquals(KanataP7NativeChatCommand.Kind.RECORD_FULL_REPLY_ATTEMPT,attempt.kind());
+        assertEquals("{}",attempt.payload());
+        var commit=KanataP7NativeChatCommand.parse(Map.of("type","commitFullReply","worldId","w","conversationId","c","ticket",ticket,"responseContent","offline"));
+        assertEquals(KanataP7NativeChatCommand.Kind.COMMIT_FULL_REPLY,commit.kind());
+        assertEquals("offline",commit.payload());
+        assertInvalid(Map.of("type","commitFullReply","worldId","w","conversationId","c","ticket",ticket,"responseContent","x".repeat(4001)));
+        assertInvalid(Map.of("type","commitFullReply","worldId","w","conversationId","c","ticket",ticket,"responseContent","x","fingerprint","forged"));
+        assertInvalid(Map.of("type","recordFullReplyAttempt","worldId","w","conversationId","c","ticket","invalid","attemptJson","{}"));
+        assertEquals("P7NativeChatRequest[COMMIT_FULL_REPLY]",commit.toString());
+    }
+
     private static void assertInvalid(Map<?, ?> input) {
         assertEquals("P7_NATIVE_CHAT_COMMAND_INVALID", assertThrows(IllegalArgumentException.class,
                 () -> KanataP7NativeChatCommand.parse(input)).getMessage());

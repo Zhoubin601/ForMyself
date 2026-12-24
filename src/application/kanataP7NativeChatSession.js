@@ -11,7 +11,7 @@ const unconfirmed = () => new Error('P7_NATIVE_CHAT_SEND_UNCONFIRMED')
 const CHAT = 'chat'
 
 /** @typedef {{state: 'READY', lease: string, revision: number}} LiveSession */
-/** @typedef {{type: 'readConversation', worldId: string, conversationId: string} | {type: 'sendMessage', worldId: string, conversationId: string, text: string} | {type: 'prepareSyntheticReply', worldId: string, conversationId: string, sourceId: string} | {type: 'commitSyntheticReply', worldId: string, conversationId: string, ticket: string} | {type: 'listWorlds', cursor?: string} | {type: 'listConversations', worldId: string, cursor?: string}} ChatCommand */
+/** @typedef {{type: 'readConversation', worldId: string, conversationId: string} | {type: 'sendMessage', worldId: string, conversationId: string, text: string} | {type: 'prepareSyntheticReply', worldId: string, conversationId: string, sourceId: string} | {type: 'commitSyntheticReply', worldId: string, conversationId: string, ticket: string} | {type: 'prepareFullReply', worldId:string, conversationId:string, sourceId:string} | {type: 'recordFullReplyAttempt', worldId:string, conversationId:string, ticket:string, attemptJson:string} | {type: 'commitFullReply', worldId:string, conversationId:string, ticket:string, responseContent:string} | {type: 'listWorlds', cursor?: string} | {type: 'listConversations', worldId: string, cursor?: string}} ChatCommand */
 /** @typedef {{adopt(): Promise<unknown>, execute(input: {session: LiveSession, command: ChatCommand}): Promise<unknown>}} NativeChatTransport */
 
 /** @param {unknown} data @param {string} keys @returns {data is Record<string, unknown>} */
@@ -42,6 +42,21 @@ function toCommand(request) {
       || ('cursor' in request && !bounded(request.cursor, 128))) throw unavailable()
     return { type: 'listConversations', worldId: request.worldId,
       ...(typeof request.cursor === 'string' && { cursor: request.cursor }) }
+  }
+  if (exact(request, 'conversationId,sourceId,type,worldId') && request.type === 'prepareFullReply'
+    && bounded(request.worldId,128) && bounded(request.conversationId,128) && bounded(request.sourceId,128)) {
+    return {type:'prepareFullReply',worldId:request.worldId,conversationId:request.conversationId,sourceId:request.sourceId}
+  }
+  if (request && typeof request === 'object'
+    && (exact(request,'attemptJson,conversationId,ticket,type,worldId') || exact(request,'conversationId,responseContent,ticket,type,worldId'))
+    && bounded(request.worldId,128) && bounded(request.conversationId,128)
+    && typeof request.ticket==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(request.ticket)) {
+    const base={worldId:request.worldId,conversationId:request.conversationId,ticket:request.ticket}
+    if (request.type==='recordFullReplyAttempt' && exact(request,'attemptJson,conversationId,ticket,type,worldId')
+      && bounded(request.attemptJson,2048)) return {type:'recordFullReplyAttempt',...base,attemptJson:request.attemptJson}
+    if (request.type==='commitFullReply' && exact(request,'conversationId,responseContent,ticket,type,worldId')
+      && bounded(request.responseContent,4000)) return {type:'commitFullReply',...base,responseContent:request.responseContent}
+    throw unavailable()
   }
   if (exact(request, 'conversationId,sourceId,type,worldId') && request.type === 'prepareSyntheticReply'
     && bounded(request.worldId, 128) && bounded(request.conversationId, 128) && bounded(request.sourceId, 128)) {
@@ -81,13 +96,36 @@ function resultForCommand(command, data) {
     if (paged && (entries.length !== 50 || !bounded(data.cursor, 128) || entries[49].id !== data.cursor)) throw unavailable()
     return { entries, ...(!worlds && { worldId: command.worldId }), ...(paged && { cursor: data.cursor }) }
   }
+  if (command.type === 'prepareFullReply') {
+    if (!exact(data,'conversationId,messages,sourceId,ticket,worldId') || data.worldId!==command.worldId
+      || data.conversationId!==command.conversationId || data.sourceId!==command.sourceId
+      || typeof data.ticket!=='string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(data.ticket)
+      || !Array.isArray(data.messages)||data.messages.length<2||data.messages.length>51) throw unavailable()
+    const encoder=new TextEncoder()
+    let bytes=0
+    const messages=data.messages.map((row,i)=>{
+      if(!exact(row,'content,role') || typeof row.content!=='string'
+        || row.role!=='system'&&row.role!=='user'&&row.role!=='assistant'||i===0&&row.role!=='system') throw unavailable()
+      bytes+=encoder.encode(row.content).length+(i===0?0:1)
+      if(bytes>128000)throw unavailable()
+      return {role:row.role,content:row.content}
+    })
+    return {worldId:command.worldId,conversationId:command.conversationId,sourceId:command.sourceId,ticket:data.ticket,messages}
+  }
+  if (command.type === 'recordFullReplyAttempt') {
+    const attempt=JSON.parse(command.attemptJson)
+    if(!exact(data,'attemptId,conversationId,status,worldId')||data.worldId!==command.worldId
+      ||data.conversationId!==command.conversationId||data.attemptId!==attempt.id||data.status!==attempt.status
+      ||!bounded(data.attemptId,128)||!['pending','succeeded','failed'].includes(String(data.status)))throw unavailable()
+    return {worldId:command.worldId,conversationId:command.conversationId,attemptId:data.attemptId,status:data.status}
+  }
   if (command.type === 'prepareSyntheticReply') {
     if (!exact(data, 'conversationId,sourceId,ticket,worldId') || data.worldId !== command.worldId
       || data.conversationId !== command.conversationId || data.sourceId !== command.sourceId
       || typeof data.ticket !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(data.ticket)) throw unavailable()
     return { worldId: command.worldId, conversationId: command.conversationId, sourceId: command.sourceId, ticket: data.ticket }
   }
-  if (command.type === 'commitSyntheticReply') {
+  if (command.type === 'commitSyntheticReply' || command.type === 'commitFullReply') {
     if (!exact(data, 'conversationId,messageId,sourceId,worldId') || data.worldId !== command.worldId
       || data.conversationId !== command.conversationId || !bounded(data.sourceId, 128)
       || !bounded(data.messageId, 128) || data.messageId === data.sourceId) throw unavailable()
@@ -206,7 +244,7 @@ export function createKanataP7NativeChatSession(native) {
         if (epoch === started && session === owner) clear()
         // After dispatch a write might have committed. Do not claim it failed
         // before execution or resend it automatically; reconcile via readback.
-        throw command.type === 'sendMessage' || command.type === 'commitSyntheticReply' ? unconfirmed() : unavailable()
+        throw command.type === 'sendMessage' || command.type === 'commitSyntheticReply' || command.type === 'commitFullReply' ? unconfirmed() : unavailable()
       }
     },
   })

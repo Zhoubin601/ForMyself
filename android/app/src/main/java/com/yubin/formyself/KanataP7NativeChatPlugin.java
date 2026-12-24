@@ -205,7 +205,7 @@ public final class KanataP7NativeChatPlugin extends Plugin {
     }
 
     private static Map<String, Object> leaf(JSONObject values) throws Exception {
-        if (values.length() > 4) throw new IllegalArgumentException();
+        if (values.length() > 5) throw new IllegalArgumentException();
         var result = new LinkedHashMap<String, Object>();
         var iterator = values.keys();
         while (iterator.hasNext()) {

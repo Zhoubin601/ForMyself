@@ -3251,6 +3251,15 @@ public final class KanataDurableTxControl {
             return executePinned(null,null,null,plan,writer);
         }
 
+        // Persist a scoped provider attempt while the one-use reply plan
+        // remains worker-owned. The native lease and stable store fence still
+        // guard this independent, short transaction; no network under lock.
+        Object writeFullReplyUsageRehearsal(KanataP7NativePrivateReply.Plan plan, FullReplyWrite writer) throws Exception {
+            if (closed || Thread.currentThread() != worker || plan == null || privateReplyPlan != plan || writer == null)
+                throw new IOException("P7_PRIVATE_REPLY_SESSION_REFUSED");
+            return executePinned(null,null,null,plan,writer);
+        }
+
         private Object executePinned(KanataP7NativeChatCommand.Request read, KanataP7NativeTurnWrite.Turn turn,
                                      BackupRead exporter, KanataP7NativePrivateReply.Plan replyPlan,
                                      FullReplyWrite fullWriter) throws Exception {

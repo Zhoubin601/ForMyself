@@ -15,8 +15,9 @@ export function parseCompletionUsage(usage) {
 /** One durable record per HTTP attempt, including fallback and truncation retry.
  * No provider error bodies, credentials, prompts or reasoning content in records/logs.
  * @param {()=>import('./completionTypes').CompletionRuntime} resolveRuntime
+ * @param {typeof fetch} [fetchProvider] - explicitly injected deterministic transport for disposable QA.
  */
-export function createDetailedCompletion(resolveRuntime) {
+export function createDetailedCompletion(resolveRuntime, fetchProvider = (input, init) => fetch(input, init)) {
   /** @param {Options} options */
   return async function completeChat(options) {
     const runtime = resolveRuntime()
@@ -60,7 +61,7 @@ export function createDetailedCompletion(resolveRuntime) {
         if (options.signal?.aborted) throw failure('ABORTED')
         const payload = { model: runtime.model, messages: options.messages, max_tokens: maxTokens, temperature: 0.8,
           ...(stream ? { stream: true, stream_options: { include_usage: true } } : { stream: false }) }
-        const response = await fetch(runtime.endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + runtime.apiKey }, body: JSON.stringify(payload), signal: controller.signal })
+        const response = await fetchProvider(runtime.endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + runtime.apiKey }, body: JSON.stringify(payload), signal: controller.signal })
         if (!response.ok) throw failure(response.status === 413 ? 'CONTEXT_LENGTH_EXCEEDED' : 'HTTP_' + response.status)
         if (stream && String(response.headers.get('content-type')).includes('text/event-stream')) {
           const reader = response.body?.getReader()

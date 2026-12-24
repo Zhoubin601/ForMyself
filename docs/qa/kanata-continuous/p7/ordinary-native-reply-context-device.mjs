@@ -6,6 +6,7 @@ import { readKanataSqliteReplyContext } from '../../../../src/application/kanata
 import { createKanataMessageRepository } from '../../../../src/features/chat/storage/sqlite/kanataMessageRepository.js'
 import { createKanataSqliteDomains } from '../../../../src/features/chat/storage/sqlite/kanataSqliteDomains.js'
 import { sha256Text } from '../../../../src/shared/crypto/sha256Text.js'
+import { splitKanataBubbles } from '../../../../src/features/chat/domain/kanataConversation.js'
 
 function call(op, fields = {}) {
   const reply = JSON.parse(window.P7ReplyContextFixture.invoke(JSON.stringify({ op, ...fields })))
@@ -16,7 +17,8 @@ function call(op, fields = {}) {
 async function run() {
   const scope = call('scope')
   const current = () => call('current')
-  const committing = scope.mode === 'commit'
+  const committing = scope.mode === 'commit' || scope.mode === 'commit-ui'
+  const ui = scope.mode === 'prepare-ui' || scope.mode === 'commit-ui'
   const operation = {
     async transaction(action) {
       current()
@@ -44,7 +46,7 @@ async function run() {
   // The exact M5 system prompt and source both came from the authenticated
   // fixture connection. Do not return prompt, body, names or any life content.
   const prompt = result.prompt.messages
-  if (!prompt[0]?.content.includes('本世界规则：')
+  if (!ui && (!prompt[0]?.content.includes('本世界规则：')
       || !prompt[0].content.includes('你自己的角色设定：')
       || !prompt[0].content.includes('可追溯的动态记忆')
       || !prompt[0].content.includes('原生验收许可设定')
@@ -54,18 +56,20 @@ async function run() {
       || !prompt.some(row => row.role === 'user' && row.content.includes('原生完整上下文专项来源'))
       || !result.provenance.memories.some(row => row.id === 'p7-context-memory')
       || !result.provenance.events.some(row => row.id === 'p7-context-event')
-      || !result.provenance.history.some(row => row.id === scope.sourceId && row.revision === scope.sourceRevision)) {
+      || !result.provenance.history.some(row => row.id === scope.sourceId && row.revision === scope.sourceRevision))) {
     throw Object.assign(new Error('P7_REPLY_CONTEXT_PROOF_MISMATCH'), { code: 'P7_REPLY_CONTEXT_PROOF_MISMATCH' })
   }
   current()
-  let replyId
+  let replyId, normalizedContent
   if (committing) {
+    const responseContent = ui ? scope.responseContent : '原生完整上下文合成回复'
+    if (ui) [normalizedContent] = splitKanataBubbles(responseContent,result.prompt.mode,1)
     const saved = await commitKanataSqlitePreparedReply({
       scope: { worldId: scope.worldId, conversationId: scope.conversationId },
       source: { id: scope.sourceId, revision: scope.sourceRevision, turnId: scope.turnId },
       conversationRevision: scope.conversationRevision, instanceId: scope.speakerId,
       expectedFingerprint: scope.expectedFingerprint, readCurrent, messages,
-      responseContent: '原生完整上下文合成回复', bubbleLimit: 1,
+      responseContent, bubbleLimit: 1,
       clock: () => scope.replyCreatedAt, id: () => scope.replySeed, assertOwner: current,
     })
     if (saved.sourceId !== scope.sourceId || saved.messageIds.length !== 1
@@ -77,6 +81,7 @@ async function run() {
     historyCount: result.provenance.history.length, promptCount: prompt.length,
     memoryCount: result.provenance.memories.length, eventCount: result.provenance.events.length,
     ...(committing && { replyId }),
+    ...(ui && (committing ? { normalizedContent } : { promptMessages: prompt })),
   })
 }
 

@@ -109,3 +109,47 @@ describe('native fixed synthetic reply UI', () => {
     } finally { view.unmount() }
   })
 })
+
+it('actual full-reply UI uses offline real provider pipeline, persists usage before reply and reads back', async () => {
+  const {webcrypto}=await import('node:crypto')
+  vi.stubGlobal('crypto',webcrypto)
+  const external=vi.fn(async()=>{throw Error('external network forbidden')})
+  vi.stubGlobal('fetch',external)
+  let committed=false,attemptId
+  const order=[]
+  mocked.chat.execute.mockImplementation(async({command})=>{
+    switch(command.type){
+    case 'listWorlds':return {state:'OK',data:{entries:[{id:'w',title:'world'}]}}
+    case 'listConversations':return {state:'OK',data:{worldId:'w',entries:[{id:'c',title:'chat'}]}}
+    case 'readConversation':return {state:'OK',data:{...scope,messages:committed?[{id:'reply',role:'assistant',text:'完整上下文离线模型回复'},...messages]:messages}}
+    case 'prepareFullReply':
+      order.push(command.type)
+      return {state:'OK',data:{...scope,sourceId:'source',ticket,messages:[{role:'system',content:'Synthetic context'},{role:'user',content:'Synthetic source'}]}}
+    case 'recordFullReplyAttempt': {
+      const attempt=JSON.parse(command.attemptJson)
+      order.push(attempt.status)
+      if(attempt.status==='pending')attemptId=attempt.id
+      else {
+        expect(attempt.id).toBe(attemptId)
+        expect(attempt.usage).toEqual({promptTokens:12,completionTokens:4,cacheHitTokens:null})
+      }
+      return {state:'OK',data:{...scope,attemptId:attempt.id,status:attempt.status}}
+    }
+    case 'commitFullReply':
+      order.push(command.type)
+      expect(command.responseContent).toBe('完整上下文离线模型回复')
+      committed=true
+      return receipt
+    default:throw Error('unexpected command')
+    }
+  })
+  const view=mount(NativeView)
+  try{
+    await openConversation(view)
+    await view.get(button('full-reply')).trigger('click')
+    await vi.waitFor(()=>expect(view.text()).toContain('完整上下文离线模型回复'))
+    expect(order).toEqual(['prepareFullReply','pending','succeeded','commitFullReply'])
+    expect(external).not.toHaveBeenCalled()
+    expect(view.get(button('full-reply')).attributes('disabled')).toBeDefined()
+  }finally{view.unmount();vi.unstubAllGlobals()}
+})

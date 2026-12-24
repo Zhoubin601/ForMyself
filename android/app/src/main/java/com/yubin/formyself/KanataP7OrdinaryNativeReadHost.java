@@ -36,6 +36,9 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     private KanataP7NativePrivateReply.Plan replyPlan;
     private String replyTicket;
     private long replyDeadline;
+    private KanataP7NativeReplyContextRehearsal.UiPrepared fullReply;
+    private KanataP7NativeProviderAttempt.Attempt pendingProvider,lastProvider;
+    private int providerAttempts;
 
     private final boolean migrated;
     private final long sqliteEpoch, writerEpoch;
@@ -155,6 +158,10 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                         if (request.kind() == KanataP7NativeChatCommand.Kind.PREPARE_SYNTHETIC_REPLY
                                 || request.kind() == KanataP7NativeChatCommand.Kind.COMMIT_SYNTHETIC_REPLY) {
                             value = executeSyntheticReply(request);
+                        } else if (request.kind() == KanataP7NativeChatCommand.Kind.PREPARE_FULL_REPLY
+                                || request.kind() == KanataP7NativeChatCommand.Kind.RECORD_FULL_REPLY_ATTEMPT
+                                || request.kind() == KanataP7NativeChatCommand.Kind.COMMIT_FULL_REPLY) {
+                            value = executeFullReply(request);
                         } else {
                             @SuppressWarnings("unchecked")
                             Map<String, Object> read = (Map<String, Object>) (rotatedSession != null ?
@@ -181,7 +188,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     private Map<String, Object> executeSyntheticReply(KanataP7NativeChatCommand.Request request) throws Exception {
         if (!workerCurrent() || rotatedSession == null) throw new IllegalStateException("P7_PRIVATE_REPLY_SESSION_REFUSED");
         if (request.kind() == KanataP7NativeChatCommand.Kind.PREPARE_SYNTHETIC_REPLY) {
-            if (replyPlan != null || replyTicket != null) throw new IllegalStateException("P7_PRIVATE_REPLY_ALREADY_PREPARED");
+            if (replyPlan != null || replyTicket != null || fullReply != null) throw new IllegalStateException("P7_PRIVATE_REPLY_ALREADY_PREPARED");
             replyPlan = rotatedSession.preparePrivateReply(request.worldId(),request.conversationId(),request.text());
             if (!workerCurrent() || !request.text().equals(replyPlan.source()))
                 throw new IllegalStateException("P7_PRIVATE_REPLY_SESSION_REFUSED");
@@ -191,7 +198,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                     "sourceId",replyPlan.source(),"ticket",replyTicket));
         }
         if (request.kind() != KanataP7NativeChatCommand.Kind.COMMIT_SYNTHETIC_REPLY || replyPlan == null
-                || replyTicket == null || !replyTicket.equals(request.text())
+                || fullReply != null || replyTicket == null || !replyTicket.equals(request.text())
                 || !replyPlan.world().equals(request.worldId()) || !replyPlan.conversation().equals(request.conversationId())
                 || android.os.SystemClock.elapsedRealtime() >= replyDeadline)
             throw new IllegalStateException("P7_PRIVATE_REPLY_SESSION_REFUSED");
@@ -201,6 +208,48 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
         if (!workerCurrent() || !plan.source().equals(receipt.sourceId())) throw new IllegalStateException("P7_PRIVATE_REPLY_SESSION_REFUSED");
         return Map.of("state","OK","data",Map.of("worldId",plan.world(),"conversationId",plan.conversation(),
                 "sourceId",receipt.sourceId(),"messageId",receipt.messageId()));
+    }
+
+    private Map<String,Object> executeFullReply(KanataP7NativeChatCommand.Request request)throws Exception{
+        if(!workerCurrent()||rotatedSession==null)throw new IllegalStateException("P7_FULL_REPLY_REFUSED");
+        if(request.kind()==KanataP7NativeChatCommand.Kind.PREPARE_FULL_REPLY){
+            if(replyPlan!=null||replyTicket!=null||fullReply!=null)throw new IllegalStateException("P7_FULL_REPLY_REFUSED");
+            fullReply=KanataP7NativeReplyContextRehearsal.prepareUi(context,testAssets,rotatedSession,
+                    request.worldId(),request.conversationId(),request.text());
+            if(!workerCurrent()||!request.text().equals(fullReply.plan().source()))throw new IllegalStateException("P7_FULL_REPLY_REFUSED");
+            replyTicket=java.util.UUID.randomUUID().toString();
+            replyDeadline=Math.min(commandDeadline,android.os.SystemClock.elapsedRealtime()+150_000L);
+            return Map.of("state","OK","data",Map.of("worldId",fullReply.plan().world(),"conversationId",fullReply.plan().conversation(),
+                    "sourceId",fullReply.plan().source(),"ticket",replyTicket,"messages",fullReply.proof().promptMessages()));
+        }
+        if(fullReply==null||replyTicket==null||!replyTicket.equals(request.text())||replyPlan!=null
+                ||!fullReply.plan().world().equals(request.worldId())||!fullReply.plan().conversation().equals(request.conversationId())
+                ||android.os.SystemClock.elapsedRealtime()>=replyDeadline)throw new IllegalStateException("P7_FULL_REPLY_REFUSED");
+        if(request.kind()==KanataP7NativeChatCommand.Kind.RECORD_FULL_REPLY_ATTEMPT){
+            var attempt=KanataP7NativeProviderAttempt.parse(request.payload());
+            boolean beginning="pending".equals(attempt.status());
+            if(beginning){
+                if(pendingProvider!=null||providerAttempts>=2||(lastProvider!=null&&!"failed".equals(lastProvider.status())))
+                    throw new IllegalStateException("P7_PROVIDER_ATTEMPT_REFUSED");
+                KanataP7NativeReplyContextRehearsal.recordUiUsage(context,testAssets,rotatedSession,fullReply,null,attempt);
+                pendingProvider=attempt;providerAttempts++;
+            }else{
+                if(pendingProvider==null||!pendingProvider.sameRequest(attempt))throw new IllegalStateException("P7_PROVIDER_ATTEMPT_REFUSED");
+                KanataP7NativeReplyContextRehearsal.recordUiUsage(context,testAssets,rotatedSession,fullReply,pendingProvider,attempt);
+                pendingProvider=null;lastProvider=attempt;
+            }
+            if(!workerCurrent())throw new IllegalStateException("P7_FULL_REPLY_REFUSED");
+            return Map.of("state","OK","data",Map.of("worldId",request.worldId(),"conversationId",request.conversationId(),
+                    "attemptId",attempt.id(),"status",attempt.status()));
+        }
+        if(request.kind()!=KanataP7NativeChatCommand.Kind.COMMIT_FULL_REPLY||pendingProvider!=null||lastProvider==null
+                ||!"succeeded".equals(lastProvider.status()))throw new IllegalStateException("P7_FULL_REPLY_REFUSED");
+        var prepared=fullReply;
+        fullReply=null;replyTicket=null;replyDeadline=0;lastProvider=null;providerAttempts=0;
+        var receipt=KanataP7NativeReplyContextRehearsal.commitUi(context,testAssets,rotatedSession,prepared,request.payload());
+        if(!workerCurrent()||receipt.replyId()==null)throw new IllegalStateException("P7_FULL_REPLY_REFUSED");
+        return Map.of("state","OK","data",Map.of("worldId",prepared.plan().world(),"conversationId",prepared.plan().conversation(),
+                "sourceId",prepared.plan().source(),"messageId",receipt.replyId()));
     }
 
     /** Renderer-shaped entry for disposable Android rehearsal. The dialog owns
@@ -288,6 +337,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
 
     private void releaseWorkerSession() {
         replyPlan = null; replyTicket = null; replyDeadline = 0;
+        fullReply=null;pendingProvider=null;lastProvider=null;providerAttempts=0;
         var rotatedPrevious = rotatedSession; rotatedSession = null;
         if (rotatedPrevious != null) {
             try { rotatedPrevious.close(); } catch (RuntimeException refused) { closeFailed.set(true); }
