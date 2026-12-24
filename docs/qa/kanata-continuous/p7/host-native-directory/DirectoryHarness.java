@@ -14,16 +14,18 @@ final class DirectoryHarness {
     }
     public static void main(String[] args){
         try{
-            var request=new KanataP7NativeDirectoryEdit.Request(KanataP7NativeDirectoryEdit.Kind.valueOf(args[0]),args[1],
-                    args[2].equals("-")?null:args[2],Long.parseLong(args[3]),args[4]);
-            var result=KanataP7NativeDirectoryEdit.rename(new KanataP7NativeDirectoryEdit.Transaction(){
+            var tx=new KanataP7NativeDirectoryEdit.Transaction(){
                 public Map<String,Object> one(KanataP7NativeDirectoryEdit.Statement s,Object...p)throws Exception{
                     String answer=call("Q",s,p);if(answer.equals("N"))return null;
                     String[] parts=answer.split("\t",-1);var row=new HashMap<String,Object>();
                     for(int i=1;i<parts.length;i+=2)row.put(parts[i],dec(parts[i+1]));return row;
                 }
                 public int execute(KanataP7NativeDirectoryEdit.Statement s,Object...p)throws Exception{return Integer.parseInt(call("W",s,p));}
-            },()->{System.out.println("G");System.out.flush();if(!"Y".equals(in.readLine()))throw new IOException("revoked");},request);
+            };
+            KanataP7NativeDirectoryEdit.Guard guard=()->{System.out.println("G");System.out.flush();if(!"Y".equals(in.readLine()))throw new IOException("revoked");};
+            var result=args[0].equals("CREATE")?KanataP7NativeDirectoryEdit.createWorld(tx,guard,args[1],args[2],args[4],"UTC",Long.parseLong(args[3])):
+                KanataP7NativeDirectoryEdit.rename(tx,guard,new KanataP7NativeDirectoryEdit.Request(KanataP7NativeDirectoryEdit.Kind.valueOf(args[0]),args[1],
+                    args[2].equals("-")?null:args[2],Long.parseLong(args[3]),args[4]));
             System.out.println("OK\t"+result.revision());
         }catch(Exception refused){System.out.println("REFUSED");}
     }

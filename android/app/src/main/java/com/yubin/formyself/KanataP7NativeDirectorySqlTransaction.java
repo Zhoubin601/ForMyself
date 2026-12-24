@@ -32,7 +32,8 @@ final class KanataP7NativeDirectorySqlTransaction {
             @Override public Map<String,Object> one(KanataP7NativeDirectoryEdit.Statement s,Object... args)throws Exception{
                 try(var rows=db.rawQuery(checked(s,false,args),args)){
                     if(!rows.moveToFirst())return null;
-                    var entry=Map.<String,Object>of("id",rows.getString(0),"title",rows.getString(1),"revision",rows.getLong(2));
+                    var entry=s==KanataP7NativeDirectoryEdit.Statement.OWNER_READ?Map.<String,Object>of("user_id",rows.getString(0)):
+                            Map.<String,Object>of("id",rows.getString(0),"title",rows.getString(1),"revision",rows.getLong(2));
                     if(rows.moveToNext())throw denied();
                     return entry;
                 }
@@ -48,6 +49,16 @@ final class KanataP7NativeDirectorySqlTransaction {
                 }
             }
         };
+    }
+    // Prepared native entry point. No command registration or production authority
+    // is granted by this method. Caller still owns the pinned transaction.
+    static Map<String,Object> createWorld(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,
+            String title)throws Exception{
+        String zone=java.util.TimeZone.getDefault().getID();
+        if(!java.util.Arrays.asList(java.util.TimeZone.getAvailableIDs()).contains(zone))zone="UTC";
+        var entry=KanataP7NativeDirectoryEdit.createWorld(bind(db,catalog),guard::check,
+                java.util.UUID.randomUUID().toString(),java.util.UUID.randomUUID().toString(),title,zone,System.currentTimeMillis());
+        return Map.of("state","OK","data",Map.of("worldId",entry.id(),"title",entry.title(),"revision",entry.revision()));
     }
     static Map<String,Object> execute(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,
             KanataP7NativeChatCommand.Request command)throws Exception{

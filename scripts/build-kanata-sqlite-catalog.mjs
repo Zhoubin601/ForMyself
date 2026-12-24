@@ -85,6 +85,8 @@ add('write', 'business', [
   "UPDATE worlds SET name=?,revision=revision+1 WHERE id=? AND revision=? AND coalesce(archived,0)=0",
   "UPDATE conversations SET title=?,revision=revision+1 WHERE world_id=? AND id=? AND revision=? AND type IN ('private','group') AND EXISTS (SELECT 1 FROM worlds w WHERE w.id=conversations.world_id AND coalesce(w.archived,0)=0)"
 ])
+// Native creation verifies the registered world, identity and user participant.
+add('query', 'business', ["SELECT w.id,w.name AS title,w.revision FROM worlds w JOIN world_identities i ON i.world_id=w.id AND i.id=w.identity_id JOIN participants p ON p.world_id=w.id AND p.id=i.id AND p.identity_id=i.id AND p.kind='user' AND p.instance_id IS NULL JOIN entity_ids ew ON ew.id=w.id AND ew.table_name='worlds' JOIN entity_ids ei ON ei.id=i.id AND ei.table_name='world_identities' WHERE w.id=? AND i.id=? AND i.user_id=? AND w.name=? AND w.time_zone=? AND w.created_at=? AND w.last_simulated_at=w.created_at AND w.rules='' AND w.revision=1 AND w.autonomy_enabled=0 AND w.proactive_enabled=0 AND w.notifications_enabled=0 AND w.default_chat_mode='daily' AND w.archived=0 AND w.extensions_json='{}' AND i.display_name='旅人' AND i.background='' AND i.revision=1 AND i.extensions_json='{}'"])
 add('write', 'business', [...replyProofWrites,...messageSnapshotWrites])
 add('query', 'business', [...Object.values(messageQueries), ...Object.values(conversationQueries), ...Object.values(dependentQueries),
   ...Object.values(deferredReplyQueries), ...historyArchiveQueries])

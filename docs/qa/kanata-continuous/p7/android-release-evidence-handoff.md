@@ -226,3 +226,9 @@
 
 - 固定 `15e1c4b3e0a998a61e8169601be5bfce0d03c4d1` 的 [普通 Android 验收矩阵](https://github.com/Zhoubin601/ForMyself/actions/runs/51672800568) **432/432**（首次目标 65、首次回退 65、恢复目标 82、恢复回退 78、已有旧数据 142）。四个有数据分片实际 SAF 选档和再次认证、独立冷进程读回、已有密码修改/删除与冷重开均通过；[Quality](https://github.com/Zhoubin601/ForMyself/actions/runs/51672800549) 六个适用作业全部通过。仅签名一次性普通验收包，不是 release 签核。
 - `4b3441936e77e08c581dc641089da67c17c5a766` [Quality Android](https://github.com/Zhoubin601/ForMyself/actions/runs/51677055543/job/159743076435) 的新目录事务 host 回归通过，APK 编译通过；旧 P6 普通 UI 在聊天首次初始化等待 120s 超时，未得出产品根因，保留原始失败，不算整组成功。后续新增世界/会话改名通过已有原生 Auth/worker、固定 SQL 和修订 CAS 接入签名验收界面，实际 Android 冷读回尚待本轮执行，不开放正式发行权限。
+
+
+## 2026-12-25 07:15 CST：改名复验启动参数修正及新建世界事务
+
+- 固定 `0cb91128f2f9dc76d2bd91b21ed1a1165b285a3a` [首次回退](https://github.com/Zhoubin601/ForMyself/actions/runs/51681011610/job/159756181083) 65/65、[恢复回退](https://github.com/Zhoubin601/ForMyself/actions/runs/51681011610/job/159756181206) 78/78 完成此前用例，新增改名专项启动前 adb / Activity Manager 返回 `Invalid userId -2`；未执行改名断言。新增脚本初始传入三个空 `-e` 参数，而 adb shell 拼接参数会丢失空字符串，改为明确非空占位（冷进程仍必须核对首轮真实修订和消息 ID）。保留原失败和复验标准。当前 [Quality Android](https://github.com/Zhoubin601/ForMyself/actions/runs/51681011641/job/159756181273) 与 API24/25、Web 通过，上轮普通 UI 超时未复现；上轮 API33 系统选档回调超时另保留。
+- 新建空白世界复用既有 M6 SQL 插入和 schema 触发器，所有者只从现有数据库 dataset_metadata 获取；原生生成世界与身份 UUID，核对默认字段、身份、用户 participant 和全局实体注册。实际完整 SQLite schema host 复验通过（正确写入、重复 ID、身份写入故障、提交前撤销、读回故障时回滚，既有消息/会话不变）。目前事务适配器尚未接入新建业务界面；不新增 release 授权，不改正式 P7 NO-GO。

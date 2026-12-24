@@ -10,7 +10,11 @@ final class KanataP7NativeDirectoryEdit {
         WORLD_READ("SELECT id,name AS title,revision FROM worlds WHERE id=? AND coalesce(archived,0)=0", false, 1),
         CONVERSATION_READ("SELECT c.id,c.title,c.revision FROM conversations c JOIN worlds w ON w.id=c.world_id WHERE c.world_id=? AND c.id=? AND coalesce(w.archived,0)=0 AND c.type IN ('private','group')", false, 2),
         WORLD_RENAME("UPDATE worlds SET name=?,revision=revision+1 WHERE id=? AND revision=? AND coalesce(archived,0)=0", true, 3),
-        CONVERSATION_RENAME("UPDATE conversations SET title=?,revision=revision+1 WHERE world_id=? AND id=? AND revision=? AND type IN ('private','group') AND EXISTS (SELECT 1 FROM worlds w WHERE w.id=conversations.world_id AND coalesce(w.archived,0)=0)", true, 4);
+        CONVERSATION_RENAME("UPDATE conversations SET title=?,revision=revision+1 WHERE world_id=? AND id=? AND revision=? AND type IN ('private','group') AND EXISTS (SELECT 1 FROM worlds w WHERE w.id=conversations.world_id AND coalesce(w.archived,0)=0)", true, 4),
+        OWNER_READ("SELECT user_id FROM dataset_metadata WHERE singleton=1", false, 0),
+        WORLD_INSERT("INSERT INTO worlds(id,name,rules,revision,time_zone,created_at,last_simulated_at,autonomy_enabled,proactive_enabled,notifications_enabled,default_chat_mode,archived,identity_id,extensions_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", true, 14),
+        IDENTITY_INSERT("INSERT INTO world_identities(world_id,id,user_id,display_name,background,revision,extensions_json) VALUES(?,?,?,?,?,?,?)", true, 7),
+        CREATED_WORLD_READ("SELECT w.id,w.name AS title,w.revision FROM worlds w JOIN world_identities i ON i.world_id=w.id AND i.id=w.identity_id JOIN participants p ON p.world_id=w.id AND p.id=i.id AND p.identity_id=i.id AND p.kind='user' AND p.instance_id IS NULL JOIN entity_ids ew ON ew.id=w.id AND ew.table_name='worlds' JOIN entity_ids ei ON ei.id=i.id AND ei.table_name='world_identities' WHERE w.id=? AND i.id=? AND i.user_id=? AND w.name=? AND w.time_zone=? AND w.created_at=? AND w.last_simulated_at=w.created_at AND w.rules='' AND w.revision=1 AND w.autonomy_enabled=0 AND w.proactive_enabled=0 AND w.notifications_enabled=0 AND w.default_chat_mode='daily' AND w.archived=0 AND w.extensions_json='{}' AND i.display_name='旅人' AND i.background='' AND i.revision=1 AND i.extensions_json='{}'", false, 6);
         final String sql; final boolean write; final int arity;
         Statement(String sql, boolean write, int arity) { this.sql=sql; this.write=write; this.arity=arity; }
     }
@@ -45,6 +49,32 @@ final class KanataP7NativeDirectoryEdit {
         guard.check();var entry=read(tx,kind,world,conversation);
         require(entry.title.length()<=512);
         guard.check();return entry;
+    }
+    // Reuses the exact world/identity repository INSERTs and schema-owned
+    // entity and participant triggers. IDs and time come from native code, not JS.
+    // This routine never inserts dataset_metadata or copies another world's data.
+    static Entry createWorld(Transaction tx,Guard guard,String world,String identity,String title,String zone,long now)throws Exception{
+        require(tx!=null&&guard!=null&&world!=null&&identity!=null&&!world.equals(identity)
+                &&world.matches("[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}")
+                &&identity.matches("[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}"));
+        title=token(title,200);zone=token(zone,128);
+        require(!edgeSpace(title.codePointAt(0))&&!edgeSpace(title.codePointBefore(title.length()))
+                &&title.codePoints().noneMatch(Character::isISOControl)
+                &&java.util.Arrays.asList(java.util.TimeZone.getAvailableIDs()).contains(zone)
+                &&now>=0&&now<=9007199254740991L);
+        guard.check();
+        var owner=tx.one(Statement.OWNER_READ);
+        require(owner!=null&&owner.get("user_id") instanceof String);
+        String user=(String)owner.get("user_id");
+        require(user.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,199}"));
+        guard.check();
+        require(tx.execute(Statement.WORLD_INSERT,world,title,"",1L,zone,now,now,0L,0L,0L,"daily",0L,identity,"{}")==1);
+        guard.check();
+        require(tx.execute(Statement.IDENTITY_INSERT,world,identity,user,"旅人","",1L,"{}")==1);
+        guard.check();
+        var result=tx.one(Statement.CREATED_WORLD_READ,world,identity,user,title,zone,now);
+        require(result!=null&&world.equals(result.get("id"))&&title.equals(result.get("title"))&&Long.valueOf(1).equals(result.get("revision")));
+        guard.check();return new Entry(world,title,1);
     }
     static Entry rename(Transaction tx,Guard guard,Request request)throws Exception{
         require(tx!=null&&guard!=null&&request!=null&&request.kind!=null);

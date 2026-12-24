@@ -363,9 +363,11 @@ run_fresh_rotated_ui_and_backup() {
         previous_pid="$manage_pid"
     done
     directory_db="$repeat_export_selected_hash"
-    directory_wr=""
-    directory_cr=""
-    directory_message=""
+    directory_wr="0"
+    directory_cr="0"
+    directory_message="none"
+    # ADB shell joins arguments, so an empty -e value would consume the next flag.
+    # The initial phase ignores these nonempty sentinels; cold requires the real receipts.
     for directory_cold in false true; do
         adb shell am force-stop "$app.test"
         adb shell am force-stop "$app"
