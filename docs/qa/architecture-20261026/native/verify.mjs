@@ -455,9 +455,10 @@ try {
   await recordChatRoute(page, 'uncommitted-recovered')
   await checkpoint('Uncommitted rollback checked')
   await loadRuntime(page)
-  await evaluate(page,`const entry=await import(document.querySelector('script[type=module]').src);
+  await evaluate(page,`const entry=await import('/assets/'+${JSON.stringify(restoreStateProbeAsset)});
     const resolveJournal=${resolveRestoreJournal.toString()};
-    const journal=resolveJournal(entry);
+    if(!Object.hasOwn(entry,'restoreJournal'))throw Error('Missing named QA restore journal');
+    const journal=resolveJournal({restoreJournal:entry.restoreJournal});
     if(await journal.inspect())throw Error('Previous recovery journal was not cleared before the next scenario');
     const target=window.__qaRuntime.createFullBackupSnapshot();target.data.weight=[{id:'native-committed',date:'2026-10-26',weight:61}];
     const info=window.__qaCommittedDiagnostics={participants:[],error:null};

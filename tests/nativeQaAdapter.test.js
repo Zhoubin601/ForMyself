@@ -151,3 +151,17 @@ test('verify.mjs 使用确定性 QA adapter 且消除虚假 chatSendReply 与盲
   assert.match(verifySource, /verifyKanataPreservedData/)
   assert.doesNotMatch(verifySource, /results\.chatSendReply\s*=\s*true/)
 })
+
+
+test('committed restore injection resolves the exact named journal, never an ambiguous minified app entry',()=>{
+  const legacy={inspect(){},commit(){},prepare(){},clear(){}}
+  const rotation={inspect(){},commit(){},prepare(){},clear(){}}
+  assert.throws(()=>resolveRestoreJournal({a:legacy,b:rotation}),/Ambiguous actual journal/)
+  assert.equal(resolveRestoreJournal({restoreJournal:legacy,b:rotation}),legacy)
+  const probe=readFileSync(resolve(process.cwd(),'src/platform/storage/restoreStateQaProbe.js'),'utf8')
+  assert.match(probe,/import \{ restoreJournal \} from '\.\/restoreJournal\.js'/)
+  assert.match(probe,/export \{[\s\S]*restoreJournal,/)
+  const verifySource=readFileSync(resolve(process.cwd(),'docs/qa/architecture-20261026/native/verify.mjs'),'utf8')
+  assert.match(verifySource,/Object\.hasOwn\(entry,'restoreJournal'\)/)
+  assert.match(verifySource,/resolveJournal\(\{restoreJournal:entry\.restoreJournal\}\)/)
+})

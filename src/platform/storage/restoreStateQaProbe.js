@@ -3,6 +3,7 @@
  * Loaded dynamically ONLY when the isolated Kanata M6 restore bridge is registered (`com.yubin.formyself.m2qa`).
  */
 import { restoreState } from './restoreState.js'
+import { restoreJournal } from './restoreJournal.js'
 import { writerAdmission } from './writerAdmission.js'
 import {
   probeMasterPasswordRotation,
@@ -131,6 +132,7 @@ if (typeof globalThis !== 'undefined') {
 
 export {
   restoreState,
+  restoreJournal,
   writerAdmission,
   ROTATION_TX_STATE,
   probeMasterPasswordRotation,
