@@ -57,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [fresh, legacy]
+        suite: [fresh, fresh-rollback, legacy]
     steps:
       - uses: actions/checkout@v4
         with:

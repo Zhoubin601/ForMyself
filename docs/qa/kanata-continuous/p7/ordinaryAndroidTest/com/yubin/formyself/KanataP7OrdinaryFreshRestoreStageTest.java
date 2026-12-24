@@ -167,7 +167,9 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
                 assertThrows(Exception.class,()->KanataDurableTxControl.advanceFreshRestoreRehearsal(context,assets,master,se,we,()->true,
                         expectedHead,stage,KanataDurableTxControl.FreshRestorePhase.FINALIZE,null));
                 assertThrows(Exception.class,()->KanataDurableTxControl.advanceFreshRestoreRehearsal(context,assets,master,se,we,()->true,
-                        expectedHead,stage,KanataDurableTxControl.FreshRestorePhase.DECIDE_PREVIOUS,null));
+                        expectedHead,stage,"target".equals(args.getString("p7FreshRestoreDirection"))?
+                                KanataDurableTxControl.FreshRestorePhase.DECIDE_PREVIOUS:
+                                KanataDurableTxControl.FreshRestorePhase.DECIDE_TARGET,null));
             }
             assertEquals(expectedHead,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
             result=KanataDurableTxControl.advanceFreshRestoreRehearsal(context,assets,master,se,we,()->true,expectedHead,stage,phase,reader);
@@ -229,6 +231,10 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
         assertEquals("P7_ORDINARY_FIRSTGEN_RESTORE_FINALIZED_VETO",before.reasonCode);
         assertEquals(expectedHead,before.headRecord.recordDigest);
         assertEquals(args.getString("p7FreshRestoreSelected"),before.headRecord.activeGenerationId);
+        String direction=args.getString("p7FreshRestoreDirection");
+        assertTrue(java.util.List.of("target","previous").contains(direction));
+        assertEquals(direction,before.headRecord.decisionDirection);
+        boolean target="target".equals(direction);
         var source=KanataDurableTxControl.generationDbFile(root,args.getString("p7FreshRestoreOriginalGen"));
         String sourceHash=KanataDurableTxControl.sha256FileHex(source);
         assertEquals(args.getString("p7FreshRestoreOriginalHash"),sourceHash);
@@ -264,7 +270,9 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
                     context,assets,master,se,we,()->true,expectedHead,stage,read)).get("messages");
             assertEquals(1L,rows.stream().filter(r->id.equals(r.get("id"))&&message.equals(r.get("text"))).count());
             assertTrue(rows.stream().anyMatch(r->args.getString("p7FreshSyntheticUiSourceId").equals(r.get("id"))));
-            assertFalse(rows.stream().anyMatch(r->args.getString("p7FreshFullSourceId").equals(r.get("id"))));
+            assertTrue(rows.stream().anyMatch(r->args.getString("p7FreshSyntheticUiReplyId").equals(r.get("id"))));
+            assertEquals(!target, rows.stream().anyMatch(r->args.getString("p7FreshFullSourceId").equals(r.get("id"))));
+            assertEquals(!target, rows.stream().anyMatch(r->args.getString("p7FreshFullReplyId").equals(r.get("id"))));
             assertNull(KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,master,se,we,()->true));
         }finally{java.util.Arrays.fill(master,'\0');java.util.Arrays.fill(wrong,'\0');}
         var after=KanataDurableTxControl.probe(context,root,null,null);
@@ -277,6 +285,7 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
         marker.putString("ordinaryFreshRestoreResumePid",String.valueOf(Process.myPid()));
         marker.putString("ordinaryFreshRestoreResumeMessage",id);
         marker.putString("ordinaryFreshRestoreResumeCold",String.valueOf(cold));
+        marker.putString("ordinaryFreshRestoreResumeDirection",direction);
         instr.sendStatus(0,marker);
     }
 

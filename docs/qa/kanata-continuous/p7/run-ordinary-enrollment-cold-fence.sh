@@ -5,7 +5,7 @@ set -euo pipefail
 # within their own dedicated disposable emulator. Default remains all cases.
 suite="${1:-all}"
 [[ "$#" -le 1 ]]
-case "$suite" in all|fresh|legacy) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
+case "$suite" in all|fresh|fresh-rollback|legacy) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
 
 results="$PWD/p7-ordinary-fence-results"
 mkdir -p "$results"
@@ -62,7 +62,12 @@ cold="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFenceColdPid=\([0-9][0-9]*\)$
 
 # Existing no-HEAD results remain in the log directory. Start each independent
 # publication fixture from a cleared disposable emulator, never a user's device.
-for scenario in normal pre-head-interrupt; do
+case "$suite" in
+    fresh) fresh_scenarios=(normal pre-head-interrupt) ;;
+    fresh-rollback) fresh_scenarios=(pre-head-rollback) ;;
+    all) fresh_scenarios=(normal pre-head-interrupt pre-head-rollback) ;;
+esac
+for scenario in "${fresh_scenarios[@]}"; do
     adb shell am force-stop "$app.test"
     adb shell am force-stop "$app"
     adb shell pm clear "$app" | tr -d '\r' | grep -Fxq Success
@@ -83,7 +88,7 @@ for scenario in normal pre-head-interrupt; do
     run_case ordinaryPublicationRehearsalColdReadback "$results/publish-$scenario-cold.txt"
     cold_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: $cold_marker=\\([0-9][0-9]*\\)$/\\1/p" "$results/publish-$scenario-cold.txt")"
     [[ "$cold_pid" =~ ^[1-9][0-9]*$ && "$cold_pid" != "$publish_pid" ]]
-    if [[ "$scenario" == pre-head-interrupt ]]; then
+    if [[ "$scenario" != normal ]]; then
         grep -Fxq "INSTRUMENTATION_STATUS: ordinaryPublicationAuthenticatedResumeVetoPid=$cold_pid" "$results/publish-$scenario-cold.txt"
         adb shell am force-stop "$app.test"
         adb shell am force-stop "$app"
@@ -244,11 +249,17 @@ for scenario in normal pre-head-interrupt; do
         done
         fresh_decision_head="$fresh_stage_head"
         fresh_selected=""
-        for fresh_phase in PREPARE DECIDE_TARGET VERIFY FINALIZE READ_FINALIZED; do
+        fresh_direction=target
+        fresh_decision_phase=DECIDE_TARGET
+        if [[ "$scenario" == pre-head-rollback ]]; then
+            fresh_direction=previous
+            fresh_decision_phase=DECIDE_PREVIOUS
+        fi
+        for fresh_phase in PREPARE "$fresh_decision_phase" VERIFY FINALIZE READ_FINALIZED; do
             adb shell am force-stop "$app.test"
             adb shell am force-stop "$app"
             log="$results/publish-$scenario-fresh-restore-$fresh_phase.txt"
-            klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoreDecisionAndColdReadback "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRestorePhase "$fresh_phase" -e p7FreshRestoreDirection target -e p7FreshRestoreExpectedHead "$fresh_decision_head" -e p7FreshRestoreStageDigest "$fresh_stage_digest" -e p7FreshRestoreOriginalGen "$fresh_original" -e p7FreshRestoreOriginalHash "$fresh_original_hash" -e p7FreshFullSourceId "$fresh_full_source" -e p7FreshFullReplyId "$fresh_full_reply" -e p7FreshSyntheticUiSourceId "$fresh_synthetic_source" -e p7FreshSyntheticUiReplyId "$fresh_synthetic_reply"
+            klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoreDecisionAndColdReadback "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRestorePhase "$fresh_phase" -e p7FreshRestoreDirection "$fresh_direction" -e p7FreshRestoreExpectedHead "$fresh_decision_head" -e p7FreshRestoreStageDigest "$fresh_stage_digest" -e p7FreshRestoreOriginalGen "$fresh_original" -e p7FreshRestoreOriginalHash "$fresh_original_hash" -e p7FreshFullSourceId "$fresh_full_source" -e p7FreshFullReplyId "$fresh_full_reply" -e p7FreshSyntheticUiSourceId "$fresh_synthetic_source" -e p7FreshSyntheticUiReplyId "$fresh_synthetic_reply"
             decision_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreDecisionPid=\([0-9][0-9]*\)$/\1/p' "$log")"
             decision_head="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreDecisionHead=\([0-9a-f]*\)$/\1/p' "$log")"
             selected="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreDecisionActive=\(gen-[0-9a-f-]*\)$/\1/p' "$log")"
@@ -256,7 +267,7 @@ for scenario in normal pre-head-interrupt; do
             grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRestoreDecisionPhase=$fresh_phase" "$log"
             if [[ "$fresh_phase" == PREPARE ]]; then
                 [[ "$selected" == "$fresh_original" && "$decision_head" != "$fresh_decision_head" ]]
-            elif [[ "$fresh_phase" == DECIDE_TARGET ]]; then
+            elif [[ "$fresh_phase" == "$fresh_decision_phase" ]]; then
                 [[ "$selected" != "$fresh_original" && "$decision_head" != "$fresh_decision_head" ]]
                 fresh_selected="$selected"
             else
@@ -271,11 +282,12 @@ for scenario in normal pre-head-interrupt; do
             adb shell am force-stop "$app.test"
             adb shell am force-stop "$app"
             log="$results/publish-$scenario-fresh-restore-resume-$cold.txt"
-            klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoreWriteAndIndependentReadback "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRestoreCold "$cold" -e p7FreshRestoreExpectedHead "$fresh_decision_head" -e p7FreshRestoreStageDigest "$fresh_stage_digest" -e p7FreshRestoreSelected "$fresh_selected" -e p7FreshRestoreOriginalGen "$fresh_original" -e p7FreshRestoreOriginalHash "$fresh_original_hash" -e p7FreshFullSourceId "$fresh_full_source" -e p7FreshSyntheticUiSourceId "$fresh_synthetic_source" -e p7FreshRestoreMessageId "${fresh_resumed_message:-none}"
+            klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoreWriteAndIndependentReadback "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRestoreCold "$cold" -e p7FreshRestoreDirection "$fresh_direction" -e p7FreshRestoreExpectedHead "$fresh_decision_head" -e p7FreshRestoreStageDigest "$fresh_stage_digest" -e p7FreshRestoreSelected "$fresh_selected" -e p7FreshRestoreOriginalGen "$fresh_original" -e p7FreshRestoreOriginalHash "$fresh_original_hash" -e p7FreshFullSourceId "$fresh_full_source" -e p7FreshFullReplyId "$fresh_full_reply" -e p7FreshSyntheticUiSourceId "$fresh_synthetic_source" -e p7FreshSyntheticUiReplyId "$fresh_synthetic_reply" -e p7FreshRestoreMessageId "${fresh_resumed_message:-none}"
             resume_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreResumePid=\([0-9][0-9]*\)$/\1/p' "$log")"
             resume_msg="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreResumeMessage=\([0-9a-f-]*\)$/\1/p' "$log")"
             [[ "$resume_pid" =~ ^[1-9][0-9]*$ && "$resume_pid" != "$previous_pid" && "$resume_msg" =~ ^[0-9a-f-]{36}$ ]]
             grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRestoreResumeCold=$cold" "$log"
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRestoreResumeDirection=$fresh_direction" "$log"
             if [[ "$cold" == true ]]; then [[ "$resume_msg" == "$fresh_resumed_message" ]]; else fresh_resumed_message="$resume_msg"; fi
             previous_pid="$resume_pid"
         done
@@ -283,8 +295,8 @@ for scenario in normal pre-head-interrupt; do
 done
 
 fi
-if [[ "$suite" == fresh ]]; then
-    echo "P7_CI_FRESH_SUITE_COMPLETE"
+if [[ "$suite" == fresh || "$suite" == fresh-rollback ]]; then
+    echo "P7_CI_FRESH_SUITE_COMPLETE suite=$suite"
     exit 0
 fi
 
