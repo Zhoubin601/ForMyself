@@ -1910,23 +1910,48 @@ public class KanataP7CapacityOpenUiTest {
                     .find(b => b.textContent.trim() === '初始化并进入' && visible(b) && !b.disabled);
                 return Boolean(input && visible(input) && !input.disabled && submit);
                 """);
-            awaitAction(scenario, "initial auth submit", """
-                if (!performance.getEntriesByName('kanata:p7:boot:p7-fresh', 'mark').length
-                    || performance.getEntriesByName('kanata:p7:boot:blocked', 'mark').length) return false;
-                const input = document.querySelector('input[type=password][placeholder="输入主密码"]');
-                const submit = [...document.querySelectorAll('button.lock-btn')]
-                    .find(b => b.textContent.trim() === '初始化并进入' && visible(b) && !b.disabled);
-                if (!input || !visible(input) || input.disabled || !submit) return false;
-                input.value = '%s';
-                input.dispatchEvent(new Event('input', {bubbles: true}));
-                submit.click();
-                return true;
-                """.formatted(password));
-            // Wait for the WebView to answer a read-only readiness check before issuing the single navigation tap.
-            awaitReadiness(scenario, "home navigation ready", """
-                const menu = document.querySelector('button[aria-label="打开导航菜单"]');
-                return Boolean(menu && visible(menu) && !menu.disabled);
-                """);
+            UiActionCallbackTimeout initialAuthCallbackLost = null;
+            try {
+                awaitAction(scenario, "initial auth submit", """
+                    if (!performance.getEntriesByName('kanata:p7:boot:p7-fresh', 'mark').length
+                        || performance.getEntriesByName('kanata:p7:boot:blocked', 'mark').length) return false;
+                    const input = document.querySelector('input[type=password][placeholder="输入主密码"]');
+                    const submit = [...document.querySelectorAll('button.lock-btn')]
+                        .find(b => b.textContent.trim() === '初始化并进入' && visible(b) && !b.disabled);
+                    if (!input || !visible(input) || input.disabled || !submit) return false;
+                    input.value = '%s';
+                    input.dispatchEvent(new Event('input', {bubbles: true}));
+                    submit.click();
+                    return true;
+                    """.formatted(password));
+            } catch (UiActionCallbackTimeout lost) {
+                // The WebView may execute the click before losing its callback.
+                // Never issue another submit. Only accept independent observation of
+                // the home state and exact persisted Auth, then run every downstream
+                // native lifecycle and data assertion unchanged.
+                initialAuthCallbackLost = lost;
+                runReplayStage("FIRST_INSTALL_AUTH_ACTION_ACK_MISSING");
+            }
+            try {
+                // Wait for the WebView to answer a read-only readiness check before issuing the single navigation tap.
+                awaitReadiness(scenario, "home navigation ready", """
+                    const menu = document.querySelector('button[aria-label="打开导航菜单"]');
+                    return Boolean(menu && visible(menu) && !menu.disabled);
+                    """);
+                if (initialAuthCallbackLost != null) {
+                    char[] borrowed = password.toCharArray();
+                    try {
+                        assertNotNull("Lost initial Auth callback requires verified persisted Auth",
+                            KanataP7PersistedAuthProbe.observeVerifiedSlot(context, borrowed));
+                    } finally {
+                        java.util.Arrays.fill(borrowed, (char) 0);
+                    }
+                    runReplayStage("FIRST_INSTALL_AUTH_ACTION_OBSERVED_WITHOUT_ACK");
+                }
+            } catch (Exception | AssertionError unverified) {
+                if (initialAuthCallbackLost != null) unverified.addSuppressed(initialAuthCallbackLost);
+                throw unverified;
+            }
             awaitAction(scenario, "home navigation", """
                 const menu = document.querySelector('button[aria-label="打开导航菜单"]');
                 if (!menu || !visible(menu) || menu.disabled) return false;
