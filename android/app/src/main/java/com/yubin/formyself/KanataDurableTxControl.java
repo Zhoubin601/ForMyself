@@ -3299,6 +3299,45 @@ public final class KanataDurableTxControl {
         return state.blocked&&state.headRecord!=null&&FRESH_ROTATION_FINALIZED.equals(state.reasonCode);
     }
 
+    private record RepeatNativeAdmission(String head,String stage) {}
+
+    // Native-only discovery; renderer supplies neither HEAD/stage nor password.
+    // The exact pins are rechecked by session admission after closing writers.
+    private static RepeatNativeAdmission repeatNativeAdmission(Context context,Context assets,String expectedHead)throws Exception{
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        var root=defaultControlRoot(context).getCanonicalFile();var keys=AndroidKeyStoreBackend.INSTANCE;
+        var first=probe(context,root,keys,FaultInjector.NONE);
+        if(!first.blocked||first.headRecord==null||!REPEAT_RESTORE_FINALIZED.equals(first.reasonCode))return null;
+        try(var lock=acquireExistingControlLock(root)){
+            var state=probeLocked(context,root,keys,FaultInjector.NONE);
+            if(!state.blocked||state.headRecord==null||state.installation==null||!REPEAT_RESTORE_FINALIZED.equals(state.reasonCode)
+                    ||!first.headRecord.recordDigest.equals(state.headRecord.recordDigest)
+                    ||(expectedHead!=null&&!expectedHead.equals(state.headRecord.recordDigest))
+                    ||lstatMode(new File(root,REPEAT_RESTORE_RESUMED))==0)return null;
+            var base=repeatRestoreBaseLocked(root,state.installation,keys);
+            var stage=readRepeatRestoreStageLocked(context,root,state.installation,base,keys,state.headRecord);
+            var lane=repeatVaultLaneLocked(context,root,state,keys,null,false);
+            if(readFreshVaultLane(lane,keys,null).frame==null)return null;
+            return new RepeatNativeAdmission(state.headRecord.recordDigest,stage.digest);
+        }
+    }
+
+    static boolean isFinalizedRepeatRestoreRehearsal(Context context,Context assets)throws Exception{
+        return repeatNativeAdmission(context,assets,null)!=null;
+    }
+
+    static FreshRestoredConversationSession openRepeatRestoredNativeHost(Context context,Context assets,
+            char[] password,long se,long we,java.util.function.BooleanSupplier current,String expectedHead)throws Exception{
+        var admitted=repeatNativeAdmission(context,assets,expectedHead);
+        if(admitted==null)throw new IOException("P7_REPEAT_RESTORE_HOST_STATE");
+        return openRepeatRestoredConversationSession(context,assets,password,se,we,current,admitted.head,admitted.stage);
+    }
+
+    static boolean isRepeatRestoredBackupRehearsal(Context context,Context assets,AuthoritativeState state)throws Exception{
+        return state!=null&&state.blocked&&state.headRecord!=null&&REPEAT_RESTORE_FINALIZED.equals(state.reasonCode)
+                &&repeatNativeAdmission(context,assets,state.headRecord.recordDigest)!=null;
+    }
+
     static boolean isFreshRestoredBackupRehearsal(Context context,Context assets,AuthoritativeState state)throws Exception{
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
         if(state==null||!state.blocked||state.headRecord==null||!FRESH_RESTORE_FINALIZED.equals(state.reasonCode))return false;
@@ -3313,6 +3352,7 @@ public final class KanataDurableTxControl {
         return isOrdinaryActiveBackupRehearsal(context, assets, state)
                 || isFreshRestoredBackupRehearsal(context,assets,state)
                 || isFreshRotatedBackupRehearsal(context,assets,state)
+                || isRepeatRestoredBackupRehearsal(context,assets,state)
                 || MIGRATED_ROTATION_FINALIZED_REASON.equals(state.reasonCode)
                 || MIGRATED_RESTORE_FINALIZED.equals(state.reasonCode)
                 || (LEGACY_MIGRATION_REASON.equals(state.reasonCode)
@@ -3326,6 +3366,7 @@ public final class KanataDurableTxControl {
         if (!isPortableBackupRehearsal(context, assets, state)) return null;
         return switch (state.reasonCode) {
             case ORDINARY_ACTIVE_REASON -> openOrdinaryActiveConversationSession(context, assets, password, sqliteEpoch, writerEpoch, current);
+            case REPEAT_RESTORE_FINALIZED -> openRepeatRestoredNativeHost(context,assets,password,sqliteEpoch,writerEpoch,current,state.headRecord.recordDigest);
             case FRESH_ROTATION_FINALIZED -> openFreshRotatedConversationSession(context,assets,password,sqliteEpoch,writerEpoch,current,state.headRecord.recordDigest,null);
             case FRESH_RESTORE_FINALIZED -> openFreshRestoredConversationSession(context,assets,password,sqliteEpoch,writerEpoch,current,state.headRecord.recordDigest,null);
             case LEGACY_MIGRATION_REASON -> openMigratedConversationSession(context, assets, password, sqliteEpoch, writerEpoch, current);

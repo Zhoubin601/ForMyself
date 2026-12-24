@@ -84,6 +84,8 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                         if (state.blocked && state.headRecord != null) {
                             status = switch (state.reasonCode) {
                                 case "P7_MIGRATED_RESTORE_FINALIZED_VETO", "P7_MIGRATED_ROTATION_FINALIZED_VETO" -> "REHEARSAL_READY";
+                                case "P7_ORDINARY_REPEAT_RESTORE_FINALIZED_VETO" ->
+                                    KanataDurableTxControl.isFinalizedRepeatRestoreRehearsal(main,assets)?"REHEARSAL_REPEAT_RESTORED_READY":"BLOCKED";
                                 case "P7_ORDINARY_FIRSTGEN_ROTATION_FINALIZED_VETO" ->
                                     KanataDurableTxControl.isFinalizedFreshRotationRehearsal(main,assets)?"REHEARSAL_FRESH_ROTATED_READY":"BLOCKED";
                                 case "P7_ORDINARY_FIRSTGEN_RESTORE_FINALIZED_VETO" ->
@@ -195,7 +197,8 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                         if (retiredRotation != null) retiredRotation.awaitDrained();
                         if (retiredVault != null) retiredVault.awaitDrained();
                         assets = signedTestAssets(main);
-                        if (!KanataDurableTxControl.isFinalizedFreshRotationRehearsal(main,assets)
+                        if (!KanataDurableTxControl.isFinalizedRepeatRestoreRehearsal(main,assets)
+                                && !KanataDurableTxControl.isFinalizedFreshRotationRehearsal(main,assets)
                                 && !KanataDurableTxControl.isFinalizedFreshRestoreRehearsal(main,assets)
                                 && !KanataDurableTxControl.isFinalizedMigratedRestoreRehearsal(main, assets)
                                 && !KanataDurableTxControl.isFinalizedMigratedRotationRehearsal(main, assets)

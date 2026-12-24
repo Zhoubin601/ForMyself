@@ -106,13 +106,14 @@ async function probe() {
     if (!current()) return
     const state = reply && Object.keys(reply).length === 1 ? reply.state : 'BLOCKED'
     freshLimited.value = state === 'REHEARSAL_FRESH_READY'
-    vaultReady.value = ['REHEARSAL_FRESH_READY', 'REHEARSAL_FRESH_ROTATED_READY'].includes(state)
-    freshRestoredLimited.value = ['REHEARSAL_FRESH_RESTORED_READY', 'REHEARSAL_FRESH_ROTATED_READY'].includes(state)
+    vaultReady.value = ['REHEARSAL_FRESH_READY', 'REHEARSAL_FRESH_ROTATED_READY', 'REHEARSAL_REPEAT_RESTORED_READY'].includes(state)
+    freshRestoredLimited.value = ['REHEARSAL_FRESH_RESTORED_READY', 'REHEARSAL_FRESH_ROTATED_READY', 'REHEARSAL_REPEAT_RESTORED_READY'].includes(state)
     ready.value = state === 'REHEARSAL_READY' || freshLimited.value || freshRestoredLimited.value
     recoveryState.value = ['REHEARSAL_RESTORE_PREPARED', 'REHEARSAL_RESTORE_DECIDED'].includes(state) ? state : ''
     rotationReady.value = ['REHEARSAL_FRESH_READY', 'REHEARSAL_FRESH_RESTORED_READY'].includes(state)
     rotationState.value = ['REHEARSAL_ROTATION_STAGED', 'REHEARSAL_ROTATION_PREPARED', 'REHEARSAL_ROTATION_DECIDED'].includes(state) ? state : ''
-    status.value = state === 'REHEARSAL_FRESH_ROTATED_READY' ? '改密后的原生会话：请使用当前有效密码解锁。'
+    status.value = state === 'REHEARSAL_REPEAT_RESTORED_READY' ? '再次恢复后的原生会话：请使用当前有效密码解锁。'
+      : state === 'REHEARSAL_FRESH_ROTATED_READY' ? '改密后的原生会话：请使用当前有效密码解锁。'
       : freshRestoredLimited.value ? '恢复后的原生会话：请通过 Android 原生窗口解锁，目前验收读取、保存、回复和备份。'
       : freshLimited.value ? '首次建库会话：请通过 Android 原生窗口解锁，目前验收读取、保存、原生回复与离线完整上下文。'
       : ready.value ? '请通过 Android 原生窗口解锁本地会话。'

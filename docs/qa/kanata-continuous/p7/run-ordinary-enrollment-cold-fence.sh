@@ -299,6 +299,25 @@ run_fresh_rotated_ui_and_backup() {
         repeat_vault_historical="$observed_historical"
         previous_pid="$repeat_pid"
     done
+    repeat_ui_message=none
+    repeat_ui_vault=none
+    for repeat_ui_cold in false true; do
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        log="$results/publish-$scenario-repeat-ui-$repeat_ui_cold.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryRepeatRestoredChatAndVaultUiCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7RepeatUiCold "$repeat_ui_cold" -e p7RepeatUiMessage "$repeat_ui_message" -e p7RepeatUiVaultRevision "$repeat_ui_vault" -e p7RepeatVaultRevision "$repeat_vault_revision" -e p7RepeatRestoreHead "$repeat_head" -e p7RepeatRestoreDirection "$repeat_direction" -e p7RepeatRestoreSelected "$repeat_selected" -e p7RepeatRestoreSourceHash "$repeat_source_hash" -e p7RepeatRestoreVaultDigest "$selected_vault_ui_digest" -e p7FreshRotationExpectedHead "$rotation_head" -e p7FreshRotationDirection "$rotation_direction" -e p7FreshRotationSelected "$rotation_selected" -e p7FreshRotatedUiMessageId "$rotated_ui_message" -e p7RepeatResumeMessage "$repeat_message" -e p7RepeatResumeReply "$repeat_reply"
+        repeat_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatUiPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+        observed_message="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatUiMessage=\([0-9a-f-]*\)$/\1/p' "$log")"
+        observed_revision="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatUiVaultRevision=\([0-9a-f]*\)$/\1/p' "$log")"
+        [[ "$repeat_pid" =~ ^[1-9][0-9]*$ && "$repeat_pid" != "$previous_pid" && "$observed_message" =~ ^[0-9a-f-]{36}$ && "$observed_revision" =~ ^[0-9a-f]{64}$ && "$observed_revision" != "$repeat_vault_revision" ]]
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryRepeatUiCold=$repeat_ui_cold" "$log"
+        if [[ "$repeat_ui_cold" == true ]]; then
+            [[ "$repeat_ui_message" == "$observed_message" && "$repeat_ui_vault" == "$observed_revision" ]]
+        fi
+        repeat_ui_message="$observed_message"
+        repeat_ui_vault="$observed_revision"
+        previous_pid="$repeat_pid"
+    done
 }
 
 if [[ "$suite" != legacy ]]; then
