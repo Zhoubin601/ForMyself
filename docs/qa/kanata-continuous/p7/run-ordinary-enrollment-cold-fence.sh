@@ -206,6 +206,29 @@ run_fresh_rotated_ui_and_backup() {
     [[ "$rotated_backup_pid" =~ ^[1-9][0-9]*$ && "$rotated_backup_pid" != "$export_pid" ]]
     grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryFreshRotatedBackupColdVerified=true' "$log"
     grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRotatedInitial=$initial" "$log"
+    previous_pid="$rotated_backup_pid"
+    repeat_stage=none
+    repeat_source_only=none
+    repeat_source_hash=none
+    for repeat_cold in false true; do
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        log="$results/publish-$scenario-repeat-restore-stage-$repeat_cold.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case repeatRestoreAfterRotationStageAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7RepeatRestoreCold "$repeat_cold" -e p7RepeatRestoreStage "$repeat_stage" -e p7RepeatRestoreSourceOnly "$repeat_source_only" -e p7RepeatRestoreSourceHash "$repeat_source_hash" -e p7RepeatRestoreVaultDigest "$selected_vault_ui_digest" -e p7FreshRotationExpectedHead "$rotation_head" -e p7FreshRotationDigest "$rotation_digest" -e p7FreshRotationDirection "$rotation_direction" -e p7ExportedSha "$rotated_export_hash" -e p7FreshRotatedUiMessageId "$rotated_ui_message" -e p7FreshRotationResumeMessage "$rotation_message" -e p7FreshRotationResumeReply "$rotation_reply"
+        repeat_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatRestorePid=\([0-9][0-9]*\)$/\1/p' "$log")"
+        observed_stage="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatRestoreStage=\([0-9a-f]*\)$/\1/p' "$log")"
+        observed_only="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatRestoreSourceOnly=\([0-9a-f-]*\)$/\1/p' "$log")"
+        observed_hash="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatRestoreSourceHash=\([0-9a-f]*\)$/\1/p' "$log")"
+        [[ "$repeat_pid" =~ ^[1-9][0-9]*$ && "$repeat_pid" != "$previous_pid" && "$observed_stage" =~ ^[0-9a-f]{64}$ && "$observed_only" =~ ^[0-9a-f-]{36}$ && "$observed_hash" =~ ^[0-9a-f]{64}$ ]]
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryRepeatRestoreCold=$repeat_cold" "$log"
+        if [[ "$repeat_cold" == true ]]; then
+            [[ "$repeat_stage" == "$observed_stage" && "$repeat_source_only" == "$observed_only" && "$repeat_source_hash" == "$observed_hash" ]]
+        fi
+        repeat_stage="$observed_stage"
+        repeat_source_only="$observed_only"
+        repeat_source_hash="$observed_hash"
+        previous_pid="$repeat_pid"
+    done
 }
 
 if [[ "$suite" != legacy ]]; then

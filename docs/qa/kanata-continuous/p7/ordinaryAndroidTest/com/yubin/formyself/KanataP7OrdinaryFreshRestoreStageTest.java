@@ -875,6 +875,115 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
         marker.putString("ordinaryFreshSelectedVaultTarget",targetDigest);instr.sendStatus(0,marker);
     }
 
+    // Re-use a real backup made after rotation, then add an active-only
+    // message to distinguish restoring the backup from retaining the live DB.
+    // Both encrypted candidates and the latest selected Vault are verified
+    // in distinct processes, without changing authoritative HEAD or opening writes.
+    @Test public void repeatRestoreAfterRotationStageAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        assertEquals("true",args.getString("p7DisposableOrdinaryEmulator"));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean cold="true".equals(args.getString("p7RepeatRestoreCold"));
+        boolean target="target".equals(args.getString("p7FreshRotationDirection"));
+        String head=args.getString("p7FreshRotationExpectedHead"),rotationStage=args.getString("p7FreshRotationDigest"),
+                selectedVault=args.getString("p7RepeatRestoreVaultDigest"),backupHash=args.getString("p7ExportedSha");
+        var root=KanataDurableTxControl.defaultControlRoot(context);
+        var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals(cold?"P7_ORDINARY_REPEAT_RESTORE_STAGED_VETO":"P7_ORDINARY_FIRSTGEN_ROTATION_FINALIZED_VETO",before.reasonCode);
+        assertEquals(head,before.headRecord.recordDigest);
+        var currentDb=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        var backup=new File(context.getCacheDir(),"p7-fresh-rotated-export.kpb1");
+        assertEquals(backupHash,KanataDurableTxControl.sha256FileHex(backup));
+        var selectedFile=new File(new File(root,"ordinary-native-vault-selected-"+head),"ordinary-native-vault-revision-"+selectedVault+".v1");
+        assertEquals(selectedVault,KanataDurableTxControl.sha256FileHex(selectedFile));
+        var immutableVault=new File(currentDb.getParentFile(),"ordinary-native-vault.v1");
+        String immutableHash=KanataDurableTxControl.sha256FileHex(immutableVault);
+        JSONObject fixture;
+        try(var in=assets.getAssets().open("kanata-p7-send-fixture.json")){fixture=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));}
+        String world=fixture.getString("worldId"),conversation=fixture.getString("conversationId");
+        String backedUp=args.getString("p7FreshRotatedUiMessageId"),resumeMessage=args.getString("p7FreshRotationResumeMessage"),
+                resumeReply=args.getString("p7FreshRotationResumeReply");
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] old="Synthetic-P7-ordinary-stage-4681".toCharArray(),next="原生改密🙂-fixture-only".toCharArray(),
+                backupPassword="界面备份🙂-fixture-only".toCharArray();
+        char[] master=target?next:old,wrong=target?old:next;
+        String stage,sourceOnly,sourceHash;
+        try{
+            if(!cold){
+                var binding=KanataDurableTxControl.freshNativeVaultEditBinding(context,assets,se,we,()->true);
+                assertEquals(head,binding.head());assertEquals(selectedVault,binding.revision());
+                try(var session=KanataDurableTxControl.openFreshRotatedConversationSession(context,assets,master,se,we,()->true,head,rotationStage)){
+                    var send=KanataP7NativeChatCommand.parse(java.util.Map.of("type","sendMessage","worldId",world,"conversationId",conversation,"text","再次恢复前仅活动库有的合成记录"));
+                    sourceOnly=(String)data(session.execute(send)).get("messageId");
+                }
+                assertTrue(sourceOnly.matches("[0-9a-f-]{36}"));
+                sourceHash=KanataDurableTxControl.sha256FileHex(currentDb);
+                var invoked=new AtomicBoolean(false);
+                assertThrows(Exception.class,()->KanataDurableTxControl.stageRepeatRestoreAfterRotation(context,assets,wrong,se,we,()->true,
+                        new FileInputStream(backup),backup.length(),backupHash,(in,dest,raw)->{invoked.set(true);return null;},head,selectedVault));
+                assertThrows(Exception.class,()->KanataDurableTxControl.stageRepeatRestoreAfterRotation(context,assets,master,se,we,()->true,
+                        new FileInputStream(backup),backup.length(),backupHash,(in,dest,raw)->{invoked.set(true);return null;},head,"0".repeat(64)));
+                assertFalse(invoked.get());
+                assertFalse(new File(root,"ordinary-after-rotation-restore-stage.v1").exists());
+                var work=new File(context.getNoBackupFilesDir(),"p7-repeat-restore-stage-work");
+                assertTrue(work.mkdir());
+                var catalog=KanataM6PortableCatalog.load(assets);
+                stage=KanataDurableTxControl.stageRepeatRestoreAfterRotation(context,assets,master,se,we,()->true,
+                        new FileInputStream(backup),backup.length(),backupHash,(in,dest,raw)->{
+                            var decoded=KanataM6SchemeCImporter.importBorrowedCredentialToIsolatedTarget(in,backupPassword,
+                                    catalog,work,dest,raw,new AtomicBoolean(false));
+                            assertEquals(50,decoded.footerVerifiers.size());assertTrue(decoded.totalBusinessRows>0);
+                            return decoded.transcriptHex;
+                        },head,selectedVault);
+                assertThrows(Exception.class,()->KanataDurableTxControl.stageRepeatRestoreAfterRotation(context,assets,master,se,we,()->true,
+                        new FileInputStream(backup),backup.length(),backupHash,(in,dest,raw)->{invoked.set(true);return null;},head,selectedVault));
+                assertFalse(invoked.get());
+            }else{
+                stage=args.getString("p7RepeatRestoreStage");sourceOnly=args.getString("p7RepeatRestoreSourceOnly");
+                sourceHash=args.getString("p7RepeatRestoreSourceHash");
+            }
+            assertTrue(stage.matches("[0-9a-f]{64}"));assertTrue(sourceOnly.matches("[0-9a-f-]{36}"));
+            var invoked=new AtomicBoolean(false);
+            assertThrows(Exception.class,()->KanataDurableTxControl.verifyRepeatRestoreStageAfterRotation(context,assets,wrong,se,we,()->true,head,stage,
+                    (dest,db)->invoked.set(true),v->invoked.set(true)));
+            assertThrows(Exception.class,()->KanataDurableTxControl.verifyRepeatRestoreStageAfterRotation(context,assets,master,se,we,()->true,head,"0".repeat(64),
+                    (dest,db)->invoked.set(true),v->invoked.set(true)));
+            assertFalse(invoked.get());
+            var verified=new java.util.HashSet<Boolean>();
+            assertEquals(stage,KanataDurableTxControl.verifyRepeatRestoreStageAfterRotation(context,assets,master,se,we,()->true,head,stage,
+                    (dest,db)->{
+                        assertTrue(db.isReadOnly());assertTrue(verified.add(dest));
+                        assertRow(db,world,conversation,backedUp,null,1);
+                        assertRow(db,world,conversation,resumeMessage,null,1);
+                        assertRow(db,world,conversation,resumeReply,resumeMessage,1);
+                        assertRow(db,world,conversation,sourceOnly,null,dest?0:1);
+                    },v->{
+                        var records=new JSONObject(new String(v,StandardCharsets.UTF_8)).getJSONArray("records");
+                        assertEquals(3,records.length());
+                        assertEquals("selected-epoch-fixture-password",records.getJSONObject(0).getString("password"));
+                        assertEquals("ui-fixture-secret-not-real",records.getJSONObject(1).getString("password"));
+                        assertEquals("rotated-ui-fixture-secret-not-real",records.getJSONObject(2).getString("password"));
+                    }));
+            assertEquals(java.util.Set.of(false,true),verified);
+            assertThrows(Exception.class,()->KanataDurableTxControl.openFreshRotatedConversationSession(context,assets,master,se,we,()->true,head,rotationStage));
+            assertThrows(Exception.class,()->KanataDurableTxControl.readFreshNativeVaultRehearsal(context,assets,master,se,we,()->true,head,v->fail("staged restore allowed normal vault access")));
+        }finally{for(char[] secret:new char[][]{old,next,backupPassword})java.util.Arrays.fill(secret,'\0');}
+        var after=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_REPEAT_RESTORE_STAGED_VETO",after.reasonCode);assertEquals(head,after.headRecord.recordDigest);
+        assertEquals(sourceHash,KanataDurableTxControl.sha256FileHex(currentDb));
+        assertEquals(selectedVault,KanataDurableTxControl.sha256FileHex(selectedFile));
+        assertEquals(immutableHash,KanataDurableTxControl.sha256FileHex(immutableVault));
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var marker=new Bundle();marker.putString("ordinaryRepeatRestorePid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryRepeatRestoreCold",String.valueOf(cold));marker.putString("ordinaryRepeatRestoreStage",stage);
+        marker.putString("ordinaryRepeatRestoreSourceOnly",sourceOnly);marker.putString("ordinaryRepeatRestoreSourceHash",sourceHash);
+        instr.sendStatus(0,marker);
+    }
+
     private static String stageRotation(boolean initial,android.content.Context context,android.content.Context assets,
             char[] old,char[] next,long se,long we,java.util.function.BooleanSupplier current)throws Exception{
         return initial?KanataDurableTxControl.stageFreshInitialRotationRehearsal(context,assets,old,next,se,we,current):
