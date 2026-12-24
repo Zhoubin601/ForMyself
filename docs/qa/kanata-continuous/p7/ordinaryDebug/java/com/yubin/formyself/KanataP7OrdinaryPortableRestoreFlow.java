@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Real native Settings OPEN ceremony. The OS picker owns the document; native
  * prompts after return supply the backup password and current master. Staging
  * never selects the imported generation: an explicit recovery confirmation is
- * still required. Currently only the exact rotated-finalized rehearsal route. */
+ * still required. Only authenticated active migration or exact rotated-finalized rehearsal routes. */
 final class KanataP7OrdinaryPortableRestoreFlow implements DefaultLifecycleObserver, AutoCloseable {
     private final MainActivity activity;
     private final Context assets;
@@ -59,7 +59,7 @@ final class KanataP7OrdinaryPortableRestoreFlow implements DefaultLifecycleObser
     private void preflight() {
         try {
             var state = KanataDurableTxControl.probe(activity, KanataDurableTxControl.defaultControlRoot(activity), null, null);
-            if (state.headRecord == null || !"P7_MIGRATED_ROTATION_FINALIZED_VETO".equals(state.reasonCode) || !live.get()) throw denied();
+            if (!KanataDurableTxControl.isPortableRestoreRehearsal(activity, assets, state) || !live.get()) throw denied();
             String expected = state.headRecord.recordDigest;
             KanataSqlitePlugin.closeAdmission();
             long sqlite = KanataSqlitePlugin.getAdmissionBarrierEpoch();

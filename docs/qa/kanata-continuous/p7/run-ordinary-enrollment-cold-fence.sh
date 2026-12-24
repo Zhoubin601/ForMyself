@@ -99,7 +99,7 @@ adb shell pm clear "$app" | tr -d '\r' | grep -Fxq Success
 run_case legacyNativeSnapshotVerifiesFullDatasetAndEveryArchive "$results/legacy-native-snapshot.txt"
 grep -Eq '^INSTRUMENTATION_STATUS: ordinaryNativeLegacySnapshotReadPid=[1-9][0-9]*$' "$results/legacy-native-snapshot.txt"
 
-for scenario in normal pre-head-interrupt before-rotation-reply; do
+for scenario in normal pre-head-interrupt before-rotation-reply before-rotation-rollback; do
     interrupt=false
     [[ "$scenario" != pre-head-interrupt ]] || interrupt=true
 # Dynamic source -> M5 importer -> unpublished encrypted SQLite; test normal publication and an independent interrupted publication.
@@ -159,7 +159,7 @@ fi
     run_case legacyMigratedForegroundSession "$results/legacy-migrated-session-cold-$scenario.txt" -e p7PriorFixturePid "$session_pid"
     session_cold_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryMigratedForegroundSessionColdPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-migrated-session-cold-$scenario.txt")"
     [[ "$session_cold_pid" =~ ^[1-9][0-9]*$ && "$session_cold_pid" != "$session_pid" && "$session_cold_pid" != "$business_cold_pid" ]]
-    if [[ "$scenario" == before-rotation-reply ]]; then
+    if [[ "$scenario" == before-rotation-* ]]; then
         # Independently seeded migration: do not change the other 100 cases or
         # require a password rotation/restore to use the native reply flow.
         prior_pid="$session_cold_pid"
@@ -169,7 +169,7 @@ fi
             if [[ "$cold_full_ui" == true ]]; then marker=ordinaryNativeFullProviderUiColdPid; fi
             adb shell am force-stop "$app.test"
             adb shell am force-stop "$app"
-            log="$results/legacy-before-rotation-provider-ui-$cold_full_ui.txt"
+            log="$results/legacy-$scenario-provider-ui-$cold_full_ui.txt"
             klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeFullProviderUiRoundTrip "$log" -e p7PriorFixturePid "$prior_pid" -e p7BeforeRotation true -e p7FullProviderUiCold "$cold_full_ui"
             ui_pid="$(sed -n "s/^INSTRUMENTATION_STATUS: $marker=\([0-9][0-9]*\)$/\1/p" "$log")"
             current_reply="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeFullProviderUiReplyId=\(message-batch-[0-9a-f-]*-0\)$/\1/p' "$log")"
@@ -183,7 +183,7 @@ fi
         # Actual Settings export must work without first rotating or restoring.
         adb shell am force-stop "$app.test"
         adb shell am force-stop "$app"
-        log="$results/legacy-before-rotation-settings-export.txt"
+        log="$results/legacy-$scenario-settings-export.txt"
         klass=com.yubin.formyself.KanataP7OrdinaryPortableSettingsUiTest run_case exportsCurrentRestoredDatabaseFromActualSettingsUi "$log" -e p7PriorFixturePid "$prior_pid" -e p7BeforeRotation true
         backup_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeSettingsBackupPid=\([0-9][0-9]*\)$/\1/p' "$log")"
         filename="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryBeforeRotationExportFilename=\(p7-ordinary-backup-[0-9a-f-]*\.kpb1\)$/\1/p' "$log")"
@@ -201,11 +201,32 @@ fi
         adb shell -T "run-as $app sh -c 'umask 077; mkdir -p cache; cat > cache/p7-before-rotation-export.kpb1'" < "$exported"
         rm -f "$exported"
         trap - EXIT
-        log="$results/legacy-before-rotation-settings-cold-decode.txt"
+        log="$results/legacy-$scenario-settings-cold-decode.txt"
         klass=com.yubin.formyself.KanataP7OrdinaryPortableSettingsUiTest run_case beforeRotationSettingsExportColdSemanticReadback "$log" -e p7PriorFixturePid "$backup_pid" -e p7ExportedSha "$export_hash"
         cold_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryBeforeRotationSettingsBackupColdPid=\([0-9][0-9]*\)$/\1/p' "$log")"
         [[ "$cold_pid" =~ ^[1-9][0-9]*$ && "$cold_pid" != "$backup_pid" ]]
         grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryBeforeRotationSettingsBackupSemanticVerified=true' "$log"
+        # Fresh OPEN through real Settings, then distinct processes decide,
+        # verify and finalize. PREVIOUS retains a post-export message; TARGET
+        # restores the actual exported snapshot without it.
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        log="$results/legacy-$scenario-restore-prepare.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryPortableSettingsUiTest run_case beforeRotationRestoreActualSettingsPrepare "$log" -e p7PriorFixturePid "$cold_pid" -e p7ExportedFilename "$filename"
+        prior_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryBeforeRotationRestorePreparedPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+        [[ "$prior_pid" =~ ^[1-9][0-9]*$ && "$prior_pid" != "$cold_pid" ]]
+        previous=false
+        [[ "$scenario" != before-rotation-rollback ]] || previous=true
+        for phase in decide verify finalize write cold; do
+            adb shell am force-stop "$app.test"
+            adb shell am force-stop "$app"
+            log="$results/legacy-$scenario-restore-$phase.txt"
+            klass=com.yubin.formyself.KanataP7OrdinaryPortableSettingsUiTest run_case beforeRotationRestoreDecisionAndColdReadback "$log" -e p7PriorFixturePid "$prior_pid" -e p7RestorePrevious "$previous" -e p7RestoreOriginalPhase "$phase"
+            restore_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryBeforeRotationRestorePhasePid=\([0-9][0-9]*\)$/\1/p' "$log")"
+            [[ "$restore_pid" =~ ^[1-9][0-9]*$ && "$restore_pid" != "$prior_pid" ]]
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryBeforeRotationRestorePhase=$phase" "$log"
+            prior_pid="$restore_pid"
+        done
         continue
     fi
     adb shell am force-stop "$app.test"

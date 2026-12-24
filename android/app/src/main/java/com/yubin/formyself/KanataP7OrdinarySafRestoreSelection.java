@@ -144,8 +144,8 @@ final class KanataP7OrdinarySafRestoreSelection implements DefaultLifecycleObser
         current.assertCurrent();
         var root = KanataDurableTxControl.defaultControlRoot(host);
         var state = KanataDurableTxControl.probe(host, root, null, null);
-        if (state.headRecord == null || !predecessor.equals(state.headRecord.recordDigest)
-                || !"P7_MIGRATED_ROTATION_FINALIZED_VETO".equals(state.reasonCode)) throw new IOException("P7_RESTORE_STATE");
+        if (!KanataDurableTxControl.isPortableRestoreRehearsal(host, testAssets, state)
+                || !predecessor.equals(state.headRecord.recordDigest)) throw new IOException("P7_RESTORE_STATE");
         var value = new AtomicReference<KanataDurableTxControl.ControlRecord>();
         boolean read = owned.withOwnedRead(uri -> true, 16L * 1024 * 1024, current, (stream, guard) -> {
             var file = java.nio.file.Files.createTempFile(host.getNoBackupFilesDir().toPath(), "p7-native-restore-", ".kpb1");

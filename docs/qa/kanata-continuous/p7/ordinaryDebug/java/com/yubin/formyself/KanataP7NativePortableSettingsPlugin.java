@@ -41,7 +41,8 @@ public final class KanataP7NativePortableSettingsPlugin extends Plugin {
                     try {
                         Context assets = main.createPackageContext("com.yubin.formyself.test", 0);
                         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(main, assets);
-                        available = KanataDurableTxControl.isFinalizedMigratedRotationRehearsal(main, assets);
+                        available = KanataDurableTxControl.isPortableRestoreRehearsal(main, assets,
+                                KanataDurableTxControl.probe(main, KanataDurableTxControl.defaultControlRoot(main), null, null));
                     } catch (Exception | LinkageError refused) { available = false; }
                     boolean answer = available;
                     main.runOnUiThread(() -> {
