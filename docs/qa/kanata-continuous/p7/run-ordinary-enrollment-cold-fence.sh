@@ -213,6 +213,26 @@ for scenario in normal pre-head-interrupt; do
             fi
             previous_pid="$full_pid"
         done
+        fresh_stage_digest="none"
+        fresh_stage_head="none"
+        for fresh_stage_cold in false true; do
+            adb shell am force-stop "$app.test"
+            adb shell am force-stop "$app"
+            log="$results/publish-$scenario-fresh-restore-stage-$fresh_stage_cold.txt"
+            klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoreStageAndColdVerification "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRestoreStageCold "$fresh_stage_cold" -e p7FreshRestoreStageDigest "$fresh_stage_digest" -e p7ExportedSha "$export_hash" -e p7FreshFullSourceId "$fresh_full_source" -e p7FreshFullReplyId "$fresh_full_reply" -e p7FreshSyntheticUiSourceId "$fresh_synthetic_source" -e p7FreshSyntheticUiReplyId "$fresh_synthetic_reply"
+            stage_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreStagePid=\([0-9][0-9]*\)$/\1/p' "$log")"
+            observed_stage="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreStageDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+            observed_head="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreStageHead=\([0-9a-f]*\)$/\1/p' "$log")"
+            [[ "$stage_pid" =~ ^[1-9][0-9]*$ && "$stage_pid" != "$previous_pid" && "$observed_stage" =~ ^[0-9a-f]{64}$ && "$observed_head" =~ ^[0-9a-f]{64}$ ]]
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshRestoreStageCold=$fresh_stage_cold" "$log"
+            if [[ "$fresh_stage_cold" == true ]]; then
+                [[ "$fresh_stage_digest" == "$observed_stage" && "$fresh_stage_head" == "$observed_head" ]]
+            else
+                fresh_stage_digest="$observed_stage"
+                fresh_stage_head="$observed_head"
+            fi
+            previous_pid="$stage_pid"
+        done
     fi
 done
 

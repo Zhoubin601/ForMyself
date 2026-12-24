@@ -1,0 +1,125 @@
+package com.yubin.formyself;
+
+import android.os.Bundle;
+import android.os.Process;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import java.io.File;
+import java.io.FileInputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.JSONObject;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import static org.junit.Assert.*;
+
+/** Actual previously exported file, authenticated native fresh predecessor,
+ * two sealed images and a cold interrupted pre-HEAD verification. */
+@RunWith(AndroidJUnit4.class)
+public class KanataP7OrdinaryFreshRestoreStageTest {
+    @Test public void freshRestoreStageAndColdVerification() throws Exception {
+        var instr=InstrumentationRegistry.getInstrumentation();
+        var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();
+        var assets=instr.getContext();
+        assertEquals("true",args.getString("p7DisposableOrdinaryEmulator"));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean cold="true".equals(args.getString("p7FreshRestoreStageCold"));
+        var root=KanataDurableTxControl.defaultControlRoot(context);
+        var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals(cold?"P7_ORDINARY_FIRSTGEN_RESTORE_STAGED_VETO":"P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        var dbFile=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String sourceHash=KanataDurableTxControl.sha256FileHex(dbFile);
+        var backup=new File(context.getCacheDir(),"p7-fresh-export.kpb1");
+        String backupHash=args.getString("p7ExportedSha");
+        assertEquals(backupHash,KanataDurableTxControl.sha256FileHex(backup));
+        JSONObject fixture;
+        try(var in=assets.getAssets().open("kanata-p7-send-fixture.json")){
+            fixture=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+        }
+        String world=fixture.getString("worldId"), conversation=fixture.getString("conversationId");
+        String postSource=args.getString("p7FreshFullSourceId"), postReply=args.getString("p7FreshFullReplyId");
+        String priorSource=args.getString("p7FreshSyntheticUiSourceId"), priorReply=args.getString("p7FreshSyntheticUiReplyId");
+        KanataSqlitePlugin.closeAdmission();
+        long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();
+        long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();
+        KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] master="Synthetic-P7-ordinary-stage-4681".toCharArray();
+        char[] wrong="wrong-fixture-password".toCharArray();
+        char[] backupPassword="界面备份🙂-fixture-only".toCharArray();
+        String stage;
+        try {
+            if(!cold) {
+                var invoked=new AtomicBoolean(false);
+                assertThrows(Exception.class,()->KanataDurableTxControl.stageFreshRestoreRehearsal(context,assets,
+                        wrong,se,we,()->true,new FileInputStream(backup),backup.length(),backupHash,
+                        (in,target,raw)->{invoked.set(true);return null;}));
+                assertFalse(invoked.get());
+                assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",KanataDurableTxControl.probe(context,root,null,null).reasonCode);
+                var work=new File(context.getNoBackupFilesDir(),"p7-fresh-restore-stage-work");
+                assertTrue(work.mkdir());
+                var catalog=KanataM6PortableCatalog.load(assets);
+                stage=KanataDurableTxControl.stageFreshRestoreRehearsal(context,assets,master,se,we,()->true,
+                        new FileInputStream(backup),backup.length(),backupHash,(in,target,raw)->{
+                            var decoded=KanataM6SchemeCImporter.importBorrowedCredentialToIsolatedTarget(in,backupPassword,
+                                    catalog,work,target,raw,new AtomicBoolean(false));
+                            assertEquals(50,decoded.footerVerifiers.size());
+                            assertTrue(decoded.totalBusinessRows>0);
+                            return decoded.transcriptHex;
+                        });
+                assertThrows(Exception.class,()->KanataDurableTxControl.stageFreshRestoreRehearsal(context,assets,
+                        master,se,we,()->true,new FileInputStream(backup),backup.length(),backupHash,
+                        (in,target,raw)->{invoked.set(true);return null;}));
+                assertFalse(invoked.get());
+            } else stage=args.getString("p7FreshRestoreStageDigest");
+            assertTrue(stage.matches("[a-f0-9]{64}"));
+            var invoked=new AtomicBoolean(false);
+            assertThrows(Exception.class,()->KanataDurableTxControl.verifyFreshRestoreStageRehearsal(context,assets,
+                    wrong,se,we,()->true,stage,(target,db)->invoked.set(true)));
+            assertFalse(invoked.get());
+            assertThrows(Exception.class,()->KanataDurableTxControl.verifyFreshRestoreStageRehearsal(context,assets,
+                    master,se,we,()->true,"0".repeat(64),(target,db)->invoked.set(true)));
+            assertFalse(invoked.get());
+            var verified=new java.util.HashSet<Boolean>();
+            assertEquals(stage,KanataDurableTxControl.verifyFreshRestoreStageRehearsal(context,assets,master,se,we,()->true,
+                    stage,(target,db)->{
+                        assertTrue(db.isReadOnly());assertTrue(verified.add(target));
+                        assertRow(db,world,conversation,priorSource,null,1);
+                        assertRow(db,world,conversation,priorReply,priorSource,1);
+                        assertRow(db,world,conversation,postSource,null,target?0:1);
+                        assertRow(db,world,conversation,postReply,postSource,target?0:1);
+                    }));
+            assertEquals(java.util.Set.of(false,true),verified);
+            // No stage path permits active native or general writers.
+            assertNull(KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,master,se,we,()->true));
+        }finally{java.util.Arrays.fill(master,'\0');java.util.Arrays.fill(wrong,'\0');java.util.Arrays.fill(backupPassword,'\0');}
+        var after=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_FIRSTGEN_RESTORE_STAGED_VETO",after.reasonCode);
+        assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
+        assertEquals(before.headRecord.activeGenerationId,after.headRecord.activeGenerationId);
+        assertEquals(sourceHash,KanataDurableTxControl.sha256FileHex(dbFile));
+        assertEquals(backupHash,KanataDurableTxControl.sha256FileHex(backup));
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        Bundle marker=new Bundle();
+        marker.putString("ordinaryFreshRestoreStagePid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryFreshRestoreStageDigest",stage);
+        marker.putString("ordinaryFreshRestoreStageCold",String.valueOf(cold));
+        marker.putString("ordinaryFreshRestoreStageHead",after.headRecord.recordDigest);
+        instr.sendStatus(0,marker);
+    }
+    private static void assertRow(net.zetetic.database.sqlcipher.SQLiteDatabase db,String world,String conversation,
+                                  String id,String replyTo,int count) {
+        String sql="SELECT reply_to_message_id FROM messages WHERE world_id=? AND conversation_id=? AND id=?";
+        try(var row=db.rawQuery(sql,new Object[]{world,conversation,id})){
+            if(count==0)assertFalse(row.moveToFirst());
+            else{
+                assertTrue(row.moveToFirst());
+                if(replyTo!=null)assertEquals(replyTo,row.getString(0));
+                assertFalse(row.moveToNext());
+            }
+        }
+    }
+}
