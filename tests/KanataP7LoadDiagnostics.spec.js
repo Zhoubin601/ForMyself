@@ -7,6 +7,7 @@ describe('P7 protected read failure diagnostic', () => {
     'KANATA_SQLITE_LEASE_REVOKED',
     'KANATA_SQLITE_ADMISSION_CLOSED',
     'KANATA_SQLITE_BRIDGE_FAILED',
+  'KANATA_SQLITE_PREFERENCES_BACKUP_PRESENT', 'KANATA_SQLITE_LEGACY_OR_ROTATION_PENDING',
     'KANATA_SCHEMA_STRUCTURE_MISMATCH',
   ])('retains the fixed %s category', code => {
     expect(classifyP7LoadError(Object.assign(new Error('omitted detail'), { code }))).toBe(code)

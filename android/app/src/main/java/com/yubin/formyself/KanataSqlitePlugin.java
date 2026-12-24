@@ -1421,6 +1421,22 @@ public final class KanataSqlitePlugin extends Plugin {
                 "restore-v1.enc.commit", "restore-v1.enc.tmp",
             }) require(!exists(new File(files, "formyself/" + path)), "LEGACY_PRESENT");
         }
+        // P7's durable preference writer commits under control.lock. Keep the HEAD,
+        // recovery preference inventory and storage route in the same observation.
+        // Otherwise a normal concurrent commit can expose a transient XML .bak after
+        // probe() releases the lock. A preexisting/crashed .bak still refuses.
+        if (isP7ExactIsolatedIdentity()) {
+            try {
+                StorageTarget observed = KanataDurableTxControl.observeExistingUnderControlLock(
+                        getContext(), KanataDurableTxControl.effectiveControlRoot(getContext()),
+                        KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE,
+                        state -> verifyInventoryForState(create, state), null);
+                require(observed != null, "STATE_UNKNOWN");
+                return observed;
+            } catch (KanataDurableTxControl.TxControlException blocked) {
+                throw new Refusal("STATE_UNKNOWN");
+            }
+        }
         KanataDurableTxControl.AuthoritativeState st;
         try {
             st = KanataDurableTxControl.probe(
@@ -1430,6 +1446,11 @@ public final class KanataSqlitePlugin extends Plugin {
         } catch (KanataDurableTxControl.TxControlException blocked) {
             throw new Refusal("STATE_UNKNOWN");
         }
+        return verifyInventoryForState(create, st);
+    }
+
+    private StorageTarget verifyInventoryForState(boolean create,
+            KanataDurableTxControl.AuthoritativeState st) throws Exception {
         require(!st.blocked && st.legacyInventory != null && st.legacyInventory.clean, "STATE_UNKNOWN");
         verifyRecoveryPreferences(getContext());
         StorageTarget target = resolveStorageTarget(create, st);
