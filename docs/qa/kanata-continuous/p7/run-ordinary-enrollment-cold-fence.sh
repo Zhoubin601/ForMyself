@@ -277,6 +277,28 @@ run_fresh_rotated_ui_and_backup() {
         repeat_hash="$observed_hash"
         previous_pid="$repeat_pid"
     done
+    repeat_vault_revision=none
+    repeat_vault_intent=none
+    repeat_vault_historical=none
+    for repeat_vault_phase in intent complete cold; do
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        log="$results/publish-$scenario-repeat-vault-$repeat_vault_phase.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case repeatRestoredVaultEditAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7RepeatVaultPhase "$repeat_vault_phase" -e p7RepeatVaultRevision "$repeat_vault_revision" -e p7RepeatVaultIntent "$repeat_vault_intent" -e p7RepeatRestoreHead "$repeat_head" -e p7RepeatRestoreStage "$repeat_stage" -e p7RepeatRestoreSourceHash "$repeat_source_hash" -e p7RepeatRestoreVaultDigest "$selected_vault_ui_digest" -e p7FreshRotationExpectedHead "$rotation_head" -e p7FreshRotationDirection "$rotation_direction" -e p7FreshRotationSelected "$rotation_selected" -e p7RepeatResumeHash "$repeat_hash" -e p7RepeatResumeMessage "$repeat_message" -e p7RepeatResumeReply "$repeat_reply"
+        repeat_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatVaultPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+        observed_revision="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatVaultRevision=\([0-9a-f]*\)$/\1/p' "$log")"
+        observed_intent="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatVaultIntent=\([0-9a-f]*\)$/\1/p' "$log")"
+        observed_historical="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRepeatVaultHistoricalHead=\([0-9a-f]*\)$/\1/p' "$log")"
+        [[ "$repeat_pid" =~ ^[1-9][0-9]*$ && "$repeat_pid" != "$previous_pid" && "$observed_revision" =~ ^[0-9a-f]{64}$ && "$observed_intent" =~ ^[0-9a-f]{64}$ && "$observed_historical" =~ ^[0-9a-f]{64}$ && "$observed_revision" != "$selected_vault_ui_digest" ]]
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryRepeatVaultPhase=$repeat_vault_phase" "$log"
+        if [[ "$repeat_vault_phase" != intent ]]; then
+            [[ "$repeat_vault_revision" == "$observed_revision" && "$repeat_vault_intent" == "$observed_intent" && "$repeat_vault_historical" == "$observed_historical" ]]
+        fi
+        repeat_vault_revision="$observed_revision"
+        repeat_vault_intent="$observed_intent"
+        repeat_vault_historical="$observed_historical"
+        previous_pid="$repeat_pid"
+    done
 }
 
 if [[ "$suite" != legacy ]]; then

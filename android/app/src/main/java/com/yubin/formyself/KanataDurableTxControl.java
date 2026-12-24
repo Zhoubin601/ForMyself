@@ -4492,6 +4492,11 @@ public final class KanataDurableTxControl {
                         install.installationId,REPEAT_RESTORE_RESUMED,body),"p7-repeat-restore-resumed",fault);
             }
             verifyRepeatRestoreResumeLocked(root,install,stage,head,keys);
+            var resumed=probeLocked(context,root,keys,FaultInjector.NONE);
+            var vaultLane=repeatVaultLaneLocked(context,root,resumed,keys,password,false);
+            var vaultRevision=readFreshVaultLane(vaultLane,keys,null);
+            KanataP7NativeVaultSnapshot.wipe(KanataP7NativeVaultSnapshot.open(vaultLane.scope,password,vaultRevision.frame));
+            String vaultDigest=freshVaultFrameDigest(vaultRevision.frame);
             var pinned=new java.util.LinkedHashMap<File,String>();
             for(String name:new String[]{HEAD_FILE_NAME,INSTALLATION_FILE_NAME,FRESH_REPEAT_RESTORE_STAGE,
                     REPEAT_RESTORE_VERIFIED,REPEAT_RESTORE_RESUMED,FRESH_ROTATION_STAGE,FRESH_ROTATION_VERIFIED,
@@ -4529,6 +4534,7 @@ public final class KanataDurableTxControl {
             if(!REPEAT_RESTORE_FINALIZED.equals(admitted.reasonCode)||admitted.headRecord==null||!head.recordDigest.equals(admitted.headRecord.recordDigest))
                 throw new IOException("P7_REPEAT_RESTORE_COMMAND_OUTCOME");
             var session=new FreshRestoredConversationSession(context,root,head,reg,lock,se,we,foreground,raw,catalog,pinned,dbPin,REPEAT_RESTORE_FINALIZED);
+            session.repeatVaultRevision=vaultDigest;
             transferred=true;return session;
         }finally{for(byte[] secret:new byte[][]{kek,dek})if(secret!=null)Arrays.fill(secret,(byte)0);if(!transferred&&raw!=null)Arrays.fill(raw,(byte)0);}
     }
@@ -4550,7 +4556,7 @@ public final class KanataDurableTxControl {
             var stage=readRepeatRestoreStageLocked(context,root,state.installation,base,keys,state.headRecord);
             if(!expectedStage.equals(stage.digest))throw new IOException("P7_REPEAT_RESTORE_STAGE_PIN");
             requireRepeatRestoreAuth(context,root,state.installation,base,keys,origin,password);
-            byte[] plain=openFreshVaultLane(origin.lane,keys,password);
+            byte[] plain=openFreshVaultLane(repeatVaultLaneLocked(context,root,state,keys,password,false),keys,password);
             try{if(plain==null)throw new IOException("P7_REPEAT_RESTORE_VAULT_MISSING");reader.read(plain);}
             finally{KanataP7NativeVaultSnapshot.wipe(plain);}
             requireFreshRestoreFence(root,lock,se,we,current);
@@ -4769,6 +4775,42 @@ public final class KanataDurableTxControl {
         return freshVaultFrameDigest(readFreshVaultRevision(root,install,keys).frame);
     }
 
+    private static final String REPEAT_VAULT_PREFIX="ordinary-native-vault-repeat-";
+
+    private static void requireRepeatVaultNamespace(File root,ControlRecord head,boolean admitted)throws Exception{
+        String[] names=root.list();
+        if(names==null)throw new IOException("P7_REPEAT_VAULT_DIRECTORY");
+        for(String name:names)if(name.startsWith(REPEAT_VAULT_PREFIX)
+                &&(!admitted||head==null||!name.equals(REPEAT_VAULT_PREFIX+head.recordDigest)
+                    ||!OsConstants.S_ISDIR(lstatMode(new File(root,name)))))
+            throw new IOException("P7_REPEAT_VAULT_EPOCH_CONFLICT");
+    }
+
+    // Reuse the exact frozen ciphertext and Auth scope, not the historical
+    // mutable journal. The new HMAC domain and append history are independent.
+    private static FreshVaultLane repeatVaultLaneLocked(Context context,File root,AuthoritativeState state,
+            KeyBackend keys,char[] password,boolean authenticate)throws Exception{
+        if(!state.blocked||!REPEAT_RESTORE_FINALIZED.equals(state.reasonCode)||state.headRecord==null
+                ||state.installation==null||lstatMode(new File(root,REPEAT_RESTORE_RESUMED))==0)
+            throw new IOException("P7_REPEAT_VAULT_NOT_RESUMED");
+        var head=state.headRecord;var install=state.installation;
+        var base=repeatRestoreBaseLocked(root,install,keys);
+        var origin=readRepeatRestoreOriginLocked(context,root,install,base,keys);
+        var stage=readRepeatRestoreStageLocked(context,root,install,base,keys,head);
+        verifyRepeatRestoreReceiptLocked(root,stage,base,head,install,keys);
+        verifyRepeatRestoreResumeLocked(root,install,stage,head,keys);
+        if(authenticate)requireRepeatRestoreAuth(context,root,install,base,keys,origin,password);
+        requireRepeatVaultNamespace(root,head,true);
+        if(origin.vault.frame==null)throw new IOException("P7_REPEAT_VAULT_MISSING");
+        String digest=freshVaultFrameDigest(origin.vault.frame);
+        var history=origin.vault.history;
+        var frozen=history.length()==0?origin.lane.baseFile:
+                new File(origin.lane.journal,FRESH_VAULT_REVISION_PREFIX+history.getString(history.length()-1)+".v1");
+        if(!digest.equals(freshVaultDigest(frozen)))throw new IOException("P7_REPEAT_VAULT_BASE_CHANGED");
+        return new FreshVaultLane(origin.claim,new File(root,REPEAT_VAULT_PREFIX+head.recordDigest),frozen,
+                origin.lane.scope,REPEAT_RESTORE_FINALIZED,head.recordDigest,"/repeat/"+head.recordDigest);
+    }
+
     private static final String FRESH_VAULT_SELECTED_PREFIX="ordinary-native-vault-selected-";
     private record FreshVaultLane(OrdinaryResumeClaim claim,File journal,File baseFile,
             KanataP7NativeVaultSnapshot.Scope scope,String reason,String head,String suffix) {}
@@ -4780,6 +4822,9 @@ public final class KanataDurableTxControl {
             KeyBackend keys,char[] password,boolean authenticate)throws Exception{
         if(!state.blocked||state.headRecord==null||state.installation==null)
             throw new IOException("P7_FRESH_VAULT_STATE");
+        if(REPEAT_RESTORE_FINALIZED.equals(state.reasonCode))
+            return repeatVaultLaneLocked(context,root,state,keys,password,authenticate);
+        requireRepeatVaultNamespace(root,state.headRecord,false);
         var claim=readOrdinaryResumeClaimLocked(context,root,state.installation,keys,false);
         String head=state.headRecord.recordDigest;
         FreshVaultLane lane;
@@ -5100,7 +5145,7 @@ public final class KanataDurableTxControl {
             if(!state.blocked||state.headRecord==null||state.installation==null||!expectedHead.equals(state.headRecord.recordDigest))
                 throw new IOException("P7_FRESH_VAULT_STATE");
             var claim=readOrdinaryResumeClaimLocked(context,root,state.installation,keys,false);
-            if(FRESH_ROTATION_FINALIZED.equals(state.reasonCode)){
+            if(FRESH_ROTATION_FINALIZED.equals(state.reasonCode)||REPEAT_RESTORE_FINALIZED.equals(state.reasonCode)){
                 var lane=resolveFreshVaultLaneLocked(context,root,state,keys,password,true);
                 plain=openFreshVaultLane(lane,keys,password);
             }else if(ORDINARY_ACTIVE_REASON.equals(state.reasonCode)||FRESH_RESTORE_FINALIZED.equals(state.reasonCode)){
@@ -5913,6 +5958,7 @@ public final class KanataDurableTxControl {
         private final String finalizedReason;
         private final Thread worker=Thread.currentThread();
         private boolean closed,inOperation;
+        private String repeatVaultRevision;
         private KanataP7NativePrivateReply.Plan privateReplyPlan;
 
         private FreshRestoredConversationSession(Context context,File root,ControlRecord head,GenerationRegistration reg,
@@ -5936,6 +5982,12 @@ public final class KanataDurableTxControl {
             if(!finalizedReason.equals(state.reasonCode)||state.headRecord==null
                     ||!head.recordDigest.equals(state.headRecord.recordDigest)||!reg.generationId.equals(state.headRecord.activeGenerationId))
                 throw new IOException("P7_FRESH_RESTORE_COMMAND_OUTCOME");
+            if(REPEAT_RESTORE_FINALIZED.equals(finalizedReason)){
+                var lane=repeatVaultLaneLocked(context,root,state,AndroidKeyStoreBackend.INSTANCE,null,false);
+                if(repeatVaultRevision==null||!repeatVaultRevision.equals(freshVaultFrameDigest(
+                        readFreshVaultLane(lane,AndroidKeyStoreBackend.INSTANCE,null).frame)))
+                    throw new IOException("P7_REPEAT_VAULT_SESSION_REVOKED");
+            }
         }
         Object execute(KanataP7NativeChatCommand.Request command)throws Exception{
             if(Thread.currentThread()!=worker||closed||inOperation)throw new IOException("P7_FRESH_RESTORE_SESSION_REVOKED");
@@ -10069,9 +10121,12 @@ public final class KanataDurableTxControl {
                     String reason=repeatRestoreReason(repeat,base,headRecord,installation);
                     if(REPEAT_RESTORE_FINALIZED.equals(reason))
                         verifyRepeatRestoreReceiptLocked(controlRoot,repeat,base,headRecord,installation,kb);
+                    requireRepeatVaultNamespace(controlRoot,headRecord,REPEAT_RESTORE_FINALIZED.equals(reason)
+                            &&lstatMode(new File(controlRoot,REPEAT_RESTORE_RESUMED))!=0);
                     return new AuthoritativeState(true,true,"BLOCKED_ORDINARY_REPEAT_RESTORE",reason,
                             installation,headRecord,legacy);
                 }
+                requireRepeatVaultNamespace(controlRoot,headRecord,false);
                 if(lstatMode(new File(controlRoot,FRESH_ROTATION_STAGE))!=0||FRESH_ROTATION_KIND.equals(headRecord.kind)){
                     var original=readOrdinaryResumeClaimLocked(context,controlRoot,installation,kb,false);
                     var base=freshRotationBaseLocked(controlRoot,installation,kb);
