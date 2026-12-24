@@ -254,7 +254,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
             choose(ui,"p7-native-conversation",conversation);
             waitDom(ui,control("p7-native-draft")+"&&!"+control("p7-native-draft")+".disabled");
             waitDom(ui,uiRowsWith("First generation native command session")+".length===1");
-            assertEquals("false",eval(ui,"Boolean("+control("p7-native-full-reply")+")"));
+            assertEquals("true",eval(ui,"Boolean("+control("p7-native-full-reply")+")"));
             assertEquals("true",eval(ui,"Boolean("+control("p7-native-synthetic-reply")+")"));
             String rows=uiRowsWith(FRESH_UI_SOURCE);
             if(!cold){
@@ -281,15 +281,15 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 waitDom(ui,"!"+control("p7-native-messages"));
                 waitDom(ui,control("p7-native-chat-unlock"));
             }else{
-                // Direct forged unsupported reply request must also fail natively,
-                // rather than rely solely on hiding its button in Vue.
+                // A direct forged source outside the authenticated conversation
+                // must fail natively and revoke the old lease.
                 clickControl(ui,"p7-native-chat-lock");
                 waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
                 var admitted=adopt(ui,master);
                 assertTrue(admitted.getBoolean("ok"));
                 var lease=admitted.getJSONObject("value");
                 assertFalse(command(ui,lease,new JSONObject().put("type","prepareFullReply")
-                        .put("worldId",world).put("conversationId",conversation).put("sourceId",id)).getBoolean("ok"));
+                        .put("worldId",world).put("conversationId",conversation).put("sourceId","00000000-0000-4000-8000-000000000000")).getBoolean("ok"));
                 assertFalse(command(ui,lease,read(world,conversation)).getBoolean("ok"));
             }
         }
@@ -763,6 +763,140 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         status.putString(cold?"ordinaryNativeFullProviderUiColdPid":"ordinaryNativeFullProviderUiCommitPid",String.valueOf(Process.myPid()));
         status.putString("ordinaryNativeFullProviderUiReplyId",replyId);
         if(cold)status.putString("ordinaryNativeFullProviderUsageColdVerified","true");
+        instr.sendStatus(0,status);
+    }
+
+    @Test public void ordinaryFreshFullProviderUiRoundTrip() throws Exception {
+        var instr=InstrumentationRegistry.getInstrumentation();
+        var args=InstrumentationRegistry.getArguments();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        var context=instr.getTargetContext();
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,instr.getContext());
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean cold="true".equals(args.getString("p7FreshFullProviderUiCold"));
+        String password="Synthetic-P7-ordinary-stage-4681";
+        var root=KanataDurableTxControl.defaultControlRoot(context);
+        var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        assertTrue(KanataDurableTxControl.isActiveOrdinaryConversationRehearsal(context,instr.getContext()));
+        JSONObject fixture;
+        try(var in=instr.getContext().getAssets().open("kanata-p7-send-fixture.json")){
+            fixture=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+        }
+        String world=fixture.getString("worldId"),conversation=fixture.getString("conversationId");
+        String coldId=null;
+        if(cold){
+            // Separate process and authenticated native read-only worker before
+            // mounting the UI. Verify one scoped source, assistant and durable
+            // actual-token usage row; no raw SQL exposed to the renderer.
+            KanataSqlitePlugin.closeAdmission();
+            long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+            KanataDurableWriterCoordinator.closeAdmission();
+            long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+            KanataSqlitePlugin.drainAndRevokeAllInstances();
+            KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+            char[] pwd=password.toCharArray();
+            try(KanataDurableTxControl.NativeReplySession session=
+                    KanataDurableTxControl.openOrdinaryActiveConversationSession(context,instr.getContext(),pwd,se,we,()->true)){
+                assertNotNull(session);
+                coldId=(String)session.backup((db,guard)->{
+                    guard.check();
+                    assertTrue(db.isReadOnly());
+                    String source,turn;
+                    try(var row=db.rawQuery("SELECT id,turn_id FROM messages WHERE world_id=? AND conversation_id=? AND role='user' AND content=?",
+                            new Object[]{world,conversation,FULL_UI_SOURCE})){
+                        assertTrue(row.moveToFirst());source=row.getString(0);turn=row.getString(1);assertFalse(row.moveToNext());
+                        assertEquals(args.getString("p7FreshFullSourceId"),source);
+                    }
+                    String reply;
+                    try(var row=db.rawQuery("SELECT id,turn_id,reply_to_revision FROM messages WHERE world_id=? AND conversation_id=? AND role='assistant' AND reply_to_message_id=? AND content=?",
+                            new Object[]{world,conversation,source,FULL_UI_RESPONSE})){
+                        assertTrue(row.moveToFirst());reply=row.getString(0);assertEquals(turn,row.getString(1));assertEquals(1,row.getInt(2));assertFalse(row.moveToNext());
+                    }
+                    try(var row=db.rawQuery("SELECT status,model,prompt_tokens,completion_tokens,instance_id,finished_at FROM usage_events WHERE world_id=? AND conversation_id=? AND turn_id=?",
+                            new Object[]{world,conversation,turn})){
+                        assertTrue(row.moveToFirst());assertEquals("succeeded",row.getString(0));
+                        assertEquals("p7-offline-rehearsal",row.getString(1));
+                        assertEquals(12,row.getInt(2));assertEquals(4,row.getInt(3));
+                        assertFalse(row.isNull(4));assertFalse(row.isNull(5));assertFalse(row.moveToNext());
+                    }
+                    guard.check();return reply;
+                });
+            }finally{java.util.Arrays.fill(pwd,'\0');}
+        }
+        String replyId, sourceId;
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            waitDom(ui,control("p7-native-chat-rehearsal"));
+            clickControl(ui,"p7-native-chat-unlock");
+            enterDialog(password);
+            choose(ui,"p7-native-world",world);
+            choose(ui,"p7-native-conversation",conversation);
+            waitDom(ui,control("p7-native-draft")+"&&!"+control("p7-native-draft")+".disabled");
+            String sources=uiRowsWith(FULL_UI_SOURCE),responses=uiRowsWith(FULL_UI_RESPONSE);
+            if(!cold){
+                assertEquals("0",eval(ui,sources+".length"));
+                assertEquals("0",eval(ui,responses+".length"));
+                eval(ui,"(function(){const el="+control("p7-native-draft")+";el.value="+JSONObject.quote(FULL_UI_SOURCE)
+                        +";el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                clickControl(ui,"p7-native-save");
+                waitDom(ui,sources+".length===1");
+                sourceId=uiRowId(ui,sources+"[0]");
+                // An authenticated but uncompleted provider plan cannot accept
+                // a renderer response; the native usage-success gate owns it.
+                clickControl(ui,"p7-native-chat-lock");
+                waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+                var adoption=adopt(ui,password);
+                assertTrue(adoption.getBoolean("ok"));
+                var oldSession=adoption.getJSONObject("value");
+                var prepared=command(ui,oldSession,new JSONObject().put("type","prepareFullReply").put("worldId",world)
+                        .put("conversationId",conversation).put("sourceId",sourceId));
+                assertTrue(prepared.getBoolean("ok"));
+                var preparedData=prepared.getJSONObject("value").getJSONObject("data");
+                assertEquals(sourceId,preparedData.getString("sourceId"));
+                var prompt=preparedData.getJSONArray("messages");
+                assertTrue(prompt.length()>1);
+                boolean sourceSeen=false;
+                for(int i=0;i<prompt.length();i++){
+                    var row=prompt.getJSONObject(i);
+                    if("user".equals(row.getString("role")) && row.getString("content").contains(FULL_UI_SOURCE))
+                        sourceSeen=true;
+                }
+                assertTrue(sourceSeen);
+                assertFalse(command(ui,oldSession,new JSONObject().put("type","commitFullReply").put("worldId",world)
+                        .put("conversationId",conversation).put("ticket",preparedData.getString("ticket"))
+                        .put("responseContent","未记录用量的伪造回复")).getBoolean("ok"));
+                clickControl(ui,"p7-native-chat-unlock");
+                enterDialog(password);
+                choose(ui,"p7-native-world",world);
+                choose(ui,"p7-native-conversation",conversation);
+                waitDom(ui,sources+".length===1");
+                assertEquals("0",eval(ui,responses+".length"));
+                assertEquals("0",eval(ui,uiRowsWith("未记录用量的伪造回复")+".length"));
+                clickControl(ui,"p7-native-full-reply");
+                waitDom(ui,responses+".length===1");
+            }else {
+                waitDom(ui,sources+".length===1&&"+responses+".length===1");
+                sourceId=uiRowId(ui,sources+"[0]");
+                assertEquals(args.getString("p7FreshFullSourceId"),sourceId);
+            }
+            replyId=uiRowId(ui,responses+"[0]");
+            if(cold){
+                assertEquals(coldId,replyId);
+                assertEquals(args.getString("p7FreshFullReplyId"),replyId);
+            }
+            assertEquals("1",eval(ui,sources+".length"));
+            waitDom(ui,control("p7-native-full-reply")+".disabled");
+        }
+        var after=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
+        assertTrue(KanataDurableTxControl.isActiveOrdinaryConversationRehearsal(context,instr.getContext()));
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var status=new android.os.Bundle();
+        status.putString("ordinaryFreshFullUiPid",String.valueOf(Process.myPid()));
+        status.putString("ordinaryFreshFullUiCold",String.valueOf(cold));
+        status.putString("ordinaryFreshFullUiSourceId",sourceId);
+        status.putString("ordinaryFreshFullUiReplyId",replyId);
+        if(cold)status.putString("ordinaryFreshFullUsageColdVerified","true");
         instr.sendStatus(0,status);
     }
 

@@ -159,11 +159,15 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
             try {
                 if (live.get() && !result.isCancelled()) {
                     if (commandMode && freshSession != null) {
-                        // Fresh generation supports native private synthetic replies only.
-                        // Provider/full-context commands still refuse natively.
+                        // Same signed offline provider ceremony, authenticated against
+                        // the fresh session's own native Auth/HEAD, never a legacy alias.
                         if (request.kind() == KanataP7NativeChatCommand.Kind.PREPARE_SYNTHETIC_REPLY
                                 || request.kind() == KanataP7NativeChatCommand.Kind.COMMIT_SYNTHETIC_REPLY) {
                             value = executeSyntheticReply(request);
+                        } else if (request.kind() == KanataP7NativeChatCommand.Kind.PREPARE_FULL_REPLY
+                                || request.kind() == KanataP7NativeChatCommand.Kind.RECORD_FULL_REPLY_ATTEMPT
+                                || request.kind() == KanataP7NativeChatCommand.Kind.COMMIT_FULL_REPLY) {
+                            value = executeFullReply(request);
                         } else {
                             @SuppressWarnings("unchecked")
                             Map<String, Object> answer = (Map<String, Object>) freshSession.execute(request);

@@ -192,6 +192,27 @@ for scenario in normal pre-head-interrupt; do
         [[ "$cold_pid" =~ ^[1-9][0-9]*$ && "$cold_pid" != "$fresh_backup_pid" ]]
         grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryFreshBackupSemanticVerified=true' "$log"
         previous_pid="$cold_pid"
+        fresh_full_source="none"
+        fresh_full_reply="none"
+        for fresh_full_cold in false true; do
+            adb shell am force-stop "$app.test"
+            adb shell am force-stop "$app"
+            log="$results/publish-$scenario-fresh-full-ui-$fresh_full_cold.txt"
+            klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryFreshFullProviderUiRoundTrip "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshFullProviderUiCold "$fresh_full_cold" -e p7FreshFullSourceId "$fresh_full_source" -e p7FreshFullReplyId "$fresh_full_reply"
+            full_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshFullUiPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+            observed_source="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshFullUiSourceId=\([0-9a-f-]*\)$/\1/p' "$log")"
+            observed_reply="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshFullUiReplyId=\(message-batch-[0-9a-f-]*-0\)$/\1/p' "$log")"
+            [[ "$full_pid" =~ ^[1-9][0-9]*$ && "$full_pid" != "$previous_pid" && "$observed_source" =~ ^[0-9a-f-]{36}$ && "$observed_reply" =~ ^message-batch-[0-9a-f-]{36}-0$ ]]
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshFullUiCold=$fresh_full_cold" "$log"
+            if [[ "$fresh_full_cold" == true ]]; then
+                [[ "$fresh_full_source" == "$observed_source" && "$fresh_full_reply" == "$observed_reply" ]]
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryFreshFullUsageColdVerified=true' "$log"
+            else
+                fresh_full_source="$observed_source"
+                fresh_full_reply="$observed_reply"
+            fi
+            previous_pid="$full_pid"
+        done
     fi
 done
 
