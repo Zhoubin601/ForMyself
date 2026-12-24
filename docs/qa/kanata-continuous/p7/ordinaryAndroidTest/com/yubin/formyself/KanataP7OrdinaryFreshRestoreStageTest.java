@@ -399,6 +399,96 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
         instr.sendStatus(0,status);
     }
 
+    private static byte[] nativeVaultRecoveredFixture(){
+        return ("{\"records\":[{\"id\":\"p7-vault-test-1\",\"title\":\"中断后恢复的合成条目\","
+                +"\"account\":\"synthetic-ordinary-only\",\"password\":\"fixture-recovered-not-a-real-password\"}],"
+                +"\"categories\":[\"恢复后分类\"]}").getBytes(StandardCharsets.UTF_8);
+    }
+
+    @Test public void freshNativeVaultAppendInterruptedCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        assertEquals("true",args.getString("p7DisposableOrdinaryEmulator"));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        String mode=args.getString("p7NativeVaultAppendPhase"),prior=args.getString("p7NativeVaultPriorRevision");
+        String expectedIntent=args.getString("p7NativeVaultAppendIntent"),expectedTarget=args.getString("p7NativeVaultAppendTarget");
+        assertTrue(prior.matches("[0-9a-f]{64}"));
+        var root=KanataDurableTxControl.defaultControlRoot(context);
+        var state=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",state.reasonCode);
+        String head=state.headRecord.recordDigest;
+        var db=KanataDurableTxControl.generationDbFile(root,state.headRecord.activeGenerationId);
+        String dbHash=KanataDurableTxControl.sha256FileHex(db);
+        var base=new File(root,"ordinary-native-vault-source.v1");
+        String baseHash=KanataDurableTxControl.sha256FileHex(base);
+        var priorFile=new File(root,"ordinary-native-vault-revision-"+prior+".v1");
+        assertEquals(prior,KanataDurableTxControl.sha256FileHex(priorFile));
+        var intent=new File(root,"ordinary-native-vault-append-intent.v1");
+        var revisionHead=new File(root,"ordinary-native-vault-revision-head.v1");
+        String oldHead=KanataDurableTxControl.sha256FileHex(revisionHead);
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] master="Synthetic-P7-ordinary-stage-4681".toCharArray(),wrong="wrong-fixture-password".toCharArray();
+        byte[] edited=nativeVaultEditedFixture(),recovered=nativeVaultRecoveredFixture();
+        String resultIntent,resultTarget;
+        try{
+            if("intent".equals(mode)){
+                assertFalse(intent.exists());
+                assertTrue(KanataDurableTxControl.readFreshNativeVaultRehearsal(context,assets,master,se,we,()->true,head,v->assertArrayEquals(edited,v)));
+                var progress=KanataDurableTxControl.startFreshNativeVaultAppend(context,assets,master,recovered,se,we,()->true,head,prior,
+                        KanataDurableTxControl.FreshVaultAppendCut.AFTER_INTENT);
+                assertFalse(progress.completed());
+                resultIntent=progress.intentDigest();resultTarget=progress.frameDigest();
+                assertNotEquals(prior,resultTarget);
+            }else{
+                assertTrue(expectedIntent.matches("[0-9a-f]{64}"));assertTrue(expectedTarget.matches("[0-9a-f]{64}"));
+                resultIntent=expectedIntent;resultTarget=expectedTarget;
+                if(!"cold".equals(mode)){
+                    assertEquals(expectedIntent,KanataDurableTxControl.sha256FileHex(intent));
+                    assertThrows(Exception.class,()->KanataDurableTxControl.resumeFreshNativeVaultAppend(context,assets,wrong,se,we,()->true,head,expectedIntent,expectedTarget,KanataDurableTxControl.FreshVaultAppendCut.COMPLETE));
+                    assertThrows(Exception.class,()->KanataDurableTxControl.resumeFreshNativeVaultAppend(context,assets,master,se,we,()->false,head,expectedIntent,expectedTarget,KanataDurableTxControl.FreshVaultAppendCut.COMPLETE));
+                    assertThrows(Exception.class,()->KanataDurableTxControl.resumeFreshNativeVaultAppend(context,assets,master,se,we,()->true,head,"0".repeat(64),expectedTarget,KanataDurableTxControl.FreshVaultAppendCut.COMPLETE));
+                    assertThrows(Exception.class,()->KanataDurableTxControl.resumeFreshNativeVaultAppend(context,assets,master,se,we,()->true,head,expectedIntent,"0".repeat(64),KanataDurableTxControl.FreshVaultAppendCut.COMPLETE));
+                    assertEquals(expectedIntent,KanataDurableTxControl.sha256FileHex(intent));
+                    assertEquals(oldHead,KanataDurableTxControl.sha256FileHex(revisionHead));
+                    var cut=switch(mode){
+                        case "frame" -> KanataDurableTxControl.FreshVaultAppendCut.AFTER_FRAME;
+                        case "head" -> KanataDurableTxControl.FreshVaultAppendCut.AFTER_HEAD;
+                        case "complete" -> KanataDurableTxControl.FreshVaultAppendCut.COMPLETE;
+                        default -> throw new AssertionError("unexpected vault append phase");
+                    };
+                    var progress=KanataDurableTxControl.resumeFreshNativeVaultAppend(context,assets,master,se,we,()->true,head,expectedIntent,expectedTarget,cut);
+                    assertEquals("complete".equals(mode),progress.completed());
+                    assertEquals(expectedIntent,progress.intentDigest());assertEquals(expectedTarget,progress.frameDigest());
+                }
+            }
+            var targetFile=new File(root,"ordinary-native-vault-revision-"+resultTarget+".v1");
+            if("intent".equals(mode)||"frame".equals(mode)||"head".equals(mode)){
+                assertEquals(resultIntent,KanataDurableTxControl.sha256FileHex(intent));
+                if("intent".equals(mode))assertFalse(targetFile.exists());
+                else assertEquals(resultTarget,KanataDurableTxControl.sha256FileHex(targetFile));
+                if("head".equals(mode))assertNotEquals(oldHead,KanataDurableTxControl.sha256FileHex(revisionHead));
+                else assertEquals(oldHead,KanataDurableTxControl.sha256FileHex(revisionHead));
+                assertThrows(Exception.class,()->KanataDurableTxControl.readFreshNativeVaultRehearsal(context,assets,master,se,we,()->true,head,v->fail("pending vault revision exposed")));
+                assertThrows(Exception.class,()->KanataDurableTxControl.replaceFreshNativeVaultRehearsal(context,assets,master,edited,se,we,()->true,head,prior));
+            }else{
+                assertFalse(intent.exists());assertEquals(resultTarget,KanataDurableTxControl.sha256FileHex(targetFile));
+                assertEquals(oldHead,KanataDurableTxControl.sha256FileHex(revisionHead));
+                assertThrows(Exception.class,()->KanataDurableTxControl.resumeFreshNativeVaultAppend(context,assets,master,se,we,()->true,head,expectedIntent,expectedTarget,KanataDurableTxControl.FreshVaultAppendCut.COMPLETE));
+                assertThrows(Exception.class,()->KanataDurableTxControl.readFreshNativeVaultRehearsal(context,assets,wrong,se,we,()->true,head,v->fail("wrong credential")));
+                assertTrue(KanataDurableTxControl.readFreshNativeVaultRehearsal(context,assets,master,se,we,()->true,head,v->assertArrayEquals(recovered,v)));
+            }
+        }finally{java.util.Arrays.fill(master,'\0');java.util.Arrays.fill(wrong,'\0');java.util.Arrays.fill(edited,(byte)0);java.util.Arrays.fill(recovered,(byte)0);}
+        assertEquals(baseHash,KanataDurableTxControl.sha256FileHex(base));assertEquals(prior,KanataDurableTxControl.sha256FileHex(priorFile));
+        assertEquals(dbHash,KanataDurableTxControl.sha256FileHex(db));assertEquals(head,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
+        var marker=new Bundle();marker.putString("ordinaryFreshVaultAppendPid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryFreshVaultAppendPhase",mode);marker.putString("ordinaryFreshVaultAppendIntent",resultIntent);
+        marker.putString("ordinaryFreshVaultAppendTarget",resultTarget);
+        instr.sendStatus(0,marker);
+    }
+
     @Test public void freshRestoredRotationStageAndColdVerification() throws Exception {
         var instr=InstrumentationRegistry.getInstrumentation();
         var args=InstrumentationRegistry.getArguments();
@@ -609,7 +699,7 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
             var vaultSource=new File(root,"ordinary-native-vault-source.v1");
             assertTrue(vaultSource.isFile());
             assertEquals(args.getString("p7NativeVaultDigest"),KanataDurableTxControl.sha256FileHex(new File(root,"ordinary-native-vault-revision-"+args.getString("p7NativeVaultDigest")+".v1")));
-            byte[] exact=nativeVaultEditedFixture();
+            byte[] exact=nativeVaultRecoveredFixture();
             var invoked=new AtomicBoolean(false);
             try{
                 assertThrows(Exception.class,()->KanataDurableTxControl.readFreshNativeVaultRehearsal(context,assets,target?old:next,se,we,()->true,head,value->invoked.set(true)));

@@ -361,6 +361,29 @@ for scenario in "${fresh_scenarios[@]}"; do
             native_vault_digest="$observed_vault"
             previous_pid="$vault_pid"
         done
+        # Durable append intent, frame, HEAD, retire intent, independent cold.
+        # Every phase is a distinct instrumentation/app process, and pending
+        # ciphertext is never exposed through ordinary vault reads.
+        vault_append_intent=none
+        vault_append_target=none
+        for append_phase in intent frame head complete cold; do
+            adb shell am force-stop "$app.test"
+            adb shell am force-stop "$app"
+            log="$results/publish-$scenario-fresh-vault-append-$append_phase.txt"
+            klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshNativeVaultAppendInterruptedCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7NativeVaultAppendPhase "$append_phase" -e p7NativeVaultPriorRevision "$native_vault_digest" -e p7NativeVaultAppendIntent "$vault_append_intent" -e p7NativeVaultAppendTarget "$vault_append_target"
+            append_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshVaultAppendPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+            observed_intent="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshVaultAppendIntent=\([0-9a-f]*\)$/\1/p' "$log")"
+            observed_target="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshVaultAppendTarget=\([0-9a-f]*\)$/\1/p' "$log")"
+            [[ "$append_pid" =~ ^[1-9][0-9]*$ && "$append_pid" != "$previous_pid" && "$observed_intent" =~ ^[0-9a-f]{64}$ && "$observed_target" =~ ^[0-9a-f]{64}$ ]]
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryFreshVaultAppendPhase=$append_phase" "$log"
+            if [[ "$append_phase" != intent ]]; then
+                [[ "$vault_append_intent" == "$observed_intent" && "$vault_append_target" == "$observed_target" ]]
+            fi
+            vault_append_intent="$observed_intent"
+            vault_append_target="$observed_target"
+            previous_pid="$append_pid"
+        done
+        native_vault_digest="$vault_append_target"
         if [[ "$suite" == fresh-initial || "$suite" == fresh-initial-rollback ]]; then
             # This lane must not create a restore artifact. The actual initial
             # native source already contains the verified offline provider turn.

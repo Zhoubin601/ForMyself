@@ -168,3 +168,18 @@
 - `db54f1e92b12fba214c0e88c6d1ceaa1180d7c66` 抽取同一真实 M5 回复批次提交，从当前会话重新核对完整上下文后才允许来源关联和原子写入；主机 SQLite 11 项通过（含变更后的生活来源使旧指纹拒绝、合成助手成功写入及归一化来源、重复提交拒绝），后续原生签名隔离写入尚待验收。
 
 **当前正式结论仍为 NO-GO。** 上述证据不替代 release 登录与活动库管理、实际模型接入/完整业务验收、正式改密及恢复的全边界、代表性 ARM N-03 与正式 `0x0001` 参数批准。生产权和 main 保持不变。
+
+
+## 2026-12-25 00:15（北京时间）：原生密码库修订与真实 UI/SAF 云端证据
+
+全部在专用云端模拟器、签名匹配的普通 debug 演练包及合成数据执行。没有使用用户电脑或手机，未改变正式 release 准入。
+
+| 固定提交 | 验证结果 | 证据范围 |
+| --- | --- | --- |
+| `0d26553a0a0e3fc5393e087032c85e9734ef9de9` | 普通包 300/300（详见后续 308 项原始日志） | 初始与恢复后的原生改密对话框、选择两个方向、单独冷启、原生聊天读写、实际 Android SAF；仍是受控演练。 |
+| `9f0decdb8b992d59528e43a69c3d189f890e0e24` | [普通包 308/308](https://github.com/Zhoubin601/ForMyself/actions/runs/51613739167)，[Quality 6/6](https://github.com/Zhoubin601/ForMyself/actions/runs/51613739169) | 首次库两个方向各 34、恢复目标 51、恢复回退 47、旧安装合成演练 142。独立密码库密文、原生 Auth 与 SQLite 改密选定方向一致，独立冷进程读回。 |
+| `8b61ad2c65708c14e819913d78d1a97c33fc6cdb` | [首次目标 34](https://github.com/Zhoubin601/ForMyself/actions/runs/51618139857/job/159546950241)、[首次回退 34](https://github.com/Zhoubin601/ForMyself/actions/runs/51618139857/job/159546950255)、[恢复目标 51](https://github.com/Zhoubin601/ForMyself/actions/runs/51618139857/job/159546950314)、[恢复回退 47](https://github.com/Zhoubin601/ForMyself/actions/runs/51618139857/job/159546950278) | 166/166；密码库先连续追加密文修订，再冷启、改密和读回修改后的条目；错误密码、过期修订、未认证孤立文件及旧指针拒绝。旧安装套件与兼容回归在记录时尚运行中。 |
+
+同一 `8b61ad2` [AOSP 双方向](https://github.com/Zhoubin601/ForMyself/actions/runs/51618139808) 18/18、[重新认证](https://github.com/Zhoubin601/ForMyself/actions/runs/51618139843) 6/6；保留既往偶发失败及未证实的根因。M6 修改仅为系统文件选择器测试驱动，[afc4048 Quality 6/6](https://github.com/Zhoubin601/ForMyself/actions/runs/51608489173)。
+
+仍未关闭：正式 release 的原生 Auth/SQLite 与完整业务、任意普通密码库编辑及中断恢复、反复改密/恢复后的编辑、实际模型接入、代表性 ARM 真机 N-03 与正式 KPB1 参数批准。上述初始密码库修订上限是合成演练边界，不是生产容量限制；不以 CPU、模拟器或重复测试代替真机。**P7 正式 NO-GO。**
