@@ -80,6 +80,7 @@ describe('native Settings rehearsal view', () => {
       switch (command.type) {
         case 'listWorlds': return { state: 'OK', data: { entries: [{ id: 'w', title: 'world' }] } }
         case 'listConversations': return { state: 'OK', data: { worldId: 'w', entries: [{ id: 'c', title: 'chat' }] } }
+        case 'inspectConversationKind': return { state: 'OK', data: { worldId: 'w', conversationId: 'c', kind: 'private' } }
         case 'readConversation': return { state: 'OK', data: { worldId: 'w', conversationId: 'c', messages: [{ id: 'm', role: 'user', text: 'fixture' }] } }
         case 'sendMessage': return pending.promise
         default: throw Error('bad command')

@@ -28,12 +28,13 @@ beforeEach(() => {
   mocked.app.addListener.mockResolvedValue({ remove: vi.fn(async () => {}) })
   mocked.app.getState.mockResolvedValue({ isActive: true })
 })
-function mockCommands({ preparing = Promise.resolve(prepare), committing = Promise.resolve(receipt) } = {}) {
+function mockCommands({ preparing = Promise.resolve(prepare), committing = Promise.resolve(receipt), kind = 'private', kindScope = scope } = {}) {
   let committed = false
   mocked.chat.execute.mockImplementation(async ({ command }) => {
     switch (command.type) {
       case 'listWorlds': return { state: 'OK', data: { entries: [{ id: 'w', title: 'world' }] } }
       case 'listConversations': return { state: 'OK', data: { worldId: 'w', entries: [{ id: 'c', title: 'chat' }] } }
+      case 'inspectConversationKind': return { state: 'OK', data: { ...kindScope, kind } }
       case 'readConversation': return { state: 'OK', data: { ...scope, messages: committed
         ? [{ id: 'reply', role: 'assistant', text: '合成' }, ...messages] : messages } }
       case 'prepareSyntheticReply': return preparing
@@ -71,6 +72,30 @@ describe('native fixed synthetic reply UI', () => {
       expect(view.get(button('synthetic-reply')).attributes('disabled')).toBeDefined()
       expect(view.text()).toContain('未调用 AI 模型')
     } finally { view.unmount() }
+  })
+  it('shows group messages but never offers private reply controls for a verified group', async () => {
+    mockCommands({ kind: 'group' })
+    const view=mount(NativeView)
+    try {
+      await openConversation(view)
+      expect(view.get(button('messages')).text()).toContain('source only')
+      expect(view.get(button('group-reply-note')).text()).toContain('多角色回复仍待验收')
+      expect(view.find(button('synthetic-reply')).exists()).toBe(false)
+      expect(view.find(button('full-reply')).exists()).toBe(false)
+      expect(calls('inspectConversationKind')).toEqual([{type:'inspectConversationKind',...scope}])
+      expect(calls('prepareSyntheticReply')).toHaveLength(0)
+    }finally{view.unmount()}
+  })
+  it('fails closed when conversation kind receipt belongs to another world',async()=>{
+    mockCommands({kindScope:{worldId:'other',conversationId:'c'}})
+    const view=mount(NativeView)
+    try {
+      await openConversation(view)
+      expect(view.find(button('messages')).exists()).toBe(false)
+      expect(view.find(button('synthetic-reply')).exists()).toBe(false)
+      expect(view.find(button('full-reply')).exists()).toBe(false)
+      expect(view.find(button('chat-unlock')).exists()).toBe(true)
+    }finally{view.unmount()}
   })
   it('never dispatches a commit from a late preparation across backgrounding', async () => {
     const pending = defer()
@@ -121,6 +146,7 @@ it('actual full-reply UI uses offline real provider pipeline, persists usage bef
     switch(command.type){
     case 'listWorlds':return {state:'OK',data:{entries:[{id:'w',title:'world'}]}}
     case 'listConversations':return {state:'OK',data:{worldId:'w',entries:[{id:'c',title:'chat'}]}}
+    case 'inspectConversationKind':return {state:'OK',data:{...scope,kind:'private'}}
     case 'readConversation':return {state:'OK',data:{...scope,messages:committed?[{id:'reply',role:'assistant',text:'完整上下文离线模型回复'},...messages]:messages}}
     case 'prepareFullReply':
       order.push(command.type)
@@ -162,6 +188,7 @@ it('full reply with wrong readback content remains uncertain even after selectin
     switch(command.type){
     case 'listWorlds':return {state:'OK',data:{entries:[{id:'w',title:'world'}]}}
     case 'listConversations':return {state:'OK',data:{worldId:'w',entries:[{id:'c',title:'chat'}]}}
+    case 'inspectConversationKind':return {state:'OK',data:{...scope,kind:'private'}}
     case 'readConversation':return {state:'OK',data:{...scope,messages:committed?[{id:'reply',role:'assistant',text:'wrong'},...messages]:messages}}
     case 'prepareFullReply':return {state:'OK',data:{...scope,sourceId:'source',ticket,messages:[{role:'system',content:'Synthetic context'},{role:'user',content:'Synthetic source'}]}}
     case 'recordFullReplyAttempt':{

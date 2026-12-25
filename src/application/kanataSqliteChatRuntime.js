@@ -1,9 +1,8 @@
 // @ts-check
 import { shallowRef, watch } from 'vue'
 import { createKanataChatViewModel } from '../features/chat/kanataChatViewModel.js'
-import { createKanataSpeakerSelection } from '../features/chat/domain/kanataConversation.js'
+import { selectKanataSqliteSpeakers } from './kanataSqliteSpeakerSelection.js'
 import { kanataReplyLimits } from '../features/chat/domain/groupReplyLimits.js'
-import { expandKanataCharacterText } from '../features/chat/lorebook/kanataLorebook.js'
 import { readKanataSqliteReplyContext } from './kanataSqliteReplyContext.js'
 import { commitKanataSqlitePreparedReply } from './kanataSqliteReplyCommit.js'
 
@@ -31,28 +30,6 @@ function waitForReply(ms, signal) {
     function abort() { clearTimeout(timer); reject(new Error('ABORTED')) }
     signal.addEventListener('abort', abort, { once: true })
   })
-}
-
-/** @param {Domains['chatView']} view @param {Scope} scope @param {Conversation['type']} type
- * @param {string} displayName @param {string} text @param {number} maxSpeakers @param {string} [previous] */
-async function selectSpeakers(view, scope, type, displayName, text, maxSpeakers, previous) {
-  const selection = createKanataSpeakerSelection(text, maxSpeakers, previous)
-  let cursor = -1
-  for (;;) {
-    const page = await view.profiles(scope, cursor)
-    if (type === 'private') {
-      const [only] = page.entries
-      requireCurrent(only && page.entries.length === 1 && page.cursor === null, 'CONVERSATION_UNAVAILABLE')
-      return [only.id]
-    }
-    for (const profile of page.entries) {
-      /** @param {string} value */
-      const expand = value => expandKanataCharacterText(value, displayName, profile.name)
-      selection.offer(profile.id, { name: expand(profile.name), aliases: profile.aliases.map(expand), interests: profile.interests.map(expand) })
-    }
-    if (page.cursor === null) return selection.finish()
-    cursor = page.cursor
-  }
 }
 
 /** Synthetic application composition for the message slice. The production composition
@@ -184,8 +161,8 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
         const text = retry?.content ?? String(options.text ?? '').trim()
         requireCurrent(text && text.length <= 8000, 'INVALID_MESSAGE')
         const previousSpeaker = await messages.latestState(scope, 'assistant')
-        const speakers = await selectSpeakers(domains.chatView, scope, conversation.type, identity.displayName, text,
-          kanataReplyLimits(conversation).maxSpeakers, previousSpeaker?.senderId)
+        const speakers = await selectKanataSqliteSpeakers(domains.chatView, scope, conversation.type, identity.displayName, text,
+          kanataReplyLimits(conversation).maxSpeakers, previousSpeaker?.senderId, assertOwner)
         const replyTo = options.replyToMessageId ? await messages.state(scope, options.replyToMessageId) : null
         if (options.replyToMessageId) requireCurrent(replyTo && !replyTo.deleted && replyTo.status === 'complete'
           && replyTo.revision === options.replyToRevision, 'RETRY_SOURCE_UNAVAILABLE')
