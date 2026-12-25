@@ -1599,6 +1599,62 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         result.putString("ordinaryPartialGroupOneReplyAndUsage","true");instr.sendStatus(0,result);
     }
 
+
+    @Test public void ordinaryNativeCardImportCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean cold="true".equals(args.getString("p7CardCold"));
+        var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String hash=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7CardBeforeDb"),hash);
+        var source=new JSONObject().put("spec","chara_card_v3").put("spec_version","3.0")
+                .put("data",new JSONObject().put("name","合成角色卡专项").put("description","合成描述")
+                        .put("personality","沉稳").put("mes_example","").put("first_mes","测试问候")
+                        .put("extensions",new JSONObject().put("vendor.unknown",new JSONObject().put("keep","扩展"))));
+        byte[] bytes=source.toString().getBytes(StandardCharsets.UTF_8);
+        var request=new KanataP7NativeCardImportRehearsal.Request(bytes,"synthetic-card.json","application/json");
+        String encoded=android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP);
+        String digest=KanataDurableTxControl.sha256Hex(encoded.getBytes(StandardCharsets.US_ASCII));
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] password="Synthetic-P7-ordinary-stage-4681".toCharArray();
+        String card=args.getString("p7CardId","none"),version=args.getString("p7CardVersion","none");
+        try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+            assertNotNull(session);
+            if(!cold){
+                var first=session.importCardRehearsal(request);
+                assertEquals(1L,first.revision());assertEquals(digest,first.sourceDigest());
+                assertEquals(first.versionId(),first.originalVersionId());assertFalse(first.archived());
+                var again=session.importCardRehearsal(request);
+                assertEquals(first,again);card=first.cardId();version=first.versionId();
+            }
+            final String cardId=card,versionId=version;
+            session.backup((db,guard)->{
+                try(var rows=db.rawQuery("SELECT c.current_version_id,v.id,v.revision,json_extract(v.imported_json,'$.sourceBase64'),v.raw_data_json FROM character_cards c JOIN card_versions v ON v.card_id=c.id WHERE json_extract(v.imported_json,'$.sourceBase64')=?",new Object[]{encoded})){
+                    assertTrue(rows.moveToFirst());assertEquals(versionId,rows.getString(0));assertEquals(versionId,rows.getString(1));
+                    assertEquals(1L,rows.getLong(2));assertEquals(encoded,rows.getString(3));
+                    assertEquals("扩展",new JSONObject(rows.getString(4)).getJSONObject("data").getJSONObject("extensions").getJSONObject("vendor.unknown").getString("keep"));
+                    assertFalse(rows.moveToNext());
+                }
+                try(var rows=db.rawQuery("SELECT id FROM character_cards WHERE current_version_id=?",new Object[]{versionId})){
+                    assertTrue(rows.moveToFirst());assertEquals(cardId,rows.getString(0));assertFalse(rows.moveToNext());
+                }
+                guard.check();return true;
+            });
+        }finally{java.util.Arrays.fill(password,'\0');}
+        String after=KanataDurableTxControl.sha256FileHex(file);
+        if(cold)assertEquals(hash,after);else assertNotEquals(hash,after);
+        assertEquals(before.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
+        var result=new android.os.Bundle();result.putString("ordinaryCardPid",String.valueOf(Process.myPid()));
+        result.putString("ordinaryCardDb",after);result.putString("ordinaryCardId",card);result.putString("ordinaryCardVersion",version);
+        result.putString("ordinaryCardCold",String.valueOf(cold));result.putString("ordinaryCardExactSource","true");instr.sendStatus(0,result);
+    }
+
     @Test public void ordinaryRepeatGroupProviderAndCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();
