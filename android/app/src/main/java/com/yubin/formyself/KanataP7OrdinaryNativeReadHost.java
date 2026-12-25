@@ -169,6 +169,10 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
         }
         worker.execute(() -> {
             Map<String, Object> value = null;
+            boolean groupDiagnostic = KanataP7NativeChatCommand.isGroupReply(request)
+                    || (groupSelected!=null && request.kind()==KanataP7NativeChatCommand.Kind.READ_CONVERSATION);
+            long groupStarted = android.os.SystemClock.elapsedRealtime();
+            if(groupDiagnostic)android.util.Log.i("P7GroupReply","start "+request.kind().name()+" prefix="+groupPrefix.size());
             try {
                 if (live.get() && !result.isCancelled()) {
                     if(groupSelected!=null&&!KanataP7NativeChatCommand.isGroupReply(request)
@@ -212,8 +216,26 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                     } else if (!commandMode && session != null) value = session.read(request);
                 }
             } catch (Exception | LinkageError refused) {
+                if(groupDiagnostic){
+                    String code=refused.getMessage();
+                    // Fixed signed-rehearsal diagnostics only. Never log SQL,
+                    // prompts, identifiers, credential data or exception text.
+                    String known=switch(code==null?"":code){
+                        case "P7_GROUP_PLAN_REFUSED","P7_GROUP_ROLE_STALE","P7_GROUP_ROLE_REFUSED",
+                             "P7_GROUP_USAGE_REFUSED","P7_GROUP_REPLY_REFUSED","P7_REPLY_CONTEXT_FIXTURE_FAILED",
+                             "P7_REPLY_CONTEXT_NATIVE_REFUSED","P7_REPLY_CONTEXT_FIXTURE_TIMEOUT",
+                             "P7_FRESH_RESTORE_SESSION_REVOKED","P7_ROTATED_SESSION_REVOKED",
+                             "P7_LEGACY_MIGRATION_OPERATION_REVOKED","P7_GROUP_REPLY_PENDING" -> code;
+                        default -> refused instanceof java.io.IOException?"IO_REFUSED":
+                                refused instanceof java.util.concurrent.TimeoutException?"WAIT_TIMEOUT":"OTHER_REFUSED";
+                    };
+                    android.util.Log.i("P7GroupReply","refused "+request.kind().name()+" code="+known
+                            +" live="+workerCurrent()+" elapsedMs="+(android.os.SystemClock.elapsedRealtime()-groupStarted));
+                }
                 releaseWorkerSession();
             }
+            if(groupDiagnostic&&value!=null)android.util.Log.i("P7GroupReply","ok "+request.kind().name()
+                    +" prefix="+groupPrefix.size()+" elapsedMs="+(android.os.SystemClock.elapsedRealtime()-groupStarted));
             var answer = value;
             main.post(() -> {
                 if (!foreground() || !admitted || result.isCancelled()) result.complete(null);
@@ -315,6 +337,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                 var plan=KanataP7NativeReplyContextRehearsal.readGroupPlan(context,testAssets,groupSession,request.worldId(),request.conversationId(),request.text());
                 groupSelected=new KanataP7NativeReplyContextRehearsal.GroupFixtureWrite(request.worldId(),request.conversationId(),request.text(),plan);
                 groupPrefix.clear();
+                android.util.Log.i("P7GroupReply","selected count="+plan.speakers().size());
             }
             if(!groupSelected.world().equals(request.worldId())||!groupSelected.conversation().equals(request.conversationId())
                     ||!groupSelected.source().equals(request.text())||groupPrefix.size()>=groupSelected.expected().speakers().size())throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");

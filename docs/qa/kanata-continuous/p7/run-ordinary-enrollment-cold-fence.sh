@@ -30,11 +30,17 @@ run_case() {
     # Preserve the incomplete output and fail the job rather than skip, retry,
     # or silently count the case. Only the disposable packages may be stopped.
     local status
+    # Only the signed disposable group-reply tag, never arbitrary logcat or data.
+    local group_diag=false
+    case "$method" in ordinaryRepeatGroupProviderAndCold|ordinaryGroupBatchCold) group_diag=true;; esac
     if timeout --kill-after=20s 10m adb shell am instrument -w -r -e class "$klass#$method" \
         -e p7DisposableOrdinaryEmulator true "$@" "$runner" | tr -d '\r' | tee "$log"; then
         :
     else
         status=$?
+        if [[ "$group_diag" == true ]]; then
+            adb logcat -d -v brief -s 'P7GroupReply:I' '*:S' | tr -d '\r' | tee "$log.group-stages.txt" || true
+        fi
         printf 'P7_CI_CASE_TRANSPORT_FAILURE method=%s exit=%s\n' "$method" "$status" | tee -a "$log" >&2
         if [[ "$status" == 124 || "$status" == 137 ]]; then
             printf 'P7_CI_CASE_WATCHDOG method=%s\n' "$method" | tee -a "$log" >&2
@@ -42,6 +48,9 @@ run_case() {
             timeout 15s adb shell am force-stop "$app" || true
         fi
         return "$status"
+    fi
+    if [[ "$group_diag" == true ]]; then
+        adb logcat -d -v brief -s 'P7GroupReply:I' '*:S' | tr -d '\r' | tee "$log.group-stages.txt" || true
     fi
     grep -Fxq 'OK (1 test)' "$log"
     grep -Fxq 'INSTRUMENTATION_CODE: -1' "$log"

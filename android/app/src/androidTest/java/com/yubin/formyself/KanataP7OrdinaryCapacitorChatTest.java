@@ -128,6 +128,31 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         throw new AssertionError("P7_NATIVE_CHAT_UI_STATE_TIMEOUT: " + predicate);
     }
 
+    // Observe the exact terminal state rather than report an arbitrary
+    // 60s timeout as a functional failure. No retry, no relaxed result or
+    // native authorization deadline. Record fixed counts only.
+    private static void waitGroupReplyFinished(ActivityScenario<MainActivity> ui,String rows) throws Exception {
+        long started=android.os.SystemClock.elapsedRealtime(), deadline=started+180_000;
+        String sample="UNKNOWN";
+        while(android.os.SystemClock.elapsedRealtime()<deadline){
+            sample=eval(ui,"(function(){let r="+control("p7-native-chat-rehearsal")+
+                    ",b="+control("p7-native-group-full-reply")+
+                    ",n="+rows+".length;let status=r?.querySelector('[role=status]')?.textContent;"+
+                    "if(n===2&&b?.disabled&&r?.getAttribute('aria-busy')==='false'&&status==='群聊离线模型回复及用量已保存并读回。')return 'PASS';"+
+                    "if(r?.getAttribute('aria-busy')==='true')return 'BUSY_'+n;"+
+                    "if(!b)return 'LOCKED_'+n;"+
+                    "return 'TERMINAL_'+n;})()");
+            if("\"PASS\"".equals(sample)){
+                var marker=new android.os.Bundle();marker.putString("ordinaryGroupUiReplyElapsedMs",String.valueOf(android.os.SystemClock.elapsedRealtime()-started));
+                InstrumentationRegistry.getInstrumentation().sendStatus(0,marker);return;
+            }
+            if(sample.matches("\"(LOCKED|TERMINAL)_[0-9]+\""))
+                throw new AssertionError("P7_GROUP_UI_TERMINAL: "+sample);
+            Thread.sleep(100);
+        }
+        throw new AssertionError("P7_GROUP_UI_WAIT_EXPIRED: "+(sample.matches("\"BUSY_[0-9]+\"")?sample:"UNKNOWN"));
+    }
+
     private static String control(String name) {
         return "document.querySelector('[data-test=" + name + "]')";
     }
@@ -1374,7 +1399,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 uiSource=uiRowId(ui,sourceRows+"[0]");
                 clickControl(ui,"p7-native-group-full-reply");
                 String replyRows=uiRowsWith("完整上下文离线模型回复");
-                waitDom(ui,replyRows+".length===2&&"+control("p7-native-group-full-reply")+".disabled");
+                waitGroupReplyFinished(ui,replyRows);
                 uiReplies=java.util.List.of(uiRowId(ui,replyRows+"[0]"),uiRowId(ui,replyRows+"[1]"));
                 clickControl(ui,"p7-native-chat-lock");waitDom(ui,"!"+control("p7-native-messages"));
             }
@@ -1502,7 +1527,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 clickControl(ui,"p7-native-save");String sourceRows=uiRowsWith(text);
                 waitDom(ui,sourceRows+".length===1&&"+control("p7-native-group-full-reply")+"&&!"+control("p7-native-group-full-reply")+".disabled");
                 source=uiRowId(ui,sourceRows+"[0]");clickControl(ui,"p7-native-group-full-reply");
-                waitDom(ui,replyRows+".length===2&&"+control("p7-native-group-full-reply")+".disabled");
+                waitGroupReplyFinished(ui,replyRows);
                 replies=java.util.List.of(uiRowId(ui,replyRows+"[0]"),uiRowId(ui,replyRows+"[1]"));
             }else{
                 waitDom(ui,replyRows+".length===2");assertEquals(replies.get(0),uiRowId(ui,replyRows+"[0]"));assertEquals(replies.get(1),uiRowId(ui,replyRows+"[1]"));
