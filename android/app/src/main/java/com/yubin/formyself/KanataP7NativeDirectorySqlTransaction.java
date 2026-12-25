@@ -73,7 +73,7 @@ final class KanataP7NativeDirectorySqlTransaction {
         var entry=KanataP7NativeDirectoryEdit.attachCard(bind(db,catalog),guard::check,world,card,version,instance,conversation);
         return Map.of("state","OK","data",Map.of("worldId",world,"instanceId",instance,"conversationId",entry.id(),"title",entry.title(),"revision",entry.revision()));
     }
-    // Prepared for a same-world actor picker. No command exposed yet.
+    // Native group creation; caller holds the exact authenticated transaction.
     static Map<String,Object> createGroup(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,
             String world,String title,java.util.List<String> actors)throws Exception{
         var entry=KanataP7NativeDirectoryEdit.createGroup(bind(db,catalog),guard::check,world,title,
@@ -89,6 +89,10 @@ final class KanataP7NativeDirectorySqlTransaction {
         if(command!=null&&command.kind()==KanataP7NativeChatCommand.Kind.ATTACH_CARD){
             if(command.worldId()==null||command.conversationId()!=null||command.cursor()!=null||command.expectedRevision()!=0L)throw denied();
             return attachCard(db,catalog,guard,command.worldId(),command.text(),command.payload());
+        }
+        if(command!=null&&command.kind()==KanataP7NativeChatCommand.Kind.CREATE_GROUP){
+            if(command.worldId()==null||command.conversationId()!=null||command.cursor()!=null||command.expectedRevision()!=0L)throw denied();
+            return createGroup(db,catalog,guard,command.worldId(),command.text(),KanataP7NativeChatCommand.parseActorIds(command.payload()));
         }
         boolean rename=KanataP7NativeChatCommand.isDirectoryRename(command);
         if(!rename&&!KanataP7NativeChatCommand.isDirectoryInspect(command))throw denied();

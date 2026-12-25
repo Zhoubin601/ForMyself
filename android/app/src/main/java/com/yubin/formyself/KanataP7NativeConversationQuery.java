@@ -11,6 +11,7 @@ final class KanataP7NativeConversationQuery {
     private static final String CONVERSATIONS = "SELECT c.id,c.world_id,substr(c.title,1,256) AS title FROM conversations c JOIN worlds w ON w.id=c.world_id WHERE c.world_id=? AND c.id>? AND coalesce(w.archived,0)=0 AND c.type IN ('private','group') ORDER BY c.id LIMIT ?";
     private static final String ACTIVE_CARDS = "SELECT c.id,v.id AS version_id,substr(json_extract(v.definition_json,'$.name'),1,513) AS title,json_type(v.definition_json,'$.name') AS name_type FROM character_cards c JOIN card_versions v ON v.card_id=c.id AND v.id=c.current_version_id WHERE c.archived=0 AND c.id>? ORDER BY c.id LIMIT ?";
     private static final String WORLD_ACTORS = "SELECT i.id,substr(coalesce(json_extract(i.overrides_json,'$.name'),json_extract(v.definition_json,'$.name')),1,513) AS title FROM character_instances i JOIN worlds w ON w.id=i.world_id JOIN card_versions v ON v.card_id=i.card_id AND v.id=i.card_version_id JOIN participants p ON p.world_id=i.world_id AND p.id=i.id AND p.kind='character' AND p.instance_id=i.id WHERE i.world_id=? AND coalesce(w.archived,0)=0 AND i.id>? ORDER BY i.id LIMIT ?";
+    private static final String CONVERSATION_KIND = "SELECT c.type FROM conversations c JOIN worlds w ON w.id=c.world_id WHERE c.world_id=? AND c.id=? AND coalesce(w.archived,0)=0 AND c.type IN ('private','group')";
     private KanataP7NativeConversationQuery() {}
 
     private static String fingerprint(String sql) throws Exception {
@@ -110,8 +111,25 @@ final class KanataP7NativeConversationQuery {
         if(id==null||!id.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,199}"))throw new IllegalArgumentException("P7_CARD_LIST_REFUSED");
         return id;
     }
+    private static Map<String,Object> conversationKind(SQLiteDatabase db,JSONObject catalog,KanataP7NativeChatCommand.Request request)throws Exception{
+        if(!db.isOpen()||!db.isReadOnly())throw new IllegalStateException("P7_KIND_REFUSED");
+        var entry=catalog.getJSONObject("statements").getJSONObject(fingerprint(CONVERSATION_KIND));
+        if(!"business".equals(entry.getString("phase"))||!"query".equals(entry.getString("mode"))
+                ||!CONVERSATION_KIND.equals(entry.getString("sql"))||entry.getInt("arity")!=2)throw new IllegalStateException("P7_KIND_REFUSED");
+        String kind;
+        try(var rows=db.rawQuery(CONVERSATION_KIND,new Object[]{request.worldId(),request.conversationId()})){
+            if(!rows.moveToFirst())throw new IllegalArgumentException("P7_KIND_REFUSED");
+            kind=rows.getString(0);
+            if(!("private".equals(kind)||"group".equals(kind))||rows.moveToNext())throw new IllegalStateException("P7_KIND_REFUSED");
+        }
+        return Map.of("state","OK","data",Map.of("worldId",request.worldId(),"conversationId",request.conversationId(),"kind",kind));
+    }
     static Map<String, Object> read(SQLiteDatabase readDb, JSONObject catalog,
             KanataP7NativeChatCommand.Request checked) throws Exception {
+        if(checked!=null&&checked.kind()==KanataP7NativeChatCommand.Kind.LIST_ACTORS)
+            return worldActors(readDb,catalog,checked.worldId(),checked.cursor());
+        if(checked!=null&&checked.kind()==KanataP7NativeChatCommand.Kind.INSPECT_CONVERSATION_KIND)
+            return conversationKind(readDb,catalog,checked);
         if(checked!=null&&checked.kind()==KanataP7NativeChatCommand.Kind.LIST_CARDS)
             return activeCards(readDb,catalog,checked.cursor());
         if (checked != null && (checked.kind() == KanataP7NativeChatCommand.Kind.LIST_WORLDS

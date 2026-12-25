@@ -103,6 +103,8 @@ add('query', 'business', [
 ])
 // Native group picker: bounded labels of actors from the selected world only.
 add('query', 'business', ["SELECT i.id,substr(coalesce(json_extract(i.overrides_json,'$.name'),json_extract(v.definition_json,'$.name')),1,513) AS title FROM character_instances i JOIN worlds w ON w.id=i.world_id JOIN card_versions v ON v.card_id=i.card_id AND v.id=i.card_version_id JOIN participants p ON p.world_id=i.world_id AND p.id=i.id AND p.kind='character' AND p.instance_id=i.id WHERE i.world_id=? AND coalesce(w.archived,0)=0 AND i.id>? ORDER BY i.id LIMIT ?"])
+// Explicit authenticated conversation capability: type only.
+add('query', 'business', ["SELECT c.type FROM conversations c JOIN worlds w ON w.id=c.world_id WHERE c.world_id=? AND c.id=? AND coalesce(w.archived,0)=0 AND c.type IN ('private','group')"])
 add('write', 'business', [...replyProofWrites,...messageSnapshotWrites])
 add('query', 'business', [...Object.values(messageQueries), ...Object.values(conversationQueries), ...Object.values(dependentQueries),
   ...Object.values(deferredReplyQueries), ...historyArchiveQueries])

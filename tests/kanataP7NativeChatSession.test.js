@@ -440,3 +440,34 @@ test('global card projection and exact scoped attach reject raw definitions and 
   malformedPicker.resume();await malformedPicker.adopt('chat')
   await assert.rejects(malformedPicker.execute('chat',{type:'listCards'}),/UNAVAILABLE/)
 })
+
+test('same-world actor picker, ordered group creation, and exact conversation kind', async () => {
+  const seen=[]
+  const entries=[{id:'actor-a',title:'甲'},{id:'actor-b',title:'乙'}]
+  const conv='02000000-0000-4000-8000-000000000007'
+  let creations=0
+  const adapter=createKanataP7NativeChatSession({
+    async adopt(){return live()},
+    async execute({command}){
+      seen.push(command)
+      if(command.type==='listActors')return ok({worldId:command.worldId,entries})
+      if(command.type==='inspectConversationKind')return ok({worldId:command.worldId,conversationId:command.conversationId,kind:'group'})
+      creations++
+      return ok({worldId:creations===1?command.worldId:'other-world',conversationId:conv,title:command.title,revision:1})
+    },
+  })
+  adapter.resume();assert.equal(await adapter.adopt('chat'),true)
+  assert.deepEqual(await adapter.execute('chat',{type:'listActors',worldId:'world-1'}),{worldId:'world-1',entries})
+  const input={type:'createGroup',worldId:'world-1',title:'同伴',actorIds:['actor-b','actor-a']}
+  for(const bad of [{...input,actorIds:['actor-a']},{...input,actorIds:['actor-a','actor-a']},{...input,actorIds:'actor-a,actor-b'},
+    {...input,actorIds:['actor-a','actor,b']},{...input,ownerId:'foreign'},{...input,title:' '}])await assert.rejects(adapter.execute('chat',bad),/UNAVAILABLE/)
+  assert.deepEqual(await adapter.execute('chat',input),{worldId:'world-1',conversationId:conv,title:'同伴',revision:1})
+  assert.equal(seen[1].actorIds,'actor-b,actor-a')
+  assert.deepEqual(await adapter.execute('chat',{type:'inspectConversationKind',worldId:'world-1',conversationId:conv}),{worldId:'world-1',conversationId:conv,kind:'group'})
+  await assert.rejects(adapter.execute('chat',input),/SEND_UNCONFIRMED/)
+  await assert.rejects(adapter.execute('chat',input),/UNAVAILABLE/)
+  assert.equal(seen.length,4)
+  const forged=createKanataP7NativeChatSession({async adopt(){return live()},async execute(){return ok({worldId:'wrong',entries})}})
+  forged.resume();await forged.adopt('chat')
+  await assert.rejects(forged.execute('chat',{type:'listActors',worldId:'world-1'}),/UNAVAILABLE/)
+})

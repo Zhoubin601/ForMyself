@@ -170,6 +170,11 @@ const actorQuery=readFileSync(join(root,'KanataP7NativeConversationQuery.java'),
 assert.deepEqual(catalog.statements[createHash('sha256').update(actorQuery).digest('hex')],{mode:'query',phase:'business',sql:actorQuery,arity:3})
 assert.deepEqual(db.prepare(actorQuery).all(newWorld,'',51).map(x=>x.id).sort(),[instanceId,secondInstance].sort())
 assert.equal(db.prepare(actorQuery).all(world.id,'',51).length,0)
+const kindQuery=readFileSync(join(root,'KanataP7NativeConversationQuery.java'),'utf8').match(/CONVERSATION_KIND = "([^"]+)"/)[1]
+assert.deepEqual(catalog.statements[createHash('sha256').update(kindQuery).digest('hex')],{mode:'query',phase:'business',sql:kindQuery,arity:2})
+assert.equal(db.prepare(kindQuery).get(newWorld,groupId).type,'group')
+assert.equal(db.prepare(kindQuery).get(newWorld,conversationId).type,'private')
+assert.equal(db.prepare(kindQuery).get(other.id,groupId),undefined)
 console.log('PASS same-world group: ordered identity and actors, no history, duplicate/cross-world/identity member and partial write rollback; bounded scoped picker')
 console.log('PASS fixed bounded active-card projection, version labels only and archived card excluded')
 console.log('PASS attach current global card: private scoped actor + conversation + 2 members, stale/archive refusal, duplicate and partial-write rollback, no copied experience')

@@ -11,7 +11,7 @@ const unconfirmed = () => new Error('P7_NATIVE_CHAT_SEND_UNCONFIRMED')
 const CHAT = 'chat'
 
 /** @typedef {{state: 'READY', lease: string, revision: number}} LiveSession */
-/** @typedef {{type: 'readConversation', worldId: string, conversationId: string} | {type: 'sendMessage', worldId: string, conversationId: string, text: string} | {type: 'prepareSyntheticReply', worldId: string, conversationId: string, sourceId: string} | {type: 'commitSyntheticReply', worldId: string, conversationId: string, ticket: string} | {type: 'prepareFullReply', worldId:string, conversationId:string, sourceId:string} | {type: 'recordFullReplyAttempt', worldId:string, conversationId:string, ticket:string, attemptJson:string} | {type: 'commitFullReply', worldId:string, conversationId:string, ticket:string, responseContent:string} | {type:'createWorld',title:string} | {type:'listCards',cursor?:string} | {type:'attachCard',worldId:string,cardId:string,versionId:string} | {type:'inspectWorldTitle', worldId:string} | {type:'inspectConversationTitle', worldId:string, conversationId:string} | {type:'renameWorld', worldId:string, expectedRevision:number, title:string} | {type:'renameConversation', worldId:string, conversationId:string, expectedRevision:number, title:string} | {type: 'listWorlds', cursor?: string} | {type: 'listConversations', worldId: string, cursor?: string}} ChatCommand */
+/** @typedef {{type: 'readConversation', worldId: string, conversationId: string} | {type: 'sendMessage', worldId: string, conversationId: string, text: string} | {type: 'prepareSyntheticReply', worldId: string, conversationId: string, sourceId: string} | {type: 'commitSyntheticReply', worldId: string, conversationId: string, ticket: string} | {type: 'prepareFullReply', worldId:string, conversationId:string, sourceId:string} | {type: 'recordFullReplyAttempt', worldId:string, conversationId:string, ticket:string, attemptJson:string} | {type: 'commitFullReply', worldId:string, conversationId:string, ticket:string, responseContent:string} | {type:'createWorld',title:string} | {type:'listCards',cursor?:string} | {type:'listActors',worldId:string,cursor?:string} | {type:'createGroup',worldId:string,title:string,actorIds:string} | {type:'inspectConversationKind',worldId:string,conversationId:string} | {type:'attachCard',worldId:string,cardId:string,versionId:string} | {type:'inspectWorldTitle', worldId:string} | {type:'inspectConversationTitle', worldId:string, conversationId:string} | {type:'renameWorld', worldId:string, expectedRevision:number, title:string} | {type:'renameConversation', worldId:string, conversationId:string, expectedRevision:number, title:string} | {type: 'listWorlds', cursor?: string} | {type: 'listConversations', worldId: string, cursor?: string}} ChatCommand */
 /** @typedef {{adopt(): Promise<unknown>, execute(input: {session: LiveSession, command: ChatCommand}): Promise<unknown>}} NativeChatTransport */
 
 /** @param {unknown} data @param {string} keys @returns {data is Record<string, unknown>} */
@@ -42,6 +42,21 @@ const isReady = data => exact(data, 'lease,revision,state') && data.state === 'R
 
 /** @param {unknown} request @returns {ChatCommand} */
 function toCommand(request) {
+  if((exact(request,'type,worldId')||exact(request,'cursor,type,worldId'))&&request.type==='listActors'
+    &&bounded(request.worldId,128)){
+    if('cursor'in request&&!validCardId(request.cursor))throw unavailable()
+    return {type:'listActors',worldId:request.worldId,...(typeof request.cursor==='string'&&{cursor:request.cursor})}
+  }
+  if(exact(request,'actorIds,title,type,worldId')&&request.type==='createGroup'
+    &&bounded(request.worldId,128)&&validTitle(request.title)&&Array.isArray(request.actorIds)
+    &&request.actorIds.length>=2&&request.actorIds.length<=50&&request.actorIds.every(validCardId)
+    &&new Set(request.actorIds).size===request.actorIds.length){
+    return {type:'createGroup',worldId:request.worldId,title:request.title,actorIds:request.actorIds.join(',')}
+  }
+  if(exact(request,'conversationId,type,worldId')&&request.type==='inspectConversationKind'
+    &&bounded(request.worldId,128)&&bounded(request.conversationId,128)){
+    return {type:'inspectConversationKind',worldId:request.worldId,conversationId:request.conversationId}
+  }
   if((exact(request,'type')||exact(request,'cursor,type'))&&request.type==='listCards'){
     if('cursor'in request&&!validCardId(request.cursor))throw unavailable()
     return {type:'listCards',...(typeof request.cursor==='string'&&{cursor:request.cursor})}
@@ -115,6 +130,27 @@ function toCommand(request) {
 
 /** @param {ChatCommand} command @param {unknown} data */
 function resultForCommand(command, data) {
+  if(command.type==='listActors'){
+    const paged=exact(data,'cursor,entries,worldId')
+    if((!paged&&!exact(data,'entries,worldId'))||data.worldId!==command.worldId||!Array.isArray(data.entries)||data.entries.length>50)throw unavailable()
+    const seen=new Set()
+    const entries=data.entries.map(row=>{
+      if(!exact(row,'id,title')||!validCardId(row.id)||!bounded(row.title,512)||seen.has(row.id)||row.id===command.cursor)throw unavailable()
+      seen.add(row.id);return {id:row.id,title:row.title}
+    })
+    if(paged&&(entries.length!==50||!validCardId(data.cursor)||entries[49].id!==data.cursor))throw unavailable()
+    return {worldId:command.worldId,entries,...(paged&&{cursor:data.cursor})}
+  }
+  if(command.type==='createGroup'){
+    if(!exact(data,'conversationId,revision,title,worldId')||data.worldId!==command.worldId||data.title!==command.title
+      ||data.revision!==1||!uuid4(data.conversationId))throw unavailable()
+    return {worldId:command.worldId,conversationId:data.conversationId,title:data.title,revision:1}
+  }
+  if(command.type==='inspectConversationKind'){
+    if(!exact(data,'conversationId,kind,worldId')||data.worldId!==command.worldId||data.conversationId!==command.conversationId
+      ||(data.kind!=='private'&&data.kind!=='group'))throw unavailable()
+    return {worldId:command.worldId,conversationId:command.conversationId,kind:data.kind}
+  }
   if(command.type==='listCards'){
     const paged=exact(data,'cursor,entries')
     if((!paged&&!exact(data,'entries'))||!Array.isArray(data.entries)||data.entries.length>50)throw unavailable()
@@ -313,7 +349,7 @@ export function createKanataP7NativeChatSession(native) {
         if (epoch === started && session === owner) clear()
         // After dispatch a write might have committed. Do not claim it failed
         // before execution or resend it automatically; reconcile via readback.
-        throw command.type === 'sendMessage' || command.type === 'commitSyntheticReply' || command.type === 'commitFullReply' || command.type==='renameWorld' || command.type==='renameConversation' || command.type==='createWorld' || command.type==='attachCard' ? unconfirmed() : unavailable()
+        throw command.type === 'sendMessage' || command.type === 'commitSyntheticReply' || command.type === 'commitFullReply' || command.type==='renameWorld' || command.type==='renameConversation' || command.type==='createWorld' || command.type==='attachCard' || command.type==='createGroup' ? unconfirmed() : unavailable()
       }
     },
   })

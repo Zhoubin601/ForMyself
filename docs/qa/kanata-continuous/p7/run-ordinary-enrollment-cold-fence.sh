@@ -520,6 +520,24 @@ for scenario in "${fresh_scenarios[@]}"; do
                 fi
                 attach_conversation="$obs_conv";attach_message="$obs_message";attach_reply="$obs_reply";attach_db="$obs_db";previous_pid="$attach_pid"
             done
+            group_conv="none";group_message="none";group_db="$attach_db"
+            for group_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/create-group-$group_cold.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryFreshGroupAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshUiMessageId "$fresh_ui_id" -e p7AttachWorldId "$new_world" -e p7AttachConversation "$attach_conversation" -e p7AttachMessage "$attach_message" -e p7AttachReply "$attach_reply" -e p7GroupCold "$group_cold" -e p7GroupBeforeDb "$group_db" -e p7GroupConversation "$group_conv" -e p7GroupMessage "$group_message"
+                group_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryGroupPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+                obs_group="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryGroupConversation=\([0-9a-f-]*\)$/\1/p' "$log")"
+                obs_message="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryGroupMessage=\([0-9a-f-]*\)$/\1/p' "$log")"
+                obs_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryGroupDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                [[ "$group_pid" =~ ^[1-9][0-9]*$ && "$group_pid" != "$previous_pid" && "$obs_group" =~ ^[0-9a-f-]{36}$ && "$obs_message" =~ ^[0-9a-f-]{36}$ && "$obs_db" =~ ^[0-9a-f]{64}$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryGroupCold=$group_cold" "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryGroupWorld=$new_world" "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryGroupPrivateMessage=$attach_message" "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryGroupOldMessage=$fresh_ui_id" "$log"
+                if [[ "$group_cold" == true ]]; then [[ "$group_conv" == "$obs_group" && "$group_message" == "$obs_message" && "$group_db" == "$obs_db" ]]; fi
+                group_conv="$obs_group";group_message="$obs_message";group_db="$obs_db";previous_pid="$group_pid"
+            done
             echo "P7 fresh native directory creation and independent cold reopen verified"
             exit 0
         fi

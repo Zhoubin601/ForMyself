@@ -39,6 +39,7 @@ const worldCursor = ref(null)
 const conversationCursor = ref(null)
 const world = ref('')
 const conversation = ref('')
+const conversationKind = ref('')
 const draft = ref('')
 const titleEdit = shallowRef(null)
 const titleDraft = ref('')
@@ -49,6 +50,13 @@ const cards=shallowRef([])
 const cardCursor=ref(null)
 const selectedCard=shallowRef(null)
 function clearCardPicker(){cardPicker.value=false;cards.value=[];cardCursor.value=null;selectedCard.value=null}
+const groupPicker=ref(false)
+const groupTitle=ref('')
+const actors=shallowRef([])
+const actorCursor=ref(null)
+const groupActors=shallowRef([])
+let groupWorld=''
+function clearGroupPicker(){groupPicker.value=false;groupTitle.value='';actors.value=[];actorCursor.value=null;groupActors.value=[];groupWorld=''}
 // A lost commit response is never approval to resend. Retain only the uncertainty
 // flag across reauthentication, not the previous message text or displayed data.
 const uncertain = ref(false)
@@ -67,7 +75,7 @@ const latestUserSource = computed(() => {
   return latest && latest.role === 'user' && !latest.truncated ? latest.id : ''
 })
 const canSyntheticReply = computed(() => unlocked.value && !busy.value && !uncertain.value
-  && Boolean(world.value && conversation.value && latestUserSource.value))
+  && conversationKind.value==='private' && Boolean(world.value && conversation.value && latestUserSource.value))
 
 function clearData() {
   providerAbort?.abort()
@@ -89,11 +97,13 @@ function clearData() {
   messages.value = []
   world.value = ''
   conversation.value = ''
+  conversationKind.value = ''
   worldCursor.value = null
   conversationCursor.value = null
   draft.value = ''
   clearTitleEdit()
   clearCardPicker()
+  clearGroupPicker()
   reviewed.value = false
 }
 
@@ -316,7 +326,7 @@ async function perform(work) {
 }
 
 function startCreateWorld(){
-  clearCardPicker()
+  clearCardPicker();clearGroupPicker()
   if(!unlocked.value||busy.value||uncertain.value||directoryUncertain.value)return
   titleEdit.value={create:true,original:''}
   titleDraft.value=''
@@ -335,7 +345,7 @@ async function createWorld(title){
     if(worlds.value.some(row=>row.id===receipt.worldId))throw Error('P7_NEW_WORLD_ID_REUSED')
     worlds.value=[...worlds.value,{id:receipt.worldId,title:receipt.title}]
     world.value=receipt.worldId
-    conversation.value='';conversations.value=[];conversationCursor.value=null
+    conversation.value='';conversationKind.value='';conversations.value=[];conversationCursor.value=null
     messages.value=[];draft.value='';reviewed.value=false
     directoryUncertain.value=false;clearTitleEdit()
     status.value='空白世界已创建。'
@@ -343,7 +353,7 @@ async function createWorld(title){
 }
 
 function inspectTitle(worldOnly) {
-  clearCardPicker()
+  clearCardPicker();clearGroupPicker()
   if(!world.value || (!worldOnly&&!conversation.value) || uncertain.value || directoryUncertain.value)return
   const worldId=world.value,conversationId=worldOnly?null:conversation.value
   return perform(async current=>{
@@ -381,7 +391,7 @@ function saveTitle() {
 function openCardPicker(){
   if(!world.value||uncertain.value||directoryUncertain.value)return
   return perform(async current=>{
-    clearTitleEdit();clearCardPicker()
+    clearTitleEdit();clearCardPicker();clearGroupPicker()
     const page=await nativeSession.execute('chat',{type:'listCards'})
     if(!current())return
     cards.value=page.entries;cardCursor.value=page.cursor??null;cardPicker.value=true
@@ -415,9 +425,56 @@ function attachSelectedCard(){
     if(!current())return
     if(page.messages.length!==0||page.hasMore)throw Error('P7_NEW_PRIVATE_CHAT_NOT_EMPTY')
     conversations.value=[...conversations.value,{id:receipt.conversationId,title:receipt.title}]
-    conversation.value=receipt.conversationId;messages.value=[];draft.value='';reviewed.value=false
+    conversation.value=receipt.conversationId;conversationKind.value='private';messages.value=[];draft.value='';reviewed.value=false
     directoryUncertain.value=false;clearCardPicker()
     status.value='角色已加入当前世界，独立私聊已创建。'
+  })
+}
+
+function openGroupPicker(){
+  if(!world.value||uncertain.value||directoryUncertain.value)return
+  return perform(async current=>{
+    clearTitleEdit();clearCardPicker();clearGroupPicker()
+    const worldId=world.value
+    const page=await nativeSession.execute('chat',{type:'listActors',worldId})
+    if(!current())return
+    groupWorld=worldId;actors.value=page.entries;actorCursor.value=page.cursor??null;groupPicker.value=true
+  })
+}
+function moreActors(){
+  if(!groupPicker.value||actorCursor.value===null||groupWorld!==world.value)return
+  const cursor=actorCursor.value,worldId=groupWorld
+  return perform(async current=>{
+    const page=await nativeSession.execute('chat',{type:'listActors',worldId,cursor})
+    if(!current())return
+    actors.value=[...actors.value,...page.entries.filter(row=>!actors.value.some(old=>old.id===row.id))]
+    actorCursor.value=page.cursor??null
+  })
+}
+function toggleActor(id){
+  if(!groupPicker.value||busy.value||groupWorld!==world.value||!actors.value.some(x=>x.id===id))return
+  if(groupActors.value.includes(id))groupActors.value=groupActors.value.filter(x=>x!==id)
+  else if(groupActors.value.length<50)groupActors.value=[...groupActors.value,id]
+}
+function createSelectedGroup(){
+  const worldId=groupWorld,title=groupTitle.value,actorIds=[...groupActors.value]
+  if(!groupPicker.value||worldId!==world.value||uncertain.value||directoryUncertain.value||!title.trim()
+    ||title!==title.trim()||title.length>200||actorIds.length<2||actorIds.length>50)return
+  return perform(async current=>{
+    directoryUncertain.value=true
+    const receipt=await nativeSession.execute('chat',{type:'createGroup',worldId,title,actorIds})
+    if(!current())return
+    if(conversations.value.some(row=>row.id===receipt.conversationId))throw Error('P7_GROUP_ID_REUSED')
+    const page=await nativeSession.execute('chat',{type:'readConversation',worldId,conversationId:receipt.conversationId})
+    if(!current())return
+    if(page.messages.length!==0||page.hasMore)throw Error('P7_NEW_GROUP_NOT_EMPTY')
+    const kind=await nativeSession.execute('chat',{type:'inspectConversationKind',worldId,conversationId:receipt.conversationId})
+    if(!current())return
+    if(kind.kind!=='group')throw Error('P7_GROUP_KIND_MISMATCH')
+    conversations.value=[...conversations.value,{id:receipt.conversationId,title:receipt.title}]
+    conversation.value=receipt.conversationId;conversationKind.value='group';messages.value=[];draft.value='';reviewed.value=false
+    directoryUncertain.value=false;clearGroupPicker()
+    status.value='群聊已创建，可以保存消息。'
   })
 }
 
@@ -436,8 +493,10 @@ function chooseWorld(id) {
   return perform(async current => {
     clearTitleEdit()
     clearCardPicker()
+    clearGroupPicker()
     world.value = id
     conversation.value = ''
+    conversationKind.value = ''
     reviewed.value = false
     messages.value = []
     conversations.value = []
@@ -464,14 +523,19 @@ function moreConversations() {
 function chooseConversation(id) {
   clearTitleEdit()
   clearCardPicker()
+  clearGroupPicker()
   const worldId = world.value
   return perform(async current => {
     conversation.value = id
+    conversationKind.value = ''
     reviewed.value = false
     messages.value = []
     draft.value = ''
     const page = await nativeSession.execute('chat', { type: 'readConversation', worldId, conversationId: id })
     if (!current()) return
+    const capability=await nativeSession.execute('chat',{type:'inspectConversationKind',worldId,conversationId:id})
+    if(!current())return
+    conversationKind.value=capability.kind
     messages.value = [...page.messages].reverse()
     if (uncertain.value && uncertainScope?.worldId === worldId && uncertainScope?.conversationId === id) {
       if (uncertainMessageId && messages.value.some(row => row.id === uncertainMessageId)) {
@@ -685,6 +749,17 @@ onBeforeUnmount(() => {
           @click="attachSelectedCard">确认加入并创建私聊</button>
         <button :disabled="busy" @click="clearCardPicker">取消</button>
       </div>
+      <button v-if="world" data-test="p7-native-group-picker" :disabled="busy || uncertain || directoryUncertain" @click="openGroupPicker">创建群聊</button>
+      <div v-if="groupPicker" aria-label="当前世界角色">
+        <label>群聊名称 <input v-model="groupTitle" data-test="p7-native-group-title" maxlength="200" :disabled="busy" /></label>
+        <p>至少选择两名当前世界的角色。</p>
+        <ul><li v-for="actor in actors" :key="actor.id">
+          <button data-test="p7-native-group-actor" :data-id="actor.id" :aria-pressed="groupActors.includes(actor.id)" :disabled="busy" @click="toggleActor(actor.id)">{{ actor.title }}</button>
+        </li></ul>
+        <button v-if="actorCursor" :disabled="busy" @click="moreActors">更多当前世界角色</button>
+        <button data-test="p7-native-group-confirm" :disabled="busy || !groupTitle.trim() || groupActors.length<2 || directoryUncertain" @click="createSelectedGroup">确认创建群聊</button>
+        <button :disabled="busy" @click="clearGroupPicker">取消</button>
+      </div>
       <div v-if="titleEdit">
         <label>新名称 <input v-model="titleDraft" data-test="p7-native-title-input" maxlength="200" :disabled="busy" /></label>
         <button data-test="p7-native-title-save" :disabled="busy || !titleDraft.trim() || titleDraft===titleEdit.original"
@@ -697,8 +772,9 @@ onBeforeUnmount(() => {
         </ol>
         <label>消息 <textarea v-model="draft" data-test="p7-native-draft" maxlength="4000" :disabled="busy || uncertain" /></label>
         <button data-test="p7-native-save" :disabled="!canSave" @click="save">保存消息</button>
-        <button data-test="p7-native-synthetic-reply" :disabled="!canSyntheticReply" @click="syntheticReply">单角色合成回复（验收）</button>
-        <button data-test="p7-native-full-reply" :disabled="!canSyntheticReply" @click="fullReply">完整上下文离线回复（验收）</button>
+        <p v-if="conversationKind==='group'" data-test="p7-native-group-reply-note">群聊暂时仅支持消息保存，多角色回复仍待验收。</p>
+        <button v-if="conversationKind==='private'" data-test="p7-native-synthetic-reply" :disabled="!canSyntheticReply" @click="syntheticReply">单角色合成回复（验收）</button>
+        <button v-if="conversationKind==='private'" data-test="p7-native-full-reply" :disabled="!canSyntheticReply" @click="fullReply">完整上下文离线回复（验收）</button>
         <button v-if="uncertain" :disabled="busy" @click="chooseConversation(conversation)">核对记录</button>
         <button v-if="uncertain && reviewed && uncertainScope?.worldId === world && uncertainScope?.conversationId === conversation"
           :disabled="busy" @click="acknowledgeReview">确认已核对，不重发上一条</button>
