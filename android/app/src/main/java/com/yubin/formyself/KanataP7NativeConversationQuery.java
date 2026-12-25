@@ -9,6 +9,7 @@ import java.util.ArrayList;
 final class KanataP7NativeConversationQuery {
     private static final String WORLDS = "SELECT id,substr(name,1,256) AS title FROM worlds WHERE coalesce(archived,0)=0 AND id>? ORDER BY id LIMIT ?";
     private static final String CONVERSATIONS = "SELECT c.id,c.world_id,substr(c.title,1,256) AS title FROM conversations c JOIN worlds w ON w.id=c.world_id WHERE c.world_id=? AND c.id>? AND coalesce(w.archived,0)=0 AND c.type IN ('private','group') ORDER BY c.id LIMIT ?";
+    private static final String ACTIVE_CARDS = "SELECT c.id,v.id AS version_id,substr(json_extract(v.definition_json,'$.name'),1,513) AS title,json_type(v.definition_json,'$.name') AS name_type FROM character_cards c JOIN card_versions v ON v.card_id=c.id AND v.id=c.current_version_id WHERE c.archived=0 AND c.id>? ORDER BY c.id LIMIT ?";
     private KanataP7NativeConversationQuery() {}
 
     private static String fingerprint(String sql) throws Exception {
@@ -57,6 +58,35 @@ final class KanataP7NativeConversationQuery {
         if (more) data.put("cursor", entries.get(entries.size() - 1).get("id"));
         return Map.of("state", "OK", "data", Map.copyOf(data));
     }
+    // Authenticated caller owns the pinned read-only connection and guard.
+    // No raw definitions, credentials, histories or other world state cross the bridge.
+    static Map<String,Object> activeCards(SQLiteDatabase db,JSONObject catalog,String cursor)throws Exception{
+        if(db==null||!db.isOpen()||!db.isReadOnly())throw new IllegalStateException("P7_CARD_LIST_REFUSED");
+        String after=cursor==null?"":cardId(cursor);
+        var entry=catalog.getJSONObject("statements").getJSONObject(fingerprint(ACTIVE_CARDS));
+        if(!"business".equals(entry.getString("phase"))||!"query".equals(entry.getString("mode"))
+                ||!ACTIVE_CARDS.equals(entry.getString("sql"))||entry.getInt("arity")!=2)
+            throw new IllegalStateException("P7_CARD_LIST_REFUSED");
+        var entries=new ArrayList<Map<String,Object>>();var seen=new java.util.HashSet<String>();boolean more=false;
+        try(var rows=db.rawQuery(ACTIVE_CARDS,new Object[]{after,51})){
+            while(rows.moveToNext()){
+                String id=cardId(rows.getString(0)),version=cardId(rows.getString(1));
+                String title=KanataP7NativeChatCommand.requireText(rows.getString(2),512);
+                if(!"text".equals(rows.getString(3))||id.equals(after)||!seen.add(id)||title.indexOf(0)>=0
+                        ||title.codePoints().anyMatch(c->c>=0xd800&&c<=0xdfff))
+                    throw new IllegalStateException("P7_CARD_LIST_REFUSED");
+                if(entries.size()==50){if(rows.moveToNext())throw new IllegalStateException("P7_CARD_LIST_REFUSED");more=true;break;}
+                entries.add(Map.of("id",id,"versionId",version,"title",title));
+            }
+        }
+        var data=new java.util.LinkedHashMap<String,Object>();data.put("entries",java.util.List.copyOf(entries));
+        if(more)data.put("cursor",entries.get(entries.size()-1).get("id"));
+        return Map.of("state","OK","data",Map.copyOf(data));
+    }
+    private static String cardId(String id){
+        if(id==null||!id.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,199}"))throw new IllegalArgumentException("P7_CARD_LIST_REFUSED");
+        return id;
+    }
     static Map<String, Object> read(SQLiteDatabase readDb, JSONObject catalog,
             KanataP7NativeChatCommand.Request checked) throws Exception {
         if (checked != null && (checked.kind() == KanataP7NativeChatCommand.Kind.LIST_WORLDS
@@ -94,3 +124,4 @@ final class KanataP7NativeConversationQuery {
     }
 
 }
+

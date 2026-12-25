@@ -32,8 +32,12 @@ final class KanataP7NativeDirectorySqlTransaction {
             @Override public Map<String,Object> one(KanataP7NativeDirectoryEdit.Statement s,Object... args)throws Exception{
                 try(var rows=db.rawQuery(checked(s,false,args),args)){
                     if(!rows.moveToFirst())return null;
-                    var entry=s==KanataP7NativeDirectoryEdit.Statement.OWNER_READ?Map.<String,Object>of("user_id",rows.getString(0)):
-                            Map.<String,Object>of("id",rows.getString(0),"title",rows.getString(1),"revision",rows.getLong(2));
+                    var entry=switch(s){
+                        case OWNER_READ -> Map.<String,Object>of("user_id",rows.getString(0));
+                        case ATTACH_WORLD_READ -> Map.<String,Object>of("identity_id",rows.getString(0));
+                        case ATTACH_CARD_READ -> Map.<String,Object>of("id",rows.getString(0),"version_id",rows.getString(1),"title",rows.getString(2));
+                        default -> Map.<String,Object>of("id",rows.getString(0),"title",rows.getString(1),"revision",rows.getLong(2));
+                    };
                     if(rows.moveToNext())throw denied();
                     return entry;
                 }
@@ -41,7 +45,8 @@ final class KanataP7NativeDirectorySqlTransaction {
             @Override public int execute(KanataP7NativeDirectoryEdit.Statement s,Object... args)throws Exception{
                 try(var stmt=db.compileStatement(checked(s,true,args))){
                     for(int i=0;i<args.length;i++){
-                        if(args[i] instanceof String value)stmt.bindString(i+1,value);
+                        if(args[i]==null&&s==KanataP7NativeDirectoryEdit.Statement.PRIVATE_INSERT&&i>=7&&i<=10)stmt.bindNull(i+1);
+                        else if(args[i] instanceof String value)stmt.bindString(i+1,value);
                         else if(args[i] instanceof Long value)stmt.bindLong(i+1,value);
                         else throw denied();
                     }
@@ -59,6 +64,14 @@ final class KanataP7NativeDirectorySqlTransaction {
         var entry=KanataP7NativeDirectoryEdit.createWorld(bind(db,catalog),guard::check,
                 java.util.UUID.randomUUID().toString(),java.util.UUID.randomUUID().toString(),title,zone,System.currentTimeMillis());
         return Map.of("state","OK","data",Map.of("worldId",entry.id(),"title",entry.title(),"revision",entry.revision()));
+    }
+    // Prepared only; no command exposes this until the native card picker
+    // and explicit version selection are connected.
+    static Map<String,Object> attachCard(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,
+            String world,String card,String version)throws Exception{
+        String instance=java.util.UUID.randomUUID().toString(),conversation=java.util.UUID.randomUUID().toString();
+        var entry=KanataP7NativeDirectoryEdit.attachCard(bind(db,catalog),guard::check,world,card,version,instance,conversation);
+        return Map.of("state","OK","data",Map.of("worldId",world,"instanceId",instance,"conversationId",entry.id(),"title",entry.title(),"revision",entry.revision()));
     }
     static Map<String,Object> execute(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,
             KanataP7NativeChatCommand.Request command)throws Exception{

@@ -15,7 +15,7 @@ const classes=mkdtempSync(join(tmpdir(),'p7-directory-'))
 process.once('exit',()=>rmSync(classes,{recursive:true,force:true}))
 const src=readFileSync(join(root,'KanataP7NativeDirectoryEdit.java'),'utf8')
 const sql=Object.fromEntries([...src.matchAll(/([A-Z_]+)\("([^"]+)", (true|false), (\d+)\)/g)].map(([,key,statement])=>[key,statement]))
-assert.equal(Object.keys(sql).length,8)
+assert.equal(Object.keys(sql).length,14)
 const catalogPath=fileURLToPath(new URL('../../../../../scripts/build-kanata-sqlite-catalog.mjs',import.meta.url))
 execFileSync(process.execPath,[catalogPath,classes],{stdio:'inherit'})
 const catalog=JSON.parse(readFileSync(join(classes,'kanata-sqlite-catalog.json'),'utf8'))
@@ -36,14 +36,14 @@ const fixture=m2Fixture()
 await operation.transaction(async tx=>{for(const {sql,parameters} of m2FixtureCommands(fixture))await tx.execute(sql,parameters)})
 const conversation=fixture.conversations.find(c=>c.type==='private'), world=fixture.worlds.find(w=>w.id===conversation.worldId)
 const other=fixture.worlds.find(w=>w.id!==world.id)
-const enc=v=>typeof v==='number'||typeof v==='bigint'?'i'+v:'s'+Buffer.from(String(v)).toString('base64')
-const dec=v=>v.startsWith('i')?Number(v.slice(1)):Buffer.from(v.slice(1),'base64').toString()
+const enc=v=>v===null?'n':typeof v==='number'||typeof v==='bigint'?'i'+v:'s'+Buffer.from(String(v)).toString('base64')
+const dec=v=>v==='n'?null:v.startsWith('i')?Number(v.slice(1)):Buffer.from(v.slice(1),'base64').toString()
 const row=(table,id)=>({...db.prepare('SELECT * FROM '+table+' WHERE id=?').get(id)})
 const data=()=>['worlds','world_identities','conversations','conversation_participants','messages','entity_ids','participants'].map(table=>db.prepare('SELECT * FROM '+table+' ORDER BY rowid').all())
-async function rename({kind='WORLD',w=world.id,c='-',revision=world.revision,title='新名称',refuseGuard=0,failRead=false,failWrite=null}={}){
+async function rename({kind='WORLD',w=world.id,c='-',revision=world.revision,title='新名称',refuseGuard=0,failRead=false,failWrite=null,failWriteNth=1,extra=[]}={}){
  db.exec('BEGIN IMMEDIATE')
- const p=spawn('java',['-cp',classes,'com.yubin.formyself.DirectoryHarness',kind,w,c,String(revision),title],{stdio:['pipe','pipe','inherit']})
- let result='',guards=0,reads=0
+ const p=spawn('java',['-cp',classes,'com.yubin.formyself.DirectoryHarness',kind,w,c,String(revision),title,...extra],{stdio:['pipe','pipe','inherit']})
+ let result='',guards=0,reads=0,writes=0
  try{
   for await(const line of createInterface({input:p.stdout})){
     const [mode,key,...args]=line.split('\t')
@@ -51,7 +51,7 @@ async function rename({kind='WORLD',w=world.id,c='-',revision=world.revision,tit
     if(mode==='OK'||mode==='REFUSED'){result=line;break}
     try{
       assert.ok(sql[key])
-      if(mode==='W'&&key===failWrite)throw Error('injected write failure')
+      if(mode==='W'&&key===failWrite&&++writes===failWriteNth)throw Error('injected write failure')
       if(mode==='W')p.stdin.write(String(db.prepare(sql[key]).run(...args.map(dec)).changes)+'\n')
       else if(mode==='Q'){
         if(++reads===2&&failRead)throw Error('injected readback failure')
@@ -106,6 +106,46 @@ assert.deepEqual(afterCreate[2],beforeCreate[2]);assert.deepEqual(afterCreate[3]
 assert.equal(await rename(create),'REFUSED')
 assert.deepEqual(data(),afterCreate)
 assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0)
+const card=fixture.cards[0],version=fixture.cardVersions.find(v=>v.id===card.currentVersionId)
+const instanceId='02000000-0000-4000-8000-000000000003',conversationId='02000000-0000-4000-8000-000000000004'
+const attach={kind:'ATTACH',w:newWorld,c:card.id,revision:1,title:version.id,extra:[instanceId,conversationId]}
+const otherData=()=>['character_cards','card_versions','character_instances','memories','relationships','life_grants','world_events'].map(table=>db.prepare('SELECT * FROM '+table+' ORDER BY rowid').all())
+const priorAttach=data(),priorOther=otherData()
+assert.equal(await rename({...attach,w:world.id}),'REFUSED') // archived target
+assert.equal(await rename({...attach,title:'stale-version'}),'REFUSED')
+assert.equal(await rename({...attach,failWrite:'PRIVATE_INSERT'}),'REFUSED')
+assert.equal(await rename({...attach,failWrite:'MEMBER_INSERT',failWriteNth:2}),'REFUSED')
+assert.equal(await rename({...attach,refuseGuard:7}),'REFUSED')
+assert.deepEqual(data(),priorAttach);assert.deepEqual(otherData(),priorOther)
+db.prepare('UPDATE character_cards SET archived=1 WHERE id=?').run(card.id)
+assert.equal(await rename(attach),'REFUSED')
+db.prepare('UPDATE character_cards SET archived=0 WHERE id=?').run(card.id)
+assert.deepEqual(data(),priorAttach);assert.deepEqual(otherData(),priorOther)
+assert.match(await rename(attach),/^OK/)
+const actor=row('character_instances',instanceId),room=row('conversations',conversationId)
+assert.deepEqual(actor,{world_id:newWorld,id:instanceId,card_id:card.id,card_version_id:version.id,revision:1,overrides_json:'{}',mood:'平静',energy:1,location:'',autonomy_enabled:0,proactive_enabled:0,extensions_json:'{}'})
+assert.deepEqual(room,{id:conversationId,world_id:newWorld,type:'private',title:version.definition.name,mode:'inherit',revision:1,last_read_at:0,
+  max_speakers:null,max_messages:null,reply_timing_enabled:null,reply_wait_ms:null,extensions_json:'{}'})
+assert.deepEqual(db.prepare('SELECT participant_id,kind,ordinal FROM conversation_participants WHERE world_id=? AND conversation_id=? ORDER BY ordinal').all(newWorld,conversationId).map(x=>({...x})),
+  [{participant_id:newIdentity,kind:'user',ordinal:0},{participant_id:instanceId,kind:'character',ordinal:1}])
+assert.equal(db.prepare('SELECT count(*) n FROM messages WHERE world_id=?').get(newWorld).n,0)
+assert.deepEqual(otherData().slice(0,2),priorOther.slice(0,2));assert.deepEqual(otherData().slice(3),priorOther.slice(3))
+assert.deepEqual(otherData()[2].filter(x=>x.id!==instanceId),priorOther[2])
+assert.deepEqual(data()[4],priorAttach[4])
+const afterAttach=data(),afterOther=otherData()
+assert.equal(await rename(attach),'REFUSED');assert.deepEqual(data(),afterAttach);assert.deepEqual(otherData(),afterOther)
+assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0)
+const cardQuery=readFileSync(join(root,'KanataP7NativeConversationQuery.java'),'utf8').match(/ACTIVE_CARDS = "([^"]+)"/)[1]
+assert.deepEqual(catalog.statements[createHash('sha256').update(cardQuery).digest('hex')],{mode:'query',phase:'business',sql:cardQuery,arity:2})
+const labels=db.prepare(cardQuery).all('',51)
+assert.equal(labels.length,fixture.cards.length)
+assert.ok(labels.every(c=>c.name_type==='text'&&c.title&&c.version_id))
+db.prepare('UPDATE character_cards SET archived=1 WHERE id=?').run(card.id)
+assert.ok(!db.prepare(cardQuery).all('',51).some(c=>c.id===card.id))
+db.prepare('UPDATE character_cards SET archived=0 WHERE id=?').run(card.id)
+assert.deepEqual(data(),afterAttach);assert.deepEqual(otherData(),afterOther)
+console.log('PASS fixed bounded active-card projection, version labels only and archived card excluded')
+console.log('PASS attach current global card: private scoped actor + conversation + 2 members, stale/archive refusal, duplicate and partial-write rollback, no copied experience')
 console.log('PASS world creation: exact default fields, actual owner, identity/participant/registry and rollback on partial write, guard or readback')
 console.log('PASS real schema: world/room CAS, no-op/stale/cross-world/archive refusal, guard/readback rollback, exact other fields and FK')
 db.close()

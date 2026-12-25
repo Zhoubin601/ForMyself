@@ -14,7 +14,13 @@ final class KanataP7NativeDirectoryEdit {
         OWNER_READ("SELECT user_id FROM dataset_metadata WHERE singleton=1", false, 0),
         WORLD_INSERT("INSERT INTO worlds(id,name,rules,revision,time_zone,created_at,last_simulated_at,autonomy_enabled,proactive_enabled,notifications_enabled,default_chat_mode,archived,identity_id,extensions_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", true, 14),
         IDENTITY_INSERT("INSERT INTO world_identities(world_id,id,user_id,display_name,background,revision,extensions_json) VALUES(?,?,?,?,?,?,?)", true, 7),
-        CREATED_WORLD_READ("SELECT w.id,w.name AS title,w.revision FROM worlds w JOIN world_identities i ON i.world_id=w.id AND i.id=w.identity_id JOIN participants p ON p.world_id=w.id AND p.id=i.id AND p.identity_id=i.id AND p.kind='user' AND p.instance_id IS NULL JOIN entity_ids ew ON ew.id=w.id AND ew.table_name='worlds' JOIN entity_ids ei ON ei.id=i.id AND ei.table_name='world_identities' WHERE w.id=? AND i.id=? AND i.user_id=? AND w.name=? AND w.time_zone=? AND w.created_at=? AND w.last_simulated_at=w.created_at AND w.rules='' AND w.revision=1 AND w.autonomy_enabled=0 AND w.proactive_enabled=0 AND w.notifications_enabled=0 AND w.default_chat_mode='daily' AND w.archived=0 AND w.extensions_json='{}' AND i.display_name='旅人' AND i.background='' AND i.revision=1 AND i.extensions_json='{}'", false, 6);
+        CREATED_WORLD_READ("SELECT w.id,w.name AS title,w.revision FROM worlds w JOIN world_identities i ON i.world_id=w.id AND i.id=w.identity_id JOIN participants p ON p.world_id=w.id AND p.id=i.id AND p.identity_id=i.id AND p.kind='user' AND p.instance_id IS NULL JOIN entity_ids ew ON ew.id=w.id AND ew.table_name='worlds' JOIN entity_ids ei ON ei.id=i.id AND ei.table_name='world_identities' WHERE w.id=? AND i.id=? AND i.user_id=? AND w.name=? AND w.time_zone=? AND w.created_at=? AND w.last_simulated_at=w.created_at AND w.rules='' AND w.revision=1 AND w.autonomy_enabled=0 AND w.proactive_enabled=0 AND w.notifications_enabled=0 AND w.default_chat_mode='daily' AND w.archived=0 AND w.extensions_json='{}' AND i.display_name='旅人' AND i.background='' AND i.revision=1 AND i.extensions_json='{}'", false, 6),
+        ATTACH_WORLD_READ("SELECT i.id AS identity_id FROM worlds w JOIN world_identities i ON i.world_id=w.id AND i.id=w.identity_id JOIN participants p ON p.world_id=w.id AND p.id=i.id AND p.kind='user' AND p.identity_id=i.id WHERE w.id=? AND coalesce(w.archived,0)=0 AND i.user_id=(SELECT user_id FROM dataset_metadata WHERE singleton=1)", false, 1),
+        ATTACH_CARD_READ("SELECT c.id,v.id AS version_id,substr(json_extract(v.definition_json,'$.name'),1,513) AS title FROM character_cards c JOIN card_versions v ON v.card_id=c.id AND v.id=c.current_version_id WHERE c.id=? AND v.id=? AND c.archived=0 AND json_type(v.definition_json,'$.name')='text'", false, 2),
+        INSTANCE_INSERT("INSERT INTO character_instances(world_id,id,card_id,card_version_id,revision,overrides_json,mood,energy,location,autonomy_enabled,proactive_enabled,extensions_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", true, 12),
+        PRIVATE_INSERT("INSERT INTO conversations(id,world_id,type,title,mode,revision,last_read_at,max_speakers,max_messages,reply_timing_enabled,reply_wait_ms,extensions_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", true, 12),
+        MEMBER_INSERT("INSERT INTO conversation_participants(world_id,conversation_id,participant_id,kind,ordinal) VALUES(?,?,?,?,?)", true, 5),
+        ATTACHED_READ("SELECT c.id,c.title,c.revision FROM conversations c JOIN worlds w ON w.id=c.world_id JOIN character_instances i ON i.world_id=w.id JOIN participants p ON p.world_id=w.id AND p.id=i.id AND p.kind='character' AND p.instance_id=i.id JOIN conversation_participants u ON u.world_id=w.id AND u.conversation_id=c.id AND u.participant_id=w.identity_id AND u.kind='user' AND u.ordinal=0 JOIN conversation_participants a ON a.world_id=w.id AND a.conversation_id=c.id AND a.participant_id=i.id AND a.kind='character' AND a.ordinal=1 JOIN entity_ids ei ON ei.id=i.id AND ei.table_name='character_instances' JOIN entity_ids ec ON ec.id=c.id AND ec.table_name='conversations' WHERE w.id=? AND i.id=? AND c.id=? AND i.card_id=? AND i.card_version_id=? AND c.title=? AND coalesce(w.archived,0)=0 AND i.revision=1 AND i.overrides_json='{}' AND i.mood='平静' AND i.energy=1 AND i.location='' AND i.autonomy_enabled=0 AND i.proactive_enabled=0 AND i.extensions_json='{}' AND c.type='private' AND c.mode='inherit' AND c.revision=1 AND c.last_read_at=0 AND c.max_speakers IS NULL AND c.max_messages IS NULL AND c.reply_timing_enabled IS NULL AND c.reply_wait_ms IS NULL AND c.extensions_json='{}' AND (SELECT count(*) FROM conversation_participants cp WHERE cp.world_id=w.id AND cp.conversation_id=c.id)=2 AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.world_id=w.id AND m.conversation_id=c.id)", false, 6);
         final String sql; final boolean write; final int arity;
         Statement(String sql, boolean write, int arity) { this.sql=sql; this.write=write; this.arity=arity; }
     }
@@ -75,6 +81,39 @@ final class KanataP7NativeDirectoryEdit {
         var result=tx.one(Statement.CREATED_WORLD_READ,world,identity,user,title,zone,now);
         require(result!=null&&world.equals(result.get("id"))&&title.equals(result.get("title"))&&Long.valueOf(1).equals(result.get("revision")));
         guard.check();return new Entry(world,title,1);
+    }
+    // Equivalent to characterRepository.addInstance: new actor and private
+    // conversation in the selected active world, with no copied experience.
+    // The card version must still be the exact current nonarchived version
+    // selected by the user; identity and title are derived inside the transaction.
+    static Entry attachCard(Transaction tx,Guard guard,String world,String card,String version,String instance,String conversation)throws Exception{
+        require(tx!=null&&guard!=null);
+        require(token(world,128).matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"));
+        for(String id:new String[]{card,version})require(token(id,200).matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,199}"));
+        require(instance!=null&&conversation!=null&&!instance.equals(conversation)
+                &&instance.matches("[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}")
+                &&conversation.matches("[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}"));
+        guard.check();
+        var owner=tx.one(Statement.ATTACH_WORLD_READ,world);
+        require(owner!=null&&owner.get("identity_id") instanceof String);
+        String identity=(String)owner.get("identity_id");
+        require(identity.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,199}"));
+        var chosen=tx.one(Statement.ATTACH_CARD_READ,card,version);
+        require(chosen!=null&&card.equals(chosen.get("id"))&&version.equals(chosen.get("version_id"))&&chosen.get("title") instanceof String);
+        String title=token((String)chosen.get("title"),512);
+        guard.check();
+        require(tx.execute(Statement.INSTANCE_INSERT,world,instance,card,version,1L,"{}","平静",1L,"",0L,0L,"{}")==1);
+        guard.check();
+        require(tx.execute(Statement.PRIVATE_INSERT,conversation,world,"private",title,"inherit",1L,0L,null,null,null,null,"{}")==1);
+        guard.check();
+        require(tx.execute(Statement.MEMBER_INSERT,world,conversation,identity,"user",0L)==1);
+        guard.check();
+        require(tx.execute(Statement.MEMBER_INSERT,world,conversation,instance,"character",1L)==1);
+        guard.check();
+        var result=tx.one(Statement.ATTACHED_READ,world,instance,conversation,card,version,title);
+        require(result!=null&&conversation.equals(result.get("id"))&&title.equals(result.get("title"))&&Long.valueOf(1).equals(result.get("revision")));
+        guard.check();
+        return new Entry(conversation,title,1);
     }
     static Entry rename(Transaction tx,Guard guard,Request request)throws Exception{
         require(tx!=null&&guard!=null&&request!=null&&request.kind!=null);

@@ -238,3 +238,10 @@
 
 - 固定 `6dd7cd673c2bd7778fe118687984bb09b33b373d` 的 [首次目标分片](https://github.com/Zhoubin601/ForMyself/actions/runs/51684954768/job/159769135640) 67/67 与 [恢复目标分片](https://github.com/Zhoubin601/ForMyself/actions/runs/51684954768/job/159769135633) 84/84：修正参数后真实世界/会话改名通过，首次修订号均为 2；两个独立 PID 对同一库摘要、原有消息 ID、改名后的读回相同。其余分片进行中，不能提前合计 PASS。[Quality Android](https://github.com/Zhoubin601/ForMyself/actions/runs/51684954652/job/159769135093) 实际完整 schema 新建世界事务 host 通过，普通 Android UI 回归成功。
 - 空白世界创建接入同一原生认证会话、固定 catalog 和事务守卫（JS 仅可提供名称，不可选择 owner、UUID、时区或提交任意 SQL）。未知结果须重新解锁核对，不自动重试。新增 `directory-create` 短分片，先真实 fresh 纳管与既有消息读回，然后实际 UI 创建、确认无会话、旧消息不变、独立冷进程验证同一个新世界 ID、名称、修订号与库摘要；不重复备份/改密的整个流程。仅签名验收包，未开放 release；实际 Android 短分片待验证。
+
+
+## 2026-12-25 08:15 CST：改名矩阵及新建世界短分片实际闭环
+
+- 固定 `6dd7cd673c2bd7778fe118687984bb09b33b373d` [普通 Android 验收](https://github.com/Zhoubin601/ForMyself/actions/runs/51684954768) 五分片 **440/440**（67、67、84、80、142），四个实际改名分片均在不同 PID 独立冷进程核对相同世界/会话 revision、原消息 ID 及数据库摘要。[Quality](https://github.com/Zhoubin601/ForMyself/actions/runs/51684954652) 六项适用作业全部通过。
+- 固定 `3cc9e7acdc29a7f853b31ce09ef18425604a2017` [新建空白世界短分片](https://github.com/Zhoubin601/ForMyself/actions/runs/51688924238/job/159782271327) **13/13**，真实操作与独立 PID 6924、7104 冷读回相同新世界 UUID、旧聊天消息 ID 及数据库摘要；无会话的新世界不会误用原世界上下文。正式普通 release 未被授权。
+- 下一业务为把现有全局角色卡的当前版本加入指定世界：复用 M6 既有角色实例、私聊和成员 SQL，原生派生该世界身份，四次写入同一事务并逐步守卫，读回核对角色、用户与角色两名成员、全局登记及空消息。完整真实 SQLite schema host 通过，包括失效版本/归档拒绝、重复 ID、第二个成员写入失败回滚、最后守卫拒绝回滚、既有角色卡与历史不变；有界全局卡名称/版本列表验证，不读取角色原始定义给界面。原生业务界面与实际 Android 冷读回尚待接入，正式签核仍为 NO-GO。
