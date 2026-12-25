@@ -26,16 +26,20 @@ public final class KanataP7OrdinarySafCardTest {
         assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
         boolean cold="true".equals(args.getString("p7SafCardCold"));
         boolean png="true".equals(args.getString("p7SafCardPng"));
+        boolean limit="true".equals(args.getString("p7SafCardLimit"));
+        if(limit)assertTrue(png);
         var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
         assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
         var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
         String hash=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7SafCardBeforeDb"),hash);
-        String title=png?"PNG 系统选择器合成角色":"系统选择器合成角色";
+        String title=limit?"PNG 8MiB 系统选择器合成角色":png?"PNG 系统选择器合成角色":"系统选择器合成角色";
         var source=new JSONObject().put("spec","chara_card_v3").put("spec_version","3.0")
                 .put("data",new JSONObject().put("name",title)
                         .put("description","系统选择器精确读回").put("first_mes","测试")
                         .put("extensions",new JSONObject().put("vendor.unknown",new JSONObject().put("keep","原始扩展"))));
-        byte[] bytes=png?syntheticPng(source):source.toString().getBytes(StandardCharsets.UTF_8);
+        if(limit)source.getJSONObject("data").put("mes_example","x".repeat(1900000));
+        byte[] bytes=png?syntheticPng(source,limit):source.toString().getBytes(StandardCharsets.UTF_8);
+        if(limit)assertEquals(8*1024*1024,bytes.length);
         String encoded=android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP);
         String digest=KanataDurableTxControl.sha256Hex(encoded.getBytes(StandardCharsets.US_ASCII));
         KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
@@ -124,14 +128,25 @@ public final class KanataP7OrdinarySafCardTest {
             try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,currentSe,currentWe,()->true)){
                 assertNotNull(session);
                 session.backup((db,guard)->{
-                    try(var rows=db.rawQuery("SELECT c.id,c.current_version_id,v.id,v.revision,json_extract(v.imported_json,'$.sourceBase64'),json_extract(v.imported_json,'$.format'),v.raw_data_json,json_extract(v.definition_json,'$.avatarDataUrl') FROM character_cards c JOIN card_versions v ON v.card_id=c.id WHERE json_extract(v.imported_json,'$.sourceBase64')=?",new Object[]{encoded})){
+                    // Never select the entire large source/definition into a CursorWindow.
+                    try(var rows=db.rawQuery("SELECT c.id,c.current_version_id,v.id,v.revision,length(json_extract(v.imported_json,'$.sourceBase64')),json_extract(v.imported_json,'$.format'),json_extract(v.raw_data_json,'$.data.name'),json_extract(v.raw_data_json,'$.data.extensions.\"vendor.unknown\".keep'),length(json_extract(v.definition_json,'$.avatarDataUrl')) FROM character_cards c JOIN card_versions v ON v.card_id=c.id WHERE c.id=? AND v.id=?",new Object[]{cardId,versionId})){
                         assertTrue(rows.moveToFirst());assertEquals(cardId,rows.getString(0));assertEquals(versionId,rows.getString(1));
-                        assertEquals(versionId,rows.getString(2));assertEquals(1L,rows.getLong(3));assertEquals(encoded,rows.getString(4));
-                        assertEquals(png?"png":"json",rows.getString(5));
-                        var raw=new JSONObject(rows.getString(6));assertEquals(title,raw.getJSONObject("data").getString("name"));
-                        assertEquals("原始扩展",raw.getJSONObject("data").getJSONObject("extensions").getJSONObject("vendor.unknown").getString("keep"));
-                        if(png)assertEquals("data:image/png;base64,"+encoded,rows.getString(7));
+                        assertEquals(versionId,rows.getString(2));assertEquals(1L,rows.getLong(3));assertEquals(encoded.length(),rows.getLong(4));
+                        assertEquals(png?"png":"json",rows.getString(5));assertEquals(title,rows.getString(6));
+                        assertEquals("原始扩展",rows.getString(7));
+                        if(png)assertEquals(22+encoded.length(),rows.getLong(8));else assertTrue(rows.isNull(8));
                         assertFalse(rows.moveToNext());
+                    }
+                    verifyField(db,guard,cardId,versionId,"json_extract(imported_json,'$.sourceBase64')",encoded);
+                    if(png)verifyField(db,guard,cardId,versionId,"json_extract(definition_json,'$.avatarDataUrl')","data:image/png;base64,"+encoded);
+                    if(limit){
+                        String example=source.getJSONObject("data").getString("mes_example");
+                        verifyField(db,guard,cardId,versionId,"json_extract(raw_data_json,'$.data.mes_example')",example);
+                        verifyField(db,guard,cardId,versionId,"json_extract(definition_json,'$.speechStyle')",example);
+                        verifyField(db,guard,cardId,versionId,"json_extract(definition_json,'$.exampleDialogue')",example);
+                    }
+                    try(var rows=db.rawQuery("SELECT count(*) FROM card_versions WHERE json_extract(definition_json,'$.name')=?",new Object[]{title})){
+                        assertTrue(rows.moveToFirst());assertEquals(1L,rows.getLong(0));assertFalse(rows.moveToNext());
                     }
                     try(var row=db.rawQuery("SELECT count(*) FROM card_versions WHERE json_extract(definition_json,'$.name')='过期选择合成角色'",new Object[0])){
                         assertTrue(row.moveToFirst());assertEquals(0L,row.getLong(0));assertFalse(row.moveToNext());
@@ -145,12 +160,25 @@ public final class KanataP7OrdinarySafCardTest {
         assertEquals(before.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
         var result=new android.os.Bundle();result.putString("ordinarySafCardPid",String.valueOf(Process.myPid()));
         result.putString("ordinarySafCardDb",after);result.putString("ordinarySafCardId",card);result.putString("ordinarySafCardVersion",version);
-        result.putString("ordinarySafCardCold",String.valueOf(cold));result.putString("ordinarySafCardPng",String.valueOf(png));result.putString("ordinarySafCardExactSource","true");instr.sendStatus(0,result);
+        result.putString("ordinarySafCardCold",String.valueOf(cold));result.putString("ordinarySafCardPng",String.valueOf(png));result.putString("ordinarySafCardLimit",String.valueOf(limit));result.putString("ordinarySafCardBytes",String.valueOf(bytes.length));result.putString("ordinarySafCardExactSource","true");instr.sendStatus(0,result);
     }
 
 
 
-    private static byte[] syntheticPng(JSONObject v3)throws Exception{
+    private static void verifyField(net.zetetic.database.sqlcipher.SQLiteDatabase db,KanataP7NativeTurnWrite.Guard guard,String card,String version,String fixedField,String expected)throws Exception{
+        // Called only with fixed literals from this signed test. Bounded chunks.
+        final int chunk=196608;
+        try(var row=db.rawQuery("SELECT length("+fixedField+") FROM card_versions WHERE card_id=? AND id=?",new Object[]{card,version})){
+            assertTrue(row.moveToFirst());assertEquals(expected.length(),row.getLong(0));assertFalse(row.moveToNext());
+        }
+        for(int at=0;at<expected.length();at+=chunk){
+            guard.check();int size=Math.min(chunk,expected.length()-at);
+            try(var row=db.rawQuery("SELECT substr("+fixedField+",?,?) FROM card_versions WHERE card_id=? AND id=?",new Object[]{at+1,size,card,version})){
+                assertTrue(row.moveToFirst());assertTrue("Exact card chunk differs",expected.regionMatches(at,row.getString(0),0,size)&&row.getString(0).length()==size);assertFalse(row.moveToNext());
+            }
+        }
+    }
+    private static byte[] syntheticPng(JSONObject v3,boolean limit)throws Exception{
         var bytes=new java.io.ByteArrayOutputStream();var out=new java.io.DataOutputStream(bytes);
         out.write(new byte[]{(byte)137,80,78,71,13,10,26,10});
         var h=java.nio.ByteBuffer.allocate(13);h.putInt(1).putInt(1).put((byte)8).put((byte)6);
@@ -164,7 +192,13 @@ public final class KanataP7OrdinarySafCardTest {
         writeChunk(out,"tEXt","synthetic-note\0inert".getBytes(StandardCharsets.US_ASCII));
         var compressed=new java.io.ByteArrayOutputStream();
         try(var z=new java.util.zip.DeflaterOutputStream(compressed)){z.write(new byte[]{0,90,100,110,(byte)255});}
-        writeChunk(out,"IDAT",compressed.toByteArray());writeChunk(out,"IEND",new byte[0]);
+        writeChunk(out,"IDAT",compressed.toByteArray());
+        if(limit){
+            byte[] inert=new byte[8*1024*1024-bytes.size()-24];java.util.Arrays.fill(inert,(byte)'x');
+            byte[] label="synthetic-padding\0".getBytes(StandardCharsets.US_ASCII);
+            System.arraycopy(label,0,inert,0,label.length);writeChunk(out,"tEXt",inert);
+        }
+        writeChunk(out,"IEND",new byte[0]);
         out.flush();return bytes.toByteArray();
     }
     private static byte[] textChunk(String key,JSONObject value){

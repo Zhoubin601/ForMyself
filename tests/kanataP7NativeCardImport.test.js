@@ -4,6 +4,7 @@ import {DatabaseSync} from 'node:sqlite'
 import {mkdtempSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {deflateSync} from 'node:zlib'
 import {migrateKanataSchema} from '../src/features/chat/storage/sqlite/kanataSchemaMigrator.js'
 import {kanataSchemaAdapter} from '../src/features/chat/storage/sqlite/kanataSchemaAdapter.js'
 import {createKanataCharacterRepository} from '../src/features/chat/storage/sqlite/kanataCharacterRepository.js'
@@ -29,6 +30,27 @@ const raw={spec:'chara_card_v3',spec_version:'3.0',data:{
 }}
 const bytes=new TextEncoder().encode(JSON.stringify(raw))
 const sourceBase64=Buffer.from(bytes).toString('base64'),sourceDigest=sha256Text(sourceBase64)
+const EXTENDED_VERSION='776261b5b8702878ca9cfb4aff275644de36f6b66a3bf82acac191a4b47bb212'
+const FILE_LIMIT=8*1024*1024
+function pngChunk(type,data){
+  const head=Buffer.alloc(8);head.writeUInt32BE(data.length);head.write(type,4,'ascii')
+  let crc=0xffffffff
+  for(const block of [head.subarray(4),data])for(const byte of block){
+    crc^=byte;for(let i=0;i<8;i++)crc=(crc&1)?(crc>>>1)^0xedb88320:crc>>>1
+  }
+  const tail=Buffer.alloc(4);tail.writeUInt32BE((crc^0xffffffff)>>>0)
+  return Buffer.concat([head,data,tail])
+}
+function limitPng(card){
+  const sig=Buffer.from([137,80,78,71,13,10,26,10])
+  const header=Buffer.alloc(13);header.writeUInt32BE(1,0);header.writeUInt32BE(1,4);header[8]=8;header[9]=6
+  const text=pngChunk('tEXt',Buffer.from('ccv3\0'+Buffer.from(JSON.stringify(card)).toString('base64'),'ascii'))
+  const image=pngChunk('IDAT',deflateSync(Buffer.from([0,90,100,110,255]))),end=pngChunk('IEND',Buffer.alloc(0))
+  const parts=[sig,pngChunk('IHDR',header),text,image,end]
+  const len=FILE_LIMIT-parts.reduce((n,b)=>n+b.length,0)-12
+  const inert=Buffer.alloc(len,120);inert.write('synthetic-note\0','ascii')
+  return Buffer.concat([parts[0],parts[1],parts[2],pngChunk('tEXt',inert),parts[3],parts[4]])
+}
 const assertOwner=()=>{}
 function options(key){let id=0;return {key,now:1800000,timeZone:'UTC',idFactory:kind=>kind+'-'+key+'-'+(++id)}}
 const input=(operation,key,extra={})=>({bytes,fileName:'synthetic-card.json',mimeType:'application/json',sourceDigest,
@@ -87,7 +109,7 @@ test('exact separate card bundle uses native scope, chunks and catalog statement
     db.exec('BEGIN IMMEDIATE')
     try{
       const result=await new Promise((resolve,reject)=>{
-        const timeout=setTimeout(()=>reject(Error('card bundle timeout')),3000)
+        const timeout=setTimeout(()=>reject(Error('card bundle timeout')),180000)
         const ok=value=>JSON.stringify({ok:true,value})
         const bridge={invoke(raw){
           const req=JSON.parse(raw);used.push(req.op)
@@ -98,8 +120,8 @@ test('exact separate card bundle uses native scope, chunks and catalog statement
             if(pendingLarge)assert.ok(['largeArg','finishLarge'].includes(req.op))
             if(req.op==='current')return ok(null)
             if(req.op==='beginLarge'){
-              assert.equal(req.id,'accb231ee0d1bdd5b63045696be79007922891e27b39880a9953fad68a916ffb')
-              const entry=catalog.statements[req.id];assert.equal(entry.arity,82)
+              assert.ok(['accb231ee0d1bdd5b63045696be79007922891e27b39880a9953fad68a916ffb',EXTENDED_VERSION].includes(req.id))
+              const entry=catalog.statements[req.id];assert.equal(entry.arity,req.id===EXTENDED_VERSION?124:82)
               pendingLarge={id:req.id,args:[]};return ok(null)
             }
             if(req.op==='largeArg'){
@@ -109,7 +131,7 @@ test('exact separate card bundle uses native scope, chunks and catalog statement
               pendingLarge.args.push(req.value);return ok(null)
             }
             if(req.op==='finishLarge'){
-              assert.equal(pendingLarge.args.length,82)
+              assert.equal(pendingLarge.args.length,pendingLarge.id===EXTENDED_VERSION?124:82)
               const entry=catalog.statements[pendingLarge.id]
               statements.push({id:pendingLarge.id,mode:entry.mode,sql:entry.sql})
               const affectedRows=Number(db.prepare(entry.sql).run(...pendingLarge.args).changes)
@@ -156,8 +178,34 @@ test('exact separate card bundle uses native scope, chunks and catalog statement
   assert.equal(db.prepare('SELECT count(*) AS n FROM character_cards').get().n,2)
   const largeOriginal=(await createKanataCharacterRepository(operation(db)).versions(large.result.receipt.cardId,0,1)).versions[0]
   assert.deepEqual(largeOriginal.rawData,largeRaw);assert.equal(largeOriginal.imported.sourceBase64,largeWire)
+  const pngRaw=structuredClone(raw);pngRaw.data.name='合成 8MiB PNG 卡'
+  pngRaw.data.mes_example='sentinel'
+  const rawPrefix=JSON.stringify(pngRaw).indexOf('sentinel')
+  assert(rawPrefix>0&&rawPrefix<249999)
+  pngRaw.data.mes_example='a'.repeat(249999-rawPrefix)+'😀'+'a'.repeat(1900000-(249999-rawPrefix))
+  assert.equal(JSON.stringify(pngRaw).charCodeAt(249999),0xd83d)
+  assert.equal(JSON.stringify(pngRaw).charCodeAt(250000),0xde00)
+  const png=limitPng(pngRaw),pngWire=png.toString('base64')
+  assert.equal(png.length,FILE_LIMIT)
+  const pngScope={...scope,byteLength:png.length,fileName:'limit-card.png',mimeType:'image/png',
+    sourceDigest:sha256Text(pngWire),operationKey:'c0e333f2-1c0e-4a24-9294-e456c553b722'}
+  const oversized=await invoke({...pngScope,byteLength:FILE_LIMIT+1},false,pngWire)
+  assert.equal(oversized.result.op,'fail');assert.deepEqual(oversized.used,['scope','fail'])
+  const start=performance.now()
+  const full=await invoke(pngScope,false,pngWire)
+  assert.equal(full.result.op,'finish');assert.equal(full.used.filter(op=>op==='largeArg').length,124)
+  assert.equal(full.used.filter(op=>op==='sourceChunk').length,Math.ceil(pngWire.length/65536))
+  const card=(await createKanataCharacterRepository(operation(db)).versions(full.result.receipt.cardId,0,1)).versions[0]
+  assert.deepEqual(card.rawData,pngRaw);assert.equal(card.imported.sourceBase64,pngWire)
+  assert.equal(card.definition.avatarDataUrl,'data:image/png;base64,'+pngWire)
+  assert.equal(card.definition.speechStyle,pngRaw.data.mes_example)
+  assert.equal(card.definition.exampleDialogue,pngRaw.data.mes_example)
+  t.diagnostic('8 MiB PNG host synthetic import and independent read: '+Math.round(performance.now()-start)+' ms; not Android acceptance')
+  const pngDuplicate=await invoke({...pngScope,operationKey:'c0e333f2-1c0e-4a24-9294-e456c553b723'},false,pngWire)
+  assert.equal(pngDuplicate.result.receipt.cardId,full.result.receipt.cardId)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM character_cards').get().n,3)
   // Fixed initial card SQL subset; native will use these exact hashes,
   // rather than allowing any business-catalog statement for card import.
-  const ids=[...new Set([...completed.statements,...duplicate.statements,...large.statements,...largeDuplicate.statements].map(x=>x.id))].sort()
+  const ids=[...new Set([...completed.statements,...duplicate.statements,...large.statements,...largeDuplicate.statements,...full.statements,...pngDuplicate.statements].map(x=>x.id))].sort()
   assert.deepEqual(ids,allowed)
 })

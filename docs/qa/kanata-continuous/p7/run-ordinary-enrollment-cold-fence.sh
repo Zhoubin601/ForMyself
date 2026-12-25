@@ -618,13 +618,16 @@ for scenario in "${fresh_scenarios[@]}"; do
                 card_id="$obs_card";card_version="$obs_version";group_db="$card_db";previous_pid="$card_pid"
             done
             done
-            for saf_card_png in false true; do
+            for saf_card_mode in json png png-limit; do
+            saf_card_png=false;saf_card_limit=false
+            if [[ "$saf_card_mode" != json ]]; then saf_card_png=true; fi
+            if [[ "$saf_card_mode" == png-limit ]]; then saf_card_limit=true; fi
             saf_card_id=none; saf_card_version=none
             for saf_card_cold in false true; do
                 adb shell am force-stop "$app.test"
                 adb shell am force-stop "$app"
-                log="$results/card-saf-$saf_card_png-$saf_card_cold.txt"
-                klass=com.yubin.formyself.KanataP7OrdinarySafCardTest run_case ordinaryNativeSafCardCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7SafCardBeforeDb "$group_db" -e p7SafCardCold "$saf_card_cold" -e p7SafCardPng "$saf_card_png" -e p7SafCardId "$saf_card_id" -e p7SafCardVersion "$saf_card_version"
+                log="$results/card-saf-$saf_card_mode-$saf_card_cold.txt"
+                klass=com.yubin.formyself.KanataP7OrdinarySafCardTest run_case ordinaryNativeSafCardCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7SafCardBeforeDb "$group_db" -e p7SafCardCold "$saf_card_cold" -e p7SafCardPng "$saf_card_png" -e p7SafCardLimit "$saf_card_limit" -e p7SafCardId "$saf_card_id" -e p7SafCardVersion "$saf_card_version"
                 card_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySafCardPid=\([0-9]*\)$/\1/p' "$log")"
                 card_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySafCardDb=\([0-9a-f]*\)$/\1/p' "$log")"
                 obs_card="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySafCardId=\([A-Za-z0-9-]*\)$/\1/p' "$log")"
@@ -632,6 +635,8 @@ for scenario in "${fresh_scenarios[@]}"; do
                 [[ "$card_pid" =~ ^[1-9][0-9]*$ && "$card_pid" != "$previous_pid" && "$card_db" =~ ^[0-9a-f]{64}$ && "$obs_card" != none && -n "$obs_card" && "$obs_version" != none && -n "$obs_version" ]]
                 grep -Fxq "INSTRUMENTATION_STATUS: ordinarySafCardCold=$saf_card_cold" "$log"
                 grep -Fxq "INSTRUMENTATION_STATUS: ordinarySafCardPng=$saf_card_png" "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinarySafCardLimit=$saf_card_limit" "$log"
+                if [[ "$saf_card_limit" == true ]]; then grep -Fxq 'INSTRUMENTATION_STATUS: ordinarySafCardBytes=8388608' "$log"; fi
                 grep -Fxq 'INSTRUMENTATION_STATUS: ordinarySafCardExactSource=true' "$log"
                 if [[ "$saf_card_cold" == true ]]; then [[ "$card_db" == "$group_db" && "$obs_card" == "$saf_card_id" && "$obs_version" == "$saf_card_version" ]]; fi
                 saf_card_id="$obs_card";saf_card_version="$obs_version";group_db="$card_db";previous_pid="$card_pid"

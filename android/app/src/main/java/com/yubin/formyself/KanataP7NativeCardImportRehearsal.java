@@ -23,11 +23,13 @@ import net.zetetic.database.sqlcipher.SQLiteDatabase;
 /** Offline, signed ordinary-package card import rehearsal. No renderer registration,
  * no authority to select a file or open a database. Caller owns the transaction. */
 public final class KanataP7NativeCardImportRehearsal {
-    private static final int MAX_BYTES=2*1024*1024, CHUNK=65536, MAX_CHARS=2*1024*1024;
+    private static final int MAX_BYTES=8*1024*1024, CHUNK=65536, MAX_CHARS=2*1024*1024;
     private static final String LARGE_VERSION="accb231ee0d1bdd5b63045696be79007922891e27b39880a9953fad68a916ffb";
-    private static final int LARGE_ARGS=82, LARGE_CHARS=20_000_000;
+    private static final String EXTENDED_VERSION="776261b5b8702878ca9cfb4aff275644de36f6b66a3bf82acac191a4b47bb212";
+    private static final int LARGE_ARGS=82, LARGE_CHARS=20_000_000, EXTENDED_ARGS=124, EXTENDED_CHARS=30_001_000;
     private static final String REFUSED="{\"ok\":false}";
     private static final java.util.Set<String> IDS=java.util.Set.of(
+        "776261b5b8702878ca9cfb4aff275644de36f6b66a3bf82acac191a4b47bb212",
         "2b68808c9b60912240847106e7ff12a903ae2ba8ca7461a9e0f9eb9d3081cde1",
         "2bcebfe23d4c41f4d51ff019eeb5de2671a78d721a58cd10e15393e123fd5961",
         "3967f4d9456101027cf542c0f9757e6b8c91b3f681cb5fdd12f6933f3b5d6726",
@@ -111,7 +113,7 @@ public final class KanataP7NativeCardImportRehearsal {
                          +script.replace("</script","<\\/script")+"</script>","text/html","UTF-8",null);
             });
             boolean issued=false; int offset=0,queries=0,calls=0;
-            JSONArray pendingLarge=null;long pendingChars=0;
+            JSONArray pendingLarge=null;String pendingId=null;int pendingArgs=0,pendingLimit=0;long pendingChars=0;
             while(SystemClock.elapsedRealtime()<deadline){
                 guard.check();
                 Call call=bridge.queue.poll(200,TimeUnit.MILLISECONDS);
@@ -134,13 +136,15 @@ public final class KanataP7NativeCardImportRehearsal {
                     }else if("beginLarge".equals(op)&&request.length()==2&&offset==encoded.length()&&pendingLarge==null){
                         String id=request.getString("id");
                         var entry=catalog.getJSONObject("statements").getJSONObject(id);
-                        if(!LARGE_VERSION.equals(id)||!"business".equals(entry.getString("phase"))
-                                ||!"write".equals(entry.getString("mode"))||entry.getInt("arity")!=LARGE_ARGS)throw refused();
+                        if(!LARGE_VERSION.equals(id)&&!EXTENDED_VERSION.equals(id))throw refused();
+                        int arity=EXTENDED_VERSION.equals(id)?EXTENDED_ARGS:LARGE_ARGS;
+                        if(!"business".equals(entry.getString("phase"))||!"write".equals(entry.getString("mode"))||entry.getInt("arity")!=arity)throw refused();
+                        pendingId=id;pendingArgs=arity;pendingLimit=EXTENDED_VERSION.equals(id)?EXTENDED_CHARS:LARGE_CHARS;
                         pendingLarge=new JSONArray();pendingChars=0;guard.check();call.answer().complete(ok(JSONObject.NULL));
                     }else if("largeArg".equals(op)&&request.length()==3&&pendingLarge!=null){
                         int index=pendingLarge.length();Object value=request.get("value");
-                        if(index>=LARGE_ARGS||request.getInt("index")!=index)throw refused();
-                        // Exact existing 82-argument version insert. One
+                        if(index>=pendingArgs||request.getInt("index")!=index)throw refused();
+                        // Only a fixed 82/124-argument version insert. One
                         // repository chunk per bridge call, no arbitrary SQL.
                         if(index==2){
                             if(!(value instanceof Number n)||n.longValue()<1||n.doubleValue()!=n.longValue())throw refused();
@@ -148,16 +152,16 @@ public final class KanataP7NativeCardImportRehearsal {
                             if(text.length()>(index<4?200:250000))throw refused();
                             pendingChars+=text.length();
                         }else if(value!=JSONObject.NULL||index<4)throw refused();
-                        if(pendingChars>LARGE_CHARS)throw refused();
+                        if(pendingChars>pendingLimit)throw refused();
                         pendingLarge.put(value);guard.check();call.answer().complete(ok(JSONObject.NULL));
-                    }else if("finishLarge".equals(op)&&request.length()==1&&pendingLarge!=null&&pendingLarge.length()==LARGE_ARGS){
+                    }else if("finishLarge".equals(op)&&request.length()==1&&pendingLarge!=null&&pendingLarge.length()==pendingArgs){
                         guard.check();
-                        int affected=execute(db,catalog,LARGE_VERSION,pendingLarge);
-                        pendingLarge=null;pendingChars=0;
+                        int affected=execute(db,catalog,pendingId,pendingLarge);
+                        pendingLarge=null;pendingId=null;pendingArgs=0;pendingLimit=0;pendingChars=0;
                         guard.check();call.answer().complete(ok(new JSONObject().put("affectedRows",affected)));
                     }else if(("query".equals(op)||"execute".equals(op))&&request.length()==3&&offset==encoded.length()){
                         String id=request.getString("id");
-                        if(!IDS.contains(id)||LARGE_VERSION.equals(id))throw refused();
+                        if(!IDS.contains(id)||LARGE_VERSION.equals(id)||EXTENDED_VERSION.equals(id))throw refused();
                         guard.check();
                         Object result;
                         if("query".equals(op)){queries++;result=query(db,catalog,id,request.getJSONArray("args"));}
@@ -189,8 +193,11 @@ public final class KanataP7NativeCardImportRehearsal {
             if(!cursor.moveToFirst()||cursor.getInt(0)!=(archived?1:0)||cursor.getLong(1)!=revision||cursor.getLong(2)!=1
                     ||cursor.getLong(3)!=encoded.length()||cursor.getLong(4)!=encoded.length()||cursor.moveToNext())throw refused();
         }
-        for(String id:new String[]{original,version})for(int at=0;at<encoded.length();at+=CHUNK){
-            int count=Math.min(CHUNK,encoded.length()-at);
+        // Original and current may be the same immutable version. Scan once
+        // in that case; use safe bounded native cursor chunks, not one huge row.
+        final int verifyChunk=196608;
+        for(String id:original.equals(version)?new String[]{original}:new String[]{original,version})for(int at=0;at<encoded.length();at+=verifyChunk){
+            int count=Math.min(verifyChunk,encoded.length()-at);
             try(var cursor=db.rawQuery("SELECT substr(json_extract(imported_json,'$.sourceBase64'),?,?) FROM card_versions WHERE card_id=? AND id=?",new Object[]{at+1,count,card,id})){
                 if(!cursor.moveToFirst()||!encoded.substring(at,at+count).equals(cursor.getString(0))||cursor.moveToNext())throw refused();
             }

@@ -26,7 +26,7 @@ import java.util.function.BooleanSupplier;
  * admission. No bridge registration, renderer URI/bytes/password or grant
  * persistence. Not a production activation path. */
 final class KanataP7OrdinarySafCardSelection implements DefaultLifecycleObserver, AutoCloseable {
-    private static final int MAX_BYTES=2*1024*1024;
+    private static final int MAX_BYTES=8*1024*1024;
     private static final String DOWNLOADS="com.android.providers.downloads.documents";
     record Pin(String head,String database) {
         Pin {

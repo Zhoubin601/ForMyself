@@ -54,11 +54,17 @@ const impChunk = 'SELECT substr(imported_json,?,?) AS part FROM card_versions WH
 const VERSION_WRITE_CHUNK = 250000
 const VERSION_READ_CHUNK = 196608
 const DEF_CHUNKS = 20
+// 8 MiB PNG -> 11.19M base64 characters, plus the 2 MiB metadata
+// copied at most twice into the definition (mes_example/style). Keep the
+// old short path intact; 4+62+12+46 = 124 binds stays below the native 128 cap.
+const EXTENDED_DEF_CHUNKS = 62
 const RAW_CHUNKS = 12
 const IMP_CHUNKS = 46
 const concatPlaceholders = (/** @type {number} */ count) => Array.from({ length: count }, () => '?').join('||')
 const insertLargeVersion = `INSERT INTO card_versions(card_id,id,revision,source,definition_json,raw_data_json,imported_json)
   VALUES(?,?,?,?,(${concatPlaceholders(DEF_CHUNKS)}),(${concatPlaceholders(RAW_CHUNKS)}),(${concatPlaceholders(IMP_CHUNKS)}))`
+const insertExtendedVersion = `INSERT INTO card_versions(card_id,id,revision,source,definition_json,raw_data_json,imported_json)
+  VALUES(?,?,?,?,(${concatPlaceholders(EXTENDED_DEF_CHUNKS)}),(${concatPlaceholders(RAW_CHUNKS)}),(${concatPlaceholders(IMP_CHUNKS)}))`
 const versionIdsByRevision = 'SELECT id,revision FROM card_versions WHERE card_id=? AND revision>? ORDER BY revision LIMIT ?'
 const latestVersionId = 'SELECT id FROM card_versions WHERE card_id=? ORDER BY revision DESC LIMIT 1'
 const setCurrent = 'UPDATE character_cards SET current_version_id=? WHERE id=? AND current_version_id=? AND archived=0'
@@ -67,7 +73,7 @@ const syncCandidates = `SELECT i.id,i.world_id,w.name AS world_title,i.card_vers
   FROM character_instances i JOIN worlds w ON w.id=i.world_id
   WHERE i.card_id=? AND coalesce(w.archived,0)=0 AND i.card_version_id<>? AND i.id>? ORDER BY i.id LIMIT ?`
 export const characterQueries = [cardSummaries, versionHeaders, versionDefinition, cards.get, versions.get, instanceTable.get, listCards, listVersions, latestVersion, listInstances, findImported, findImportedByLen, sourceBase64Chunk, versionSizes, defChunk, rawChunk, impChunk, versionIdsByRevision, latestVersionId, instanceProfile, promptProfile, promptState, promptDefinition, syncCandidates]
-export const characterWrites = [...cards.writeStatements, versions.writeStatements[0], insertLargeVersion, ...instanceTable.writeStatements, setCurrent, setArchived]
+export const characterWrites = [...cards.writeStatements, versions.writeStatements[0], insertLargeVersion, insertExtendedVersion, ...instanceTable.writeStatements, setCurrent, setArchived]
 
 /** @param {StoredInstance} row @returns {Instance} */
 export function unpackInstance({ mood, energy, location, ...rest }) {
@@ -82,7 +88,17 @@ export function packInstance({ state, ...rest }) {
 function sliceVersionField(text, slots) {
   if (text === null) return Array.from({ length: slots }, (_, idx) => idx === 0 ? null : '')
   need(text.length <= slots * VERSION_WRITE_CHUNK, 'CHARACTER_CARD_TOO_LARGE')
-  return Array.from({ length: slots }, (_, idx) => text.slice(idx * VERSION_WRITE_CHUNK, (idx + 1) * VERSION_WRITE_CHUNK))
+  const chunks=[]
+  let offset=0
+  for(let i=0;i<slots;i++){
+    let end=Math.min(text.length,offset+VERSION_WRITE_CHUNK)
+    // Never separate a surrogate pair at a native UTF-8 bind boundary.
+    if(end<text.length&&end>offset&&text.charCodeAt(end-1)>=0xd800&&text.charCodeAt(end-1)<=0xdbff
+       &&text.charCodeAt(end)>=0xdc00&&text.charCodeAt(end)<=0xdfff)end--
+    chunks.push(text.slice(offset,end));offset=end
+  }
+  need(offset===text.length,'CHARACTER_CARD_TOO_LARGE')
+  return chunks
 }
 
 /** @param {Tx} tx @param {Version} version */
@@ -95,9 +111,11 @@ async function createVersionRow(tx, version) {
     await versions.create(tx, version)
     return
   }
-  await tx.execute(insertLargeVersion, [
+  // Account for possible one-code-unit surrogate adjustments in each slot.
+  const extended=defText.length>DEF_CHUNKS*(VERSION_WRITE_CHUNK-1)
+  await tx.execute(extended?insertExtendedVersion:insertLargeVersion, [
     version.cardId, version.id, version.revision, version.source,
-    ...sliceVersionField(defText, DEF_CHUNKS),
+    ...sliceVersionField(defText, extended?EXTENDED_DEF_CHUNKS:DEF_CHUNKS),
     ...sliceVersionField(rawText, RAW_CHUNKS),
     ...sliceVersionField(impText, IMP_CHUNKS),
   ])

@@ -9,6 +9,8 @@
 - [`3ddb98f` 普通包六链](https://github.com/Zhoubin601/ForMyself/actions/runs/51802582432) 全部成功 507/507（53+69+69+86+82+148）；[候选 Quality](https://github.com/Zhoubin601/ForMyself/actions/runs/51806104685) 六个适用 job 全通过。此前 API25 安装失败原记录保留。
 - [`1bcbb394` Android 原生用量专项](https://github.com/Zhoubin601/ForMyself/actions/runs/51809491883/job/160170920330) 53/53，真实 SQLite 四条既有用量由产品聚合及独立原生逐行校验一致。seed/read PID 12124→12233，delete/deleted-read PID 12337→12443，两对冷读 DB 摘要一致，四阶段原用量和其他世界摘要不变。仅已记录的合成离线 provider 用量，不代表旧 AI 覆盖或生产计费。
 - `888e724` 主机 SQLite 全域回归 57/57，候选 Android scope 成功。新签名普通目录复验增添群场景四阶段，仍保留原私密四阶段；真实世界自治计划、既有群、两条消息、点击关联群、拒绝外世界/普通视角/任意 ID/私密及删除后，独立 Java 核对群成员及当前来源。固定只新增四条读语句，主机私密后接群实际 SQLite/编译资产 9/9，类型及 Java/Bash 语法通过，Android 实际运行待 CI，不提前签核。
+- 场景 02 新增完整 8 MiB PNG 候选路径：保留 2 MiB JSON/自定义头像限制，旧 82 参数小文件写路径不变；必要时固定 124 参数分片写入，单参数与 128 参数上限不变，UTF-16 代理对不拆开。主机精确编译资产实测 8 MiB（包含接近 2 MiB 卡元数据与分片边界代理对），原图、原始扩展、角色设定、重复导入与 8 MiB+1 拒绝均通过；导入并独立读回约 10.8 秒，仅主机结果。卡解析 12/12、SQLite 卡相关 3/3、独立卡资产 3/3，类型及 Java/Bash 语法通过。签名 SAF 真正 8 MiB 大卡系统选择和冷读回已加入，保持现有超时/内存门槛，Android 实际运行待 CI。
+- [`1bcbb394` Quality API33](https://github.com/Zhoubin601/ForMyself/actions/runs/51809491837/job/160170919879) 的历史 M6 恢复 UI 重新出现文件选择 IDENTITY_UNCONFIRMED，TIMEOUT:filePicked；更新候选的 API33 [job](https://github.com/Zhoubin601/ForMyself/actions/runs/51809851639/job/160172069488) 复验通过，保留前次失败，仍不能断言根因已消除。
 
 ### 23:45 续接增量
 
