@@ -1453,12 +1453,23 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
         assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
-        String master="target".equals(args.getString("p7FreshRotationDirection"))?"原生改密🙂-fixture-only":"Synthetic-P7-ordinary-stage-4681";
+        String legacyRoute=args.getString("p7LegacyGroupRoute");
+        boolean legacy=legacyRoute!=null;
+        String master=legacy?("migrated".equals(legacyRoute)||"true".equals(args.getString("p7MigratedRotationRollback"))?"字🙂-test-only":"轮换🙂-next-only")
+                :"target".equals(args.getString("p7FreshRotationDirection"))?"原生改密🙂-fixture-only":"Synthetic-P7-ordinary-stage-4681";
         boolean cold="true".equals(args.getString("p7RestoredGroupCold"));
         var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
-        assertEquals("P7_ORDINARY_REPEAT_RESTORE_FINALIZED_VETO",before.reasonCode);assertEquals(args.getString("p7RepeatRestoreHead"),before.headRecord.recordDigest);
+        String expectedReason=legacy?switch(legacyRoute){
+            case "migrated" -> "P7_ORDINARY_LEGACY_MIGRATION_VETO";
+            case "rotated" -> "P7_MIGRATED_ROTATION_FINALIZED_VETO";
+            case "restored" -> "P7_MIGRATED_RESTORE_FINALIZED_VETO";
+            default -> throw new AssertionError("unexpected group route");
+        }:"P7_ORDINARY_REPEAT_RESTORE_FINALIZED_VETO";
+        assertEquals(expectedReason,before.reasonCode);
+        if(!legacy||cold)assertEquals(args.getString("p7RepeatRestoreHead"),before.headRecord.recordDigest);
         var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
-        String oldHash=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7DirectoryPriorDb"),oldHash);
+        String oldHash=KanataDurableTxControl.sha256FileHex(file);
+        if(!legacy||cold)assertEquals(args.getString("p7DirectoryPriorDb"),oldHash);
         String world=args.getString("p7RestoredGroupWorld"),group=args.getString("p7RestoredGroupConversation");
         String source=args.getString("p7RestoredGroupSource");java.util.List<String> replies=java.util.List.of(args.getString("p7RestoredGroupReply1"),args.getString("p7RestoredGroupReply2"));
         try(var ui=ActivityScenario.launch(MainActivity.class)){
@@ -1468,7 +1479,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 var admission=adopt(ui,master);assertTrue(admission.getBoolean("ok"));var lease=admission.getJSONObject("value");
                 var cards=command(ui,lease,new JSONObject().put("type","listCards")).getJSONObject("value").getJSONObject("data").getJSONArray("entries");
                 assertTrue(cards.length()>=2);
-                var created=command(ui,lease,new JSONObject().put("type","createWorld").put("title","恢复群聊专项世界")).getJSONObject("value").getJSONObject("data");
+                var created=command(ui,lease,new JSONObject().put("type","createWorld").put("title",legacy?"迁移群聊专项世界-"+legacyRoute:"恢复群聊专项世界")).getJSONObject("value").getJSONObject("data");
                 world=created.getString("worldId");
                 for(int i=0;i<2;i++){
                     var card=cards.getJSONObject(i);
@@ -1522,7 +1533,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         String hash=KanataDurableTxControl.sha256FileHex(file);if(cold)assertEquals(oldHash,hash);else assertNotEquals(oldHash,hash);
         assertEquals(before.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
         var marker=new android.os.Bundle();marker.putString("ordinaryRestoredGroupPid",String.valueOf(Process.myPid()));
-        marker.putString("ordinaryRestoredGroupWorld",world);marker.putString("ordinaryRestoredGroupConversation",group);
+        marker.putString("ordinaryRestoredGroupHead",before.headRecord.recordDigest);marker.putString("ordinaryRestoredGroupWorld",world);marker.putString("ordinaryRestoredGroupConversation",group);
         marker.putString("ordinaryRestoredGroupSource",source);marker.putString("ordinaryRestoredGroupReply1",replies.get(0));marker.putString("ordinaryRestoredGroupReply2",replies.get(1));marker.putString("ordinaryRestoredGroupDb",hash);instr.sendStatus(0,marker);
     }
 

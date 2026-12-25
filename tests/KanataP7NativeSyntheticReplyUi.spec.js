@@ -79,10 +79,10 @@ describe('native fixed synthetic reply UI', () => {
     try {
       await openConversation(view)
       expect(view.get(button('messages')).text()).toContain('source only')
-      expect(view.get(button('group-reply-note')).text()).toContain('首次建库及原生恢复后离线验收可用')
+      expect(view.get(button('group-reply-note')).text()).toContain('原生会话离线验收可用')
       expect(view.find(button('synthetic-reply')).exists()).toBe(false)
       expect(view.find(button('full-reply')).exists()).toBe(false)
-      expect(view.find(button('group-full-reply')).exists()).toBe(false)
+      expect(view.get(button('group-full-reply')).attributes('disabled')).toBeUndefined()
       expect(calls('inspectConversationKind')).toEqual([{type:'inspectConversationKind',...scope}])
       expect(calls('prepareSyntheticReply')).toHaveLength(0)
     }finally{view.unmount()}
@@ -218,12 +218,12 @@ it('full reply with wrong readback content remains uncertain even after selectin
   }finally{view.unmount();vi.unstubAllGlobals()}
 })
 
-it('restored group uses ordered offline role tickets and usage without private controls',async()=>{
+it.each(['REHEARSAL_REPEAT_RESTORED_READY','REHEARSAL_READY'])('group %s uses ordered offline role tickets and usage without private controls',async(state)=>{
   const {webcrypto}=await import('node:crypto')
   vi.stubGlobal('crypto',webcrypto)
   const external=vi.fn(async()=>{throw Error('external network forbidden')})
   vi.stubGlobal('fetch',external)
-  mocked.chat.probe.mockResolvedValue({state:'REHEARSAL_REPEAT_RESTORED_READY'})
+  mocked.chat.probe.mockResolvedValue({state})
   let index=0,pending
   const rows=[],seen=[]
   mocked.chat.execute.mockImplementation(async({command})=>{
