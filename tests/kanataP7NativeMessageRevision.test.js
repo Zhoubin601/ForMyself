@@ -91,3 +91,68 @@ test('uncertain dependency, every write fault and mid-transaction revocation rol
   }
   assert.fail('revision exceeded expected bounded fixture write count')
 })
+
+test('exact detached revision asset uses only fixed business catalog IDs, expires atomically and rejects mismatched scope',async t=>{
+  const {mkdtempSync,readFileSync,rmSync}=await import('node:fs')
+  const {tmpdir}=await import('node:os')
+  const {join}=await import('node:path')
+  const {execFileSync}=await import('node:child_process')
+  const {runInNewContext}=await import('node:vm')
+  const dir=mkdtempSync(join(tmpdir(),'p7-revision-asset-'));t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  execFileSync(process.execPath,['scripts/build-kanata-native-reply-asset.mjs',dir])
+  execFileSync(process.execPath,['scripts/build-kanata-sqlite-catalog.mjs',dir])
+  const asset=readFileSync(join(dir,'kanata-sqlite-native-revision.js'),'utf8')
+  const allowed=JSON.parse(readFileSync(join(dir,'kanata-sqlite-native-revision-statements.json'),'utf8'))
+  const catalog=JSON.parse(readFileSync(join(dir,'kanata-sqlite-catalog.json'),'utf8')).statements
+  for(const [id,mode] of Object.entries(allowed)){
+    assert.equal(catalog[id]?.mode,mode);assert.equal(catalog[id]?.phase,'business')
+  }
+  assert.equal(Object.values(allowed).filter(m=>m==='ddl').length,1)
+  const h=await setup(t),{db,input}=h
+  const pinned={mode:'message-revision-rehearsal',scope:input.pinnedScope,request:input.request,
+    operationKey:'c0e333f2-1c0e-4a24-9294-e456c553b71e',now:1300}
+  async function invoke(scope,revoke=false){
+    const ops=[],ids=[];let live=true
+    db.exec('BEGIN IMMEDIATE')
+    try{
+      const result=await new Promise((resolve,reject)=>{
+        const timeout=setTimeout(()=>reject(Error('revision asset timeout')),4000)
+        const ok=value=>JSON.stringify({ok:true,value})
+        const bridge={invoke(raw){
+          const req=JSON.parse(raw);ops.push(req.op)
+          try{
+            if(req.op==='scope')return ok(scope)
+            if(req.op==='fail'||req.op==='finish'){clearTimeout(timeout);resolve(req);return ok(null)}
+            if(!live)return '{"ok":false}'
+            if(req.op==='current')return ok(null)
+            const entry=catalog[req.id],mode=allowed[req.id]
+            assert.ok(entry&&mode&&entry.arity===req.args.length);ids.push(req.id)
+            if(req.op==='query'){assert.equal(mode,'query');return ok(db.prepare(entry.sql).all(...req.args))}
+            assert.equal(req.op,'execute');assert.ok(mode==='ddl'||mode==='write')
+            if(mode==='ddl'){assert.equal(req.args.length,0);db.exec(entry.sql);return ok({affectedRows:0})}
+            const affectedRows=Number(db.prepare(entry.sql).run(...req.args).changes)
+            if(revoke)live=false
+            return ok({affectedRows})
+          }catch(e){clearTimeout(timeout);reject(e);return '{"ok":false}'}
+        }}
+        runInNewContext(asset,{window:{P7MessageRevisionFixture:bridge},TextEncoder,TextDecoder})
+      })
+      db.exec(result.op==='finish'?'COMMIT':'ROLLBACK')
+      return {result,ops,ids}
+    }catch(e){db.exec('ROLLBACK');throw e}
+  }
+  const before=h.snapshot()
+  const wrong=await invoke({...pinned,scope:{...pinned.scope,worldId:'other-world'}})
+  assert.equal(wrong.result.op,'fail');assert.equal(wrong.ids.length,0);assert.equal(h.snapshot(),before)
+  const revoked=await invoke(pinned,true)
+  assert.equal(revoked.result.op,'fail');assert.equal(h.snapshot(),before)
+  const completed=await invoke(pinned)
+  assert.deepEqual(completed.result.receipt,{id:input.request.messageId,revision:input.request.expectedRevision+1,deleted:false})
+  assert.ok(completed.ids.length>20)
+  const stale=await invoke(pinned)
+  assert.equal(stale.result.code,'KANATA_MESSAGE_REVISION_CONFLICT')
+  const deleted=await invoke({...pinned,operationKey:'c0e333f2-1c0e-4a24-9294-e456c553b71f',
+    request:{...pinned.request,content:'',deleted:true,expectedRevision:completed.result.receipt.revision}})
+  assert.equal(deleted.result.receipt.deleted,true)
+  assert.equal(db.prepare('SELECT content FROM messages WHERE id=?').get(input.request.messageId).content,'（已删除的原始记录）')
+})
