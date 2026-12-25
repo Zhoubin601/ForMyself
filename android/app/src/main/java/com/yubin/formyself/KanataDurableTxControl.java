@@ -2320,6 +2320,7 @@ public final class KanataDurableTxControl {
         var installDigest = sha256Hex(readBoundedFile(new File(root, INSTALLATION_FILE_NAME), MAX_CONTROL_FILE_BYTES));
         var proofDigest = sha256Hex(readBoundedFile(new File(root, LEGACY_MIGRATION_PROOF), 4096));
         File dbFile = generationDbFile(root, reg.generationId), envFile = generationEnvelopeFile(root, reg.generationId);
+        verifyScopedCardPin(life,head.recordDigest,dbFile);
         var dbPin = P7CredentialFilePin.capture(dbFile);
         var envPin = P7CredentialFilePin.capture(envFile);
         var authPin = P7CredentialFilePin.capture(auth);
@@ -2415,6 +2416,15 @@ public final class KanataDurableTxControl {
         Object writeFullReplyUsageRehearsal(KanataP7NativePrivateReply.Plan plan, RotatedConversationSession.FullReplyWrite writer) throws Exception;
         Object executeGroupRoleRehearsal(Context assets, KanataP7NativeReplyContextRehearsal.GroupRoleWrite role) throws Exception;
         void executeScopedWriteRehearsal(Context assets, KanataP7NativeScopedWrite life) throws Exception;
+    }
+
+    // The system picker pauses the app and requires fresh Auth. A prior
+    // read confirmation cannot authorize a later write if the DB changed.
+    // Call only under the route's existing stable control lock, before open.
+    private static void verifyScopedCardPin(KanataP7NativeScopedWrite write,String recordDigest,File file)throws Exception{
+        if(write instanceof KanataP7NativeCardImportRehearsal.Write card
+                &&(!card.expectedHead().equals(recordDigest)||!card.expectedDb().equals(sha256FileHex(file))))
+            throw new IOException("P7_CARD_PICKED_STORE_CHANGED");
     }
 
     private static Object recordScopedWritePinned(Context context,
@@ -3608,6 +3618,7 @@ public final class KanataDurableTxControl {
                 var rotationPreparedBytes = originalRestore ? "" : sha256Hex(readBoundedFile(new File(root, MIGRATED_ROTATION_PREPARED), MAX_CONTROL_FILE_BYTES));
                 var receiptBytes = restored ? sha256Hex(readBoundedFile(new File(root, MIGRATED_RESTORE_VERIFIED), 4096)) : "";
                 File file = generationDbFile(root, reg.generationId), env = generationEnvelopeFile(root, reg.generationId);
+                verifyScopedCardPin(life,state.headRecord.recordDigest,file);
                 var dbPin = P7CredentialFilePin.capture(file);
                 var envPin = P7CredentialFilePin.capture(env);
                 boolean writing = life != null || role != null || replyPlan != null || turn != null || KanataP7NativeChatCommand.isWriting(read);
@@ -6209,6 +6220,7 @@ public final class KanataDurableTxControl {
             File file=generationDbFile(root,reg.generationId);
             try(var lock=acquireExistingControlLock(root)){
                 fence(lock,file);requireFinalized();
+                verifyScopedCardPin(life,head.recordDigest,file);
                 int flags=net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
                 boolean writing=life!=null||plan!=null||role!=null||KanataP7NativeChatCommand.isWriting(command);
                 Object result;
@@ -7589,6 +7601,7 @@ public final class KanataDurableTxControl {
         // before opening a writable SQLite connection.
         if(card!=null&&card.expectedHead()!=null&&(!claim.record.recordDigest.equals(card.expectedHead())
                 ||!sha256FileHex(dbFile).equals(card.expectedDb())))throw new IOException("P7_CARD_PICKED_STORE_CHANGED");
+        verifyScopedCardPin(reminder,claim.record.recordDigest,dbFile);
         var activeFile = new File(root, ORDINARY_ACTIVE_REHEARSAL);
         var activeDigest = sha256Hex(readBoundedFile(activeFile, 8192));
         var headDigest = sha256Hex(readBoundedFile(new File(root, HEAD_FILE_NAME), MAX_CONTROL_FILE_BYTES));

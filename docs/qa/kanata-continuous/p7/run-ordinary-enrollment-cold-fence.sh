@@ -65,6 +65,33 @@ run_case() {
 
 # Common nine independent native stages for initial and restored sources.
 # Callers retain selected HEAD / IDs for the later UI proof.
+# Real small JSON DocumentsUI import on the same post-lifecycle native store.
+run_lifecycle_saf_card() {
+    local prior="$1" db="$2" route="$3" rollback="$4" direction="$5" label="$6"
+    local cold log pid observed_db card=none version=none obs_card obs_version
+    for cold in false true; do
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        log="$results/card-saf-lifecycle-$label-$route-$cold.txt"
+        klass=com.yubin.formyself.KanataP7OrdinarySafCardTest run_case ordinaryNativeSafCardCold "$log" -e p7PriorFixturePid "$prior" -e p7SafCardBeforeDb "$db" -e p7SafCardCold "$cold" -e p7SafCardPng false -e p7SafCardLimit false -e p7SafCardRoute "$route" -e p7SafCardRollback "$rollback" -e p7SafCardRotationDirection "$direction" -e p7SafCardId "$card" -e p7SafCardVersion "$version"
+        pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySafCardPid=\([0-9]*\)$/\1/p' "$log")"
+        observed_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySafCardDb=\([0-9a-f]*\)$/\1/p' "$log")"
+        obs_card="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySafCardId=\([A-Za-z0-9-]*\)$/\1/p' "$log")"
+        obs_version="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySafCardVersion=\([A-Za-z0-9-]*\)$/\1/p' "$log")"
+        [[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != "$prior" && "$observed_db" =~ ^[0-9a-f]{64}$ && "$obs_card" != none && -n "$obs_card" && "$obs_version" != none && -n "$obs_version" ]]
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinarySafCardRoute=$route" "$log"
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinarySafCardCold=$cold" "$log"
+        grep -Fxq 'INSTRUMENTATION_STATUS: ordinarySafCardExactSource=true' "$log"
+        if [[ "$cold" == true ]]; then
+            [[ "$observed_db" == "$db" && "$obs_card" == "$card" && "$obs_version" == "$version" ]]
+        else
+            [[ "$observed_db" != "$db" ]]
+        fi
+        prior="$pid";db="$observed_db";card="$obs_card";version="$obs_version"
+    done
+    lifecycle_card_final_pid="$prior";lifecycle_card_final_db="$db"
+}
+
 run_fresh_rotation() {
     local initial="$1" rotation_source="$2" rotation_prior_reply="$3"
     rotation_digest="none"
@@ -433,6 +460,8 @@ run_fresh_rotated_ui_and_backup() {
         restored_life_actor="$obs_life_actor"; restored_life_binding_rev="$obs_life_binding_rev"; restored_life_grant_rev="$obs_life_grant_rev"; restored_life_attempt="$obs_life_attempt"; restored_life_turn="$obs_life_turn"; restored_life_digest="$obs_life_digest"; restored_revision_message="$obs_revision_message"; restored_revision_digest="$obs_revision_digest"
         previous_pid="$obs_pid"; restored_group_world="$obs_world"; restored_group_conv="$obs_conv"; restored_group_source="$obs_source"; restored_group_r1="$obs_r1"; restored_group_r2="$obs_r2"; directory_db="$obs_db"
     done
+    run_lifecycle_saf_card "$previous_pid" "$directory_db" repeat false "$rotation_direction" "$scenario"
+    previous_pid="$lifecycle_card_final_pid";directory_db="$lifecycle_card_final_db"
 
 }
 
@@ -1428,7 +1457,8 @@ run_legacy_group_provider() {
         restored_life_actor="$obs_life_actor"; restored_life_binding_rev="$obs_life_binding_rev"; restored_life_grant_rev="$obs_life_grant_rev"; restored_life_attempt="$obs_life_attempt"; restored_life_turn="$obs_life_turn"; restored_life_digest="$obs_life_digest"; restored_revision_message="$obs_revision_message"; restored_revision_digest="$obs_revision_digest"
         prior="$obs_pid"; repeat_head="$obs_head"; restored_group_world="$obs_world"; restored_group_conv="$obs_conv"; restored_group_source="$obs_source"; restored_group_r1="$obs_r1"; restored_group_r2="$obs_r2"; directory_db="$obs_db"
     done
-    legacy_group_final_pid="$prior"
+    run_lifecycle_saf_card "$prior" "$directory_db" "$route" "$rollback" none "$label"
+    legacy_group_final_pid="$lifecycle_card_final_pid"
 }
 
 # Independent legacy-source fixture; do not reuse enrollment or active-store state.

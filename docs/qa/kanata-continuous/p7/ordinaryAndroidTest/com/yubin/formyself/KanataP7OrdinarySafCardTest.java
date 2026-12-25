@@ -29,10 +29,20 @@ public final class KanataP7OrdinarySafCardTest {
         boolean limit="true".equals(args.getString("p7SafCardLimit"));
         if(limit)assertTrue(png);
         var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
-        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        String route=args.getString("p7SafCardRoute","initial");
+        String expected=switch(route){
+            case "initial" -> "P7_ORDINARY_ACTIVE_REHEARSAL_VETO";
+            case "migrated" -> "P7_ORDINARY_LEGACY_MIGRATION_VETO";
+            case "rotated" -> "P7_MIGRATED_ROTATION_FINALIZED_VETO";
+            case "restored" -> "P7_MIGRATED_RESTORE_FINALIZED_VETO";
+            case "repeat" -> "P7_ORDINARY_REPEAT_RESTORE_FINALIZED_VETO";
+            default -> throw new AssertionError("Unknown signed card route");
+        };
+        assertEquals(expected,before.reasonCode);
         var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
         String hash=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7SafCardBeforeDb"),hash);
-        String title=limit?"PNG 8MiB 系统选择器合成角色":png?"PNG 系统选择器合成角色":"系统选择器合成角色";
+        String baseTitle=limit?"PNG 8MiB 系统选择器合成角色":png?"PNG 系统选择器合成角色":"系统选择器合成角色";
+        String title="initial".equals(route)?baseTitle:baseTitle+" "+route+" "+before.headRecord.recordDigest.substring(0,8);
         var source=new JSONObject().put("spec","chara_card_v3").put("spec_version","3.0")
                 .put("data",new JSONObject().put("name",title)
                         .put("description","系统选择器精确读回").put("first_mes","测试")
@@ -45,7 +55,12 @@ public final class KanataP7OrdinarySafCardTest {
         KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
         KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
         KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
-        char[] password="Synthetic-P7-ordinary-stage-4681".toCharArray();
+        String master=switch(route){
+            case "initial" -> "Synthetic-P7-ordinary-stage-4681";
+            case "repeat" -> "target".equals(args.getString("p7SafCardRotationDirection"))?"原生改密🙂-fixture-only":"Synthetic-P7-ordinary-stage-4681";
+            default -> "migrated".equals(route)||"true".equals(args.getString("p7SafCardRollback"))?"字🙂-test-only":"轮换🙂-next-only";
+        };
+        char[] password=master.toCharArray();
         String card=args.getString("p7SafCardId","none"),version=args.getString("p7SafCardVersion","none");
         try{
             if(!cold){
@@ -61,7 +76,7 @@ public final class KanataP7OrdinarySafCardTest {
                 try{
                     try(var out=resolver.openOutputStream(uri,"w")){assertNotNull(out);out.write(bytes);}
                     values.clear();values.put(android.provider.MediaStore.MediaColumns.IS_PENDING,0);assertEquals(1,resolver.update(uri,values,null,null));
-                    for(String attempt:png?new String[]{"correct"}:new String[]{"cancel","wrong","correct"}){
+                    for(String attempt:png||!"initial".equals(route)?new String[]{"correct"}:new String[]{"cancel","wrong","correct"}){
                         if("correct".equals(attempt)){
                             var displayed=runCeremony(password,name,title,limit);
                             card=displayed.getString("card");version=displayed.getString("version");continue;
@@ -117,15 +132,16 @@ public final class KanataP7OrdinarySafCardTest {
                 String changed=KanataDurableTxControl.sha256FileHex(file);
                 assertNotEquals(hash,changed);
                 byte[] other=new JSONObject().put("name","过期选择合成角色").toString().getBytes(StandardCharsets.UTF_8);
-                try(var stale=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,currentSe,currentWe,()->true)){
+                try(var stale=KanataDurableTxControl.openPortableBackupRehearsal(context,assets,before,password,currentSe,currentWe,()->true)){
                     assertNotNull(stale);
-                    var denied=assertThrows(java.io.IOException.class,()->stale.importCardRehearsal(
-                            new KanataP7NativeCardImportRehearsal.Request(other,"expired.json","application/json",before.headRecord.recordDigest,hash)));
+                    var denied=assertThrows(java.io.IOException.class,()->stale.executeScopedWriteRehearsal(assets,
+                            new KanataP7NativeCardImportRehearsal.Write(assets,new KanataP7NativeCardImportRehearsal.Request(
+                                other,"expired.json","application/json",before.headRecord.recordDigest,hash),()->true)));
                     assertEquals("P7_CARD_PICKED_STORE_CHANGED",denied.getMessage());
                 }
                 assertEquals(changed,KanataDurableTxControl.sha256FileHex(file));
             }
-            try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,currentSe,currentWe,()->true)){
+            try(var session=KanataDurableTxControl.openPortableBackupRehearsal(context,assets,before,password,currentSe,currentWe,()->true)){
                 assertNotNull(session);
                 session.backup((db,guard)->{
                     // Never select the entire large source/definition into a CursorWindow.
@@ -160,7 +176,7 @@ public final class KanataP7OrdinarySafCardTest {
         assertEquals(before.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
         var result=new android.os.Bundle();result.putString("ordinarySafCardPid",String.valueOf(Process.myPid()));
         result.putString("ordinarySafCardDb",after);result.putString("ordinarySafCardId",card);result.putString("ordinarySafCardVersion",version);
-        result.putString("ordinarySafCardCold",String.valueOf(cold));result.putString("ordinarySafCardPng",String.valueOf(png));result.putString("ordinarySafCardLimit",String.valueOf(limit));result.putString("ordinarySafCardBytes",String.valueOf(bytes.length));result.putString("ordinarySafCardExactSource","true");instr.sendStatus(0,result);
+        result.putString("ordinarySafCardRoute",route);result.putString("ordinarySafCardCold",String.valueOf(cold));result.putString("ordinarySafCardPng",String.valueOf(png));result.putString("ordinarySafCardLimit",String.valueOf(limit));result.putString("ordinarySafCardBytes",String.valueOf(bytes.length));result.putString("ordinarySafCardExactSource","true");instr.sendStatus(0,result);
     }
 
 

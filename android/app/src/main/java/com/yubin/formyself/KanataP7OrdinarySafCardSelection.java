@@ -56,10 +56,10 @@ final class KanataP7OrdinarySafCardSelection implements DefaultLifecycleObserver
         if(Looper.myLooper()==Looper.getMainLooper()||foreground==null||!foreground.getAsBoolean())throw refused();
         var root=KanataDurableTxControl.defaultControlRoot(context);
         var state=KanataDurableTxControl.probe(context,root,null,null);
-        if(!"P7_ORDINARY_ACTIVE_REHEARSAL_VETO".equals(state.reasonCode)||state.headRecord==null)throw refused();
+        if(!KanataDurableTxControl.isPortableBackupRehearsal(context,assets,state))throw refused();
         var pin=new Pin(state.headRecord.recordDigest,KanataDurableTxControl.sha256FileHex(
                 KanataDurableTxControl.generationDbFile(root,state.headRecord.activeGenerationId)));
-        try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,foreground)){
+        try(var session=KanataDurableTxControl.openPortableBackupRehearsal(context,assets,state,password,se,we,foreground)){
             if(session==null||!Boolean.TRUE.equals(session.backupPinned(pin.head(),pin.database(),(db,guard)->{
                 guard.check();return Boolean.TRUE;
             })))throw refused();
@@ -118,27 +118,32 @@ final class KanataP7OrdinarySafCardSelection implements DefaultLifecycleObserver
                 ||!claimed.compareAndSet(false,true))throw refused();
         var answer=new AtomicReference<KanataP7NativeCardImportRehearsal.Receipt>();
         var meta=new AtomicReference<Metadata>();
-        try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(host,assets,password,se,we,()->authorized(se,we))){
-            // Auth is fresh after Android picker pause; check exact store before
-            // reading any bytes, and recheck again under native write admission.
-            if(session==null||!Boolean.TRUE.equals(session.backupPinned(pin.head(),pin.database(),(db,guard)->{
-                guard.check();return Boolean.TRUE;
-            })))throw refused();
-            boolean success=custody.withOwnedRead(uri->{var m=metadata(uri);meta.set(m);return m!=null;},
-                    MAX_BYTES,()->{if(!current(se,we))throw refused();},(input,owner)->{
-                        grant.set(owner);
-                        owner.assertCurrent();
-                        byte[] bytes=input.readAllBytes();
-                        try{
-                            owner.assertCurrent();var m=meta.get();
-                            if(m==null||bytes.length==0||bytes.length>MAX_BYTES)throw refused();
-                            var request=new KanataP7NativeCardImportRehearsal.Request(bytes,m.name(),m.type(),pin.head(),pin.database());
-                            answer.set(session.importCardRehearsal(request));
-                            owner.assertCurrent();return answer.get()!=null;
-                        }finally{java.util.Arrays.fill(bytes,(byte)0);}
-                    });
-            if(!success||answer.get()==null)throw refused();
-            return answer.get();
+        try{
+            var root=KanataDurableTxControl.defaultControlRoot(host);var state=KanataDurableTxControl.probe(host,root,null,null);
+            if(!KanataDurableTxControl.isPortableBackupRehearsal(host,assets,state)||!pin.head().equals(state.headRecord.recordDigest))throw refused();
+            try(var session=KanataDurableTxControl.openPortableBackupRehearsal(host,assets,state,password,se,we,()->authorized(se,we))){
+                // Auth is fresh after Android picker pause; check exact store before
+                // reading any bytes, and recheck again under native write admission.
+                if(session==null||!Boolean.TRUE.equals(session.backupPinned(pin.head(),pin.database(),(db,guard)->{
+                    guard.check();return Boolean.TRUE;
+                })))throw refused();
+                boolean success=custody.withOwnedRead(uri->{var m=metadata(uri);meta.set(m);return m!=null;},
+                        MAX_BYTES,()->{if(!current(se,we))throw refused();},(input,owner)->{
+                            grant.set(owner);
+                            owner.assertCurrent();
+                            byte[] bytes=input.readAllBytes();
+                            try{
+                                owner.assertCurrent();var m=meta.get();
+                                if(m==null||bytes.length==0||bytes.length>MAX_BYTES)throw refused();
+                                var request=new KanataP7NativeCardImportRehearsal.Request(bytes,m.name(),m.type(),pin.head(),pin.database());
+                                var write=new KanataP7NativeCardImportRehearsal.Write(assets,request,()->authorized(se,we));
+                                session.executeScopedWriteRehearsal(assets,write);answer.set(write.receipt());
+                                owner.assertCurrent();return answer.get()!=null;
+                            }finally{java.util.Arrays.fill(bytes,(byte)0);}
+                        });
+                if(!success||answer.get()==null)throw refused();
+                return answer.get();
+            }
         }finally{grant.set(null);custody.close();}
     }
     private static IOException refused(){return new IOException("P7_ORDINARY_SAF_CARD_REFUSED");}

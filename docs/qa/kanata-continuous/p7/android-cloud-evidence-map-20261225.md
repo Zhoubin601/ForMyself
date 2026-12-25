@@ -242,3 +242,7 @@
 ### 12-26 迁移、改密、恢复后的实际历史修订与删除
 
 - b43acf6 完整顺序 Node 1028/1028、组件 801/801 成功；4730bc9 完整组件 801/801 成功。将现有签名普通历史修订（实际产品固定 SQL 资产、CAS、审计和删除脱敏）贯通其他已认证会话，而不是重写历史操作。原生封闭指定类型写协议独立于角色提醒，加入唯一固定历史修订类型；所有路由保留各自严格会话、native worker、绑定的 DB/HEAD、持久锁、当前 foreground/deadline 与事务守卫，拒绝自由 SQL、回退 M2/旧库、未核实路由、私有旧票据和未确认重复提交。实际 Vue 五个签名 ready 路由可明确编辑、删除、独立检查 revision/正文与读回后才撤销不确定状态。既有原生群聊跨进程链新增独立第三条用户消息（前两角色回复及原来源不动）→修订→删除→冷启动 tombstone、CAS revision=3、两条历史脱敏审计、精确摘要/同一 DB/PID；每个 warm 另起 native session 验证错误世界和陈旧 CAS 拒绝、DB 字节不动。主机定向 40/40、组件 35/35、11 个 Java 语法与 Bash、Vue/合同 typecheck、Vite、ESLint 0 错误。Android 实际编译/执行待 CI，正式生产授权、真实 provider 和 ARM 仍未签核。
+
+### 12-26 迁移、改密、恢复后的原生系统角色卡导入
+
+- 保留先密码确认捕获精确 HEAD/DB→真实 system DocumentsUI 一次性文件授权→再次原生密码→立即读取和 commit 的全部约束。复用经签名验证的各自 portable/native session 选择，不开放正式包或未知/恢复未决路由。新增独立封闭 CardWrite，4 类原生写事务都在持久锁内、打开 writable SQLite 之前重新比较选择前的精确 HEAD 和 DB 字节 SHA；Grant/foreground/writer fence 仍逐段复核，即使重新打开旧 HEAD/文件变化也拒绝。8 MiB 限制、原始字节、MIME、供应者权限和原 180 秒期限不变。五个已确认 route 仅锁定时提供一次无参数按钮，未知/待决三种反例不可调用。原 signed Android picker 测试参数化新 route，在迁移、迁移后改密、恢复和再次恢复实际选择独立合成 JSON，二次密码、目录 UI、拒绝陈旧预选 pin 零 DB 修改及独立 PID 精确原始内容/未知扩展读回；保留初始 JSON/PNG/8MiB 与取消、错密码测试。主机定向 30/30、设置组件 12/12、6 Java 语法/Bash、typecheck/Vite/ESLint 0 错误；实际 Android 编译/执行仍待 CI。P7 仍 NO-GO；未动真实手机/PC、生产 provider 或正式权限。

@@ -62,6 +62,27 @@ public final class KanataP7NativeCardImportRehearsal {
         int byteLength(){return bytes.length;}
         @Override public String toString(){return "P7CardImportRequest[redacted]";}
     }
+    // A system-picked input only. The native lifecycle session must check
+    // the exact pre-picker head/database pin under its control lock before
+    // opening any writable connection, not just during the earlier read.
+    static final class Write implements KanataP7NativeScopedWrite{
+        private final Context assets;
+        private final Request request;
+        private final java.util.function.BooleanSupplier current;
+        private Receipt receipt;
+        Write(Context assets,Request request,java.util.function.BooleanSupplier current){
+            if(assets==null||request==null||request.expectedHead()==null||request.expectedDb()==null||current==null)throw refused();
+            this.assets=assets;this.request=request;this.current=current;
+        }
+        String expectedHead(){return request.expectedHead();}
+        String expectedDb(){return request.expectedDb();}
+        @Override public java.util.function.BooleanSupplier current(){return current;}
+        @Override public void record(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception{
+            if(receipt!=null||!current.getAsBoolean())throw refused();
+            receipt=commitPinned(context,assets,db,catalog,guard,request);
+        }
+        Receipt receipt(){if(receipt==null)throw refused();return receipt;}
+    }
     private KanataP7NativeCardImportRehearsal(){}
     private static IllegalStateException refused(){return new IllegalStateException("P7_CARD_IMPORT_NATIVE_REFUSED");}
     private static String ok(Object value)throws Exception{return new JSONObject().put("ok",true).put("value",value).toString();}

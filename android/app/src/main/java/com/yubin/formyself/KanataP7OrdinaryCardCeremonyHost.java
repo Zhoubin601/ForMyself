@@ -66,7 +66,8 @@ final class KanataP7OrdinaryCardCeremonyHost implements DefaultLifecycleObserver
             KanataSqlitePlugin.closeAdmission();long sqlite=KanataSqlitePlugin.getAdmissionBarrierEpoch();
             KanataDurableWriterCoordinator.closeAdmission();long writer=KanataDurableWriterCoordinator.getBarrierEpoch();
             KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
-            if(!KanataDurableTxControl.isActiveOrdinaryConversationRehearsal(activity,assets)||!current())throw refused();
+            var state=KanataDurableTxControl.probe(activity,KanataDurableTxControl.defaultControlRoot(activity),null,null);
+            if(!KanataDurableTxControl.isPortableBackupRehearsal(activity,assets,state)||!current())throw refused();
             main.post(()->{
                 if(!currentMain()||phase!=Phase.PREPARING){finish(null);return;}
                 se=sqlite;we=writer;firstAuth();

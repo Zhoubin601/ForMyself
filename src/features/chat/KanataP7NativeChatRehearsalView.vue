@@ -269,7 +269,7 @@ async function exportBackup() {
 }
 
 async function importNativeCard() {
-  if (!freshLimited.value || !portableAvailable || !ready.value || unlocked.value || busy.value || portableBusy.value || disposed || !foreground.value) return
+  if (!portableAvailable || !ready.value || unlocked.value || busy.value || portableBusy.value || disposed || !foreground.value) return
   portableBusy.value=true
   cardImportBusy.value=true
   cardImportStatus.value='请在原生窗口验证密码并选择角色卡。'
@@ -1059,7 +1059,7 @@ onBeforeUnmount(() => {
       <button v-if="rotationReady && ready" data-test="p7-native-rotation" :disabled="busy || portableBusy || !foreground" @click="rotatePassword">修改主密码（验收）</button>
       <button v-if="portableAvailable && ready" data-test="p7-native-backup-export" :disabled="busy || portableBusy"
         @click="exportBackup">导出备份（验收）</button>
-      <button v-if="portableAvailable && ready && freshLimited" data-test="p7-native-card-import" :disabled="busy || portableBusy || !foreground" @click="importNativeCard">导入角色卡（原生验收）</button>
+      <button v-if="portableAvailable && ready" data-test="p7-native-card-import" :disabled="busy || portableBusy || !foreground" @click="importNativeCard">导入角色卡（原生验收）</button>
       <button v-if="portableImportReady && ready" data-test="p7-native-backup-import" :disabled="busy || portableBusy"
         @click="importBackup">导入备份（验收）</button>
     </template>

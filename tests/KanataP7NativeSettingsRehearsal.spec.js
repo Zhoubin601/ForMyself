@@ -53,9 +53,9 @@ describe('native Settings rehearsal view', () => {
       expect(mocked.portable.createBackup).toHaveBeenCalledTimes(1)
     } finally { view.unmount() }
   })
-  it('uses one zero-argument card import, locks during picker and never retries after uncertain reply',async()=>{
+  it.each(['REHEARSAL_READY','REHEARSAL_FRESH_READY','REHEARSAL_FRESH_RESTORED_READY','REHEARSAL_FRESH_ROTATED_READY','REHEARSAL_REPEAT_RESTORED_READY'])('route %s: one zero-argument card import, locks during picker and never retries after uncertain reply',async(state)=>{
     const pending=deferred()
-    mocked.chat.probe.mockResolvedValue({state:'REHEARSAL_FRESH_READY'})
+    mocked.chat.probe.mockResolvedValue({state})
     mocked.portable.importCard.mockReturnValue(pending.promise)
     const view=mount(NativeView)
     try{
@@ -71,6 +71,15 @@ describe('native Settings rehearsal view', () => {
       await flushPromises()
       expect(view.get(button('card-import-status')).text()).toContain('未确认')
       expect(mocked.portable.importCard).toHaveBeenCalledTimes(1)
+    }finally{view.unmount()}
+  })
+  it.each(['BLOCKED','REHEARSAL_RESTORE_PREPARED','REHEARSAL_ROTATION_DECIDED'])('route %s cannot expose card import',async(state)=>{
+    mocked.chat.probe.mockResolvedValue({state})
+    const view=mount(NativeView)
+    try{
+      await flushPromises()
+      expect(view.find(button('card-import')).exists()).toBe(false)
+      expect(mocked.portable.importCard).not.toHaveBeenCalled()
     }finally{view.unmount()}
   })
   it('does not start a native picker if the view is disposed while chat revoke is pending',async()=>{
