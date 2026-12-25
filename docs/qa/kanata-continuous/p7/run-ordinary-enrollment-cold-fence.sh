@@ -32,7 +32,7 @@ run_case() {
     local status
     # Only the signed disposable group-reply tag, never arbitrary logcat or data.
     local group_diag=false
-    case "$method" in ordinaryRepeatGroupProviderAndCold|ordinaryGroupBatchCold) group_diag=true;; esac
+    case "$method" in ordinaryRepeatGroupProviderAndCold|ordinaryGroupBatchCold|ordinaryPartialGroupColdRefusesReplay) group_diag=true;; esac
     if timeout --kill-after=20s 10m adb shell am instrument -w -r -e class "$klass#$method" \
         -e p7DisposableOrdinaryEmulator true "$@" "$runner" | tr -d '\r' | tee "$log"; then
         :
@@ -582,6 +582,19 @@ for scenario in "${fresh_scenarios[@]}"; do
                 if [[ "$batch_cold" == true ]]; then [[ "$batch_source" == "$obs_source" && "$batch_reply1" == "$obs_r1" && "$batch_reply2" == "$obs_r2" && "$group_db" == "$obs_db" ]]; fi
                 batch_source="$obs_source";batch_reply1="$obs_r1";batch_reply2="$obs_r2";group_db="$obs_db";previous_pid="$batch_pid"
             done
+            done
+            for partial_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/group-partial-$partial_cold.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryPartialGroupColdRefusesReplay "$log" -e p7PriorFixturePid "$previous_pid" -e p7GroupWorld "$new_world" -e p7GroupConversation "$group_conv" -e p7GroupBeforeDb "$group_db" -e p7PartialGroupCold "$partial_cold"
+                partial_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryPartialGroupPid=\([0-9]*\)$/\1/p' "$log")"
+                partial_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryPartialGroupDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                [[ "$partial_pid" =~ ^[1-9][0-9]*$ && "$partial_pid" != "$previous_pid" && "$partial_db" =~ ^[0-9a-f]{64}$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryPartialGroupCold=$partial_cold" "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryPartialGroupOneReplyAndUsage=true' "$log"
+                if [[ "$partial_cold" == true ]]; then [[ "$partial_db" == "$group_db" ]]; fi
+                group_db="$partial_db"; previous_pid="$partial_pid"
             done
             echo "P7 fresh native directory creation and independent cold reopen verified"
             exit 0

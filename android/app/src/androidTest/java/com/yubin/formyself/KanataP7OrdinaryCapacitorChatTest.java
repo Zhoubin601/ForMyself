@@ -1472,6 +1472,133 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryBatchReply2",replies.get(1));marker.putString("ordinaryBatchDb",hash);instr.sendStatus(0,marker);
     }
 
+    private static JSONObject groupPrepare(String world,String group,String source)throws Exception{
+        return new JSONObject().put("type","prepareGroupReply").put("worldId",world).put("conversationId",group).put("sourceId",source);
+    }
+
+    private static JSONObject groupCommit(String world,String group,String ticket)throws Exception{
+        return new JSONObject().put("type","commitGroupReply").put("worldId",world).put("conversationId",group)
+                .put("ticket",ticket).put("responseContent","群聊中断专项第一角色回复");
+    }
+
+    private static JSONObject groupAttempt(String world,String group,String ticket,String id,long started,boolean done)throws Exception{
+        var attempt=new JSONObject().put("id",id).put("model","p7-offline-rehearsal").put("officialProvider",false)
+                .put("startedAt",started).put("finishedAt",done?Long.valueOf(started+1):JSONObject.NULL)
+                .put("transport","stream").put("status",done?"succeeded":"pending").put("errorCode","")
+                .put("finishReason",done?"stop":"").put("estimatedInputTokens",12).put("estimatedOutputTokens",done?4:0)
+                .put("usage",done?new JSONObject().put("promptTokens",12).put("completionTokens",4).put("cacheHitTokens",JSONObject.NULL):JSONObject.NULL);
+        return new JSONObject().put("type","recordGroupReplyAttempt").put("worldId",world).put("conversationId",group)
+                .put("ticket",ticket).put("attemptJson",attempt.toString());
+    }
+
+    @Test public void ordinaryPartialGroupColdRefusesReplay()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        String world=args.getString("p7GroupWorld"),group=args.getString("p7GroupConversation");
+        boolean cold="true".equals(args.getString("p7PartialGroupCold"));
+        String passwordText="Synthetic-P7-ordinary-stage-4681";
+        var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String oldHash=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7GroupBeforeDb"),oldHash);
+        // Only expired synthetic tickets in an app-private disposable fixture.
+        // Never print them or save a native authentication lease.
+        var replayFile=new java.io.File(context.getCacheDir(),"p7-partial-group-fixture.json");
+        JSONObject proof;
+        if(!cold){
+            assertFalse(replayFile.exists());
+            try(var ui=ActivityScenario.launch(MainActivity.class)){
+                ready(ui);var adopted=adopt(ui,passwordText);assertTrue(adopted.getBoolean("ok"));
+                var lease=adopted.getJSONObject("value");
+                var actors=command(ui,lease,new JSONObject().put("type","listActors").put("worldId",world))
+                        .getJSONObject("value").getJSONObject("data").getJSONArray("entries");
+                assertEquals(2,actors.length());
+                String a=actors.getJSONObject(0).getString("id"),b=actors.getJSONObject(1).getString("id");
+                assertNotEquals(a,b);
+                String text="@"+actors.getJSONObject(0).getString("title")+" @"+actors.getJSONObject(1).getString("title")+" 群聊中断专项";
+                String source=command(ui,lease,send(world,group,text)).getJSONObject("value").getJSONObject("data").getString("messageId");
+                var prepared=command(ui,lease,groupPrepare(world,group,source)).getJSONObject("value").getJSONObject("data");
+                assertEquals(0,prepared.getInt("index"));assertEquals(2,prepared.getInt("count"));assertEquals(a,prepared.getString("speakerId"));
+                String ticket=prepared.getString("ticket"),attempt="attempt-"+java.util.UUID.randomUUID();
+                long started=System.currentTimeMillis();
+                assertTrue(command(ui,lease,groupAttempt(world,group,ticket,attempt,started,false)).getBoolean("ok"));
+                assertTrue(command(ui,lease,groupAttempt(world,group,ticket,attempt,started,true)).getBoolean("ok"));
+                var committed=command(ui,lease,groupCommit(world,group,ticket)).getJSONObject("value").getJSONObject("data");
+                assertEquals(a,committed.getString("speakerId"));assertEquals(source,committed.getString("sourceId"));
+                assertEquals(1,committed.getInt("remaining"));String reply=committed.getString("messageId");
+                var next=command(ui,lease,groupPrepare(world,group,source)).getJSONObject("value").getJSONObject("data");
+                assertEquals(1,next.getInt("index"));assertEquals(2,next.getInt("count"));assertEquals(b,next.getString("speakerId"));
+                String nextTicket=next.getString("ticket"),nextAttempt="attempt-"+java.util.UUID.randomUUID();
+                assertTrue(command(ui,lease,groupAttempt(world,group,nextTicket,nextAttempt,System.currentTimeMillis(),false)).getBoolean("ok"));
+                proof=new JSONObject().put("head",before.headRecord.recordDigest).put("world",world).put("group",group)
+                        .put("source",source).put("reply",reply).put("actor1",a).put("actor2",b)
+                        .put("firstTicket",ticket).put("secondTicket",nextTicket).put("attempt1",attempt).put("attempt2",nextAttempt);
+                // End before the second provider callback or message commit.
+                // The runner force-stops both disposable packages after this case.
+                try(var out=new java.io.FileOutputStream(replayFile)){out.write(proof.toString().getBytes(StandardCharsets.UTF_8));out.getFD().sync();}
+            }
+        }else{
+            assertTrue(replayFile.isFile());
+            proof=new JSONObject(new String(java.nio.file.Files.readAllBytes(replayFile.toPath()),StandardCharsets.UTF_8));
+            assertEquals(before.headRecord.recordDigest,proof.getString("head"));
+            assertEquals(world,proof.getString("world"));assertEquals(group,proof.getString("group"));
+            // Re-authenticate separately for each intentional refusal. An earlier
+            // invalid command may close the host; that must not fake later refusal.
+            for(String test:java.util.List.of("firstTicket","secondTicket","source")){
+                try(var ui=ActivityScenario.launch(MainActivity.class)){
+                    ready(ui);var adopted=adopt(ui,passwordText);assertTrue(adopted.getBoolean("ok"));var lease=adopted.getJSONObject("value");
+                    assertTrue(command(ui,lease,read(world,group)).getBoolean("ok"));
+                    var request="source".equals(test)?groupPrepare(world,group,proof.getString("source")):
+                            groupCommit(world,group,proof.getString(test));
+                    assertFalse("An interrupted group must not be selected or committed again",command(ui,lease,request).getBoolean("ok"));
+                    assertEquals(oldHash,KanataDurableTxControl.sha256FileHex(file));
+                }
+            }
+        }
+        var p=proof;
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] password=passwordText.toCharArray();
+        try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+            assertNotNull(session);
+            session.backup((db,guard)->{
+                JSONObject catalog;try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));}
+                var tx=KanataP7NativeTurnSqlTransaction.observe(db,catalog);
+                var origin=tx.one(KanataP7NativeTurnWrite.Statement.REPLY_SOURCE,world,group,p.getString("source"));
+                assertNotNull(origin);assertEquals("user",origin.get("role"));
+                var reply=tx.one(KanataP7NativeTurnWrite.Statement.REPLY_SOURCE,world,group,p.getString("reply"));
+                assertNotNull(reply);assertEquals(p.getString("source"),reply.get("reply_to_message_id"));
+                assertEquals(p.getString("actor1"),reply.get("sender_id"));assertEquals(origin.get("turn_id"),reply.get("turn_id"));
+                assertEquals(origin.get("revision"),reply.get("reply_to_revision"));assertEquals("群聊中断专项第一角色回复",reply.get("content"));
+                try(var rows=db.rawQuery("SELECT id FROM messages WHERE world_id=? AND conversation_id=? AND reply_to_message_id=?",
+                        new Object[]{world,group,p.getString("source")})){
+                    assertTrue(rows.moveToFirst());assertEquals(p.getString("reply"),rows.getString(0));assertFalse(rows.moveToNext());
+                }
+                for(int i=1;i<=2;i++){
+                    try(var usage=db.rawQuery("SELECT id,status,prompt_tokens,completion_tokens FROM usage_events WHERE world_id=? AND conversation_id=? AND turn_id=? AND instance_id=?",
+                            new Object[]{world,group,origin.get("turn_id"),p.getString("actor"+i)})){
+                        assertTrue(usage.moveToFirst());assertEquals(p.getString("attempt"+i),usage.getString(0));
+                        assertEquals(i==1?"succeeded":"pending",usage.getString(1));
+                        if(i==1){assertEquals(12,usage.getLong(2));assertEquals(4,usage.getLong(3));}
+                        else {assertTrue(usage.isNull(2));assertTrue(usage.isNull(3));}
+                        assertFalse(usage.moveToNext());
+                    }
+                }guard.check();return true;
+            });
+        }finally{java.util.Arrays.fill(password,'\0');}
+        String hash=KanataDurableTxControl.sha256FileHex(file);
+        if(cold){assertEquals(oldHash,hash);assertTrue(replayFile.delete());}
+        else assertNotEquals(oldHash,hash);
+        assertEquals(before.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
+        var result=new android.os.Bundle();result.putString("ordinaryPartialGroupPid",String.valueOf(Process.myPid()));
+        result.putString("ordinaryPartialGroupDb",hash);result.putString("ordinaryPartialGroupCold",String.valueOf(cold));
+        result.putString("ordinaryPartialGroupOneReplyAndUsage","true");instr.sendStatus(0,result);
+    }
+
     @Test public void ordinaryRepeatGroupProviderAndCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();
