@@ -4,6 +4,12 @@
 
 ## 最新可核查证据
 
+### 2026-12-26 00:15 续接增量
+
+- [`3ddb98f` 普通包六链](https://github.com/Zhoubin601/ForMyself/actions/runs/51802582432) 全部成功 507/507（53+69+69+86+82+148）；[候选 Quality](https://github.com/Zhoubin601/ForMyself/actions/runs/51806104685) 六个适用 job 全通过。此前 API25 安装失败原记录保留。
+- [`1bcbb394` Android 原生用量专项](https://github.com/Zhoubin601/ForMyself/actions/runs/51809491883/job/160170920330) 53/53，真实 SQLite 四条既有用量由产品聚合及独立原生逐行校验一致。seed/read PID 12124→12233，delete/deleted-read PID 12337→12443，两对冷读 DB 摘要一致，四阶段原用量和其他世界摘要不变。仅已记录的合成离线 provider 用量，不代表旧 AI 覆盖或生产计费。
+- `888e724` 主机 SQLite 全域回归 57/57，候选 Android scope 成功。新签名普通目录复验增添群场景四阶段，仍保留原私密四阶段；真实世界自治计划、既有群、两条消息、点击关联群、拒绝外世界/普通视角/任意 ID/私密及删除后，独立 Java 核对群成员及当前来源。固定只新增四条读语句，主机私密后接群实际 SQLite/编译资产 9/9，类型及 Java/Bash 语法通过，Android 实际运行待 CI，不提前签核。
+
 ### 23:45 续接增量
 
 - `86ea58c` 最新主机 SQLite 全域 56/56；10 万条合成用量聚合读 180.4 ms，仅主机成绩。候选隔离 Android [scope](https://github.com/Zhoubin601/ForMyself/actions/runs/51806278329) 通过。此前 API25 [安装失败](https://github.com/Zhoubin601/ForMyself/actions/runs/51802582397/job/160148981204) 在后续两个候选 Quality API25 job [160160178703](https://github.com/Zhoubin601/ForMyself/actions/runs/51806104685/job/160160178703) 与 [160160715295](https://github.com/Zhoubin601/ForMyself/actions/runs/51806278338/job/160160715295) 均复验成功；保留原失败且根因未确认。

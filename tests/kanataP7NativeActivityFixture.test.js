@@ -11,11 +11,12 @@ import { migrateKanataSchema } from '../src/features/chat/storage/sqlite/kanataS
 import { kanataSchemaAdapter } from '../src/features/chat/storage/sqlite/kanataSchemaAdapter.js'
 import { kanataSqliteFixture,kanataFixtureCommands } from './helpers/kanataSqliteFixture.js'
 import { sha256Text } from '../src/shared/crypto/sha256Text.js'
+import { createKanataConversationRepository } from '../src/features/chat/storage/sqlite/kanataConversationRepository.js'
 import { createKanataUsageRepository } from '../src/features/chat/storage/sqlite/kanataUsageRepository.js'
 import { runKanataP7NativeActivityFixture } from '../src/application/kanataP7NativeActivityFixture.js'
 
 const observations={direct:new Map(),asset:new Map()}
-for(const assetMode of [false,true])for(const existing of [true,false])test('P7 activity actual social scene, scoped visibility, cold read and deleted refusal, policy '+existing+' '+(assetMode?'exact asset':'direct'),async t=>{
+for(const assetMode of [false,true])for(const existing of [true,false])for(const channel of ['private','group'])test('P7 activity actual social scene, scoped visibility, cold read and deleted refusal, policy '+existing+' '+channel+' '+(assetMode?'exact asset':'direct'),async t=>{
   const all=observations[assetMode?'asset':'direct']
   const dir=mkdtempSync(join(tmpdir(),'p7-activity-')),file=join(dir,'store.db')
   let db=new DatabaseSync(file);t.after(()=>{if(db.isOpen)db.close();rmSync(dir,{recursive:true,force:true})})
@@ -47,13 +48,20 @@ for(const assetMode of [false,true])for(const existing of [true,false])test('P7 
   await usage.record({...base,id:'activity-usage-failed',status:'failed',errorCode:'HTTP_415',usage:null,estimatedInputTokens:11,estimatedOutputTokens:0})
   await usage.record({...base,id:'activity-usage-pending',status:'pending',finishedAt:null,finishReason:'',usage:null,estimatedInputTokens:13,estimatedOutputTokens:0})
   const actors=fixture.instances.filter(i=>i.worldId===worldId).slice(0,2).map(i=>i.id)
-  const request={worldId,otherWorldId,actors,stage:'seed'}
+  const groupId=(await createKanataConversationRepository(operation).createGroup(worldId,{title:'合成活动群',instanceIds:actors},{id:'0-p7-activity-group',commandId:'p7-activity-group-create'})).id
+  const request={worldId,otherWorldId,actors,stage:'seed',channel,groupId}
   const tables=['worlds','world_events','event_participants','event_sources','event_array_order','world_effects','background_tasks','messages','usage_events','autonomy_policies','virtual_schedules','conversations','conversation_participants']
   const rows=(table,where='',args=[])=>db.prepare('SELECT * FROM '+table+' '+where+' ORDER BY rowid').all(...args)
   const snapshot=()=>JSON.stringify(tables.map(table=>rows(table)))
   const others=()=>JSON.stringify(tables.map(table=>rows(table,table==='worlds'?'WHERE id=?':'WHERE world_id=?',[otherWorldId])))
-  const before=snapshot(),otherBefore=others()
   const assertOwner=()=>{if(!live)throw Error('expired-owner')}
+  let prior
+  if(channel==='group'){
+    const seed=await runKanataP7NativeActivityFixture({request:{...request,channel:'private'},operation,tools,assertOwner})
+    await runKanataP7NativeActivityFixture({request:{...request,channel:'private',stage:'delete',proof:seed.proof},operation,tools,assertOwner})
+    prior=seed.proof
+  }
+  const before=snapshot(),otherBefore=others()
   let asset,catalog
   if(assetMode){
     execFileSync(process.execPath,['scripts/build-kanata-native-reply-asset.mjs',dir])
@@ -102,11 +110,13 @@ for(const assetMode of [false,true])for(const existing of [true,false])test('P7 
   const call=async request=>{trace=true;readOnly=request.stage==='read'||request.stage==='deleted-read';try{return assetMode?await invoke(request):await runKanataP7NativeActivityFixture({request,operation,tools,assertOwner})}finally{trace=false;readOnly=false}}
 
   await assert.rejects(call({...request,actors:[actors[0],fixture.instances.find(i=>i.worldId===otherWorldId).id]}),/P7_ACTIVITY_FIXTURE_REFUSED/)
+  if(channel==='group'){await assert.rejects(call({...request,groupId:'wrong-group'}),/P7_ACTIVITY_FIXTURE_REFUSED/);assert.equal(snapshot(),before)}
   revoke=true;await assert.rejects(call(request),/expired-owner|P7_ACTIVITY_NATIVE_REFUSED/);revoke=false;live=true;assert.equal(snapshot(),before)
   failCommit=true;await assert.rejects(call(request),/injected commit failure/);failCommit=false;assert.equal(snapshot(),before)
   const seed=await call(request)
   assert.deepEqual([seed.ordinaryHidden,seed.godExplicit,seed.foreignDenied,seed.actorDenied,seed.deleted],[true,true,true,true,false])
   assert.equal(others(),otherBefore)
+  assert.equal(seed.channel,channel);assert.equal(seed.proof.conversationId===groupId,channel==='group')
   const totals=seed.usage.total
   assert.equal(totals.count,4)
   assert.equal(totals.pending,1);assert.equal(totals.failed,1);assert.equal(totals.succeeded,2)
@@ -127,5 +137,9 @@ for(const assetMode of [false,true])for(const existing of [true,false])test('P7 
   assert.equal(snapshot(),after)
   assert.deepEqual(await call({...next,stage:'deleted-read'}),{...deleted,stage:'deleted-read'})
   assert.equal(snapshot(),after);assert.equal(others(),otherBefore)
+  if(prior){
+    assert.equal(db.prepare('SELECT deleted FROM messages WHERE id=?').get(prior.messageId).deleted,1)
+    assert.equal(db.prepare('SELECT count(*) AS n FROM world_events WHERE id=?').get(prior.sceneId).n,1)
+  }
 })
 test('both traversals match the exact fixed activity manifest',()=>{for(const observed of Object.values(observations))assert.deepEqual(Object.fromEntries([...observed].sort()),ACTIVITY_STATEMENTS)})

@@ -26,6 +26,11 @@ final class KanataP7NativeActivityRehearsal {
     private static final int MAX_CHARS=2*1024*1024;
     private static final String REFUSED="{\"ok\":false}";
     private static final java.util.Set<String> IDS=java.util.Set.of(
+        "18c4f238de79fe1c7ad98f5c1805d75c04303984a884e7376707715ce71483ed",
+        "76e8ed8cb1ded5e35334886769f6aee4a7b646e7a3fc1a304b0d7da5c766df3a",
+        "9467aa84265e5ef2202eaed8462887bac4fa20cd8ada2a809b804b0d9d15410e",
+        "b7b050d7f79043307344dec0778f975a053a7de22cf16490959b6c761d6bdb3c",
+
         "8920533216317f97b292cfe32a172c8ce91086485b1c1b8bb6794e56cbaa07bc",
         "3216bfe814ae47d37729a58e9e26828bcbbc75f56f7ce59b997d71ef0b3ce940",
         "b17d56cd986ef3f9ae403ccc578c540d0f1906a0ccad7447da6dcee04fcc55e4",
@@ -154,14 +159,16 @@ final class KanataP7NativeActivityRehearsal {
         }
     }
     record Receipt(Proof proof,String unchanged,long usageCount){}
-    record Request(Stage stage,String worldId,String groupId,String otherSource,Proof proof){
+    record Request(Stage stage,String worldId,String groupId,String otherSource,String channel,Proof proof){
         Request{
             for(String id:new String[]{worldId,groupId,otherSource})
                 if(id==null||!id.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,119}"))throw refused();
-            if(stage==null||((stage==Stage.SEED)!=(proof==null)))throw refused();
+            if(stage==null||(!"private".equals(channel)&&!"group".equals(channel))||((stage==Stage.SEED)!=(proof==null)))throw refused();
         }
         @Override public String toString(){return "P7ActivityRequest[redacted]";}
         String stageName(){return stage.name().toLowerCase(java.util.Locale.ROOT).replace('_','-');}
+        boolean group(){return "group".equals(channel);}
+        String suffix(){return group()?"（群聊）":"";}
         boolean writing(){return stage==Stage.SEED||stage==Stage.DELETE;}
         boolean deleted(){return stage==Stage.DELETE||stage==Stage.DELETED_READ;}
     }
@@ -234,11 +241,15 @@ final class KanataP7NativeActivityRehearsal {
     }
     static void verifyProof(SQLiteDatabase db,Request input,Participants p,Proof proof,boolean deleted)throws Exception{
         String world=input.worldId();
-        event(db,world,proof.publicId(),"P7 合成公开动态","public",false);
-        event(db,world,proof.memberId(),"P7 合成用户参与动态","private",true);
-        event(db,world,proof.hiddenId(),"P7 合成角色私密动态","private",false);
+        event(db,world,proof.publicId(),"P7 合成公开动态"+input.suffix(),"public",false);
+        event(db,world,proof.memberId(),"P7 合成用户参与动态"+input.suffix(),"private",true);
+        event(db,world,proof.hiddenId(),"P7 合成角色私密动态"+input.suffix(),"private",false);
+        if(input.group()!=proof.conversationId().equals(input.groupId()))throw refused();
+        if(input.group())try(var c=db.rawQuery("SELECT count(*) FROM conversation_participants p JOIN worlds w ON w.id=p.world_id AND w.identity_id=p.participant_id JOIN world_identities i ON i.world_id=w.id AND i.id=w.identity_id JOIN dataset_metadata d ON d.singleton=1 AND d.user_id=i.user_id WHERE p.world_id=? AND p.conversation_id=? AND p.kind='user'",new Object[]{world,proof.conversationId()})){
+            if(!c.moveToFirst()||c.getInt(0)!=1||c.moveToNext())throw refused();
+        }
         String task;
-        try(var c=db.rawQuery("SELECT t.id,e.status,e.visibility FROM task_result_events r JOIN background_tasks t ON t.world_id=r.world_id AND t.id=r.task_id JOIN world_events e ON e.world_id=r.world_id AND e.id=r.event_id JOIN conversations cv ON cv.world_id=t.world_id AND cv.id=t.conversation_id WHERE r.world_id=? AND r.event_id=? AND t.conversation_id=? AND t.kind='world' AND t.state='succeeded' AND json_type(t.metadata_json,'$.social')='object' AND cv.type='character'",new Object[]{world,proof.sceneId(),proof.conversationId()})){
+        try(var c=db.rawQuery("SELECT t.id,e.status,e.visibility FROM task_result_events r JOIN background_tasks t ON t.world_id=r.world_id AND t.id=r.task_id JOIN world_events e ON e.world_id=r.world_id AND e.id=r.event_id JOIN conversations cv ON cv.world_id=t.world_id AND cv.id=t.conversation_id WHERE r.world_id=? AND r.event_id=? AND t.conversation_id=? AND t.kind='world' AND t.state='succeeded' AND json_type(t.metadata_json,'$.social')='object' AND cv.type=?",new Object[]{world,proof.sceneId(),proof.conversationId(),input.group()?"group":"character"})){
             if(!c.moveToFirst()||(!deleted&&!"committed".equals(c.getString(1)))||!"participants".equals(c.getString(2)))throw refused();
             task=c.getString(0);if(c.moveToNext())throw refused();
         }
@@ -247,15 +258,21 @@ final class KanataP7NativeActivityRehearsal {
             while(c.moveToNext()){
                 if(++count>2||(!p.a().equals(c.getString(4))&&!p.b().equals(c.getString(4))))throw refused();
                 if(proof.messageId().equals(c.getString(0))){
-                    if(c.getLong(2)!=(deleted?2:1)||(c.getInt(3)==1)!=deleted||(!deleted&&!"P7 合成角色交流第一段".equals(c.getString(1))))throw refused();
+                    if(c.getLong(2)!=(deleted?2:1)||(c.getInt(3)==1)!=deleted||(!deleted&&! ("P7 合成角色交流第一段"+input.suffix()).equals(c.getString(1))))throw refused();
                     first++;
                 }else{
-                    if(c.getLong(2)!=1||c.getInt(3)!=0||!"P7 合成角色交流第二段".equals(c.getString(1)))throw refused();
+                    if(c.getLong(2)!=1||c.getInt(3)!=0||!("P7 合成角色交流第二段"+input.suffix()).equals(c.getString(1)))throw refused();
                     second++;
                 }
             }
         }
         if(count!=2||first!=1||second!=1)throw refused();
+        // Independent current-source check. When deleted, the proof must no
+        // longer have both live source rows; a stale event cannot be followed.
+        try(var c=db.rawQuery("SELECT count(*) FROM event_sources s JOIN task_sources ts ON ts.world_id=s.world_id AND ts.message_id=s.message_id AND ts.message_revision=s.message_revision JOIN messages m ON m.world_id=s.world_id AND m.id=s.message_id AND m.revision=s.message_revision WHERE s.world_id=? AND s.event_id=? AND ts.task_id=? AND m.conversation_id=? AND m.turn_id=? AND m.batch_id=? AND m.role='assistant' AND m.status='complete' AND coalesce(m.deleted,0)=0",
+                new Object[]{world,proof.sceneId(),task,proof.conversationId(),task,task})){
+            if(!c.moveToFirst()||(deleted?c.getInt(0)>=2:c.getInt(0)!=2)||c.moveToNext())throw refused();
+        }
         try(var c=db.rawQuery("SELECT count(*) FROM world_events WHERE world_id=? AND id IN (?,?,?,?)",new Object[]{p.otherWorld(),proof.publicId(),proof.memberId(),proof.hiddenId(),proof.sceneId()})){
             if(!c.moveToFirst()||c.getInt(0)!=0||c.moveToNext())throw refused();
         }
@@ -267,7 +284,7 @@ final class KanataP7NativeActivityRehearsal {
         guard.check();var participants=participants(db,input);
         String original=unchangedDigest(db,participants);
         if(input.stage()!=Stage.SEED)verifyProof(db,input,participants,input.proof(),input.stage()==Stage.DELETED_READ);
-        else try(var c=db.rawQuery("SELECT count(*) FROM world_events WHERE world_id=? AND summary IN ('P7 合成公开动态','P7 合成用户参与动态','P7 合成角色私密动态')",new Object[]{input.worldId()})){
+        else try(var c=db.rawQuery("SELECT count(*) FROM world_events WHERE world_id=? AND summary IN (?,?,?)",new Object[]{input.worldId(),"P7 合成公开动态"+input.suffix(),"P7 合成用户参与动态"+input.suffix(),"P7 合成角色私密动态"+input.suffix()})){
             if(!c.moveToFirst()||c.getInt(0)!=0||c.moveToNext())throw refused();
         }
         String script;
@@ -288,7 +305,8 @@ final class KanataP7NativeActivityRehearsal {
         }
         if(script.length()>MAX_CHARS)throw refused();
         var request=new JSONObject().put("worldId",input.worldId()).put("otherWorldId",participants.otherWorld())
-                .put("actors",new JSONArray().put(participants.a()).put(participants.b())).put("stage",input.stageName());
+                .put("actors",new JSONArray().put(participants.a()).put(participants.b())).put("stage",input.stageName())
+                .put("channel",input.channel()).put("groupId",input.groupId());
         if(input.proof()!=null)request.put("proof",input.proof().json());
         var scope=new JSONObject().put("mode","activity-fixture")
                 .put("operationKey",java.util.UUID.randomUUID().toString()).put("request",request);
@@ -348,7 +366,7 @@ final class KanataP7NativeActivityRehearsal {
         }
     }
     private static Receipt verifyReceipt(SQLiteDatabase db,Request input,Participants p,JSONObject receipt,String original)throws Exception{
-        if(receipt.length()!=8||!input.stageName().equals(receipt.getString("stage"))||!receipt.getBoolean("ordinaryHidden")
+        if(receipt.length()!=9||!input.channel().equals(receipt.getString("channel"))||!input.stageName().equals(receipt.getString("stage"))||!receipt.getBoolean("ordinaryHidden")
                 ||!receipt.getBoolean("godExplicit")||!receipt.getBoolean("foreignDenied")||!receipt.getBoolean("actorDenied")
                 ||input.deleted()!=receipt.getBoolean("deleted"))throw refused();
         var proof=Proof.parse(receipt.getJSONObject("proof"));

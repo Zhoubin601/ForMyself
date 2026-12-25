@@ -1823,11 +1823,11 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
         assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
         var stage=KanataP7NativeActivityRehearsal.Stage.valueOf(args.getString("p7ActivityStage").toUpperCase(java.util.Locale.ROOT).replace('-','_'));
-        String world=args.getString("p7ActivityWorld"),group=args.getString("p7ActivityGroup"),otherSource=args.getString("p7ActivityOtherSource");
+        String world=args.getString("p7ActivityWorld"),group=args.getString("p7ActivityGroup"),otherSource=args.getString("p7ActivityOtherSource"),channel=args.getString("p7ActivityChannel");
         var proof=stage==KanataP7NativeActivityRehearsal.Stage.SEED?null:new KanataP7NativeActivityRehearsal.Proof(
                 args.getString("p7ActivityPublic"),args.getString("p7ActivityMember"),args.getString("p7ActivityHidden"),
                 args.getString("p7ActivityScene"),args.getString("p7ActivityMessage"),args.getString("p7ActivityConversation"));
-        var request=new KanataP7NativeActivityRehearsal.Request(stage,world,group,otherSource,proof);
+        var request=new KanataP7NativeActivityRehearsal.Request(stage,world,group,otherSource,channel,proof);
         var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
         assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
         var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
@@ -1842,7 +1842,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 try(var denied=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
                     assertNotNull(denied);
                     try{
-                        denied.activityRehearsal(new KanataP7NativeActivityRehearsal.Request(stage,world,"wrong-group",otherSource,null));
+                        denied.activityRehearsal(new KanataP7NativeActivityRehearsal.Request(stage,world,"wrong-group",otherSource,channel,null));
                         fail("Unknown group was admitted");
                     }catch(IllegalStateException expected){assertEquals("P7_ACTIVITY_NATIVE_REFUSED",expected.getMessage());}
                 }
@@ -1872,7 +1872,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         assertEquals(before.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
         var marker=new android.os.Bundle();
         marker.putString("ordinaryActivityPid",String.valueOf(Process.myPid()));marker.putString("ordinaryActivityDb",after);
-        marker.putString("ordinaryActivityStage",request.stageName());marker.putString("ordinaryActivityUnchanged",result.unchanged());
+        marker.putString("ordinaryActivityStage",request.stageName());marker.putString("ordinaryActivityChannel",request.channel());marker.putString("ordinaryActivityUnchanged",result.unchanged());
         marker.putString("ordinaryActivityPublic",result.proof().publicId());marker.putString("ordinaryActivityMember",result.proof().memberId());
         marker.putString("ordinaryActivityHidden",result.proof().hiddenId());marker.putString("ordinaryActivityScene",result.proof().sceneId());
         marker.putString("ordinaryActivityMessage",result.proof().messageId());marker.putString("ordinaryActivityConversation",result.proof().conversationId());

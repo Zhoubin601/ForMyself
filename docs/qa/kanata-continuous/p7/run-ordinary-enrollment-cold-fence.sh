@@ -736,12 +736,14 @@ for scenario in "${fresh_scenarios[@]}"; do
                 life_first="$obs_first";life_second="$obs_second";life_copy="$obs_copy";life_grant="$obs_grant";life_grant_rev="$obs_grant_rev";life_role_rev="$obs_role_rev";life_unchanged="$obs_unchanged";group_db="$life_db";previous_pid="$life_pid"
             done
             done
-            activity_public=none;activity_member=none;activity_hidden=none;activity_scene=none;activity_message=none;activity_conversation=none;activity_unchanged=none;activity_usage=none
+            activity_usage=none;activity_preserved=none
+            for activity_channel in private group; do
+            activity_public=none;activity_member=none;activity_hidden=none;activity_scene=none;activity_message=none;activity_conversation=none;activity_unchanged=none
             for activity_stage in seed read delete deleted-read; do
                 adb shell am force-stop "$app.test"
                 adb shell am force-stop "$app"
-                log="$results/activity-projection-$activity_stage.txt"
-                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeActivityProjectionAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7ActivityBeforeDb "$group_db" -e p7ActivityStage "$activity_stage" -e p7ActivityWorld "$new_world" -e p7ActivityGroup "$group_conv" -e p7ActivityOtherSource "$fresh_ui_id" -e p7ActivityPublic "$activity_public" -e p7ActivityMember "$activity_member" -e p7ActivityHidden "$activity_hidden" -e p7ActivityScene "$activity_scene" -e p7ActivityMessage "$activity_message" -e p7ActivityConversation "$activity_conversation" -e p7ActivityUnchanged "$activity_unchanged"
+                log="$results/activity-projection-$activity_channel-$activity_stage.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeActivityProjectionAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7ActivityBeforeDb "$group_db" -e p7ActivityChannel "$activity_channel" -e p7ActivityStage "$activity_stage" -e p7ActivityWorld "$new_world" -e p7ActivityGroup "$group_conv" -e p7ActivityOtherSource "$fresh_ui_id" -e p7ActivityPublic "$activity_public" -e p7ActivityMember "$activity_member" -e p7ActivityHidden "$activity_hidden" -e p7ActivityScene "$activity_scene" -e p7ActivityMessage "$activity_message" -e p7ActivityConversation "$activity_conversation" -e p7ActivityUnchanged "$activity_unchanged"
                 activity_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActivityPid=\([0-9]*\)$/\1/p' "$log")"
                 activity_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActivityDb=\([0-9a-f]*\)$/\1/p' "$log")"
                 obs_pub="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActivityPublic=\([A-Za-z0-9-]*\)$/\1/p' "$log")"
@@ -754,6 +756,10 @@ for scenario in "${fresh_scenarios[@]}"; do
                 [[ "$activity_pid" =~ ^[1-9][0-9]*$ && "$activity_pid" != "$previous_pid" && "$activity_db" =~ ^[0-9a-f]{64}$ && "$obs_unchanged" =~ ^[0-9a-f]{64}$ && "$obs_conv" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$ ]]
                 for proof_id in "$obs_pub" "$obs_member" "$obs_hidden" "$obs_scene" "$obs_message"; do [[ "$proof_id" =~ ^activity-[0-9a-f-]{36}-[0-9]+$ ]]; done
                 grep -Fxq "INSTRUMENTATION_STATUS: ordinaryActivityStage=$activity_stage" "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryActivityChannel=$activity_channel" "$log"
+                if [[ "$activity_channel" == group ]]; then [[ "$obs_conv" == "$group_conv" ]]; else [[ "$obs_conv" != "$group_conv" ]]; fi
+                if [[ "$activity_preserved" != none ]]; then [[ "$obs_unchanged" == "$activity_preserved" ]]; fi
+                activity_preserved="$obs_unchanged"
                 grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryActivityProjectionAndDeletion=true' "$log"
                 obs_usage="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActivityUsageCount=\([0-9]*\)$/\1/p' "$log")"
                 [[ "$obs_usage" =~ ^[1-9][0-9]*$ ]]
@@ -764,6 +770,7 @@ for scenario in "${fresh_scenarios[@]}"; do
                 fi
                 if [[ "$activity_stage" == read || "$activity_stage" == deleted-read ]]; then [[ "$activity_db" == "$group_db" ]]; else [[ "$activity_db" != "$group_db" ]]; fi
                 activity_public="$obs_pub";activity_member="$obs_member";activity_hidden="$obs_hidden";activity_scene="$obs_scene";activity_message="$obs_message";activity_conversation="$obs_conv";activity_unchanged="$obs_unchanged";group_db="$activity_db";previous_pid="$activity_pid"
+            done
             done
             echo "P7 fresh native directory creation and independent cold reopen verified"
             exit 0
