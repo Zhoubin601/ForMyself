@@ -171,18 +171,44 @@ export function createKanataSqliteLifeCompanion({
         : /** @type {import('../features/chat/domain/kanataTypes').Message[]} */ ([])
       assert()
       const lifeScope = { worldId, instanceId, group: false, moduleId }
+      // A home/report may await several private repositories. A stale list of
+      // grants must never authorize invoking the next reader, including a
+      // reread after a model request. Capture the exact binding revision (ABA)
+      // and actor grants, not just the initial selected module's read bit.
+      /** @param {import('../features/chat/domain/kanataTypes').LifeGrant[]} grants */
+      const grantSignature = grants => JSON.stringify([...grants].sort((a,b)=>a.id.localeCompare(b.id)))
+      const admittedGrants = grantSignature(pre.allGrants)
+      const admittedBinding = JSON.stringify(pre.resolved)
+      /** @param {Domains} domains */
+      const readAuthority = async domains => {
+        assert()
+        const resolved = await domains.roleBindings.resolve(moduleId)
+        const grant = await domains.autonomy.getGrant(worldId, instanceId, moduleId)
+        const allGrants = await domains.autonomy.grantsForActor(worldId, instanceId)
+        if (JSON.stringify(resolved) !== admittedBinding
+          || !grant?.read || JSON.stringify(grant) !== JSON.stringify(pre.grant)
+          || grantSignature(allGrants) !== admittedGrants
+          || !allGrants.some(value=>JSON.stringify(value)===JSON.stringify(grant))) throw fail('LIFE_PERMISSION_REVISED')
+        // Resolve again after the grant query, so an interleaved binding ABA
+        // cannot be admitted on only the earlier binding snapshot.
+        if (JSON.stringify(await domains.roleBindings.resolve(moduleId)) !== admittedBinding) throw fail('LIFE_PERMISSION_REVISED')
+        assert()
+        return allGrants
+      }
+      const recheckAuthority = () => candidate.withDomains({assertOwner:assert},readAuthority)
+      const scopedReaders = Object.fromEntries(Object.entries(readers).map(([key,reader])=>[key,async()=>{
+        await recheckAuthority();assert()
+        const value = await reader()
+        await recheckAuthority();assert()
+        return value
+      }]))
+      await recheckAuthority()
       const life = await collectKanataLifeContext({
         worlds: [pre.worldRecord.world], instances: pre.actors.instances, lifeGrants: pre.allGrants,
-      }, lifeScope, readers, assert)
+      }, lifeScope, scopedReaders, assert)
       assert()
-      const postRead = await candidate.withDomains({ assertOwner: assert }, async domains => ({
-        resolved: await domains.roleBindings.resolve(moduleId),
-        grant: await domains.autonomy.getGrant(worldId, instanceId, moduleId),
-        allGrants: await domains.autonomy.grantsForActor(worldId, instanceId),
-      }))
-      if (JSON.stringify(postRead.resolved) !== JSON.stringify(pre.resolved)
-        || postRead.grant?.revision !== pre.grant.revision || !postRead.grant.read
-        || !canUseKanataLifeSources({ lifeGrants: postRead.allGrants }, life.lifeSources, { worldId, instanceId, group: false })) {
+      const postReadGrants = await recheckAuthority()
+      if (!canUseKanataLifeSources({ lifeGrants: postReadGrants }, life.lifeSources, { worldId, instanceId, group: false })) {
         throw fail('LIFE_PERMISSION_REVISED')
       }
       const ownSource = { grantId: pre.grant.id, revision: pre.grant.revision, moduleId, instanceId, fingerprint: life.signature }
@@ -211,19 +237,25 @@ export function createKanataSqliteLifeCompanion({
         messages: context.messages, stream: false, maxTokens: 512, signal: owned.signal,
         async onAttempt(attempt) {
           assert()
-          await candidate.withDomains({ assertOwner: assert }, domains => domains.usage.record({
-            ...attempt, worldId, conversationId: pre.conversationId, instanceId, turnId, purpose: 'life',
-          }))
+          await candidate.withDomains({ assertOwner: assert }, async domains => {
+            // Each pending record is a new transport admission, including
+            // truncation retries. Terminal receipts must retain actual usage
+            // even if a grant was revoked during that attempt.
+            if (attempt.status === 'pending') {
+              const grants = await readAuthority(domains)
+              if (!canUseKanataLifeSources({lifeGrants:grants},lifeSources,lifeScope)) throw fail('LIFE_PERMISSION_REVISED')
+            }
+            await domains.usage.record({...attempt, worldId, conversationId: pre.conversationId, instanceId, turnId, purpose:'life'})
+          })
           assert()
         },
       })
       assert()
       if (owned.signal.aborted) throw fail('ABORTED')
-      const freshGrantsSnapshot = await candidate.withDomains({ assertOwner: assert }, domains =>
-        domains.autonomy.grantsForActor(worldId, instanceId))
+      const freshGrantsSnapshot = await recheckAuthority()
       const afterLife = await collectKanataLifeContext({
         worlds: [pre.worldRecord.world], instances: pre.actors.instances, lifeGrants: freshGrantsSnapshot,
-      }, lifeScope, readers, assert)
+      }, lifeScope, scopedReaders, assert)
       assert()
       const freshHistory = candidate.withRepositories
         ? await candidate.withRepositories({ assertOwner: assert }, messages =>
@@ -231,14 +263,12 @@ export function createKanataSqliteLifeCompanion({
         : /** @type {import('../features/chat/domain/kanataTypes').Message[]} */ ([])
       assert()
       await candidate.withDomains({ assertOwner: assert }, async domains => {
-        const latestResolved = await domains.roleBindings.resolve(moduleId)
-        const latestGrant = await domains.autonomy.getGrant(worldId, instanceId, moduleId)
-        const latestAllGrants = await domains.autonomy.grantsForActor(worldId, instanceId)
+        const latestAllGrants = await readAuthority(domains)
+        const latestGrant = latestAllGrants.find(value=>value.id===pre.grant.id)
         const latestWorld = await domains.worlds.get(worldId)
         const latestConv = await domains.conversations.get({ worldId, conversationId: pre.conversationId })
         const actor = await domains.characters.getInstance(worldId, instanceId)
         if (afterLife.signature !== life.signature
-          || JSON.stringify(latestResolved) !== JSON.stringify(pre.resolved)
           || !latestGrant || latestGrant.revision !== pre.grant.revision || !latestGrant.read) throw fail('LIFE_PERMISSION_REVISED')
         if (!latestWorld || latestWorld.world.archived || !latestConv || actor?.revision !== context.instanceRevision) throw fail('STALE_CONTEXT')
         const freshKnowledge = await readContextKnowledge(domains, worldId, pre.conversationId, instanceId, moduleId, task)
@@ -257,7 +287,8 @@ export function createKanataSqliteLifeCompanion({
         })
         if (freshContext.knowledgeSignature !== context.knowledgeSignature
           || JSON.stringify(freshContext.messages) !== JSON.stringify(context.messages)) throw fail('STALE_CONTEXT')
-        if (latestGrant.remember && canUseKanataLifeSources({ lifeGrants: latestAllGrants }, lifeSources, {
+        const writeGrants = await readAuthority(domains)
+        if (latestGrant.remember && canUseKanataLifeSources({ lifeGrants: writeGrants }, lifeSources, {
           worldId, instanceId, group: false, remember: true,
         })) {
           await domains.memories.save({
@@ -269,6 +300,7 @@ export function createKanataSqliteLifeCompanion({
           }, null)
         }
       })
+      await recheckAuthority()
       assert()
       return {
         status: /** @type {const} */ ('succeeded'),

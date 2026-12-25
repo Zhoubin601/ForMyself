@@ -2263,3 +2263,61 @@ test('bounded life role projection distinguishes global inheritance, explicit nu
   assert.equal((await domains.roleBindings.readLifeProjection('mood')).status,'unavailable')
   await assert.rejects(domains.roleBindings.readLifeProjection('global'),/KANATA_BINDING_SCOPE_INVALID/)
 })
+
+test('P7 SQLite life: revoking a later source during an async home reader prevents that reader and transport',async t=>{
+  const {createKanataSqliteLifeCompanion}=await import('../src/application/kanataSqliteLifeCompanion.js')
+  const {domains,scope}=await setup(t)
+  const {worldId,instanceId}=scope
+  const bind=await domains.roleBindings.read()
+  await domains.roleBindings.set('home',{worldId,instanceId},bind.revision)
+  const set=async(module,read)=>domains.autonomy.setGrant(worldId,instanceId,module,
+    (await domains.autonomy.getGrant(worldId,instanceId,module))?.revision??null,{read,remember:false,share:false})
+  for(const module of ['home','mood','weight'])await set(module,true)
+  let mood=0,weight=0,transport=0
+  const companion=createKanataSqliteLifeCompanion({
+    candidate:{withDomains:async(opts,fn)=>{opts.assertOwner?.();return fn(domains)},isAvailable:()=>true},
+    auth:{sessionRevision:1,isLocked:false},
+    readers:{mood:async()=>{mood++;await set('weight',false);return [{note:'synthetic mood'}]},
+      weight:async()=>{weight++;return [{weight:70}]}},
+    completion:async()=>{transport++;return {content:'synthetic'}},
+  })
+  t.after(()=>companion.dispose())
+  await assert.rejects(companion.request('home','合成首页任务'),/LIFE_PERMISSION_REVISED/)
+  assert.deepEqual([mood,weight,transport],[1,0,0])
+})
+
+test('P7 SQLite life: revoke between prompt and real transport or before truncation retry',async t=>{
+  const {createKanataSqliteLifeCompanion}=await import('../src/application/kanataSqliteLifeCompanion.js')
+  const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+  const {domains,scope,db}=await setup(t)
+  const {worldId,instanceId}=scope
+  const bind=await domains.roleBindings.read()
+  await domains.roleBindings.set('mood',{worldId,instanceId},bind.revision)
+  const set=async(read)=>domains.autonomy.setGrant(worldId,instanceId,'mood',
+    (await domains.autonomy.getGrant(worldId,instanceId,'mood'))?.revision??null,{read,remember:false,share:false})
+  const candidate={withDomains:async(opts,fn)=>{opts.assertOwner?.();return fn(domains)},isAvailable:()=>true}
+  const auth={sessionRevision:1,isLocked:false}
+  const runtime=()=>({endpoint:'https://api.deepseek.com/chat/completions',apiKey:'synthetic',model:'deepseek-v4-flash'})
+  let fetches=0
+  const actual=createDetailedCompletion(runtime,async()=>{
+    fetches++
+    await set(false)
+    return new Response(JSON.stringify({choices:[{message:{content:'synthetic partial'},finish_reason:'length'}],
+      usage:{prompt_tokens:12,completion_tokens:1}}),{headers:{'content-type':'application/json'}})
+  })
+  const readers={mood:async()=>[{note:'disposable fixture'}]}
+  const before=()=>db.prepare("SELECT count(*) AS n FROM usage_events WHERE purpose='life'").get().n
+  await set(true)
+  const c1=createKanataSqliteLifeCompanion({candidate,auth,readers,completion:async options=>{await set(false);return actual(options)}})
+  t.after(()=>c1.dispose())
+  const n=before()
+  await assert.rejects(c1.request('mood','合成任务'),/LIFE_PERMISSION_REVISED/)
+  assert.equal(fetches,0);assert.equal(before(),n)
+  await set(true)
+  const c2=createKanataSqliteLifeCompanion({candidate,auth,readers,completion:actual})
+  t.after(()=>c2.dispose())
+  await assert.rejects(c2.request('mood','合成截断复测'),/LIFE_PERMISSION_REVISED/)
+  assert.equal(fetches,1);assert.equal(before(),n+1)
+  const row=db.prepare("SELECT status,error_code FROM usage_events WHERE purpose='life' ORDER BY started_at DESC LIMIT 1").get()
+  assert.deepEqual([row.status,row.error_code],['failed','OUTPUT_TRUNCATED'])
+})
