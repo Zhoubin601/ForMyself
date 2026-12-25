@@ -546,6 +546,31 @@ for scenario in "${fresh_scenarios[@]}"; do
             grep -Fxq "INSTRUMENTATION_STATUS: ordinaryPresetDb=$seed_db" "$results/preset-cold.txt"
             grep -Fxq "INSTRUMENTATION_STATUS: ordinaryPresetExactUi=true" "$results/preset-cold.txt"
             echo "P7_SIGNED_DEFAULT_PRESET_COLD_VERIFIED"
+            previous_activity_pid="$preset_cold_pid"
+            activity_db="$seed_db"
+            activity_actor=""
+            for activity_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/preset-activity-$activity_cold.txt"
+                activity_args=()
+                if [[ "$activity_cold" == true ]]; then activity_args=(-e p7ActivityControlActor "$activity_actor"); fi
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryPresetActivityControlsUiAndCold "$log" -e p7PriorFixturePid "$previous_activity_pid" -e p7PresetSeedWorld "$seed_world" -e p7ActivityControlCold "$activity_cold" -e p7ActivityControlDb "$activity_db" "${activity_args[@]}"
+                next_activity_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActivityControlPid=\([0-9]*\)$/\1/p' "$log")"
+                next_activity_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActivityControlDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                next_activity_actor="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActivityControlActor=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                [[ "$next_activity_pid" =~ ^[1-9][0-9]*$ && "$next_activity_pid" != "$previous_activity_pid" && "$next_activity_db" =~ ^[0-9a-f]{64}$ && -n "$next_activity_actor" ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryActivityControlCold=$activity_cold" "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryActivityControlVerified=true" "$log"
+                if [[ "$activity_cold" == true ]]; then
+                    [[ "$next_activity_db" == "$activity_db" && "$next_activity_actor" == "$activity_actor" ]]
+                else
+                    [[ "$next_activity_db" != "$activity_db" ]]
+                fi
+                previous_activity_pid="$next_activity_pid";activity_db="$next_activity_db";activity_actor="$next_activity_actor"
+            done
+            echo "P7_SIGNED_PRESET_ACTIVITY_CONTROL_COLD_VERIFIED"
+
             if [[ "$suite" == preset-seed ]]; then exit 0; fi
             continue
         fi

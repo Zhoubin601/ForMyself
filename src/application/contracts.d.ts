@@ -23,6 +23,12 @@ export type KanataChatViewModel = ReturnType<typeof import('../features/chat/kan
 export type KanataSqliteChatRuntime = ReturnType<typeof import('./kanataSqliteChatRuntime.js').createKanataSqliteChatRuntime>
 /** Signed disposable native first-generation rehearsal, not production authorization. */
 export type KanataP7DefaultPresetCommand = { type: 'inspectDefaultPreset' } | { type: 'initializeDefaultPreset' }
+export type KanataP7ActivityControlCommand =
+  | {type:'inspectWorldActivity',worldId:string}
+  | {type:'inspectActorActivity',worldId:string,actorId:string}
+  | {type:'setWorldActivity',worldId:string,worldRevision:number,autonomyEnabled:boolean,proactiveEnabled:boolean,notificationsEnabled:boolean}
+  | {type:'setActorActivity',worldId:string,actorId:string,worldRevision:number,actorRevision:number,autonomyEnabled:boolean,proactiveEnabled:boolean}
+
 export type KanataP7DefaultPresetAvailability = { available: boolean }
 export type KanataP7DefaultPresetReceipt = { worldId: string; digest: string }
 

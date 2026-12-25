@@ -9,7 +9,7 @@ import java.util.Map;
  * This class does not register an entry point or execute SQL.
  */
 final class KanataP7NativeChatCommand {
-    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, VERIFY_FULL_REPLY_DISPATCH, COMMIT_FULL_REPLY, PREPARE_GROUP_REPLY, RECORD_GROUP_REPLY_ATTEMPT, VERIFY_GROUP_REPLY_DISPATCH, COMMIT_GROUP_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD, LIST_CARDS, ATTACH_CARD, LIST_ACTORS, CREATE_GROUP, INSPECT_CONVERSATION_KIND, INSPECT_MESSAGE_REVISION, REVISE_MESSAGE, DELETE_MESSAGE, INSPECT_LIFE_BINDING, INSPECT_USAGE_TOTALS, PREPARE_LIFE_REMINDER, RECORD_LIFE_REMINDER_ATTEMPT, VERIFY_LIFE_REMINDER_DISPATCH, FINISH_LIFE_REMINDER, PREPARE_WEIGHT_INSIGHT, RECORD_WEIGHT_INSIGHT_ATTEMPT, VERIFY_WEIGHT_INSIGHT_DISPATCH, FINISH_WEIGHT_INSIGHT, PREPARE_ADDITIONAL_LIFE_INSIGHT, RECORD_ADDITIONAL_LIFE_INSIGHT_ATTEMPT, VERIFY_ADDITIONAL_LIFE_INSIGHT_DISPATCH, FINISH_ADDITIONAL_LIFE_INSIGHT, PREPARE_RECURRING_LIFE_INSIGHT, RECORD_RECURRING_LIFE_INSIGHT_ATTEMPT, VERIFY_RECURRING_LIFE_INSIGHT_DISPATCH, FINISH_RECURRING_LIFE_INSIGHT, PREPARE_AGGREGATE_LIFE_INSIGHT, RECORD_AGGREGATE_LIFE_INSIGHT_ATTEMPT, VERIFY_AGGREGATE_LIFE_INSIGHT_DISPATCH, FINISH_AGGREGATE_LIFE_INSIGHT, SET_LIFE_BINDING, SET_LIFE_GRANT, INSPECT_GROUP_LIMITS, SET_GROUP_LIMITS, SEND_DEFERRED_MESSAGE, INSPECT_DEFERRED_REPLY, CANCEL_DEFERRED_REPLY, PREPARE_DEFERRED_FULL_REPLY, PREPARE_IMMEDIATE_DEFERRED_REPLY, FINISH_DEFERRED_FAILURE, PREPARE_DEFERRED_GROUP_REPLY, PREPARE_IMMEDIATE_DEFERRED_GROUP_REPLY, FINISH_DEFERRED_GROUP_FAILURE, INSPECT_REPLY_TIMING, SET_REPLY_TIMING, SEND_CONFIGURED_MESSAGE, INSPECT_DEFAULT_PRESET, INITIALIZE_DEFAULT_PRESET }
+    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, VERIFY_FULL_REPLY_DISPATCH, COMMIT_FULL_REPLY, PREPARE_GROUP_REPLY, RECORD_GROUP_REPLY_ATTEMPT, VERIFY_GROUP_REPLY_DISPATCH, COMMIT_GROUP_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD, LIST_CARDS, ATTACH_CARD, LIST_ACTORS, CREATE_GROUP, INSPECT_CONVERSATION_KIND, INSPECT_MESSAGE_REVISION, REVISE_MESSAGE, DELETE_MESSAGE, INSPECT_LIFE_BINDING, INSPECT_USAGE_TOTALS, PREPARE_LIFE_REMINDER, RECORD_LIFE_REMINDER_ATTEMPT, VERIFY_LIFE_REMINDER_DISPATCH, FINISH_LIFE_REMINDER, PREPARE_WEIGHT_INSIGHT, RECORD_WEIGHT_INSIGHT_ATTEMPT, VERIFY_WEIGHT_INSIGHT_DISPATCH, FINISH_WEIGHT_INSIGHT, PREPARE_ADDITIONAL_LIFE_INSIGHT, RECORD_ADDITIONAL_LIFE_INSIGHT_ATTEMPT, VERIFY_ADDITIONAL_LIFE_INSIGHT_DISPATCH, FINISH_ADDITIONAL_LIFE_INSIGHT, PREPARE_RECURRING_LIFE_INSIGHT, RECORD_RECURRING_LIFE_INSIGHT_ATTEMPT, VERIFY_RECURRING_LIFE_INSIGHT_DISPATCH, FINISH_RECURRING_LIFE_INSIGHT, PREPARE_AGGREGATE_LIFE_INSIGHT, RECORD_AGGREGATE_LIFE_INSIGHT_ATTEMPT, VERIFY_AGGREGATE_LIFE_INSIGHT_DISPATCH, FINISH_AGGREGATE_LIFE_INSIGHT, SET_LIFE_BINDING, SET_LIFE_GRANT, INSPECT_GROUP_LIMITS, SET_GROUP_LIMITS, SEND_DEFERRED_MESSAGE, INSPECT_DEFERRED_REPLY, CANCEL_DEFERRED_REPLY, PREPARE_DEFERRED_FULL_REPLY, PREPARE_IMMEDIATE_DEFERRED_REPLY, FINISH_DEFERRED_FAILURE, PREPARE_DEFERRED_GROUP_REPLY, PREPARE_IMMEDIATE_DEFERRED_GROUP_REPLY, FINISH_DEFERRED_GROUP_FAILURE, INSPECT_REPLY_TIMING, SET_REPLY_TIMING, SEND_CONFIGURED_MESSAGE, INSPECT_DEFAULT_PRESET, INITIALIZE_DEFAULT_PRESET, INSPECT_WORLD_ACTIVITY, INSPECT_ACTOR_ACTIVITY, SET_WORLD_ACTIVITY, SET_ACTOR_ACTIVITY }
 
     record Request(Kind kind, String worldId, String conversationId, String text, String cursor, String payload, long expectedRevision) {
         Request(Kind kind,String worldId,String conversationId,String text,String cursor,String payload){
@@ -34,6 +34,23 @@ final class KanataP7NativeChatCommand {
         Object type = input.get("type");
         // Only a signed first-generation native session may dispatch these.
         // No renderer preset data, SQL, owner, time or identifiers accepted.
+        if(type instanceof String&&java.util.Set.of("inspectWorldActivity","inspectActorActivity","setWorldActivity","setActorActivity").contains(type)){
+            boolean actor="inspectActorActivity".equals(type)||"setActorActivity".equals(type);
+            boolean set="setWorldActivity".equals(type)||"setActorActivity".equals(type);
+            var keys=actor?(set?java.util.Set.of("type","worldId","actorId","worldRevision","actorRevision","autonomyEnabled","proactiveEnabled"):
+                    java.util.Set.of("type","worldId","actorId")):(set?java.util.Set.of("type","worldId","worldRevision","autonomyEnabled","proactiveEnabled","notificationsEnabled"):
+                    java.util.Set.of("type","worldId"));
+            if(!input.keySet().equals(keys))throw invalid();
+            String world=requireText(input.get("worldId"),128),id=actor?requireText(input.get("actorId"),128):null;
+            if(!world.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")||(actor&&!id.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")))throw invalid();
+            if(!set)return new Request(actor?Kind.INSPECT_ACTOR_ACTIVITY:Kind.INSPECT_WORLD_ACTIVITY,world,id,null);
+            long worldRevision=roleControlRevision(input.get("worldRevision")),actorRevision=actor?roleControlRevision(input.get("actorRevision")):0;
+            if(worldRevision<1||(actor&&actorRevision<1)||!(input.get("autonomyEnabled") instanceof Boolean autonomy)
+                    ||!(input.get("proactiveEnabled") instanceof Boolean proactive))throw invalid();
+            String flags=(autonomy?"1":"0")+(proactive?"1":"0");
+            if(!actor){if(!(input.get("notificationsEnabled") instanceof Boolean notifications))throw invalid();flags+=notifications?"1":"0";}
+            return new Request(actor?Kind.SET_ACTOR_ACTIVITY:Kind.SET_WORLD_ACTIVITY,world,id,flags,null,actor?Long.toString(actorRevision):null,worldRevision);
+        }
         if("inspectDefaultPreset".equals(type)||"initializeDefaultPreset".equals(type)){
             if(!input.keySet().equals(java.util.Set.of("type")))throw invalid();
             return new Request("inspectDefaultPreset".equals(type)?Kind.INSPECT_DEFAULT_PRESET:Kind.INITIALIZE_DEFAULT_PRESET,null,null,null);
@@ -330,6 +347,7 @@ final class KanataP7NativeChatCommand {
 
     // Only the signed ordinary authenticated host dispatches these. Deliberately not a
     // generic isWriting command in migrated, restored, rotated or M2 sessions.
+    static boolean isActivityControl(Request r){return r!=null&&java.util.Set.of(Kind.INSPECT_WORLD_ACTIVITY,Kind.INSPECT_ACTOR_ACTIVITY,Kind.SET_WORLD_ACTIVITY,Kind.SET_ACTOR_ACTIVITY).contains(r.kind);}
     static boolean isReplyTiming(Request r){return r!=null&&(r.kind==Kind.INSPECT_REPLY_TIMING||r.kind==Kind.SET_REPLY_TIMING||r.kind==Kind.SEND_CONFIGURED_MESSAGE);}
     static boolean isDeferredCommand(Request r){return r!=null&&java.util.Set.of(Kind.SEND_DEFERRED_MESSAGE,Kind.INSPECT_DEFERRED_REPLY,
             Kind.CANCEL_DEFERRED_REPLY,Kind.PREPARE_DEFERRED_FULL_REPLY,Kind.PREPARE_IMMEDIATE_DEFERRED_REPLY,Kind.FINISH_DEFERRED_FAILURE,Kind.PREPARE_DEFERRED_GROUP_REPLY,Kind.PREPARE_IMMEDIATE_DEFERRED_GROUP_REPLY,Kind.FINISH_DEFERRED_GROUP_FAILURE).contains(r.kind);}

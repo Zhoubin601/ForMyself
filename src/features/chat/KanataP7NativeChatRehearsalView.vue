@@ -62,9 +62,10 @@ const titleEdit = shallowRef(null)
 const titleDraft = ref('')
 const directoryUncertain = ref(false)
 const timingUncertainScope=shallowRef(null),timingReviewed=ref(false)
+const activityUncertainScope=shallowRef(null),activityReviewed=ref(false)
 function acknowledgeDirectory(){
-  if(busy.value||(groupPolicyUncertainScope.value&&!groupPolicyReviewed.value)||(timingUncertainScope.value&&!timingReviewed.value))return
-  directoryUncertain.value=false;groupPolicyUncertainScope.value=null;groupPolicyReviewed.value=false;timingUncertainScope.value=null;timingReviewed.value=false;armDeferredTimer()
+  if(busy.value||(groupPolicyUncertainScope.value&&!groupPolicyReviewed.value)||(timingUncertainScope.value&&!timingReviewed.value)||(activityUncertainScope.value&&!activityReviewed.value))return
+  directoryUncertain.value=false;groupPolicyUncertainScope.value=null;groupPolicyReviewed.value=false;timingUncertainScope.value=null;timingReviewed.value=false;activityUncertainScope.value=null;activityReviewed.value=false;armDeferredTimer()
 }
 function clearTitleEdit(){titleEdit.value=null;titleDraft.value=''}
 const cardPicker=ref(false)
@@ -127,6 +128,20 @@ const deferredView=shallowRef(null)
 const deferredDelay=ref(5000)
 const replyTiming=shallowRef(null),timingEnabled=ref(false),timingWait=ref(5000),timingError=ref('')
 function clearReplyTiming(){replyTiming.value=null;timingEnabled.value=false;timingWait.value=5000;timingError.value='';timingReviewed.value=false}
+const activityProjection=shallowRef(null),activityDraft=ref(null),activityActors=shallowRef([]),activityCursor=ref(null)
+function clearActivityEditor(){activityProjection.value=null;activityDraft.value=null;activityActors.value=[];activityCursor.value=null;activityReviewed.value=false}
+function acceptActivityProjection(receipt){
+  const value=receipt.projection
+  activityProjection.value=value
+  const fields=value.actor||value.world
+  activityDraft.value={autonomyEnabled:fields.autonomyEnabled,proactiveEnabled:fields.proactiveEnabled,
+    ...(!value.actor&&{notificationsEnabled:fields.notificationsEnabled})}
+}
+const activityDraftChanged=computed(()=>{
+  const prior=activityProjection.value?.actor||activityProjection.value?.world,d=activityDraft.value
+  return Boolean(prior&&d&&(d.autonomyEnabled!==prior.autonomyEnabled||d.proactiveEnabled!==prior.proactiveEnabled
+    ||(!activityProjection.value.actor&&d.notificationsEnabled!==prior.notificationsEnabled)))
+})
 const validTimingWait=computed(()=>Number.isSafeInteger(timingWait.value)&&timingWait.value>=1000&&timingWait.value<=30000)
 
 let deferredTimer
@@ -152,6 +167,7 @@ const canGroupReply = computed(() => ready.value && unlocked.value && !busy.valu
   && conversationKind.value==='group' && !deferredBlocksImmediate.value && Boolean(world.value && conversation.value && latestUserSource.value))
 
 function clearData() {
+  clearActivityEditor()
   clearDeferred()
   providerAbort?.abort()
   providerAbort = undefined
@@ -697,6 +713,7 @@ function moreWorlds() {
 
 function chooseWorld(id) {
   return perform(async current => {
+    clearActivityEditor()
     clearTitleEdit()
     clearMessageEdit()
     clearGroupLimits()
@@ -730,6 +747,7 @@ function moreConversations() {
 }
 
 function chooseConversation(id) {
+  clearActivityEditor()
   clearTitleEdit()
   clearMessageEdit()
   clearGroupLimits()
@@ -902,6 +920,76 @@ function armDeferredTimer(){
     if(task.status==='pending')void completeDeferred(task)
     else void perform(current=>refreshDeferred(current,task.worldId,task.conversationId))
   },delay)
+}
+function inspectActivityCommand(worldId,actorId){
+  return actorId?{type:'inspectActorActivity',worldId,actorId}:{type:'inspectWorldActivity',worldId}
+}
+function matchingActivity(receipt,command,prior){
+  const current=receipt.projection,actor=command.type==='setActorActivity'
+  const fields=actor?current.actor:current.world
+  const expectedRevision=command.worldRevision+1
+  return current.world.worldId===command.worldId&&current.world.worldRevision===expectedRevision
+    &&fields?.autonomyEnabled===command.autonomyEnabled&&fields?.proactiveEnabled===command.proactiveEnabled
+    &&(actor?current.actor?.id===command.actorId&&current.actor.revision===command.actorRevision+1
+        &&current.world.autonomyEnabled===prior.world.autonomyEnabled&&current.world.proactiveEnabled===prior.world.proactiveEnabled
+        &&current.world.notificationsEnabled===prior.world.notificationsEnabled
+      :current.world.notificationsEnabled===command.notificationsEnabled)
+}
+async function openActivityControls(actorId=null){
+  const worldId=world.value,pending=activityUncertainScope.value
+  if(!ready.value||!worldId||!unlocked.value||busy.value||uncertain.value
+    ||directoryUncertain.value&&pending?.command.worldId!==worldId)return
+  // A missing receipt may only be reconciled against the exact original target.
+  if(pending)actorId=pending.command.actorId||null
+  return perform(async current=>{
+    clearTitleEdit();clearCardPicker();clearGroupPicker();clearMessageEdit();clearGroupLimits()
+    const receipt=await nativeSession.execute('chat',inspectActivityCommand(worldId,actorId))
+    if(!current())return
+    acceptActivityProjection(receipt)
+    if(pending){
+      activityReviewed.value=true
+      if(matchingActivity(receipt,pending.command,pending.prior)){
+        directoryUncertain.value=false;activityUncertainScope.value=null;activityReviewed.value=false
+        status.value='已核实上次自主活动开关保存成功。'
+      }else status.value='已读取当前自主活动开关，请核对并确认，不会重试上次保存。'
+    }
+    if(!directoryUncertain.value){
+      const page=await nativeSession.execute('chat',{type:'listActors',worldId})
+      if(!current())return
+      activityActors.value=page.entries;activityCursor.value=page.cursor??null
+    }
+  })
+}
+async function moreActivityActors(){
+  if(!activityProjection.value||!activityCursor.value||busy.value||directoryUncertain.value)return
+  const worldId=world.value,cursor=activityCursor.value
+  return perform(async current=>{
+    const page=await nativeSession.execute('chat',{type:'listActors',worldId,cursor})
+    if(!current())return
+    activityActors.value=[...activityActors.value,...page.entries.filter(row=>!activityActors.value.some(old=>old.id===row.id))]
+    activityCursor.value=page.cursor??null
+  })
+}
+async function saveActivityControls(){
+  const prior=activityProjection.value,d=activityDraft.value
+  if(!prior||!d||prior.world.worldId!==world.value||busy.value||uncertain.value||directoryUncertain.value||!activityDraftChanged.value)return
+  const worldId=prior.world.worldId,worldRevision=prior.world.worldRevision
+  const command=prior.actor?{type:'setActorActivity',worldId,worldRevision,actorId:prior.actor.id,actorRevision:prior.actor.revision,
+    autonomyEnabled:d.autonomyEnabled,proactiveEnabled:d.proactiveEnabled}:
+    {type:'setWorldActivity',worldId,worldRevision,autonomyEnabled:d.autonomyEnabled,proactiveEnabled:d.proactiveEnabled,notificationsEnabled:d.notificationsEnabled}
+  directoryUncertain.value=true;activityUncertainScope.value={command,prior};activityReviewed.value=false
+  await perform(async current=>{
+    const receipt=await nativeSession.execute('chat',command)
+    if(!current())return
+    const checked=await nativeSession.execute('chat',inspectActivityCommand(worldId,command.actorId))
+    if(!current())return
+    if(!receipt.changed||!matchingActivity(checked,command,prior)||JSON.stringify(receipt.projection)!==JSON.stringify(checked.projection))
+      throw Error('P7_ACTIVITY_CONTROL_READBACK_REQUIRED')
+    acceptActivityProjection(checked)
+    // No provider/notification/autonomous dispatch from a flag mutation.
+    directoryUncertain.value=false;activityUncertainScope.value=null;activityReviewed.value=false
+    status.value='自主活动开关已保存并读回。'
+  })
 }
 async function inspectReplyTiming(){
   if(!ready.value||!unlocked.value||busy.value||!['private','group'].includes(conversationKind.value)||uncertain.value
@@ -1304,7 +1392,7 @@ onBeforeUnmount(() => {
     <p v-if="vaultStatus" data-test="p7-native-vault-status" role="status">{{ vaultStatus }}</p>
     <p v-if="cardImportStatus" data-test="p7-native-card-import-status" role="status">{{ cardImportStatus }}</p>
     <p v-if="portableStatus" data-test="p7-native-backup-status" role="status">{{ portableStatus }}</p>
-    <p v-if="directoryUncertain" role="alert">上次目录写入结果未确认，重新解锁并核对实际世界、会话或配置，不会自动重试。 <button v-if="unlocked" data-test="p7-native-directory-review" :disabled="busy || (Boolean(groupPolicyUncertainScope) && !groupPolicyReviewed) || (Boolean(timingUncertainScope) && !timingReviewed)" @click="acknowledgeDirectory">已核对目录和配置</button></p>
+    <p v-if="directoryUncertain" role="alert">上次目录写入结果未确认，重新解锁并核对实际世界、会话或配置，不会自动重试。 <button v-if="unlocked" data-test="p7-native-directory-review" :disabled="busy || (Boolean(groupPolicyUncertainScope) && !groupPolicyReviewed) || (Boolean(timingUncertainScope) && !timingReviewed) || (Boolean(activityUncertainScope) && !activityReviewed)" @click="acknowledgeDirectory">已核对目录和配置</button></p>
     <p v-if="uncertain" role="alert">上次保存结果未确认，请先核对会话记录，勿重复提交。</p>
     <template v-if="!unlocked">
       <button v-if="recoveryState" data-test="p7-native-restore-recover" :disabled="busy || portableBusy || !foreground" @click="resolveRestore">恢复处理</button>
@@ -1416,6 +1504,22 @@ onBeforeUnmount(() => {
         @click="inspectTitle(true)">修改世界名称</button>
       <button v-if="conversation" data-test="p7-native-conversation-rename" :disabled="busy || uncertain || directoryUncertain"
         @click="inspectTitle(false)">修改会话名称</button>
+      <button v-if="world && ready" data-test="p7-native-activity-controls" :disabled="busy || uncertain || (directoryUncertain && activityUncertainScope?.command.worldId!==world)" @click="openActivityControls()">世界与角色活动开关</button>
+      <section v-if="activityProjection && activityDraft" aria-label="自主活动开关" data-test="p7-native-activity-editor" :data-world-revision="activityProjection.world.worldRevision" :data-actor-id="activityProjection.actor?.id">
+        <p>三个世界开关相互独立；角色开关只影响当前世界的所选角色。本验收入口只保存配置，不调用模型或发送系统通知。</p>
+        <button data-test="p7-native-activity-world" :disabled="busy || directoryUncertain" @click="openActivityControls()">世界设置</button>
+        <ul>
+          <li v-for="entry in activityActors" :key="entry.id">
+            <button data-test="p7-native-activity-actor" :data-id="entry.id" :aria-pressed="activityProjection.actor?.id===entry.id" :disabled="busy || directoryUncertain" @click="openActivityControls(entry.id)">{{ entry.title || entry.id }}</button>
+          </li>
+        </ul>
+        <button v-if="activityCursor" :disabled="busy || directoryUncertain" @click="moreActivityActors">更多角色</button>
+        <label><input v-model="activityDraft.autonomyEnabled" data-test="p7-native-activity-autonomy" type="checkbox" :disabled="busy || directoryUncertain" /> {{ activityProjection.actor?'允许该角色自主活动':'自主世界发展' }}</label>
+        <label><input v-model="activityDraft.proactiveEnabled" data-test="p7-native-activity-proactive" type="checkbox" :disabled="busy || directoryUncertain" /> {{ activityProjection.actor?'允许该角色主动联系':'角色主动联系' }}</label>
+        <label v-if="!activityProjection.actor"><input v-model="activityDraft.notificationsEnabled" data-test="p7-native-activity-notifications" type="checkbox" :disabled="busy || directoryUncertain" /> 本地通知</label>
+        <button data-test="p7-native-activity-save" :disabled="busy || uncertain || directoryUncertain || !activityDraftChanged" @click="saveActivityControls">确认保存开关</button>
+        <button data-test="p7-native-activity-close" :disabled="busy || directoryUncertain" @click="clearActivityEditor">取消或关闭</button>
+      </section>
       <button v-if="world" data-test="p7-native-card-picker" :disabled="busy || uncertain || directoryUncertain" @click="openCardPicker">从全局库加入角色</button>
       <div v-if="cardPicker" aria-label="全局角色卡列表">
         <p>选择当前版本的角色卡，新世界不会继承其他世界的对话或记忆。</p>

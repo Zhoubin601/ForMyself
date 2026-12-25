@@ -1287,6 +1287,108 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         instr.sendStatus(0,marker);
     }
 
+    @Test public void ordinaryPresetActivityControlsUiAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean cold="true".equals(args.getString("p7ActivityControlCold"));
+        String world=args.getString("p7PresetSeedWorld"),actor=args.getString("p7ActivityControlActor"),master="Synthetic-P7-ordinary-stage-4681";
+        assertNotNull(world);if(cold)assertNotNull(actor);
+        var root=KanataDurableTxControl.defaultControlRoot(context);
+        var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String original=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7ActivityControlDb"),original);
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            clickControl(ui,"p7-native-chat-unlock");enterDialog("wrong-fixture-password");
+            waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            assertEquals(original,KanataDurableTxControl.sha256FileHex(file));
+            clickControl(ui,"p7-native-chat-unlock");enterDialog(master);
+            choose(ui,"p7-native-world",world);
+            waitDom(ui,control("p7-native-activity-controls")+"&&!"+control("p7-native-activity-controls")+".disabled");
+            clickControl(ui,"p7-native-activity-controls");
+            waitDom(ui,"document.querySelectorAll('[data-test=p7-native-activity-actor]').length===5&&"+control("p7-native-activity-save")+".disabled");
+            String auto=control("p7-native-activity-autonomy"),proactive=control("p7-native-activity-proactive"),notification=control("p7-native-activity-notifications");
+            assertEquals(cold?"true":"false",eval(ui,auto+".checked"));
+            assertEquals("false",eval(ui,proactive+".checked"));
+            assertEquals(cold?"true":"false",eval(ui,notification+".checked"));
+            if(!cold){
+                clickControl(ui,"p7-native-activity-autonomy");clickControl(ui,"p7-native-activity-close");
+                waitDom(ui,"!"+control("p7-native-activity-editor"));
+                assertEquals(original,KanataDurableTxControl.sha256FileHex(file));
+                clickControl(ui,"p7-native-activity-controls");
+                waitDom(ui,auto+"&&!"+auto+".checked&&"+notification+"&&!"+notification+".checked");
+                clickControl(ui,"p7-native-activity-autonomy");clickControl(ui,"p7-native-activity-notifications");
+                clickControl(ui,"p7-native-activity-save");
+                waitDom(ui,control("p7-native-activity-editor")+".getAttribute('data-world-revision')==='2'&&"+control("p7-native-activity-save")+".disabled");
+                assertEquals("true",eval(ui,auto+".checked&&"+notification+".checked&&!"+proactive+".checked"));
+                actor=uiRowId(ui,"document.querySelectorAll('[data-test=p7-native-activity-actor]')[0]");
+            }
+            choose(ui,"p7-native-activity-actor",actor);
+            waitDom(ui,control("p7-native-activity-editor")+".getAttribute('data-actor-id')==="+JSONObject.quote(actor)
+                    +"&&!"+notification+"&&"+control("p7-native-activity-save")+".disabled");
+            assertEquals(cold?"true":"false",eval(ui,auto+".checked"));
+            assertEquals(cold?"true":"false",eval(ui,proactive+".checked"));
+            if(!cold){
+                clickControl(ui,"p7-native-activity-autonomy");clickControl(ui,"p7-native-activity-proactive");clickControl(ui,"p7-native-activity-save");
+                waitDom(ui,control("p7-native-activity-editor")+".getAttribute('data-world-revision')==='3'&&"+control("p7-native-activity-save")+".disabled");
+                assertEquals("true",eval(ui,auto+".checked&&"+proactive+".checked"));
+            }
+            clickControl(ui,"p7-native-activity-world");
+            waitDom(ui,notification+"&&"+notification+".checked&&"+auto+".checked&&!"+proactive+".checked");
+            clickControl(ui,"p7-native-usage-inspect");
+            waitDom(ui,control("p7-native-usage-summary")+"&&"+control("p7-native-usage-summary")+".getAttribute('data-count')==='0'");
+            clickControl(ui,"p7-native-chat-lock");waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            if(!cold){
+                String changed=KanataDurableTxControl.sha256FileHex(file);assertNotEquals(original,changed);
+                var adopted=adopt(ui,master);assertTrue(adopted.getBoolean("ok"));
+                // Even a correctly authenticated direct caller cannot replay a stale world/actor revision.
+                assertFalse(command(ui,adopted.getJSONObject("value"),new JSONObject().put("type","setActorActivity")
+                        .put("worldId",world).put("actorId",actor).put("worldRevision",2).put("actorRevision",1)
+                        .put("autonomyEnabled",false).put("proactiveEnabled",false)).getBoolean("ok"));
+                assertEquals(changed,KanataDurableTxControl.sha256FileHex(file));
+            }
+        }
+        String selected=actor;assertNotNull(selected);
+        String committed=KanataDurableTxControl.sha256FileHex(file);
+        if(cold)assertEquals(original,committed);else assertNotEquals(original,committed);
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] password=master.toCharArray();
+        try(var worker=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+            assertNotNull(worker);
+            assertEquals(Boolean.TRUE,worker.backup((db,guard)->{
+                try(var row=db.rawQuery("SELECT revision,autonomy_enabled,proactive_enabled,notifications_enabled FROM worlds WHERE id=?",new Object[]{world})){
+                    assertTrue(row.moveToFirst());assertEquals(3,row.getLong(0));assertEquals(1,row.getLong(1));assertEquals(0,row.getLong(2));assertEquals(1,row.getLong(3));assertFalse(row.moveToNext());
+                }
+                int n=0;
+                try(var rows=db.rawQuery("SELECT id,revision,autonomy_enabled,proactive_enabled FROM character_instances WHERE world_id=? ORDER BY id",new Object[]{world})){
+                    while(rows.moveToNext()){
+                        boolean chosen=selected.equals(rows.getString(0));n++;
+                        assertEquals(chosen?2:1,rows.getLong(1));assertEquals(chosen?1:0,rows.getLong(2));assertEquals(chosen?1:0,rows.getLong(3));
+                    }
+                }
+                assertEquals(5,n);
+                for(String table:java.util.List.of("messages","background_tasks","usage_events","life_grants")){
+                    try(var row=db.rawQuery("SELECT count(*) FROM "+table,new Object[]{})){assertTrue(row.moveToFirst());assertEquals(0,row.getLong(0));}
+                }
+                guard.check();return true;
+            }));
+        }finally{java.util.Arrays.fill(password,'\0');}
+        var after=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",after.reasonCode);
+        assertEquals(committed,KanataDurableTxControl.sha256FileHex(file));
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var marker=new android.os.Bundle();marker.putString("ordinaryActivityControlPid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryActivityControlCold",String.valueOf(cold));marker.putString("ordinaryActivityControlActor",selected);
+        marker.putString("ordinaryActivityControlDb",committed);marker.putString("ordinaryActivityControlVerified","true");instr.sendStatus(0,marker);
+    }
+
     @Test public void ordinaryFreshCreateWorldAndCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();

@@ -56,6 +56,20 @@ const claim = "UPDATE background_tasks SET state='running',attempt=attempt+1,lea
 const finish = 'UPDATE background_tasks SET state=?,lease_until=0,error_code=? WHERE world_id=? AND id=? AND state=\'running\' AND attempt=? AND lease_until=?'
 const changeActorActivity = `UPDATE character_instances SET autonomy_enabled=?,proactive_enabled=?,revision=revision+1
   WHERE world_id=? AND id=?`
+// Narrow read/control projections for an explicitly selected world/actor.
+// A single flag edit must never rewrite policy, schedules, card or actor state.
+export const activityWorldControl = `SELECT id,revision,time_zone,last_simulated_at,autonomy_enabled,proactive_enabled,notifications_enabled,
+  coalesce(archived,0) AS archived FROM worlds WHERE id=?`
+export const activityActorControl = `SELECT id,revision,autonomy_enabled,proactive_enabled FROM character_instances
+  WHERE world_id=? AND id=?`
+export const changeActorActivityCas = `UPDATE character_instances SET autonomy_enabled=?,proactive_enabled=?,revision=revision+1
+  WHERE world_id=? AND id=? AND revision=?`
+export const changeActivityWorldRevision = `UPDATE worlds SET revision=revision+1,last_simulated_at=?
+  WHERE id=? AND revision=? AND coalesce(archived,0)=0`
+export const changeWorldActivityCas = `UPDATE worlds SET autonomy_enabled=?,proactive_enabled=?,notifications_enabled=?,revision=revision+1,last_simulated_at=?
+  WHERE id=? AND revision=? AND coalesce(archived,0)=0`
+export const cancelActorContact = `UPDATE background_tasks SET state='cancelled',lease_until=0
+  WHERE world_id=? AND instance_id=? AND kind='proactive' AND state IN ('pending','running')`
 const worldActors = `SELECT id,revision,location,autonomy_enabled FROM character_instances
   WHERE world_id=? AND id>? ORDER BY id LIMIT 128`
 const worldSchedules = `SELECT id,instance_id,start_minute,end_minute,location,activity,resting,revision FROM virtual_schedules
@@ -70,7 +84,7 @@ const scheduleDays = 'SELECT day FROM virtual_schedule_days WHERE world_id=? AND
 const addDay = 'INSERT INTO virtual_schedule_days(world_id,schedule_id,day) VALUES(?,?,?)'
 const clearDays = 'DELETE FROM virtual_schedule_days WHERE world_id=?'
 const clearSchedules = 'DELETE FROM virtual_schedules WHERE world_id=?'
-const cancelContact = "UPDATE background_tasks SET state='cancelled',lease_until=0 WHERE world_id=? AND kind='proactive' AND state IN ('pending','running')"
+export const cancelContact = "UPDATE background_tasks SET state='cancelled',lease_until=0 WHERE world_id=? AND kind='proactive' AND state IN ('pending','running')"
 const advanceWatermark = `UPDATE worlds SET last_simulated_at=? WHERE id=? AND revision=? AND last_simulated_at=?
   AND autonomy_enabled=1 AND coalesce(archived,0)=0`
 // The authenticated native private send reads only these narrow world
@@ -144,13 +158,35 @@ const lifeSourcePageSql = (table, ownerCol) => `SELECT grant_id,grant_revision,m
 const memoryLifeSourcesSql = lifeSourcePageSql('memory_life_sources', 'memory_id')
 const messageLifeSourcesSql = lifeSourcePageSql('message_life_sources', 'message_id')
 const eventLifeSourcesSql = lifeSourcePageSql('event_life_sources', 'event_id')
-export const autonomyQueries = [findTask, taskSourceMember, worldActors, worldSchedules, scheduleDays, policy.get, grantsByWorld, activityTimingWorld, busyActor, grantsForActor, enabledCount, enabledActors, actorLocation, activeSchedule,
+export const autonomyQueries = [findTask, taskSourceMember, worldActors, worldSchedules, scheduleDays, policy.get, grantsByWorld, activityTimingWorld, busyActor, activityWorldControl, activityActorControl, grantsForActor, enabledCount, enabledActors, actorLocation, activeSchedule,
   actorFlagsSql, schedulesSql, actorPrivateChatSql, actorNameSql, contactExistsToday, pendingContactSql, contactRecentMsg, contactCandidateSql, maxNotificationIdSql, taskMetaSql,
   latestWindowSql, socialUsedDateSql, socialForWindowSql, socialUserMsgSql, findSocialGroupSql, findSocialCharChatSql, convTypeSql, convCharMembersSql,
   memoryLifeSourcesSql, messageLifeSourcesSql, eventLifeSourcesSql]
 export const autonomyWrites = [...task.writeStatements, ...policy.writeStatements, schedule.writeStatements[0], ...grantTable.writeStatements,
-  taskSource, taskEvent, taskMemory, taskPerson, claim, finish, changeActorActivity, addDay, clearDays, clearSchedules, cancelContact, advanceWatermark, staleGrantMemories,
+  taskSource, taskEvent, taskMemory, taskPerson, claim, finish, changeActorActivity, changeActorActivityCas, changeActivityWorldRevision, changeWorldActivityCas, cancelActorContact, addDay, clearDays, clearSchedules, cancelContact, advanceWatermark, staleGrantMemories,
   expireContactTask, updateTaskMeta]
+
+/**
+ * Exact bounded authenticated projection, with no world rules, card body,
+ * conversation history, actor overrides, source grants or schedule content.
+ * @param {Tx} tx @param {string} worldId @param {string} [actorId]
+ */
+export async function readActivityControl(tx,worldId,actorId) {
+  validateId(worldId,'worldId')
+  const world=found((await tx.query(activityWorldControl,[worldId]))[0],'WORLD_NOT_FOUND')
+  need(world.id===worldId&&world.archived===0&&safeInteger(world.revision,1)
+    &&safeInteger(world.last_simulated_at)&&typeof world.time_zone==='string'
+    &&[world.autonomy_enabled,world.proactive_enabled,world.notifications_enabled].every(v=>v===0||v===1),'WORLD_ACTIVITY_CONFLICT')
+  const projection={worldId,worldRevision:Number(world.revision),lastSimulatedAt:Number(world.last_simulated_at),timeZone:String(world.time_zone),
+    autonomyEnabled:world.autonomy_enabled===1,proactiveEnabled:world.proactive_enabled===1,notificationsEnabled:world.notifications_enabled===1}
+  if(actorId===undefined)return {world:projection}
+  validateId(actorId,'instanceId')
+  const actor=found((await tx.query(activityActorControl,[worldId,actorId]))[0],'AUTONOMY_INSTANCE_SCOPE')
+  need(actor.id===actorId&&safeInteger(actor.revision,1)
+    &&[actor.autonomy_enabled,actor.proactive_enabled].every(v=>v===0||v===1),'AUTONOMY_INSTANCE_SCOPE')
+  return {world:projection,actor:{id:actorId,revision:Number(actor.revision),
+    autonomyEnabled:actor.autonomy_enabled===1,proactiveEnabled:actor.proactive_enabled===1}}
+}
 
 /** @param {Tx} tx @param {string} sql @param {string} worldId @param {string} ownerId */
 async function readOwnerLifeSources(tx, sql, worldId, ownerId) {
@@ -403,6 +439,54 @@ export function createKanataAutonomyRepository(operation, tools) {
       }
       await worldTable.replace(tx, { ...world, identityId: identity.id, revision: revision + 1,
         lastSimulatedAt: Math.max(world.lastSimulatedAt, now) }, [worldId], revision)
+    }),
+    /** @param {string} worldId @param {string} [actorId] */
+    activityControl: (worldId,actorId) => operation.transaction(tx=>readActivityControl(tx,worldId,actorId)),
+    /**
+     * Compare-and-swap one actor only. Advance the world configuration barrier
+     * without materializing skipped historical activity or touching other actors.
+     * @param {string} worldId @param {number} worldRevision @param {string} actorId @param {number} actorRevision
+     * @param {{autonomyEnabled:boolean,proactiveEnabled:boolean}} flags @param {number} now
+     */
+    setActorActivity: (worldId,worldRevision,actorId,actorRevision,flags,now) => operation.transaction(async tx=>{
+      need(safeInteger(worldRevision,1)&&worldRevision<Number.MAX_SAFE_INTEGER&&safeInteger(actorRevision,1)
+        &&actorRevision<Number.MAX_SAFE_INTEGER&&safeInteger(now)&&flags&&Object.keys(flags).sort().join(',')==='autonomyEnabled,proactiveEnabled'
+        &&typeof flags.autonomyEnabled==='boolean'&&typeof flags.proactiveEnabled==='boolean','INVALID_ACTIVITY_FLAGS')
+      const before=await readActivityControl(tx,worldId,actorId)
+      const {world,actor}=before
+      need(world.worldRevision===worldRevision&&actor&&actor.revision===actorRevision,'WORLD_ACTIVITY_CONFLICT')
+      if(!actor)throw Error('AUTONOMY_INSTANCE_SCOPE')
+      kanataLocalTime(now,world.timeZone)
+      if(actor.autonomyEnabled===flags.autonomyEnabled&&actor.proactiveEnabled===flags.proactiveEnabled)return before
+      await writeOne(tx,changeActorActivityCas,[Number(flags.autonomyEnabled),Number(flags.proactiveEnabled),worldId,actorId,actorRevision])
+      if(!flags.proactiveEnabled)await tx.execute(cancelActorContact,[worldId,actorId])
+      await writeOne(tx,changeActivityWorldRevision,[Math.max(world.lastSimulatedAt,now),worldId,worldRevision])
+      const after=await readActivityControl(tx,worldId,actorId)
+      need(after.world.worldRevision===worldRevision+1&&after.actor?.revision===actorRevision+1
+        &&after.actor.autonomyEnabled===flags.autonomyEnabled&&after.actor.proactiveEnabled===flags.proactiveEnabled,'WORLD_ACTIVITY_CONFLICT')
+      return after
+    }),
+    /**
+     * Narrow equivalent of setActivity for the fixed signed control surface.
+     * @param {string} worldId @param {number} revision
+     * @param {{autonomyEnabled:boolean,proactiveEnabled:boolean,notificationsEnabled:boolean}} flags @param {number} now
+     */
+    setWorldActivityControl: (worldId,revision,flags,now) => operation.transaction(async tx=>{
+      need(safeInteger(revision,1)&&revision<Number.MAX_SAFE_INTEGER&&safeInteger(now)&&flags
+        &&Object.keys(flags).sort().join(',')==='autonomyEnabled,notificationsEnabled,proactiveEnabled'
+        &&Object.values(flags).every(v=>typeof v==='boolean'),'INVALID_ACTIVITY_FLAGS')
+      const before=await readActivityControl(tx,worldId),world=before.world
+      need(world.worldRevision===revision,'WORLD_ACTIVITY_CONFLICT')
+      kanataLocalTime(now,world.timeZone)
+      if(world.autonomyEnabled===flags.autonomyEnabled&&world.proactiveEnabled===flags.proactiveEnabled&&world.notificationsEnabled===flags.notificationsEnabled)return before
+      const watermark=world.autonomyEnabled===flags.autonomyEnabled?world.lastSimulatedAt:Math.max(world.lastSimulatedAt,now)
+      await writeOne(tx,changeWorldActivityCas,[Number(flags.autonomyEnabled),Number(flags.proactiveEnabled),Number(flags.notificationsEnabled),watermark,worldId,revision])
+      if(!flags.proactiveEnabled)await tx.execute(cancelContact,[worldId])
+      const after=await readActivityControl(tx,worldId)
+      need(after.world.worldRevision===revision+1&&after.world.lastSimulatedAt===watermark
+        &&after.world.autonomyEnabled===flags.autonomyEnabled&&after.world.proactiveEnabled===flags.proactiveEnabled
+        &&after.world.notificationsEnabled===flags.notificationsEnabled,'WORLD_ACTIVITY_CONFLICT')
+      return after
     }),
     /** @param {string} worldId @param {number} revision
      * @param {Pick<import('../../domain/kanataTypes').World,'autonomyEnabled'|'proactiveEnabled'|'notificationsEnabled'>} flags @param {number} now */

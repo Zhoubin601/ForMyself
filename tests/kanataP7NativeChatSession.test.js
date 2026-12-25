@@ -746,3 +746,25 @@ test('signed default preset commands are exact and never replay an ambiguous rec
   await adapter.adopt('chat');lose=false
   assert.deepEqual(await adapter.execute('chat',{type:'initializeDefaultPreset'}),{worldId:'world-'+'a'.repeat(32),digest:'b'.repeat(64)})
 })
+
+test('P7 signed activity DTO rejects extra fields, invalid scope/revisions and unconfirmed receipts',async()=>{
+  const worldId='world-1',actorId='actor-1'
+  const inspect={type:'inspectActorActivity',worldId,actorId}
+  const write={type:'setActorActivity',worldId,actorId,worldRevision:2,actorRevision:3,autonomyEnabled:true,proactiveEnabled:false}
+  const projection={world:{worldId,worldRevision:2,timeZone:'Asia/Shanghai',lastSimulatedAt:1000,autonomyEnabled:false,proactiveEnabled:false,notificationsEnabled:false},
+    actor:{id:actorId,revision:3,autonomyEnabled:false,proactiveEnabled:false}}
+  let response=ok({changed:false,projection}),seen=[]
+  const a=createKanataP7NativeChatSession({adopt:async()=>live(),execute:async scope=>{seen.push(scope.command);return response}})
+  a.resume();await a.adopt('chat')
+  assert.deepEqual(await a.execute('chat',inspect),response.data)
+  for(const c of [{...inspect,clock:123},{...inspect,actorId:'wrong world'},{...write,autonomyEnabled:'true'},{...write,worldRevision:0},{...write,actorRevision:1.5},{...write,notificationsEnabled:true}]){
+    await assert.rejects(a.execute('chat',c),/UNAVAILABLE/)
+  }
+  assert.deepEqual(seen,[inspect])
+  response=ok({changed:true,projection:{world:{...projection.world,worldRevision:3},actor:{...projection.actor,revision:4,autonomyEnabled:true}}})
+  assert.deepEqual(await a.execute('chat',write),response.data)
+  response=ok({changed:true,projection:{...projection,world:{...projection.world,worldRevision:3},actor:{...projection.actor,id:'foreign-actor',revision:4,autonomyEnabled:true}}})
+  await assert.rejects(a.execute('chat',write),/SEND_UNCONFIRMED/)
+  await assert.rejects(a.execute('chat',inspect),/UNAVAILABLE/)
+  assert.deepEqual(seen,[inspect,write,write])
+})
