@@ -216,6 +216,10 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                         replySession().executeScopedWriteRehearsal(testAssets,write);
                         if(!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_ROLE_CONTROL_REFUSED");
                         value=Map.of("state","OK","data",write.receipt());
+                    }else if(KanataP7NativeChatCommand.isReplyTiming(request)){
+                        if(!commandMode||!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null)
+                            throw new IllegalStateException("P7_REPLY_TIMING_REFUSED");
+                        value=executeReplyTiming(request);
                     }else if(KanataP7NativeChatCommand.isDeferredCommand(request)){
                         if(!commandMode||!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||groupSelected!=null)
                             throw new IllegalStateException("P7_DEFERRED_REPLY_REFUSED");
@@ -718,6 +722,31 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                 "sourceId",receipt.sourceId(),"messageId",receipt.messageId()));
     }
 
+    private Map<String,Object> executeReplyTiming(KanataP7NativeChatCommand.Request request)throws Exception{
+        var session=replySession();JSONObject catalog=deferredCatalog();
+        String world=request.worldId(),conversation=request.conversationId();
+        final long deadline=commandDeadline;
+        java.util.function.BooleanSupplier current=()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline;
+        if(!current.getAsBoolean())throw new IllegalStateException("P7_REPLY_TIMING_REFUSED");
+        if(request.kind()==KanataP7NativeChatCommand.Kind.SEND_CONFIGURED_MESSAGE){
+            var write=new KanataP7NativeReplyTiming.ConfiguredWrite(world,conversation,request.text(),current);
+            session.executeScopedWriteRehearsal(testAssets,write);var receipt=write.receipt();
+            var view=deferredView(session,catalog,world,conversation);
+            if(!current.getAsBoolean()||receipt.deferred()&&(!"pending".equals(view.status())||!receipt.source().sourceId().equals(view.source()))
+                    ||!receipt.deferred()&&!"none".equals(view.status()))throw new IllegalStateException("P7_REPLY_TIMING_REFUSED");
+            return Map.of("state","OK","data",Map.of("worldId",world,"conversationId",conversation,"messageId",receipt.source().sourceId(),
+                    "status",receipt.deferred()?"pending":"ready","checkAt",receipt.deferred()?view.checkAt():0L));
+        }
+        KanataP7NativeReplyTiming.Settings settings;
+        if(request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_REPLY_TIMING){
+            settings=(KanataP7NativeReplyTiming.Settings)session.backup((db,guard)->KanataP7NativeReplyTiming.read(db,catalog,guard,world,conversation));
+        }else if(request.kind()==KanataP7NativeChatCommand.Kind.SET_REPLY_TIMING){
+            var write=new KanataP7NativeReplyTiming.Write(world,conversation,request.expectedRevision(),"1".equals(request.text()),Long.parseLong(request.payload()),current);
+            session.executeScopedWriteRehearsal(testAssets,write);settings=write.receipt();
+        }else throw new IllegalStateException("P7_REPLY_TIMING_REFUSED");
+        if(!current.getAsBoolean()||settings==null)throw new IllegalStateException("P7_REPLY_TIMING_REFUSED");
+        return Map.of("state","OK","data",settings.wire());
+    }
     private JSONObject deferredCatalog()throws Exception{
         try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
             return new JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));

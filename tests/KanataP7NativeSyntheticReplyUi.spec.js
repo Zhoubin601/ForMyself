@@ -850,10 +850,11 @@ describe('native group reply limits',()=>{
 })
 
 describe('signed native foreground deferred reply',()=>{
-  function deferredCommands({loseCommit=false,initial='none'}={}){
+  function deferredCommands({loseCommit=false,initial='none',configuredBusy=true,loseTiming=false}={}){
     const rows=initial==='running'?[{id:'interrupted',role:'user',text:'interrupted source'}]:[]
     let task=initial==='running'?{...scope,sourceId:'interrupted',status:'running',checkAt:Date.now()+1500}:{...scope,sourceId:'',status:'none',checkAt:0}
     let sourceCount=0,replyCount=0,pendingAttempt=null
+    let policy={...scope,revision:1,enabled:false,waitMs:5000},activityTask=false,immediateSource=null
     const ok=data=>({state:'OK',data})
     mocked.chat.execute.mockImplementation(async({command})=>{
       const type=command.type
@@ -865,10 +866,27 @@ describe('signed native foreground deferred reply',()=>{
         if(task.status==='running'&&task.checkAt<=Date.now())task={...task,status:'failed',checkAt:0}
         return ok({...task})
       }
-      if(type==='sendDeferredMessage'){
+      if(type==='inspectReplyTiming')return ok({...policy})
+      if(type==='setReplyTiming'){
+        expect(command.expectedRevision).toBe(policy.revision)
+        policy={...scope,revision:policy.revision+1,enabled:command.enabled,waitMs:command.waitMs}
+        if(!policy.enabled&&activityTask&&task.status==='pending')task={...task,checkAt:Math.min(task.checkAt,Date.now())}
+        if(loseTiming)throw Error('lost timing receipt')
+        return ok({...policy})
+      }
+      if(type==='sendDeferredMessage'||type==='sendConfiguredMessage'){
         const sourceId='deferred-source-'+(++sourceCount);rows.unshift({id:sourceId,role:'user',text:command.text})
-        task={...scope,sourceId,status:'pending',checkAt:Date.now()+command.delayMs}
-        return ok({...scope,messageId:sourceId,checkAt:task.checkAt})
+        activityTask=type==='sendConfiguredMessage'&&policy.enabled&&configuredBusy
+        if(type==='sendConfiguredMessage'&&!activityTask){
+          immediateSource=sourceId;task={...scope,sourceId:'',status:'none',checkAt:0}
+          return ok({...scope,messageId:sourceId,status:'ready',checkAt:0})
+        }
+        task={...scope,sourceId,status:'pending',checkAt:Date.now()+(activityTask?policy.waitMs:command.delayMs)}
+        return ok({...scope,messageId:sourceId,checkAt:task.checkAt,...(activityTask&&{status:'pending'})})
+      }
+      if(type==='prepareFullReply'){
+        expect(command.sourceId).toBe(immediateSource)
+        return ok({...scope,sourceId:immediateSource,ticket,messages:[{role:'system',content:'fixture context'},{role:'user',content:rows[0].text}]})
       }
       if(type==='cancelDeferredReply'){
         expect(command.sourceId).toBe(task.sourceId)
@@ -888,16 +906,17 @@ describe('signed native foreground deferred reply',()=>{
         return ok({...scope,attemptId:attempt.id,status:attempt.status})
       }
       if(type==='verifyFullReplyDispatch'){
-        expect(command.attemptId).toBe(pendingAttempt);expect(task.status).toBe('running')
+        expect(command.attemptId).toBe(pendingAttempt);expect(immediateSource?'none':task.status).toBe(immediateSource?'none':'running')
         return ok({...scope,attemptId:command.attemptId,status:'ready'})
       }
       if(type==='commitFullReply'){
-        expect(task.status).toBe('running');expect(pendingAttempt).toBeNull();expect(command.ticket).toBe(ticket)
+        expect(immediateSource?'none':task.status).toBe(immediateSource?'none':'running');expect(pendingAttempt).toBeNull();expect(command.ticket).toBe(ticket)
         const messageId='deferred-reply-'+(++replyCount)
         rows.unshift({id:messageId,role:'assistant',text:command.responseContent})
-        task={...task,status:'succeeded',checkAt:0}
+        const sourceId=immediateSource||task.sourceId
+        if(!immediateSource)task={...task,status:'succeeded',checkAt:0};immediateSource=null
         if(loseCommit)throw Error('lost committed receipt')
-        return ok({...scope,sourceId:task.sourceId,messageId})
+        return ok({...scope,sourceId,messageId})
       }
       throw Error('unexpected '+type)
     })
@@ -976,4 +995,52 @@ describe('signed native foreground deferred reply',()=>{
       expect(calls('commitFullReply')).toHaveLength(1)
     })
   })
+  async function timing(view,wait,enabled=true){
+    await view.get(button('reply-timing')).trigger('click');await flushPromises()
+    await view.get(button('reply-timing-enabled')).setValue(enabled)
+    await view.get(button('reply-timing-wait')).setValue(String(wait))
+    await view.get(button('reply-timing-save')).trigger('click');await flushPromises()
+  }
+  it('activity timing inline validation then persisted busy scheduling and disabled-policy acceleration',async()=>{
+    await withClock({},async(view,state)=>{
+      await timing(view,999)
+      expect(view.get(button('reply-timing-wait')).attributes('aria-invalid')).toBe('true')
+      expect(calls('setReplyTiming')).toHaveLength(0)
+      await view.get(button('reply-timing-wait')).setValue('10000')
+      await view.get(button('reply-timing-save')).trigger('click');await flushPromises()
+      expect(view.get(button('reply-timing-editor')).attributes('data-revision')).toBe('2')
+      await view.get(button('draft')).setValue('busy configured')
+      await view.get(button('configured-send')).trigger('click');await flushPromises()
+      expect(state.task.status).toBe('pending');expect(calls('prepareDeferredFullReply')).toHaveLength(0)
+      await advance(1000)
+      await timing(view,10000,false)
+      await advance(200)
+      expect(state.replyCount).toBe(1)
+      expect(calls('prepareDeferredFullReply')).toHaveLength(1)
+    })
+  })
+  it('enabled activity policy with idle native actor saves one source and replies immediately without a task',async()=>{
+    await withClock({configuredBusy:false},async(view,state)=>{
+      await timing(view,10000)
+      await view.get(button('draft')).setValue('idle configured')
+      await view.get(button('configured-send')).trigger('click');await flushPromises();await advance(200)
+      expect(state.task.status).toBe('none');expect(state.replyCount).toBe(1)
+      expect(calls('sendConfiguredMessage')).toHaveLength(1)
+      expect(calls('prepareFullReply')).toHaveLength(1)
+      expect(calls('prepareDeferredFullReply')).toHaveLength(0)
+    })
+  })
+  it('timing lost-write receipt requires exact same-scope readback and never resubmits CAS',async()=>{
+    await withClock({loseTiming:true},async(view)=>{
+      await timing(view,10000)
+      expect(view.find(button('chat-unlock')).exists()).toBe(true)
+      await openConversation(view)
+      expect(view.get(button('directory-review')).attributes('disabled')).toBeDefined()
+      await view.get(button('reply-timing')).trigger('click');await flushPromises()
+      expect(view.get(button('reply-timing-editor')).attributes('data-revision')).toBe('2')
+      expect(view.find(button('directory-review')).exists()).toBe(false)
+      expect(calls('setReplyTiming')).toHaveLength(1)
+    })
+  })
+
 })

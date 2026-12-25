@@ -60,9 +60,10 @@ const validGroupLimitDraft=computed(()=>Number.isSafeInteger(groupLimitSpeakers.
 const titleEdit = shallowRef(null)
 const titleDraft = ref('')
 const directoryUncertain = ref(false)
+const timingUncertainScope=shallowRef(null),timingReviewed=ref(false)
 function acknowledgeDirectory(){
-  if(busy.value||(groupPolicyUncertainScope.value&&!groupPolicyReviewed.value))return
-  directoryUncertain.value=false;groupPolicyUncertainScope.value=null;groupPolicyReviewed.value=false
+  if(busy.value||(groupPolicyUncertainScope.value&&!groupPolicyReviewed.value)||(timingUncertainScope.value&&!timingReviewed.value))return
+  directoryUncertain.value=false;groupPolicyUncertainScope.value=null;groupPolicyReviewed.value=false;timingUncertainScope.value=null;timingReviewed.value=false;armDeferredTimer()
 }
 function clearTitleEdit(){titleEdit.value=null;titleDraft.value=''}
 const cardPicker=ref(false)
@@ -123,9 +124,13 @@ let stopActivity
 let providerAbort
 const deferredView=shallowRef(null)
 const deferredDelay=ref(5000)
+const replyTiming=shallowRef(null),timingEnabled=ref(false),timingWait=ref(5000),timingError=ref('')
+function clearReplyTiming(){replyTiming.value=null;timingEnabled.value=false;timingWait.value=5000;timingError.value='';timingReviewed.value=false}
+const validTimingWait=computed(()=>Number.isSafeInteger(timingWait.value)&&timingWait.value>=1000&&timingWait.value<=30000)
+
 let deferredTimer
 function clearDeferredTimer(){if(deferredTimer!==undefined)clearTimeout(deferredTimer);deferredTimer=undefined}
-function clearDeferred(){clearDeferredTimer();deferredView.value=null}
+function clearDeferred(){clearDeferredTimer();deferredView.value=null;clearReplyTiming()}
 const scopedDeferred=computed(()=>{
   const value=deferredView.value
   return value?.worldId===world.value&&value?.conversationId===conversation.value?value:null
@@ -860,12 +865,51 @@ function armDeferredTimer(){
     else void perform(current=>refreshDeferred(current,task.worldId,task.conversationId))
   },delay)
 }
-async function saveDeferred(){
-  if(!canDefer.value||!Number.isSafeInteger(deferredDelay.value)||deferredDelay.value<1000||deferredDelay.value>30000)return
+async function inspectReplyTiming(){
+  if(!ready.value||!unlocked.value||busy.value||conversationKind.value!=='private'||uncertain.value
+      ||directoryUncertain.value&&!(timingUncertainScope.value?.worldId===world.value&&timingUncertainScope.value?.conversationId===conversation.value))return
+  const worldId=world.value,conversationId=conversation.value
+  return perform(async current=>{
+    const value=await nativeSession.execute('chat',{type:'inspectReplyTiming',worldId,conversationId})
+    if(!current())return
+    replyTiming.value=value;timingEnabled.value=value.enabled;timingWait.value=value.waitMs;timingError.value=''
+    const pending=timingUncertainScope.value
+    if(pending?.worldId===worldId&&pending.conversationId===conversationId){
+      timingReviewed.value=true
+      if(value.revision===pending.expectedRevision+1&&value.enabled===pending.enabled&&value.waitMs===pending.waitMs){
+        directoryUncertain.value=false;timingUncertainScope.value=null;timingReviewed.value=false
+        status.value='已核实上次活动等待设置保存成功。'
+      }else status.value='已读取当前活动等待设置，请核对并确认，不会重试上次保存。'
+    }
+  })
+}
+async function saveReplyTiming(){
+  const prior=replyTiming.value
+  if(!prior||prior.worldId!==world.value||prior.conversationId!==conversation.value||busy.value||uncertain.value||directoryUncertain.value)return
+  if(!validTimingWait.value){timingError.value='请输入 1000 至 30000 的整数毫秒。';return}
+  const {worldId,conversationId,revision}=prior,enabled=timingEnabled.value,waitMs=timingWait.value
+  // Like other policy writes, a missing response is not authority to retry.
+  directoryUncertain.value=true;timingUncertainScope.value={worldId,conversationId,expectedRevision:revision,enabled,waitMs};timingReviewed.value=false
+  // Use the existing record review fence instead of allowing a repeated CAS.
+  await perform(async current=>{
+    const receipt=await nativeSession.execute('chat',{type:'setReplyTiming',worldId,conversationId,expectedRevision:revision,enabled,waitMs})
+    if(!current())return
+    const checked=await nativeSession.execute('chat',{type:'inspectReplyTiming',worldId,conversationId})
+    if(!current())return
+    if(checked.revision!==receipt.revision||checked.enabled!==enabled||checked.waitMs!==waitMs)throw Error('P7_REPLY_TIMING_READBACK_REQUIRED')
+    replyTiming.value=checked;timingEnabled.value=checked.enabled;timingWait.value=checked.waitMs;timingError.value=''
+    await refreshDeferred(current,worldId,conversationId)
+    if(!current())return
+    directoryUncertain.value=false;timingUncertainScope.value=null;timingReviewed.value=false;status.value='活动等待设置已保存并读回。'
+  })
+}
+async function saveDeferred(configured=false){
+  if(!canDefer.value||!configured&&(!Number.isSafeInteger(deferredDelay.value)||deferredDelay.value<1000||deferredDelay.value>30000))return
   const worldId=world.value,conversationId=conversation.value,text=draft.value.trim(),delayMs=deferredDelay.value
+  let readySource=''
   uncertain.value=true;uncertainScope={worldId,conversationId};uncertainMessageId=null;reviewed.value=false
   await perform(async current=>{
-    const receipt=await nativeSession.execute('chat',{type:'sendDeferredMessage',worldId,conversationId,text,delayMs})
+    const receipt=await nativeSession.execute('chat',configured?{type:'sendConfiguredMessage',worldId,conversationId,text}:{type:'sendDeferredMessage',worldId,conversationId,text,delayMs})
     if(!current())return
     uncertainMessageId=receipt.messageId
     const page=await nativeSession.execute('chat',{type:'readConversation',worldId,conversationId})
@@ -873,13 +917,18 @@ async function saveDeferred(){
     messages.value=[...page.messages].reverse()
     await refreshDeferred(current,worldId,conversationId)
     if(!current())return
-    if(!messages.value.some(row=>row.id===receipt.messageId&&row.role==='user')||scopedDeferred.value?.sourceId!==receipt.messageId
-        ||scopedDeferred.value.status!=='pending'||scopedDeferred.value.checkAt!==receipt.checkAt){
+    const readyNow=configured&&receipt.status==='ready'
+    if(!messages.value.some(row=>row.id===receipt.messageId&&row.role==='user')
+        ||(readyNow?scopedDeferred.value?.status!=='none':scopedDeferred.value?.sourceId!==receipt.messageId
+          ||scopedDeferred.value.status!=='pending'||scopedDeferred.value.checkAt!==receipt.checkAt)){
       status.value='等待任务保存结果未确认，请核对，不要重复发送。';return
     }
     draft.value='';uncertain.value=false;uncertainScope=null;uncertainMessageId=null;reviewed.value=false
-    status.value='消息和等待任务已保存；仅当前台认证会话可用时执行离线回复。'
+    if(readyNow){readySource=receipt.messageId;status.value='活动条件无需等待，消息已保存并读回。'}
+    else status.value='消息和等待任务已保存；仅当前台认证会话可用时执行离线回复。'
   })
+  if(readySource&&world.value===worldId&&conversation.value===conversationId&&latestUserSource.value===readySource&&foreground.value&&unlocked.value&&!uncertain.value)
+    await fullReply(false)
 }
 async function cancelDeferred(){
   const task=scopedDeferred.value
@@ -1205,7 +1254,7 @@ onBeforeUnmount(() => {
     <p v-if="vaultStatus" data-test="p7-native-vault-status" role="status">{{ vaultStatus }}</p>
     <p v-if="cardImportStatus" data-test="p7-native-card-import-status" role="status">{{ cardImportStatus }}</p>
     <p v-if="portableStatus" data-test="p7-native-backup-status" role="status">{{ portableStatus }}</p>
-    <p v-if="directoryUncertain" role="alert">上次目录写入结果未确认，重新解锁并核对实际世界、会话或配置，不会自动重试。 <button v-if="unlocked" :disabled="busy || (Boolean(groupPolicyUncertainScope) && !groupPolicyReviewed)" @click="acknowledgeDirectory">已核对目录和配置</button></p>
+    <p v-if="directoryUncertain" role="alert">上次目录写入结果未确认，重新解锁并核对实际世界、会话或配置，不会自动重试。 <button v-if="unlocked" data-test="p7-native-directory-review" :disabled="busy || (Boolean(groupPolicyUncertainScope) && !groupPolicyReviewed) || (Boolean(timingUncertainScope) && !timingReviewed)" @click="acknowledgeDirectory">已核对目录和配置</button></p>
     <p v-if="uncertain" role="alert">上次保存结果未确认，请先核对会话记录，勿重复提交。</p>
     <template v-if="!unlocked">
       <button v-if="recoveryState" data-test="p7-native-restore-recover" :disabled="busy || portableBusy || !foreground" @click="resolveRestore">恢复处理</button>
@@ -1377,7 +1426,16 @@ onBeforeUnmount(() => {
               {{ ms/1000 }} 秒
             </button>
           </div>
-          <button data-test="p7-native-deferred-save" :disabled="!canDefer" @click="saveDeferred">保存并等待离线回复（验收）</button>
+          <button data-test="p7-native-deferred-save" :disabled="!canDefer" @click="saveDeferred(false)">保存并等待离线回复（验收）</button>
+          <button data-test="p7-native-configured-send" :disabled="!canDefer" @click="saveDeferred(true)">按活动设置发送离线回复（验收）</button>
+          <button data-test="p7-native-reply-timing" :disabled="busy || uncertain || (directoryUncertain && !(timingUncertainScope?.worldId===world && timingUncertainScope?.conversationId===conversation))" @click="inspectReplyTiming">活动等待设置</button>
+          <div v-if="replyTiming" data-test="p7-native-reply-timing-editor" :data-revision="replyTiming.revision">
+            <label><input v-model="timingEnabled" data-test="p7-native-reply-timing-enabled" type="checkbox" :disabled="busy" />根据角色活动等待</label>
+            <label>活动等待毫秒 <input v-model.number="timingWait" data-test="p7-native-reply-timing-wait" type="number" min="1000" max="30000" step="1" :aria-invalid="!validTimingWait" :disabled="busy" /></label>
+            <p v-if="timingError" role="alert">{{ timingError }}</p>
+            <button data-test="p7-native-reply-timing-save" :disabled="busy || uncertain || directoryUncertain" @click="saveReplyTiming">保存活动等待</button>
+            <button :disabled="busy" @click="clearReplyTiming">关闭</button>
+          </div>
           <p v-if="scopedDeferred && scopedDeferred.status!=='none'" data-test="p7-native-deferred-state" :data-state="scopedDeferred.status">
             {{ {pending:'已保存，正在等待',running:'已有执行记录；不会重复调用',succeeded:'回复任务已完成',failed:'回复任务未完成；不会自动重试',cancelled:'等待任务已取消'}[scopedDeferred.status] }}
           </p>

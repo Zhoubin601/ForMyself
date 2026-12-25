@@ -73,7 +73,10 @@ const clearSchedules = 'DELETE FROM virtual_schedules WHERE world_id=?'
 const cancelContact = "UPDATE background_tasks SET state='cancelled',lease_until=0 WHERE world_id=? AND kind='proactive' AND state IN ('pending','running')"
 const advanceWatermark = `UPDATE worlds SET last_simulated_at=? WHERE id=? AND revision=? AND last_simulated_at=?
   AND autonomy_enabled=1 AND coalesce(archived,0)=0`
-const busyActor = `SELECT 1 AS busy FROM character_instances i WHERE i.world_id=? AND i.id=? AND i.autonomy_enabled=1
+// The authenticated native private send reads only these narrow world
+// fields; no full world rules/extensions are needed for the timing decision.
+export const activityTimingWorld = 'SELECT id,time_zone,autonomy_enabled,coalesce(archived,0) AS archived FROM worlds WHERE id=?'
+export const busyActor = `SELECT 1 AS busy FROM character_instances i WHERE i.world_id=? AND i.id=? AND i.autonomy_enabled=1
   AND (i.energy<=0.25 OR EXISTS (SELECT 1 FROM virtual_schedules s JOIN virtual_schedule_days d
     ON d.world_id=s.world_id AND d.schedule_id=s.id WHERE s.world_id=i.world_id AND s.instance_id=i.id
     AND d.day=? AND s.start_minute<=? AND ?<s.end_minute))`
@@ -141,7 +144,7 @@ const lifeSourcePageSql = (table, ownerCol) => `SELECT grant_id,grant_revision,m
 const memoryLifeSourcesSql = lifeSourcePageSql('memory_life_sources', 'memory_id')
 const messageLifeSourcesSql = lifeSourcePageSql('message_life_sources', 'message_id')
 const eventLifeSourcesSql = lifeSourcePageSql('event_life_sources', 'event_id')
-export const autonomyQueries = [findTask, taskSourceMember, worldActors, worldSchedules, scheduleDays, policy.get, grantsByWorld, busyActor, grantsForActor, enabledCount, enabledActors, actorLocation, activeSchedule,
+export const autonomyQueries = [findTask, taskSourceMember, worldActors, worldSchedules, scheduleDays, policy.get, grantsByWorld, activityTimingWorld, busyActor, grantsForActor, enabledCount, enabledActors, actorLocation, activeSchedule,
   actorFlagsSql, schedulesSql, actorPrivateChatSql, actorNameSql, contactExistsToday, pendingContactSql, contactRecentMsg, contactCandidateSql, maxNotificationIdSql, taskMetaSql,
   latestWindowSql, socialUsedDateSql, socialForWindowSql, socialUserMsgSql, findSocialGroupSql, findSocialCharChatSql, convTypeSql, convCharMembersSql,
   memoryLifeSourcesSql, messageLifeSourcesSql, eventLifeSourcesSql]

@@ -15,6 +15,8 @@ import { createKanataConversationRepository } from '../src/features/chat/storage
 import { createKanataMessageRepository } from '../src/features/chat/storage/sqlite/kanataMessageRepository.js'
 import { createKanataDeferredReplyRepository } from '../src/features/chat/storage/sqlite/kanataDeferredReplyRepository.js'
 import { deferredReplyWrites } from '../src/features/chat/storage/sqlite/kanataDeferredReplySql.js'
+import { activityTimingWorld,busyActor,autonomyQueries } from '../src/features/chat/storage/sqlite/kanataAutonomyRepository.js'
+import { kanataLocalTime } from '../src/features/chat/autonomy/kanataAutonomy.js'
 import { selectKanataWindowActors } from '../src/features/chat/storage/sqlite/kanataWindowActors.js'
 import { createKanataBudgetSelection } from '../src/features/chat/domain/kanataBudgetSelection.js'
 import { createKanataChatViewRepository } from '../src/features/chat/storage/sqlite/kanataChatViewRepository.js'
@@ -753,4 +755,32 @@ test('deferred full-context reply and task terminal commit atomically on actual 
   assert.equal(count(),1);assert.deepEqual({...state()},{state:'succeeded',attempt:1,lease_until:0})
   await assert.rejects(commit(false),/STALE_CONTEXT|STALE_TURN/)
   assert.equal(count(),1)
+})
+
+test('native timing uses exact narrow catalog and real SQLite busy actor rules without trusting renderer flags',async t=>{
+  const {db,fixture}=await setup(t)
+  const src=readFileSync(new URL('../android/app/src/main/java/com/yubin/formyself/KanataP7NativeReplyTiming.java',import.meta.url),'utf8')
+  for(const [name,sql] of Object.entries({WORLD:activityTimingWorld,BUSY:busyActor,ACCELERATE:deferredReplyWrites.accelerate})){
+    const expression=src.match(new RegExp('static final String '+name+'=([\\s\\S]*?);'))?.[1]
+    assert(expression,name)
+    const text=[...expression.matchAll(/"(?:\\.|[^"\\])*"/g)].map(m=>JSON.parse(m[0])).join('')
+    assert.equal(text,sql,name)
+  }
+  assert(autonomyQueries.includes(activityTimingWorld)&&autonomyQueries.includes(busyActor))
+  const conversation=fixture.conversations[0],world=conversation.worldId
+  const other=fixture.worlds.find(x=>x.id!==world).id
+  const actor=fixture.instances.find(x=>x.worldId===world&&conversation.participantIds.includes(x.id)).id
+  db.prepare('UPDATE worlds SET autonomy_enabled=1,time_zone=? WHERE id=?').run('Asia/Shanghai',world)
+  const row=db.prepare(activityTimingWorld).get(world)
+  assert.deepEqual({...row},{id:world,time_zone:'Asia/Shanghai',autonomy_enabled:1,archived:0})
+  const local=kanataLocalTime(Date.parse('2026-12-20T16:00:00Z'),row.time_zone);assert.equal(local.day,1);assert.equal(local.minute,0)
+  db.prepare('UPDATE character_instances SET energy=0.25,autonomy_enabled=1 WHERE world_id=? AND id=?').run(world,actor)
+  const busy=(w,day,min)=>db.prepare(busyActor).get(w,actor,day,min,min)?.busy===1
+  assert(busy(world,1,0));assert(!busy(other,1,0))
+  db.prepare('UPDATE character_instances SET energy=0.26 WHERE world_id=? AND id=?').run(world,actor)
+  db.prepare("INSERT INTO virtual_schedules(world_id,id,instance_id,start_minute,end_minute,location,activity,resting,revision,extensions_json) VALUES(?,?,?,60,120,'fixture','fixture',0,1,'{}')").run(world,'timing-busy-schedule',actor)
+  db.prepare('INSERT INTO virtual_schedule_days(world_id,schedule_id,day) VALUES(?,?,1)').run(world,'timing-busy-schedule')
+  assert(!busy(world,1,59));assert(busy(world,1,60));assert(busy(world,1,119));assert(!busy(world,1,120));assert(!busy(world,2,60))
+  db.prepare('UPDATE character_instances SET autonomy_enabled=0 WHERE world_id=? AND id=?').run(world,actor)
+  assert(!busy(world,1,60))
 })

@@ -271,3 +271,9 @@
 - 新主机真实 SQLite M5 事务试验在 assistant 写入后故意让 task finish 影响零行，实际回滚 assistant/provenance 后原 running/attempt/lease 未变，再正确原子 commit，唯一助手及 succeeded。定向 Node 66/66（DTO、真实离线详细 transport、SQLite catalog、原资产与边界）及实际 SQLite chat 15/15；组件 59/59（5 个新增实际 timer 流程含取消、冷重认证、过期 running、丢回执）；Java21 typed JVM 合成事务/命令 19/19，13 Java 源语法、Bash、typecheck/Vite/lint 0 错误。全量再次运行中。签名 Android 三进程 native 基础扩充实际完整上下文回复+用途记录、终态冷读；另新增实际挂载 Vue/Android 原生密码窗口三独立 PID，取消、持久化 30s 等待、force-stop 后新 Auth 真实前台计时执行离线详细 transport、同 DB/HEAD 独立冷读与唯一用量，仍待 Android CI 实际编译执行，不算 PASS。P7 正式 NO-GO 不变。
 
 - 5b3ac90 全量主机 1039/1040：唯一失败是新增延迟选择使用 HTML select，触发旧 WebView 禁原生弹窗 UI 合同；并非延迟任务事务失败。组件 825/825。替换为应用内分段按钮、无原生选择器，实际 Android UI 选择 30 秒步骤同步；旧 UI contract 不放宽。定向 uiFeedback 7/7、实际组件 47/47（明确选30秒后到期前不调用），Java 语法通过。新全量再跑，Android仍待 CI。保留旧失败证据。
+
+### 12-26 私聊活动等待配置与实际忙碌条件
+
+- 5909e0b UI 修正后主机全量 1040/1040、组件825/825（72 文件）通过；旧单条界面合同失败保留，不降低门槛。
+- 签名私聊活动设置按既有 M4 overview/UPDATE 精确 revision CAS，原 title/mode/lastRead/group limits 不变；关闭时同事务仅按既有 accelerate SQL 加速 activityDelay=true 的 pending 任务，手动固定等待不变。新增一条窄 world 自治/时区只读 business catalog（无 schema/portable 版式改变），复用原 busyActor 查询、原世界自治和 actor autonomy 旗标，Java API24 Calendar 对齐 Intl 的星期一=1/分钟/DST，未知时区拒绝。配置发送在同一原生认证 SQLite 事务自行计算忙碌、持久化 source 与 activityDelay task 或无等待 source；等待由已认证前台 timer 检查；空闲使用既有完整离线回复流程。renderer 不提供 activity、actor、clock、lease。界面内整数 1000–30000 行内错误，配置丢回执通过同 scope 实际读取，不重新 CAS。依然不开放生产/真实 provider、后台、群延迟或原版立即回复取消路径。
+- 主机定向 Node 72/72，真实 SQLite 比对 Java 窄 world、busyActor、accelerate SQL、低能量/日程开始和结束边界/世界隔离/禁用角色；原 M4 回滚与旧 UI contract 保持。组件62/62（新增忙碌等待、关闭立即推进、空闲直接回复、丢配置回执复核），Java21 typed JVM 合成+命令+时区21/21，8 Java 语法/Bash、catalog 只读 IDs、typecheck/Vite/lint0 错误。签名 Android 两独立进程真实 SQLCipher 新专项从此前全天活动世界的原生角色，验证忙碌/空闲配置源、错误 CAS 独立连接拒绝、关闭严格提前原任务 due、固定手动等待 unchanged、冷读精确存储与零 provider；实际 Android 尚待 CI。正式 P7 NO-GO 不变；后续需要立即回复同 source 且取消旧任务、群延迟、活动任务恢复实际证据及原正式 N-03 等。

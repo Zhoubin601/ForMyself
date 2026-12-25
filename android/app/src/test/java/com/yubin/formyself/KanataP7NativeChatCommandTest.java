@@ -83,6 +83,19 @@ public final class KanataP7NativeChatCommandTest {
         assertEquals(KanataP7NativeChatCommand.Kind.FINISH_DEFERRED_FAILURE,fail.kind());
     }
 
+    @Test public void timingPolicyAndConfiguredSendNeverTrustRendererActivityOrClock(){
+        var inspect=KanataP7NativeChatCommand.parse(Map.of("type","inspectReplyTiming","worldId","w","conversationId","c"));
+        assertEquals(KanataP7NativeChatCommand.Kind.INSPECT_REPLY_TIMING,inspect.kind());
+        var set=KanataP7NativeChatCommand.parse(Map.of("type","setReplyTiming","worldId","w","conversationId","c","expectedRevision",2L,"enabled",true,"waitMs",30000));
+        assertEquals(KanataP7NativeChatCommand.Kind.SET_REPLY_TIMING,set.kind());assertEquals(2L,set.expectedRevision());assertEquals("1",set.text());assertEquals("30000",set.payload());
+        assertFalse(KanataP7NativeChatCommand.isWriting(set));
+        for(Object wait:java.util.List.of(999,30001,1000.5,"1000"))assertInvalid(Map.of("type","setReplyTiming","worldId","w","conversationId","c","expectedRevision",2,"enabled",true,"waitMs",wait));
+        var send=KanataP7NativeChatCommand.parse(Map.of("type","sendConfiguredMessage","worldId","w","conversationId","c","text","wait"));
+        assertEquals(KanataP7NativeChatCommand.Kind.SEND_CONFIGURED_MESSAGE,send.kind());assertTrue(KanataP7NativeChatCommand.isReplyTiming(send));
+        assertInvalid(Map.of("type","sendConfiguredMessage","worldId","w","conversationId","c","text","wait","busy",true));
+        assertInvalid(Map.of("type","sendConfiguredMessage","worldId","w","conversationId","c","text","wait","clock",1));
+    }
+
     @Test public void fullReplyAllowsOnlyScopedTicketAndBoundedProviderPayload(){
         String ticket="12345678-1234-1234-1234-123456789abc";
         var prepare=KanataP7NativeChatCommand.parse(Map.of("type","prepareFullReply","worldId","w","conversationId","c","sourceId","src"));

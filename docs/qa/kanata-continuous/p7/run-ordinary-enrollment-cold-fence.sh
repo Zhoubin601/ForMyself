@@ -1116,6 +1116,22 @@ for scenario in "${fresh_scenarios[@]}"; do
                 activity_public="$obs_pub";activity_member="$obs_member";activity_hidden="$obs_hidden";activity_scene="$obs_scene";activity_message="$obs_message";activity_conversation="$obs_conv";activity_unchanged="$obs_unchanged";group_db="$activity_db";previous_pid="$activity_pid"
             done
             done
+            timing_refs=none;timing_digest=none
+            for timing_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/reply-timing-$timing_cold.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryReplyTimingTest run_case ordinaryNativeReplyTimingAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7TimingBeforeDb "$group_db" -e p7TimingCold "$timing_cold" -e p7TimingWorld "$new_world" -e p7TimingGroup "$group_conv" -e p7TimingRefs "$timing_refs" -e p7TimingDigest "$timing_digest"
+                timing_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryTimingPid=\([0-9]*\)$/\1/p' "$log")"
+                timing_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryTimingDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                obs_timing_refs="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryTimingRefs=\([a-z0-9,-]*\)$/\1/p' "$log")"
+                obs_timing_digest="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryTimingDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+                [[ "$timing_pid" =~ ^[1-9][0-9]*$ && "$timing_pid" != "$previous_pid" && "$timing_db" =~ ^[0-9a-f]{64}$ && "$obs_timing_refs" =~ ^([0-9a-f-]{36},){2}deferred-[0-9a-f-]{36},[0-9a-f-]{36},deferred-[0-9a-f-]{36},([0-9a-f-]{36},){2}[0-9a-f-]{36}$ && "$obs_timing_digest" =~ ^[0-9a-f]{64}$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryTimingCold=$timing_cold" "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryTimingExact=true' "$log"
+                if [[ "$timing_cold" == true ]]; then [[ "$timing_db" == "$group_db" && "$obs_timing_refs" == "$timing_refs" && "$obs_timing_digest" == "$timing_digest" ]]; else [[ "$timing_db" != "$group_db" ]]; fi
+                timing_refs="$obs_timing_refs";timing_digest="$obs_timing_digest";group_db="$timing_db";previous_pid="$timing_pid"
+            done
             # Native proactive messages and real OS notifications are distinct
             # durable phases. Run after the other directory proofs because
             # this signed synthetic fixture advances the selected world's time.

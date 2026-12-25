@@ -149,20 +149,30 @@ final class KanataP7NativeTurnWrite {
         var checked = KanataP7NativeChatCommand.parse(Map.of("type", "sendMessage",
                 "worldId", request.worldId(), "conversationId", request.conversationId(), "text", request.text()));
         require(!blankOrTooLong(checked.text(), 8000));
-        var turn=freshTurn(tx,guard,checked.worldId(),checked.conversationId(),checked.text(),null);
-        var receipt = save(tx, guard, turn);
-        require(receipt.sourceId().equals(turn.source()) && receipt.sourceRevision() == 1 && receipt.pendingId() == null);
+        var receipt=saveFreshImmediate(tx,guard,checked.worldId(),checked.conversationId(),checked.text());
         return Map.of("state", "OK", "data", Map.of("worldId", checked.worldId(),
                 "conversationId", checked.conversationId(), "messageId", receipt.sourceId()));
+    }
+
+    static Receipt saveFreshImmediate(Transaction tx,Guard guard,String world,String conversation,String text)throws Exception{
+        require(!blankOrTooLong(text,8000));
+        var turn=freshTurn(tx,guard,world,conversation,text,null);
+        var receipt=save(tx,guard,turn);
+        require(receipt.sourceId().equals(turn.source())&&receipt.sourceRevision()==1&&receipt.pendingId()==null);
+        return receipt;
     }
 
     // Test and future signed host take a bounded explicit wait; actual system
     // clock, source/task IDs and source ownership are native, never JS.
     // This entry is not a registered command or scheduler.
     static Receipt saveFreshDeferred(Transaction tx,Guard guard,String world,String conversation,String text,long delayMs)throws Exception{
+        return saveFreshDeferred(tx,guard,world,conversation,text,delayMs,false,System.currentTimeMillis());
+    }
+
+    static Receipt saveFreshDeferred(Transaction tx,Guard guard,String world,String conversation,String text,long delayMs,boolean activity,long now)throws Exception{
         require(delayMs>=1000&&delayMs<=30000&&!blankOrTooLong(text,8000));
-        long now=System.currentTimeMillis();require(number(now,0)&&now<=MAX_SAFE-7200000L);
-        var deferred=new Deferred("deferred-"+java.util.UUID.randomUUID(),now+delayMs,now+7200000L,false);
+        require(number(now,0)&&now<=MAX_SAFE-7200000L);
+        var deferred=new Deferred("deferred-"+java.util.UUID.randomUUID(),now+delayMs,now+7200000L,activity);
         var turn=freshTurn(tx,guard,world,conversation,text,deferred);
         var receipt=save(tx,guard,turn);
         require(receipt.sourceId().equals(turn.source())&&receipt.sourceRevision()==1&&deferred.id().equals(receipt.pendingId()));

@@ -669,3 +669,31 @@ test('deferred native command DTOs are scoped and cannot grant renderer task or 
     assert.equal(await adapter.adopt('chat'),true)
   }
 })
+
+test('activity timing native policy and configured-send DTO refuse renderer busy/clock and stale policy',async()=>{
+  const scope={worldId:'w',conversationId:'c'},seen=[]
+  let bad=false
+  let policy={...scope,revision:2,enabled:false,waitMs:5000}
+  const adapter=createKanataP7NativeChatSession({adopt:async()=>live(),execute:async({command})=>{
+    seen.push(command)
+    if(command.type==='inspectReplyTiming')return ok(policy)
+    if(command.type==='setReplyTiming'){
+      policy={...scope,revision:command.expectedRevision+1,enabled:command.enabled,waitMs:command.waitMs}
+      return ok(bad?{...policy,revision:command.expectedRevision}:policy)
+    }
+    if(command.type==='sendConfiguredMessage')return ok({...scope,messageId:'source',status:'pending',checkAt:12345})
+    throw Error('unexpected')
+  }})
+  adapter.resume();await adapter.adopt('chat')
+  const inspect={type:'inspectReplyTiming',...scope},set={type:'setReplyTiming',...scope,expectedRevision:2,enabled:true,waitMs:30000}
+  const got=await adapter.execute('chat',inspect);assert.equal(got.enabled,false)
+  assert.equal((await adapter.execute('chat',set)).revision,3)
+  const send={type:'sendConfiguredMessage',...scope,text:'activity'}
+  assert.equal((await adapter.execute('chat',send)).status,'pending')
+  const n=seen.length
+  for(const c of [{...set,waitMs:999},{...set,waitMs:'1000'},{...set,enabled:1},{...set,expectedRevision:0},{...send,busy:true},{...send,clock:12},{...send,actor:'forged'}])
+    await assert.rejects(adapter.execute('chat',c),/UNAVAILABLE/)
+  assert.equal(seen.length,n)
+  bad=true;await assert.rejects(adapter.execute('chat',{...set,expectedRevision:3}),/UNCONFIRMED/)
+  assert.equal(seen.length,n+1)
+})
