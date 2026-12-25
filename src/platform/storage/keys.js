@@ -12,6 +12,7 @@ export const STORAGE_KEYS = Object.freeze({
   bannerSettings: 'my_banner_settings',
   legacyAiSettings: 'my_ai_settings',
   aiProviderSettings: 'my_ai_provider_settings_v1',
+  installationAiUsage: 'my_ai_installation_usage_v1',
   securitySettings: 'my_security_settings',
   notificationSettings: 'my_notification_settings',
   notificationAiContent: 'my_notification_ai_content',

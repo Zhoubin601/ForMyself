@@ -18,11 +18,17 @@ import KanataCandidateCardLibrary from '../src/features/chat/cards/KanataCandida
 import KanataLifeCompanion from '../src/components/KanataLifeCompanion.vue'
 import { createKanataSqliteCandidate } from '../src/application/kanataSqliteCandidate.js'
 import { resetNativeActivityGuard, withNativeActivityGuard } from '../src/services/nativeActivityGuard.js'
+const installationUsageMock=vi.hoisted(()=>({summary:vi.fn()}))
+vi.mock('../src/application/installationAiUsage.js',async original=>{
+  const real=await original()
+  return {...real,installationAiUsageRepository:{summary:installationUsageMock.summary}}
+})
+import { KANATA_PRICE_VERSION } from '../src/features/chat/domain/kanataUsage.js'
 import { resolveFeedbackDialog, uiFeedbackState } from '../src/services/uiFeedback.js'
 import { dispatchBackAction, resetBackHandlersForTests } from '../src/services/backNavigation.js'
 
 let wrapper
-afterEach(() => { wrapper?.unmount(); wrapper=null; resolveFeedbackDialog(null); resetBackHandlersForTests() })
+afterEach(() => { wrapper?.unmount(); wrapper=null; resolveFeedbackDialog(null); resetBackHandlersForTests(); vi.restoreAllMocks() })
 const click=async label=>{
   await wrapper.findAll('button').find(button=>button.text()===label).trigger('click')
   await flushPromises()
@@ -676,7 +682,9 @@ it('P7 owner usage summary labels recorded measurements and pending, hides stale
   const totals={count:5,succeeded:2,failed:1,pending:2,actualCount:2,estimatedCount:3,
     actualInput:101,actualOutput:17,estimatedInput:211,estimatedOutput:37,unpriced:1,
     actualCost:money(1,0.01,0.03),estimatedCost:money(1,0.02,0.04)}
-  const result={total:totals,purposes:[{purpose:'life',totals}],priceSource:'https://api-docs.deepseek.com/zh-cn/quick_start/pricing/',priceVersion:'snapshot'}
+  const result={total:totals,purposes:[{purpose:'life',totals}],priceSource:'https://api-docs.deepseek.com/zh-cn/quick_start/pricing/',priceVersion:KANATA_PRICE_VERSION}
+  installationUsageMock.summary.mockResolvedValue({scope:'installation-unscoped',priceVersion:KANATA_PRICE_VERSION,priceSource:result.priceSource,
+    total:{...totals,count:3,succeeded:1,failed:1,pending:1},sources:[{source:'reminder',totals:{...totals,count:3}}]})
   let calls=0
   const worlds={
     listWorlds:async()=>({entries:[],cursor:null}),clearSelection:vi.fn(),dispose:vi.fn(),
@@ -689,7 +697,10 @@ it('P7 owner usage summary labels recorded measurements and pending, hides stale
   expect(wrapper.text()).toContain('缺失 Token 的保守估算（3 次）')
   expect(wrapper.text()).toContain('未决（可能计费）')
   expect(wrapper.text()).toContain('暂无适用价格：1 次；不等于零费用')
-  expect(wrapper.text()).toContain('旧 AI 接口、未写入的调用及供应商账单不包含在内')
+  expect(wrapper.text()).toContain('旧版从未记录的历史调用')
+  expect(wrapper.text()).toContain('本安装非角色 AI 用量')
+  expect(wrapper.text()).toContain('当前角色数据库 + 本安装非角色请求：8 次')
+  expect(wrapper.text()).toContain('提醒文案：3 次')
   await click('刷新用量汇总')
   expect(wrapper.text()).not.toContain('输入 101 / 输出 17')
   await click('关闭用量汇总')

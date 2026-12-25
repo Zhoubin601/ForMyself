@@ -4,6 +4,12 @@
 
 ## 最新可核查证据
 
+### 2026-12-26 02:00 续接增量
+
+- [d6be494 普通目录](https://github.com/Zhoubin601/ForMyself/actions/runs/51820658851/job/160206590688) 63/63、[158f88b 普通目录](https://github.com/Zhoubin601/ForMyself/actions/runs/51821456194/job/160209135101) 65/65，8 MiB 真正系统选择及独立冷进程精确原始字节读回两轮通过。前者 PID10767→11001 DB ca8d465e…，UI 65376ms（原 40s 目标未过）、原生 receipt 59086ms、ceremony 65522ms；后者 PID11986→12233 DB 97cebd31…，UI 38179ms（达40s）、原生 receipt 33476ms、ceremony 38328ms。两轮 DB 摘要冷读不变，原生阶段 App PSS 最大已采样值分别 222589/242615 KiB，不是全程峰值，不代替真实 ARM/发行性能。保留前两次失败；未变更 180 秒原生授权期限，正式 UI 性能目标仍单独记载。
+- 158f88b 65/65 同时实际 Capacitor Android 系统通知权限拒绝/允许两阶段通过，拒绝不弹窗不调度，允许真实 OS 通知通用正文、私密可见性与其他模块通知保留，自身精确清理，DB 367007b6…不变。15 阶段 native contact 复验仍排队，不能计入。
+- 场景12：新增本安装非角色 AI 用量账本，使用现有 Android commit-backed Preferences 写入门禁（不改已冻结 SQLite v5/portable schema、不编造世界角色），先持久化 pending、核验读回后才开始旧 askAI/streamAIChat HTTP；每个物理重试独立结算，空或无效 provider usage 明确为估算，未知价/未决分列，失败或不确定写入不触发再请求。聚合固定有界，终态一次性 receipt、重复拒绝，重启保留 pending，不记录提示词、响应、密钥、URL、错误正文。Scoped completeChat 保持自己的角色库账本避免重复统计。候选界面分列当前角色库、本机非角色（提醒/连接检测/旧接口）和价格快照一致时的合计；历史未记录、其他安装、实际账单不包含，本机账本不从便携备份伪造历史。主机 6/6（含 1200 并发/结算、10 万条紧凑汇总、不确定提交无自动回退）、原客户端/详细 transport/提醒46/46、管理及设置56/56、应用单例真实 wiring+管理27/27（均合成 provider，实际原生账本与正式用户 provider 待验）。类型检查通过。
+
 ### 2026-12-26 01:52 续接增量
 
 - 核对最新远端发现原保护模块、Kanata 界面已具原生聊天存储证明与缓存 loader 复核；未重复开发。其 Android 冷启动恢复入口仍把普通 Android 包名等同 LEGACY：改复用已有 getChatStorageRoute 精确肯定证明，普通 SQLITE_CONFIGURED、UNKNOWN、错误包名、超时/畸形拒绝进入 legacy RestoreJournal 清理；保留隔离 M2 旧恢复路径，签名普通原生排演独立主入口原样。保护模块与启动路由 44/44。

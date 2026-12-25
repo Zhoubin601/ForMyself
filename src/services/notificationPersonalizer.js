@@ -17,6 +17,6 @@ export async function refreshPersonalizedReminderContent({
     hasApiKey,
     force,
     referenceDate,
-    ask: ask || askAI
+    ask: ask || (prompt => askAI(prompt, { source: 'reminder' }))
   })
 }

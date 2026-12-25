@@ -29,15 +29,38 @@ const cardPicker=shallowRef(null), instanceDraft=ref(null), cardLorePreview=shal
 let creationOptions
 const busy=ref(false),error=ref(''),name=ref('')
 const usageSummary=shallowRef(null),usageOpen=ref(false)
+const installationSummary=shallowRef(null),installationUsageUnavailable=ref(false),combinedUsage=shallowRef(null)
+const installationLabels={legacy:'旧接口／未归属角色',reminder:'提醒文案',connection:'AI 连接检测'}
 const usageLabels={chat:'聊天',memory:'记忆提取',summary:'摘要',world:'自治交流',proactive:'主动联系',life:'生活陪伴',legacy:'早期未分类'}
 function closeUsage(){
   generation++
-  usageOpen.value=false;usageSummary.value=null;busy.value=false;error.value=''
+  usageOpen.value=false;usageSummary.value=null;installationSummary.value=null;combinedUsage.value=null;installationUsageUnavailable.value=false;busy.value=false;error.value=''
 }
 function loadUsage(){
   if(!props.lifecycle.isAvailable())return
-  usageOpen.value=true;usageSummary.value=null
-  void read(guard=>props.worlds.aggregateRecordedUsage(guard),value=>{if(usageOpen.value)usageSummary.value=value})
+  usageOpen.value=true;usageSummary.value=null;installationSummary.value=null;combinedUsage.value=null;installationUsageUnavailable.value=false
+  void read(async guard=>{
+    const recorded=await props.worlds.aggregateRecordedUsage(guard)
+    guard()
+    let local=null,combined=null,unavailable=false
+    try{
+      const {installationAiUsageRepository,combineRecordedAiUsage}=await import('../../application/installationAiUsage.js')
+      guard()
+      local=await installationAiUsageRepository.summary()
+      guard()
+      combined=combineRecordedAiUsage(recorded,local)
+    }catch{
+      // Keep an independently valid role-dataset total, but do not claim
+      // unknown local usage is zero or mix an inconsistent price snapshot.
+      guard();unavailable=true;local=null
+    }
+    return {recorded,local,combined,unavailable}
+  },value=>{
+    if(usageOpen.value){
+      usageSummary.value=value.recorded;installationSummary.value=value.local
+      combinedUsage.value=value.combined;installationUsageUnavailable.value=value.unavailable
+    }
+  })
 }
 function moneyRange(bucket){
   return bucket.count===0?'暂无适用价格':`¥${bucket.minimumCny.toFixed(6)}～${bucket.maximumCny.toFixed(6)}`
@@ -46,7 +69,7 @@ const dialogOwner=Symbol('kanata-workspace')
 let generation=0, owner=null, autonomyOwner=shallowRef(null)
 function clear(){
   generation++
-  usageOpen.value=false;usageSummary.value=null
+  usageOpen.value=false;usageSummary.value=null;installationSummary.value=null;combinedUsage.value=null;installationUsageUnavailable.value=false
   props.worlds.clearSelection()
   props.autonomy?.cancel?.()
   owner=null
@@ -389,7 +412,7 @@ onBeforeUnmount(()=>{
     <KanataCandidateBindings v-else-if="bindingEditor" :model="bindingEditor" @close="bindingEditor=null" />
     <section v-else-if="usageOpen" aria-label="已记录 AI 用量汇总">
       <h4>已记录 AI 用量（所有世界）</h4>
-      <p class="kanata-help">包含已写入彼方数据库的成功、失败和未决请求，分别记录重试。旧 AI 接口、未写入的调用及供应商账单不包含在内；未决输出未知，缺失 Token 的费用仅按已记录估算与固定价格快照计算，不是实际账单上限。</p>
+      <p class="kanata-help">上方角色数据库与下方本安装非角色请求分开记录。旧版从未记录的历史调用、其他安装及供应商账单无法推算；未决输出未知，缺失 Token 的费用仅按已记录估算与固定价格快照计算，不是实际账单上限。</p>
       <button type="button" @click="closeUsage">关闭用量汇总</button>
       <button type="button" :disabled="busy" @click="loadUsage">刷新用量汇总</button>
       <template v-if="usageSummary">
@@ -409,6 +432,22 @@ onBeforeUnmount(()=>{
           </li>
         </ul>
       </template>
+      <section v-if="installationSummary" aria-label="本安装非角色 AI 用量">
+        <h4>本安装非角色 AI 用量</h4>
+        <p class="kanata-help">提醒、连接检测及旧接口的每次已记录请求，不归属某个世界或角色，未记录的旧历史不补算。</p>
+        <p>共 {{ installationSummary.total.count }} 次，成功 {{ installationSummary.total.succeeded }}、失败 {{ installationSummary.total.failed }}、未决 {{ installationSummary.total.pending }}</p>
+        <p>服务端 Token：{{ installationSummary.total.actualInput }} / {{ installationSummary.total.actualOutput }}；缺失估算：{{ installationSummary.total.estimatedInput }} / {{ installationSummary.total.estimatedOutput }}</p>
+        <p>实际 Token 费用估算 {{ moneyRange(installationSummary.total.actualCost) }}；缺失估算 {{ moneyRange(installationSummary.total.estimatedCost) }}；未决计费未知 {{ installationSummary.total.pending }} 次；未定价 {{ installationSummary.total.unpriced }} 次</p>
+        <ul><li v-for="row in installationSummary.sources" :key="row.source">{{ installationLabels[row.source] }}：{{ row.totals.count }} 次</li></ul>
+      </section>
+      <p v-if="installationUsageUnavailable" role="status">本安装非角色用量无法核验，不显示合计。现有角色用量仍保留。</p>
+      <p v-else-if="installationSummary&&!combinedUsage" role="status">当前两个账本无法安全合计（价格快照或数值不同），仍分别展示。</p>
+      <section v-if="combinedUsage" aria-label="当前已记录用量合计">
+        <h4>当前已记录用量合计</h4>
+        <p>当前角色数据库 + 本安装非角色请求：{{ combinedUsage.count }} 次（未决 {{ combinedUsage.pending }} 次）</p>
+        <p>服务端 Token：{{ combinedUsage.actualInput }} / {{ combinedUsage.actualOutput }}；缺失估算：{{ combinedUsage.estimatedInput }} / {{ combinedUsage.estimatedOutput }}</p>
+        <p>实际 Token 费用估算 {{ moneyRange(combinedUsage.actualCost) }}；缺失估算 {{ moneyRange(combinedUsage.estimatedCost) }}；未定价 {{ combinedUsage.unpriced }} 次</p>
+      </section>
     </section>
     <template v-else-if="!world">
       <button v-if="!worldDraft" type="button" :disabled="busy||!lifecycle.isAvailable()" @click="beginWorld">新建空白世界</button>

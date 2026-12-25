@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createPinia, setActivePinia } from 'pinia'
-import { streamAIChat } from '../src/services/aiEngine.js'
+import { createAIClient } from '../src/platform/ai/client.js'
+import { createInstallationAiUsageRepository } from '../src/application/installationAiUsage.js'
+let streamAIChat
 import {
   buildCompanionTurnContext,
   buildChatLifeContext,
@@ -26,6 +28,9 @@ const configureAi = (model = 'demo-model') => {
   settings.aiProviderUrl = 'https://example.invalid'
   settings.aiApiKey = 'test-api-key'
   settings.aiModel = model
+  let stored=null
+  const accounting=createInstallationAiUsageRepository({storage:{get:async()=>({value:stored}),set:async({value})=>{stored=value}}})
+  ;({streamAIChat}=createAIClient(()=>settings,{legacyAccounting:accounting}))
 }
 
 const sseResponse = chunks => new Response(new ReadableStream({
