@@ -7518,6 +7518,11 @@ public final class KanataDurableTxControl {
         }
         var liveClaim = observeOrdinaryActiveLocked(context, root, lock, sqliteEpoch, writerEpoch, false, foreground);
         if (!claim.same(liveClaim)) return null;
+        // A picked document belongs to the exact authenticated pre-picker
+        // database. Check the full byte pin under the stable control lock,
+        // before opening a writable SQLite connection.
+        if(card!=null&&card.expectedHead()!=null&&(!claim.record.recordDigest.equals(card.expectedHead())
+                ||!sha256FileHex(dbFile).equals(card.expectedDb())))throw new IOException("P7_CARD_PICKED_STORE_CHANGED");
         var activeFile = new File(root, ORDINARY_ACTIVE_REHEARSAL);
         var activeDigest = sha256Hex(readBoundedFile(activeFile, 8192));
         var headDigest = sha256Hex(readBoundedFile(new File(root, HEAD_FILE_NAME), MAX_CONTROL_FILE_BYTES));

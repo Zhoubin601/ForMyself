@@ -45,10 +45,13 @@ public final class KanataP7NativeCardImportRehearsal {
     private record Call(String json,CompletableFuture<String> answer){}
     record Receipt(String cardId,String versionId,String originalVersionId,long revision,boolean archived,String sourceDigest){}
     // Rehearsal input is a native-selected immutable snapshot, not a renderer path.
-    record Request(byte[] bytes,String fileName,String mimeType) {
+    record Request(byte[] bytes,String fileName,String mimeType,String expectedHead,String expectedDb) {
+        Request(byte[] bytes,String fileName,String mimeType){this(bytes,fileName,mimeType,null,null);}
         Request {
             if(bytes==null||bytes.length==0||bytes.length>MAX_BYTES||fileName==null||fileName.length()>200
-                    ||mimeType==null||mimeType.length()>80)throw refused();
+                    ||mimeType==null||mimeType.length()>80
+                    ||(expectedHead==null)!=(expectedDb==null)
+                    ||(expectedHead!=null&&(!expectedHead.matches("[0-9a-f]{64}")||!expectedDb.matches("[0-9a-f]{64}"))))throw refused();
             bytes=bytes.clone();
         }
         @Override public byte[] bytes(){return bytes.clone();}
