@@ -9,6 +9,7 @@ import {
   REMINDER_SETUP_NOTIFICATION_ID,
   REMINDER_TEST_NOTIFICATION_ID
 } from './reminderSchedule.js'
+import { isSafeRoleReminder } from './kanataRoleReminderTemplates.js'
 import { buildWeightChangeNotification } from './weightInsights.js'
 
 const REMINDER_CHANNEL = {
@@ -67,7 +68,8 @@ export async function syncReminderNotifications(settings, {
   notificationPlugin = LocalNotifications,
   platform = Capacitor.getPlatform()
 } = {}) {
-  const notifications = buildReminderNotifications(settings, personalizedBodies)
+  const safeBodies = Object.fromEntries(Object.entries(personalizedBodies || {}).filter(([moduleId,body]) => isSafeRoleReminder(moduleId,body)))
+  const notifications = buildReminderNotifications(settings, safeBodies)
 
   if (notifications.length === 0) {
     await notificationPlugin.cancel({ notifications: getReminderIds() })

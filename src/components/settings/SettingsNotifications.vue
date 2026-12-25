@@ -15,7 +15,7 @@ const { enableExactReminders, isGeneralSection, isRequestingExactAlarm, isSaving
             <span class="caption body-muted">提醒记录当天的感受</span>
             <label class="ai-reminder-option">
               <input v-model="settingsStore.notificationSettings.mood.useAI" type="checkbox" :disabled="!settingsStore.notificationSettings.mood.enabled" />
-              AI 根据最近心情与日记生成关怀文案
+              AI 按已授权角色的风格选择安全提醒
             </label>
           </div>
           <AppTimeField v-model="settingsStore.notificationSettings.mood.time" class="reminder-time" :disabled="!settingsStore.notificationSettings.mood.enabled" aria-label="选择心情提醒时间" />
@@ -31,7 +31,7 @@ const { enableExactReminders, isGeneralSection, isRequestingExactAlarm, isSaving
             <span class="caption body-muted">提醒在固定时间记录体重</span>
             <label class="ai-reminder-option">
               <input v-model="settingsStore.notificationSettings.weight.useAI" type="checkbox" :disabled="!settingsStore.notificationSettings.weight.enabled" />
-              AI 根据最近体重记录生成关怀文案
+              AI 按已授权角色的风格选择安全提醒
             </label>
           </div>
           <AppTimeField v-model="settingsStore.notificationSettings.weight.time" class="reminder-time" :disabled="!settingsStore.notificationSettings.weight.enabled" aria-label="选择体重提醒时间" />
@@ -47,7 +47,7 @@ const { enableExactReminders, isGeneralSection, isRequestingExactAlarm, isSaving
             <span class="caption body-muted">提醒查看目标和记录存款</span>
             <label class="ai-reminder-option">
               <input v-model="settingsStore.notificationSettings.savings.useAI" type="checkbox" :disabled="!settingsStore.notificationSettings.savings.enabled" />
-              AI 根据最近省钱计划生成鼓励文案
+              AI 按已授权角色的风格选择安全提醒
             </label>
           </div>
           <AppTimeField v-model="settingsStore.notificationSettings.savings.time" class="reminder-time" :disabled="!settingsStore.notificationSettings.savings.enabled" aria-label="选择省钱提醒时间" />
@@ -57,6 +57,7 @@ const { enableExactReminders, isGeneralSection, isRequestingExactAlarm, isSaving
           </label>
         </div>
 
+        <p class="caption body-muted">仅在角色会话已解锁且已授权时使用 AI；通知正文不包含日记、体重或存款内容，其他情况使用默认提醒。</p>
         <button class="button-primary full-width reminder-save" :disabled="isSavingReminders" @click="saveReminderSettings">
           {{ isSavingReminders ? '正在安排提醒…' : '保存通知提醒' }}
         </button>

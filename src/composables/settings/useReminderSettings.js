@@ -2,7 +2,7 @@ import { computed, onMounted, ref } from 'vue'
 import { askAI } from '../../services/aiEngine'
 import { getReminderNotificationStatus, requestExactReminderPermission, sendReminderSetupConfirmation, sendReminderTestNotification, syncReminderNotifications } from '../../services/notificationService'
 import { refreshPersonalizedReminderContent } from '../../services/notificationPersonalizer'
-import { getPersonalizedReminderBodies } from '../../services/reminderSchedule'
+import { getRoleBoundReminderBodies } from '../../services/reminderSchedule'
 import { useAuthStore } from '../../stores/auth'
 import { useDebtStore } from '../../stores/debt'
 import { useWeightStore } from '../../stores/weight'
@@ -64,7 +64,7 @@ export function useReminderSettings() {
         return false
       }
       await syncReminderNotifications(settingsStore.notificationSettings, {
-        personalizedBodies: getPersonalizedReminderBodies(settingsStore.notificationAiContent)
+        personalizedBodies: getRoleBoundReminderBodies(settingsStore.notificationAiContent)
       })
       reminderFeedback.value = '准时提醒权限已开启，所有每日提醒已按当前时间重新安排。'
       return true
@@ -84,12 +84,6 @@ export function useReminderSettings() {
       const personalization = await refreshPersonalizedReminderContent({
         settings: settingsStore.notificationSettings,
         cache: settingsStore.notificationAiContent,
-        data: {
-          moodRecords: moodStore.moodRecords,
-          moodDefinitions: moodStore.moodDefinitions,
-          weightRecords: weightStore.weightRecords,
-          savedDebts: debtStore.savedDebts
-        },
         hasApiKey: !!settingsStore.aiApiKey?.trim()
       })
       settingsStore.notificationAiContent = personalization.cache
@@ -112,9 +106,9 @@ export function useReminderSettings() {
 
       if (result.scheduled === 0) appToast('所有通知提醒已关闭')
       else if (personalization.errors.length) {
-        appAlert(`已安排 ${result.scheduled} 项每日提醒。部分 AI 文案生成失败，已使用默认关怀文案；请检查 API Key 和网络。`)
+        appAlert(`已安排 ${result.scheduled} 项每日提醒。部分 AI 提醒未取得当前角色授权或生成失败，已使用默认文案；可检查角色绑定、读取权限、API Key 和网络。`)
       } else if (personalization.generated > 0) {
-        appToast(`已安排 ${result.scheduled} 项提醒，生成 ${personalization.generated} 条 AI 文案`, { tone: 'success', duration: 3200 })
+        appToast(`已安排 ${result.scheduled} 项提醒，生成 ${personalization.generated} 条角色风格提醒`, { tone: 'success', duration: 3200 })
       } else {
         appToast(`已保存并安排 ${result.scheduled} 项每日提醒`, { tone: 'success' })
       }
@@ -167,7 +161,7 @@ export function useReminderSettings() {
     sendReminderTestNotification,
     syncReminderNotifications,
     refreshPersonalizedReminderContent,
-    getPersonalizedReminderBodies,
+    getPersonalizedReminderBodies: getRoleBoundReminderBodies,
     appAlert,
     appConfirm,
     appToast,

@@ -22,7 +22,7 @@ import { Share } from '@capacitor/share'
 import CryptoJS from 'crypto-js'
 import { encryptPassphraseAes, decryptPassphraseAes } from '../../shared/crypto/passphraseAes.js'
 import { syncReminderNotifications } from '../../services/notificationService'
-import { getPersonalizedReminderBodies } from '../../services/reminderSchedule'
+import { getRoleBoundReminderBodies } from '../../services/reminderSchedule'
 import { beginNativeActivityGuard } from '../../services/nativeActivityGuard'
 import { buildFullBackupSnapshot } from '../../services/fullBackup'
 import { prepareKanataFullRestore, buildKanataChatBackupSnapshot as buildChatBackupSnapshot, readKanataChatBackupSnapshot as normalizeChatBackupSnapshot } from '../../features/chat/backup/kanataBackup.js'
@@ -108,7 +108,7 @@ export function useBackupSettings() {
       drainApplicationStores: drainLoadedApplicationStores,
       synchronize: async () => {
         await syncReminderNotifications(settingsStore.notificationSettings, {
-          personalizedBodies: getPersonalizedReminderBodies(settingsStore.notificationAiContent)
+          personalizedBodies: getRoleBoundReminderBodies(settingsStore.notificationAiContent)
         })
         await todoStore.syncReminders()
         await syncScheduleNotifications(scheduleStore.snapshot)
@@ -555,7 +555,7 @@ export function useBackupSettings() {
     Share,
     CryptoJS,
     syncReminderNotifications,
-    getPersonalizedReminderBodies,
+    getPersonalizedReminderBodies: getRoleBoundReminderBodies,
     beginNativeActivityGuard,
     buildFullBackupSnapshot,
     getFullBackupCounts,

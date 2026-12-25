@@ -2170,3 +2170,51 @@ test('P7 contact notification admission and failure are independent of committed
   assert.equal(generations,5)
   assert.equal(db.prepare("SELECT count(*) AS n FROM background_tasks WHERE kind='proactive' AND state='succeeded'").get().n,5)
 })
+
+test('P7 role-bound SQLite daily reminder uses exact current grant and a fixed safe phrase without life records',async t=>{
+  const {createKanataSqliteLifeCompanion}=await import('../src/application/kanataSqliteLifeCompanion.js')
+  const {domains,scope,db}=await setup(t)
+  const {worldId,instanceId}=scope
+  let calls=0,reads=0
+  const auth={sessionRevision:1,isLocked:false}
+  const candidate={withDomains:async(opts,fn)=>{opts.assertOwner?.();return fn(domains)},isAvailable:()=>true}
+  const companion=createKanataSqliteLifeCompanion({candidate,auth,readers:{mood:async()=>{reads++;throw Error('life records must not be read')}},
+    completion:async options=>{
+      calls++;assert.equal(options.messages.length,2);assert.equal(options.maxTokens,16)
+      const attempt={id:'role-reminder-usage-'+calls,model:'deepseek-v4-flash',officialProvider:true,startedAt:1000,finishedAt:null,status:'pending',transport:'json',errorCode:'',finishReason:'',usage:null,estimatedInputTokens:100,estimatedOutputTokens:0}
+      await options.onAttempt(attempt)
+      await options.onAttempt({...attempt,status:'succeeded',finishedAt:2000,finishReason:'stop',usage:{promptTokens:100,completionTokens:1,cacheHitTokens:0}})
+      return {content:'2'}
+    }})
+  t.after(()=>companion.dispose())
+  const initial=await companion.request('mood','提醒',{mode:'reminder-probe'})
+  assert.notEqual(initial.status,'ready')
+  const cur=await domains.roleBindings.read()
+  await domains.roleBindings.set('mood',{worldId,instanceId},cur.revision)
+  const g=await domains.autonomy.getGrant(worldId,instanceId,'mood')
+  await domains.autonomy.setGrant(worldId,instanceId,'mood',g?.revision??null,{read:true,remember:true,share:false})
+  const probe=await companion.request('mood','提醒',{mode:'reminder-probe'})
+  assert.equal(probe.status,'ready');assert.equal(calls,0);assert.match(probe.bindingFingerprint,/^[a-f0-9]{64}$/)
+  const before=db.prepare('SELECT count(*) AS n FROM memories').get().n
+  const usageBefore=(await domains.usage.aggregateRecorded()).total.count
+  const result=await companion.request('mood','普通提醒',{mode:'reminder-generate',expectedFingerprint:probe.bindingFingerprint})
+  assert.equal(result.text,'今天辛苦了，记得照顾自己的心情。')
+  assert.equal(reads,0);assert.equal(calls,1)
+  assert.equal((await domains.usage.aggregateRecorded()).total.count,usageBefore+1)
+  const event=db.prepare('SELECT world_id,instance_id,purpose,status FROM usage_events WHERE id=?').get('role-reminder-usage-1')
+  assert.equal(event.world_id,worldId);assert.equal(event.instance_id,instanceId);assert.equal(event.purpose,'life');assert.equal(event.status,'succeeded')
+  assert.equal(db.prepare('SELECT count(*) AS n FROM memories').get().n,before)
+  const live=await domains.autonomy.getGrant(worldId,instanceId,'mood')
+  await domains.autonomy.setGrant(worldId,instanceId,'mood',live.revision,{read:false,remember:false,share:false})
+  assert.equal((await companion.request('mood','提醒',{mode:'reminder-generate',expectedFingerprint:probe.bindingFingerprint})).status,'permission-required')
+  assert.equal(calls,1)
+  const denied=await domains.autonomy.getGrant(worldId,instanceId,'mood')
+  await domains.autonomy.setGrant(worldId,instanceId,'mood',denied.revision,{read:true,remember:false,share:false})
+  const newProbe=await companion.request('mood','普通提醒',{mode:'reminder-probe'})
+  const r1=await domains.roleBindings.read()
+  await domains.roleBindings.set('mood',null,r1.revision)
+  const r2=await domains.roleBindings.read()
+  await domains.roleBindings.set('mood',{worldId,instanceId},r2.revision)
+  await assert.rejects(companion.request('mood','普通提醒',{mode:'reminder-generate',expectedFingerprint:newProbe.bindingFingerprint}),/LIFE_PERMISSION_REVISED/)
+  assert.equal(calls,1)
+})

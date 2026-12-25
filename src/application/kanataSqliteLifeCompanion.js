@@ -6,6 +6,7 @@ import { createKanataBudgetSelection } from '../features/chat/domain/kanataBudge
 import { canUseKanataLifeSources, kanataMemoryRanker } from '../features/chat/experience/kanataKnowledge.js'
 import { estimateKanataContextTokens } from '../features/chat/lorebook/kanataLorebook.js'
 import { readKanataRoleLore } from '../features/chat/lorebook/kanataRoleLore.js'
+import { makeRoleReminderPlan, requireRoleReminder } from './kanataRoleReminder.js'
 import { completeChat } from './aiClient.js'
 import { collectKanataLifeContext, createKanataLifeReaders } from './kanataLifeContext.js'
 
@@ -86,7 +87,7 @@ export function createKanataSqliteLifeCompanion({
     return { actors, verified, relations, lorebook, memories }
   }
 
-  /** @param {LifeModule} moduleId @param {string} task @param {{allowPrompt?:boolean}} [options] */
+  /** @param {LifeModule} moduleId @param {string} task @param {import('./kanataRoleReminder.js').LifeRequestOptions} [options] */
   const request = async (moduleId, task, options = {}) => {
     if (disposed || controller) throw fail('LIFE_REQUEST_UNAVAILABLE')
     if (!isAvailable()) return { status: /** @type {const} */ ('requires-unlock'), text: '' }
@@ -106,6 +107,48 @@ export function createKanataSqliteLifeCompanion({
         || generation !== ownGeneration || owned.signal.aborted) throw fail('KANATA_SESSION_EXPIRED')
     }
     try {
+      if(options.mode){
+        /** @param {Domains} domains */
+        const readPlan=async domains=>{
+          const bindingRevision=(await domains.roleBindings.read()).revision
+          const resolved=await domains.roleBindings.resolve(moduleId)
+          if(resolved.status!=='ready'||!resolved.binding)return {status:resolved.status}
+          const {worldId,instanceId}=resolved.binding
+          const grant=await domains.autonomy.getGrant(worldId,instanceId,moduleId)
+          if(!grant?.read)return {status:/** @type {const} */('permission-required')}
+          const conversationId=await domains.autonomy.actorPrivateConversation(worldId,instanceId)
+          if(!conversationId)throw fail('LIFE_CONVERSATION_UNAVAILABLE')
+          const world=await domains.worlds.get(worldId)
+          const conv=await domains.conversations.get({worldId,conversationId})
+          const actors=await domains.characters.promptActor(worldId,instanceId,false)
+          const actor=actors.instances.find(i=>i.id===instanceId)
+          if(!world||world.world.archived||!conv||!actor)throw fail('LIFE_CONVERSATION_UNAVAILABLE')
+          if((await domains.roleBindings.read()).revision!==bindingRevision)throw fail('LIFE_PERMISSION_REVISED')
+          return {status:/** @type {const} */('ready'),worldId,instanceId,conversationId,plan:makeRoleReminderPlan(moduleId,resolved.binding,grant,actor,resolveKanataCharacter(actors,instanceId),conv,world.identity.id,bindingRevision)}
+        }
+        const pre=await candidate.withDomains({assertOwner:assert},readPlan)
+        assert()
+        if(pre.status!=='ready'||!pre.plan)return {status:pre.status,text:''}
+        if(options.mode==='reminder-probe')return {status:/** @type {const} */('ready'),text:'',bindingFingerprint:pre.plan.fingerprint,sessionRevision:ownerSession}
+        if(options.mode!=='reminder-generate'||options.expectedFingerprint!==pre.plan.fingerprint)throw fail('LIFE_PERMISSION_REVISED')
+        /** @param {Domains} domains */
+        const check=async domains=>{
+          const latest=await readPlan(domains)
+          if(latest.status!=='ready'||latest.plan?.fingerprint!==pre.plan.fingerprint)throw fail('LIFE_PERMISSION_REVISED')
+          assert()
+        }
+        const turnId='reminder-'+idFactory()
+        const response=await completion({messages:pre.plan.messages,stream:false,maxTokens:16,signal:owned.signal,async onAttempt(attempt){
+          assert()
+          await candidate.withDomains({assertOwner:assert},async domains=>{
+            if(attempt.status==='pending')await check(domains)
+            await domains.usage.record({...attempt,worldId:pre.worldId,conversationId:pre.conversationId,instanceId:pre.instanceId,turnId,purpose:'life'})
+          })
+          assert()
+        }})
+        await candidate.withDomains({assertOwner:assert},check);assert()
+        return {status:/** @type {const} */('succeeded'),text:requireRoleReminder(moduleId,response.content),bindingFingerprint:pre.plan.fingerprint,sessionRevision:ownerSession}
+      }
       const pre = await candidate.withDomains({ assertOwner: assert }, async domains => {
         const resolved = await domains.roleBindings.resolve(moduleId)
         if (resolved.status !== 'ready' || !resolved.binding) return { status: resolved.status }

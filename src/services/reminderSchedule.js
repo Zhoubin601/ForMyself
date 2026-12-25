@@ -1,3 +1,5 @@
+import {isSafeRoleReminder} from './kanataRoleReminderTemplates.js'
+
 export const REMINDER_DEFINITIONS = {
   mood: {
     id: 2101,
@@ -51,6 +53,16 @@ export function getPersonalizedReminderBodies(cache = {}) {
   return Object.fromEntries(Object.entries(normalized)
     .filter(([, item]) => item.body)
     .map(([key, item]) => [key, item.body]))
+}
+
+// A persisted selection is safe for the lock screen but does not itself
+// prove current role authority. Use only fixed choices in passive resync.
+export function getRoleBoundReminderBodies(cache = {}) {
+  const normalized = normalizeNotificationAiCache(cache)
+  return Object.fromEntries(Object.entries(normalized)
+    .filter(([key,item]) => /^p7-role-v1:\d{4}-\d{2}-\d{2}:[a-f0-9]{64}$/.test(item.fingerprint)
+      && isSafeRoleReminder(key,item.body))
+    .map(([key,item]) => [key,item.body]))
 }
 
 export function normalizeReminderTime(value, fallback = '20:00') {

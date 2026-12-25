@@ -186,11 +186,11 @@ export function createKanataP7SqliteChatStore({
             lifeConsumers.add(close)
             return Object.freeze({
               /** @type {typeof inner.request} */
-              request: async (moduleId, task) => {
+              request: async (moduleId, task, options = {}) => {
                 if (closed || !valid()) throw failure('KANATA_SQLITE_SESSION_CHANGED')
                 // The route owner authenticates first. A stale consumer may
                 // never independently prompt or adopt another session.
-                const result = await inner.request(moduleId, task, { allowPrompt: false })
+                const result = await inner.request(moduleId, task, options.mode ? { allowPrompt: false, mode: options.mode, expectedFingerprint: options.expectedFingerprint } : { allowPrompt: false })
                 if (closed || !valid()) throw failure('KANATA_SQLITE_SESSION_CHANGED')
                 return result
               },

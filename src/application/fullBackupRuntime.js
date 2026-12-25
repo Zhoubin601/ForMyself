@@ -18,7 +18,7 @@ import {
 } from '../features/chat/backup/kanataBackup.js'
 import { assertKanataData } from '../features/chat/domain/kanataValidation.js'
 import { syncReminderNotifications } from '../services/notificationService.js'
-import { getPersonalizedReminderBodies } from '../services/reminderSchedule.js'
+import { getRoleBoundReminderBodies } from '../services/reminderSchedule.js'
 import { syncScheduleNotifications } from '../features/schedule/scheduleNotificationService.js'
 
 /** Product composition root. Old full backups are filtered into a canonical nonchat operation,
@@ -58,7 +58,7 @@ export function createFullBackupRuntime() {
   }
   const synchronize = async () => {
     await syncReminderNotifications(settingsStore.notificationSettings, {
-      personalizedBodies: getPersonalizedReminderBodies(settingsStore.notificationAiContent)
+      personalizedBodies: getRoleBoundReminderBodies(settingsStore.notificationAiContent)
     })
     await todoStore.syncReminders()
     await syncScheduleNotifications(scheduleStore.snapshot)

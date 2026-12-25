@@ -9,6 +9,7 @@ import {createKanataLifeReaders,collectKanataLifeContext} from './kanataLifeCont
 import {resolveKanataRoleBinding,canUseKanataLifeSources} from '../features/chat/experience/kanataKnowledge.js'
 import {saveKanataMemory} from '../features/chat/experience/kanataMemory.js'
 import {buildKanataConversationContext,recordKanataAttempt} from '../features/chat/domain/kanataConversation.js'
+import {makeRoleReminderPlan,requireRoleReminder} from './kanataRoleReminder.js'
 import {resolveKanataCharacter} from '../features/chat/domain/kanataManagementCore.js'
 /** @typedef {import('../features/chat/domain/kanataTypes').KanataData} Data */
 /** @typedef {import('../features/chat/domain/kanataTypes').LifeModule} Module */
@@ -29,7 +30,7 @@ export function createKanataLifeCompanion(adapters) {
   const cancel=()=>controller?.abort(),stop=watch(()=>auth.sessionRevision,()=>{cancel();adapters.onRelease?.()},{flush:'sync'})
   const assert=()=>{if(disposed||ownerRevision!==auth.sessionRevision||auth.isLocked||controller?.signal.aborted)throw fail('KANATA_SESSION_EXPIRED');if(restoreState.blocked||restoreState.busy)throw fail('RESTORE_RECOVERY_REQUIRED')}
   const assertLive=async()=>{assert();await adapters.assertAuthority?.();assert()}
-  /** @param {Module} moduleId @param {string} task @param {{allowPrompt?:boolean}} [options] */
+  /** @param {Module} moduleId @param {string} task @param {import('./kanataRoleReminder.js').LifeRequestOptions} [options] */
   const request=async(moduleId,task,options={})=>{
     if(disposed||controller)throw fail('LIFE_REQUEST_UNAVAILABLE')
     if(!options.allowPrompt&&(!access.authenticated||access.status.chat!=='ready'))return{status:/** @type {const} */('requires-unlock'),text:''}
@@ -50,6 +51,31 @@ export function createKanataLifeCompanion(adapters) {
         if(JSON.stringify(resolved)!==JSON.stringify(binding)||current.lifeGrants.find(g=>g.id===grant.id)?.revision!==grant.revision)throw fail('LIFE_PERMISSION_REVISED')
         const c=current.conversations.find(c=>c.worldId===chosen.worldId&&c.type==='private'&&c.participantIds.includes(chosen.instanceId))
         if(!c)throw fail('LIFE_CONVERSATION_UNAVAILABLE')
+        if(options.mode){
+          /** @param {Data} live */
+          const readPlan=live=>{
+            const resolvedNow=resolveKanataRoleBinding(live,moduleId)
+            const grantNow=live.lifeGrants.find(g=>g.id===grant.id)
+            const actor=live.instances.find(i=>i.id===chosen.instanceId)
+            const conversation=live.conversations.find(item=>item.id===c.id)
+            const identity=live.identities.find(item=>item.worldId===chosen.worldId)
+            if(resolvedNow.status!=='ready'||JSON.stringify(resolvedNow)!==JSON.stringify(binding)||!grantNow?.read||!actor||!conversation||!identity)throw fail('LIFE_PERMISSION_REVISED')
+            return makeRoleReminderPlan(moduleId,chosen,grantNow,actor,resolveKanataCharacter(live,actor.id),conversation,identity.id,live.roleBindings?.revision??0)
+          }
+          const plan=readPlan(current)
+          if(options.mode==='reminder-probe')return {status:/** @type {const} */('ready'),text:'',bindingFingerprint:plan.fingerprint,sessionRevision:ownerRevision}
+          if(options.mode!=='reminder-generate'||options.expectedFingerprint!==plan.fingerprint)throw fail('LIFE_PERMISSION_REVISED')
+          /** @param {Data} draft */
+          const check=draft=>{if(readPlan(draft).fingerprint!==plan.fingerprint)throw fail('LIFE_PERMISSION_REVISED')}
+          const turnId='reminder-'+crypto.randomUUID()
+          await assertLive();check(/** @type {Data} */(store.snapshot))
+          const response=await completion({messages:plan.messages,stream:false,maxTokens:16,signal:owned.signal,onAttempt:async attempt=>{
+            await assertLive()
+            await store.update(draft=>{assert();if(attempt.status==='pending')check(draft);Object.assign(draft,recordKanataAttempt(draft,{...attempt,worldId:chosen.worldId,conversationId:c.id,instanceId:chosen.instanceId,turnId,purpose:'life'}))})
+          }})
+          await assertLive();check(/** @type {Data} */(store.snapshot))
+          return {status:/** @type {const} */('succeeded'),text:requireRoleReminder(moduleId,response.content),bindingFingerprint:plan.fingerprint,sessionRevision:ownerRevision}
+        }
         const scope={worldId:chosen.worldId,instanceId:chosen.instanceId,group:false,moduleId}
         /** @param {Data} value */
         const grantSnapshot=value=>JSON.stringify(value.lifeGrants.filter(g=>g.worldId===chosen.worldId&&g.instanceId===chosen.instanceId)

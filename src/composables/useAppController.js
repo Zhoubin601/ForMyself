@@ -25,7 +25,7 @@ import {
   isNativeActivityGuardActive
 } from '../services/nativeActivityGuard'
 import { syncReminderNotifications } from '../services/notificationService'
-import { getPersonalizedReminderBodies } from '../services/reminderSchedule'
+import { getRoleBoundReminderBodies } from '../services/reminderSchedule'
 import { refreshPersonalizedReminderContent } from '../services/notificationPersonalizer'
 import { getRouteFromAppUrl } from '../services/appDeepLink'
 import { refreshHomeWidget } from '../services/homeWidget'
@@ -128,7 +128,7 @@ export function useAppController() {
   let todoClockCleanup = () => {}
 
   const resyncStoredReminders = () => syncReminderNotifications(settingsStore.notificationSettings, {
-    personalizedBodies: getPersonalizedReminderBodies(settingsStore.notificationAiContent)
+    personalizedBodies: getRoleBoundReminderBodies(settingsStore.notificationAiContent)
   })
 
   const refreshReminderPersonalization = async (force = false) => {
@@ -136,12 +136,6 @@ export function useAppController() {
     const result = await refreshPersonalizedReminderContent({
       settings: settingsStore.notificationSettings,
       cache: settingsStore.notificationAiContent,
-      data: {
-        moodRecords: moodStore.moodRecords,
-        moodDefinitions: moodStore.moodDefinitions,
-        weightRecords: weightStore.weightRecords,
-        savedDebts: debtStore.savedDebts
-      },
       hasApiKey: !!settingsStore.aiApiKey?.trim(),
       force
     })

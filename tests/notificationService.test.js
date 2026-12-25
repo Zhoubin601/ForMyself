@@ -122,3 +122,14 @@ test('精确闹钟已开启或非 Android 平台时不会重复打开设置', as
   assert.deepEqual(webResult, { exactAlarm: 'not_applicable', settingsOpened: false })
   assert.equal(plugin.calls.includes('changeExactNotificationSetting'), false)
 })
+
+test('system scheduling rejects arbitrary cached/provider text at the final notification boundary', async () => {
+  const plugin = createNotificationPlugin()
+  await syncReminderNotifications({mood:{enabled:true,useAI:true},weight:{enabled:true,useAI:true}}, {
+    personalizedBodies:{mood:'PRIVATE DIARY',weight:'按自己的节奏，坚持记录就好。'},
+    notificationPlugin:plugin,platform:'android'
+  })
+  const scheduled=plugin.calls.find(item=>Array.isArray(item)&&item[0]==='schedule')[1]
+  assert.equal(scheduled.find(item=>item.extra.reminderType==='mood').body,'给今天留下一点真实的感受吧。')
+  assert.equal(scheduled.find(item=>item.extra.reminderType==='weight').body,'按自己的节奏，坚持记录就好。')
+})

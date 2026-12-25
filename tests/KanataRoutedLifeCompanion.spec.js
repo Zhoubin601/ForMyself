@@ -152,3 +152,34 @@ describe('P7 life consumer actual protected routing',()=>{
     }finally{routed.dispose();m.dispose()}
   })
 })
+
+describe('bound reminder in real legacy route',()=>{
+  it('selects a fixed template without reading life records or writing memory, and rejects revoked grants',async()=>{
+    const m=await experienceFixture()
+    try{
+      await m.runtime.setBinding('global',m.binding);await m.grant('mood',{read:true,remember:true,share:false})
+      const probe=await m.life.request('mood','普通提醒',{mode:'reminder-probe'})
+      expect(probe.status).toBe('ready')
+      expect(m.completion).not.toHaveBeenCalled()
+      const original=m.completion.getMockImplementation()
+      m.completion.mockImplementation(async options=>({...await original(options),content:'2'}))
+      const result=await m.life.request('mood','普通提醒',{mode:'reminder-generate',expectedFingerprint:probe.bindingFingerprint})
+      expect(result.status).toBe('succeeded')
+      expect(result.text).toBe('今天辛苦了，记得照顾自己的心情。')
+      expect(m.readers.mood).not.toHaveBeenCalled()
+      expect(m.completion.mock.calls[0][0].messages).toHaveLength(2)
+      expect(JSON.stringify(m.completion.mock.calls[0][0].messages)).not.toContain('synthetic-diary')
+      expect(m.disk().memories).toHaveLength(0)
+      expect(m.disk().usageEvents).toHaveLength(1)
+      await m.grant('mood',{read:false,remember:false,share:false})
+      expect((await m.life.request('mood','普通提醒',{mode:'reminder-probe'})).status).toBe('permission-required')
+      expect(m.completion).toHaveBeenCalledTimes(1)
+      await m.grant('mood',{read:true,remember:false,share:false})
+      const newProbe=await m.life.request('mood','普通提醒',{mode:'reminder-probe'})
+      await m.runtime.setBinding('mood',null)
+      await m.runtime.setBinding('mood','inherit')
+      await expect(m.life.request('mood','普通提醒',{mode:'reminder-generate',expectedFingerprint:newProbe.bindingFingerprint})).rejects.toThrow('LIFE_PERMISSION_REVISED')
+      expect(m.completion).toHaveBeenCalledTimes(1)
+    }finally{m.dispose()}
+  })
+})

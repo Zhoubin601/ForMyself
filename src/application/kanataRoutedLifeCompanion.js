@@ -10,8 +10,8 @@ import {confirmLegacyMigrationStorage} from './kanataP7ProtectedChatRuntime.js'
 import {restoreState} from '../platform/storage/restoreState.js'
 
 /** @typedef {import('../features/chat/domain/kanataTypes').LifeModule} Module */
-/** @typedef {{status:string,text:string,speakerName?:string,sessionRevision?:number}} LifeReply */
-/** @typedef {{request:(module:Module,task:string,options?:{allowPrompt?:boolean})=>Promise<LifeReply>,cancel:()=>void,isCurrent:(revision:number)=>boolean,dispose:()=>void}} Consumer */
+/** @typedef {{status:string,text:string,speakerName?:string,sessionRevision?:number,bindingFingerprint?:string}} LifeReply */
+/** @typedef {{request:(module:Module,task:string,options?:import('./kanataRoleReminder.js').LifeRequestOptions)=>Promise<LifeReply>,cancel:()=>void,isCurrent:(revision:number)=>boolean,dispose:()=>void}} Consumer */
 /** @typedef {{store:object,binding:object|null,token:number,revision:number,runtime:Consumer}} Bound */
 
 const createLegacy=async (/** @type {Parameters<typeof import('./kanataLifeCompanion.js').createKanataLifeCompanion>[0]} */ options)=>
@@ -44,7 +44,7 @@ export function createRoutedKanataLifeCompanion({
   const stop=watch(()=>[auth.sessionRevision,auth.isLocked,access.authenticated,access.status.chat,restoreState.blocked,restoreState.busy],
     ()=>{if(bound&&(!usable()||auth.sessionRevision!==bound.revision))release()},{flush:'sync'})
 
-  /** @param {Module} moduleId @param {string} task @param {{allowPrompt?:boolean}} [options] */
+  /** @param {Module} moduleId @param {string} task @param {import('./kanataRoleReminder.js').LifeRequestOptions} [options] */
   const request=async(moduleId,task,options={})=>{
     if(disposed||busy)throw fail()
     // A request re-verifies the exact route even when a prior consumer was
@@ -91,7 +91,7 @@ export function createRoutedKanataLifeCompanion({
       bound={store,binding,token,revision,runtime}
       // The only authentication dialogue was the explicit ensureModule
       // above. A life consumer cannot acquire another route/session on retry.
-      const result=await runtime.request(moduleId,task,{allowPrompt:false})
+      const result=await runtime.request(moduleId,task,options.mode?{allowPrompt:false,mode:options.mode,expectedFingerprint:options.expectedFingerprint}:{allowPrompt:false})
       await assertAuthority()
       if(bound?.runtime!==runtime)throw fail()
       return result
