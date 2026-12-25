@@ -35,6 +35,10 @@ final class KanataP7OrdinaryRotationCeremonyHost implements DefaultLifecycleObse
     private long sqliteEpoch, writerEpoch;
     private String head, stage, action;
     private boolean initial;
+    // Fixed stage labels only; never report credentials, file names or payloads.
+    private static void trace(String stage){
+        if(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL)android.util.Log.i("P7RotationCeremony",stage);
+    }
 
     private KanataP7OrdinaryRotationCeremonyHost(MainActivity activity, Context assets,
             KanataP7OrdinaryNativeReadHost retiringChat, KanataP7OrdinaryRotationCeremonyHost retiringRotation,KanataP7OrdinaryVaultEditorHost retiringVault) {
@@ -59,6 +63,7 @@ final class KanataP7OrdinaryRotationCeremonyHost implements DefaultLifecycleObse
     }
 
     private void preflight(){
+        trace("PREFLIGHT_BEGIN");
         try{
             var chat=retiringChat;retiringChat=null;
             var rotation=retiringRotation;retiringRotation=null;
@@ -84,6 +89,7 @@ final class KanataP7OrdinaryRotationCeremonyHost implements DefaultLifecycleObse
             KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
             KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
             KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+            trace("PREFLIGHT_READY");
             main.post(()->{
                 if(!foreground()){finish(null);return;}
                 head=h;stage=staged;action=next;initial=fromInitial;sqliteEpoch=se;writerEpoch=we;
@@ -95,7 +101,7 @@ final class KanataP7OrdinaryRotationCeremonyHost implements DefaultLifecycleObse
                     default -> finish(null);
                 }
             });
-        }catch(Exception|LinkageError refused){main.post(()->finish(null));}
+        }catch(Exception|LinkageError refused){trace("PREFLIGHT_REFUSED");main.post(()->finish(null));}
     }
 
     private boolean foreground(){
@@ -118,7 +124,8 @@ final class KanataP7OrdinaryRotationCeremonyHost implements DefaultLifecycleObse
             ask("输入新主密码",next->{
                 candidate=next.clone();
                 if(confirm)ask("再次输入新主密码",repeat->{
-                    if(!Arrays.equals(candidate,repeat)||Arrays.equals(old,candidate)){finish(null);return;}
+                    if(!Arrays.equals(candidate,repeat)||Arrays.equals(old,candidate)){trace("CONFIRMATION_REFUSED");finish(null);return;}
+                    trace("CONFIRMATION_ACCEPTED");
                     transfer(chosen);
                 });
                 else transfer(chosen);
@@ -153,6 +160,7 @@ final class KanataP7OrdinaryRotationCeremonyHost implements DefaultLifecycleObse
 
     private void execute(String chosen,char[] from,char[] to){
         String outcome=null;
+        trace("WORKER_BEGIN");
         try{
             if(!live.get())throw new IOException("P7_NATIVE_ROTATION_REVOKED");
             if("STAGE".equals(chosen)){
@@ -160,6 +168,7 @@ final class KanataP7OrdinaryRotationCeremonyHost implements DefaultLifecycleObse
                         sqliteEpoch,writerEpoch,live::get,initial,head);
                 if(staged==null||!staged.matches("[a-f0-9]{64}"))throw new IOException("P7_NATIVE_ROTATION_STATE");
                 outcome="STAGED";
+                trace("STAGE_COMMITTED");
             }else{
                 var phase=switch(chosen){
                     case "PREPARE" -> KanataDurableTxControl.FreshRotationPhase.PREPARE;
@@ -181,6 +190,7 @@ final class KanataP7OrdinaryRotationCeremonyHost implements DefaultLifecycleObse
                 };
             }
         }catch(Exception|LinkageError refused){
+            trace("WORKER_REFUSED");
             // A durable phase may already exist; next explicit probe observes it.
             // No automatic retry, inverse choice, writer admission or secret output.
         }finally{
@@ -192,6 +202,7 @@ final class KanataP7OrdinaryRotationCeremonyHost implements DefaultLifecycleObse
 
     private void finish(String outcome){
         if(!live.compareAndSet(true,false))return;
+        trace(outcome==null?"FINISH_UNCONFIRMED":"FINISH_CONFIRMED");
         wipe(old);wipe(candidate);old=null;candidate=null;
         activity.getLifecycle().removeObserver(this);
         if(dialog!=null){dialog.dismiss();dialog=null;}

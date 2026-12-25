@@ -489,7 +489,18 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 case "FINALIZE" -> "改密后的原生会话";
                 default -> throw new AssertionError(phase);
             };
-            waitDom(ui,"Array.from(document.querySelectorAll('[role=status]')).some(el=>el.textContent.includes("+JSONObject.quote(expectedText)+"))");
+            try{waitDom(ui,"Array.from(document.querySelectorAll('[role=status]')).some(el=>el.textContent.includes("+JSONObject.quote(expectedText)+"))");}
+            catch(AssertionError timeout){
+                // Preserve the failure, but distinguish a durable stage from
+                // an unperformed write or an asynchronous UI re-probe.
+                var observed=KanataDurableTxControl.probe(context,root,null,null);
+                var evidence=new android.os.Bundle();
+                evidence.putString("ordinaryRotationFailureReason",observed.reasonCode);
+                evidence.putString("ordinaryRotationFailureSameHead",String.valueOf(observed.headRecord!=null&&before.headRecord.recordDigest.equals(observed.headRecord.recordDigest)));
+                evidence.putString("ordinaryRotationFailureSameDb",String.valueOf(originalHash.equals(KanataDurableTxControl.sha256FileHex(originalFile))));
+                evidence.putString("ordinaryRotationFailureUi",eval(ui,"(()=>{const e=document.querySelector('[data-test=p7-native-rotation]');return {present:!!e,enabled:!!e&&!e.disabled,checking:document.body.innerText.includes('正在确认本地数据库'),refused:document.body.innerText.includes('本地数据库暂不可用')}})()"));
+                instr.sendStatus(0,evidence);throw timeout;
+            }
             assertEquals("true",eval(ui,"document.querySelector('input[type=password]')===null"));
         }
         var after=KanataDurableTxControl.probe(context,root,null,null);assertRotatedOrigin(root,true);

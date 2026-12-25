@@ -232,6 +232,9 @@ async function importNativeCard() {
   revokeNative()
   try {
     await revocation
+    // A view can be disposed or lose foreground while the previous native
+    // chat lease is draining. Do not start a picker for an abandoned click.
+    if(disposed||!foreground.value||!cardImportBusy.value)return
     const reply=await portableSettings.importCard({})
     if(!disposed)cardImportStatus.value=reply&&Object.keys(reply).length===1&&reply.state==='IMPORTED'
       ? '角色卡已导入，请重新解锁后查看全局角色库。' : '导入结果未确认，请核对角色库。'

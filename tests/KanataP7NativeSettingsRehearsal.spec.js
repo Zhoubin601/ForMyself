@@ -4,7 +4,7 @@ import NativeView from '../src/features/chat/KanataP7NativeChatRehearsalView.vue
 
 const mocked = vi.hoisted(() => ({
   chat: { probe: vi.fn(), adopt: vi.fn(), execute: vi.fn(), revoke: vi.fn(), restoreRecovery: vi.fn() },
-  portable: { probe: vi.fn(), createBackup: vi.fn(), prepareRestore: vi.fn() },
+  portable: { probe: vi.fn(), createBackup: vi.fn(), prepareRestore: vi.fn(), importCard:vi.fn(), cancelCardImport:vi.fn() },
   app: { addListener: vi.fn(), getState: vi.fn() },
 }))
 vi.mock('@capacitor/core', () => ({
@@ -27,6 +27,7 @@ beforeEach(() => {
   mocked.chat.revoke.mockResolvedValue({})
   mocked.chat.adopt.mockResolvedValue({ state: 'READY', lease: 'native-only', revision: 1 })
   mocked.portable.probe.mockResolvedValue({ state: 'IMPORT_AVAILABLE' })
+  mocked.portable.cancelCardImport.mockResolvedValue({})
   mocked.app.addListener.mockResolvedValue({ remove: vi.fn(async () => {}) })
   mocked.app.getState.mockResolvedValue({ isActive: true })
 })
@@ -51,6 +52,39 @@ describe('native Settings rehearsal view', () => {
       expect(view.get(button('backup-status')).text()).toContain('读回验证成功')
       expect(mocked.portable.createBackup).toHaveBeenCalledTimes(1)
     } finally { view.unmount() }
+  })
+  it('uses one zero-argument card import, locks during picker and never retries after uncertain reply',async()=>{
+    const pending=deferred()
+    mocked.chat.probe.mockResolvedValue({state:'REHEARSAL_FRESH_READY'})
+    mocked.portable.importCard.mockReturnValue(pending.promise)
+    const view=mount(NativeView)
+    try{
+      await flushPromises()
+      await view.get(button('card-import')).trigger('click')
+      await flushPromises()
+      expect(mocked.portable.importCard).toHaveBeenCalledExactlyOnceWith({})
+      expect(view.find('input[type=password]').exists()).toBe(false)
+      event(false);event(true);await flushPromises()
+      expect(mocked.chat.adopt).not.toHaveBeenCalled()
+      expect(mocked.portable.importCard).toHaveBeenCalledTimes(1)
+      pending.resolve({state:'UNKNOWN'})
+      await flushPromises()
+      expect(view.get(button('card-import-status')).text()).toContain('未确认')
+      expect(mocked.portable.importCard).toHaveBeenCalledTimes(1)
+    }finally{view.unmount()}
+  })
+  it('does not start a native picker if the view is disposed while chat revoke is pending',async()=>{
+    const pending=deferred()
+    mocked.chat.probe.mockResolvedValue({state:'REHEARSAL_FRESH_READY'})
+    const view=mount(NativeView)
+    await flushPromises()
+    mocked.chat.revoke.mockReturnValueOnce(pending.promise)
+    await view.get(button('card-import')).trigger('click')
+    await flushPromises()
+    view.unmount()
+    pending.resolve({});await flushPromises()
+    expect(mocked.portable.importCard).not.toHaveBeenCalled()
+    expect(mocked.portable.cancelCardImport).toHaveBeenCalledExactlyOnceWith({})
   })
   it('handles prepared and decided restore through fresh native requests, not Web direction', async () => {
     let state = 'REHEARSAL_READY'

@@ -103,12 +103,29 @@ public final class KanataP7OrdinarySafCardTest {
             }
             final String cardId=card,versionId=version;
             long currentSe=KanataSqlitePlugin.getAdmissionBarrierEpoch(),currentWe=KanataDurableWriterCoordinator.getBarrierEpoch();
+            if(!cold){
+                // A card picker captured before the committed import cannot
+                // admit a different card into the now-changed DB image.
+                String changed=KanataDurableTxControl.sha256FileHex(file);
+                assertNotEquals(hash,changed);
+                byte[] other=new JSONObject().put("name","过期选择合成角色").toString().getBytes(StandardCharsets.UTF_8);
+                try(var stale=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,currentSe,currentWe,()->true)){
+                    assertNotNull(stale);
+                    var denied=assertThrows(java.io.IOException.class,()->stale.importCardRehearsal(
+                            new KanataP7NativeCardImportRehearsal.Request(other,"expired.json","application/json",before.headRecord.recordDigest,hash)));
+                    assertEquals("P7_CARD_PICKED_STORE_CHANGED",denied.getMessage());
+                }
+                assertEquals(changed,KanataDurableTxControl.sha256FileHex(file));
+            }
             try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,currentSe,currentWe,()->true)){
                 assertNotNull(session);
                 session.backup((db,guard)->{
                     try(var rows=db.rawQuery("SELECT c.id,c.current_version_id,v.id,v.revision,json_extract(v.imported_json,'$.sourceBase64') FROM character_cards c JOIN card_versions v ON v.card_id=c.id WHERE json_extract(v.imported_json,'$.sourceBase64')=?",new Object[]{encoded})){
                         assertTrue(rows.moveToFirst());assertEquals(cardId,rows.getString(0));assertEquals(versionId,rows.getString(1));
                         assertEquals(versionId,rows.getString(2));assertEquals(1L,rows.getLong(3));assertEquals(encoded,rows.getString(4));assertFalse(rows.moveToNext());
+                    }
+                    try(var row=db.rawQuery("SELECT count(*) FROM card_versions WHERE json_extract(definition_json,'$.name')='过期选择合成角色'",new Object[0])){
+                        assertTrue(row.moveToFirst());assertEquals(0L,row.getLong(0));assertFalse(row.moveToNext());
                     }
                     guard.check();return true;
                 });

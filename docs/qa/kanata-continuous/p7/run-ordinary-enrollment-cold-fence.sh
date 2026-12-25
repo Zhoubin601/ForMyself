@@ -31,7 +31,8 @@ run_case() {
     # or silently count the case. Only the disposable packages may be stopped.
     local status
     # Only the signed disposable group-reply tag, never arbitrary logcat or data.
-    local group_diag=false
+    local group_diag=false rotation_diag=false
+    case "$method" in ordinaryFreshInitialRotationNativeCeremony) rotation_diag=true;; esac
     case "$method" in ordinaryRepeatGroupProviderAndCold|ordinaryGroupBatchCold|ordinaryPartialGroupColdRefusesReplay) group_diag=true;; esac
     if timeout --kill-after=20s 10m adb shell am instrument -w -r -e class "$klass#$method" \
         -e p7DisposableOrdinaryEmulator true "$@" "$runner" | tr -d '\r' | tee "$log"; then
@@ -41,6 +42,7 @@ run_case() {
         if [[ "$group_diag" == true ]]; then
             adb logcat -d -v brief -s 'P7GroupReply:I' '*:S' | tr -d '\r' | tee "$log.group-stages.txt" || true
         fi
+        if [[ "$rotation_diag" == true ]]; then adb logcat -d -v brief -s 'P7RotationCeremony:I' '*:S' | tr -d '\r' | tee "$log.rotation-stages.txt" || true; fi
         printf 'P7_CI_CASE_TRANSPORT_FAILURE method=%s exit=%s\n' "$method" "$status" | tee -a "$log" >&2
         if [[ "$status" == 124 || "$status" == 137 ]]; then
             printf 'P7_CI_CASE_WATCHDOG method=%s\n' "$method" | tee -a "$log" >&2
@@ -52,6 +54,7 @@ run_case() {
     if [[ "$group_diag" == true ]]; then
         adb logcat -d -v brief -s 'P7GroupReply:I' '*:S' | tr -d '\r' | tee "$log.group-stages.txt" || true
     fi
+    if [[ "$rotation_diag" == true ]]; then adb logcat -d -v brief -s 'P7RotationCeremony:I' '*:S' | tr -d '\r' | tee "$log.rotation-stages.txt" || true; fi
     grep -Fxq 'OK (1 test)' "$log"
     grep -Fxq 'INSTRUMENTATION_CODE: -1' "$log"
     ! grep -Eq '^(FAILURES|INSTRUMENTATION_FAILED:|INSTRUMENTATION_ABORTED:)' "$log"
