@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
+import { mkdtemp,readFile,rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { runInNewContext } from 'node:vm'
 import { migrateKanataSchema } from '../src/features/chat/storage/sqlite/kanataSchemaMigrator.js'
 import { kanataSchemaAdapter } from '../src/features/chat/storage/sqlite/kanataSchemaAdapter.js'
 import { m2Fixture, m2FixtureCommands } from './helpers/kanataSqliteM2Fixture.js'
@@ -41,6 +47,45 @@ test('read-only group turn uses existing speaker selector and per-speaker contex
   assert.deepEqual(new Set(plan.speakers),new Set(chosen.map(x=>x.id)));assert.equal(plan.speakers.length,2)
   assert.ok(/^[a-f0-9]{64}$/.test(plan.fingerprint));assert.equal(Object.isFrozen(plan.speakers),true)
   assert.equal((await readKanataSqliteGroupReplyPlan(input)).fingerprint,plan.fingerprint)
+  // Execute the exact Android detached asset with its generated business catalog
+  // against the same real SQLite fixture. Native-like scope is the only input.
+  const dir=await mkdtemp(join(tmpdir(),'kanata-native-group-'));t.after(()=>rm(dir,{recursive:true,force:true}))
+  await promisify(execFile)(process.execPath,['scripts/build-kanata-native-reply-asset.mjs',dir])
+  await promisify(execFile)(process.execPath,['scripts/build-kanata-sqlite-catalog.mjs',dir])
+  const asset=await readFile(join(dir,'kanata-sqlite-native-reply.js'),'utf8')
+  const catalog=JSON.parse(await readFile(join(dir,'kanata-sqlite-catalog.json'),'utf8'))
+  const nativeScope={mode:'group-plan',...scope,sourceId:source.id,sourceRevision:1,conversationRevision:group.revision}
+  async function runAsset(pinned,cutAt=Infinity){
+    let queries=0
+    return new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error('detached plan timeout')),3000)
+      const bridge={invoke(raw){
+        const req=JSON.parse(raw)
+        const ok=value=>JSON.stringify({ok:true,value})
+        try{
+          if(req.op==='scope')return ok(pinned)
+          if(req.op==='current')return ok(null)
+          if(req.op==='query'){
+            if(++queries===cutAt)return '{"ok":false}'
+            const entry=catalog.statements[req.id]
+            assert.ok(entry&&entry.phase==='business'&&entry.mode==='query'&&entry.arity===req.args.length)
+            return ok(db.prepare(entry.sql).all(...req.args))
+          }
+          if(req.op==='finishGroupPlan'||req.op==='fail'){
+            clearTimeout(timer);resolve({req,queries});return ok(null)
+          }
+          throw Error('unexpected native operation '+req.op)
+        }catch(e){clearTimeout(timer);reject(e);return '{"ok":false}'}
+      }}
+      runInNewContext(asset,{window:{P7ReplyContextFixture:bridge},crypto:globalThis.crypto,TextEncoder,TextDecoder})
+    })
+  }
+  const detached=await runAsset(nativeScope)
+  assert.equal(detached.req.op,'finishGroupPlan');assert.deepEqual(detached.req.plan,JSON.parse(JSON.stringify(plan)))
+  assert.ok(detached.queries>0)
+  const stale=await runAsset({...nativeScope,sourceRevision:2});assert.equal(stale.req.op,'fail')
+  const revoked=await runAsset(nativeScope,3);assert.equal(revoked.req.op,'fail')
+
   for(const instanceId of plan.speakers){
     const context=await readKanataSqliteReplyContext({...input,instanceId,lifeReaders:{}})
     assert.ok(context.prompt.messages.some(m=>m.role==='user'&&m.content.includes('请发言')))

@@ -1302,7 +1302,28 @@ public final class KanataP7OrdinaryCapacitorChatTest {
             String oldRows=uiRowsWith(FRESH_UI_SOURCE);waitDom(ui,oldRows+".length===1");
             assertEquals(args.getString("p7FreshUiMessageId"),uiRowId(ui,oldRows+"[0]"));
             assertEquals("0",eval(ui,uiRowsWith(source)+".length"));
+            clickControl(ui,"p7-native-chat-lock");
+            waitDom(ui,"!"+control("p7-native-messages"));
         }
+        String beforePlan=KanataDurableTxControl.sha256FileHex(db);
+        KanataSqlitePlugin.closeAdmission();
+        long sqliteEpoch=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();
+        long writerEpoch=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();
+        KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] password=master.toCharArray();
+        KanataP7NativeReplyContextRehearsal.GroupProof groupProof;
+        try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,sqliteEpoch,writerEpoch,()->true)){
+            final String pinnedGroup=group,pinnedMessage=message;
+            groupProof=KanataP7NativeReplyContextRehearsal.readGroupPlan(context,assets,session,world,pinnedGroup,pinnedMessage);
+            assertTrue(groupProof.fingerprint().matches("[0-9a-f]{64}"));assertTrue(groupProof.queries()>0);
+            assertFalse(groupProof.speakers().isEmpty());assertTrue(groupProof.speakers().size()<=2);
+            assertThrows(Exception.class,()->KanataP7NativeReplyContextRehearsal.readGroupPlan(context,assets,session,previousWorld,pinnedGroup,pinnedMessage));
+            assertThrows(Exception.class,()->KanataP7NativeReplyContextRehearsal.readGroupPlan(context,assets,session,world,privateConv,args.getString("p7AttachMessage")));
+            assertThrows(Exception.class,()->KanataP7NativeReplyContextRehearsal.readGroupPlan(context,assets,session,world,pinnedGroup,args.getString("p7AttachMessage")));
+        }finally{java.util.Arrays.fill(password,'\0');}
+        assertEquals(beforePlan,KanataDurableTxControl.sha256FileHex(db));
         var after=KanataDurableTxControl.probe(context,root,null,null);
         assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
         assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",after.reasonCode);
@@ -1311,7 +1332,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         var marker=new android.os.Bundle();marker.putString("ordinaryGroupPid",String.valueOf(Process.myPid()));
         marker.putString("ordinaryGroupCold",String.valueOf(cold));marker.putString("ordinaryGroupWorld",world);
         marker.putString("ordinaryGroupConversation",group);marker.putString("ordinaryGroupMessage",message);
-        marker.putString("ordinaryGroupDb",hash);marker.putString("ordinaryGroupPrivateMessage",args.getString("p7AttachMessage"));
+        marker.putString("ordinaryGroupDb",hash);marker.putString("ordinaryGroupPlan",groupProof.fingerprint());marker.putString("ordinaryGroupPrivateMessage",args.getString("p7AttachMessage"));
         marker.putString("ordinaryGroupOldMessage",args.getString("p7FreshUiMessageId"));instr.sendStatus(0,marker);
     }
 
