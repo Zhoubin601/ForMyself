@@ -2043,3 +2043,25 @@ test('P7 detailed completion persists two transport attempts and a missing measu
   assert.equal(after.actualCount,before.actualCount+1);assert.equal(after.actualInput,before.actualInput+19);assert.equal(after.actualOutput,before.actualOutput+7)
   assert.equal(after.estimatedCount,before.estimatedCount+1)
 })
+
+test('P7 recorded usage aggregation never transfers 100k per-attempt rows across the SQLite bridge',async t=>{
+  const {db,domains,state,scope}=await setup(t)
+  const before=(await domains.usage.aggregateRecorded()).total
+  db.prepare(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<100000)
+    INSERT INTO usage_events(world_id,id,conversation_id,instance_id,turn_id,model,official_provider,started_at,finished_at,
+      transport,status,error_code,finish_reason,estimated_input_tokens,estimated_output_tokens,prompt_tokens,completion_tokens,cache_hit_tokens,purpose)
+    SELECT ?, 'p7-usage-bulk-'||n, ?, ?, 'p7-usage-bulk-turn',
+      CASE WHEN n%2=0 THEN 'deepseek-v4-flash' ELSE 'deepseek-v4-pro' END, 1,n,n+1,'json','succeeded','','stop',100,25,
+      CASE WHEN n%3=0 THEN NULL ELSE 90 END,CASE WHEN n%3=0 THEN NULL ELSE 20 END,
+      CASE WHEN n%3=0 THEN NULL WHEN n%4=0 THEN 15 ELSE NULL END,
+      CASE WHEN n%2=0 THEN 'life' ELSE 'chat' END FROM seq`).run(scope.worldId,scope.conversationId,scope.instanceId)
+  const rowCounts=[]
+  state.observeRows=(sql,n)=>{if(sql.includes('FROM scoped GROUP BY'))rowCounts.push(n)}
+  const start=performance.now()
+  const actual=(await domains.usage.aggregateRecorded()).total
+  t.diagnostic('Host synthetic 100k usage group read '+(performance.now()-start).toFixed(1)+' ms (not Android acceptance)')
+  assert.equal(actual.count,before.count+100000)
+  assert.equal(actual.estimatedCount,before.estimatedCount+33333)
+  assert.equal(actual.actualCount,before.actualCount+66667)
+  assert(rowCounts.length>0&&rowCounts.every(n=>n<=50)&&rowCounts.reduce((a,b)=>a+b,0)<40)
+})

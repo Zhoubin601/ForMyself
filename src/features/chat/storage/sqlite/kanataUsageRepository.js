@@ -66,7 +66,8 @@ export function createKanataUsageRepository(operation) {
         for(const row of rows){
           need(['pending','succeeded','failed'].includes(String(row.status))&&['flash','pro','unpriced'].includes(String(row.tier))
             &&(row.measured===0||row.measured===1)&&(row.cache_known===0||row.cache_known===1)
-            &&(row.cache_known===1?row.cache_hits!==null:row.cache_hits===null),'KANATA_USAGE_GROUP_INVALID')
+            &&safeInteger(row.count,1)&&safeInteger(row.input_count)&&safeInteger(row.output_count)
+            &&(row.cache_known===1?safeInteger(row.cache_hits):row.cache_hits===null),'KANATA_USAGE_GROUP_INVALID')
           totals.add({purpose:/** @type {import('../../domain/kanataUsage').UsagePurpose} */ (row.purpose),
             status:/** @type {'pending'|'succeeded'|'failed'} */ (row.status),tier:/** @type {'flash'|'pro'|'unpriced'} */ (row.tier),
             measured:row.measured===1,count:Number(row.count),input:Number(row.input_count),output:Number(row.output_count),
