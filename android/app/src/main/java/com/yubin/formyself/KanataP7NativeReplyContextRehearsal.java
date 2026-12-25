@@ -244,6 +244,21 @@ public final class KanataP7NativeReplyContextRehearsal {
         });
     }
 
+    // Only configured group send may use this query-only plan against the
+    // fresh source inside its owning write transaction. The detached asset
+    // remains noncommitting and native rejects every execute call. No
+    // provider, prompt or writer capability is exposed to the renderer.
+    static GroupProof timingGroupPlanPinned(Context host,Context assets,SQLiteDatabase db,JSONObject catalog,
+                                            KanataP7NativeTurnWrite.Guard guard,String world,String conversation,String source)throws Exception{
+        requireRehearsal(host,assets);
+        if(db==null||db.isReadOnly()||!db.inTransaction())throw refused();
+        var group=groupScope(db,guard,catalog,world,conversation,source,source,null);
+        String script;try(var in=host.getAssets().open("kanata-sqlite-native-reply.js")){script=new String(in.readAllBytes(),StandardCharsets.UTF_8);}
+        if(script.length()>MAX_REPLY_CHARS)throw refused();
+        var result=(GroupProof)runPinnedInternal(host,db,guard,catalog,null,script,null,false,null,group,null,true);
+        guard.check();return result;
+    }
+
     private static GroupScope groupScope(SQLiteDatabase db,KanataP7NativeTurnWrite.Guard guard,
                                          JSONObject catalog,String world,String conversation,String source,String expectedNewest,KanataP7NativeDeferredReply.Claim claim)throws Exception{
             var tx=KanataP7NativeTurnSqlTransaction.observe(db,catalog);
@@ -442,12 +457,19 @@ public final class KanataP7NativeReplyContextRehearsal {
     private static Object runPinnedInternal(Context host,SQLiteDatabase db,KanataP7NativeTurnWrite.Guard guard,
                                    JSONObject catalog,KanataP7NativePrivateReply.Plan plan,String script,
                                    String expectedFingerprint,boolean ui,String responseContent,GroupScope group,GroupRoleRequest role) throws Exception {
+        return runPinnedInternal(host,db,guard,catalog,plan,script,expectedFingerprint,ui,responseContent,group,role,false);
+    }
+    private static Object runPinnedInternal(Context host,SQLiteDatabase db,KanataP7NativeTurnWrite.Guard guard,
+                                   JSONObject catalog,KanataP7NativePrivateReply.Plan plan,String script,
+                                   String expectedFingerprint,boolean ui,String responseContent,GroupScope group,GroupRoleRequest role,
+                                   boolean timingOnly) throws Exception {
         boolean committing=expectedFingerprint!=null;
+        if(timingOnly&&(committing||group==null||role!=null||plan!=null||ui||responseContent!=null||db.isReadOnly()||!db.inTransaction()))throw refused();
         if(group!=null?(plan!=null||ui||(responseContent!=null&&role==null)):(plan==null||role!=null))throw refused();
         if(role!=null&&committing&&responseContent==null)throw refused();
         if(ui&&committing&&responseContent==null)throw refused();
-        if(committing ? db.isReadOnly()||!db.inTransaction() :
-                role!=null ? (db.isReadOnly()==db.inTransaction()) : !db.isReadOnly()||db.inTransaction())throw refused();
+        if(!timingOnly&&(committing ? db.isReadOnly()||!db.inTransaction() :
+                role!=null ? (db.isReadOnly()==db.inTransaction()) : !db.isReadOnly()||db.inTransaction()))throw refused();
         String seed=committing?java.util.UUID.randomUUID().toString():"";
         long createdAt=committing?(group!=null?System.currentTimeMillis():Math.max(System.currentTimeMillis(),plan.sourceCreatedAt()+1)):0L;
         var bridge=new Bridge();

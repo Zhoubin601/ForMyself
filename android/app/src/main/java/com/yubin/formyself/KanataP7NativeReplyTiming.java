@@ -7,7 +7,7 @@ import org.json.JSONObject;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
-/** Ordinary signed native private timing policy and exact activity observation.
+/** Ordinary signed native private and group timing policy and exact activity observation.
  * All writes use the existing scoped revision CAS. Only the new narrow world
  * read is added to the business catalog; no schema or portable format changes. */
 final class KanataP7NativeReplyTiming {
@@ -38,8 +38,7 @@ final class KanataP7NativeReplyTiming {
         @Override public String toString(){return "P7ReplyTiming[redacted]";}
     }
     // Same owner join and exact overview as group limits, preserving all
-    // unrelated fields. Group setting storage can be observed, but configured
-    // send is private-only until native group scheduling is implemented.
+    // unrelated fields for both private and group configured sends.
     static Settings read(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,String world,String conversation)throws Exception{
         need(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&db!=null&&db.isOpen()&&(db.isReadOnly()||db.inTransaction()));
         KanataP7NativeTurnWrite.context(KanataP7NativeTurnSqlTransaction.observe(db,catalog),guard,world,conversation);
@@ -95,26 +94,41 @@ final class KanataP7NativeReplyTiming {
         return new Slot((calendar.get(java.util.Calendar.DAY_OF_WEEK)+5)%7+1,
                 calendar.get(java.util.Calendar.HOUR_OF_DAY)*60+calendar.get(java.util.Calendar.MINUTE));
     }
+    private static String enabledZone(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,Settings settings)throws Exception{
+        if(!settings.enabled())return null;
+        guard.check();
+        try(var row=db.rawQuery(checked(catalog,WORLD,"query",1),new Object[]{settings.world()})){
+            need(row.moveToFirst()&&settings.world().equals(row.getString(0))&&integer(row,3)==0);
+            long enabled=integer(row,2);need(enabled==0||enabled==1);
+            String zone=row.getString(1);need(!row.moveToNext());guard.check();
+            if(enabled==0)return null;
+            need(zone!=null&&!zone.isBlank());return zone;
+        }
+    }
+    private static long selectedDelay(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,
+                                      Settings settings,String zone,java.util.List<String> actors,long now)throws Exception{
+        if(zone==null)return 0;
+        need(actors!=null&&!actors.isEmpty()&&actors.size()<=8&&new java.util.HashSet<>(actors).size()==actors.size());
+        var slot=localSlot(now,zone);
+        for(String speaker:actors){
+            need(speaker!=null&&speaker.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"));
+            guard.check();
+            try(var row=db.rawQuery(checked(catalog,BUSY,"query",5),new Object[]{settings.world(),speaker,slot.day(),slot.minute(),slot.minute()})){
+                boolean busy=row.moveToFirst();
+                if(busy)need(integer(row,0)==1&&!row.moveToNext());
+                guard.check();if(busy)return settings.waitMs();
+            }
+        }
+        return 0;
+    }
     static long privateDelay(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,
                              String world,String conversation,long now)throws Exception{
         var settings=read(db,catalog,guard,world,conversation);need("private".equals(settings.kind()));
-        if(!settings.enabled())return 0;
-        String zone;
-        try(var row=db.rawQuery(checked(catalog,WORLD,"query",1),new Object[]{world})){
-            need(row.moveToFirst()&&world.equals(row.getString(0))&&integer(row,3)==0);
-            long enabled=integer(row,2);need(enabled==0||enabled==1);
-            zone=row.getString(1);need(!row.moveToNext());
-            if(enabled==0)return 0;
-        }
+        String zone=enabledZone(db,catalog,guard,settings);if(zone==null)return 0;
         var tx=KanataP7NativeTurnSqlTransaction.observe(db,catalog);
         var actor=tx.one(KanataP7NativeTurnWrite.Statement.SPEAKER,world,conversation,-1,2);
-        need(actor!=null&&actor.get("id") instanceof String);String speaker=(String)actor.get("id");
-        var slot=localSlot(now,zone);guard.check();
-        try(var row=db.rawQuery(checked(catalog,BUSY,"query",5),new Object[]{world,speaker,slot.day(),slot.minute(),slot.minute()})){
-            boolean busy=row.moveToFirst();
-            if(busy)need(integer(row,0)==1&&!row.moveToNext());
-            guard.check();return busy?settings.waitMs():0;
-        }
+        need(actor!=null&&actor.get("id") instanceof String);
+        return selectedDelay(db,catalog,guard,settings,zone,java.util.List.of((String)actor.get("id")),now);
     }
     // A new source's wait decision and persistence share the same authenticated
     // native SQLite transaction; no renderer can supply busy flags or clock.
@@ -122,18 +136,38 @@ final class KanataP7NativeReplyTiming {
     static final class ConfiguredWrite implements KanataP7NativeScopedWrite{
         private final String world,conversation,text;
         private final java.util.function.BooleanSupplier current;
+        private final Context rehearsalAssets;
         private SourceReceipt receipt;
         ConfiguredWrite(String world,String conversation,String text,java.util.function.BooleanSupplier current){
+            this(world,conversation,text,current,null);
+        }
+        ConfiguredWrite(String world,String conversation,String text,java.util.function.BooleanSupplier current,Context rehearsalAssets){
             need(world!=null&&conversation!=null&&text!=null&&current!=null);
-            this.world=world;this.conversation=conversation;this.text=text;this.current=current;
+            this.world=world;this.conversation=conversation;this.text=text;this.current=current;this.rehearsalAssets=rehearsalAssets;
         }
         @Override public java.util.function.BooleanSupplier current(){return current;}
         @Override public void record(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception{
             need(context!=null&&"com.yubin.formyself".equals(context.getPackageName())&&receipt==null&&current.getAsBoolean()&&!db.isReadOnly()&&db.inTransaction());
-            long now=System.currentTimeMillis(),delay=privateDelay(db,catalog,guard,world,conversation,now);
+            var settings=read(db,catalog,guard,world,conversation);
             var tx=KanataP7NativeTurnSqlTransaction.bind(db,catalog);guard.check();
-            var saved=delay==0?KanataP7NativeTurnWrite.saveFreshImmediate(tx,guard,world,conversation,text):
-                    KanataP7NativeTurnWrite.saveFreshDeferred(tx,guard,world,conversation,text,delay,true,now);
+            KanataP7NativeTurnWrite.Receipt saved;
+            long delay=0;
+            if("private".equals(settings.kind())){
+                long now=System.currentTimeMillis();delay=privateDelay(db,catalog,guard,world,conversation,now);
+                saved=delay==0?KanataP7NativeTurnWrite.saveFreshImmediate(tx,guard,world,conversation,text):
+                        KanataP7NativeTurnWrite.saveFreshDeferred(tx,guard,world,conversation,text,delay,true,now);
+            }else{
+                need("group".equals(settings.kind())&&rehearsalAssets!=null);
+                KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,rehearsalAssets);
+                String zone=enabledZone(db,catalog,guard,settings);
+                saved=KanataP7NativeTurnWrite.saveFreshImmediate(tx,guard,world,conversation,text);
+                if(zone!=null){
+                    var selected=KanataP7NativeReplyContextRehearsal.timingGroupPlanPinned(context,rehearsalAssets,db,catalog,guard,world,conversation,saved.sourceId());
+                    long now=System.currentTimeMillis();
+                    delay=selectedDelay(db,catalog,guard,settings,zone,selected.speakers(),now);
+                    if(delay>0)saved=KanataP7NativeTurnWrite.scheduleFreshExisting(tx,guard,world,conversation,saved,delay,now);
+                }
+            }
             need((saved.pendingId()!=null)==(delay>0));receipt=new SourceReceipt(saved,delay>0);guard.check();
         }
         SourceReceipt receipt(){need(receipt!=null);return receipt;}

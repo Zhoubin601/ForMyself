@@ -179,6 +179,25 @@ final class KanataP7NativeTurnWrite {
         return receipt;
     }
 
+    // The same authenticated transaction just inserted this exact fresh
+    // source. Group speaker selection can then observe it before publishing
+    // a task. Reuse the existing no-reinsert retry shape, but require that
+    // no prior task exists and the source is still the newest live row.
+    static Receipt scheduleFreshExisting(Transaction tx,Guard guard,String world,String conversation,Receipt source,long delay,long now)throws Exception{
+        require(source!=null&&source.pendingId()==null&&source.sourceRevision()==1&&id(source.sourceId())
+                &&delay>=1000&&delay<=30000&&number(now,0)&&now<=MAX_SAFE-7200000L);
+        var owner=context(tx,guard,world,conversation);
+        require(equal(tx.one(Statement.CONVERSATION,world,conversation),"type","group"));
+        var newest=tx.one(Statement.NEWEST,world,conversation);
+        require(newest!=null&&live(newest)&&source.sourceId().equals(newest.get("id"))&&owner.senderId().equals(newest.get("sender_id"))&&integer(newest,"revision")==1
+                &&tx.one(Statement.PRIOR,world,conversation,"deferred-reply-v1:"+source.sourceId()+":1")==null);
+        var d=new Deferred("deferred-"+java.util.UUID.randomUUID(),now+delay,now+7200000L,true);
+        var turn=new Turn(world,conversation,owner.conversationRevision(),owner.senderId(),owner.senderName(),source.sourceId(),1,true,
+                null,null,0,null,null,d);
+        var saved=save(tx,guard,turn);
+        require(source.sourceId().equals(saved.sourceId())&&saved.sourceRevision()==1&&d.id().equals(saved.pendingId()));return saved;
+    }
+
     private static Turn freshTurn(Transaction tx,Guard guard,String world,String conversation,String text,Deferred deferred)throws Exception{
         var scope = context(tx, guard, world, conversation);
         long createdAt = System.currentTimeMillis();

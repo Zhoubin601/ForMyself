@@ -903,8 +903,8 @@ describe('signed native foreground deferred reply',()=>{
         return ok({...scope,sourceId:task.sourceId,ticket,speakerId:'actor0',index:0,count:2,messages:[{role:'system',content:'context'},{role:'user',content:'group source'}]})
       }
       if(type==='prepareGroupReply'){
-        expect(groupIndex).toBe(1)
-        return ok({...scope,sourceId:task.sourceId,ticket,speakerId:'actor1',index:1,count:2,messages:[{role:'system',content:'context'},{role:'user',content:'group source'}]})
+        expect(groupIndex).toBe(immediateSource&&groupIndex===0?0:1)
+        return ok({...scope,sourceId:immediateSource||task.sourceId,ticket,speakerId:'actor'+groupIndex,index:groupIndex,count:2,messages:[{role:'system',content:'context'},{role:'user',content:'group source'}]})
       }
       if(type==='finishDeferredGroupFailure'){
         expect(groupIndex).toBe(1);expect(pendingAttempt).toBeNull()
@@ -934,11 +934,12 @@ describe('signed native foreground deferred reply',()=>{
         return ok({...scope,attemptId:command.attemptId,status:group&&staleSecond&&groupIndex===1?'stale':'ready'})
       }
       if(type==='commitGroupReply'){
-        expect(task.status).toBe(immediateOverride?'cancelled':'running');expect(pendingAttempt).toBeNull()
+        expect(task.status).toBe(immediateSource?'none':immediateOverride?'cancelled':'running');expect(pendingAttempt).toBeNull()
         const speakerId='actor'+groupIndex,messageId='deferred-group-reply-'+(++replyCount),remaining=1-groupIndex
         rows.unshift({id:messageId,role:'assistant',text:command.responseContent});groupIndex++
-        if(remaining===0){if(!immediateOverride)task={...task,status:'succeeded',checkAt:0};immediateOverride=false}
-        return ok({...scope,sourceId:task.sourceId,messageId,speakerId,remaining})
+        const sourceId=immediateSource||task.sourceId
+        if(remaining===0){if(!immediateSource&&!immediateOverride)task={...task,status:'succeeded',checkAt:0};immediateOverride=false;immediateSource=null}
+        return ok({...scope,sourceId,messageId,speakerId,remaining})
       }
       if(type==='commitFullReply'){
         expect(task.status).toBe(immediateSource?'none':immediateOverride?'cancelled':'running');expect(pendingAttempt).toBeNull();expect(command.ticket).toBe(ticket)
@@ -1091,13 +1092,37 @@ describe('signed native foreground deferred reply',()=>{
     await withClock({group:true},async(view,state)=>{
       await sendWithDelay(view,'group waiting')
       expect(view.get(button('group-full-reply')).attributes('disabled')).toBeDefined()
-      expect(view.find(button('configured-send')).exists()).toBe(false)
+      expect(view.find(button('configured-send')).exists()).toBe(true)
       await advance(4900);expect(calls('prepareDeferredGroupReply')).toHaveLength(0)
       await advance(200);expect(state.replyCount).toBe(2)
       expect(view.get(button('deferred-state')).attributes('data-state')).toBe('succeeded')
       expect(calls('prepareDeferredGroupReply')).toHaveLength(1);expect(calls('prepareGroupReply')).toHaveLength(1)
       expect(calls('commitGroupReply')).toHaveLength(2)
       await advance(30000);expect(state.replyCount).toBe(2)
+    })
+  })
+  it('group configured busy waits without dispatch and disabling timing releases exactly two roles',async()=>{
+    await withClock({group:true},async(view,state)=>{
+      await timing(view,10000)
+      await view.get(button('draft')).setValue('busy group configured')
+      await view.get(button('configured-send')).trigger('click');await flushPromises()
+      expect(state.task.status).toBe('pending')
+      await advance(1000);expect(calls('prepareDeferredGroupReply')).toHaveLength(0)
+      await timing(view,10000,false);await advance(200)
+      expect(state.task.status).toBe('succeeded');expect(state.replyCount).toBe(2)
+      expect(calls('sendConfiguredMessage')).toHaveLength(1)
+      expect(calls('prepareDeferredGroupReply')).toHaveLength(1)
+      await advance(30000);expect(state.replyCount).toBe(2)
+    })
+  })
+  it('group configured idle saves one source and executes two roles without waiting task',async()=>{
+    await withClock({group:true,configuredBusy:false},async(view,state)=>{
+      await timing(view,10000)
+      await view.get(button('draft')).setValue('idle group configured')
+      await view.get(button('configured-send')).trigger('click');await flushPromises();await advance(200)
+      expect(state.task.status).toBe('none');expect(state.replyCount).toBe(2)
+      expect(calls('sendConfiguredMessage')).toHaveLength(1)
+      expect(calls('prepareGroupReply')).toHaveLength(2);expect(calls('prepareDeferredGroupReply')).toHaveLength(0)
     })
   })
   it('group reply now cancels original waiting task, executes exact prefix, and never resends',async()=>{

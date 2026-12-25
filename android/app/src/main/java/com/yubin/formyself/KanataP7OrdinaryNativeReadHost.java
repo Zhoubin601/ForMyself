@@ -731,7 +731,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
         java.util.function.BooleanSupplier current=()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline;
         if(!current.getAsBoolean())throw new IllegalStateException("P7_REPLY_TIMING_REFUSED");
         if(request.kind()==KanataP7NativeChatCommand.Kind.SEND_CONFIGURED_MESSAGE){
-            var write=new KanataP7NativeReplyTiming.ConfiguredWrite(world,conversation,request.text(),current);
+            var write=new KanataP7NativeReplyTiming.ConfiguredWrite(world,conversation,request.text(),current,testAssets);
             session.executeScopedWriteRehearsal(testAssets,write);var receipt=write.receipt();
             var view=deferredView(session,catalog,world,conversation);
             if(!current.getAsBoolean()||receipt.deferred()&&(!"pending".equals(view.status())||!receipt.source().sourceId().equals(view.source()))

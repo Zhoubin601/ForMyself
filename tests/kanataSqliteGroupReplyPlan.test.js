@@ -244,3 +244,47 @@ test('group deferred task remains running after first durable role and atomicall
   for(const row of replies()){assert.equal(row.reply_to_message_id,source.id);assert.equal(row.reply_to_revision,1);assert.equal(row.turn_id,source.turnId)}
   assert.deepEqual(state(),{state:'succeeded',attempt:1,lease_until:0});assert.equal(await deferred.claim(scope,910001),null)
 })
+
+test('group activity planning observes fresh source in one pinned SQLite transaction and rolls it back with task on fault',async t=>{
+  const {busyActor,activityTimingWorld}=await import('../src/features/chat/storage/sqlite/kanataAutonomyRepository.js')
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec('PRAGMA foreign_keys=ON')
+  const operation={async transaction(work){db.exec('BEGIN IMMEDIATE');try{
+    const result=await work({async query(sql,args=[]){return db.prepare(sql).all(...args)},
+      async execute(sql,args=[]){return {affectedRows:Number(db.prepare(sql).run(...args).changes)}}})
+    db.exec('COMMIT');return result
+  }catch(error){db.exec('ROLLBACK');throw error}}}
+  await migrateKanataSchema(kanataSchemaAdapter(operation))
+  const fixture=m2Fixture();await operation.transaction(async tx=>{for(const {sql,parameters} of m2FixtureCommands(fixture))await tx.execute(sql,parameters)})
+  const group=fixture.conversations.find(c=>c.type==='group'),scope={worldId:group.worldId,conversationId:group.id}
+  const identity=fixture.identities.find(i=>i.worldId===scope.worldId)
+  const actors=fixture.instances.filter(i=>i.worldId===scope.worldId&&group.participantIds.includes(i.id)).slice(0,2)
+  const source={...scope,id:'timing-group-new-source',role:'user',senderType:'user',senderId:identity.id,senderNameSnapshot:identity.displayName,
+    content:actors.map(actor=>'@'+resolveKanataCharacter(fixture,actor.id).name).join(' ')+' 活动等待',createdAt:900000,
+    revision:1,status:'complete',turnId:'timing-group-turn',batchId:'timing-group-turn'}
+  db.prepare('UPDATE worlds SET autonomy_enabled=1 WHERE id=?').run(scope.worldId)
+  db.prepare('UPDATE character_instances SET autonomy_enabled=1,energy=0.1 WHERE world_id=? AND id=?').run(scope.worldId,actors[0].id)
+  const tools={id:()=>{throw Error('unexpected new source id')},clock:()=>910001}
+  const task={id:'group-timing-task',sourceId:source.id,sourceRevision:1,notBefore:920000,expiresAt:1200000,activityDelay:true}
+  async function configured(fault){
+    return operation.transaction(async tx=>{
+      const pinned={transaction:async fn=>fn(tx)}
+      const messages=createKanataMessageRepository(pinned,tools),domains=createKanataSqliteDomains(pinned,tools)
+      await messages.insert(source)
+      const plan=await readKanataSqliteGroupReplyPlan({scope,source,conversationRevision:group.revision,messages,domains,assertOwner(){}})
+      assert.deepEqual(new Set(plan.speakers),new Set(actors.map(a=>a.id)))
+      assert.equal((await tx.query(activityTimingWorld,[scope.worldId]))[0].autonomy_enabled,1)
+      const flags=await Promise.all(plan.speakers.map(id=>tx.query(busyActor,[scope.worldId,id,1,100,100])))
+      assert.ok(flags.some(flag=>flag[0]?.busy===1))
+      await createKanataDeferredReplyRepository(pinned).schedule(scope,task,false)
+      if(fault)throw Error('group timing fault after task insert')
+      return plan
+    })
+  }
+  const sourceCount=()=>db.prepare('SELECT count(*) AS n FROM messages WHERE id=?').get(source.id).n
+  const taskCount=()=>db.prepare('SELECT count(*) AS n FROM background_tasks WHERE id=?').get(task.id).n
+  await assert.rejects(configured(true),/group timing fault/)
+  assert.equal(sourceCount(),0);assert.equal(taskCount(),0)
+  await configured(false);assert.equal(sourceCount(),1);assert.equal(taskCount(),1)
+  const row=db.prepare("SELECT deferred_message_id,state,json_extract(metadata_json,'$.deferredReply.activityDelay') AS activity FROM background_tasks WHERE id=?").get(task.id)
+  assert.equal(row.deferred_message_id,source.id);assert.equal(row.state,'pending');assert.equal(row.activity,1)
+})

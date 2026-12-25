@@ -92,21 +92,42 @@ public final class KanataP7OrdinaryReplyTimingTest {
                 var idle=new KanataP7NativeReplyTiming.ConfiguredWrite(idleWorld,idleConv,"非忙碌无需等待",()->true);
                 session.executeScopedWriteRehearsal(assets,idle);assertFalse(idle.receipt().deferred());
                 assertEquals("none",session.backup((db,guard)->KanataP7NativeDeferredReply.inspect(KanataP7NativeTurnSqlTransaction.observe(db,catalog),guard,idleWorld,idleConv).status()));
-                refs=new String[]{conversation,task.source(),task.id(),hand.source(),hand.id(),idleWorld,idleConv,idle.receipt().source().sourceId()};
+                // Group timing must use the actual selected native roles and
+                // keep the group policy limits unchanged.
+                var groupPrior=policy(session,catalog,world,group);
+                var groupEnable=new KanataP7NativeReplyTiming.Write(world,group,groupPrior.revision(),true,30000,()->true);
+                session.executeScopedWriteRehearsal(assets,groupEnable);
+                assertEquals(groupPrior.speakers(),groupEnable.receipt().speakers());
+                assertEquals(groupPrior.messages(),groupEnable.receipt().messages());
+                var groupBusy=new KanataP7NativeReplyTiming.ConfiguredWrite(world,group,"群聊按实际活动等待",()->true,assets);
+                session.executeScopedWriteRehearsal(assets,groupBusy);assertTrue(groupBusy.receipt().deferred());
+                var groupTask=pending(session,catalog,world,group);assertNotNull(groupTask);
+                assertEquals(groupBusy.receipt().source().sourceId(),groupTask.source());
+                assertTrue(System.currentTimeMillis()<groupTask.notBefore());
+                var groupDisable=new KanataP7NativeReplyTiming.Write(world,group,groupEnable.receipt().revision(),false,30000,()->true);
+                session.executeScopedWriteRehearsal(assets,groupDisable);
+                assertEquals(groupPrior.speakers(),groupDisable.receipt().speakers());
+                assertEquals(groupPrior.messages(),groupDisable.receipt().messages());
+                var acceleratedGroup=pending(session,catalog,world,group);assertNotNull(acceleratedGroup);
+                assertEquals(groupTask.id(),acceleratedGroup.id());
+                assertTrue(acceleratedGroup.notBefore()<groupTask.notBefore()&&acceleratedGroup.notBefore()<=System.currentTimeMillis());
+                session.executeScopedWriteRehearsal(assets,new KanataP7NativeDeferredReply.ActionWrite(KanataP7NativeDeferredReply.Action.CANCEL,acceleratedGroup,null,null,()->true));
+                refs=new String[]{conversation,task.source(),task.id(),hand.source(),hand.id(),idleWorld,idleConv,idle.receipt().source().sourceId(),groupTask.source(),groupTask.id()};
             }
-            assertEquals(8,refs.length);
+            assertEquals(10,refs.length);
             final String[] fixed=refs;
             var configured=policy(session,catalog,world,fixed[0]);assertFalse(configured.enabled());assertEquals(5000L,configured.waitMs());
             var idle=policy(session,catalog,fixed[5],fixed[6]);assertTrue(idle.enabled());assertEquals(30000L,idle.waitMs());
+            var groupPolicy=policy(session,catalog,world,group);assertFalse(groupPolicy.enabled());assertEquals(30000L,groupPolicy.waitMs());
             digest=(String)session.backup((db,guard)->{
-                var result=new JSONArray().put(configured.revision()).put(idle.revision());
-                for(int index=0;index<3;index++){
-                    String w=index==2?fixed[5]:world,c=index==2?fixed[6]:fixed[0],source=fixed[index==0?1:index==1?3:7];
+                var result=new JSONArray().put(configured.revision()).put(idle.revision()).put(groupPolicy.revision()).put(groupPolicy.speakers()).put(groupPolicy.messages());
+                for(int index=0;index<4;index++){
+                    String w=index==2?fixed[5]:world,c=index==2?fixed[6]:index==3?group:fixed[0],source=fixed[index==0?1:index==1?3:index==2?7:8];
                     try(var row=db.rawQuery("SELECT id,state,attempt,lease_until,not_before,json_extract(metadata_json,'$.deferredReply.activityDelay') FROM background_tasks WHERE world_id=? AND conversation_id=? AND deferred_message_id=?",new Object[]{w,c,source})){
                         if(index==2)assertFalse(row.moveToFirst());
                         else{
-                            assertTrue(row.moveToFirst());assertEquals(fixed[index==0?2:4],row.getString(0));assertEquals("cancelled",row.getString(1));
-                            assertEquals(0L,row.getLong(2));assertEquals(0L,row.getLong(3));assertEquals(index==0?1:0,row.getInt(5));
+                            assertTrue(row.moveToFirst());assertEquals(fixed[index==0?2:index==1?4:9],row.getString(0));assertEquals("cancelled",row.getString(1));
+                            assertEquals(0L,row.getLong(2));assertEquals(0L,row.getLong(3));assertEquals(index==0||index==3?1:0,row.getInt(5));
                             var v=new JSONArray();for(int col=0;col<row.getColumnCount();col++)v.put(row.getString(col));result.put(v);assertFalse(row.moveToNext());
                         }
                     }

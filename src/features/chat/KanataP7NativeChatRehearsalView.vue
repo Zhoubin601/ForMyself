@@ -866,7 +866,7 @@ function armDeferredTimer(){
   },delay)
 }
 async function inspectReplyTiming(){
-  if(!ready.value||!unlocked.value||busy.value||conversationKind.value!=='private'||uncertain.value
+  if(!ready.value||!unlocked.value||busy.value||!['private','group'].includes(conversationKind.value)||uncertain.value
       ||directoryUncertain.value&&!(timingUncertainScope.value?.worldId===world.value&&timingUncertainScope.value?.conversationId===conversation.value))return
   const worldId=world.value,conversationId=conversation.value
   return perform(async current=>{
@@ -904,8 +904,9 @@ async function saveReplyTiming(){
   })
 }
 async function saveDeferred(configured=false){
-  if(!canDefer.value||configured&&conversationKind.value!=='private'||!configured&&(!Number.isSafeInteger(deferredDelay.value)||deferredDelay.value<1000||deferredDelay.value>30000))return
+  if(!canDefer.value||!configured&&(!Number.isSafeInteger(deferredDelay.value)||deferredDelay.value<1000||deferredDelay.value>30000))return
   const worldId=world.value,conversationId=conversation.value,text=draft.value.trim(),delayMs=deferredDelay.value
+  const group=conversationKind.value==='group'
   let readySource=''
   uncertain.value=true;uncertainScope={worldId,conversationId};uncertainMessageId=null;reviewed.value=false
   await perform(async current=>{
@@ -927,8 +928,8 @@ async function saveDeferred(configured=false){
     if(readyNow){readySource=receipt.messageId;status.value='活动条件无需等待，消息已保存并读回。'}
     else status.value='消息和等待任务已保存；仅当前台认证会话可用时执行离线回复。'
   })
-  if(readySource&&world.value===worldId&&conversation.value===conversationId&&latestUserSource.value===readySource&&foreground.value&&unlocked.value&&!uncertain.value)
-    await fullReply(false)
+  if(readySource&&world.value===worldId&&conversation.value===conversationId&&latestUserSource.value===readySource&&(conversationKind.value==='group')===group&&foreground.value&&unlocked.value&&!uncertain.value)
+    await fullReply(group)
 }
 async function cancelDeferred(){
   const task=scopedDeferred.value
@@ -1438,8 +1439,8 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <button data-test="p7-native-deferred-save" :disabled="!canDefer" @click="saveDeferred(false)">保存并等待离线回复（验收）</button>
-          <button v-if="conversationKind==='private'" data-test="p7-native-configured-send" :disabled="!canDefer" @click="saveDeferred(true)">按活动设置发送离线回复（验收）</button>
-          <button v-if="conversationKind==='private'" data-test="p7-native-reply-timing" :disabled="busy || uncertain || (directoryUncertain && !(timingUncertainScope?.worldId===world && timingUncertainScope?.conversationId===conversation))" @click="inspectReplyTiming">活动等待设置</button>
+          <button data-test="p7-native-configured-send" :disabled="!canDefer" @click="saveDeferred(true)">按活动设置发送离线回复（验收）</button>
+          <button data-test="p7-native-reply-timing" :disabled="busy || uncertain || (directoryUncertain && !(timingUncertainScope?.worldId===world && timingUncertainScope?.conversationId===conversation))" @click="inspectReplyTiming">活动等待设置</button>
           <div v-if="replyTiming" data-test="p7-native-reply-timing-editor" :data-revision="replyTiming.revision">
             <label><input v-model="timingEnabled" data-test="p7-native-reply-timing-enabled" type="checkbox" :disabled="busy" />根据角色活动等待</label>
             <label>活动等待毫秒 <input v-model.number="timingWait" data-test="p7-native-reply-timing-wait" type="number" min="1000" max="30000" step="1" :aria-invalid="!validTimingWait" :disabled="busy" /></label>
