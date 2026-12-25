@@ -1195,6 +1195,33 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         instr.sendStatus(0,marker);
     }
 
+    // The synthetic seed provides only one old private conversation. Choose
+    // the actual character's card, not the first alphabetically listed card.
+    private static String seededPrivateCard(JSONObject fixture)throws Exception{
+        var commands=fixture.getJSONArray("commands");
+        String actor=null,card=null;
+        for(int i=0;i<commands.length();i++){
+            var cmd=commands.getJSONObject(i);String sql=cmd.getString("sql");
+            if(!sql.startsWith("INSERT INTO conversation_participants("))continue;
+            var columns=java.util.Arrays.asList(sql.substring(sql.indexOf('(')+1,sql.indexOf(')')).split(","));
+            var args=cmd.getJSONArray("params");
+            if(!fixture.getString("worldId").equals(args.getString(columns.indexOf("world_id")))
+                    ||!fixture.getString("conversationId").equals(args.getString(columns.indexOf("conversation_id")))
+                    ||!"character".equals(args.getString(columns.indexOf("kind"))))continue;
+            assertNull(actor);actor=args.getString(columns.indexOf("participant_id"));
+        }
+        assertNotNull(actor);
+        for(int i=0;i<commands.length();i++){
+            var cmd=commands.getJSONObject(i);String sql=cmd.getString("sql");
+            if(!sql.startsWith("INSERT INTO character_instances("))continue;
+            var columns=java.util.Arrays.asList(sql.substring(sql.indexOf('(')+1,sql.indexOf(')')).split(","));
+            var args=cmd.getJSONArray("params");
+            if(!fixture.getString("worldId").equals(args.getString(columns.indexOf("world_id")))
+                    ||!actor.equals(args.getString(columns.indexOf("id"))))continue;
+            assertNull(card);card=args.getString(columns.indexOf("card_id"));
+        }
+        assertNotNull(card);return card;
+    }
     @Test public void ordinaryFreshAttachCardAndCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();
@@ -1219,8 +1246,12 @@ public final class KanataP7OrdinaryCapacitorChatTest {
             if(!cold){
                 var admitted=adopt(ui,master);assertTrue(admitted.getBoolean("ok"));var lease=admitted.getJSONObject("value");
                 var cards=command(ui,lease,new JSONObject().put("type","listCards")).getJSONObject("value").getJSONObject("data").getJSONArray("entries");
-                assertTrue(cards.length()>0);var first=cards.getJSONObject(0);
-                selectedCard=first.getString("id");selectedTitle=first.getString("title");
+                assertTrue(cards.length()>0);
+                String oldCard=seededPrivateCard(fixture);
+                for(int i=0;i<cards.length();i++){var row=cards.getJSONObject(i);if(oldCard.equals(row.getString("id"))){
+                    assertNull(selectedCard);selectedCard=row.getString("id");selectedTitle=row.getString("title");
+                }}
+                assertNotNull(selectedCard);assertNotNull(selectedTitle);
                 // A version not currently selected by that card cannot create anything.
                 assertFalse(command(ui,lease,new JSONObject().put("type","attachCard").put("worldId",world)
                     .put("cardId",selectedCard).put("versionId","missing-current-version")).getBoolean("ok"));
@@ -1296,7 +1327,9 @@ public final class KanataP7OrdinaryCapacitorChatTest {
             if(!cold){
                 var admitted=adopt(ui,master);assertTrue(admitted.getBoolean("ok"));var lease=admitted.getJSONObject("value");
                 var cards=command(ui,lease,new JSONObject().put("type","listCards")).getJSONObject("value").getJSONObject("data").getJSONArray("entries");
-                assertTrue(cards.length()>=2);card2=cards.getJSONObject(1).getString("id");
+                assertTrue(cards.length()>=2);String oldCard=seededPrivateCard(fixture);
+                for(int i=0;i<cards.length();i++){String id=cards.getJSONObject(i).getString("id");if(!oldCard.equals(id)){card2=id;break;}}
+                assertNotNull(card2);
                 var current=command(ui,lease,new JSONObject().put("type","listActors").put("worldId",world)).getJSONObject("value").getJSONObject("data").getJSONArray("entries");
                 var other=command(ui,lease,new JSONObject().put("type","listActors").put("worldId",previousWorld)).getJSONObject("value").getJSONObject("data").getJSONArray("entries");
                 assertEquals(1,current.length());assertTrue(other.length()>0);
@@ -1814,6 +1847,69 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryRevisionDb",after);marker.putString("ordinaryRevisionCold",String.valueOf(cold));
         marker.putString("ordinaryRevisionDelete",String.valueOf(deleted));marker.putString("ordinaryRevisionVersion",String.valueOf(revision));
         marker.putString("ordinaryRevisionReplyAudit","true");marker.putString("ordinaryRevisionUi","true");instr.sendStatus(0,marker);
+    }
+
+    @Test public void ordinaryNativeWorldIsolationAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        var stage=KanataP7NativeWorldIsolationRehearsal.Stage.valueOf(args.getString("p7IsolationStage").toUpperCase(java.util.Locale.ROOT).replace('-','_'));
+        String world=args.getString("p7IsolationWorld"),conversation=args.getString("p7IsolationConversation"),otherSource=args.getString("p7IsolationOtherSource");
+        var proof=stage==KanataP7NativeWorldIsolationRehearsal.Stage.SEED?null:new KanataP7NativeWorldIsolationRehearsal.Proof(
+                new KanataP7NativeWorldIsolationRehearsal.Side(args.getString("p7IsolationASource"),args.getString("p7IsolationAMemory"),args.getString("p7IsolationARelationship"),args.getString("p7IsolationAEvent")),
+                new KanataP7NativeWorldIsolationRehearsal.Side(args.getString("p7IsolationBSource"),args.getString("p7IsolationBMemory"),args.getString("p7IsolationBRelationship"),args.getString("p7IsolationBEvent")));
+        var request=new KanataP7NativeWorldIsolationRehearsal.Request(stage,world,conversation,otherSource,proof);
+        var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String hash=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7IsolationBeforeDb"),hash);
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] password="Synthetic-P7-ordinary-stage-4681".toCharArray();
+        KanataP7NativeWorldIsolationRehearsal.Receipt result;
+        try{
+            if(stage==KanataP7NativeWorldIsolationRehearsal.Stage.SEED){
+                try(var denied=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+                    assertNotNull(denied);
+                    assertThrows(IllegalStateException.class,()->denied.worldIsolationRehearsal(
+                        new KanataP7NativeWorldIsolationRehearsal.Request(stage,world,"wrong-conversation",otherSource,null)));
+                }
+                assertEquals(hash,KanataDurableTxControl.sha256FileHex(file));
+            }
+            try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+                assertNotNull(session);
+                var participants=(KanataP7NativeWorldIsolationRehearsal.Participants)session.backup((db,guard)->{
+                    guard.check();return KanataP7NativeWorldIsolationRehearsal.participants(db,request);
+                });
+                var digest=(String)session.backup((db,guard)->{
+                    guard.check();return KanataP7NativeWorldIsolationRehearsal.otherDigest(db,participants);
+                });
+                if(proof!=null)assertEquals(args.getString("p7IsolationOtherDigest"),digest);
+                result=session.worldIsolationRehearsal(request);
+                if(proof!=null){assertEquals(proof,result.proof());assertEquals(digest,result.otherDigest());}
+                assertEquals(participants.a().card(),result.card());assertEquals(participants.b().version(),result.version());
+                session.backup((db,guard)->{
+                    guard.check();KanataP7NativeWorldIsolationRehearsal.verifyProof(db,participants,result.proof(),request.deleted());
+                    assertEquals(result.otherDigest(),KanataP7NativeWorldIsolationRehearsal.otherDigest(db,participants));
+                    guard.check();return true;
+                });
+            }
+        }finally{java.util.Arrays.fill(password,'\0');}
+        String after=KanataDurableTxControl.sha256FileHex(file);
+        if(request.writing())assertNotEquals(hash,after);else assertEquals(hash,after);
+        assertEquals(before.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
+        var marker=new android.os.Bundle();marker.putString("ordinaryIsolationPid",String.valueOf(Process.myPid()));marker.putString("ordinaryIsolationDb",after);
+        marker.putString("ordinaryIsolationStage",request.stageName());marker.putString("ordinaryIsolationOtherDigest",result.otherDigest());
+        marker.putString("ordinaryIsolationCard",result.card());marker.putString("ordinaryIsolationVersion",result.version());
+        for(String side:new String[]{"A","B"}){
+            var item=side.equals("A")?result.proof().a():result.proof().b();
+            marker.putString("ordinaryIsolation"+side+"Source",item.source());marker.putString("ordinaryIsolation"+side+"Memory",item.memory());
+            marker.putString("ordinaryIsolation"+side+"Relationship",item.relationship());marker.putString("ordinaryIsolation"+side+"Event",item.event());
+        }
+        marker.putString("ordinaryIsolationExact","true");instr.sendStatus(0,marker);
     }
 
     @Test public void ordinaryNativeActivityProjectionAndCold()throws Exception{

@@ -5,6 +5,7 @@ import { CARD_IMPORT_STATEMENT_IDS } from './kanata-native-card-statements.mjs'
 import { REVISION_STATEMENTS } from './kanata-native-revision-statements.mjs'
 import { SUMMARY_STATEMENTS } from './kanata-native-summary-statements.mjs'
 import { AUTONOMY_STATEMENTS } from './kanata-native-autonomy-statements.mjs'
+import { WORLD_ISOLATION_STATEMENTS } from './kanata-native-world-isolation-statements.mjs'
 import { ACTIVITY_STATEMENTS } from './kanata-native-activity-statements.mjs'
 import { LIFE_GRANT_STATEMENTS } from './kanata-native-life-grant-statements.mjs'
 
@@ -72,3 +73,13 @@ const activity = await build({
 if (activity.outputFiles.length !== 1) throw new Error('Expected one detached native activity asset')
 await writeFile(join(output, 'kanata-sqlite-native-activity.js'), activity.outputFiles[0].contents)
 await writeFile(join(output, 'kanata-sqlite-native-activity-statements.json'), JSON.stringify(ACTIVITY_STATEMENTS))
+
+
+// Fixed disposable same-card/independent-world proof, no generic writer.
+const isolation=await build({
+  entryPoints:['src/application/kanataP7NativeWorldIsolationAsset.js'],
+  bundle:true,platform:'browser',format:'iife',write:false,target:'chrome100',
+})
+if(isolation.outputFiles.length!==1)throw new Error('Expected one world isolation asset')
+await writeFile(join(output,'kanata-sqlite-native-world-isolation.js'),isolation.outputFiles[0].contents)
+await writeFile(join(output,'kanata-sqlite-native-world-isolation-statements.json'),JSON.stringify(WORLD_ISOLATION_STATEMENTS))

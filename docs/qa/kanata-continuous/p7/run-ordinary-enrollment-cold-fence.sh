@@ -602,6 +602,33 @@ for scenario in "${fresh_scenarios[@]}"; do
                 if [[ "$partial_cold" == true ]]; then [[ "$partial_db" == "$group_db" ]]; fi
                 group_db="$partial_db"; previous_pid="$partial_pid"
             done
+            isolation_proof_args=();isolation_other=none;isolation_card=none;isolation_version=none
+            for isolation_stage in seed read delete deleted-read; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/world-isolation-$isolation_stage.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeWorldIsolationAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7IsolationBeforeDb "$group_db" -e p7IsolationStage "$isolation_stage" -e p7IsolationWorld "$new_world" -e p7IsolationConversation "$attach_conversation" -e p7IsolationOtherSource "$fresh_ui_id" -e p7IsolationOtherDigest "$isolation_other" "${isolation_proof_args[@]}"
+                isolation_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryIsolationPid=\([0-9]*\)$/\1/p' "$log")"
+                isolation_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryIsolationDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                obs_other="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryIsolationOtherDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+                obs_card="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryIsolationCard=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                obs_version="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryIsolationVersion=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                [[ "$isolation_pid" =~ ^[1-9][0-9]*$ && "$isolation_pid" != "$previous_pid" && "$isolation_db" =~ ^[0-9a-f]{64}$ && "$obs_other" =~ ^[0-9a-f]{64}$ && "$obs_card" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$ && "$obs_version" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryIsolationStage=$isolation_stage" "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryIsolationExact=true' "$log"
+                observed_proof=()
+                for key in ASource AMemory ARelationship AEvent BSource BMemory BRelationship BEvent; do
+                    value="$(sed -n "s/^INSTRUMENTATION_STATUS: ordinaryIsolation$key=\([A-Za-z0-9._:-]*\)$/\1/p" "$log")"
+                    [[ "$value" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$ ]]
+                    if [[ "$key" != *Relationship ]]; then [[ "$value" =~ ^isolation-[0-9a-f-]{36}-[0-9]+$ ]]; fi
+                    observed_proof+=(-e "p7Isolation$key" "$value")
+                done
+                if [[ "$isolation_stage" != seed ]]; then
+                    [[ "$obs_other" == "$isolation_other" && "$obs_card" == "$isolation_card" && "$obs_version" == "$isolation_version" && "${observed_proof[*]}" == "${isolation_proof_args[*]}" ]]
+                fi
+                if [[ "$isolation_stage" == read || "$isolation_stage" == deleted-read ]]; then [[ "$isolation_db" == "$group_db" ]]; else [[ "$isolation_db" != "$group_db" ]]; fi
+                isolation_proof_args=("${observed_proof[@]}");isolation_other="$obs_other";isolation_card="$obs_card";isolation_version="$obs_version";group_db="$isolation_db";previous_pid="$isolation_pid"
+            done
             for card_large in false true; do
             card_id=none; card_version=none
             for card_cold in false true; do
