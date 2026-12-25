@@ -707,6 +707,35 @@ for scenario in "${fresh_scenarios[@]}"; do
                 autonomy_first="$obs_first";autonomy_watermark="$obs_watermark";autonomy_nonrule="$obs_nonrule";group_db="$autonomy_db";previous_pid="$autonomy_pid"
             done
             done
+            life_first=none;life_second=none;life_copy=none;life_grant=none;life_grant_rev=none;life_role_rev=none;life_unchanged=none
+            for life_revoke in false true; do
+            for life_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/life-grant-$life_revoke-$life_cold.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeLifeGrantAndBindingCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7LifeBeforeDb "$group_db" -e p7LifeCold "$life_cold" -e p7LifeRevoke "$life_revoke" -e p7LifeWorld "$new_world" -e p7LifeGroup "$group_conv" -e p7LifeOtherSource "$fresh_ui_id" -e p7LifeFirstMemory "$life_first" -e p7LifeSecondMemory "$life_second" -e p7LifeCopy "$life_copy" -e p7LifeGrantId "$life_grant" -e p7LifeGrantRevision "$life_grant_rev" -e p7LifeRoleRevision "$life_role_rev" -e p7LifeUnchanged "$life_unchanged"
+                life_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryLifePid=\([0-9]*\)$/\1/p' "$log")"
+                life_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryLifeDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                obs_first="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryLifeFirstMemory=\([A-Za-z0-9-]*\)$/\1/p' "$log")"
+                obs_second="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryLifeSecondMemory=\([A-Za-z0-9-]*\)$/\1/p' "$log")"
+                obs_copy="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryLifeCopy=\([A-Za-z0-9-]*\)$/\1/p' "$log")"
+                obs_grant="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryLifeGrantId=\([A-Za-z0-9-]*\)$/\1/p' "$log")"
+                obs_grant_rev="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryLifeGrantRevision=\([0-9]*\)$/\1/p' "$log")"
+                obs_role_rev="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryLifeRoleRevision=\([0-9]*\)$/\1/p' "$log")"
+                obs_unchanged="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryLifeUnchanged=\([0-9a-f]*\)$/\1/p' "$log")"
+                [[ "$life_pid" =~ ^[1-9][0-9]*$ && "$life_pid" != "$previous_pid" && "$life_db" =~ ^[0-9a-f]{64}$ && "$obs_first" =~ ^p7-life-first-[0-9a-f-]{36}$ && "$obs_second" =~ ^p7-life-second-[0-9a-f-]{36}$ && "$obs_grant" =~ ^life-grant-[0-9a-f-]{36}-[0-9]+$ && "$obs_grant_rev" =~ ^[1-9][0-9]*$ && "$obs_role_rev" =~ ^[1-9][0-9]*$ && "$obs_unchanged" =~ ^[0-9a-f]{64}$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryLifeCold=$life_cold" "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryLifeRevoke=$life_revoke" "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryLifeExactBindingsAndRevocation=true' "$log"
+                if [[ "$life_revoke" == true ]]; then
+                    [[ "$obs_copy" =~ ^life-grant-[0-9a-f-]{36}-[0-9]+$ ]]
+                    if [[ "$life_cold" == false ]]; then [[ "$obs_grant_rev" -eq $((life_grant_rev+2)) ]]; else [[ "$obs_copy" == "$life_copy" ]]; fi
+                else [[ "$obs_copy" == none ]]; fi
+                if [[ "$life_first" != none ]]; then [[ "$obs_first" == "$life_first" && "$obs_second" == "$life_second" && "$obs_grant" == "$life_grant" && "$obs_role_rev" == "$life_role_rev" && "$obs_unchanged" == "$life_unchanged" ]]; fi
+                if [[ "$life_cold" == true ]]; then [[ "$life_db" == "$group_db" && "$obs_grant_rev" == "$life_grant_rev" ]]; else [[ "$life_db" != "$group_db" ]]; fi
+                life_first="$obs_first";life_second="$obs_second";life_copy="$obs_copy";life_grant="$obs_grant";life_grant_rev="$obs_grant_rev";life_role_rev="$obs_role_rev";life_unchanged="$obs_unchanged";group_db="$life_db";previous_pid="$life_pid"
+            done
+            done
             echo "P7 fresh native directory creation and independent cold reopen verified"
             exit 0
         fi

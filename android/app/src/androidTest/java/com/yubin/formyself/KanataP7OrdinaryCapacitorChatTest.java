@@ -1816,6 +1816,83 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryRevisionReplyAudit","true");marker.putString("ordinaryRevisionUi","true");instr.sendStatus(0,marker);
     }
 
+    @Test public void ordinaryNativeLifeGrantAndBindingCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        String world=args.getString("p7LifeWorld"),group=args.getString("p7LifeGroup"),otherSource=args.getString("p7LifeOtherSource");
+        boolean cold="true".equals(args.getString("p7LifeCold")),revoke="true".equals(args.getString("p7LifeRevoke"));
+        String first=!cold&&!revoke?"p7-life-first-"+java.util.UUID.randomUUID():args.getString("p7LifeFirstMemory");
+        String second=!cold&&!revoke?"p7-life-second-"+java.util.UUID.randomUUID():args.getString("p7LifeSecondMemory");
+        String copy=cold&&revoke?args.getString("p7LifeCopy"):null;
+        var stage=revoke?KanataP7NativeLifeGrantRehearsal.Stage.REVOKE:KanataP7NativeLifeGrantRehearsal.Stage.GRANT;
+        var request=new KanataP7NativeLifeGrantRehearsal.Request(stage,world,group,otherSource,first,second);
+        var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String hash=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7LifeBeforeDb"),hash);
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] password="Synthetic-P7-ordinary-stage-4681".toCharArray();
+        KanataP7NativeLifeGrantRehearsal.Receipt result;String unchanged;
+        try{
+            if(!cold&&!revoke){
+                try(var denied=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+                    assertNotNull(denied);
+                    try{
+                        denied.lifeGrantRehearsal(new KanataP7NativeLifeGrantRehearsal.Request(stage,world,"wrong-group",otherSource,first,second));
+                        fail("Unknown group was admitted");
+                    }catch(IllegalStateException expected){assertEquals("P7_LIFE_GRANT_NATIVE_REFUSED",expected.getMessage());}
+                }
+                assertEquals(hash,KanataDurableTxControl.sha256FileHex(file));
+            }
+            try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+                assertNotNull(session);
+                var participants=(KanataP7NativeLifeGrantRehearsal.Participants)session.backup((db,guard)->{
+                    guard.check();return KanataP7NativeLifeGrantRehearsal.participants(db,request);
+                });
+                unchanged=(String)session.backup((db,guard)->{
+                    guard.check();return KanataP7NativeLifeGrantRehearsal.unchangedDigest(db,request,participants);
+                });
+                if(cold||revoke)assertEquals(args.getString("p7LifeUnchanged"),unchanged);
+                if(!cold){
+                    result=session.lifeGrantRehearsal(request);
+                    copy=result.copyId();
+                }else{
+                    final String selectedCopy=copy;
+                    result=(KanataP7NativeLifeGrantRehearsal.Receipt)session.backup((db,guard)->{
+                        guard.check();return KanataP7NativeLifeGrantRehearsal.verifyProof(db,request,participants,selectedCopy);
+                    });
+                }
+                final String expectedCopy=copy;final var expected=result;final String digest=unchanged;
+                session.backup((db,guard)->{
+                    assertEquals(expected,KanataP7NativeLifeGrantRehearsal.verifyProof(db,request,participants,expectedCopy));
+                    assertEquals(digest,KanataP7NativeLifeGrantRehearsal.unchangedDigest(db,request,participants));
+                    guard.check();return true;
+                });
+                if(cold||revoke){
+                    assertEquals(args.getString("p7LifeGrantId"),result.grantId());
+                    assertEquals(Long.parseLong(args.getString("p7LifeRoleRevision")),result.roleRevision());
+                    assertEquals(Long.parseLong(args.getString("p7LifeGrantRevision"))+(revoke&&!cold?2:0),result.grantRevision());
+                }
+            }
+        }finally{java.util.Arrays.fill(password,'\0');}
+        String after=KanataDurableTxControl.sha256FileHex(file);
+        if(cold)assertEquals(hash,after);else assertNotEquals(hash,after);
+        assertEquals(before.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
+        var marker=new android.os.Bundle();
+        marker.putString("ordinaryLifePid",String.valueOf(Process.myPid()));marker.putString("ordinaryLifeDb",after);
+        marker.putString("ordinaryLifeCold",String.valueOf(cold));marker.putString("ordinaryLifeRevoke",String.valueOf(revoke));
+        marker.putString("ordinaryLifeFirstMemory",first);marker.putString("ordinaryLifeSecondMemory",second);
+        marker.putString("ordinaryLifeCopy",copy==null?"none":copy);marker.putString("ordinaryLifeGrantId",result.grantId());
+        marker.putString("ordinaryLifeGrantRevision",String.valueOf(result.grantRevision()));
+        marker.putString("ordinaryLifeRoleRevision",String.valueOf(result.roleRevision()));marker.putString("ordinaryLifeUnchanged",unchanged);
+        marker.putString("ordinaryLifeExactBindingsAndRevocation","true");instr.sendStatus(0,marker);
+    }
+
     @Test public void ordinaryNativeAutonomyRuleWindowsAndCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();

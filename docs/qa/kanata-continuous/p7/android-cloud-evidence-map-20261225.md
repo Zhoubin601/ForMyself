@@ -4,6 +4,12 @@
 
 ## 最新可核查证据
 
+### 21:45 续接增量
+
+- [`1f52ec0` 自治规则专项](https://github.com/Zhoubin601/ForMyself/actions/runs/51791491412/job/160113660552) 45/45：六个规则窗口及 0 AI；持久停用后 PID 12032→12140 冷读回相同，恢复后仅一个新窗口 PID 12188→12295，DB hash 每对相同，原消息、用量、另一世界摘要始终相同。实际签名一次性原生隔离夹具，不是正式后台自动执行、真实模型或系统通知。
+- [`f34d0ee` 六条签名普通包链](https://github.com/Zhoubin601/ForMyself/actions/runs/51787569808) 全部成功 495/495；M6 API33 共享回归仍保留上轮 97/98。`8065f62` 修复测试驱动将 accessibility 点击返回值当作选择完成的风险，前台精确目标有限重试，20 秒期限与独立接收方实际字节/进程/临时授权回收检查保持；实际复验 [Quality](https://github.com/Zhoubin601/ForMyself/actions/runs/51791621770) 尚进行中。
+- 10–11 候选：签名两角色和另一世界真实角色绑定，复用 SQLite grants/角色选择/记忆仓库，独立 read、remember、share 校验；保存和私有读回、允许真实复制后撤权，来源及副本 stale 且不能再读取；全局/各模块精确角色、继承与显式未选择、旧版本及跨世界错误绑定拒绝。固定 34 个语句（19 query/15 write，无 DDL），主机 SQLite 文件直接及精确资产测试含撤权和提交故障回滚，与 P6/摘要/规则回归合计 25/25，类型及 Java/Bash 语法通过。原生签名四阶段已接入候选，实际 Android 仍待 CI；没有真实生活数据读取、模型、产品界面或发行授权。
+
 ### 21:15 续接增量
 
 - [`f34d0ee` 历史修订实际界面专项](https://github.com/Zhoubin601/ForMyself/actions/runs/51787569808/job/160101154421) 41/41；编辑 v2 PID 10669→10881、删除 v3 PID 11047→11236，各自数据库摘要一致，`ordinaryRevisionUi=true` 和 `ordinaryRevisionReplyAudit=true` 全部实测。仍为签名一次性普通包，不代表发行入口或正式事件/记忆的全部依赖。
