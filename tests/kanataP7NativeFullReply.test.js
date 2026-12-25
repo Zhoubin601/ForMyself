@@ -8,9 +8,9 @@ const bound={worldId:'w',conversationId:'c'}
 const prompt=[{role:'system',content:'test context'},{role:'user',content:'test source'}]
 const ticket='00000000-0000-4000-8000-000000000000'
 const response=(content='complete',finish_reason='stop')=>new Response(JSON.stringify({choices:[{message:{content},finish_reason}],usage:{prompt_tokens:3,completion_tokens:2}}),{headers:{'content-type':'application/json'}})
-function fixture({refuse='',revoke='',stored='complete',content='complete',firstTruncated=false}={}){
+function fixture({refuse='',revoke='',stored='complete',content='complete',firstTruncated=false,staleAt=0,forgedDispatch=false}={}){
   const log=[],controller=new AbortController()
-  let requests=0
+  let requests=0,checks=0,pendingId=null,terminalAttempts=[]
   const complete=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid/v1/chat/completions',apiKey:'synthetic',model:'test'}),async()=>{
     log.push('provider');requests++
     return firstTruncated&&requests===1?response('partial','length'):response(content)
@@ -23,9 +23,15 @@ function fixture({refuse='',revoke='',stored='complete',content='complete',first
       assert.equal(command.ticket,ticket)
       const attempt=JSON.parse(command.attemptJson)
       log.push(attempt.status)
+      if(attempt.status==='pending')pendingId=attempt.id
+      else terminalAttempts.push(attempt)
       if(refuse===attempt.status)throw Error('no usage acknowledgement')
       if(revoke===attempt.status)controller.abort()
       return {...bound,attemptId:attempt.id,status:attempt.status}
+    }
+    if(command.type==='verifyFullReplyDispatch'){
+      assert.equal(command.ticket,ticket);assert.equal(command.attemptId,pendingId);log.push('dispatch');checks++
+      return {...bound,attemptId:forgedDispatch?'forged':command.attemptId,status:checks===staleAt?'stale':'ready'}
     }
     if(command.type==='commitFullReply'){
       assert.equal(command.ticket,ticket);assert.equal(command.responseContent,content.trim())
@@ -36,19 +42,19 @@ function fixture({refuse='',revoke='',stored='complete',content='complete',first
     if(command.type==='readConversation'){log.push('readback');return {...bound,messages:[{id:'a',role:'assistant',text:stored}]}}
     throw Error('unexpected '+command.type)
   }
-  return {log,controller,get requests(){return requests},options:{execute,complete,scope,signal:controller.signal,current:()=>!controller.signal.aborted,
+  return {log,controller,terminalAttempts,get requests(){return requests},options:{execute,complete,scope,signal:controller.signal,current:()=>!controller.signal.aborted,
     beforeCommit:()=>log.push('uncertain'),onReceipt:id=>{assert.equal(id,'a');log.push('receipt')}}}
 }
 test('actual detailed provider records both usage receipts before native commit and exact readback',async()=>{
   const f=fixture()
   const result=await runKanataP7NativeFullReply(f.options)
   assert.equal(result.verified,true)
-  assert.deepEqual(f.log,['prepare','pending','provider','succeeded','uncertain','commit','receipt','readback'])
+  assert.deepEqual(f.log,['prepare','pending','dispatch','provider','succeeded','uncertain','commit','receipt','readback'])
 })
 test('one explicitly authorized truncation retry retains separate accounting, no duplicate commit',async()=>{
   const f=fixture({firstTruncated:true})
   assert.equal((await runKanataP7NativeFullReply(f.options)).verified,true)
-  assert.deepEqual(f.log,['prepare','pending','provider','failed','pending','provider','succeeded','uncertain','commit','receipt','readback'])
+  assert.deepEqual(f.log,['prepare','pending','dispatch','provider','failed','pending','dispatch','provider','succeeded','uncertain','commit','receipt','readback'])
 })
 test('lost pending receipt prevents the provider request',async()=>{
   const f=fixture({refuse:'pending'})
@@ -58,7 +64,7 @@ test('lost pending receipt prevents the provider request',async()=>{
 test('missing final usage receipt prevents commit without a second provider request',async()=>{
   const f=fixture({refuse:'succeeded'})
   await assert.rejects(runKanataP7NativeFullReply(f.options),/no usage acknowledgement/)
-  assert.equal(f.requests,1);assert.deepEqual(f.log,['prepare','pending','provider','succeeded'])
+  assert.equal(f.requests,1);assert.deepEqual(f.log,['prepare','pending','dispatch','provider','succeeded'])
 })
 test('lifecycle revocation at usage or commit cannot continue to further operations',async()=>{
   for(const phase of ['pending','succeeded','commit']){
@@ -99,7 +105,7 @@ test('known M5 one-bubble normalization permits both exact daily and roleplay te
 })
 
 test('group provider handoff serializes two roles and stops before duplicate or revoked work',async()=>{
-  for(const mode of ['ok','duplicate','missing-final']){
+  for(const mode of ['ok','duplicate','missing-final','stale-second']){
     const controller=new AbortController(),log=[],saved=[]
     let i=0
     const complete=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid/v1/chat/completions',apiKey:'synthetic',model:'test'}),async()=>{
@@ -116,6 +122,10 @@ test('group provider handoff serializes two roles and stops before duplicate or 
         if(mode==='missing-final'&&i===1&&a.status==='succeeded')throw Error('lost usage')
         return {...bound,attemptId:a.id,status:a.status}
       }
+      if(c.type==='verifyGroupReplyDispatch'){
+        log.push('dispatch-'+i)
+        return {...bound,attemptId:c.attemptId,status:mode==='stale-second'&&i===1?'stale':'ready'}
+      }
       if(c.type==='commitGroupReply'){
         log.push('commit-'+i);const id='r'+i
         saved.push({id,role:'assistant',text:c.responseContent})
@@ -127,10 +137,31 @@ test('group provider handoff serializes two roles and stops before duplicate or 
     const opts={execute,complete,scope,signal:controller.signal,current:()=>true,beforeCommit:()=>{},onReceipt:()=>{}}
     if(mode==='ok'){
       assert.equal((await runKanataP7NativeGroupReply(opts)).verified,true)
-      assert.deepEqual(log,['prepare-0','pending-0','provider-0','succeeded-0','commit-0','readback','prepare-1','pending-1','provider-1','succeeded-1','commit-1','readback'])
+      assert.deepEqual(log,['prepare-0','pending-0','dispatch-0','provider-0','succeeded-0','commit-0','readback','prepare-1','pending-1','dispatch-1','provider-1','succeeded-1','commit-1','readback'])
     }else{
       await assert.rejects(runKanataP7NativeGroupReply(opts));assert.equal(saved.length,1)
-      assert.ok(!log.includes('commit-1'));if(mode==='duplicate')assert.ok(!log.includes('provider-1'))
+      assert.ok(!log.includes('commit-1'));if(mode==='duplicate'||mode==='stale-second')assert.ok(!log.includes('provider-1'))
     }
   }
+})
+
+test('post-pending private reply revocation refuses the physical transport and retains failed zero-measured terminal usage',async()=>{
+  const f=fixture({staleAt:1})
+  await assert.rejects(runKanataP7NativeFullReply(f.options),/CHAT_CONTEXT_REVISED/)
+  assert.equal(f.requests,0)
+  assert.deepEqual(f.log,['prepare','pending','dispatch','failed'])
+  const terminal=f.terminalAttempts[0]
+  assert.equal(terminal.errorCode,'CHAT_CONTEXT_REVISED');assert.equal(terminal.usage,null);assert.equal(terminal.estimatedOutputTokens,0)
+})
+test('private dispatch rechecks after a truncation, never sends a revoked second physical request',async()=>{
+  const f=fixture({firstTruncated:true,staleAt:2})
+  await assert.rejects(runKanataP7NativeFullReply(f.options),/CHAT_CONTEXT_REVISED/)
+  assert.equal(f.requests,1)
+  assert.deepEqual(f.log,['prepare','pending','dispatch','provider','failed','pending','dispatch','failed'])
+  assert.equal(f.terminalAttempts[1].usage,null)
+})
+test('a forged dispatch receipt cannot authorize any reply request',async()=>{
+  const f=fixture({forgedDispatch:true})
+  await assert.rejects(runKanataP7NativeFullReply(f.options), /P7_PROVIDER_USAGE_REFUSED/)
+  assert.equal(f.requests,0);assert.ok(!f.log.includes('commit'))
 })

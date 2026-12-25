@@ -1014,6 +1014,26 @@ for scenario in "${fresh_scenarios[@]}"; do
                 fi
                 previous_pid="$dispatch_pid";group_db="$dispatch_db";reminder_dispatch_attempt="$dispatch_attempt";reminder_dispatch_turn="$dispatch_turn";reminder_dispatch_revision="$dispatch_revision";reminder_dispatch_digest="$dispatch_digest"
             done
+            reply_dispatch_refs=none;reply_dispatch_digest=none
+            for reply_dispatch_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/reply-dispatch-revocation-$reply_dispatch_cold.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryReplyDispatchTest run_case ordinaryNativeReplyDispatchRevocationAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7ReplyDispatchBeforeDb "$group_db" -e p7ReplyDispatchCold "$reply_dispatch_cold" -e p7ReplyDispatchRefs "$reply_dispatch_refs" -e p7ReplyDispatchDigest "$reply_dispatch_digest"
+                reply_dispatch_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryReplyDispatchPid=\([0-9]*\)$/\1/p' "$log")"
+                reply_dispatch_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryReplyDispatchDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                obs_reply_dispatch_refs="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryReplyDispatchRefs=\([a-z0-9,-]*\)$/\1/p' "$log")"
+                obs_reply_dispatch_digest="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryReplyDispatchDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+                [[ "$reply_dispatch_pid" =~ ^[1-9][0-9]*$ && "$reply_dispatch_pid" != "$previous_pid" && "$reply_dispatch_db" =~ ^[0-9a-f]{64}$ && "$obs_reply_dispatch_refs" =~ ^([0-9a-f-]{36},){5}attempt-[0-9a-f-]{36},attempt-[0-9a-f-]{36}$ && "$obs_reply_dispatch_digest" =~ ^[0-9a-f]{64}$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryReplyDispatchCold=$reply_dispatch_cold" "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryReplyDispatchExact=true' "$log"
+                if [[ "$reply_dispatch_cold" == true ]]; then
+                    [[ "$reply_dispatch_db" == "$group_db" && "$obs_reply_dispatch_refs" == "$reply_dispatch_refs" && "$obs_reply_dispatch_digest" == "$reply_dispatch_digest" ]]
+                else
+                    [[ "$reply_dispatch_db" != "$group_db" ]]
+                fi
+                previous_pid="$reply_dispatch_pid";group_db="$reply_dispatch_db";reply_dispatch_refs="$obs_reply_dispatch_refs";reply_dispatch_digest="$obs_reply_dispatch_digest"
+            done
             activity_usage=none;activity_preserved=none
             for activity_channel in private group; do
             activity_public=none;activity_member=none;activity_hidden=none;activity_scene=none;activity_message=none;activity_conversation=none;activity_unchanged=none

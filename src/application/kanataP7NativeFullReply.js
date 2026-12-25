@@ -47,9 +47,18 @@ async function runOne({ execute, complete, scope, signal, current, beforeCommit,
   const prepared = await call({ type: group?'prepareGroupReply':'prepareFullReply', ...bound, sourceId })
   if (prepared.sourceId !== sourceId || !prepared.ticket || !Array.isArray(prepared.messages)) throw new Error('P7_NATIVE_REPLY_SCOPE')
   checkPrepared(prepared)
-  let pending = null, succeeded = null, count = 0, recording = false, refused = false
+  let pending = null, succeeded = null, count = 0, recording = false, refused = false, dispatchChecked=null, dispatched=null
   const seen = new Set()
   const result = await complete({ messages: prepared.messages, signal, stream: true,
+    beforeTransport:async()=>{
+      check()
+      if(refused||recording||!pending||succeeded||dispatchChecked!==null)throw Object.assign(Error('P7_PROVIDER_USAGE_REFUSED'),{code:'P7_PROVIDER_USAGE_REFUSED'})
+      const proof=await call({type:group?'verifyGroupReplyDispatch':'verifyFullReplyDispatch',...bound,ticket:prepared.ticket,attemptId:pending})
+      if(proof.attemptId!==pending)throw Object.assign(Error('P7_PROVIDER_USAGE_REFUSED'),{code:'P7_PROVIDER_USAGE_REFUSED'})
+      dispatchChecked=pending
+      if(proof.status!=='ready')throw Object.assign(Error('CHAT_CONTEXT_REVISED'),{code:'CHAT_CONTEXT_REVISED'})
+      dispatched=pending
+    },
     onAttempt: async attempt => {
       // Treat the provider callback as an ordered handoff, not as permission
       // for network work or a different native scope. A failure is sticky.
@@ -61,12 +70,13 @@ async function runOne({ execute, complete, scope, signal, current, beforeCommit,
         if (typeof id !== 'string' || !id) throw new Error('P7_PROVIDER_USAGE_REFUSED')
         if (status === 'pending') {
           if (pending || seen.has(id) || ++count > 2) throw new Error('P7_PROVIDER_USAGE_REFUSED')
-        } else if (!pending || pending !== id || !['succeeded','failed'].includes(status)) {
+        } else if (!pending || pending !== id || !['succeeded','failed'].includes(status)
+            ||status==='succeeded'&&dispatched!==id) {
           throw new Error('P7_PROVIDER_USAGE_REFUSED')
         }
         const recorded = await call({type:group?'recordGroupReplyAttempt':'recordFullReplyAttempt', ...bound, ticket:prepared.ticket, attemptJson:JSON.stringify(attempt)})
         if (refused || recorded.attemptId !== id || recorded.status !== status) throw new Error('P7_PROVIDER_USAGE_REFUSED')
-        if (status === 'pending') { pending = id; seen.add(id) }
+        if (status === 'pending') { pending = id; dispatchChecked=null;dispatched=null;seen.add(id) }
         else { pending = null; if (status === 'succeeded') succeeded = id }
       } catch (error) { refused = true; throw error }
       finally { recording = false }

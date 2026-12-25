@@ -2427,6 +2427,14 @@ public final class KanataDurableTxControl {
             throw new IOException("P7_CARD_PICKED_STORE_CHANGED");
     }
 
+    // Only exact terminal settlement for the currently pinned private plan
+    // may run a scoped write while that plan is held. It may finalize only an
+    // already persisted pending row; no message or context is thereby admitted.
+    private static boolean scopedWriteAllowed(KanataP7NativeScopedWrite write,KanataP7NativePrivateReply.Plan current){
+        return write instanceof KanataP7NativeTerminalReplyUsage.Write terminal
+                ? current!=null&&terminal.plan()==current : current==null;
+    }
+
     private static Object recordScopedWritePinned(Context context,
             net.zetetic.database.sqlcipher.SQLiteDatabase db, JSONObject catalog, KanataP7NativeTurnWrite.Guard guard,
             KanataP7NativeScopedWrite write) throws Exception {
@@ -2556,7 +2564,7 @@ public final class KanataDurableTxControl {
 
         @Override public void executeScopedWriteRehearsal(Context assets,KanataP7NativeScopedWrite life)throws Exception{
             KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
-            if(life==null||!life.current().getAsBoolean()||privateReplyPlan!=null)throw new IOException("P7_SCOPED_WRITE_REFUSED");
+            if(life==null||!life.current().getAsBoolean()||!scopedWriteAllowed(life,privateReplyPlan))throw new IOException("P7_SCOPED_WRITE_REFUSED");
             if(!Boolean.TRUE.equals(executePinned(null,null,null,null,null,assets,null,life)))
                 throw new IOException("P7_SCOPED_WRITE_REFUSED");
         }
@@ -3576,7 +3584,7 @@ public final class KanataDurableTxControl {
 
         @Override public void executeScopedWriteRehearsal(Context assets,KanataP7NativeScopedWrite life)throws Exception{
             KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
-            if(life==null||!life.current().getAsBoolean()||privateReplyPlan!=null)throw new IOException("P7_SCOPED_WRITE_REFUSED");
+            if(life==null||!life.current().getAsBoolean()||!scopedWriteAllowed(life,privateReplyPlan))throw new IOException("P7_SCOPED_WRITE_REFUSED");
             if(!Boolean.TRUE.equals(executePinned(null,null,null,null,null,assets,null,life)))
                 throw new IOException("P7_SCOPED_WRITE_REFUSED");
         }
@@ -6206,7 +6214,7 @@ public final class KanataDurableTxControl {
 
         @Override public void executeScopedWriteRehearsal(Context assets,KanataP7NativeScopedWrite life)throws Exception{
             KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
-            if(life==null||!life.current().getAsBoolean()||privateReplyPlan!=null)throw new IOException("P7_SCOPED_WRITE_REFUSED");
+            if(life==null||!life.current().getAsBoolean()||!scopedWriteAllowed(life,privateReplyPlan))throw new IOException("P7_SCOPED_WRITE_REFUSED");
             if(!Boolean.TRUE.equals(executePinned(null,null,null,null,assets,null,life)))
                 throw new IOException("P7_SCOPED_WRITE_REFUSED");
         }
@@ -7898,7 +7906,7 @@ public final class KanataDurableTxControl {
             recordLifeCallRehearsal(life);
         }
         void recordLifeCallRehearsal(KanataP7NativeScopedWrite reminder)throws Exception{
-            if(reminder==null||!reminder.current().getAsBoolean()||privateReplyPlan!=null||!Boolean.TRUE.equals(executePinned(null,null,null,null,null,null,null,null,null,null,null,null,null,null,reminder)))
+            if(reminder==null||!reminder.current().getAsBoolean()||!scopedWriteAllowed(reminder,privateReplyPlan)||!Boolean.TRUE.equals(executePinned(null,null,null,null,null,null,null,null,null,null,null,null,null,null,reminder)))
                 throw new IOException("P7_ROLE_REMINDER_REFUSED");
         }
         private Object executePinned(KanataP7NativeChatCommand.Request command,

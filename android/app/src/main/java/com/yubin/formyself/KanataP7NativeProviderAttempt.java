@@ -127,6 +127,11 @@ final class KanataP7NativeProviderAttempt {
             need(!row.moveToNext());
         }
     }
+    // Read-only current session observation of the exact durable pending row.
+    static void verifyPending(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,Scope scope,Attempt attempt)throws Exception{
+        need(db!=null&&db.isReadOnly()&&!db.inTransaction()&&scope!=null&&attempt!=null&&"pending".equals(attempt.status()));
+        guard.check();verify(db,catalog,scope,attempt);guard.check();
+    }
     private static boolean equalLong(android.database.Cursor row,String field,Long wanted){
         int col=row.getColumnIndexOrThrow(field);
         return wanted==null?row.isNull(col):!row.isNull(col)&&wanted==row.getLong(col);

@@ -1593,6 +1593,9 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 String ticket=prepared.getString("ticket"),attempt="attempt-"+java.util.UUID.randomUUID();
                 long started=System.currentTimeMillis();
                 assertTrue(command(ui,lease,groupAttempt(world,group,ticket,attempt,started,false)).getBoolean("ok"));
+                var dispatch=command(ui,lease,new JSONObject().put("type","verifyGroupReplyDispatch").put("worldId",world).put("conversationId",group)
+                        .put("ticket",ticket).put("attemptId",attempt)).getJSONObject("value").getJSONObject("data");
+                assertEquals("ready",dispatch.getString("status"));assertEquals(attempt,dispatch.getString("attemptId"));
                 assertTrue(command(ui,lease,groupAttempt(world,group,ticket,attempt,started,true)).getBoolean("ok"));
                 var committed=command(ui,lease,groupCommit(world,group,ticket)).getJSONObject("value").getJSONObject("data");
                 assertEquals(a,committed.getString("speakerId"));assertEquals(source,committed.getString("sourceId"));

@@ -316,6 +316,9 @@ test('full reply handoff calls provider only after durable usage acknowledgement
       else assert.equal(attempt.id,attemptId)
       return ok({...scope,attemptId:attempt.id,status:attempt.status})
     }
+    if(command.type==='verifyFullReplyDispatch'){
+      assert.equal(command.attemptId,attemptId);return ok({...scope,attemptId,status:'ready'})
+    }
     assert.equal(command.responseContent,'Actual parsed fixture reply')
     return ok({...scope,sourceId:'source',messageId:'assistant'})
   }})
@@ -325,18 +328,20 @@ test('full reply handoff calls provider only after durable usage acknowledgement
   await assert.rejects(adapter.execute('chat',{type:'prepareFullReply',...scope,sourceId:'source',sql:'forged'}),/UNAVAILABLE/)
   const completeChat=createDetailedCompletion(()=>({endpoint:'https://offline.invalid',apiKey:'synthetic-only',model:'offline'}),async()=>{
     order.push('provider')
-    assert.deepEqual(order,['prepareFullReply','recordFullReplyAttempt','provider'])
+    assert.deepEqual(order,['prepareFullReply','recordFullReplyAttempt','verifyFullReplyDispatch','provider'])
     return new Response(JSON.stringify({choices:[{message:{content:'Actual parsed fixture reply'},finish_reason:'stop'}],
       usage:{prompt_tokens:12,completion_tokens:4}}),{headers:{'content-type':'application/json'}})
   })
-  const reply=await completeChat({messages:prepared.messages,onAttempt:async attempt=>{
+  const reply=await completeChat({messages:prepared.messages,beforeTransport:async()=>{
+    assert.equal((await adapter.execute('chat',{type:'verifyFullReplyDispatch',...scope,ticket,attemptId})).status,'ready')
+  },onAttempt:async attempt=>{
     const ack=await adapter.execute('chat',{type:'recordFullReplyAttempt',...scope,ticket,attemptJson:JSON.stringify(attempt)})
     assert.equal(ack.attemptId,attempt.id)
     assert.equal(ack.status,attempt.status)
   }})
   const saved=await adapter.execute('chat',{type:'commitFullReply',...scope,ticket,responseContent:reply.content})
   assert.equal(saved.messageId,'assistant')
-  assert.deepEqual(order,['prepareFullReply','recordFullReplyAttempt','provider','recordFullReplyAttempt','commitFullReply'])
+  assert.deepEqual(order,['prepareFullReply','recordFullReplyAttempt','verifyFullReplyDispatch','provider','recordFullReplyAttempt','commitFullReply'])
 })
 
 test('refuses malformed native full prompt and revoked full reply commit without replay',async()=>{

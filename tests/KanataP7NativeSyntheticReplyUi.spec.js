@@ -162,6 +162,8 @@ it('actual full-reply UI uses offline real provider pipeline, persists usage bef
       }
       return {state:'OK',data:{...scope,attemptId:attempt.id,status:attempt.status}}
     }
+    case 'verifyFullReplyDispatch':
+      order.push('dispatch');expect(command.attemptId).toBe(attemptId);return {state:'OK',data:{...scope,attemptId:command.attemptId,status:'ready'}}
     case 'commitFullReply':
       order.push(command.type)
       expect(command.responseContent).toBe('完整上下文离线模型回复')
@@ -175,7 +177,7 @@ it('actual full-reply UI uses offline real provider pipeline, persists usage bef
     await openConversation(view)
     await view.get(button('full-reply')).trigger('click')
     await vi.waitFor(()=>expect(view.text()).toContain('完整上下文离线模型回复'))
-    expect(order).toEqual(['prepareFullReply','pending','succeeded','commitFullReply'])
+    expect(order).toEqual(['prepareFullReply','pending','dispatch','succeeded','commitFullReply'])
     expect(external).not.toHaveBeenCalled()
     expect(view.get(button('full-reply')).attributes('disabled')).toBeDefined()
   }finally{view.unmount();vi.unstubAllGlobals()}
@@ -196,6 +198,7 @@ it('full reply with wrong readback content remains uncertain even after selectin
       const attempt=JSON.parse(command.attemptJson)
       return {state:'OK',data:{...scope,attemptId:attempt.id,status:attempt.status}}
     }
+    case 'verifyFullReplyDispatch':return {state:'OK',data:{...scope,attemptId:command.attemptId,status:'ready'}}
     case 'commitFullReply':committed=true;return receipt
     default:throw Error('unexpected command')
     }
@@ -241,6 +244,7 @@ it.each(['REHEARSAL_REPEAT_RESTORED_READY','REHEARSAL_READY'])('group %s uses or
         else{expect(attempt.id).toBe(pending);expect(attempt.usage).toEqual({promptTokens:12,completionTokens:4,cacheHitTokens:null})}
         return {state:'OK',data:{...scope,attemptId:attempt.id,status:attempt.status}}
       }
+      case 'verifyGroupReplyDispatch':seen.push('dispatch'+index);expect(command.attemptId).toBe(pending);return {state:'OK',data:{...scope,attemptId:command.attemptId,status:'ready'}}
       case 'commitGroupReply':{
         seen.push('commit'+index)
         const row={id:'role-reply-'+index,role:'assistant',text:command.responseContent}
@@ -258,7 +262,7 @@ it.each(['REHEARSAL_REPEAT_RESTORED_READY','REHEARSAL_READY'])('group %s uses or
     expect(view.find(button('synthetic-reply')).exists()).toBe(false)
     expect(view.find(button('full-reply')).exists()).toBe(false)
     await view.get(button('group-full-reply')).trigger('click');await flushPromises()
-    expect(seen).toEqual(['prepare0','pending0','succeeded0','commit0','prepare1','pending1','succeeded1','commit1'])
+    expect(seen).toEqual(['prepare0','pending0','dispatch0','succeeded0','commit0','prepare1','pending1','dispatch1','succeeded1','commit1'])
     expect(view.text()).toContain('群聊离线模型回复及用量已保存并读回')
     expect(external).not.toHaveBeenCalled()
   }finally{view.unmount();vi.unstubAllGlobals()}

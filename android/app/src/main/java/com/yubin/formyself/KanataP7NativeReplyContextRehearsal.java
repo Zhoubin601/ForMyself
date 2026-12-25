@@ -135,15 +135,51 @@ public final class KanataP7NativeReplyContextRehearsal {
                               UiPrepared prepared,KanataP7NativeProviderAttempt.Attempt before,
                               KanataP7NativeProviderAttempt.Attempt attempt)throws Exception{
         requireRehearsal(host,assets);
-        if(session==null||prepared==null||prepared.plan()==null||attempt==null)throw refused();
+        if(session==null||prepared==null||prepared.plan()==null||attempt==null||before!=null||!"pending".equals(attempt.status()))throw refused();
         JSONObject catalog;
         try(var in=host.getAssets().open("kanata-sqlite-catalog.json")){
             catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
         }
-        session.writeFullReplyUsageRehearsal(prepared.plan(),(db,guard,owned)->{
-            KanataP7NativeProviderAttempt.record(db,catalog,guard,owned,before,attempt);
+        if(!Boolean.TRUE.equals(session.writeFullReplyUsageRehearsal(prepared.plan(),(db,guard,owned)->{
+            KanataP7NativeProviderAttempt.record(db,catalog,guard,owned,null,attempt);
             return Boolean.TRUE;
-        });
+        })))throw refused();
+    }
+
+    // A paid request is still not admitted by the pending receipt itself.
+    // Read the exact durable receipt and recompute the complete prompt in the
+    // authenticated, pinned read-only DB after persistence and before transport.
+    static boolean verifyUiDispatch(Context host,Context assets,KanataDurableTxControl.NativeReplySession session,
+                                    UiPrepared prepared,KanataP7NativeProviderAttempt.Attempt pending)throws Exception{
+        requireRehearsal(host,assets);
+        if(session==null||prepared==null||pending==null||prepared.plan()==null||prepared.proof()==null)throw refused();
+        String script;JSONObject catalog;
+        try(var in=host.getAssets().open("kanata-sqlite-native-reply.js")){script=new String(in.readAllBytes(),StandardCharsets.UTF_8);}
+        try(var in=host.getAssets().open("kanata-sqlite-catalog.json")){catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));}
+        if(script.length()>MAX_REPLY_CHARS)throw refused();
+        var plan=prepared.plan();
+        return Boolean.TRUE.equals(session.backup((db,guard)->{
+            KanataP7NativeProviderAttempt.verifyPending(db,catalog,guard,
+                new KanataP7NativeProviderAttempt.Scope(plan.world(),plan.conversation(),plan.speaker(),plan.turnId()),pending);
+            try{
+                var actual=KanataP7NativePrivateReply.prepare(KanataP7NativeTurnSqlTransaction.observe(db,catalog),guard,plan.world(),plan.conversation(),plan.source());
+                if(!plan.equals(actual))return Boolean.FALSE;
+                var proof=runPinned(host,db,guard,catalog,actual,script,null,true,null);
+                guard.check();return prepared.proof().fingerprint().equals(proof.fingerprint())
+                    &&prepared.proof().promptMessages().equals(proof.promptMessages());
+            }catch(IllegalArgumentException|IllegalStateException changed){
+                guard.check();
+                if(staleContext(changed))return Boolean.FALSE;
+                throw changed;
+            }
+        }));
+    }
+
+    private static boolean staleContext(RuntimeException changed){
+        String code=changed.getMessage();
+        return "P7_PRIVATE_REPLY_REFUSED".equals(code)||"P7_REPLY_CONTEXT_NATIVE_REFUSED".equals(code)
+                ||"P7_GROUP_PLAN_REFUSED".equals(code)||"P7_GROUP_LIMITS_REFUSED".equals(code)
+                ||"KANATA_REPLY_CONTEXT_STALE".equals(code);
     }
 
     // Caller must first consume its authenticated one-use ticket and prove the
@@ -240,6 +276,26 @@ public final class KanataP7NativeReplyContextRehearsal {
         return (GroupRolePrepared)session.backup((db,guard)->runGroupRole(host,db,catalog,guard,role,null,null));
     }
 
+    static boolean verifyGroupDispatch(Context host,Context assets,KanataDurableTxControl.NativeReplySession session,
+                                       GroupRolePrepared prepared,KanataP7NativeProviderAttempt.Attempt pending)throws Exception{
+        requireRehearsal(host,assets);
+        if(session==null||prepared==null||pending==null)throw refused();
+        JSONObject catalog;try(var in=host.getAssets().open("kanata-sqlite-catalog.json")){catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));}
+        var selected=prepared.request().selected();
+        String turn=new JSONObject(selected.expected().planJson()).getString("turnId");
+        return Boolean.TRUE.equals(session.backup((db,guard)->{
+            KanataP7NativeProviderAttempt.verifyPending(db,catalog,guard,
+                    new KanataP7NativeProviderAttempt.Scope(selected.world(),selected.conversation(),prepared.speaker(),turn),pending);
+            try{
+                var actual=(GroupRolePrepared)runGroupRole(host,db,catalog,guard,prepared.request(),null,null);
+                guard.check();return actual.speaker().equals(prepared.speaker())&&actual.fingerprint().equals(prepared.fingerprint())
+                    &&actual.messages().equals(prepared.messages());
+            }catch(IllegalArgumentException|IllegalStateException changed){
+                guard.check();if(staleContext(changed))return Boolean.FALSE;throw changed;
+            }
+        }));
+    }
+
     static GroupRoleReceipt commitGroupRolePinned(Context host,Context assets,SQLiteDatabase db,JSONObject catalog,
                                                    KanataP7NativeTurnWrite.Guard guard,GroupRoleWrite write)throws Exception{
         requireRehearsal(host,assets);
@@ -254,12 +310,18 @@ public final class KanataP7NativeReplyContextRehearsal {
                                              KanataP7NativeTurnWrite.Guard guard,GroupRoleWrite write)throws Exception{
         requireRehearsal(host,assets);
         if(write==null||write.prepared()==null||write.response()!=null||write.attempt()==null||!db.inTransaction()||db.isReadOnly())throw refused();
-        var exact=(GroupRolePrepared)runGroupRole(host,db,catalog,guard,write.prepared().request(),null,null);
-        if(!exact.speaker().equals(write.prepared().speaker())||!exact.fingerprint().equals(write.prepared().fingerprint()))throw refused();
-        var selected=exact.request().selected();
+        var prepared=write.prepared();
+        // New pending requires the exact current group proof. A terminal
+        // receipt settles only the old, exact persisted row, even if a role,
+        // group policy or source changed after dispatch.
+        if("pending".equals(write.attempt().status())){
+            var actual=(GroupRolePrepared)runGroupRole(host,db,catalog,guard,prepared.request(),null,null);
+            if(!actual.speaker().equals(prepared.speaker())||!actual.fingerprint().equals(prepared.fingerprint()))throw refused();
+        }
+        var selected=prepared.request().selected();
         String turn=new JSONObject(selected.expected().planJson()).getString("turnId");
         KanataP7NativeProviderAttempt.recordScoped(db,catalog,guard,
-                new KanataP7NativeProviderAttempt.Scope(selected.world(),selected.conversation(),exact.speaker(),turn),write.before(),write.attempt());
+                new KanataP7NativeProviderAttempt.Scope(selected.world(),selected.conversation(),prepared.speaker(),turn),write.before(),write.attempt());
         return Boolean.TRUE;
     }
 
