@@ -68,10 +68,12 @@ export async function runKanataP7NativeLifeGrantFixture({request,operation,asser
     const proveBindings=async()=>{
       const current=await bindings.read()
       need(same(current.global,a)&&same(current.modules.todo??null,b)&&same(current.modules.mood??null,c)
-        &&Object.hasOwn(current.modules,'reports')&&current.modules.reports===null&&!Object.hasOwn(current.modules,'home'))
-      const home=await bindings.resolve('home'),todo=await bindings.resolve('todo'),mood=await bindings.resolve('mood'),reports=await bindings.resolve('reports')
+        &&Object.hasOwn(current.modules,'reports')&&current.modules.reports===null&&!Object.hasOwn(current.modules,'home')&&same(current.modules.weight??null,a)&&Object.hasOwn(current.modules,'savings')&&current.modules.savings===null)
+      const home=await bindings.resolve('home'),todo=await bindings.resolve('todo'),mood=await bindings.resolve('mood'),reports=await bindings.resolve('reports'),weight=await bindings.resolve('weight'),savings=await bindings.resolve('savings')
       need(home.status==='ready'&&same(home.binding,a)&&todo.status==='ready'&&same(todo.binding,b)
-        &&mood.status==='ready'&&same(mood.binding,c)&&reports.status==='unselected'&&reports.binding===null)
+        &&mood.status==='ready'&&same(mood.binding,c)&&reports.status==='unselected'&&reports.binding===null&&weight.status==='ready'&&same(weight.binding,a)&&savings.status==='unselected'&&savings.binding===null)
+      const reminderGrant=await grants.getGrant(worldId,actorA,'weight')
+      need(reminderGrant?.read&&!reminderGrant.remember&&!reminderGrant.share)
       return current.revision
     }
     let copyId=null
@@ -82,6 +84,11 @@ export async function runKanataP7NativeLifeGrantFixture({request,operation,asser
       binding=await bindings.set('mood',c,binding.revision)
       binding=await bindings.set('reports',null,binding.revision)
       binding=await bindings.set('home','inherit',binding.revision)
+      // Dedicated synthetic reminder grant. No life records or usage are written here.
+      binding=await bindings.set('weight',a,binding.revision)
+      binding=await bindings.set('savings',null,binding.revision)
+      const oldWeight=await grants.getGrant(worldId,actorA,'weight')
+      await grants.setGrant(worldId,actorA,'weight',oldWeight?.revision??null,{read:true,remember:false,share:false})
       await denied(()=>bindings.set('home',b,binding.revision-1),['KANATA_BINDING_REVISION_CONFLICT'])
       await denied(()=>bindings.set('todo',{worldId,instanceId:otherActor},binding.revision),['BINDING_UNAVAILABLE'])
       const oldB=await grants.getGrant(worldId,actorB,'todo')

@@ -133,7 +133,7 @@ export function createKanataSqliteLifeCompanion({
           assert()
         }
         const turnId='reminder-'+idFactory()
-        const response=await completion({messages:pre.plan.messages,stream:false,maxTokens:16,signal:owned.signal,async onAttempt(attempt){
+        const response=await completion({messages:pre.plan.messages,stream:false,maxTokens:64,signal:owned.signal,async onAttempt(attempt){
           assert()
           await candidate.withDomains({assertOwner:assert},async domains=>{
             if(attempt.status==='pending')await check(domains)

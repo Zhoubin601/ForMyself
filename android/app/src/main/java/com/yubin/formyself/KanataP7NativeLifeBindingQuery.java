@@ -63,8 +63,19 @@ final class KanataP7NativeLifeBindingQuery {
         return new Scope(module,source,revision,status,null,false,false,false,0,null,0,null,null,0,null,null);
     }
     static Scope readScope(SQLiteDatabase db,JSONObject catalog,String module)throws Exception{
-        if(db==null||!db.isOpen()||!db.isReadOnly()||db.inTransaction()
-                ||!KanataP7NativeChatCommand.isLifeModule(module))throw refused();
+        if(db==null||!db.isOpen()||!db.isReadOnly()||db.inTransaction())throw refused();
+        return readChecked(db,catalog,module);
+    }
+    // Native-internal transaction recheck for a future role reminder attempt.
+    // A read-only projection is not permission to commit; this path requires
+    // the same writable pinned transaction and guard as the attempt record.
+    static Scope readScopeForCommit(SQLiteDatabase db,JSONObject catalog,String module,
+            KanataP7NativeTurnWrite.Guard guard)throws Exception{
+        if(db==null||!db.isOpen()||db.isReadOnly()||!db.inTransaction()||guard==null)throw refused();
+        guard.check();var result=readChecked(db,catalog,module);guard.check();return result;
+    }
+    private static Scope readChecked(SQLiteDatabase db,JSONObject catalog,String module)throws Exception{
+        if(!KanataP7NativeChatCommand.isLifeModule(module))throw refused();
         var entry=catalog.getJSONObject("statements").getJSONObject(fingerprint(SQL));
         if(!"business".equals(entry.getString("phase"))||!"query".equals(entry.getString("mode"))
                 ||!SQL.equals(entry.getString("sql"))||entry.getInt("arity")!=2)throw refused();

@@ -113,11 +113,11 @@ final class KanataP7NativeLifeGrantRehearsal {
                 "SELECT * FROM usage_events ORDER BY world_id,id","SELECT * FROM worlds ORDER BY id",
                 "SELECT * FROM character_instances ORDER BY world_id,id","SELECT * FROM world_events ORDER BY world_id,id",
                 "SELECT * FROM world_effects ORDER BY world_id,id","SELECT * FROM background_tasks ORDER BY world_id,id",
-                "SELECT * FROM life_grants WHERE NOT(world_id=? AND module_id='todo' AND instance_id IN (?,?)) ORDER BY world_id,id",
+                "SELECT * FROM life_grants WHERE NOT(world_id=? AND ((module_id='todo' AND instance_id IN (?,?)) OR (module_id='weight' AND instance_id=?))) ORDER BY world_id,id",
                 "SELECT * FROM memories"+memoryPredicate+" ORDER BY world_id,id",
-                "SELECT * FROM role_bindings WHERE scope NOT IN ('global','todo','mood','reports','home') ORDER BY scope"}){
+                "SELECT * FROM role_bindings WHERE scope NOT IN ('global','todo','mood','reports','home','weight','savings') ORDER BY scope"}){
             md.update(sql.getBytes(StandardCharsets.UTF_8));
-            Object[] args=sql.startsWith("SELECT * FROM life_grants")?new Object[]{request.worldId(),p.a(),p.b()}:
+            Object[] args=sql.startsWith("SELECT * FROM life_grants")?new Object[]{request.worldId(),p.a(),p.b(),p.a()}:
                     sql.contains("?")?new Object[]{request.worldId()}:new Object[0];
             try(var c=db.rawQuery(sql,args)){
                 while(c.moveToNext()){
@@ -183,6 +183,11 @@ final class KanataP7NativeLifeGrantRehearsal {
         if(role<5||origin.revision()<3)throw refused();
         assertBinding(db,"global",input.worldId(),p.a(),true);assertBinding(db,"todo",input.worldId(),p.b(),true);
         assertBinding(db,"mood",p.otherWorld(),p.otherActor(),true);assertBinding(db,"reports",null,null,true);assertBinding(db,"home",null,null,false);
+        assertBinding(db,"weight",input.worldId(),p.a(),true);assertBinding(db,"savings",null,null,true);
+        try(var c=db.rawQuery("SELECT can_read,can_remember,can_share FROM life_grants WHERE world_id=? AND instance_id=? AND module_id='weight'",
+                new Object[]{input.worldId(),p.a()})){
+            if(!c.moveToFirst()||c.getInt(0)!=1||c.getInt(1)!=0||c.getInt(2)!=0||c.moveToNext())throw refused();
+        }
         memory(db,input.worldId(),input.firstMemoryId(),p.a(),input.firstMemoryId(),revoked?"stale":"active",revoked?3:1);
         lifeTags(db,input.worldId(),input.firstMemoryId(),origin,p.a(),origin.revision()-(revoked?2:0),null,null);
         if(revoked){
@@ -304,7 +309,7 @@ final class KanataP7NativeLifeGrantRehearsal {
         String copy=receipt.isNull("copyId")?null:receipt.getString("copyId");
         var actual=verifyProof(db,input,p,copy);
         if(!actual.grantId().equals(receipt.getString("grantId"))||actual.grantRevision()!=receipt.getLong("grantRevision")
-                ||actual.roleRevision()!=receipt.getLong("roleRevision")||actual.roleRevision()!=priorRole+(revoke?0:5)
+                ||actual.roleRevision()!=receipt.getLong("roleRevision")||actual.roleRevision()!=priorRole+(revoke?0:7)
                 ||(revoke&&(prior==null||!prior.grantId().equals(actual.grantId())||actual.grantRevision()!=prior.grantRevision()+2))
                 ||!original.equals(unchangedDigest(db,input,p)))throw refused();
         return actual;

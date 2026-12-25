@@ -352,3 +352,56 @@ it('native usage UI shows combined recorded scopes only when local ledger is ver
     expect(view.find(button('usage-combined')).exists()).toBe(false)
   }finally{view.unmount()}
 })
+
+describe('native role reminder ceremony',()=>{
+  const moduleId='weight',ticket='12345678-1234-4234-8234-123456789abc'
+  it('shows a fixed offline model choice only after pending and terminal usage; an unselected module does not call the provider',async()=>{
+    const {ROLE_REMINDER_TEMPLATES}=await import('../src/services/kanataRoleReminderTemplates.js')
+    const messages=[{role:'system',content:'根据角色语言风格选择最合适的普通提醒。仅输出一个选项数字 1、2 或 3，不生成额外文案。'},
+      {role:'user',content:JSON.stringify({style:'合成角色',choices:ROLE_REMINDER_TEMPLATES.weight.map((text,i)=>({number:i+1,text}))})}]
+    mocked.chat.probe.mockResolvedValue({state:'REHEARSAL_FRESH_READY'})
+    const attempts=[]
+    mocked.chat.execute.mockImplementation(async({command})=>{
+      if(command.type==='listWorlds')return {state:'OK',data:{entries:[]}}
+      if(command.type==='prepareLifeReminder')return {state:'OK',data:command.moduleId==='savings'?
+        {moduleId:'savings',status:'unselected'}:{moduleId,status:'ready',ticket,messages}}
+      if(command.type==='recordLifeReminderAttempt'){
+        const attempt=JSON.parse(command.attemptJson);attempts.push(attempt)
+        return {state:'OK',data:{moduleId,attemptId:attempt.id,status:attempt.status}}
+      }
+      if(command.type==='finishLifeReminder'){
+        expect(command.selection).toBe('2')
+        return {state:'OK',data:{moduleId,status:'succeeded',body:ROLE_REMINDER_TEMPLATES.weight[1]}}
+      }
+      throw Error('unexpected '+command.type)
+    })
+    const view=mount(NativeView)
+    try{
+      await flushPromises();await view.get(button('chat-unlock')).trigger('click');await flushPromises()
+      await view.get(button('life-module')).setValue('savings')
+      await view.get(button('life-reminder')).trigger('click');await flushPromises()
+      expect(view.get(button('life-reminder-result')).attributes('data-recorded')).toBe('false')
+      expect(attempts).toHaveLength(0)
+      await view.get(button('life-module')).setValue('weight')
+      expect(view.find(button('life-reminder-result')).exists()).toBe(false)
+      await view.get(button('life-reminder')).trigger('click');await flushPromises()
+      expect(attempts.map(row=>row.status)).toEqual(['pending','succeeded'])
+      expect(attempts[1].usage).toEqual({promptTokens:9,completionTokens:1,cacheHitTokens:null})
+      expect(view.get(button('life-reminder-result')).attributes('data-recorded')).toBe('true')
+      expect(view.get(button('life-reminder-result')).text()).toContain(ROLE_REMINDER_TEMPLATES.weight[1])
+      expect(view.get(button('life-reminder-result')).text()).toContain('未发送实际通知')
+      expect(calls('sendMessage')).toHaveLength(0)
+      await view.get(button('chat-lock')).trigger('click');await flushPromises()
+      expect(view.find(button('life-reminder-result')).exists()).toBe(false)
+    }finally{view.unmount()}
+  })
+  it('does not offer the rehearsal writer on migrated or recovered routes',async()=>{
+    mocked.chat.probe.mockResolvedValue({state:'REHEARSAL_FRESH_RESTORED_READY'})
+    mocked.chat.execute.mockResolvedValue({state:'OK',data:{entries:[]}})
+    const view=mount(NativeView)
+    try{
+      await flushPromises();await view.get(button('chat-unlock')).trigger('click');await flushPromises()
+      expect(view.find(button('life-reminder')).exists()).toBe(false)
+    }finally{view.unmount()}
+  })
+})

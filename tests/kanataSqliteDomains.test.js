@@ -2181,20 +2181,22 @@ test('P7 contact notification admission and failure are independent of committed
 
 test('P7 role-bound SQLite daily reminder uses exact current grant and a fixed safe phrase without life records',async t=>{
   const {createKanataSqliteLifeCompanion}=await import('../src/application/kanataSqliteLifeCompanion.js')
+  const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
   const {domains,scope,db}=await setup(t)
   const {worldId,instanceId}=scope
-  let calls=0,reads=0
+  let calls=0,reads=0,attemptId
   const auth={sessionRevision:1,isLocked:false}
   const candidate={withDomains:async(opts,fn)=>{opts.assertOwner?.();return fn(domains)},isAvailable:()=>true}
   domains.characters.promptActor=async()=>{throw Error('full actor projection forbidden for reminder')}
   const companion=createKanataSqliteLifeCompanion({candidate,auth,readers:{mood:async()=>{reads++;throw Error('life records must not be read')}},
-    completion:async options=>{
-      calls++;assert.equal(options.messages.length,2);assert.equal(options.maxTokens,16)
-      const attempt={id:'role-reminder-usage-'+calls,model:'deepseek-v4-flash',officialProvider:true,startedAt:1000,finishedAt:null,status:'pending',transport:'json',errorCode:'',finishReason:'',usage:null,estimatedInputTokens:100,estimatedOutputTokens:0}
-      await options.onAttempt(attempt)
-      await options.onAttempt({...attempt,status:'succeeded',finishedAt:2000,finishReason:'stop',usage:{promptTokens:100,completionTokens:1,cacheHitTokens:0}})
-      return {content:'2'}
-    }})
+    completion:createDetailedCompletion(()=>({endpoint:'https://api.deepseek.com/chat/completions',apiKey:'synthetic',model:'deepseek-v4-flash'}),async(url,options)=>{
+      calls++;assert.equal(url,'https://api.deepseek.com/chat/completions')
+      const body=JSON.parse(options.body);assert.equal(body.messages.length,2);assert.equal(body.max_tokens,64)
+      assert.equal(body.stream,false)
+      const pending=db.prepare("SELECT id FROM usage_events WHERE purpose='life' AND status='pending' AND world_id=? AND instance_id=?").all(worldId,instanceId)
+      assert.equal(pending.length,1);attemptId=pending[0].id
+      return new Response(JSON.stringify({choices:[{message:{content:'2'},finish_reason:'stop'}],usage:{prompt_tokens:100,completion_tokens:1,prompt_cache_hit_tokens:0}}),{headers:{'content-type':'application/json'}})
+    })})
   t.after(()=>companion.dispose())
   const initial=await companion.request('mood','提醒',{mode:'reminder-probe'})
   assert.notEqual(initial.status,'ready')
@@ -2210,7 +2212,7 @@ test('P7 role-bound SQLite daily reminder uses exact current grant and a fixed s
   assert.equal(result.text,'今天辛苦了，记得照顾自己的心情。')
   assert.equal(reads,0);assert.equal(calls,1)
   assert.equal((await domains.usage.aggregateRecorded()).total.count,usageBefore+1)
-  const event=db.prepare('SELECT world_id,instance_id,purpose,status FROM usage_events WHERE id=?').get('role-reminder-usage-1')
+  const event=db.prepare('SELECT world_id,instance_id,purpose,status FROM usage_events WHERE id=?').get(attemptId)
   assert.equal(event.world_id,worldId);assert.equal(event.instance_id,instanceId);assert.equal(event.purpose,'life');assert.equal(event.status,'succeeded')
   assert.equal(db.prepare('SELECT count(*) AS n FROM memories').get().n,before)
   const live=await domains.autonomy.getGrant(worldId,instanceId,'mood')

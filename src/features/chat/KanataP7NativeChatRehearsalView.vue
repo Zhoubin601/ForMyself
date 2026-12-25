@@ -6,6 +6,8 @@ import { createKanataP7NativeChatSession } from '../../application/kanataP7Nativ
 import { observeKanataP7NativeChatActivity } from '../../application/kanataP7NativeChatHost.js'
 import { createDetailedCompletion } from '../../platform/ai/completion.js'
 import { runKanataP7NativeFullReply, runKanataP7NativeGroupReply } from '../../application/kanataP7NativeFullReply.js'
+import { runKanataP7NativeRoleReminder } from '../../application/kanataP7NativeRoleReminder.js'
+import { isRoleReminderModule,ROLE_REMINDER_TEMPLATES } from '../../services/kanataRoleReminderTemplates.js'
 
 const bridge = registerPlugin('KanataP7NativeChat')
 const portableSettings = registerPlugin('KanataP7NativePortableSettings')
@@ -60,6 +62,7 @@ const usageLabels=Object.freeze({chat:'对话',memory:'记忆',summary:'摘要',
 const moneyRange=cost=>cost&&cost.count?('¥'+cost.minimumCny.toFixed(6)+' ~ ¥'+cost.maximumCny.toFixed(6)):'无已结束可估算请求'
 const lifeModule=ref('mood')
 const lifeBinding=shallowRef(null)
+const lifeReminder=shallowRef(null)
 const lifeModules=Object.freeze([
   ['home','首页'],['mood','心情'],['weight','体重'],['savings','省钱'],
   ['schedule','日程'],['todo','待办'],['reports','报告']
@@ -126,6 +129,7 @@ function clearData() {
   clearCardPicker()
   clearGroupPicker()
   lifeBinding.value=null
+  lifeReminder.value=null
   usageRecorded.value=null
   lifeModule.value='mood'
   reviewed.value = false
@@ -744,6 +748,35 @@ const offlineCompletion = createDetailedCompletion(
     ].join('\n\n')+'\n\n',{headers:{'content-type':'text/event-stream'}})
   },
 )
+// This fixture uses the actual detailed completion transport with an
+// explicitly injected offline response. It never calls a real provider.
+const offlineReminderCompletion=createDetailedCompletion(
+  ()=>({endpoint:'https://p7-provider.invalid/v1/chat/completions',apiKey:'synthetic-only',model:'p7-offline-rehearsal'}),
+  async(url,options)=>{
+    if(url!=='https://p7-provider.invalid/v1/chat/completions'||options.signal?.aborted)throw Error('ABORTED')
+    const payload=JSON.parse(options.body)
+    if(payload.max_tokens!==64||payload.stream!==false||!Array.isArray(payload.messages)||payload.messages.length!==2)throw Error('INVALID_MESSAGES')
+    return new Response(JSON.stringify({choices:[{message:{content:'2'},finish_reason:'stop'}],usage:{prompt_tokens:9,completion_tokens:1}}),{headers:{'content-type':'application/json'}})
+  }
+)
+async function generateLifeReminder(){
+  if(!freshLimited.value||!isRoleReminderModule(lifeModule.value)||!unlocked.value||busy.value)return
+  const moduleId=lifeModule.value
+  lifeReminder.value=null;usageRecorded.value=null
+  await perform(async current=>{
+    const controller=new AbortController()
+    providerAbort=controller
+    try{
+      const result=await runKanataP7NativeRoleReminder({execute:nativeSession.execute,complete:offlineReminderCompletion,moduleId,signal:controller.signal,current})
+      if(!current()||moduleId!==lifeModule.value)return
+      lifeReminder.value=result.recorded?result:{...result,body:ROLE_REMINDER_TEMPLATES[moduleId][0]}
+    }finally{
+      if(providerAbort===controller)providerAbort=undefined
+      controller.abort()
+    }
+  })
+}
+
 async function fullReply(group=false) {
   if(group?!canGroupReply.value:!canSyntheticReply.value)return
   const worldId=world.value,conversationId=conversation.value,sourceId=latestUserSource.value
@@ -845,11 +878,16 @@ onBeforeUnmount(() => {
       </section>
       <section aria-label="生活模块角色绑定验收">
         <label>生活模块
-          <select v-model="lifeModule" data-test="p7-native-life-module" :disabled="busy" @change="lifeBinding=null">
+          <select v-model="lifeModule" data-test="p7-native-life-module" :disabled="busy" @change="lifeBinding=null;lifeReminder=null">
             <option v-for="[id,label] in lifeModules" :key="id" :value="id">{{ label }}</option>
           </select>
         </label>
         <button data-test="p7-native-life-inspect" :disabled="busy" @click="inspectLifeBinding">核对角色与权限（只读）</button>
+        <button v-if="freshLimited&&isRoleReminderModule(lifeModule)" data-test="p7-native-life-reminder" :disabled="busy" @click="generateLifeReminder">生成角色安全提醒（离线验收）</button>
+        <div v-if="lifeReminder" data-test="p7-native-life-reminder-result" :data-status="lifeReminder.status" :data-recorded="String(lifeReminder.recorded)">
+          <p>{{ lifeReminder.body }}</p>
+          <p>{{ lifeReminder.recorded?'角色离线模型及用量已核验，未发送实际通知。':'没有获得角色读取授权，保留普通默认提醒，未调用模型。' }}</p>
+        </div>
         <div v-if="lifeBinding" data-test="p7-native-life-binding" :data-status="lifeBinding.status"
           :data-world="lifeBinding.role?.worldId" :data-instance="lifeBinding.role?.instanceId"
           :data-source="lifeBinding.source" :data-revision="lifeBinding.bindingRevision">

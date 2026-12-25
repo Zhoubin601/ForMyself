@@ -807,6 +807,29 @@ for scenario in "${fresh_scenarios[@]}"; do
                 life_first="$obs_first";life_second="$obs_second";life_copy="$obs_copy";life_grant="$obs_grant";life_grant_rev="$obs_grant_rev";life_role_rev="$obs_role_rev";life_unchanged="$obs_unchanged";group_db="$life_db";previous_pid="$life_pid"
             done
             done
+            reminder_attempt=none;reminder_turn=none;reminder_digest=none;reminder_count=none
+            for reminder_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/role-reminder-$reminder_cold.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeRoleReminderAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7ReminderPriorDb "$group_db" -e p7ReminderCold "$reminder_cold" -e p7ReminderWorld "$new_world" -e p7ReminderAttempt "$reminder_attempt" -e p7ReminderTurn "$reminder_turn" -e p7ReminderDigest "$reminder_digest"
+                reminder_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryReminderPid=\([0-9]*\)$/\1/p' "$log")"
+                reminder_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryReminderDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                obs_attempt="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryReminderAttempt=\([A-Za-z0-9-]*\)$/\1/p' "$log")"
+                obs_turn="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryReminderTurn=\([A-Za-z0-9-]*\)$/\1/p' "$log")"
+                obs_digest="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryReminderDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+                obs_count="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryReminderUsageCount=\([0-9]*\)$/\1/p' "$log")"
+                [[ "$reminder_pid" =~ ^[1-9][0-9]*$ && "$reminder_pid" != "$previous_pid" && "$reminder_db" =~ ^[0-9a-f]{64}$ && "$obs_attempt" =~ ^attempt-[0-9a-f-]{36}$ && "$obs_turn" =~ ^reminder-[0-9a-f-]{36}$ && "$obs_digest" =~ ^[0-9a-f]{64}$ && "$obs_count" =~ ^[1-9][0-9]*$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryReminderCold=$reminder_cold" "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryReminderExact=true' "$log"
+                if [[ "$reminder_cold" == false ]]; then
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryReminderStaleRefused=true' "$log"
+                else grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryReminderStaleRefused=false' "$log"; fi
+                if [[ "$reminder_cold" == true ]]; then
+                    [[ "$reminder_db" == "$group_db" && "$obs_attempt" == "$reminder_attempt" && "$obs_turn" == "$reminder_turn" && "$obs_digest" == "$reminder_digest" && "$obs_count" == "$reminder_count" ]]
+                else [[ "$reminder_db" != "$group_db" ]]; fi
+                reminder_attempt="$obs_attempt";reminder_turn="$obs_turn";reminder_digest="$obs_digest";reminder_count="$obs_count";group_db="$reminder_db";previous_pid="$reminder_pid"
+            done
             activity_usage=none;activity_preserved=none
             for activity_channel in private group; do
             activity_public=none;activity_member=none;activity_hidden=none;activity_scene=none;activity_message=none;activity_conversation=none;activity_unchanged=none

@@ -102,6 +102,23 @@ public final class KanataP7NativeChatCommandTest {
         assertInvalid(Map.of("type","inspectUsageTotals","ownerId","forged"));
     }
 
+    @Test public void roleReminderUsesOnlyOneAllowedModuleAndOpaqueTicket(){
+        var prepare=KanataP7NativeChatCommand.parse(Map.of("type","prepareLifeReminder","moduleId","weight"));
+        assertEquals(KanataP7NativeChatCommand.Kind.PREPARE_LIFE_REMINDER,prepare.kind());
+        assertNull(prepare.worldId());assertEquals("weight",prepare.text());
+        String ticket="12345678-1234-4234-8234-123456789abc";
+        var record=KanataP7NativeChatCommand.parse(Map.of("type","recordLifeReminderAttempt","moduleId","weight","ticket",ticket,"attemptJson","{}"));
+        assertTrue(KanataP7NativeChatCommand.isLifeReminder(record));assertEquals(ticket,record.cursor());assertEquals("{}",record.payload());
+        var finish=KanataP7NativeChatCommand.parse(Map.of("type","finishLifeReminder","moduleId","weight","ticket",ticket,"selection","2"));
+        assertEquals(KanataP7NativeChatCommand.Kind.FINISH_LIFE_REMINDER,finish.kind());
+        assertFalse(KanataP7NativeChatCommand.isWriting(finish)); // guarded writer is a typed native operation only
+        assertInvalid(Map.of("type","prepareLifeReminder","moduleId","todo"));
+        assertInvalid(Map.of("type","prepareLifeReminder","moduleId","weight","worldId","forged"));
+        assertInvalid(Map.of("type","recordLifeReminderAttempt","moduleId","weight","ticket","bad","attemptJson","{}"));
+        assertInvalid(Map.of("type","recordLifeReminderAttempt","moduleId","weight","ticket",ticket,"attemptJson","{}","purpose","life"));
+        assertInvalid(Map.of("type","finishLifeReminder","moduleId","weight","ticket",ticket,"selection","private body"));
+    }
+
     private static void assertInvalid(Map<?, ?> input) {
         assertEquals("P7_NATIVE_CHAT_COMMAND_INVALID", assertThrows(IllegalArgumentException.class,
                 () -> KanataP7NativeChatCommand.parse(input)).getMessage());

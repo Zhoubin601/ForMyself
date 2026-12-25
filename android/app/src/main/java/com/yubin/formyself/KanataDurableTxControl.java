@@ -7462,7 +7462,7 @@ public final class KanataDurableTxControl {
                 if (!claim.same(observeOrdinaryActiveLocked(context, root, lock, sqliteEpoch, writerEpoch,
                         activate, foreground))) return null;
                 return runOrdinaryActiveAuthorized(context, testAssets, root, lock, claim, sqliteEpoch,
-                        writerEpoch, foreground, action, turn, read, raw, null, null, null, null,null,null,null,null,null,null,null,null,null);
+                        writerEpoch, foreground, action, turn, read, raw, null, null, null, null,null,null,null,null,null,null,null,null,null,null);
             }
         } finally {
             if (kek != null) Arrays.fill(kek, (byte) 0);
@@ -7480,12 +7480,12 @@ public final class KanataDurableTxControl {
             KanataP7NativeTurnWrite.Turn turn, KanataP7NativeChatCommand.Request read, byte[] raw,
             RotatedConversationSession.BackupRead exporter, KanataP7NativePrivateReply.Plan replyPlan,
             RotatedConversationSession.FullReplyWrite fullWriter, KanataP7NativeReplyContextRehearsal.GroupFixtureWrite groupWrite, KanataP7NativeReplyContextRehearsal.GroupRoleWrite groupRole, KanataP7NativeCardImportRehearsal.Request card,
-            KanataP7NativeMessageRevisionRehearsal.Request revision, KanataP7NativeSummaryRehearsal.Request summary, KanataP7NativeAutonomyRehearsal.Request autonomy, KanataP7NativeLifeGrantRehearsal.Request lifeGrant, KanataP7NativeActivityRehearsal.Request activity, KanataP7NativeWorldIsolationRehearsal.Request isolation, KanataP7NativeContactRehearsal.Request contact) throws Exception {
+            KanataP7NativeMessageRevisionRehearsal.Request revision, KanataP7NativeSummaryRehearsal.Request summary, KanataP7NativeAutonomyRehearsal.Request autonomy, KanataP7NativeLifeGrantRehearsal.Request lifeGrant, KanataP7NativeActivityRehearsal.Request activity, KanataP7NativeWorldIsolationRehearsal.Request isolation, KanataP7NativeContactRehearsal.Request contact, KanataP7NativeRoleReminder.Write reminder) throws Exception {
         var keys = AndroidKeyStoreBackend.INSTANCE;
         boolean activate = action == OrdinaryActiveRehearsalAction.ACTIVATE_AND_SEED;
-        if ((exporter != null || replyPlan != null || groupWrite != null || groupRole!=null || card!=null || revision!=null || summary!=null || autonomy!=null || lifeGrant!=null || activity!=null || isolation!=null || contact!=null)
+        if ((exporter != null || replyPlan != null || groupWrite != null || groupRole!=null || card!=null || revision!=null || summary!=null || autonomy!=null || lifeGrant!=null || activity!=null || isolation!=null || contact!=null || reminder!=null)
                 && (action != OrdinaryActiveRehearsalAction.NATIVE_COMMAND || turn != null || read != null
-                    || ((exporter==null?0:1)+(replyPlan==null?0:1)+(groupWrite==null?0:1)+(groupRole==null?0:1)+(card==null?0:1)+(revision==null?0:1)+(summary==null?0:1)+(autonomy==null?0:1)+(lifeGrant==null?0:1)+(activity==null?0:1)+(isolation==null?0:1)+(contact==null?0:1)!=1)))
+                    || ((exporter==null?0:1)+(replyPlan==null?0:1)+(groupWrite==null?0:1)+(groupRole==null?0:1)+(card==null?0:1)+(revision==null?0:1)+(summary==null?0:1)+(autonomy==null?0:1)+(lifeGrant==null?0:1)+(activity==null?0:1)+(isolation==null?0:1)+(contact==null?0:1)+(reminder==null?0:1)!=1)))
             throw new IOException("P7_ORDINARY_OPERATION_REFUSED");
         if (fullWriter != null && replyPlan == null) throw new IOException("P7_ORDINARY_OPERATION_REFUSED");
         var reg = claim.record.previousGeneration;
@@ -7532,7 +7532,7 @@ public final class KanataDurableTxControl {
         try (var input = context.getAssets().open("kanata-sqlite-catalog.json")) {
             catalog = new JSONObject(new String(input.readAllBytes(), StandardCharsets.UTF_8));
         }
-        boolean writing = replyPlan != null || groupWrite != null || groupRole!=null || card!=null || revision!=null || summary!=null || autonomy!=null || lifeGrant!=null || activity!=null || isolation!=null || contact!=null || (exporter == null
+        boolean writing = replyPlan != null || groupWrite != null || groupRole!=null || card!=null || revision!=null || summary!=null || autonomy!=null || lifeGrant!=null || activity!=null || isolation!=null || contact!=null || reminder!=null || (exporter == null
                 && action != OrdinaryActiveRehearsalAction.READ_CONVERSATION
                 && (action != OrdinaryActiveRehearsalAction.NATIVE_COMMAND
                     || KanataP7NativeChatCommand.isWriting(read)));
@@ -7596,6 +7596,11 @@ public final class KanataDurableTxControl {
                         else if(activity!=null) result=KanataP7NativeActivityRehearsal.commitPinned(context,testAssets,db,catalog,guard,activity);
                         else if(isolation!=null) result=KanataP7NativeWorldIsolationRehearsal.commitPinned(context,testAssets,db,catalog,guard,isolation);
                         else if(contact!=null) result=KanataP7NativeContactRehearsal.commitPinned(context,testAssets,db,catalog,guard,contact);
+                        else if(reminder!=null){
+                            KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,testAssets);
+                            KanataP7NativeRoleReminder.recordPinned(db,catalog,guard,reminder.plan(),reminder.before(),reminder.attempt());
+                            result=Boolean.TRUE;
+                        }
                         else if(lifeGrant!=null) result=KanataP7NativeLifeGrantRehearsal.commitPinned(context,testAssets,db,catalog,guard,lifeGrant);
                         else if(groupRole!=null) result=groupRole.attempt()!=null?
                                 KanataP7NativeReplyContextRehearsal.recordGroupRoleUsagePinned(context,testAssets,db,catalog,guard,groupRole):
@@ -7805,13 +7810,24 @@ public final class KanataDurableTxControl {
                 RotatedConversationSession.FullReplyWrite writer, KanataP7NativeReplyContextRehearsal.GroupFixtureWrite group,
                 KanataP7NativeReplyContextRehearsal.GroupRoleWrite role, KanataP7NativeCardImportRehearsal.Request card,
             KanataP7NativeMessageRevisionRehearsal.Request revision, KanataP7NativeSummaryRehearsal.Request summary, KanataP7NativeAutonomyRehearsal.Request autonomy, KanataP7NativeLifeGrantRehearsal.Request lifeGrant, KanataP7NativeActivityRehearsal.Request activity, KanataP7NativeWorldIsolationRehearsal.Request isolation, KanataP7NativeContactRehearsal.Request contact) throws Exception {
+            return executePinned(command,exporter,plan,writer,group,role,card,revision,summary,autonomy,lifeGrant,activity,isolation,contact,null);
+        }
+        void recordRoleReminderRehearsal(KanataP7NativeRoleReminder.Write reminder)throws Exception{
+            if(reminder==null||!reminder.current().getAsBoolean()||privateReplyPlan!=null||!Boolean.TRUE.equals(executePinned(null,null,null,null,null,null,null,null,null,null,null,null,null,null,reminder)))
+                throw new IOException("P7_ROLE_REMINDER_REFUSED");
+        }
+        private Object executePinned(KanataP7NativeChatCommand.Request command,
+                RotatedConversationSession.BackupRead exporter, KanataP7NativePrivateReply.Plan plan,
+                RotatedConversationSession.FullReplyWrite writer, KanataP7NativeReplyContextRehearsal.GroupFixtureWrite group,
+                KanataP7NativeReplyContextRehearsal.GroupRoleWrite role, KanataP7NativeCardImportRehearsal.Request card,
+            KanataP7NativeMessageRevisionRehearsal.Request revision, KanataP7NativeSummaryRehearsal.Request summary, KanataP7NativeAutonomyRehearsal.Request autonomy, KanataP7NativeLifeGrantRehearsal.Request lifeGrant, KanataP7NativeActivityRehearsal.Request activity, KanataP7NativeWorldIsolationRehearsal.Request isolation, KanataP7NativeContactRehearsal.Request contact,KanataP7NativeRoleReminder.Write reminder) throws Exception {
             if(Thread.currentThread()!=worker) throw new IOException("P7_ORDINARY_SESSION_WRONG_WORKER");
             if(closed || inOperation)throw new IOException("P7_ORDINARY_SESSION_REVOKED");
-            if ((command==null?0:1)+(exporter==null?0:1)+(plan==null?0:1)+(group==null?0:1)+(role==null?0:1)+(card==null?0:1)+(revision==null?0:1)+(summary==null?0:1)+(autonomy==null?0:1)+(lifeGrant==null?0:1)+(activity==null?0:1)+(isolation==null?0:1)+(contact==null?0:1)!=1 || (writer!=null && plan==null))
+            if ((command==null?0:1)+(exporter==null?0:1)+(plan==null?0:1)+(group==null?0:1)+(role==null?0:1)+(card==null?0:1)+(revision==null?0:1)+(summary==null?0:1)+(autonomy==null?0:1)+(lifeGrant==null?0:1)+(activity==null?0:1)+(isolation==null?0:1)+(contact==null?0:1)+(reminder==null?0:1)!=1 || (writer!=null && plan==null))
                 throw new IOException("P7_ORDINARY_OPERATION_REFUSED");
             inOperation=true;
             byte[] dek=null, raw=null;
-            java.util.function.BooleanSupplier currentLife=()->!closed && foreground.getAsBoolean();
+            java.util.function.BooleanSupplier currentLife=()->!closed && foreground.getAsBoolean() && (reminder==null||reminder.current().getAsBoolean());
             try (var lock=acquireExistingControlLock(root)) {
                 if (lock.dev!=lockDev || lock.ino!=lockIno || !currentLife.getAsBoolean()
                         || !activeDigest.equals(sha256Hex(readBoundedFile(new File(root, ORDINARY_ACTIVE_REHEARSAL),8192)))
@@ -7823,7 +7839,7 @@ public final class KanataDurableTxControl {
                 dek=KanataKeyEnvelope.unwrap(kek, KanataKeyEnvelope.readHeader(new android.util.AtomicFile(env)));
                 raw=KanataKeyEnvelope.rawSqlCipherKey(dek);
                 var answer=runOrdinaryActiveAuthorized(context,assets,root,lock,current,sqliteEpoch,writerEpoch,
-                        currentLife,OrdinaryActiveRehearsalAction.NATIVE_COMMAND,null,command,raw,exporter,plan,writer,group,role,card,revision,summary,autonomy,lifeGrant,activity,isolation,contact);
+                        currentLife,OrdinaryActiveRehearsalAction.NATIVE_COMMAND,null,command,raw,exporter,plan,writer,group,role,card,revision,summary,autonomy,lifeGrant,activity,isolation,contact,reminder);
                 if (answer==null) throw new IOException("P7_ORDINARY_COMMAND_REFUSED");
                 return answer;
             } catch (Exception | LinkageError refused) { close(); throw refused; }

@@ -91,13 +91,27 @@ final class KanataP7NativeProviderAttempt {
             return cmd.executeUpdateDelete();
         }
     }
-    record Scope(String world,String conversation,String speaker,String turnId) {}
+    enum Purpose {
+        CHAT("chat"), LIFE("life");
+        final String stored;
+        Purpose(String stored){this.stored=stored;}
+    }
+    // Only native callers choose the typed purpose; the renderer's attempt
+    // JSON has no purpose/world/actor/turn fields. Existing chat scopes retain
+    // the exact original stored purpose.
+    record Scope(String world,String conversation,String speaker,String turnId,Purpose purpose) {
+        Scope(String world,String conversation,String speaker,String turnId){
+            this(world,conversation,speaker,turnId,Purpose.CHAT);
+        }
+        Scope {if(purpose==null)throw refused();}
+        @Override public String toString(){return "P7UsageScope[redacted]";}
+    }
     private static void verify(SQLiteDatabase db,JSONObject catalog,Scope plan,Attempt attempt)throws Exception{
         try(var row=db.rawQuery(statement(catalog,READ,"query",2),new Object[]{plan.world(),attempt.id()})){
             need(row.moveToFirst());
             for(var pair:java.util.Map.of("world_id",plan.world(),"id",attempt.id(),"conversation_id",plan.conversation(),
                     "instance_id",plan.speaker(),"turn_id",plan.turnId(),"model",attempt.model(),"transport",attempt.transport(),
-                    "status",attempt.status(),"purpose","chat").entrySet())
+                    "status",attempt.status(),"purpose",plan.purpose().stored).entrySet())
                 need(pair.getValue().equals(row.getString(row.getColumnIndexOrThrow(pair.getKey()))));
             need(row.getLong(row.getColumnIndexOrThrow("official_provider"))==(attempt.official()?1:0));
             need(row.getLong(row.getColumnIndexOrThrow("started_at"))==attempt.started());
@@ -132,7 +146,7 @@ final class KanataP7NativeProviderAttempt {
             need("pending".equals(attempt.status()));
             need(write(db,catalog,INSERT,plan.world(),attempt.id(),plan.conversation(),plan.speaker(),plan.turnId(),
                     attempt.model(),attempt.official()?1:0,attempt.started(),null,attempt.transport(),"pending","","",
-                    attempt.input(),0L,null,null,null,"chat","{}")==1);
+                    attempt.input(),0L,null,null,null,plan.purpose().stored,"{}")==1);
         }else{
             need("pending".equals(before.status())&&! "pending".equals(attempt.status())&&before.sameRequest(attempt));
             verify(db,catalog,plan,before);

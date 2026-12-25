@@ -41,6 +41,13 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     private KanataP7NativeReplyContextRehearsal.UiPrepared fullReply;
     private KanataP7NativeProviderAttempt.Attempt pendingProvider,lastProvider;
     private int providerAttempts;
+    // Separate worker-only ticket for a role reminder; no conversation
+    // message, raw life record or memory is persisted by this ceremony.
+    private KanataP7NativeRoleReminder.Plan reminderPlan;
+    private String reminderTicket;
+    private long reminderDeadline;
+    private KanataP7NativeProviderAttempt.Attempt reminderPending,reminderLast;
+    private int reminderAttempts;
     private KanataP7NativeReplyContextRehearsal.GroupFixtureWrite groupSelected;
     private KanataP7NativeReplyContextRehearsal.GroupRolePrepared groupPrepared;
     private final java.util.ArrayList<String> groupPrefix=new java.util.ArrayList<>();
@@ -175,12 +182,18 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
             if(groupDiagnostic)android.util.Log.i("P7GroupReply","start "+request.kind().name()+" prefix="+groupPrefix.size());
             try {
                 if (live.get() && !result.isCancelled()) {
+                    if(reminderPlan!=null&&!KanataP7NativeChatCommand.isLifeReminder(request))
+                        throw new IllegalStateException("P7_ROLE_REMINDER_PENDING");
                     if(groupSelected!=null&&!KanataP7NativeChatCommand.isGroupReply(request)
                             &&request.kind()!=KanataP7NativeChatCommand.Kind.READ_CONVERSATION)
                         throw new IllegalStateException("P7_GROUP_REPLY_PENDING");
                     if(KanataP7NativeChatCommand.isDirectoryMutation(request)&&(replyPlan!=null||fullReply!=null))
                         throw new IllegalStateException("P7_DIRECTORY_REPLY_PENDING");
-                    if(KanataP7NativeChatCommand.isMessageRevision(request)){
+                    if(KanataP7NativeChatCommand.isLifeReminder(request)){
+                        if(!commandMode||freshSession==null||!exactlyOneReplySession()||replyPlan!=null
+                                ||fullReply!=null||groupSelected!=null)throw new IllegalStateException("P7_ROLE_REMINDER_REFUSED");
+                        value=executeLifeReminder(request);
+                    }else if(KanataP7NativeChatCommand.isMessageRevision(request)){
                         if(!commandMode||freshSession==null||!exactlyOneReplySession()
                                 ||replyPlan!=null||fullReply!=null||groupSelected!=null)
                             throw new IllegalStateException("P7_MESSAGE_REVISION_REFUSED");
@@ -272,6 +285,66 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
 
     private KanataDurableTxControl.NativeReplySession replySession() {
         return freshRestoredSession!=null?freshRestoredSession:freshSession != null ? freshSession : rotatedSession != null ? rotatedSession : migratedSession;
+    }
+
+    private void clearReminder(){
+        reminderPlan=null;reminderTicket=null;reminderDeadline=0;
+        reminderPending=null;reminderLast=null;reminderAttempts=0;
+    }
+
+    private Map<String,Object> executeLifeReminder(KanataP7NativeChatCommand.Request request)throws Exception{
+        if(!workerCurrent()||freshSession==null)throw new IllegalStateException("P7_ROLE_REMINDER_REFUSED");
+        String module=request.text();
+        if(request.kind()==KanataP7NativeChatCommand.Kind.PREPARE_LIFE_REMINDER){
+            if(reminderPlan!=null||reminderTicket!=null||reminderPending!=null||reminderLast!=null)
+                throw new IllegalStateException("P7_ROLE_REMINDER_PENDING");
+            var admitted=(KanataP7NativeRoleReminder.Admission)freshSession.backup((db,guard)->{
+                org.json.JSONObject catalog;
+                try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                    catalog=new org.json.JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+                }
+                return KanataP7NativeRoleReminder.prepare(db,catalog,guard,module);
+            });
+            if(!workerCurrent()||admitted==null)throw new IllegalStateException("P7_ROLE_REMINDER_REFUSED");
+            if(admitted.plan()==null)return Map.of("state","OK","data",Map.of("moduleId",module,"status",admitted.status()));
+            reminderPlan=admitted.plan();reminderTicket=java.util.UUID.randomUUID().toString();
+            reminderDeadline=Math.min(commandDeadline,android.os.SystemClock.elapsedRealtime()+150_000L);
+            return Map.of("state","OK","data",Map.of("moduleId",module,"status","ready",
+                    "ticket",reminderTicket,"messages",KanataP7NativeRoleReminder.prompt(reminderPlan)));
+        }
+        if(reminderPlan==null||reminderTicket==null||!reminderTicket.equals(request.cursor())
+                ||!module.equals(reminderPlan.scope().module())||android.os.SystemClock.elapsedRealtime()>=reminderDeadline)
+            throw new IllegalStateException("P7_ROLE_REMINDER_REFUSED");
+        final long deadline=reminderDeadline;
+        if(request.kind()==KanataP7NativeChatCommand.Kind.RECORD_LIFE_REMINDER_ATTEMPT){
+            var attempt=KanataP7NativeProviderAttempt.parse(request.payload());
+            if("pending".equals(attempt.status())){
+                if(reminderPending!=null||reminderAttempts>=2||(reminderLast!=null
+                        &&(!"failed".equals(reminderLast.status())||reminderLast.id().equals(attempt.id()))))
+                    throw new IllegalStateException("P7_PROVIDER_ATTEMPT_REFUSED");
+                freshSession.recordRoleReminderRehearsal(new KanataP7NativeRoleReminder.Write(reminderPlan,null,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
+                reminderPending=attempt;reminderAttempts++;
+            }else{
+                if(reminderPending==null||!reminderPending.sameRequest(attempt))
+                    throw new IllegalStateException("P7_PROVIDER_ATTEMPT_REFUSED");
+                freshSession.recordRoleReminderRehearsal(new KanataP7NativeRoleReminder.Write(reminderPlan,reminderPending,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
+                reminderPending=null;reminderLast=attempt;
+            }
+            if(!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_ROLE_REMINDER_REFUSED");
+            return Map.of("state","OK","data",Map.of("moduleId",module,"attemptId",attempt.id(),"status",attempt.status()));
+        }
+        if(request.kind()!=KanataP7NativeChatCommand.Kind.FINISH_LIFE_REMINDER||reminderPending!=null||reminderLast==null
+                ||!"succeeded".equals(reminderLast.status()))throw new IllegalStateException("P7_ROLE_REMINDER_REFUSED");
+        var plan=reminderPlan;clearReminder(); // Consume before the final authorized read.
+        String body=(String)freshSession.backup((db,guard)->{
+            org.json.JSONObject catalog;
+            try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                catalog=new org.json.JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+            }
+            return KanataP7NativeRoleReminder.finish(db,catalog,guard,plan,request.payload());
+        });
+        if(!workerCurrent()||body==null||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_ROLE_REMINDER_REFUSED");
+        return Map.of("state","OK","data",Map.of("moduleId",module,"status","succeeded","body",body));
     }
 
     private Map<String, Object> executeSyntheticReply(KanataP7NativeChatCommand.Request request) throws Exception {
@@ -489,6 +562,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     private void releaseWorkerSession() {
         replyPlan = null; replyTicket = null; replyDeadline = 0;
         fullReply=null;pendingProvider=null;lastProvider=null;providerAttempts=0;
+        clearReminder();
         groupSelected=null;groupPrepared=null;groupPrefix.clear();
         var restoredFreshPrevious=freshRestoredSession; freshRestoredSession=null;
         if(restoredFreshPrevious!=null){

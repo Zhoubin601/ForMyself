@@ -69,7 +69,7 @@ export function createKanataLifeCompanion(adapters) {
           const check=draft=>{if(readPlan(draft).fingerprint!==plan.fingerprint)throw fail('LIFE_PERMISSION_REVISED')}
           const turnId='reminder-'+crypto.randomUUID()
           await assertLive();check(/** @type {Data} */(store.snapshot))
-          const response=await completion({messages:plan.messages,stream:false,maxTokens:16,signal:owned.signal,onAttempt:async attempt=>{
+          const response=await completion({messages:plan.messages,stream:false,maxTokens:64,signal:owned.signal,onAttempt:async attempt=>{
             await assertLive()
             await store.update(draft=>{assert();if(attempt.status==='pending')check(draft);Object.assign(draft,recordKanataAttempt(draft,{...attempt,worldId:chosen.worldId,conversationId:c.id,instanceId:chosen.instanceId,turnId,purpose:'life'}))})
           }})

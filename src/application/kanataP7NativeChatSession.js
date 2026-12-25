@@ -1,5 +1,6 @@
 // @ts-check
 import {summarizeNativeAppUsage} from './kanataP7NativeUsageSummary.js'
+import {isRoleReminderModule,ROLE_REMINDER_TEMPLATES,selectRoleReminder} from '../services/kanataRoleReminderTemplates.js'
 
 // This is an unregistered UI adapter, not a native authorization check. Production
 // must bind the private native transport to the exact Android host/package, real
@@ -13,7 +14,7 @@ const CHAT = 'chat'
 const LIFE_MODULES = new Set(['home','mood','weight','savings','schedule','todo','reports'])
 
 /** @typedef {{state: 'READY', lease: string, revision: number}} LiveSession */
-/** @typedef {{type: 'readConversation', worldId: string, conversationId: string} | {type: 'sendMessage', worldId: string, conversationId: string, text: string} | {type: 'prepareSyntheticReply', worldId: string, conversationId: string, sourceId: string} | {type: 'commitSyntheticReply', worldId: string, conversationId: string, ticket: string} | {type: 'prepareFullReply'|'prepareGroupReply', worldId:string, conversationId:string, sourceId:string} | {type: 'recordFullReplyAttempt'|'recordGroupReplyAttempt', worldId:string, conversationId:string, ticket:string, attemptJson:string} | {type: 'commitFullReply'|'commitGroupReply', worldId:string, conversationId:string, ticket:string, responseContent:string} | {type:'createWorld',title:string} | {type:'inspectUsageTotals'} | {type:'inspectLifeBinding',moduleId:string} | {type:'listCards',cursor?:string} | {type:'listActors',worldId:string,cursor?:string} | {type:'createGroup',worldId:string,title:string,actorIds:string} | {type:'inspectConversationKind',worldId:string,conversationId:string} | {type:'attachCard',worldId:string,cardId:string,versionId:string} | {type:'inspectWorldTitle', worldId:string} | {type:'inspectConversationTitle', worldId:string, conversationId:string} | {type:'renameWorld', worldId:string, expectedRevision:number, title:string} | {type:'renameConversation', worldId:string, conversationId:string, expectedRevision:number, title:string} | {type:'inspectMessageRevision',worldId:string,conversationId:string,messageId:string} | {type:'reviseMessage',worldId:string,conversationId:string,messageId:string,expectedRevision:number,content:string} | {type:'deleteMessage',worldId:string,conversationId:string,messageId:string,expectedRevision:number} | {type: 'listWorlds', cursor?: string} | {type: 'listConversations', worldId: string, cursor?: string}} ChatCommand */
+/** @typedef {{type: 'readConversation', worldId: string, conversationId: string} | {type: 'sendMessage', worldId: string, conversationId: string, text: string} | {type: 'prepareSyntheticReply', worldId: string, conversationId: string, sourceId: string} | {type: 'commitSyntheticReply', worldId: string, conversationId: string, ticket: string} | {type: 'prepareFullReply'|'prepareGroupReply', worldId:string, conversationId:string, sourceId:string} | {type: 'recordFullReplyAttempt'|'recordGroupReplyAttempt', worldId:string, conversationId:string, ticket:string, attemptJson:string} | {type: 'commitFullReply'|'commitGroupReply', worldId:string, conversationId:string, ticket:string, responseContent:string} | {type:'createWorld',title:string} | {type:'prepareLifeReminder',moduleId:string} | {type:'recordLifeReminderAttempt',moduleId:string,ticket:string,attemptJson:string} | {type:'finishLifeReminder',moduleId:string,ticket:string,selection:string} | {type:'inspectUsageTotals'} | {type:'inspectLifeBinding',moduleId:string} | {type:'listCards',cursor?:string} | {type:'listActors',worldId:string,cursor?:string} | {type:'createGroup',worldId:string,title:string,actorIds:string} | {type:'inspectConversationKind',worldId:string,conversationId:string} | {type:'attachCard',worldId:string,cardId:string,versionId:string} | {type:'inspectWorldTitle', worldId:string} | {type:'inspectConversationTitle', worldId:string, conversationId:string} | {type:'renameWorld', worldId:string, expectedRevision:number, title:string} | {type:'renameConversation', worldId:string, conversationId:string, expectedRevision:number, title:string} | {type:'inspectMessageRevision',worldId:string,conversationId:string,messageId:string} | {type:'reviseMessage',worldId:string,conversationId:string,messageId:string,expectedRevision:number,content:string} | {type:'deleteMessage',worldId:string,conversationId:string,messageId:string,expectedRevision:number} | {type: 'listWorlds', cursor?: string} | {type: 'listConversations', worldId: string, cursor?: string}} ChatCommand */
 /** @typedef {{adopt(): Promise<unknown>, execute(input: {session: LiveSession, command: ChatCommand}): Promise<unknown>}} NativeChatTransport */
 
 /** @param {unknown} data @param {string} keys @returns {data is Record<string, unknown>} */
@@ -44,6 +45,18 @@ const isReady = data => exact(data, 'lease,revision,state') && data.state === 'R
 
 /** @param {unknown} request @returns {ChatCommand} */
 function toCommand(request) {
+  if(exact(request,'moduleId,type')&&request.type==='prepareLifeReminder'
+    &&typeof request.moduleId==='string'&&isRoleReminderModule(request.moduleId))
+    return {type:'prepareLifeReminder',moduleId:request.moduleId}
+  if((exact(request,'attemptJson,moduleId,ticket,type')||exact(request,'moduleId,selection,ticket,type'))
+    &&typeof request.moduleId==='string'&&isRoleReminderModule(request.moduleId)
+    &&typeof request.ticket==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(request.ticket)){
+    if(request.type==='recordLifeReminderAttempt'&&bounded(request.attemptJson,2048))
+      return {type:'recordLifeReminderAttempt',moduleId:request.moduleId,ticket:request.ticket,attemptJson:request.attemptJson}
+    if(request.type==='finishLifeReminder'&&typeof request.selection==='string'&&/^[123]$/.test(request.selection))
+      return {type:'finishLifeReminder',moduleId:request.moduleId,ticket:request.ticket,selection:request.selection}
+    throw unavailable()
+  }
   if(exact(request,'type')&&request.type==='inspectUsageTotals')return {type:'inspectUsageTotals'}
   if(exact(request,'moduleId,type')&&request.type==='inspectLifeBinding'&&typeof request.moduleId==='string'&&LIFE_MODULES.has(request.moduleId))
     return {type:'inspectLifeBinding',moduleId:request.moduleId}
@@ -148,6 +161,41 @@ function toCommand(request) {
 
 /** @param {ChatCommand} command @param {unknown} data */
 function resultForCommand(command, data) {
+  if(command.type==='prepareLifeReminder'){
+    if(!data||typeof data!=='object'||Array.isArray(data))throw unavailable()
+    const row=/** @type {Record<string,unknown>} */(data)
+    /** @param {string} keys @returns {boolean} */
+    const shape=keys=>exact(row,keys)
+    if(row.moduleId!==command.moduleId)throw unavailable()
+    if(shape('moduleId,status')){
+      if(!['unselected','unavailable','permission-required'].includes(String(row.status))||typeof row.status!=='string')throw unavailable()
+      return {moduleId:command.moduleId,status:row.status}
+    }
+    if(!shape('messages,moduleId,status,ticket')||row.status!=='ready'||!uuid4(row.ticket)
+      ||!Array.isArray(row.messages)||row.messages.length!==2)throw unavailable()
+    const [sys,user]=row.messages
+    if(!exact(sys,'content,role')||sys.role!=='system'||sys.content!=='根据角色语言风格选择最合适的普通提醒。仅输出一个选项数字 1、2 或 3，不生成额外文案。'
+      ||!exact(user,'content,role')||user.role!=='user'||!bounded(user.content,5000))throw unavailable()
+    let task
+    try{task=JSON.parse(user.content)}catch{throw unavailable()}
+    if(!exact(task,'choices,style')||!bounded(task.style,1000)||Array.from(task.style).length>500
+      ||/[\u0000\ud800-\udfff]/u.test(task.style)||!Array.isArray(task.choices)||task.choices.length!==3)throw unavailable()
+    const templates=ROLE_REMINDER_TEMPLATES[/** @type {import('../services/kanataRoleReminderTemplates.js').ReminderModule} */(command.moduleId)]
+    for(let i=0;i<3;i++)if(!exact(task.choices[i],'number,text')||task.choices[i].number!==i+1||task.choices[i].text!==templates[i])throw unavailable()
+    return {moduleId:command.moduleId,status:'ready',ticket:row.ticket,messages:[
+      {role:'system',content:sys.content},{role:'user',content:user.content}]}
+  }
+  if(command.type==='recordLifeReminderAttempt'){
+    if(!exact(data,'attemptId,moduleId,status')||data.moduleId!==command.moduleId
+      ||typeof data.attemptId!=='string'||!/^attempt-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(data.attemptId)
+      ||typeof data.status!=='string'||!['pending','succeeded','failed'].includes(data.status))throw unavailable()
+    return {moduleId:command.moduleId,attemptId:data.attemptId,status:data.status}
+  }
+  if(command.type==='finishLifeReminder'){
+    if(!exact(data,'body,moduleId,status')||data.moduleId!==command.moduleId||data.status!=='succeeded'
+      ||data.body!==selectRoleReminder(command.moduleId,command.selection)||typeof data.body!=='string')throw unavailable()
+    return {moduleId:command.moduleId,status:'succeeded',body:data.body}
+  }
   if(command.type==='inspectUsageTotals')return summarizeNativeAppUsage(data)
   if(command.type==='inspectLifeBinding'){
     if(!data||typeof data!=='object'||Array.isArray(data))throw unavailable()

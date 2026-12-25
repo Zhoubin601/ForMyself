@@ -62,7 +62,27 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         return result(ui);
     }
 
+    private static void awaitFocusedActivity(ActivityScenario<MainActivity> ui)throws Exception{
+        // Raw Capacitor calls must not launch the password window while an
+        // emulator Activity is still acquiring focus. Observe the actual
+        // precondition; do not force focus, bypass Espresso or replay adopt.
+        long deadline=android.os.SystemClock.elapsedRealtime()+20_000L;
+        int consecutive=0;
+        do{
+            var focused=new java.util.concurrent.atomic.AtomicBoolean(false);
+            ui.onActivity(a->focused.set(a.hasWindowFocus()
+                    &&a.getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED)
+                    &&!a.getWindow().getDecorView().isLayoutRequested()));
+            if(focused.get()){
+                if(++consecutive==2)return;
+            }else consecutive=0;
+            Thread.sleep(100);
+        }while(android.os.SystemClock.elapsedRealtime()<deadline);
+        throw new AssertionError("P7_NATIVE_AUTH_HOST_NOT_FOCUSED");
+    }
+
     private static JSONObject adopt(ActivityScenario<MainActivity> ui, String password) throws Exception {
+        awaitFocusedActivity(ui);
         launch(ui, "adopt", new JSONObject());
         enterDialog(password);
         return result(ui);
@@ -1910,6 +1930,169 @@ public final class KanataP7OrdinaryCapacitorChatTest {
             marker.putString("ordinaryIsolation"+side+"Relationship",item.relationship());marker.putString("ordinaryIsolation"+side+"Event",item.event());
         }
         marker.putString("ordinaryIsolationExact","true");instr.sendStatus(0,marker);
+    }
+
+    private record RoleReminderProof(String digest,long usageCount,String attempt,String turn) {}
+    private static RoleReminderProof roleReminderProof(android.content.Context context,android.content.Context assets,
+            String expectedWorld)throws Exception{
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] password="Synthetic-P7-ordinary-stage-4681".toCharArray();
+        try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+            assertNotNull(session);
+            return (RoleReminderProof)session.backup((db,guard)->{
+                guard.check();org.json.JSONObject catalog;
+                try(var input=context.getAssets().open("kanata-sqlite-catalog.json")){
+                    catalog=new JSONObject(new String(input.readAllBytes(),StandardCharsets.UTF_8));
+                }
+                var weight=KanataP7NativeLifeBindingQuery.readScope(db,catalog,"weight");
+                assertEquals("ready",weight.status());assertEquals(expectedWorld,weight.role().worldId());
+                assertTrue(weight.read());assertFalse(weight.remember());assertFalse(weight.share());
+                assertEquals("unselected",KanataP7NativeLifeBindingQuery.readScope(db,catalog,"savings").status());
+                try(var bound=db.rawQuery("SELECT world_id,instance_id FROM role_bindings WHERE scope='weight'",new Object[0])){
+                    assertTrue(bound.moveToFirst());assertEquals(expectedWorld,bound.getString(0));
+                    assertEquals(weight.role().instanceId(),bound.getString(1));assertFalse(bound.moveToNext());
+                }
+                var md=java.security.MessageDigest.getInstance("SHA-256");int totalRows=0,totalBytes=0;
+                // Synthetic fixture only: verify message and memory bytes and
+                // exact role/grant/task rows. Large cards are not transferred.
+                for(String sql:new String[]{
+                    "SELECT world_id,id,conversation_id,revision,content,coalesce(deleted,0),status FROM messages ORDER BY world_id,id",
+                    "SELECT world_id,id,revision,status,memory_key,content,owner_id FROM memories ORDER BY world_id,id",
+                    "SELECT * FROM life_grants ORDER BY world_id,id",
+                    "SELECT * FROM role_bindings ORDER BY scope",
+                    "SELECT * FROM role_binding_state ORDER BY singleton",
+                    "SELECT world_id,id,revision,card_version_id FROM character_instances ORDER BY world_id,id",
+                    "SELECT id,revision FROM worlds ORDER BY id",
+                    "SELECT world_id,id,state,attempt FROM background_tasks ORDER BY world_id,id"}){
+                    md.update(sql.getBytes(StandardCharsets.UTF_8));
+                    try(var rows=db.rawQuery(sql,new Object[0])){
+                        while(rows.moveToNext()){
+                            assertTrue(++totalRows<=10000);
+                            var values=new org.json.JSONArray();for(int c=0;c<rows.getColumnCount();c++)
+                                values.put(rows.isNull(c)?JSONObject.NULL:rows.getString(c));
+                            byte[] bytes=values.toString().getBytes(StandardCharsets.UTF_8);
+                            totalBytes+=bytes.length;assertTrue(totalBytes<=4*1024*1024);
+                            md.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.length).array());md.update(bytes);
+                        }
+                    }
+                }
+                String digest=KanataDurableTxControl.sha256Hex(md.digest());
+                long count;
+                try(var rows=db.rawQuery("SELECT count(*) FROM usage_events",new Object[0])){
+                    assertTrue(rows.moveToFirst());count=rows.getLong(0);assertFalse(rows.moveToNext());
+                }
+                String id="none",turn="none";
+                try(var row=db.rawQuery("SELECT id,turn_id,world_id,instance_id,conversation_id,status,model,official_provider,prompt_tokens,completion_tokens,cache_hit_tokens,purpose FROM usage_events WHERE turn_id LIKE 'reminder-%' ORDER BY id",new Object[0])){
+                    if(row.moveToFirst()){
+                        id=row.getString(0);turn=row.getString(1);
+                        assertTrue(id.matches("attempt-[0-9a-f-]{36}"));assertTrue(turn.matches("reminder-[0-9a-f-]{36}"));
+                        assertEquals(expectedWorld,row.getString(2));assertEquals(weight.role().instanceId(),row.getString(3));
+                        assertEquals(weight.conversationId(),row.getString(4));assertEquals("succeeded",row.getString(5));
+                        assertEquals("p7-offline-rehearsal",row.getString(6));assertEquals(0,row.getInt(7));
+                        assertEquals(9,row.getLong(8));assertEquals(1,row.getLong(9));assertTrue(row.isNull(10));
+                        assertEquals("life",row.getString(11));assertFalse(row.moveToNext());
+                    }
+                }
+                guard.check();return new RoleReminderProof(digest,count,id,turn);
+            });
+        }finally{java.util.Arrays.fill(password,'\0');}
+    }
+    private static void assertStaleRoleReminderRefused(android.content.Context context,android.content.Context assets)throws Exception{
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] password="Synthetic-P7-ordinary-stage-4681".toCharArray();
+        try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+            assertNotNull(session);
+            var admitted=(KanataP7NativeRoleReminder.Admission)session.backup((db,guard)->{
+                org.json.JSONObject catalog;
+                try(var input=context.getAssets().open("kanata-sqlite-catalog.json")){
+                    catalog=new JSONObject(new String(input.readAllBytes(),StandardCharsets.UTF_8));
+                }
+                return KanataP7NativeRoleReminder.prepare(db,catalog,guard,"weight");
+            });
+            assertEquals("ready",admitted.status());assertNotNull(admitted.plan());
+            var p=admitted.plan();var s=p.scope();
+            // Instrumentation-private stale proof, not a renderer-supplied
+            // grant: the current native transaction must reject the revision
+            // mismatch before inserting a pending provider usage row.
+            var staleScope=new KanataP7NativeLifeBindingQuery.Scope(s.module(),s.source(),s.bindingRevision()+1,s.status(),s.role(),
+                    s.read(),s.remember(),s.share(),s.grantRevision(),s.grantId(),s.actorRevision(),s.cardVersionId(),
+                    s.conversationId(),s.conversationRevision(),s.identityId(),s.speechStyle());
+            var stale=new KanataP7NativeRoleReminder.Plan(staleScope,p.turnId());
+            var pending=new KanataP7NativeProviderAttempt.Attempt("attempt-"+java.util.UUID.randomUUID(),"p7-offline-rehearsal",false,1L,null,
+                    "json","pending","","",null,12L,0L);
+            try{session.recordRoleReminderRehearsal(new KanataP7NativeRoleReminder.Write(stale,null,pending,()->true));fail("Stale role reminder admitted");}
+            catch(IllegalStateException refused){assertEquals("P7_ROLE_REMINDER_REFUSED",refused.getMessage());}
+        }finally{java.util.Arrays.fill(password,'\0');}
+    }
+
+    private static void selectReminderModule(ActivityScenario<MainActivity> ui,String module)throws Exception{
+        String field=control("p7-native-life-module");waitDom(ui,field+"&&!"+field+".disabled");
+        eval(ui,"(function(){let e="+field+";e.value="+JSONObject.quote(module)+";e.dispatchEvent(new Event('change',{bubbles:true}));})()");
+    }
+
+    @Test public void ordinaryNativeRoleReminderAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean cold="true".equals(args.getString("p7ReminderCold"));String world=args.getString("p7ReminderWorld");
+        var root=KanataDurableTxControl.defaultControlRoot(context);var head=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",head.reasonCode);
+        var file=KanataDurableTxControl.generationDbFile(root,head.headRecord.activeGenerationId);
+        String beforeHash=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7ReminderPriorDb"),beforeHash);
+        var before=roleReminderProof(context,assets,world);
+        if(cold){
+            assertEquals(args.getString("p7ReminderAttempt"),before.attempt());assertEquals(args.getString("p7ReminderTurn"),before.turn());
+            assertEquals(args.getString("p7ReminderDigest"),before.digest());
+        }else{
+            assertEquals("none",before.attempt());
+            assertStaleRoleReminderRefused(context,assets);
+            assertEquals(beforeHash,KanataDurableTxControl.sha256FileHex(file));
+        }
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            clickControl(ui,"p7-native-chat-unlock");enterDialog("Synthetic-P7-ordinary-stage-4681");
+            String el=control("p7-native-life-reminder-result");
+            waitDom(ui,control("p7-native-life-inspect")+"&&!"+control("p7-native-life-inspect")+".disabled");
+            assertEquals("false",eval(ui,"Boolean("+el+")"));
+            if(!cold){
+                // Explicitly absent binding must not make a chargeable attempt.
+                selectReminderModule(ui,"savings");
+                clickControl(ui,"p7-native-life-reminder");
+                waitDom(ui,el+"&&"+el+".dataset.status==='unselected'&&"+el+".dataset.recorded==='false'");
+                selectReminderModule(ui,"weight");
+                clickControl(ui,"p7-native-life-reminder");
+                waitDom(ui,el+"&&"+el+".dataset.status==='succeeded'&&"+el+".dataset.recorded==='true'");
+                assertEquals("true",eval(ui,el+".textContent.includes("+JSONObject.quote("记得今天的记录，不必急于评价自己。")+")"));
+            }else{
+                selectReminderModule(ui,"weight");clickControl(ui,"p7-native-life-inspect");
+                waitDom(ui,control("p7-native-life-binding")+"&&"+control("p7-native-life-binding")+".dataset.status==='ready'");
+                // Cold restart never automatically replays a model request.
+                assertEquals("false",eval(ui,"Boolean("+el+")"));
+            }
+            clickControl(ui,"p7-native-usage-inspect");
+            String usage=control("p7-native-usage-summary");
+            waitDom(ui,usage+"&&"+usage+".dataset.count==="+JSONObject.quote(String.valueOf(before.usageCount()+(cold?0:1))));
+            clickControl(ui,"p7-native-chat-lock");waitDom(ui,"!"+el+"&&!"+usage);
+        }
+        var after=roleReminderProof(context,assets,world);
+        assertEquals(before.digest(),after.digest());
+        assertEquals(before.usageCount()+(cold?0:1),after.usageCount());
+        assertNotEquals("none",after.attempt());
+        String afterHash=KanataDurableTxControl.sha256FileHex(file);
+        if(cold){assertEquals(before,after);assertEquals(beforeHash,afterHash);}else assertNotEquals(beforeHash,afterHash);
+        assertEquals(head.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
+        var marker=new android.os.Bundle();marker.putString("ordinaryReminderPid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryReminderDb",afterHash);marker.putString("ordinaryReminderCold",String.valueOf(cold));
+        marker.putString("ordinaryReminderDigest",after.digest());marker.putString("ordinaryReminderAttempt",after.attempt());marker.putString("ordinaryReminderTurn",after.turn());
+        marker.putString("ordinaryReminderUsageCount",String.valueOf(after.usageCount()));
+        marker.putString("ordinaryReminderStaleRefused",String.valueOf(!cold));marker.putString("ordinaryReminderExact","true");
+        instr.sendStatus(0,marker);
     }
 
     @Test public void ordinaryNativeActivityProjectionAndCold()throws Exception{
