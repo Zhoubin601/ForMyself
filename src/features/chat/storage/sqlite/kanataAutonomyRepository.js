@@ -572,13 +572,23 @@ export function createKanataAutonomyRepository(operation, tools) {
       return { task: header, contact: /** @type {NonNullable<Task['contact']>} */ (meta.contact), lease: { attempt: header.attempt, leaseUntil: header.leaseUntil } }
     }),
     /** @param {string} worldId @param {string} taskId
-     * @param {'none'|'dispatching'|'sent'|'denied'|'failed'} notificationState */
-    setContactNotificationState: (worldId, taskId, notificationState) => operation.transaction(async tx => {
-      need(['none', 'dispatching', 'sent', 'denied', 'failed'].includes(notificationState), 'INVALID_CONTACT_NOTIFICATION_STATE')
-      await readTaskFields(tx, worldId, taskId)
+     * @param {'dispatching'|'sent'|'denied'|'failed'} notificationState @param {number} [now] */
+    setContactNotificationState: (worldId, taskId, notificationState, now) => operation.transaction(async tx => {
+      need(['dispatching', 'sent', 'denied', 'failed'].includes(notificationState), 'INVALID_CONTACT_NOTIFICATION_STATE')
+      const current = await readTaskFields(tx, worldId, taskId)
       const [metaRow] = await tx.query(taskMetaSql, [worldId, taskId])
       const meta = metaRow?.metadata_json ? JSON.parse(String(metaRow.metadata_json)) : {}
-      need(meta.contact, 'CONTACT_TASK_UNAVAILABLE')
+      need(current.kind==='proactive'&&current.state==='succeeded'&&meta.contact, 'CONTACT_TASK_UNAVAILABLE')
+      // Exactly one platform dispatch admission, only AFTER the actual
+      // message commit. No replay of a dispatching/terminal state.
+      if(notificationState==='dispatching'){
+        need(meta.contact.notificationState==='none'&&Number.isSafeInteger(now)&&Number(now)>=0,'CONTACT_NOTIFICATION_TRANSITION_REFUSED')
+        const {world}=found(await readWorld(tx,worldId),'WORLD_NOT_FOUND')
+        const currentPolicy=await policy.read(tx,[worldId])
+        need(!world.archived&&world.notificationsEnabled
+          &&!kanataQuietTime({worlds:[world],autonomyPolicies:currentPolicy?[currentPolicy]:[]},worldId,Number(now)),
+          'CONTACT_NOTIFICATION_DISABLED')
+      }else need(meta.contact.notificationState==='dispatching','CONTACT_NOTIFICATION_TRANSITION_REFUSED')
       const next = { ...meta, contact: { ...meta.contact, notificationState } }
       await writeOne(tx, updateTaskMeta, [JSON.stringify(next), worldId, taskId])
     }),

@@ -2101,3 +2101,72 @@ test('P7 god activity resolves only an actual current same-world social group an
   await messages.revise({worldId,conversationId:group.id},source.message_id,source.message_revision,{content:'',deleted:true})
   await assert.rejects(ctl.userActivityGroup('god',result.eventId),/EVENT_ACTIVITY_GROUP_(DENIED|UNAVAILABLE)/)
 })
+
+
+test('P7 contact notification admission and failure are independent of committed proactive messages',async t=>{
+  const {createKanataSqliteAutonomyRuntime}=await import('../src/application/kanataSqliteAutonomyRuntime.js')
+  const {db,domains,scope,state}=await setup(t)
+  const {worldId,instanceId}=scope
+  state.now=Date.UTC(2026,10,25,4)
+  const cfg=await domains.autonomy.readConfig(worldId)
+  await domains.autonomy.setActivity(worldId,cfg.world.revision,{autonomyEnabled:false,proactiveEnabled:true,notificationsEnabled:false},state.now)
+  const cfg2=await domains.autonomy.readConfig(worldId)
+  await domains.autonomy.configure(worldId,cfg2.world.revision,{
+    policy:{...cfg2.policy,quietStartMinute:0,quietEndMinute:0,dailyDialogueLimit:0},
+    instanceFlags:[{id:instanceId,autonomyEnabled:false,proactiveEnabled:true}],schedules:[],
+  },state.now)
+  const stateOf=id=>db.prepare("SELECT state,json_extract(metadata_json,'$.contact.notificationState') AS ns FROM background_tasks WHERE world_id=? AND id=?").get(worldId,id)
+  const messagesFor=id=>db.prepare('SELECT count(*) AS n FROM messages WHERE world_id=? AND turn_id=?').get(worldId,id).n
+  let calls=0,generations=0,mode='denied',claimBroken=false
+  const candidate={isAvailable:()=>true,withDomains(opts,work){
+    opts.assertOwner?.()
+    return work(claimBroken?{...domains,autonomy:{...domains.autonomy,
+      setContactNotificationState:(...args)=>args[2]==='dispatching'?Promise.reject(Error('injected dispatch claim failure')):domains.autonomy.setContactNotificationState(...args),
+    }}:domains)
+  }}
+  const runtime=createKanataSqliteAutonomyRuntime({
+    candidate,auth:{sessionRevision:1},clock:()=>state.now,
+    completion:async()=>{generations++;return {content:'合成主动问候，不依赖通知'}},
+    notify:async(target,options)=>{
+      calls++
+      assert.deepEqual({...stateOf(target.taskId)},{state:'succeeded',ns:'dispatching'})
+      assert.equal(messagesFor(target.taskId),1)
+      if(mode==='revoked'){
+        const fresh=await domains.autonomy.readConfig(worldId)
+        await domains.autonomy.setActivity(worldId,fresh.world.revision,{autonomyEnabled:false,proactiveEnabled:true,notificationsEnabled:false},state.now)
+        await options.assertCurrent()
+        assert.fail('disabled notification reached platform scheduling')
+      }
+      return {status:mode}
+    },
+  })
+  t.after(()=>runtime.dispose())
+  const ctl=runtime.select(worldId)
+  async function exercise(enabled,expected){
+    const current=await domains.autonomy.readConfig(worldId)
+    await ctl.setActivity({autonomyEnabled:false,proactiveEnabled:true,notificationsEnabled:enabled},current.world.revision)
+    const planned=await domains.autonomy.planContact(worldId,state.now)
+    assert.ok(planned?.hasContact)
+    await assert.rejects(domains.autonomy.setContactNotificationState(worldId,planned.id,'dispatching',state.now),/CONTACT_TASK_UNAVAILABLE/)
+    state.now+=125000
+    const result=await ctl.runContact()
+    assert.equal(result.status,'succeeded')
+    assert.deepEqual({...stateOf(planned.id)},{state:'succeeded',ns:expected})
+    assert.equal(messagesFor(planned.id),1)
+    assert.equal((await ctl.runContact()).status,'not-needed')
+    if(expected==='none'&&!enabled){
+      await assert.rejects(domains.autonomy.setContactNotificationState(worldId,planned.id,'dispatching',state.now),/CONTACT_NOTIFICATION_DISABLED/)
+    }else if(expected!=='none'){
+      await assert.rejects(domains.autonomy.setContactNotificationState(worldId,planned.id,'dispatching',state.now),/CONTACT_NOTIFICATION_TRANSITION_REFUSED/)
+      await assert.rejects(domains.autonomy.setContactNotificationState(worldId,planned.id,'sent'),/CONTACT_NOTIFICATION_TRANSITION_REFUSED/)
+    }
+    state.now+=24*3600000
+  }
+  await exercise(false,'none');assert.equal(calls,0)
+  await exercise(true,'denied');assert.equal(calls,1)
+  mode='scheduled';await exercise(true,'sent');assert.equal(calls,2)
+  mode='revoked';await exercise(true,'failed');assert.equal(calls,3)
+  claimBroken=true;await exercise(true,'none');assert.equal(calls,3)
+  assert.equal(generations,5)
+  assert.equal(db.prepare("SELECT count(*) AS n FROM background_tasks WHERE kind='proactive' AND state='succeeded'").get().n,5)
+})

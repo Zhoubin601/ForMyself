@@ -317,6 +317,7 @@ export function createKanataSqliteAutonomyRuntime({
       }
       /** @type {Awaited<ReturnType<Domains['autonomy']['beginContact']>> | undefined} */
       let begun
+      let committed=false
       try {
         const now = clock()
         const task = await candidate.withDomains({ assertOwner: assertActive }, domains => domains.autonomy.planContact(worldId, now))
@@ -395,30 +396,50 @@ export function createKanataSqliteAutonomyRuntime({
             messageIds: freshCtx.history.map(m => m.id),
             eventIds: freshCtx.promptInput.verified.events.map((/** @type {{id:string}} */ e) => e.id),
           }))
+        committed=true
         assertActive()
-        const latestConfig = await candidate.withDomains({ assertOwner: assertActive }, domains => domains.autonomy.readConfig(worldId))
-        if (latestConfig.world.notificationsEnabled && activeBegun.contact && !kanataQuietTime({ worlds: [latestConfig.world], autonomyPolicies: [latestConfig.policy] }, worldId, clock())) {
-          await candidate.withDomains({ assertOwner: assertActive }, domains =>
-            domains.autonomy.setContactNotificationState(worldId, task.id, 'dispatching'))
-          try {
-            const delivered = await notify({
-              notificationId: activeBegun.contact.notificationId,
-              taskId: task.id,
-            })
+        // Delivery/bookkeeping is a separate post-commit effect. Failure
+        // cannot turn an already saved proactive message into a failed AI
+        // generation or admit another delivery for its task.
+        let claimed=false
+        const requireDeliveryCurrent=async()=>{
+          assertActive()
+          const cfg=await candidate.withDomains({assertOwner:assertActive},domains=>domains.autonomy.readConfig(worldId))
+          need(!cfg.world.archived&&cfg.world.notificationsEnabled
+            &&!kanataQuietTime({worlds:[cfg.world],autonomyPolicies:[cfg.policy]},worldId,clock()),'CONTACT_NOTIFICATION_DISABLED')
+          assertActive()
+        }
+        try {
+          if(activeBegun.contact){
+            await requireDeliveryCurrent()
+            await candidate.withDomains({assertOwner:assertActive},domains=>
+              domains.autonomy.setContactNotificationState(worldId,task.id,'dispatching',clock()))
+            claimed=true
+            await requireDeliveryCurrent()
+            const delivered=await notify({
+              notificationId:activeBegun.contact.notificationId,
+              taskId:task.id,
+            },{assertCurrent:requireDeliveryCurrent})
             assertActive()
-            await candidate.withDomains({ assertOwner: assertActive }, domains =>
-              domains.autonomy.setContactNotificationState(worldId, task.id,
-                delivered?.status === 'scheduled' ? 'sent' : delivered?.status === 'denied' ? 'denied' : 'failed'))
-          } catch {
-            if (!disposed && isAvailable() && auth.sessionRevision === session && generation === ownGeneration && selectedWorldId === worldId) {
-              await candidate.withDomains({}, domains =>
-                domains.autonomy.setContactNotificationState(worldId, task.id, 'failed')).catch(() => {})
-            }
+            await candidate.withDomains({assertOwner:assertActive},domains=>
+              domains.autonomy.setContactNotificationState(worldId,task.id,
+                delivered?.status==='scheduled'?'sent':delivered?.status==='denied'?'denied':'failed'))
+          }
+        } catch {
+          // If the claim itself failed or the owner was revoked, do not
+          // assume authority to write a result or replay a platform call.
+          if(claimed){
+            try{
+              assertActive()
+              await candidate.withDomains({assertOwner:assertActive},domains=>
+                domains.autonomy.setContactNotificationState(worldId,task.id,'failed'))
+            }catch{/* Claim can be durable/ambiguous; never replay. */}
           }
         }
+        assertActive()
         return { status: /** @type {const} */ ('succeeded'), message: finished.message, task: finished.task }
       } catch (error) {
-        if (begun && !disposed && isAvailable() && auth.sessionRevision === session && generation === ownGeneration && selectedWorldId === worldId) {
+        if (!committed && begun && !disposed && isAvailable() && auth.sessionRevision === session && generation === ownGeneration && selectedWorldId === worldId) {
           await candidate.withDomains({}, domains =>
             domains.autonomy.failTask(worldId, /** @type {NonNullable<typeof begun>} */ (begun).task.id, /** @type {NonNullable<typeof begun>} */ (begun).lease, 'CONTACT_GENERATION_FAILED')).catch(() => {})
         }
