@@ -209,6 +209,24 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                         replySession().executeScopedWriteRehearsal(testAssets,write);
                         if(!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_ROLE_CONTROL_REFUSED");
                         value=Map.of("state","OK","data",write.receipt());
+                    }else if(KanataP7NativeChatCommand.isGroupLimits(request)){
+                        if(!commandMode||!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null)
+                            throw new IllegalStateException("P7_GROUP_LIMITS_REFUSED");
+                        var policySession=replySession();final long deadline=commandDeadline;
+                        KanataP7NativeGroupLimits.Settings settings;
+                        if(request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_GROUP_LIMITS){
+                            settings=(KanataP7NativeGroupLimits.Settings)policySession.backup((db,guard)->{
+                                try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                                    var catalog=new org.json.JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+                                    return KanataP7NativeGroupLimits.read(db,catalog,guard,request.worldId(),request.conversationId());
+                                }
+                            });
+                        }else{
+                            var write=new KanataP7NativeGroupLimits.Write(request,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline);
+                            policySession.executeScopedWriteRehearsal(testAssets,write);settings=write.receipt();
+                        }
+                        if(settings==null||!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_GROUP_LIMITS_REFUSED");
+                        value=Map.of("state","OK","data",settings.wire());
                     }else if(KanataP7NativeChatCommand.isMessageRevision(request)){
                         if(!commandMode||!exactlyOneReplySession()||!workerCurrent()
                                 ||replyPlan!=null||fullReply!=null||groupSelected!=null)

@@ -152,13 +152,17 @@ public final class KanataP7OrdinaryCapacitorChatTest {
     // 60s timeout as a functional failure. No retry, no relaxed result or
     // native authorization deadline. Record fixed counts only.
     private static void waitGroupReplyFinished(ActivityScenario<MainActivity> ui,String rows) throws Exception {
+        waitGroupReplyFinished(ui,rows,2);
+    }
+    private static void waitGroupReplyFinished(ActivityScenario<MainActivity> ui,String rows,int expectedCount) throws Exception {
+        assertTrue(expectedCount==2||expectedCount==3);
         long started=android.os.SystemClock.elapsedRealtime(), deadline=started+180_000;
         String sample="UNKNOWN";
         while(android.os.SystemClock.elapsedRealtime()<deadline){
             sample=eval(ui,"(function(){let r="+control("p7-native-chat-rehearsal")+
                     ",b="+control("p7-native-group-full-reply")+
                     ",n="+rows+".length;let status=r?.querySelector('[role=status]')?.textContent;"+
-                    "if(n===2&&b?.disabled&&r?.getAttribute('aria-busy')==='false'&&status==='群聊离线模型回复及用量已保存并读回。')return 'PASS';"+
+                    "if(n==="+expectedCount+"&&b?.disabled&&r?.getAttribute('aria-busy')==='false'&&status==='群聊离线模型回复及用量已保存并读回。')return 'PASS';"+
                     "if(r?.getAttribute('aria-busy')==='true')return 'BUSY_'+n;"+
                     "if(!b)return 'LOCKED_'+n;"+
                     "return 'TERMINAL_'+n;})()");
@@ -3567,7 +3571,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinarySummaryOriginalAndPrior","true");instr.sendStatus(0,marker);
     }
 
-    private record RestoredLifeProof(String actor,long bindingRevision,long grantRevision,String attempt,String turn,String digest,String revisionDigest){}
+    private record RestoredLifeProof(String actor,long bindingRevision,long grantRevision,String attempt,String turn,String digest,String revisionDigest,long policyRevision,String policyDigest){}
     @Test public void ordinaryRepeatGroupProviderAndCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();
@@ -3593,6 +3597,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         if(!legacy||cold)assertEquals(args.getString("p7DirectoryPriorDb"),oldHash);
         String world=args.getString("p7RestoredGroupWorld"),group=args.getString("p7RestoredGroupConversation");
         String lifeActor=args.getString("p7RestoredLifeActor"),revisionMessage=args.getString("p7RestoredRevisionMessage");
+        String policySource=args.getString("p7RestoredPolicySource"),policyReply=args.getString("p7RestoredPolicyReply");
         String source=args.getString("p7RestoredGroupSource");java.util.List<String> replies=java.util.List.of(args.getString("p7RestoredGroupReply1"),args.getString("p7RestoredGroupReply2"));
         try(var ui=ActivityScenario.launch(MainActivity.class)){
             waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
@@ -3628,7 +3633,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 waitGroupReplyFinished(ui,replyRows);
                 replies=java.util.List.of(uiRowId(ui,replyRows+"[0]"),uiRowId(ui,replyRows+"[1]"));
             }else{
-                waitDom(ui,replyRows+".length===2");assertEquals(replies.get(0),uiRowId(ui,replyRows+"[0]"));assertEquals(replies.get(1),uiRowId(ui,replyRows+"[1]"));
+                waitDom(ui,replyRows+".length===3");assertEquals(replies.get(0),uiRowId(ui,replyRows+"[0]"));assertEquals(replies.get(1),uiRowId(ui,replyRows+"[1]"));assertEquals(policyReply,uiRowId(ui,replyRows+"[2]"));
             }
             // The same native session routes exercised by the group reply now
             // perform the explicit role/grant UI and a safe offline LIFE call.
@@ -3668,12 +3673,31 @@ public final class KanataP7OrdinaryCapacitorChatTest {
             waitDom(ui,revisedRow+"?.textContent==="+JSONObject.quote(redacted)+"&&!"+control("p7-native-message-edit-text"));
             assertEquals(revisionMessage,uiRowId(ui,revisedRow));
             assertEquals("false",eval(ui,"Array.from(document.querySelectorAll('[data-test=p7-native-message-edit]')).some(e=>e.dataset.id==="+JSONObject.quote(revisionMessage)+")"));
+            // Exact policy DTO, actual saved CAS, then an actual third
+            // offline reply: two mentioned actors but a one-role/one-message cap.
+            clickControl(ui,"p7-native-group-limits");
+            String policy=control("p7-native-group-limits-editor");
+            waitDom(ui,policy+"&&"+policy+".dataset.speakers==="+JSONObject.quote(cold?"1":"2")+"&&"+policy+".dataset.messages==="+JSONObject.quote(cold?"1":"8"));
+            if(!cold){
+                for(String selector:new String[]{"p7-native-group-limits-speakers","p7-native-group-limits-messages"}){
+                    eval(ui,"(function(){let el="+control(selector)+";el.value='1';el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                }
+                clickControl(ui,"p7-native-group-limits-save");
+                waitDom(ui,policy+"&&"+policy+".dataset.speakers==='1'&&"+policy+".dataset.messages==='1'&&"+control("p7-native-group-limits-save")+".disabled");
+                String limitedSourceText=text+" 限额单角色";
+                waitDom(ui,control("p7-native-draft")+"&&!"+control("p7-native-draft")+".disabled");
+                eval(ui,"(function(){let el="+control("p7-native-draft")+";el.value="+JSONObject.quote(limitedSourceText)+";el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                clickControl(ui,"p7-native-save");String limitedRows=uiRowsWith(limitedSourceText);
+                waitDom(ui,limitedRows+".length===1&&"+control("p7-native-group-full-reply")+"&&!"+control("p7-native-group-full-reply")+".disabled");
+                policySource=uiRowId(ui,limitedRows+"[0]");clickControl(ui,"p7-native-group-full-reply");
+                waitGroupReplyFinished(ui,replyRows,3);policyReply=uiRowId(ui,replyRows+"[2]");
+            }
             clickControl(ui,"p7-native-chat-lock");waitDom(ui,"!"+control("p7-native-messages")+"&&!"+binding+"&&!"+reminder);
         }
         KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
         KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
         KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
-        char[] password=master.toCharArray();final String w=world,g=group,src=source,actor=lifeActor,revMessage=revisionMessage;final var ids=replies;RestoredLifeProof proof;
+        char[] password=master.toCharArray();final String w=world,g=group,src=source,actor=lifeActor,revMessage=revisionMessage,limitSource=policySource,limitReply=policyReply;final var ids=replies;RestoredLifeProof proof;
         // Both rejected operations independently reach the actual pinned
         // native writer for each lifecycle route. Re-use neither revoked
         // session nor its receipt; the selected database must not change.
@@ -3686,6 +3710,16 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 try{refused.executeScopedWriteRehearsal(assets,new KanataP7NativeMessageRevisionRehearsal.Write(assets,invalid,()->true));
                     fail("Wrong scope or stale revision committed");}
                 catch(IllegalStateException expected){assertEquals("P7_MESSAGE_REVISION_NATIVE_REFUSED",expected.getMessage());}
+            }
+            assertEquals(beforeRejected,KanataDurableTxControl.sha256FileHex(file));
+        }
+        if(!cold)for(boolean wrongWorld:new boolean[]{true,false}){
+            try(var refused=KanataDurableTxControl.openPortableBackupRehearsal(context,assets,before,password,se,we,()->true)){
+                assertNotNull(refused);
+                var invalid=KanataP7NativeChatCommand.parse(java.util.Map.of("type","setGroupLimits","worldId",wrongWorld?"wrong-world":world,
+                        "conversationId",group,"expectedRevision",wrongWorld?1L:9999L,"maxSpeakers",2,"maxMessages",8));
+                try{refused.executeScopedWriteRehearsal(assets,new KanataP7NativeGroupLimits.Write(invalid,()->true));fail("Invalid group policy accepted");}
+                catch(IllegalStateException expected){assertEquals("P7_GROUP_LIMITS_REFUSED",expected.getMessage());}
             }
             assertEquals(beforeRejected,KanataDurableTxControl.sha256FileHex(file));
         }
@@ -3733,7 +3767,25 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                     }
                     assertTrue(edit&&deleted);revisionDigest=KanataDurableTxControl.sha256Hex(rows.toString().getBytes(StandardCharsets.UTF_8));
                 }
-                guard.check();return new RestoredLifeProof(actor,scope.bindingRevision(),scope.grantRevision(),attempt,turn,digest,revisionDigest);
+                var policy=KanataP7NativeGroupLimits.read(db,catalog,guard,w,g);
+                assertEquals(1,policy.maxSpeakers());assertEquals(1,policy.maxMessages());
+                var limited=tx.one(KanataP7NativeTurnWrite.Statement.REPLY_SOURCE,w,g,limitSource);assertNotNull(limited);
+                var limitedReply=tx.one(KanataP7NativeTurnWrite.Statement.REPLY_SOURCE,w,g,limitReply);assertNotNull(limitedReply);
+                assertEquals(limitSource,limitedReply.get("reply_to_message_id"));assertEquals(limited.get("revision"),limitedReply.get("reply_to_revision"));
+                assertEquals(limited.get("turn_id"),limitedReply.get("turn_id"));assertTrue(actors.contains((String)limitedReply.get("sender_id")));
+                assertEquals("完整上下文离线模型回复",limitedReply.get("content"));
+                try(var count=db.rawQuery("SELECT count(*) FROM messages WHERE world_id=? AND conversation_id=? AND reply_to_message_id=?",new Object[]{w,g,limitSource})){
+                    assertTrue(count.moveToFirst());assertEquals(1L,count.getLong(0));assertFalse(count.moveToNext());
+                }
+                String policyDigest;
+                try(var rows=db.rawQuery("SELECT id,instance_id,status,prompt_tokens,completion_tokens FROM usage_events WHERE world_id=? AND conversation_id=? AND turn_id=?",new Object[]{w,g,limited.get("turn_id")})){
+                    assertTrue(rows.moveToFirst());assertEquals(limitedReply.get("sender_id"),rows.getString(1));
+                    assertEquals("succeeded",rows.getString(2));assertEquals(12L,rows.getLong(3));assertEquals(4L,rows.getLong(4));
+                    var value=new org.json.JSONArray().put(limitSource).put(limitReply).put(policy.revision()).put(policy.maxSpeakers()).put(policy.maxMessages());
+                    for(int col=0;col<rows.getColumnCount();col++)value.put(rows.getString(col));
+                    assertFalse(rows.moveToNext());policyDigest=KanataDurableTxControl.sha256Hex(value.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                guard.check();return new RestoredLifeProof(actor,scope.bindingRevision(),scope.grantRevision(),attempt,turn,digest,revisionDigest,policy.revision(),policyDigest);
             });
         }finally{java.util.Arrays.fill(password,'\0');}
         if(cold){
@@ -3743,6 +3795,8 @@ public final class KanataP7OrdinaryCapacitorChatTest {
             assertEquals(args.getString("p7RestoredLifeAttempt"),proof.attempt());assertEquals(args.getString("p7RestoredLifeTurn"),proof.turn());
             assertEquals(args.getString("p7RestoredLifeDigest"),proof.digest());
             assertEquals(args.getString("p7RestoredRevisionDigest"),proof.revisionDigest());
+            assertEquals(Long.parseLong(args.getString("p7RestoredPolicyRevision")),proof.policyRevision());
+            assertEquals(args.getString("p7RestoredPolicyDigest"),proof.policyDigest());
         }
         String hash=KanataDurableTxControl.sha256FileHex(file);if(cold)assertEquals(oldHash,hash);else assertNotEquals(oldHash,hash);
         assertEquals(before.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
@@ -3753,6 +3807,8 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryRestoredLifeGrantRevision",String.valueOf(proof.grantRevision()));marker.putString("ordinaryRestoredLifeAttempt",proof.attempt());
         marker.putString("ordinaryRestoredLifeTurn",proof.turn());marker.putString("ordinaryRestoredLifeDigest",proof.digest());
         marker.putString("ordinaryRestoredRevisionMessage",revisionMessage);marker.putString("ordinaryRestoredRevisionDigest",proof.revisionDigest());
+        marker.putString("ordinaryRestoredPolicySource",policySource);marker.putString("ordinaryRestoredPolicyReply",policyReply);
+        marker.putString("ordinaryRestoredPolicyRevision",String.valueOf(proof.policyRevision()));marker.putString("ordinaryRestoredPolicyDigest",proof.policyDigest());
         marker.putString("ordinaryRestoredLifeExact","true");marker.putString("ordinaryRestoredLifeCold",String.valueOf(cold));
         instr.sendStatus(0,marker);
     }

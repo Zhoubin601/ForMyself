@@ -11,7 +11,7 @@ sealed interface KanataP7NativeScopedWrite permits KanataP7NativeRoleReminder.Wr
         KanataP7NativeWeightInsight.Write, KanataP7NativeAdditionalLifeInsight.Write,
         KanataP7NativeRecurringLifeInsight.Write, KanataP7NativeAggregateLifeInsight.Write,
         KanataP7NativeRoleControls.Write, KanataP7NativeMessageRevisionRehearsal.Write,
-        KanataP7NativeCardImportRehearsal.Write {
+        KanataP7NativeCardImportRehearsal.Write, KanataP7NativeGroupLimits.Write {
     java.util.function.BooleanSupplier current();
     void record(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception;
 }

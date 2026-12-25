@@ -270,7 +270,7 @@ public final class KanataP7NativeReplyContextRehearsal {
         var selected=role.selected();
         String newest=role.prefix().isEmpty()?selected.source():role.prefix().get(role.prefix().size()-1);
         var group=groupScope(db,guard,catalog,selected.world(),selected.conversation(),selected.source(),newest);
-        var proof=validateGroupPlan(db,catalog,group,new JSONObject(selected.expected().planJson()),1);
+        var proof=validateGroupPlan(db,catalog,guard,group,new JSONObject(selected.expected().planJson()),1);
         if(!proof.fingerprint().equals(selected.expected().fingerprint())||!proof.speakers().equals(selected.expected().speakers()))throw refused();
         String script;try(var in=host.getAssets().open("kanata-sqlite-native-reply.js")){script=new String(in.readAllBytes(),StandardCharsets.UTF_8);}
         if(script.length()>MAX_REPLY_CHARS)throw refused();
@@ -280,7 +280,7 @@ public final class KanataP7NativeReplyContextRehearsal {
     private static GroupBatch validateGroupBatch(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,
                                                  GroupScope scope,JSONObject batch,int queries,String seed,String expected)throws Exception{
         if(batch.length()!=2)throw refused();
-        var proof=validateGroupPlan(db,catalog,scope,batch.getJSONObject("plan"),queries);
+        var proof=validateGroupPlan(db,catalog,guard,scope,batch.getJSONObject("plan"),queries);
         if(!expected.equals(proof.fingerprint()))throw refused();
         var rows=batch.getJSONArray("replies");
         if(rows.length()!=proof.speakers().size())throw refused();
@@ -303,7 +303,7 @@ public final class KanataP7NativeReplyContextRehearsal {
         return new GroupBatch(proof,java.util.List.copyOf(ids));
     }
 
-    private static GroupProof validateGroupPlan(SQLiteDatabase db,JSONObject catalog,GroupScope scope,
+    private static GroupProof validateGroupPlan(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,GroupScope scope,
                                                 JSONObject plan,int queries)throws Exception{
         if(plan.length()!=12||queries<1||!scope.world().equals(plan.getString("worldId"))
                 ||!scope.conversation().equals(plan.getString("conversationId"))
@@ -314,8 +314,9 @@ public final class KanataP7NativeReplyContextRehearsal {
                 ||!scope.sourceHash().equals(plan.getString("sourceTextHash")))throw refused();
         String proof=plan.getString("fingerprint");
         if(!proof.matches("[0-9a-f]{64}"))throw refused();
-        int max=bounded(plan,"maxSpeakers",1,8);
-        bounded(plan,"maxMessages",max,32);
+        int max=bounded(plan,"maxSpeakers",1,8),messages=bounded(plan,"maxMessages",max,32);
+        var policy=KanataP7NativeGroupLimits.read(db,catalog,guard,scope.world(),scope.conversation());
+        if(policy.revision()!=scope.conversationRevision()||policy.maxSpeakers()!=max||policy.maxMessages()!=messages)throw refused();
         var list=plan.getJSONArray("speakers");
         if(list.length()<1||list.length()>max)throw refused();
         var speakers=new java.util.ArrayList<String>();
@@ -449,7 +450,7 @@ public final class KanataP7NativeReplyContextRehearsal {
                         var result=validateGroupBatch(db,catalog,guard,group,request.getJSONObject("batch"),queries,seed,expectedFingerprint);
                         guard.check();call.answer().complete(ok(JSONObject.NULL));return result;
                     }else if("finishGroupPlan".equals(op)&&role==null&&group!=null&&!committing&&request.length()==2&&scopeIssued){
-                        var proof=validateGroupPlan(db,catalog,group,request.getJSONObject("plan"),queries);
+                        var proof=validateGroupPlan(db,catalog,guard,group,request.getJSONObject("plan"),queries);
                         guard.check();call.answer().complete(ok(JSONObject.NULL));
                         return proof;
                     }else if(group==null&&"finish".equals(op) && request.length()==(ui?(committing?10:9):(committing?9:8)) && scopeIssued){

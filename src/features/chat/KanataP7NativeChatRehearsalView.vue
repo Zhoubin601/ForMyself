@@ -49,9 +49,21 @@ const draft = ref('')
 const messageEdit=shallowRef(null)
 const messageDraft=ref('')
 function clearMessageEdit(){messageEdit.value=null;messageDraft.value=''}
+const groupLimits=shallowRef(null)
+const groupPolicyUncertainScope=shallowRef(null)
+const groupPolicyReviewed=ref(false)
+const groupLimitSpeakers=ref(2),groupLimitMessages=ref(8)
+function clearGroupLimits(){groupLimits.value=null;groupLimitSpeakers.value=2;groupLimitMessages.value=8;groupPolicyReviewed.value=false}
+const validGroupLimitDraft=computed(()=>Number.isSafeInteger(groupLimitSpeakers.value)&&groupLimitSpeakers.value>=1&&groupLimitSpeakers.value<=8
+  &&Number.isSafeInteger(groupLimitMessages.value)&&groupLimitMessages.value>=groupLimitSpeakers.value&&groupLimitMessages.value<=32)
+
 const titleEdit = shallowRef(null)
 const titleDraft = ref('')
 const directoryUncertain = ref(false)
+function acknowledgeDirectory(){
+  if(busy.value||(groupPolicyUncertainScope.value&&!groupPolicyReviewed.value))return
+  directoryUncertain.value=false;groupPolicyUncertainScope.value=null;groupPolicyReviewed.value=false
+}
 function clearTitleEdit(){titleEdit.value=null;titleDraft.value=''}
 const cardPicker=ref(false)
 const cards=shallowRef([])
@@ -109,16 +121,16 @@ let epoch = 0
 let disposed = false
 let stopActivity
 let providerAbort
-const canSave = computed(() => unlocked.value && !busy.value && !uncertain.value
+const canSave = computed(() => unlocked.value && !busy.value && !uncertain.value && !directoryUncertain.value
   && Boolean(world.value && conversation.value && draft.value.trim()) && draft.value.length <= 4000)
 
 const latestUserSource = computed(() => {
   const latest = messages.value[messages.value.length - 1]
   return latest && latest.role === 'user' && !latest.truncated ? latest.id : ''
 })
-const canSyntheticReply = computed(() => unlocked.value && !busy.value && !uncertain.value
+const canSyntheticReply = computed(() => unlocked.value && !busy.value && !uncertain.value && !directoryUncertain.value
   && conversationKind.value==='private' && Boolean(world.value && conversation.value && latestUserSource.value))
-const canGroupReply = computed(() => ready.value && unlocked.value && !busy.value && !uncertain.value
+const canGroupReply = computed(() => ready.value && unlocked.value && !busy.value && !uncertain.value && !directoryUncertain.value
   && conversationKind.value==='group' && Boolean(world.value && conversation.value && latestUserSource.value))
 
 function clearData() {
@@ -147,6 +159,7 @@ function clearData() {
   draft.value = ''
   clearTitleEdit()
   clearMessageEdit()
+  clearGroupLimits()
   clearCardPicker()
   clearGroupPicker()
   acceptLifeProjection(null)
@@ -630,6 +643,7 @@ function chooseWorld(id) {
   return perform(async current => {
     clearTitleEdit()
     clearMessageEdit()
+    clearGroupLimits()
     clearCardPicker()
     clearGroupPicker()
     world.value = id
@@ -661,6 +675,7 @@ function moreConversations() {
 function chooseConversation(id) {
   clearTitleEdit()
   clearMessageEdit()
+  clearGroupLimits()
   clearCardPicker()
   clearGroupPicker()
   const worldId = world.value
@@ -690,10 +705,46 @@ function chooseConversation(id) {
   })
 }
 
+function inspectGroupLimits(){
+  if(!ready.value||conversationKind.value!=='group'||!world.value||!conversation.value||uncertain.value)return
+  clearTitleEdit();clearMessageEdit();clearGroupLimits()
+  const worldId=world.value,conversationId=conversation.value
+  return perform(async current=>{
+    const entry=await nativeSession.execute('chat',{type:'inspectGroupLimits',worldId,conversationId})
+    if(!current())return
+    groupLimits.value=entry;groupLimitSpeakers.value=entry.maxSpeakers;groupLimitMessages.value=entry.maxMessages
+    const pending=groupPolicyUncertainScope.value
+    if(pending&&pending.worldId===worldId&&pending.conversationId===conversationId){
+      groupPolicyReviewed.value=true
+      if(entry.revision===pending.expectedRevision+1&&entry.maxSpeakers===pending.maxSpeakers&&entry.maxMessages===pending.maxMessages){
+        directoryUncertain.value=false;groupPolicyUncertainScope.value=null;groupPolicyReviewed.value=false
+        status.value='已核实上次发言限额保存成功。'
+      }else status.value='已读取当前发言限额，请核对后确认，不会重试上次保存。'
+    }
+  })
+}
+function saveGroupLimits(){
+  const entry=groupLimits.value,maxSpeakers=groupLimitSpeakers.value,maxMessages=groupLimitMessages.value
+  if(!ready.value||!entry||conversationKind.value!=='group'||uncertain.value||directoryUncertain.value||!validGroupLimitDraft.value
+    ||entry.worldId!==world.value||entry.conversationId!==conversation.value||(entry.maxSpeakers===maxSpeakers&&entry.maxMessages===maxMessages))return
+  return perform(async current=>{
+    directoryUncertain.value=true
+    const {worldId,conversationId,revision}=entry
+    groupPolicyUncertainScope.value={worldId,conversationId,expectedRevision:revision,maxSpeakers,maxMessages};groupPolicyReviewed.value=false
+    const result=await nativeSession.execute('chat',{type:'setGroupLimits',worldId,conversationId,expectedRevision:revision,maxSpeakers,maxMessages})
+    if(!current())return
+    const checked=await nativeSession.execute('chat',{type:'inspectGroupLimits',worldId,conversationId})
+    if(!current())return
+    if(checked.revision!==result.revision||checked.maxSpeakers!==maxSpeakers||checked.maxMessages!==maxMessages)throw Error('P7_GROUP_LIMITS_READBACK_REQUIRED')
+    groupLimits.value=checked
+    directoryUncertain.value=false;groupPolicyUncertainScope.value=null;groupPolicyReviewed.value=false;status.value='群聊发言限额已保存并读回。'
+  })
+}
+
 function inspectMessage(row){
   if(!ready.value||!world.value||!conversation.value||uncertain.value||directoryUncertain.value
     ||row.role!=='user'||row.truncated||!row.text||row.text.length>4000)return
-  clearTitleEdit();clearCardPicker();clearGroupPicker();clearMessageEdit()
+  clearTitleEdit();clearCardPicker();clearGroupPicker();clearMessageEdit();clearGroupLimits()
   const worldId=world.value,conversationId=conversation.value,messageId=row.id
   return perform(async current=>{
     const entry=await nativeSession.execute('chat',{type:'inspectMessageRevision',worldId,conversationId,messageId})
@@ -1047,7 +1098,7 @@ onBeforeUnmount(() => {
     <p v-if="vaultStatus" data-test="p7-native-vault-status" role="status">{{ vaultStatus }}</p>
     <p v-if="cardImportStatus" data-test="p7-native-card-import-status" role="status">{{ cardImportStatus }}</p>
     <p v-if="portableStatus" data-test="p7-native-backup-status" role="status">{{ portableStatus }}</p>
-    <p v-if="directoryUncertain" role="alert">上次目录写入结果未确认，重新解锁并核对世界或会话，不会自动重试。 <button v-if="unlocked" :disabled="busy" @click="directoryUncertain=false">已核对名称</button></p>
+    <p v-if="directoryUncertain" role="alert">上次目录写入结果未确认，重新解锁并核对实际世界、会话或配置，不会自动重试。 <button v-if="unlocked" :disabled="busy || (Boolean(groupPolicyUncertainScope) && !groupPolicyReviewed)" @click="acknowledgeDirectory">已核对目录和配置</button></p>
     <p v-if="uncertain" role="alert">上次保存结果未确认，请先核对会话记录，勿重复提交。</p>
     <template v-if="!unlocked">
       <button v-if="recoveryState" data-test="p7-native-restore-recover" :disabled="busy || portableBusy || !foreground" @click="resolveRestore">恢复处理</button>
@@ -1183,6 +1234,15 @@ onBeforeUnmount(() => {
         <button :disabled="busy" @click="clearTitleEdit">取消</button>
       </div>
       <template v-if="conversation">
+        <section v-if="conversationKind==='group'" aria-label="群聊发言限额">
+          <button data-test="p7-native-group-limits" :disabled="busy || uncertain" @click="inspectGroupLimits">读取群聊发言限额</button>
+          <div v-if="groupLimits" data-test="p7-native-group-limits-editor" :data-revision="groupLimits.revision" :data-speakers="groupLimits.maxSpeakers" :data-messages="groupLimits.maxMessages">
+            <label>每轮最多角色数 <input v-model.number="groupLimitSpeakers" data-test="p7-native-group-limits-speakers" type="number" min="1" max="8" step="1" :disabled="busy" /></label>
+            <label>每轮最多回复数 <input v-model.number="groupLimitMessages" data-test="p7-native-group-limits-messages" type="number" min="1" max="32" step="1" :disabled="busy" /></label>
+            <button data-test="p7-native-group-limits-save" :disabled="busy || uncertain || directoryUncertain || !validGroupLimitDraft || (groupLimits.maxSpeakers===groupLimitSpeakers && groupLimits.maxMessages===groupLimitMessages)" @click="saveGroupLimits">保存限额</button>
+            <button :disabled="busy" @click="clearGroupLimits">关闭</button>
+          </div>
+        </section>
         <ol aria-label="最近消息" data-test="p7-native-messages">
           <li v-for="row in messages" :key="row.id" :data-id="row.id">{{ row.text }}</li>
         </ol>

@@ -594,3 +594,36 @@ test('native life role control receipts cannot forge a different selected role, 
     assert.equal(calls,1)
   }
 })
+
+test('native group reply limits only accept exact scoped integer CAS and verify the returned policy',async()=>{
+  const scope={worldId:'w',conversationId:'g'}, seen=[]
+  const inspect={type:'inspectGroupLimits',...scope}
+  const change={type:'setGroupLimits',...scope,expectedRevision:3,maxSpeakers:1,maxMessages:1}
+  const adapter=createKanataP7NativeChatSession({adopt:async()=>live(),execute:async({command})=>{
+    seen.push(command);return ok({...scope,revision:command.type==='inspectGroupLimits'?3:4,maxSpeakers:command.type==='inspectGroupLimits'?2:1,maxMessages:command.type==='inspectGroupLimits'?8:1})
+  }})
+  adapter.resume();assert(await adapter.adopt('chat'))
+  for(const cmd of [{...change,maxSpeakers:0},{...change,maxSpeakers:9},{...change,maxSpeakers:2,maxMessages:1},{...change,maxMessages:33},
+    {...change,maxSpeakers:'1'},{...change,maxMessages:1.5},{...change,expectedRevision:0},{...change,expectedRevision:Number.MAX_SAFE_INTEGER},
+    {...change,owner:'forged'},{...change,conversationId:''},{...inspect,revision:1}]){
+    await assert.rejects(adapter.execute('chat',cmd),/UNAVAILABLE/)
+  }
+  assert.equal(seen.length,0)
+  assert.deepEqual(await adapter.execute('chat',inspect),{...scope,revision:3,maxSpeakers:2,maxMessages:8})
+  assert.deepEqual(await adapter.execute('chat',change),{...scope,revision:4,maxSpeakers:1,maxMessages:1})
+  assert.deepEqual(seen,[inspect,change])
+})
+
+test('native group limit uncertainty rejects cross-world, changed caps, stale or forged receipts without replay',async()=>{
+  const scope={worldId:'w',conversationId:'g'}
+  const change={type:'setGroupLimits',...scope,expectedRevision:3,maxSpeakers:1,maxMessages:1}
+  const good={...scope,revision:4,maxSpeakers:1,maxMessages:1}
+  for(const data of [{...good,worldId:'other'},{...good,conversationId:'other'},{...good,revision:3},{...good,maxSpeakers:2,maxMessages:8},{...good,raw:'not allowed'}]){
+    let calls=0
+    const adapter=createKanataP7NativeChatSession({adopt:async()=>live(),execute:async()=>{calls++;return ok(data)}})
+    adapter.resume();assert(await adapter.adopt('chat'))
+    await assert.rejects(adapter.execute('chat',change),/UNCONFIRMED/)
+    await assert.rejects(adapter.execute('chat',change),/UNAVAILABLE/)
+    assert.equal(calls,1)
+  }
+})

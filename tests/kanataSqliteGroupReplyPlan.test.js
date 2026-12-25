@@ -14,6 +14,8 @@ import { createKanataMessageRepository } from '../src/features/chat/storage/sqli
 import { createKanataSqliteDomains } from '../src/features/chat/storage/sqlite/kanataSqliteDomains.js'
 import { readKanataSqliteGroupReplyPlan } from '../src/application/kanataSqliteGroupReplyPlan.js'
 import { readKanataSqliteReplyContext } from '../src/application/kanataSqliteReplyContext.js'
+import { conversationWrites } from '../src/features/chat/storage/sqlite/kanataRepositorySql.js'
+import { chatViewQueries } from '../src/features/chat/storage/sqlite/kanataChatViewRepository.js'
 import { resolveKanataCharacter } from '../src/features/chat/domain/kanataManagementCore.js'
 
 test('read-only group turn uses existing speaker selector and per-speaker context on real scoped SQLite',async t=>{
@@ -150,4 +152,36 @@ test('read-only group turn uses existing speaker selector and per-speaker contex
   const replay=await runAsset(commitScope);assert.equal(replay.req.op,'fail');db.exec('ROLLBACK')
   assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE reply_to_message_id=?').get(source.id).n,2)
   assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0)
+  // The native policy helper uses these exact existing business catalog
+  // statements, not a separately invented update or schema migration.
+  const java=await readFile(new URL('../android/app/src/main/java/com/yubin/formyself/KanataP7NativeGroupLimits.java',import.meta.url),'utf8')
+  const extract=name=>[...new RegExp('static final String '+name+'=([\\s\\S]+?);').exec(java)[1].matchAll(/"(?:[^"\\]|\\.)*"/g)].map(x=>JSON.parse(x[0])).join('')
+  const overviewSql=extract('OVERVIEW'),updateSql=extract('UPDATE')
+  assert.equal(overviewSql,chatViewQueries[0]);assert.equal(updateSql,conversationWrites.update)
+  for(const [sql,mode,arity] of [[overviewSql,'query',2],[updateSql,'write',10]]){
+    assert.ok(Object.values(catalog.statements).some(x=>x.sql===sql&&x.mode===mode&&x.arity===arity&&x.phase==='business'))
+  }
+  const overview=db.prepare(overviewSql).get(world.id,group.id)
+  const args=[overview.title,overview.mode,overview.last_read_at,1,1,overview.reply_timing_enabled,overview.reply_wait_ms,world.id,group.id,overview.revision]
+  const beforePolicy=db.prepare('SELECT * FROM conversations WHERE world_id=? AND id=?').get(world.id,group.id)
+  // Cross-world and stale CAS both refuse. Then actual exact update and
+  // independent detached group plan use the new limits, not old defaults.
+  assert.equal(Number(db.prepare(updateSql).run(...args.slice(0,7),'wrong-world',group.id,overview.revision).changes),0)
+  assert.equal(Number(db.prepare(updateSql).run(...args.slice(0,9),overview.revision+1).changes),0)
+  assert.equal(Number(db.prepare(updateSql).run(...args).changes),1)
+  const afterPolicy=db.prepare('SELECT * FROM conversations WHERE world_id=? AND id=?').get(world.id,group.id)
+  assert.deepEqual({...afterPolicy},{...beforePolicy,max_speakers:1,max_messages:1,revision:overview.revision+1})
+  assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE reply_to_message_id=?').get(source.id).n,2)
+  readOnly=false
+  const secondSource={...source,id:'group-native-limit-source',turnId:'group-native-limit-turn',batchId:'group-native-limit-turn',createdAt:900101}
+  await messages.insert(secondSource)
+  readOnly=true
+  const changedInput={scope,source:{id:secondSource.id,revision:1},conversationRevision:afterPolicy.revision,messages,domains,assertOwner:()=>{}}
+  const changedPlan=await readKanataSqliteGroupReplyPlan(changedInput)
+  assert.equal(changedPlan.maxSpeakers,1);assert.equal(changedPlan.maxMessages,1);assert.equal(changedPlan.speakers.length,1)
+  const changedScope={...nativeScope,sourceId:secondSource.id,conversationRevision:afterPolicy.revision}
+  const limited=await runAsset(changedScope)
+  assert.equal(limited.req.op,'finishGroupPlan');assert.equal(limited.req.plan.maxSpeakers,1);assert.equal(limited.req.plan.maxMessages,1)
+  assert.equal(limited.req.plan.speakers.length,1)
+  assert.equal((await runAsset({...changedScope,conversationRevision:overview.revision})).req.op,'fail')
 })

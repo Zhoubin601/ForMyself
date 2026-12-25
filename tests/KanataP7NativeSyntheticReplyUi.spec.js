@@ -772,3 +772,71 @@ describe('native history revision across authenticated routes',()=>{
         }finally{view.unmount()}
     })
 })
+
+describe('native group reply limits',()=>{
+  function groupLimitsMock({loseReply=false,kind='group'}={}){
+    let policy={...scope,revision:2,maxSpeakers:2,maxMessages:8}
+    mocked.chat.execute.mockImplementation(async({command})=>{
+      const ok=data=>({state:'OK',data})
+      if(command.type==='listWorlds')return ok({entries:[{id:'w',title:'world'}]})
+      if(command.type==='listConversations')return ok({worldId:'w',entries:[{id:'c',title:'chat'}]})
+      if(command.type==='readConversation')return ok({...scope,messages})
+      if(command.type==='inspectConversationKind')return ok({...scope,kind})
+      if(command.type==='inspectGroupLimits')return ok(policy)
+      if(command.type==='setGroupLimits'){
+        expect(command.expectedRevision).toBe(policy.revision)
+        policy={...scope,revision:policy.revision+1,maxSpeakers:command.maxSpeakers,maxMessages:command.maxMessages}
+        if(loseReply)throw Error('lost commit reply')
+        return ok(policy)
+      }
+      throw Error('unexpected '+command.type)
+    })
+  }
+  it.each(['REHEARSAL_READY','REHEARSAL_FRESH_READY','REHEARSAL_FRESH_RESTORED_READY','REHEARSAL_FRESH_ROTATED_READY','REHEARSAL_REPEAT_RESTORED_READY'])('route %s: explicit scoped limit CAS, actual readback and no private setting',async(state)=>{
+    mocked.chat.probe.mockResolvedValue({state});groupLimitsMock()
+    const view=mount(NativeView)
+    try{
+      await openConversation(view)
+      await view.get(button('group-limits')).trigger('click');await flushPromises()
+      const editor=()=>view.get(button('group-limits-editor'))
+      expect(editor().attributes('data-speakers')).toBe('2')
+      await view.get(button('group-limits-speakers')).setValue('3')
+      await view.get(button('group-limits-messages')).setValue('2')
+      expect(view.get(button('group-limits-save')).attributes('disabled')).toBeDefined()
+      await view.get(button('group-limits-speakers')).setValue('1')
+      await view.get(button('group-limits-messages')).setValue('1')
+      await view.get(button('group-limits-save')).trigger('click');await flushPromises()
+      expect(editor().attributes('data-revision')).toBe('3');expect(editor().attributes('data-messages')).toBe('1')
+      expect(calls('setGroupLimits')).toEqual([{type:'setGroupLimits',...scope,expectedRevision:2,maxSpeakers:1,maxMessages:1}])
+      expect(calls('inspectGroupLimits')).toHaveLength(2)
+      expect(calls('prepareGroupReply')).toHaveLength(0)
+      await view.get(button('chat-lock')).trigger('click');await flushPromises()
+      expect(view.find(button('group-limits-editor')).exists()).toBe(false)
+    }finally{view.unmount()}
+  })
+  it('lost group policy write receipt blocks sends and reconciles same group instead of replay',async()=>{
+    groupLimitsMock({loseReply:true})
+    const view=mount(NativeView)
+    try{
+      await openConversation(view);await view.get(button('group-limits')).trigger('click');await flushPromises()
+      await view.get(button('group-limits-speakers')).setValue('1');await view.get(button('group-limits-messages')).setValue('1')
+      await view.get(button('group-limits-save')).trigger('click');await flushPromises()
+      expect(view.find(button('group-limits-editor')).exists()).toBe(false)
+      await openConversation(view)
+      expect(view.get(button('group-full-reply')).attributes('disabled')).toBeDefined()
+      await view.get(button('draft')).setValue('no uncertain dispatch')
+      expect(view.get(button('save')).attributes('disabled')).toBeDefined()
+      await view.get(button('group-limits')).trigger('click');await flushPromises()
+      expect(view.get(button('group-limits-editor')).attributes('data-revision')).toBe('3')
+      expect(view.get(button('group-limits-editor')).attributes('data-speakers')).toBe('1')
+      expect(view.get(button('group-full-reply')).attributes('disabled')).toBeUndefined()
+      expect(calls('setGroupLimits')).toHaveLength(1)
+    }finally{view.unmount()}
+  })
+  it('private conversations do not offer group policy controls',async()=>{
+    groupLimitsMock({kind:'private'})
+    const view=mount(NativeView)
+    try{await openConversation(view);expect(view.find(button('group-limits')).exists()).toBe(false)}
+    finally{view.unmount()}
+  })
+})
