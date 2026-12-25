@@ -629,6 +629,35 @@ for scenario in "${fresh_scenarios[@]}"; do
                 if [[ "$isolation_stage" == read || "$isolation_stage" == deleted-read ]]; then [[ "$isolation_db" == "$group_db" ]]; else [[ "$isolation_db" != "$group_db" ]]; fi
                 isolation_proof_args=("${observed_proof[@]}");isolation_other="$obs_other";isolation_card="$obs_card";isolation_version="$obs_version";group_db="$isolation_db";previous_pid="$isolation_pid"
             done
+            # Real Android permission/OS platform proof, isolated synthetic
+            # IDs only. The production adapter is compiled into the signed
+            # test APK, not exposed as a renderer command or provider.
+            # Exact-alarm and notification permissions are scoped to this
+            # disposable emulator package; run both permission states.
+            for notification_granted in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                if [[ "$notification_granted" == true ]]; then
+                    adb shell pm grant "$app" android.permission.POST_NOTIFICATIONS
+                    adb shell appops set "$app" SCHEDULE_EXACT_ALARM allow
+                else
+                    adb shell pm revoke "$app" android.permission.POST_NOTIFICATIONS
+                fi
+                log="$results/notification-platform-$notification_granted.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryNotificationPlatformTest run_case actualNotificationPermissionAndDelivery "$log" -e p7PriorFixturePid "$previous_pid" -e p7NotificationBeforeDb "$group_db" -e p7NotificationGranted "$notification_granted"
+                notification_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNotificationPid=\([0-9]*\)$/\1/p' "$log")"
+                [[ "$notification_pid" =~ ^[1-9][0-9]*$ && "$notification_pid" != "$previous_pid" ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryNotificationDb=$group_db" "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryNotificationGranted=$notification_granted" "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryNotificationActualPlatform=true' "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryNotificationActualPosted=$notification_granted" "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryNotificationOtherPreserved=$notification_granted" "$log"
+                previous_pid="$notification_pid"
+            done
+            adb shell am force-stop "$app.test"
+            adb shell am force-stop "$app"
+            adb shell pm revoke "$app" android.permission.POST_NOTIFICATIONS
+            adb shell appops set "$app" SCHEDULE_EXACT_ALARM default
             for card_large in false true; do
             card_id=none; card_version=none
             for card_cold in false true; do
