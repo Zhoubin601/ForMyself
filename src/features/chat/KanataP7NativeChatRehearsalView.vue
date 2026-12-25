@@ -691,7 +691,7 @@ function chooseConversation(id) {
 }
 
 function inspectMessage(row){
-  if(!freshLimited.value||!world.value||!conversation.value||uncertain.value||directoryUncertain.value
+  if(!ready.value||!world.value||!conversation.value||uncertain.value||directoryUncertain.value
     ||row.role!=='user'||row.truncated||!row.text||row.text.length>4000)return
   clearTitleEdit();clearCardPicker();clearGroupPicker();clearMessageEdit()
   const worldId=world.value,conversationId=conversation.value,messageId=row.id
@@ -706,7 +706,7 @@ function inspectMessage(row){
 
 function saveMessageRevision(deleted){
   const edit=messageEdit.value,content=messageDraft.value
-  if(!freshLimited.value||!edit||uncertain.value||directoryUncertain.value||edit.worldId!==world.value
+  if(!ready.value||!edit||uncertain.value||directoryUncertain.value||edit.worldId!==world.value
     ||edit.conversationId!==conversation.value||(!deleted&&(!content.trim()||content.length>4000||content===edit.content)))return
   return perform(async current=>{
     const {worldId,conversationId,messageId,revision}=edit
@@ -1186,7 +1186,7 @@ onBeforeUnmount(() => {
         <ol aria-label="最近消息" data-test="p7-native-messages">
           <li v-for="row in messages" :key="row.id" :data-id="row.id">{{ row.text }}</li>
         </ol>
-        <div v-if="freshLimited" aria-label="修订历史记录">
+        <div v-if="ready" aria-label="修订历史记录">
           <template v-for="row in messages" :key="row.id">
             <button v-if="row.role==='user' && !row.truncated && row.text.length<=4000 && row.text!=='（已删除的原始记录）'"
               data-test="p7-native-message-edit" :data-id="row.id" :disabled="busy || uncertain || directoryUncertain"

@@ -1,0 +1,16 @@
+package com.yubin.formyself;
+
+import android.content.Context;
+import net.zetetic.database.sqlcipher.SQLiteDatabase;
+import org.json.JSONObject;
+
+/** Closed signed-rehearsal mutation protocol. Each type owns a fixed domain
+ * operation; no renderer-provided SQL, callback or migration authority. The
+ * session pins its authenticated worker, generation and writer fence. */
+sealed interface KanataP7NativeScopedWrite permits KanataP7NativeRoleReminder.Write,
+        KanataP7NativeWeightInsight.Write, KanataP7NativeAdditionalLifeInsight.Write,
+        KanataP7NativeRecurringLifeInsight.Write, KanataP7NativeAggregateLifeInsight.Write,
+        KanataP7NativeRoleControls.Write, KanataP7NativeMessageRevisionRehearsal.Write {
+    java.util.function.BooleanSupplier current();
+    void record(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception;
+}

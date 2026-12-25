@@ -238,3 +238,7 @@
 ### 12-26 安全角色提醒：最后一次发送前授权复核
 
 - 补齐安全模板提醒的跨事务撤权竞态：精确 pending 回执之后、每次真实 transport 前由当前签名 Android 原生会话再次检查绑定（包括 ABA revision）、角色、卡、授权及私聊；同一 ticket/attempt 只允许一次复核。未放行不得记成功或供应商用量；保持已经入账的旧 scope 精确终态（失败零用量），撤权或重新绑定后仍不展示旧结果。实际详细离线 transport 验证撤权、伪造回执和重试前撤权均不会多发 HTTP。新增真实 native SQLite 先 pending→显式取消绑定→拒绝 dispatch→仅结算失败→同角色重新选择仍拒绝旧票据，独立 PID 冷读核对原始 attempt/turn、版本、数据库和摘要的两阶段测试；尚待 Android CI。主机专项 34/34、界面 30/30、Java21 命令解析 7/7、4 个 Java 源与 Bash 语法、Vue/合同 typecheck、Vite 和 ESLint 0 错误。b43acf6 完整主机 Node 1028/1028（并行执行），顺序复核/组件仍在跑。未发真实通知或请求生产 provider，P7 NO-GO 不变。
+
+### 12-26 迁移、改密、恢复后的实际历史修订与删除
+
+- b43acf6 完整顺序 Node 1028/1028、组件 801/801 成功；4730bc9 完整组件 801/801 成功。将现有签名普通历史修订（实际产品固定 SQL 资产、CAS、审计和删除脱敏）贯通其他已认证会话，而不是重写历史操作。原生封闭指定类型写协议独立于角色提醒，加入唯一固定历史修订类型；所有路由保留各自严格会话、native worker、绑定的 DB/HEAD、持久锁、当前 foreground/deadline 与事务守卫，拒绝自由 SQL、回退 M2/旧库、未核实路由、私有旧票据和未确认重复提交。实际 Vue 五个签名 ready 路由可明确编辑、删除、独立检查 revision/正文与读回后才撤销不确定状态。既有原生群聊跨进程链新增独立第三条用户消息（前两角色回复及原来源不动）→修订→删除→冷启动 tombstone、CAS revision=3、两条历史脱敏审计、精确摘要/同一 DB/PID；每个 warm 另起 native session 验证错误世界和陈旧 CAS 拒绝、DB 字节不动。主机定向 40/40、组件 35/35、11 个 Java 语法与 Bash、Vue/合同 typecheck、Vite、ESLint 0 错误。Android 实际编译/执行待 CI，正式生产授权、真实 provider 和 ARM 仍未签核。

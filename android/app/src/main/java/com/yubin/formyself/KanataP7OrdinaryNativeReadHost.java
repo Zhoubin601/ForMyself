@@ -206,23 +206,29 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                                 ||groupSelected!=null||!workerCurrent())throw new IllegalStateException("P7_ROLE_CONTROL_REFUSED");
                         final long deadline=commandDeadline;
                         var write=new KanataP7NativeRoleControls.Write(request,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline);
-                        replySession().recordLifeCallRehearsal(testAssets,write);
+                        replySession().executeScopedWriteRehearsal(testAssets,write);
                         if(!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_ROLE_CONTROL_REFUSED");
                         value=Map.of("state","OK","data",write.receipt());
                     }else if(KanataP7NativeChatCommand.isMessageRevision(request)){
-                        if(!commandMode||freshSession==null||!exactlyOneReplySession()
+                        if(!commandMode||!exactlyOneReplySession()||!workerCurrent()
                                 ||replyPlan!=null||fullReply!=null||groupSelected!=null)
                             throw new IllegalStateException("P7_MESSAGE_REVISION_REFUSED");
+                        var revisionSession=replySession();final long deadline=commandDeadline;
                         if(request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_MESSAGE_REVISION){
                             @SuppressWarnings("unchecked")
-                            Map<String,Object> inspected=(Map<String,Object>)freshSession.backup((db,guard)->
+                            Map<String,Object> inspected=(Map<String,Object>)revisionSession.backup((db,guard)->
                                 KanataP7NativeMessageRevisionRehearsal.inspectPinned(db,guard,request.worldId(),
                                     request.conversationId(),request.text()));
                             value=Map.of("state","OK","data",inspected);
                         }else{
                             boolean deleted=request.kind()==KanataP7NativeChatCommand.Kind.DELETE_MESSAGE;
-                            var receipt=freshSession.reviseMessageRehearsal(new KanataP7NativeMessageRevisionRehearsal.Request(
-                                    request.worldId(),request.conversationId(),request.text(),request.expectedRevision(),request.payload(),deleted));
+                            var write=new KanataP7NativeMessageRevisionRehearsal.Write(testAssets,
+                                new KanataP7NativeMessageRevisionRehearsal.Request(request.worldId(),request.conversationId(),
+                                    request.text(),request.expectedRevision(),request.payload(),deleted),
+                                ()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline);
+                            revisionSession.executeScopedWriteRehearsal(testAssets,write);
+                            if(!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_MESSAGE_REVISION_REFUSED");
+                            var receipt=write.receipt();
                             value=Map.of("state","OK","data",Map.of("worldId",request.worldId(),"conversationId",request.conversationId(),
                                     "messageId",receipt.id(),"revision",receipt.revision(),"deleted",receipt.deleted()));
                         }
@@ -350,14 +356,14 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                 if(reminderPending!=null||reminderAttempts>=2||(reminderLast!=null
                         &&(!"failed".equals(reminderLast.status())||reminderLast.id().equals(attempt.id()))))
                     throw new IllegalStateException("P7_PROVIDER_ATTEMPT_REFUSED");
-                electedSession.recordLifeCallRehearsal(testAssets,new KanataP7NativeWeightInsight.Write(weightPlan,null,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
+                electedSession.executeScopedWriteRehearsal(testAssets,new KanataP7NativeWeightInsight.Write(weightPlan,null,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
                 reminderPending=attempt;weightDispatchedAttempt=null;weightDispatchCheckedAttempt=null;reminderAttempts++;
             }else{
                 if(reminderPending==null||!reminderPending.sameRequest(attempt)
                         ||!attempt.id().equals(weightDispatchedAttempt)&&("succeeded".equals(attempt.status())
                             ||attempt.usage()!=null||attempt.output()!=0L||!attempt.reason().isEmpty()))
                     throw new IllegalStateException("P7_PROVIDER_ATTEMPT_REFUSED");
-                electedSession.recordLifeCallRehearsal(testAssets,new KanataP7NativeWeightInsight.Write(weightPlan,reminderPending,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
+                electedSession.executeScopedWriteRehearsal(testAssets,new KanataP7NativeWeightInsight.Write(weightPlan,reminderPending,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
                 reminderPending=null;reminderLast=attempt;
             }
             if(!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_WEIGHT_INSIGHT_REFUSED");
@@ -419,14 +425,14 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                 if(reminderPending!=null||reminderAttempts>=2||(reminderLast!=null
                         &&(!"failed".equals(reminderLast.status())||reminderLast.id().equals(attempt.id()))))
                     throw new IllegalStateException("P7_PROVIDER_ATTEMPT_REFUSED");
-                electedSession.recordLifeCallRehearsal(testAssets,new KanataP7NativeAdditionalLifeInsight.Write(additionalPlan,null,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
+                electedSession.executeScopedWriteRehearsal(testAssets,new KanataP7NativeAdditionalLifeInsight.Write(additionalPlan,null,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
                 reminderPending=attempt;weightDispatchedAttempt=null;weightDispatchCheckedAttempt=null;reminderAttempts++;
             }else{
                 if(reminderPending==null||!reminderPending.sameRequest(attempt)
                         ||!attempt.id().equals(weightDispatchedAttempt)&&("succeeded".equals(attempt.status())
                             ||attempt.usage()!=null||attempt.output()!=0L||!attempt.reason().isEmpty()))
                     throw new IllegalStateException("P7_PROVIDER_ATTEMPT_REFUSED");
-                electedSession.recordLifeCallRehearsal(testAssets,new KanataP7NativeAdditionalLifeInsight.Write(additionalPlan,reminderPending,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
+                electedSession.executeScopedWriteRehearsal(testAssets,new KanataP7NativeAdditionalLifeInsight.Write(additionalPlan,reminderPending,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
                 reminderPending=null;reminderLast=attempt;
             }
             if(!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_ADDITIONAL_INSIGHT_REFUSED");
@@ -488,14 +494,14 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                 if(reminderPending!=null||reminderAttempts>=2||(reminderLast!=null
                         &&(!"failed".equals(reminderLast.status())||reminderLast.id().equals(attempt.id()))))
                     throw new IllegalStateException("P7_PROVIDER_ATTEMPT_REFUSED");
-                electedSession.recordLifeCallRehearsal(testAssets,new KanataP7NativeRecurringLifeInsight.Write(recurringPlan,null,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
+                electedSession.executeScopedWriteRehearsal(testAssets,new KanataP7NativeRecurringLifeInsight.Write(recurringPlan,null,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
                 reminderPending=attempt;weightDispatchedAttempt=null;weightDispatchCheckedAttempt=null;reminderAttempts++;
             }else{
                 if(reminderPending==null||!reminderPending.sameRequest(attempt)
                         ||!attempt.id().equals(weightDispatchedAttempt)&&("succeeded".equals(attempt.status())
                             ||attempt.usage()!=null||attempt.output()!=0L||!attempt.reason().isEmpty()))
                     throw new IllegalStateException("P7_PROVIDER_ATTEMPT_REFUSED");
-                electedSession.recordLifeCallRehearsal(testAssets,new KanataP7NativeRecurringLifeInsight.Write(recurringPlan,reminderPending,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
+                electedSession.executeScopedWriteRehearsal(testAssets,new KanataP7NativeRecurringLifeInsight.Write(recurringPlan,reminderPending,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
                 reminderPending=null;reminderLast=attempt;
             }
             if(!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_RECURRING_LIFE_INSIGHT_REFUSED");
@@ -557,14 +563,14 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                 if(reminderPending!=null||reminderAttempts>=2||(reminderLast!=null
                         &&(!"failed".equals(reminderLast.status())||reminderLast.id().equals(attempt.id()))))
                     throw new IllegalStateException("P7_PROVIDER_ATTEMPT_REFUSED");
-                electedSession.recordLifeCallRehearsal(testAssets,new KanataP7NativeAggregateLifeInsight.Write(aggregatePlan,null,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
+                electedSession.executeScopedWriteRehearsal(testAssets,new KanataP7NativeAggregateLifeInsight.Write(aggregatePlan,null,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
                 reminderPending=attempt;weightDispatchedAttempt=null;weightDispatchCheckedAttempt=null;reminderAttempts++;
             }else{
                 if(reminderPending==null||!reminderPending.sameRequest(attempt)
                         ||!attempt.id().equals(weightDispatchedAttempt)&&("succeeded".equals(attempt.status())
                             ||attempt.usage()!=null||attempt.output()!=0L||!attempt.reason().isEmpty()))
                     throw new IllegalStateException("P7_PROVIDER_ATTEMPT_REFUSED");
-                electedSession.recordLifeCallRehearsal(testAssets,new KanataP7NativeAggregateLifeInsight.Write(aggregatePlan,reminderPending,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
+                electedSession.executeScopedWriteRehearsal(testAssets,new KanataP7NativeAggregateLifeInsight.Write(aggregatePlan,reminderPending,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
                 reminderPending=null;reminderLast=attempt;
             }
             if(!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_AGGREGATE_LIFE_INSIGHT_REFUSED");
@@ -628,14 +634,14 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                 if(reminderPending!=null||reminderAttempts>=2||(reminderLast!=null
                         &&(!"failed".equals(reminderLast.status())||reminderLast.id().equals(attempt.id()))))
                     throw new IllegalStateException("P7_PROVIDER_ATTEMPT_REFUSED");
-                electedSession.recordLifeCallRehearsal(testAssets,new KanataP7NativeRoleReminder.Write(reminderPlan,null,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
+                electedSession.executeScopedWriteRehearsal(testAssets,new KanataP7NativeRoleReminder.Write(reminderPlan,null,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
                 reminderPending=attempt;weightDispatchedAttempt=null;weightDispatchCheckedAttempt=null;reminderAttempts++;
             }else{
                 if(reminderPending==null||!reminderPending.sameRequest(attempt)
                         ||!attempt.id().equals(weightDispatchedAttempt)&&("succeeded".equals(attempt.status())
                             ||attempt.usage()!=null||attempt.output()!=0L||!attempt.reason().isEmpty()))
                     throw new IllegalStateException("P7_PROVIDER_ATTEMPT_REFUSED");
-                electedSession.recordLifeCallRehearsal(testAssets,new KanataP7NativeRoleReminder.Write(reminderPlan,reminderPending,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
+                electedSession.executeScopedWriteRehearsal(testAssets,new KanataP7NativeRoleReminder.Write(reminderPlan,reminderPending,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
                 reminderPending=null;reminderLast=attempt;
             }
             if(!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_ROLE_REMINDER_REFUSED");

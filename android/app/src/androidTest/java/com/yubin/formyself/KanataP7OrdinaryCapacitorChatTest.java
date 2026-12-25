@@ -2979,7 +2979,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 session.recordLifeCallRehearsal(new KanataP7NativeRoleReminder.Write(plan,null,pending,()->true));
                 var revoke=KanataP7NativeChatCommand.parse(java.util.Map.of("type","setLifeBinding","moduleId","mood",
                     "bindingRevision",plan.scope().bindingRevision(),"selection","none"));
-                session.recordLifeCallRehearsal(assets,new KanataP7NativeRoleControls.Write(revoke,()->true));
+                session.executeScopedWriteRehearsal(assets,new KanataP7NativeRoleControls.Write(revoke,()->true));
                 assertEquals(Boolean.FALSE,session.backup((db,guard)->KanataP7NativeRoleReminder.verifyDispatch(db,catalog,guard,plan)));
                 var failed=new KanataP7NativeProviderAttempt.Attempt(pending.id(),pending.model(),false,1L,2L,
                     "json","failed","LIFE_PERMISSION_REVISED","",null,12L,0L);
@@ -2988,7 +2988,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 catch(IllegalStateException expected){assertEquals("P7_ROLE_REMINDER_REFUSED",expected.getMessage());}
                 var restore=KanataP7NativeChatCommand.parse(java.util.Map.of("type","setLifeBinding","moduleId","mood",
                     "bindingRevision",plan.scope().bindingRevision()+1,"selection","actor","worldId",role.worldId(),"instanceId",role.instanceId()));
-                session.recordLifeCallRehearsal(assets,new KanataP7NativeRoleControls.Write(restore,()->true));
+                session.executeScopedWriteRehearsal(assets,new KanataP7NativeRoleControls.Write(restore,()->true));
                 assertEquals(Boolean.FALSE,session.backup((db,guard)->KanataP7NativeRoleReminder.verifyDispatch(db,catalog,guard,plan)));
             }
             final String exactAttempt=attempt,exactTurn=turn;
@@ -3567,7 +3567,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinarySummaryOriginalAndPrior","true");instr.sendStatus(0,marker);
     }
 
-    private record RestoredLifeProof(String actor,long bindingRevision,long grantRevision,String attempt,String turn,String digest){}
+    private record RestoredLifeProof(String actor,long bindingRevision,long grantRevision,String attempt,String turn,String digest,String revisionDigest){}
     @Test public void ordinaryRepeatGroupProviderAndCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();
@@ -3592,7 +3592,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         String oldHash=KanataDurableTxControl.sha256FileHex(file);
         if(!legacy||cold)assertEquals(args.getString("p7DirectoryPriorDb"),oldHash);
         String world=args.getString("p7RestoredGroupWorld"),group=args.getString("p7RestoredGroupConversation");
-        String lifeActor=args.getString("p7RestoredLifeActor");
+        String lifeActor=args.getString("p7RestoredLifeActor"),revisionMessage=args.getString("p7RestoredRevisionMessage");
         String source=args.getString("p7RestoredGroupSource");java.util.List<String> replies=java.util.List.of(args.getString("p7RestoredGroupReply1"),args.getString("p7RestoredGroupReply2"));
         try(var ui=ActivityScenario.launch(MainActivity.class)){
             waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
@@ -3650,12 +3650,45 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 waitDom(ui,binding+"&&"+binding+".dataset.status==='ready'&&"+binding+".dataset.instance==="+JSONObject.quote(lifeActor));
                 assertEquals("false",eval(ui,"Boolean("+reminder+")"));
             }
+            // A separate source is saved, edited and deleted (never touch
+            // the two group provider replies or their original source).
+            String original="恢复会话独立修订原文",changed="恢复会话独立修订正文",redacted="（已删除的原始记录）";
+            if(!cold){
+                waitDom(ui,control("p7-native-draft")+"&&!"+control("p7-native-draft")+".disabled");
+                eval(ui,"(function(){let el="+control("p7-native-draft")+";el.value="+JSONObject.quote(original)+";el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                clickControl(ui,"p7-native-save");var rows=uiRowsWith(original);waitDom(ui,rows+".length===1");
+                revisionMessage=uiRowId(ui,rows+"[0]");choose(ui,"p7-native-message-edit",revisionMessage);
+                waitDom(ui,control("p7-native-message-edit-text"));
+                eval(ui,"(function(){let el="+control("p7-native-message-edit-text")+";el.value="+JSONObject.quote(changed)+";el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                clickControl(ui,"p7-native-message-edit-save");waitDom(ui,uiRowsWith(changed)+".length===1&&!"+control("p7-native-message-edit-text"));
+                choose(ui,"p7-native-message-edit",revisionMessage);waitDom(ui,control("p7-native-message-edit-text"));
+                clickControl(ui,"p7-native-message-delete");
+            }
+            String revisedRow="Array.from(document.querySelectorAll('[data-test=p7-native-messages] li')).find(e=>e.dataset.id==="+JSONObject.quote(revisionMessage)+")";
+            waitDom(ui,revisedRow+"?.textContent==="+JSONObject.quote(redacted)+"&&!"+control("p7-native-message-edit-text"));
+            assertEquals(revisionMessage,uiRowId(ui,revisedRow));
+            assertEquals("false",eval(ui,"Array.from(document.querySelectorAll('[data-test=p7-native-message-edit]')).some(e=>e.dataset.id==="+JSONObject.quote(revisionMessage)+")"));
             clickControl(ui,"p7-native-chat-lock");waitDom(ui,"!"+control("p7-native-messages")+"&&!"+binding+"&&!"+reminder);
         }
         KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
         KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
         KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
-        char[] password=master.toCharArray();final String w=world,g=group,src=source,actor=lifeActor;final var ids=replies;RestoredLifeProof proof;
+        char[] password=master.toCharArray();final String w=world,g=group,src=source,actor=lifeActor,revMessage=revisionMessage;final var ids=replies;RestoredLifeProof proof;
+        // Both rejected operations independently reach the actual pinned
+        // native writer for each lifecycle route. Re-use neither revoked
+        // session nor its receipt; the selected database must not change.
+        String beforeRejected=KanataDurableTxControl.sha256FileHex(file);
+        if(!cold)for(boolean wrongWorld:new boolean[]{true,false}){
+            try(var refused=KanataDurableTxControl.openPortableBackupRehearsal(context,assets,before,password,se,we,()->true)){
+                assertNotNull(refused);
+                var invalid=new KanataP7NativeMessageRevisionRehearsal.Request(wrongWorld?"wrong-world":world,
+                        group,source,wrongWorld?1L:9999L,"必须拒绝的正文",false);
+                try{refused.executeScopedWriteRehearsal(assets,new KanataP7NativeMessageRevisionRehearsal.Write(assets,invalid,()->true));
+                    fail("Wrong scope or stale revision committed");}
+                catch(IllegalStateException expected){assertEquals("P7_MESSAGE_REVISION_NATIVE_REFUSED",expected.getMessage());}
+            }
+            assertEquals(beforeRejected,KanataDurableTxControl.sha256FileHex(file));
+        }
         try(var session=KanataDurableTxControl.openPortableBackupRehearsal(context,assets,before,password,se,we,()->true)){
             assertNotNull(session);
             proof=(RestoredLifeProof)session.backup((db,guard)->{
@@ -3686,7 +3719,21 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                     var values=new org.json.JSONArray();for(int col=0;col<usage.getColumnCount();col++)values.put(usage.isNull(col)?JSONObject.NULL:usage.getString(col));
                     digest=KanataDurableTxControl.sha256Hex(values.toString().getBytes(StandardCharsets.UTF_8));assertFalse(usage.moveToNext());
                 }
-                guard.check();return new RestoredLifeProof(actor,scope.bindingRevision(),scope.grantRevision(),attempt,turn,digest);
+                String revisionDigest;
+                try(var row=db.rawQuery("SELECT revision,content,deleted FROM messages WHERE world_id=? AND conversation_id=? AND id=?",new Object[]{w,g,revMessage})){
+                    assertTrue(row.moveToFirst());assertEquals(3L,row.getLong(0));assertEquals("（已删除的原始记录）",row.getString(1));assertEquals(1,row.getInt(2));assertFalse(row.moveToNext());
+                }
+                try(var audit=db.rawQuery("SELECT previous_revision,next_revision,json_extract(previous_json,'$.content'),json_extract(next_json,'$.content'),json_extract(next_json,'$.deleted') FROM message_audits WHERE world_id=? AND message_id=? ORDER BY next_revision",new Object[]{w,revMessage})){
+                    boolean edit=false,deleted=false;var rows=new org.json.JSONArray();
+                    while(audit.moveToNext()){
+                        if(audit.getLong(1)==2L){assertEquals(1L,audit.getLong(0));assertFalse(edit);edit=true;}
+                        if(audit.getLong(1)==3L){assertEquals(2L,audit.getLong(0));assertFalse(deleted);deleted=true;}
+                        assertEquals("（已删除的原始记录）",audit.getString(2));assertEquals("（已删除的原始记录）",audit.getString(3));assertEquals(1,audit.getInt(4));
+                        var value=new org.json.JSONArray();for(int col=0;col<audit.getColumnCount();col++)value.put(audit.isNull(col)?JSONObject.NULL:audit.getString(col));rows.put(value);assertTrue(rows.length()<=3);
+                    }
+                    assertTrue(edit&&deleted);revisionDigest=KanataDurableTxControl.sha256Hex(rows.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                guard.check();return new RestoredLifeProof(actor,scope.bindingRevision(),scope.grantRevision(),attempt,turn,digest,revisionDigest);
             });
         }finally{java.util.Arrays.fill(password,'\0');}
         if(cold){
@@ -3695,6 +3742,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
             assertEquals(Long.parseLong(args.getString("p7RestoredLifeGrantRevision")),proof.grantRevision());
             assertEquals(args.getString("p7RestoredLifeAttempt"),proof.attempt());assertEquals(args.getString("p7RestoredLifeTurn"),proof.turn());
             assertEquals(args.getString("p7RestoredLifeDigest"),proof.digest());
+            assertEquals(args.getString("p7RestoredRevisionDigest"),proof.revisionDigest());
         }
         String hash=KanataDurableTxControl.sha256FileHex(file);if(cold)assertEquals(oldHash,hash);else assertNotEquals(oldHash,hash);
         assertEquals(before.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
@@ -3704,6 +3752,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryRestoredLifeActor",proof.actor());marker.putString("ordinaryRestoredLifeBindingRevision",String.valueOf(proof.bindingRevision()));
         marker.putString("ordinaryRestoredLifeGrantRevision",String.valueOf(proof.grantRevision()));marker.putString("ordinaryRestoredLifeAttempt",proof.attempt());
         marker.putString("ordinaryRestoredLifeTurn",proof.turn());marker.putString("ordinaryRestoredLifeDigest",proof.digest());
+        marker.putString("ordinaryRestoredRevisionMessage",revisionMessage);marker.putString("ordinaryRestoredRevisionDigest",proof.revisionDigest());
         marker.putString("ordinaryRestoredLifeExact","true");marker.putString("ordinaryRestoredLifeCold",String.valueOf(cold));
         instr.sendStatus(0,marker);
     }

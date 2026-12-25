@@ -21,7 +21,7 @@ final class KanataP7NativeAdditionalLifeInsight {
     }
     record Admission(String status,Plan plan){}
     record Write(Plan plan,KanataP7NativeProviderAttempt.Attempt before,KanataP7NativeProviderAttempt.Attempt attempt,
-            java.util.function.BooleanSupplier current) implements KanataP7NativeRoleReminder.ScopedWrite{
+            java.util.function.BooleanSupplier current) implements KanataP7NativeScopedWrite{
         Write{if(plan==null||attempt==null||current==null)throw refused();}
         @Override public void record(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception{
             recordPinned(context,db,catalog,guard,plan,before,attempt);

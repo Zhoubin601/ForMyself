@@ -73,6 +73,24 @@ final class KanataP7NativeMessageRevisionRehearsal {
         }
         @Override public String toString(){return "P7MessageRevisionRequest[redacted]";}
     }
+    // The host supplies signed instrumentation assets, never renderer data.
+    // All lifecycle routes use the same guarded, atomic repository operation.
+    static final class Write implements KanataP7NativeScopedWrite{
+        private final Context assets;
+        private final Request request;
+        private final java.util.function.BooleanSupplier current;
+        private Receipt receipt;
+        Write(Context assets,Request request,java.util.function.BooleanSupplier current){
+            if(assets==null||request==null||current==null)throw refused();
+            this.assets=assets;this.request=request;this.current=current;
+        }
+        @Override public java.util.function.BooleanSupplier current(){return current;}
+        @Override public void record(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception{
+            if(receipt!=null||!current.getAsBoolean())throw refused();
+            receipt=commitPinned(context,assets,db,catalog,guard,request);
+        }
+        Receipt receipt(){if(receipt==null)throw refused();return receipt;}
+    }
     private KanataP7NativeMessageRevisionRehearsal(){}
     private static IllegalStateException refused(){return new IllegalStateException("P7_MESSAGE_REVISION_NATIVE_REFUSED");}
     private static String ok(Object value)throws Exception{return new JSONObject().put("ok",true).put("value",value).toString();}

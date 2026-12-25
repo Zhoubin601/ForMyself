@@ -51,7 +51,7 @@ final class KanataP7NativeRoleControls {
     private record Call(String json,CompletableFuture<String> answer){}
     private KanataP7NativeRoleControls(){}
     private static IllegalStateException refused(){return new IllegalStateException("P7_ROLE_CONTROL_REFUSED");}
-    static final class Write implements KanataP7NativeRoleReminder.ScopedWrite{
+    static final class Write implements KanataP7NativeScopedWrite{
         private final KanataP7NativeChatCommand.Request request;
         private final java.util.function.BooleanSupplier current;
         private Map<String,Object> receipt;

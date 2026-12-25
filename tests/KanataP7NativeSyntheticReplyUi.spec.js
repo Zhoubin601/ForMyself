@@ -732,3 +732,43 @@ describe('native explicit role-control form',()=>{
     }finally{view.unmount()}
   })
 })
+
+describe('native history revision across authenticated routes',()=>{
+    it.each(['REHEARSAL_READY','REHEARSAL_FRESH_READY','REHEARSAL_FRESH_RESTORED_READY','REHEARSAL_FRESH_ROTATED_READY','REHEARSAL_REPEAT_RESTORED_READY'])('route %s: actual revision and delete controls require exact readback',async(state)=>{
+        mocked.chat.probe.mockResolvedValue({state})
+        const ok=data=>({state:'OK',data})
+        const redacted='（已删除的原始记录）'
+        let revision=1,content='source only',deleted=false
+        mocked.chat.execute.mockImplementation(async({command})=>{
+            if(command.type==='listWorlds')return ok({entries:[{id:'w',title:'world'}]})
+            if(command.type==='listConversations')return ok({worldId:'w',entries:[{id:'c',title:'chat'}]})
+            if(command.type==='inspectConversationKind')return ok({...scope,kind:'group'})
+            if(command.type==='readConversation')return ok({...scope,messages:[{id:'source',role:'user',text:deleted?redacted:content}]})
+            if(command.type==='inspectMessageRevision')return ok({...scope,messageId:'source',revision,deleted,content:deleted?'':content})
+            if(command.type==='reviseMessage'||command.type==='deleteMessage'){
+                expect(command.expectedRevision).toBe(revision)
+                expect(command.messageId).toBe('source');expect(command.worldId).toBe('w');expect(command.conversationId).toBe('c')
+                deleted=command.type==='deleteMessage';content=deleted?'':command.content
+                return ok({...scope,messageId:'source',revision:++revision,deleted})
+            }
+            throw Error('unexpected '+command.type)
+        })
+        const view=mount(NativeView)
+        try{
+            await openConversation(view)
+            await view.get(button('message-edit')).trigger('click');await flushPromises()
+            await view.get(button('message-edit-text')).setValue('revision two')
+            await view.get(button('message-edit-save')).trigger('click');await flushPromises()
+            expect(view.get(button('messages')).text()).toContain('revision two')
+            expect(calls('reviseMessage')).toEqual([{type:'reviseMessage',...scope,messageId:'source',expectedRevision:1,content:'revision two'}])
+            await view.get(button('message-edit')).trigger('click');await flushPromises()
+            await view.get(button('message-delete')).trigger('click');await flushPromises()
+            expect(view.get(button('messages')).text()).toContain(redacted)
+            expect(calls('deleteMessage')).toEqual([{type:'deleteMessage',...scope,messageId:'source',expectedRevision:2}])
+            expect(view.find(button('message-edit')).exists()).toBe(false)
+            expect(calls('sendMessage')).toHaveLength(0)
+            await view.get(button('chat-lock')).trigger('click');await flushPromises()
+            expect(view.find(button('message-edit-text')).exists()).toBe(false)
+        }finally{view.unmount()}
+    })
+})
