@@ -525,32 +525,66 @@ public class KanataM6N04SafLifecycleTest {
         }finally{restorePickerViewIds(uia,flags);}
     }
 
+    // Do not send touch input to a background resolver returned by window
+    // enumeration. Only the active/focused picker is eligible for exact-target
+    // actions; a successful accessibility action is not delivery evidence.
+    private static AccessibilityNodeInfo foregroundShareRoot(UiAutomation uia){
+        var active=uia.getRootInActiveWindow();
+        if(isPickerWindow(active,false))return active;
+        for(var window:uia.getWindows()){
+            if((window.isActive()||window.isFocused())&&window.getType()==AccessibilityWindowInfo.TYPE_APPLICATION){
+                var root=window.getRoot();
+                if(isPickerWindow(root,false))return root;
+            }
+        }
+        return null;
+    }
+
     private static void driveShareChooserIfShown(UiAutomation uia,File expectedReportFile)throws InterruptedException{
         if(android.os.Build.VERSION.SDK_INT<33){driveLegacyShareChooserIfShown(uia,expectedReportFile);return;}
         int flags=enablePickerViewIds(uia);
         boolean resolverSeen=false,targetSeen=false,targetClicked=false,onceSeen=false,onceClicked=false;
+        int targetAttempts=0,onceAttempts=0;long lastAction=0;
         try{
             long deadline=SystemClock.elapsedRealtime()+20_000L;
             while(SystemClock.elapsedRealtime()<deadline){
                 if(expectedReportFile.exists())return;
                 if(dismissAnrIfPresent(uia)){Thread.sleep(400);continue;}
-                var root=visiblePickerRoot(uia,false);
+                var root=foregroundShareRoot(uia);
                 if(root!=null){
                     resolverSeen=true;
                     var target=exactPickerText(root,"Kanata Share Test Receiver",false);
                     targetSeen|=target!=null;
                     var once=findNodeByViewIdSuffix(root,":id/button_once");
-                    if(targetClicked&&!onceClicked&&once!=null&&once.isVisibleToUser()&&once.isEnabled()){
+                    if(once==null)once=exactPickerText(root,"Just once",false);
+                    if(once==null)once=exactPickerText(root,"仅此一次",false);
+                    long now=SystemClock.elapsedRealtime();
+                    if(targetClicked&&once!=null&&once.isVisibleToUser()&&once.isEnabled()){
                         onceSeen=true;
-                        if(clickClickableSelfOrParent(uia,once))onceClicked=true;
-                    }else if(!targetClicked&&target!=null&&clickClickableSelfOrParent(uia,target)){
-                        targetClicked=true;
+                        // The actual receiver report, not the click return value,
+                        // is the success criterion for either chooser variant.
+                        if(onceAttempts<3&&now-lastAction>=1500){
+                            boolean acted=onceAttempts==0?clickClickableSelfOrParent(uia,once):tapNodeCenter(uia,once);
+                            onceClicked|=acted;onceAttempts++;lastAction=now;
+                        }
+                    }else if(!onceSeen&&target!=null&&targetAttempts<4&&now-lastAction>=1500){
+                        // Android 13 sometimes accepts ACTION_CLICK but leaves the
+                        // same target displayed. Re-resolve the exact label and
+                        // retry through actual touch input only while foreground.
+                        boolean acted=switch(targetAttempts){
+                            case 0 -> clickClickableSelfOrParent(uia,target);
+                            case 1 -> tapNodeCenter(uia,target);
+                            case 2 -> shellTapNodeCenter(uia,target);
+                            default -> clickClickableSelfOrParent(uia,target);
+                        };
+                        targetClicked|=acted;targetAttempts++;lastAction=now;
                     }
                 }
                 Thread.sleep(200);
             }
             assertTrue("Share receiver report missing: resolver="+resolverSeen+", exactTarget="+targetSeen
-                    +", selected="+targetClicked+", justOnce="+onceSeen+", confirmed="+onceClicked,expectedReportFile.exists());
+                    +", selected="+targetClicked+", justOnce="+onceSeen+", confirmed="+onceClicked
+                    +", targetAttempts="+targetAttempts+", onceAttempts="+onceAttempts,expectedReportFile.exists());
         }finally{restorePickerViewIds(uia,flags);}
     }
 
