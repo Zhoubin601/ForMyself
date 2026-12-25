@@ -638,3 +638,33 @@ it('P7 candidate activity clears god data on view switch and discards late priva
   expect(wrapper.text()).not.toContain('普通公开动态')
   expect(wrapper.text()).not.toContain('延迟私密动态')
 })
+
+it('P7 private social scene is explicit read-only and a late scene cannot return after leaving god view',async()=>{
+  const late=Promise.withResolvers()
+  const row={id:'scene-a',summary:'管理事件',status:'committed',effectiveAt:1000,privateScene:true}
+  let calls=0
+  const result={eventId:row.id,entries:[{id:'a',senderName:'甲',content:'仅管理可见的交流',createdAt:1000}]}
+  const model={
+    readConfig:async()=>({world:{id:'w1',revision:1,autonomyEnabled:true,proactiveEnabled:false,notificationsEnabled:false},
+      policy:{worldId:'w1',revision:1,dailyDialogueLimit:0,maxCatchUpHours:3,freedom:'standard',socialChannel:'private'}}),
+    actorFlagsPage:async()=>({entries:[],cursor:null}),schedulesPage:async()=>({entries:[],cursor:null}),cancel:vi.fn(),
+    userActivityPage:vi.fn(async mode=>({entries:mode==='god'?[row]:[],cursor:null})),
+    userActivityPrivateScene:vi.fn(async()=>++calls===1?result:late.promise),
+  }
+  wrapper=mount(KanataCandidateActivityPanel,{props:{model,worldId:'w1'}})
+  await flushPromises()
+  expect(model.userActivityPrivateScene).not.toHaveBeenCalled()
+  await click('上帝视角')
+  expect(wrapper.text()).not.toContain('仅管理可见的交流')
+  await click('查看关联角色交流')
+  expect(wrapper.text()).toContain('仅管理可见的交流')
+  expect(model.userActivityPrivateScene.mock.calls[0].slice(0,2)).toEqual(['god','scene-a'])
+  await click('收起角色会话')
+  expect(wrapper.text()).not.toContain('仅管理可见的交流')
+  await click('查看关联角色交流')
+  await click('普通视角')
+  late.resolve(result)
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('仅管理可见的交流')
+  expect(wrapper.text()).not.toContain('查看关联角色交流')
+})

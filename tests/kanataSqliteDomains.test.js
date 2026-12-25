@@ -1486,7 +1486,7 @@ test('MR4 D/E/G memory policy, descendant share revocation, all event kinds and 
 test('MR5 F SQLite autonomy, contact, social and life companion consumers enforce grants and abort guards',async t=>{
   const {createKanataSqliteAutonomyRuntime}=await import('../src/application/kanataSqliteAutonomyRuntime.js')
   const {createKanataSqliteLifeCompanion}=await import('../src/application/kanataSqliteLifeCompanion.js')
-  const {db,operation,domains,scope,state}=await setup(t)
+  const {db,operation,domains,scope,state,messages}=await setup(t)
   const {worldId,instanceId}=scope
   const actors=db.prepare('SELECT id FROM character_instances WHERE world_id=? ORDER BY id').all(worldId).map(r=>String(r.id))
   const actorB=actors.find(id=>id!==instanceId)
@@ -1522,6 +1522,16 @@ test('MR5 F SQLite autonomy, contact, social and life companion consumers enforc
   const soc=await worldCtl.runSocial()
   assert.equal(soc.status,'succeeded')
   assert.ok(soc.eventId)
+  const ordinaryActivity=await worldCtl.userActivityPage('ordinary',null)
+  assert(!ordinaryActivity.entries.some(row=>row.id===soc.eventId))
+  const godActivity=await worldCtl.userActivityPage('god',null)
+  assert.equal(godActivity.entries.find(row=>row.id===soc.eventId)?.privateScene,true)
+  await assert.rejects(worldCtl.userActivityPrivateScene('ordinary',soc.eventId),/EVENT_ACTIVITY_SCENE_DENIED/)
+  await assert.rejects(domains.events.userActivityPrivateScene(world2.id,'god',soc.eventId),/EVENT_ACTIVITY_SCENE_DENIED/)
+  const scene=await worldCtl.userActivityPrivateScene('god',soc.eventId)
+  assert.equal(scene.entries.length,2)
+  assert(scene.entries.every(row=>row.content.startsWith('合成角色台词-')))
+  assert.equal(scene.eventId,soc.eventId)
 
   // Contact: idle >= 6h
   state.now+=7*3600000
@@ -1560,6 +1570,9 @@ test('MR5 F SQLite autonomy, contact, social and life companion consumers enforc
   const ok=await companion.request('todo','整理今天待办')
   assert.equal(ok.status,'succeeded')
   assert.equal(ok.text,'合成生活陪伴回应')
+  // A deleted source cannot leave a partially visible or stale private scene.
+  await messages.revise({worldId,conversationId:soc.task.conversationId},scene.entries[0].id,1,{content:'',deleted:true})
+  await assert.rejects(worldCtl.userActivityPrivateScene('god',soc.eventId),/EVENT_ACTIVITY_SCENE_(DENIED|UNAVAILABLE)/)
   // Archived world -> unavailable without name fallback
   const curW=await domains.worlds.get(worldId)
   await domains.worlds.archive(worldId,curW.world.revision,true)

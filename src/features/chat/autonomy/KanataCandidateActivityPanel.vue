@@ -12,14 +12,39 @@ const activityMode = ref('ordinary')
 const activityPage = shallowRef(null)
 const activityBusy = ref(false)
 const activityError = ref('')
+const privateScene = shallowRef(null)
+let sceneGeneration = 0
+function closeScene() {
+  sceneGeneration++
+  privateScene.value = null
+}
+async function openScene(eventId) {
+  if (activityMode.value !== 'god') return
+  closeScene()
+  const version=sceneGeneration
+  const model=props.model, worldId=props.worldId
+  const guard=()=>{
+    if(!active||version!==sceneGeneration||activityMode.value!=='god'||model!==props.model||worldId!==props.worldId)
+      throw new Error('KANATA_ACTIVITY_OWNER_EXPIRED')
+  }
+  try {
+    const result=await model.userActivityPrivateScene('god',eventId,guard)
+    guard()
+    privateScene.value=result
+  } catch {
+    if(active&&version===sceneGeneration) activityError.value='关联交流暂不可读取。'
+  }
+}
 let activityGeneration = 0
 function clearActivity() {
+  closeScene()
   activityGeneration++
   activityPage.value = null
   activityBusy.value = false
   activityError.value = ''
 }
 async function loadActivity(cursor = null) {
+  closeScene()
   const version = ++activityGeneration
   const mode = activityMode.value
   const model = props.model
@@ -297,10 +322,10 @@ function runContact() {
 }
 
 const unregister = registerBackHandler(() => {
-  if (!scheduleDraft.value) return false
-  scheduleDraft.value = null
-  return true
-}, { priority: 615, isActive: () => Boolean(scheduleDraft.value) })
+  if (scheduleDraft.value) { scheduleDraft.value = null; return true }
+  if (privateScene.value) { closeScene(); return true }
+  return false
+}, { priority: 615, isActive: () => Boolean(scheduleDraft.value||privateScene.value) })
 
 onBeforeUnmount(() => {
   active = false
@@ -414,7 +439,16 @@ void loadActivity()
       <article v-for="event in activityPage?.entries||[]" :key="event.id" class="kanata-experience-card">
         <p>{{ event.summary }}{{ event.truncated?'…':'' }}</p>
         <small>{{ event.status }} · {{ new Date(event.effectiveAt).toLocaleString() }}</small>
+        <button v-if="activityMode==='god'&&event.privateScene" type="button" @click="openScene(event.id)">查看关联角色交流</button>
       </article>
+      <section v-if="activityMode==='god'&&privateScene" aria-label="角色间交流 · 只读管理">
+        <h4>角色间交流 · 只读管理</h4>
+        <article v-for="message in privateScene.entries" :key="message.id" class="kanata-chat-message">
+          <strong>{{ message.senderName }}</strong><p>{{ message.content }}</p>
+          <small>生成于 {{ new Date(message.createdAt).toLocaleString() }}，不代表离线实时发言</small>
+        </article>
+        <button type="button" @click="closeScene">收起角色会话</button>
+      </section>
       <button v-if="activityPage?.cursor" type="button" :disabled="activityBusy" @click="loadActivity(activityPage.cursor)">下一页世界动态</button>
       <button type="button" :disabled="activityBusy" @click="loadActivity()">刷新世界动态</button>
     </section>

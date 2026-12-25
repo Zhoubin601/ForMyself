@@ -36,9 +36,29 @@ const contextCandidates = `WITH scope(world,actor,group_mode,before_id) AS (VALU
 const ownerActivityIdentity = `SELECT i.id FROM worlds w JOIN world_identities i
   ON i.world_id=w.id AND i.id=w.identity_id JOIN dataset_metadata d
   ON d.singleton=1 AND d.user_id=i.user_id WHERE w.id=?`
+// Never let an unrelated conversation ID select private history. Resolve the
+// actual succeeded social task from its committed event and exact source rows.
+const privateSceneJoin = `FROM task_result_events r JOIN background_tasks t ON t.world_id=r.world_id AND t.id=r.task_id
+  JOIN conversations c ON c.world_id=t.world_id AND c.id=t.conversation_id
+  WHERE r.world_id=e.world_id AND r.event_id=e.id AND e.status='committed'
+    AND t.kind='world' AND t.state='succeeded' AND json_type(t.metadata_json,'$.social')='object'
+    AND c.type='character'`
+const ownerPrivateScene = `SELECT t.id,t.conversation_id FROM world_events e JOIN task_result_events r
+  ON r.world_id=e.world_id AND r.event_id=e.id
+  JOIN background_tasks t ON t.world_id=r.world_id AND t.id=r.task_id
+  JOIN conversations c ON c.world_id=t.world_id AND c.id=t.conversation_id
+  WHERE e.world_id=? AND e.id=? AND e.status='committed' AND t.kind='world' AND t.state='succeeded'
+    AND json_type(t.metadata_json,'$.social')='object' AND c.type='character' LIMIT 2`
+const ownerPrivateSceneMessages = `SELECT m.id,substr(m.sender_name_snapshot,1,257) AS sender_name_snapshot,substr(m.content,1,4001) AS preview,m.created_at
+  FROM event_sources s JOIN messages m ON m.world_id=s.world_id AND m.id=s.message_id AND m.revision=s.message_revision
+  JOIN task_sources ts ON ts.world_id=s.world_id AND ts.message_id=s.message_id AND ts.message_revision=s.message_revision
+  WHERE s.world_id=? AND s.event_id=? AND ts.task_id=? AND m.conversation_id=?
+    AND m.turn_id=ts.task_id AND m.batch_id=ts.task_id AND m.role='assistant' AND m.status='complete' AND coalesce(m.deleted,0)=0
+  ORDER BY m.created_at,m.rowid LIMIT 3`
 const ownerActivityQuery = (/** @type {boolean} */ management) => `WITH scope(world,identity,before_ordinal) AS (VALUES(?,?,?))
   SELECT e.id,e.status,e.visibility,e.effective_at,e.revision,o.ordinal,
-    substr(e.summary,1,2001) AS preview
+    substr(e.summary,1,2001) AS preview,
+    ${management ? `EXISTS(SELECT 1 ${privateSceneJoin})` : '0'} AS private_scene
   FROM scope JOIN event_array_order o ON o.world_id=scope.world
   JOIN world_events e ON e.world_id=o.world_id AND e.id=o.entity_id
   WHERE (scope.before_ordinal IS NULL OR o.ordinal<scope.before_ordinal)
@@ -110,7 +130,7 @@ const provenanceGrants = dependentQueries.eventLifeSources.replace('LIMIT 128','
 const deniedEventGrant = `WITH ${grantAccess}
   SELECT 1 FROM event_life_sources s CROSS JOIN access WHERE s.world_id=? AND s.event_id=?
     AND NOT ${grantAllowed} LIMIT 1`
-export const eventQueries = [ownerActivityIdentity, ...Object.values(ownerActivityQueries), graphRoot, ...Object.values(graphQueries), outgoing, managedEventRelations, managedEventCauses, relationDimensions, pathHasEffects, contextCandidates, contextBody, eventMembership, targetEvents, eventCharacters, effectInput, eventIdentity, originRows, provenanceSources, provenanceGrants, deniedEventGrant, relation.get, relationEvents, relationshipHeader, baselineValue]
+export const eventQueries = [ownerActivityIdentity, ownerPrivateScene, ownerPrivateSceneMessages, ...Object.values(ownerActivityQueries), graphRoot, ...Object.values(graphQueries), outgoing, managedEventRelations, managedEventCauses, relationDimensions, pathHasEffects, contextCandidates, contextBody, eventMembership, targetEvents, eventCharacters, effectInput, eventIdentity, originRows, provenanceSources, provenanceGrants, deniedEventGrant, relation.get, relationEvents, relationshipHeader, baselineValue]
 export const eventWrites = [eventInsert, eventStatus, eventParticipant, eventSource, eventCause, eventLifeClear,
   effectInsert, baselineInsert, relationLink, ...relation.writeStatements]
 
@@ -432,9 +452,26 @@ export function createKanataEventRepository(operation, tools) {
         const preview=Array.from(String(row.preview))
         return {id:String(row.id),status:String(row.status),visibility:String(row.visibility),
           effectiveAt:Number(row.effective_at),revision:Number(row.revision),
-          summary:preview.slice(0,2000).join(''),truncated:preview.length>2000}
+          summary:preview.slice(0,2000).join(''),truncated:preview.length>2000,privateScene:row.private_scene===1}
       })
       return {entries,cursor:rows.length>30?{worldId,mode,before:Number(rows[29].ordinal)}:null}
+    }),
+    /** Explicit owner management read for one committed event, not a conversation reader.
+     * @param {string} worldId @param {'ordinary'|'god'} mode @param {string} eventId */
+    userActivityPrivateScene: (worldId,mode,eventId)=>operation.transaction(async tx=>{
+      need(mode==='god','EVENT_ACTIVITY_SCENE_DENIED')
+      validateId(worldId,'worldId')
+      validateId(eventId,'eventId')
+      const [identity]=await tx.query(ownerActivityIdentity,[worldId])
+      need(identity,'EVENT_ACTIVITY_OWNER_REQUIRED')
+      await assertDomainArrayOrder(tx,worldId)
+      const tasks=await tx.query(ownerPrivateScene,[worldId,eventId])
+      need(tasks.length===1,'EVENT_ACTIVITY_SCENE_DENIED')
+      const rows=await tx.query(ownerPrivateSceneMessages,[worldId,eventId,String(tasks[0].id),String(tasks[0].conversation_id)])
+      // Do not publish a partial or stale scene after edits/deletion/revocation.
+      need(rows.length===2&&rows.every(row=>Array.from(String(row.preview)).length<=4000&&Array.from(String(row.sender_name_snapshot)).length<=256),'EVENT_ACTIVITY_SCENE_UNAVAILABLE')
+      return {eventId,entries:rows.map(row=>({id:String(row.id),senderName:String(row.sender_name_snapshot),
+        content:String(row.preview),createdAt:Number(row.created_at)}))}
     }),
     ...createEventRevocation(operation,tools,(tx,plan,summary)=>
       prepareCorrection(tx,plan.worldId,plan.eventId,summary,tools)),
