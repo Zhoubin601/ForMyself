@@ -9,7 +9,7 @@ import java.util.Map;
  * This class does not register an entry point or execute SQL.
  */
 final class KanataP7NativeChatCommand {
-    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, COMMIT_FULL_REPLY, PREPARE_GROUP_REPLY, RECORD_GROUP_REPLY_ATTEMPT, COMMIT_GROUP_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD, LIST_CARDS, ATTACH_CARD, LIST_ACTORS, CREATE_GROUP, INSPECT_CONVERSATION_KIND, INSPECT_MESSAGE_REVISION, REVISE_MESSAGE, DELETE_MESSAGE, INSPECT_LIFE_BINDING, INSPECT_USAGE_TOTALS, PREPARE_LIFE_REMINDER, RECORD_LIFE_REMINDER_ATTEMPT, FINISH_LIFE_REMINDER, PREPARE_WEIGHT_INSIGHT, RECORD_WEIGHT_INSIGHT_ATTEMPT, VERIFY_WEIGHT_INSIGHT_DISPATCH, FINISH_WEIGHT_INSIGHT, PREPARE_ADDITIONAL_LIFE_INSIGHT, RECORD_ADDITIONAL_LIFE_INSIGHT_ATTEMPT, VERIFY_ADDITIONAL_LIFE_INSIGHT_DISPATCH, FINISH_ADDITIONAL_LIFE_INSIGHT, PREPARE_RECURRING_LIFE_INSIGHT, RECORD_RECURRING_LIFE_INSIGHT_ATTEMPT, VERIFY_RECURRING_LIFE_INSIGHT_DISPATCH, FINISH_RECURRING_LIFE_INSIGHT, PREPARE_AGGREGATE_LIFE_INSIGHT, RECORD_AGGREGATE_LIFE_INSIGHT_ATTEMPT, VERIFY_AGGREGATE_LIFE_INSIGHT_DISPATCH, FINISH_AGGREGATE_LIFE_INSIGHT }
+    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, COMMIT_FULL_REPLY, PREPARE_GROUP_REPLY, RECORD_GROUP_REPLY_ATTEMPT, COMMIT_GROUP_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD, LIST_CARDS, ATTACH_CARD, LIST_ACTORS, CREATE_GROUP, INSPECT_CONVERSATION_KIND, INSPECT_MESSAGE_REVISION, REVISE_MESSAGE, DELETE_MESSAGE, INSPECT_LIFE_BINDING, INSPECT_USAGE_TOTALS, PREPARE_LIFE_REMINDER, RECORD_LIFE_REMINDER_ATTEMPT, FINISH_LIFE_REMINDER, PREPARE_WEIGHT_INSIGHT, RECORD_WEIGHT_INSIGHT_ATTEMPT, VERIFY_WEIGHT_INSIGHT_DISPATCH, FINISH_WEIGHT_INSIGHT, PREPARE_ADDITIONAL_LIFE_INSIGHT, RECORD_ADDITIONAL_LIFE_INSIGHT_ATTEMPT, VERIFY_ADDITIONAL_LIFE_INSIGHT_DISPATCH, FINISH_ADDITIONAL_LIFE_INSIGHT, PREPARE_RECURRING_LIFE_INSIGHT, RECORD_RECURRING_LIFE_INSIGHT_ATTEMPT, VERIFY_RECURRING_LIFE_INSIGHT_DISPATCH, FINISH_RECURRING_LIFE_INSIGHT, PREPARE_AGGREGATE_LIFE_INSIGHT, RECORD_AGGREGATE_LIFE_INSIGHT_ATTEMPT, VERIFY_AGGREGATE_LIFE_INSIGHT_DISPATCH, FINISH_AGGREGATE_LIFE_INSIGHT, SET_LIFE_BINDING, SET_LIFE_GRANT }
 
     record Request(Kind kind, String worldId, String conversationId, String text, String cursor, String payload, long expectedRevision) {
         Request(Kind kind,String worldId,String conversationId,String text,String cursor,String payload){
@@ -116,6 +116,22 @@ final class KanataP7NativeChatCommand {
             String payload=requireText(input.get(record?"attemptJson":"responseContent"),record?2048:4000);
             if(payload.indexOf(0)>=0||payload.codePoints().anyMatch(cp->cp>=0xd800&&cp<=0xdfff))throw invalid();
             return new Request(record?Kind.RECORD_AGGREGATE_LIFE_INSIGHT_ATTEMPT:Kind.FINISH_AGGREGATE_LIFE_INSIGHT,null,null,(String)input.get("moduleId"),ticket,payload);
+        }
+        if("setLifeBinding".equals(type)){
+            Object mode=input.get("selection");boolean actor="actor".equals(mode);
+            if(!input.keySet().equals(actor?java.util.Set.of("type","moduleId","bindingRevision","selection","worldId","instanceId"):
+                    java.util.Set.of("type","moduleId","bindingRevision","selection"))||!isLifeModule(input.get("moduleId"))||
+                    (!actor&&!"inherit".equals(mode)&&!"none".equals(mode)))throw invalid();
+            long revision=roleControlRevision(input.get("bindingRevision"));
+            return new Request(Kind.SET_LIFE_BINDING,actor?cardId(input.get("worldId")):null,actor?cardId(input.get("instanceId")):null,
+                    (String)input.get("moduleId"),(String)mode,null,revision);
+        }
+        if("setLifeGrant".equals(type)){
+            if(!input.keySet().equals(java.util.Set.of("type","moduleId","bindingRevision","grantRevision","read","remember","share"))
+                    ||!isLifeModule(input.get("moduleId"))||!(input.get("read") instanceof Boolean read)
+                    ||!(input.get("remember") instanceof Boolean remember)||!(input.get("share") instanceof Boolean share))throw invalid();
+            long binding=roleControlRevision(input.get("bindingRevision")),grant=roleControlRevision(input.get("grantRevision"));
+            return new Request(Kind.SET_LIFE_GRANT,null,null,(String)input.get("moduleId"),(read?"1":"0")+(remember?"1":"0")+(share?"1":"0"),Long.toString(grant),binding);
         }
         if("inspectUsageTotals".equals(type)){
             if(!input.keySet().equals(java.util.Set.of("type")))throw invalid();
@@ -253,6 +269,11 @@ final class KanataP7NativeChatCommand {
     static boolean isAggregateInsightModule(Object module){return "home".equals(module)||"reports".equals(module);}
     static boolean isAggregateLifeInsight(Request r){return r!=null&&(r.kind==Kind.PREPARE_AGGREGATE_LIFE_INSIGHT||r.kind==Kind.RECORD_AGGREGATE_LIFE_INSIGHT_ATTEMPT
         ||r.kind==Kind.VERIFY_AGGREGATE_LIFE_INSIGHT_DISPATCH||r.kind==Kind.FINISH_AGGREGATE_LIFE_INSIGHT);}
+    private static long roleControlRevision(Object raw){
+        if(!(raw instanceof Number value))throw invalid();long n=value.longValue();
+        if(n<0||n>=9007199254740991L||value.doubleValue()!=n)throw invalid();return n;
+    }
+    static boolean isRoleControl(Request r){return r!=null&&(r.kind==Kind.SET_LIFE_BINDING||r.kind==Kind.SET_LIFE_GRANT);}
     static boolean isLifeCall(Request r){return isLifeReminder(r)||isWeightInsight(r)||isAdditionalLifeInsight(r)||isRecurringLifeInsight(r)||isAggregateLifeInsight(r);}
     static boolean isGroupReply(Request r){return r!=null&&(r.kind==Kind.PREPARE_GROUP_REPLY||r.kind==Kind.RECORD_GROUP_REPLY_ATTEMPT||r.kind==Kind.COMMIT_GROUP_REPLY);}
     static boolean isDirectoryRename(Request r){return r!=null&&(r.kind==Kind.RENAME_WORLD||r.kind==Kind.RENAME_CONVERSATION);}

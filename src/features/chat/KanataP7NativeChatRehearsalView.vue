@@ -65,13 +65,28 @@ const lifeModule=ref('mood')
 const lifeBinding=shallowRef(null)
 const lifeReminder=shallowRef(null)
 const weightInsight=shallowRef(null)
+const lifeGrantDraft=ref(null)
+const lifeRolePicker=ref(false)
+const lifeRoleWorld=ref('')
+const lifeRoleActors=shallowRef([])
+const lifeRoleCursor=ref(null)
+function clearLifeRolePicker(){
+  lifeRolePicker.value=false;lifeRoleWorld.value='';lifeRoleActors.value=[];lifeRoleCursor.value=null
+}
+function acceptLifeProjection(proof){
+  lifeBinding.value=proof
+  lifeGrantDraft.value=proof?.role?{read:proof.read,remember:proof.remember,share:proof.share}:null
+  lifeReminder.value=null;weightInsight.value=null
+  clearLifeRolePicker()
+}
+
 const lifeModules=Object.freeze([
   ['home','首页'],['mood','心情'],['weight','体重'],['savings','省钱'],
   ['schedule','日程'],['todo','待办'],['reports','报告']
 ])
 function chooseLifeModule(id){
   if(busy.value||!lifeModules.some(([module])=>module===id))return
-  lifeModule.value=id;lifeBinding.value=null;lifeReminder.value=null;weightInsight.value=null
+  lifeModule.value=id;acceptLifeProjection(null)
 }
 const lifeBindingLabel=computed(()=>({
   unselected:'未选择角色',unavailable:'所选角色或私聊不可用',
@@ -134,9 +149,7 @@ function clearData() {
   clearMessageEdit()
   clearCardPicker()
   clearGroupPicker()
-  lifeBinding.value=null
-  lifeReminder.value=null
-  weightInsight.value=null
+  acceptLifeProjection(null)
   usageRecorded.value=null
   lifeModule.value='mood'
   reviewed.value = false
@@ -392,11 +405,60 @@ async function inspectUsageTotals(){
 }
 
 async function inspectLifeBinding(){
-  lifeBinding.value=null
+  acceptLifeProjection(null)
   const moduleId=lifeModule.value
   return perform(async current=>{
     const proof=await nativeSession.execute('chat',{type:'inspectLifeBinding',moduleId})
-    if(current()&&lifeModule.value===moduleId)lifeBinding.value=proof
+    if(current()&&lifeModule.value===moduleId)acceptLifeProjection(proof)
+  })
+}
+// Role edits are explicit, one-shot, signed native transactions. They use
+// the exact revision of the last verified binding, not a cached actor ID.
+function startLifeRolePicker(){
+  if(!freshLimited.value||!unlocked.value||busy.value||!lifeBinding.value)return
+  clearLifeRolePicker();lifeRolePicker.value=true
+}
+async function chooseLifeRoleWorld(worldId){
+  if(!lifeRolePicker.value||!worlds.value.some(row=>row.id===worldId)||busy.value)return
+  lifeRoleWorld.value=worldId;lifeRoleActors.value=[];lifeRoleCursor.value=null
+  await perform(async current=>{
+    const page=await nativeSession.execute('chat',{type:'listActors',worldId})
+    if(current()&&lifeRolePicker.value&&lifeRoleWorld.value===worldId){
+      lifeRoleActors.value=page.entries;lifeRoleCursor.value=page.cursor??null
+    }
+  })
+}
+async function moreLifeRoleActors(){
+  const worldId=lifeRoleWorld.value,cursor=lifeRoleCursor.value
+  if(!lifeRolePicker.value||!worldId||!cursor||busy.value)return
+  await perform(async current=>{
+    const page=await nativeSession.execute('chat',{type:'listActors',worldId,cursor})
+    if(current()&&lifeRolePicker.value&&lifeRoleWorld.value===worldId){
+      lifeRoleActors.value=[...lifeRoleActors.value,...page.entries.filter(row=>!lifeRoleActors.value.some(old=>old.id===row.id))];lifeRoleCursor.value=page.cursor??null
+    }
+  })
+}
+async function setLifeBinding(selection,instanceId){
+  const proof=lifeBinding.value,moduleId=lifeModule.value
+  if(!freshLimited.value||!unlocked.value||busy.value||!proof||proof.moduleId!==moduleId)return
+  const worldId=lifeRoleWorld.value
+  if(selection==='actor'&&(!lifeRolePicker.value||!worldId||!lifeRoleActors.value.some(row=>row.id===instanceId)))return
+  if(!['actor','none','inherit'].includes(selection))return
+  await perform(async current=>{
+    const receipt=await nativeSession.execute('chat',{type:'setLifeBinding',moduleId,bindingRevision:proof.bindingRevision,selection,
+      ...(selection==='actor'?{worldId,instanceId}:{})})
+    if(current()&&lifeModule.value===moduleId)acceptLifeProjection(receipt.projection)
+  })
+}
+async function saveLifeGrant(){
+  const proof=lifeBinding.value,moduleId=lifeModule.value,draft=lifeGrantDraft.value
+  if(!freshLimited.value||!unlocked.value||busy.value||!proof?.role||proof.moduleId!==moduleId||!draft)return
+  await perform(async current=>{
+    const receipt=await nativeSession.execute('chat',{type:'setLifeGrant',moduleId,bindingRevision:proof.bindingRevision,grantRevision:proof.grantRevision,
+      read:draft.read,remember:draft.remember,share:draft.share})
+    if(receipt.projection.role?.worldId!==proof.role.worldId||receipt.projection.role?.instanceId!==proof.role.instanceId)
+      throw Error('P7_ROLE_CONTROL_ACTOR_CHANGED')
+    if(current()&&lifeModule.value===moduleId)acceptLifeProjection(receipt.projection)
   })
 }
 
@@ -1049,6 +1111,24 @@ onBeforeUnmount(() => {
           :data-source="lifeBinding.source" :data-revision="lifeBinding.bindingRevision">
           <p>{{ lifeBindingLabel }} · {{ lifeBinding.source==='module'?'模块设置':lifeBinding.source==='global'?'继承全局':'无绑定' }}</p>
           <p v-if="lifeBinding.role">{{ lifeBinding.role.name }} · 读取{{ lifeBinding.read?'允许':'拒绝' }} · 记忆{{ lifeBinding.remember?'允许':'拒绝' }} · 分享{{ lifeBinding.share?'允许':'拒绝' }}</p>
+          <div v-if="freshLimited" aria-label="原生角色设置">
+            <button data-test="p7-native-role-inherit" :disabled="busy" @click="setLifeBinding('inherit')">继承全局</button>
+            <button data-test="p7-native-role-none" :disabled="busy" @click="setLifeBinding('none')">不选择角色</button>
+            <button data-test="p7-native-role-picker" :disabled="busy" @click="startLifeRolePicker">选择角色</button>
+            <div v-if="lifeRolePicker">
+              <button v-for="entry in worlds" :key="entry.id" data-test="p7-native-life-role-world" :data-id="entry.id" :aria-pressed="lifeRoleWorld===entry.id" :disabled="busy" @click="chooseLifeRoleWorld(entry.id)">{{ entry.title || entry.id }}</button>
+              <button v-if="worldCursor" :disabled="busy" @click="moreWorlds">更多世界</button>
+              <button v-for="entry in lifeRoleActors" :key="entry.id" data-test="p7-native-life-role-actor" :data-id="entry.id" :disabled="busy" @click="setLifeBinding('actor',entry.id)">{{ entry.title || entry.id }}</button>
+              <button v-if="lifeRoleCursor" :disabled="busy" @click="moreLifeRoleActors">更多角色</button>
+              <button :disabled="busy" @click="clearLifeRolePicker">取消</button>
+            </div>
+            <fieldset v-if="lifeGrantDraft" :disabled="busy">
+              <label><input type="checkbox" v-model="lifeGrantDraft.read" data-test="p7-native-life-grant-read">读取资料</label>
+              <label><input type="checkbox" v-model="lifeGrantDraft.remember" data-test="p7-native-life-grant-remember">记忆资料</label>
+              <label><input type="checkbox" v-model="lifeGrantDraft.share" data-test="p7-native-life-grant-share">分享资料</label>
+              <button data-test="p7-native-life-grant-save" :disabled="busy" @click="saveLifeGrant">保存角色授权</button>
+            </fieldset>
+          </div>
         </div>
       </section>
       <ul aria-label="世界列表">

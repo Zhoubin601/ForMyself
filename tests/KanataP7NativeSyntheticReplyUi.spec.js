@@ -682,3 +682,50 @@ describe('explicit home/report aggregate native role analysis',()=>{
     }finally{view.unmount()}
   })
 })
+
+describe('native explicit role-control form',()=>{
+  it('chooses a role via verified directory, saves grant with exact inspected revisions, then clears state on lock',async()=>{
+    mocked.chat.probe.mockResolvedValue({state:'REHEARSAL_FRESH_READY'})
+    const ok=data=>({state:'OK',data})
+    const initial={moduleId:'mood',source:'none',bindingRevision:0,status:'unselected'}
+    const role={worldId:'w',instanceId:'actor-1',name:'合成角色'}
+    const selected={moduleId:'mood',source:'module',bindingRevision:1,status:'permission-required',role,read:false,remember:false,share:false,grantRevision:0}
+    const granted={...selected,status:'ready',read:true,grantRevision:1}
+    mocked.chat.execute.mockImplementation(async({command})=>{
+      if(command.type==='listWorlds')return ok({entries:[{id:'w',title:'synthetic world'}]})
+      if(command.type==='inspectLifeBinding')return ok(initial)
+      if(command.type==='listActors'){
+        expect(command.worldId).toBe('w');return ok({worldId:'w',entries:[{id:'actor-1',title:'合成角色'}]})
+      }
+      if(command.type==='setLifeBinding'){
+        expect(command).toEqual({type:'setLifeBinding',moduleId:'mood',bindingRevision:0,selection:'actor',worldId:'w',instanceId:'actor-1'})
+        return ok({changed:true,projection:selected})
+      }
+      if(command.type==='setLifeGrant'){
+        expect(command).toEqual({type:'setLifeGrant',moduleId:'mood',bindingRevision:1,grantRevision:0,read:true,remember:false,share:false})
+        return ok({changed:true,projection:granted})
+      }
+      throw Error('unexpected '+command.type)
+    })
+    const view=mount(NativeView)
+    try{
+      await flushPromises();await view.get(button('chat-unlock')).trigger('click');await flushPromises()
+      expect(view.find(button('role-picker')).exists()).toBe(false)
+      await view.get(button('life-inspect')).trigger('click');await flushPromises()
+      expect(view.get(button('life-binding')).attributes('data-status')).toBe('unselected')
+      await view.get(button('role-picker')).trigger('click')
+      await view.get(button('life-role-world')+'[data-id=w]').trigger('click');await flushPromises()
+      expect(view.get(button('life-role-actor')+'[data-id=actor-1]').text()).toContain('合成角色')
+      await view.get(button('life-role-actor')+'[data-id=actor-1]').trigger('click');await flushPromises()
+      expect(view.get(button('life-binding')).attributes('data-status')).toBe('permission-required')
+      await view.get(button('life-grant-read')).setValue(true)
+      await view.get(button('life-grant-save')).trigger('click');await flushPromises()
+      expect(view.get(button('life-binding')).attributes('data-status')).toBe('ready')
+      expect(view.get(button('life-binding')).text()).toContain('读取允许')
+      expect(calls('prepareAdditionalLifeInsight')).toHaveLength(0)
+      await view.get(button('chat-lock')).trigger('click');await flushPromises()
+      expect(view.find(button('life-grant-save')).exists()).toBe(false)
+      expect(calls('setLifeBinding')).toHaveLength(1);expect(calls('setLifeGrant')).toHaveLength(1)
+    }finally{view.unmount()}
+  })
+})

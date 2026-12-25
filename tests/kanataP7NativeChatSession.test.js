@@ -548,3 +548,49 @@ test('recorded usage native command cannot be scoped or supplied with forged tot
   assert.equal(result.total.count,2);assert.equal(result.total.actualInput,10);assert.equal(result.total.actualCost.count,2)
   assert.deepEqual(seen,[{type:'inspectUsageTotals'}])
 })
+
+test('native life role controls send only explicit selection or exact grant revision, rejecting forged owner or keys',async()=>{
+  const role={worldId:'w',instanceId:'i',name:'角色'},seen=[]
+  const binding={type:'setLifeBinding',moduleId:'mood',bindingRevision:1,selection:'actor',worldId:'w',instanceId:'i'}
+  const grant={type:'setLifeGrant',moduleId:'mood',bindingRevision:2,grantRevision:0,read:true,remember:false,share:false}
+  const selected={moduleId:'mood',source:'module',bindingRevision:2,status:'permission-required',role,read:false,remember:false,share:false,grantRevision:0}
+  const granted={...selected,status:'ready',read:true,grantRevision:1}
+  const adapter=createKanataP7NativeChatSession({adopt:async()=>live(),execute:async({command})=>{
+    seen.push(command)
+    return ok({changed:true,projection:command.type==='setLifeBinding'?selected:granted})
+  }})
+  adapter.resume();assert(await adapter.adopt('chat'))
+  for(const malformed of [{...binding,bindingRevision:-1},{...binding,selection:'inherit'},{...binding,grantRevision:1},
+    {...binding,worldId:''},{...grant,worldId:'w'},{...grant,actor:role},{...grant,read:1},{...grant,moduleId:'global'},
+    {...grant,grantRevision:Number.MAX_SAFE_INTEGER},{...grant,bindingRevision:3.5}]){
+    await assert.rejects(adapter.execute('chat',malformed),/UNAVAILABLE/)
+  }
+  assert.equal(seen.length,0)
+  assert.deepEqual(await adapter.execute('chat',binding),{changed:true,projection:selected})
+  assert.deepEqual(await adapter.execute('chat',grant),{changed:true,projection:granted})
+  assert.deepEqual(seen,[binding,grant])
+})
+
+test('native life role control receipts cannot forge a different selected role, scope, revision, or grant flag',async()=>{
+  const role={worldId:'w',instanceId:'i',name:'角色'}
+  const binding={type:'setLifeBinding',moduleId:'mood',bindingRevision:1,selection:'actor',worldId:'w',instanceId:'i'}
+  const grant={type:'setLifeGrant',moduleId:'mood',bindingRevision:2,grantRevision:0,read:true,remember:false,share:false}
+  const selected={moduleId:'mood',source:'module',bindingRevision:2,status:'permission-required',role,read:false,remember:false,share:false,grantRevision:0}
+  const granted={...selected,status:'ready',read:true,grantRevision:1}
+  for(const [command,response] of [
+    [binding,{changed:true,projection:{...selected,role:{...role,instanceId:'other'}}}],
+    [binding,{changed:false,projection:selected}],
+    [binding,{changed:true,projection:{...selected,bindingRevision:3}}],
+    [grant,{changed:true,projection:{...granted,moduleId:'todo'}}],
+    [grant,{changed:true,projection:{...granted,share:true}}],
+    [grant,{changed:true,projection:{...granted,grantRevision:8}}],
+    [grant,{changed:true,projection:granted,raw:'forged'}]
+  ]){
+    let calls=0
+    const adapter=createKanataP7NativeChatSession({adopt:async()=>live(),execute:async()=>{calls++;return ok(response)}})
+    adapter.resume();assert(await adapter.adopt('chat'))
+    await assert.rejects(adapter.execute('chat',command),/UNAVAILABLE/)
+    await assert.rejects(adapter.execute('chat',command),/UNAVAILABLE/)
+    assert.equal(calls,1)
+  }
+})

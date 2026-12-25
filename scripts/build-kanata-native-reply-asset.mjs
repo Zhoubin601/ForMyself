@@ -104,3 +104,14 @@ const recurringLife=await build({
 })
 if(recurringLife.outputFiles.length!==1)throw new Error('Expected one recurring life projection asset')
 await writeFile(join(output,'kanata-sqlite-native-recurring-life.js'),recurringLife.outputFiles[0].contents)
+
+// Signed native role controls reuse the real scoped binding and grant
+// repositories; the private native transaction enforces this exact manifest.
+const {ROLE_CONTROL_STATEMENTS}=await import('./kanata-native-role-control-statements.mjs')
+const roleControls=await build({
+  entryPoints:['src/application/kanataP7NativeRoleControlsAsset.js'],
+  bundle:true,platform:'browser',format:'iife',write:false,target:'chrome100',
+})
+if(roleControls.outputFiles.length!==1)throw new Error('Expected one native role-control asset')
+await writeFile(join(output,'kanata-sqlite-native-role-controls.js'),roleControls.outputFiles[0].contents)
+await writeFile(join(output,'kanata-sqlite-native-role-control-statements.json'),JSON.stringify(ROLE_CONTROL_STATEMENTS))

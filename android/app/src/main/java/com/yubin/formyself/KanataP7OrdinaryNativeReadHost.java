@@ -201,6 +201,14 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                             KanataP7NativeChatCommand.isAdditionalLifeInsight(request)?executeAdditionalLifeInsight(request):
                             KanataP7NativeChatCommand.isRecurringLifeInsight(request)?executeRecurringLifeInsight(request):
                             KanataP7NativeChatCommand.isAggregateLifeInsight(request)?executeAggregateLifeInsight(request):executeLifeReminder(request);
+                    }else if(KanataP7NativeChatCommand.isRoleControl(request)){
+                        if(!commandMode||freshSession==null||!exactlyOneReplySession()||replyPlan!=null||fullReply!=null
+                                ||groupSelected!=null||!workerCurrent())throw new IllegalStateException("P7_ROLE_CONTROL_REFUSED");
+                        final long deadline=commandDeadline;
+                        var write=new KanataP7NativeRoleControls.Write(request,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline);
+                        freshSession.recordLifeCallRehearsal(write);
+                        if(!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_ROLE_CONTROL_REFUSED");
+                        value=Map.of("state","OK","data",write.receipt());
                     }else if(KanataP7NativeChatCommand.isMessageRevision(request)){
                         if(!commandMode||freshSession==null||!exactlyOneReplySession()
                                 ||replyPlan!=null||fullReply!=null||groupSelected!=null)

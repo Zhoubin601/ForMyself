@@ -922,6 +922,28 @@ for scenario in "${fresh_scenarios[@]}"; do
                 fi
                 aggregate_usage="$obs_agg_usage";aggregate_protected="$obs_agg_protected";aggregate_date="$obs_agg_date";group_db="$aggregate_db";previous_pid="$aggregate_pid"
             done
+            role_control_digest=none;role_control_revision=none
+            for role_control_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/role-controls-$role_control_cold.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeRoleControlsUiAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7RoleControlsBeforeDb "$group_db" -e p7RoleControlsCold "$role_control_cold" -e p7LifeWorld "$new_world" -e p7LifeGroup "$group_conv" -e p7LifeOtherSource "$fresh_ui_id" -e p7LifeFirstMemory "$life_first" -e p7LifeSecondMemory "$life_second" -e p7LifeCopy "$life_copy" -e p7RoleControlsDigest "$role_control_digest" -e p7RoleControlsRevision "$role_control_revision"
+                role_control_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRoleControlsPid=\([0-9]*\)$/\1/p' "$log")"
+                role_control_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRoleControlsDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                obs_ctl_digest="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRoleControlsDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+                obs_ctl_revision="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRoleControlsRevision=\([0-9]*\)$/\1/p' "$log")"
+                [[ "$role_control_pid" =~ ^[1-9][0-9]*$ && "$role_control_pid" != "$previous_pid" && "$role_control_db" =~ ^[0-9a-f]{64}$ && "$obs_ctl_digest" =~ ^[0-9a-f]{64}$ && "$obs_ctl_revision" =~ ^[1-9][0-9]*$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryRoleControlsCold=$role_control_cold" "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryRoleControlsExact=true' "$log"
+                if [[ "$role_control_cold" == false ]]; then
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryRoleControlsActualUi=true' "$log"
+                    [[ "$role_control_db" != "$group_db" ]]
+                else
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryRoleControlsActualUi=false' "$log"
+                    [[ "$role_control_db" == "$group_db" && "$obs_ctl_digest" == "$role_control_digest" && "$obs_ctl_revision" == "$role_control_revision" ]]
+                fi
+                role_control_digest="$obs_ctl_digest";role_control_revision="$obs_ctl_revision";group_db="$role_control_db";previous_pid="$role_control_pid"
+            done
             activity_usage=none;activity_preserved=none
             for activity_channel in private group; do
             activity_public=none;activity_member=none;activity_hidden=none;activity_scene=none;activity_message=none;activity_conversation=none;activity_unchanged=none

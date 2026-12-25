@@ -2843,6 +2843,105 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryAggregateDispatchRefused",String.valueOf(!cold));marker.putString("ordinaryAggregateActualUi",String.valueOf(!cold));instr.sendStatus(0,marker);
     }
 
+    private record RoleControlProof(String digest,String actorA,String actorB,long bindingRevision,long aGrantRevision,long bGrantRevision){}
+    private static RoleControlProof roleControlProof(android.content.Context context,android.content.Context assets,
+            KanataP7NativeLifeGrantRehearsal.Request request)throws Exception{
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] password="Synthetic-P7-ordinary-stage-4681".toCharArray();
+        try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+            assertNotNull(session);
+            return (RoleControlProof)session.backup((db,guard)->{
+                guard.check();
+                var actors=KanataP7NativeLifeGrantRehearsal.participants(db,request);
+                JSONObject catalog;try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                    catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+                }
+                var scope=KanataP7NativeLifeBindingQuery.readScope(db,catalog,"mood");
+                assertEquals("ready",scope.status());assertEquals(request.worldId(),scope.role().worldId());assertEquals(actors.a(),scope.role().instanceId());
+                assertTrue(scope.read());assertFalse(scope.remember());assertFalse(scope.share());
+                long bRevision=0;try(var c=db.rawQuery("SELECT revision,can_read,can_remember,can_share FROM life_grants WHERE world_id=? AND instance_id=? AND module_id='mood'",
+                        new Object[]{request.worldId(),actors.b()})){
+                    if(c.moveToFirst()){bRevision=c.getLong(0);assertEquals(0,c.getInt(1));assertEquals(0,c.getInt(2));assertEquals(0,c.getInt(3));assertFalse(c.moveToNext());}
+                }
+                var digest=java.security.MessageDigest.getInstance("SHA-256");int rows=0,bytes=0;
+                for(String sql:java.util.List.of("SELECT * FROM messages ORDER BY world_id,id","SELECT * FROM memories ORDER BY world_id,id",
+                    "SELECT * FROM memory_life_sources ORDER BY world_id,memory_id,grant_id","SELECT * FROM memory_links ORDER BY world_id,memory_id,target_memory_id",
+                    "SELECT * FROM role_bindings WHERE scope<>'mood' ORDER BY scope","SELECT * FROM life_grants WHERE NOT(world_id=? AND instance_id=? AND module_id='mood') ORDER BY world_id,id",
+                    "SELECT * FROM worlds ORDER BY id","SELECT * FROM character_instances ORDER BY world_id,id","SELECT * FROM background_tasks ORDER BY world_id,id","SELECT * FROM usage_events ORDER BY world_id,id")){
+                    digest.update(sql.getBytes(StandardCharsets.UTF_8));Object[] args=sql.contains("?")?new Object[]{request.worldId(),actors.b()}:new Object[0];
+                    try(var c=db.rawQuery(sql,args)){
+                        while(c.moveToNext()){
+                            assertTrue(++rows<=10000);var row=new org.json.JSONArray();
+                            for(int col=0;col<c.getColumnCount();col++)row.put(c.isNull(col)?JSONObject.NULL:c.getString(col));
+                            byte[] value=row.toString().getBytes(StandardCharsets.UTF_8);bytes+=value.length;assertTrue(bytes<=4*1024*1024);
+                            digest.update(java.nio.ByteBuffer.allocate(4).putInt(value.length).array());digest.update(value);
+                        }
+                    }
+                }
+                guard.check();return new RoleControlProof(KanataDurableTxControl.sha256Hex(digest.digest()),actors.a(),actors.b(),scope.bindingRevision(),scope.grantRevision(),bRevision);
+            });
+        }finally{java.util.Arrays.fill(password,'\0');}
+    }
+    private static void clickLifeRoleSelection(ActivityScenario<MainActivity> ui,String world,String actor)throws Exception{
+        clickControl(ui,"p7-native-role-picker");
+        String w="document.querySelector("+JSONObject.quote("[data-test=p7-native-life-role-world][data-id="+world+"]")+")";
+        waitDom(ui,w+"&&!"+w+".disabled");eval(ui,w+".click()");
+        String a="document.querySelector("+JSONObject.quote("[data-test=p7-native-life-role-actor][data-id="+actor+"]")+")";
+        waitDom(ui,a+"&&!"+a+".disabled");eval(ui,a+".click()");
+    }
+    @Test public void ordinaryNativeRoleControlsUiAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean cold="true".equals(args.getString("p7RoleControlsCold"));String world=args.getString("p7LifeWorld");
+        var request=new KanataP7NativeLifeGrantRehearsal.Request(KanataP7NativeLifeGrantRehearsal.Stage.AGGREGATE,
+            world,args.getString("p7LifeGroup"),args.getString("p7LifeOtherSource"),args.getString("p7LifeFirstMemory"),
+            args.getString("p7LifeSecondMemory"),args.getString("p7LifeCopy"));
+        var root=KanataDurableTxControl.defaultControlRoot(context);var head=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",head.reasonCode);
+        var file=KanataDurableTxControl.generationDbFile(root,head.headRecord.activeGenerationId);
+        String beforeHash=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7RoleControlsBeforeDb"),beforeHash);
+        var proof=roleControlProof(context,assets,request);
+        if(cold){
+            assertEquals(2L,proof.bGrantRevision());assertEquals(args.getString("p7RoleControlsDigest"),proof.digest());
+            assertEquals(Long.parseLong(args.getString("p7RoleControlsRevision")),proof.bindingRevision());
+        }else assertEquals(0L,proof.bGrantRevision());
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            clickControl(ui,"p7-native-chat-unlock");enterDialog("Synthetic-P7-ordinary-stage-4681");
+            waitDom(ui,control("p7-native-life-inspect")+"&&!"+control("p7-native-life-inspect")+".disabled");
+            selectReminderModule(ui,"mood");clickControl(ui,"p7-native-life-inspect");
+            String binding=control("p7-native-life-binding"),read=control("p7-native-life-grant-read");
+            waitDom(ui,binding+"&&"+binding+".dataset.status==='ready'&&"+binding+".dataset.instance==="+JSONObject.quote(proof.actorA()));
+            if(!cold){
+                clickControl(ui,"p7-native-role-none");waitDom(ui,binding+"&&"+binding+".dataset.status==='unselected'");
+                clickLifeRoleSelection(ui,world,proof.actorB());
+                waitDom(ui,binding+"&&"+binding+".dataset.status==='permission-required'&&"+binding+".dataset.instance==="+JSONObject.quote(proof.actorB()));
+                waitDom(ui,read+"&&!"+read+".checked");clickControl(ui,"p7-native-life-grant-read");clickControl(ui,"p7-native-life-grant-save");
+                waitDom(ui,binding+"&&"+binding+".dataset.status==='ready'&&"+binding+".dataset.instance==="+JSONObject.quote(proof.actorB()));
+                waitDom(ui,read+"&&"+read+".checked");clickControl(ui,"p7-native-life-grant-read");clickControl(ui,"p7-native-life-grant-save");
+                waitDom(ui,binding+"&&"+binding+".dataset.status==='permission-required'");
+                clickLifeRoleSelection(ui,world,proof.actorA());
+                waitDom(ui,binding+"&&"+binding+".dataset.status==='ready'&&"+binding+".dataset.instance==="+JSONObject.quote(proof.actorA()));
+            }
+            clickControl(ui,"p7-native-chat-lock");waitDom(ui,"!"+binding+"&&!"+read);
+        }
+        var after=roleControlProof(context,assets,request);
+        assertEquals(proof.digest(),after.digest());assertEquals(proof.aGrantRevision(),after.aGrantRevision());assertEquals(2L,after.bGrantRevision());
+        assertEquals(proof.bindingRevision()+(cold?0:3),after.bindingRevision());
+        String afterHash=KanataDurableTxControl.sha256FileHex(file);
+        if(cold){assertEquals(proof,after);assertEquals(beforeHash,afterHash);}else assertNotEquals(beforeHash,afterHash);
+        assertEquals(head.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
+        var marker=new android.os.Bundle();marker.putString("ordinaryRoleControlsPid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryRoleControlsDb",afterHash);marker.putString("ordinaryRoleControlsCold",String.valueOf(cold));
+        marker.putString("ordinaryRoleControlsDigest",after.digest());marker.putString("ordinaryRoleControlsRevision",String.valueOf(after.bindingRevision()));
+        marker.putString("ordinaryRoleControlsExact","true");marker.putString("ordinaryRoleControlsActualUi",String.valueOf(!cold));instr.sendStatus(0,marker);
+    }
+
     @Test public void ordinaryNativeActivityProjectionAndCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();

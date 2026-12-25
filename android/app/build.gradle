@@ -123,6 +123,7 @@ def generateKanataNativeReply = tasks.register('generateKanataNativeReply', Exec
     inputs.file new File(kanataRepository, 'scripts/kanata-native-autonomy-statements.mjs')
     inputs.file new File(kanataRepository, 'scripts/kanata-native-contact-statements.mjs')
     inputs.file new File(kanataRepository, 'scripts/kanata-native-life-grant-statements.mjs')
+    inputs.file new File(kanataRepository, 'scripts/kanata-native-role-control-statements.mjs')
     inputs.file new File(kanataRepository, 'scripts/kanata-native-activity-statements.mjs')
     inputs.file new File(kanataRepository, 'scripts/kanata-native-world-isolation-statements.mjs')
     inputs.file new File(kanataRepository, 'package-lock.json')

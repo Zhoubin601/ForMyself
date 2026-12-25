@@ -14,7 +14,7 @@ const CHAT = 'chat'
 const LIFE_MODULES = new Set(['home','mood','weight','savings','schedule','todo','reports'])
 
 /** @typedef {{state: 'READY', lease: string, revision: number}} LiveSession */
-/** @typedef {{type: 'readConversation', worldId: string, conversationId: string} | {type: 'sendMessage', worldId: string, conversationId: string, text: string} | {type: 'prepareSyntheticReply', worldId: string, conversationId: string, sourceId: string} | {type: 'commitSyntheticReply', worldId: string, conversationId: string, ticket: string} | {type: 'prepareFullReply'|'prepareGroupReply', worldId:string, conversationId:string, sourceId:string} | {type: 'recordFullReplyAttempt'|'recordGroupReplyAttempt', worldId:string, conversationId:string, ticket:string, attemptJson:string} | {type: 'commitFullReply'|'commitGroupReply', worldId:string, conversationId:string, ticket:string, responseContent:string} | {type:'createWorld',title:string} | {type:'prepareLifeReminder',moduleId:string} | {type:'recordLifeReminderAttempt',moduleId:string,ticket:string,attemptJson:string} | {type:'finishLifeReminder',moduleId:string,ticket:string,selection:string} | {type:'prepareWeightInsight',moduleId:'weight'} | {type:'recordWeightInsightAttempt',moduleId:'weight',ticket:string,attemptJson:string} | {type:'verifyWeightInsightDispatch',moduleId:'weight',ticket:string,attemptId:string} | {type:'finishWeightInsight',moduleId:'weight',ticket:string,responseContent:string} | {type:'prepareAdditionalLifeInsight',moduleId:'mood'|'savings'} | {type:'recordAdditionalLifeInsightAttempt',moduleId:'mood'|'savings',ticket:string,attemptJson:string} | {type:'verifyAdditionalLifeInsightDispatch',moduleId:'mood'|'savings',ticket:string,attemptId:string} | {type:'finishAdditionalLifeInsight',moduleId:'mood'|'savings',ticket:string,responseContent:string} | {type:'prepareRecurringLifeInsight',moduleId:'schedule'|'todo'} | {type:'recordRecurringLifeInsightAttempt',moduleId:'schedule'|'todo',ticket:string,attemptJson:string} | {type:'verifyRecurringLifeInsightDispatch',moduleId:'schedule'|'todo',ticket:string,attemptId:string} | {type:'finishRecurringLifeInsight',moduleId:'schedule'|'todo',ticket:string,responseContent:string} | {type:'prepareAggregateLifeInsight',moduleId:'home'|'reports'} | {type:'recordAggregateLifeInsightAttempt',moduleId:'home'|'reports',ticket:string,attemptJson:string} | {type:'verifyAggregateLifeInsightDispatch',moduleId:'home'|'reports',ticket:string,attemptId:string} | {type:'finishAggregateLifeInsight',moduleId:'home'|'reports',ticket:string,responseContent:string} | {type:'inspectUsageTotals'} | {type:'inspectLifeBinding',moduleId:string} | {type:'listCards',cursor?:string} | {type:'listActors',worldId:string,cursor?:string} | {type:'createGroup',worldId:string,title:string,actorIds:string} | {type:'inspectConversationKind',worldId:string,conversationId:string} | {type:'attachCard',worldId:string,cardId:string,versionId:string} | {type:'inspectWorldTitle', worldId:string} | {type:'inspectConversationTitle', worldId:string, conversationId:string} | {type:'renameWorld', worldId:string, expectedRevision:number, title:string} | {type:'renameConversation', worldId:string, conversationId:string, expectedRevision:number, title:string} | {type:'inspectMessageRevision',worldId:string,conversationId:string,messageId:string} | {type:'reviseMessage',worldId:string,conversationId:string,messageId:string,expectedRevision:number,content:string} | {type:'deleteMessage',worldId:string,conversationId:string,messageId:string,expectedRevision:number} | {type: 'listWorlds', cursor?: string} | {type: 'listConversations', worldId: string, cursor?: string}} ChatCommand */
+/** @typedef {{type: 'readConversation', worldId: string, conversationId: string} | {type: 'sendMessage', worldId: string, conversationId: string, text: string} | {type: 'prepareSyntheticReply', worldId: string, conversationId: string, sourceId: string} | {type: 'commitSyntheticReply', worldId: string, conversationId: string, ticket: string} | {type: 'prepareFullReply'|'prepareGroupReply', worldId:string, conversationId:string, sourceId:string} | {type: 'recordFullReplyAttempt'|'recordGroupReplyAttempt', worldId:string, conversationId:string, ticket:string, attemptJson:string} | {type: 'commitFullReply'|'commitGroupReply', worldId:string, conversationId:string, ticket:string, responseContent:string} | {type:'createWorld',title:string} | {type:'prepareLifeReminder',moduleId:string} | {type:'recordLifeReminderAttempt',moduleId:string,ticket:string,attemptJson:string} | {type:'finishLifeReminder',moduleId:string,ticket:string,selection:string} | {type:'prepareWeightInsight',moduleId:'weight'} | {type:'recordWeightInsightAttempt',moduleId:'weight',ticket:string,attemptJson:string} | {type:'verifyWeightInsightDispatch',moduleId:'weight',ticket:string,attemptId:string} | {type:'finishWeightInsight',moduleId:'weight',ticket:string,responseContent:string} | {type:'prepareAdditionalLifeInsight',moduleId:'mood'|'savings'} | {type:'recordAdditionalLifeInsightAttempt',moduleId:'mood'|'savings',ticket:string,attemptJson:string} | {type:'verifyAdditionalLifeInsightDispatch',moduleId:'mood'|'savings',ticket:string,attemptId:string} | {type:'finishAdditionalLifeInsight',moduleId:'mood'|'savings',ticket:string,responseContent:string} | {type:'prepareRecurringLifeInsight',moduleId:'schedule'|'todo'} | {type:'recordRecurringLifeInsightAttempt',moduleId:'schedule'|'todo',ticket:string,attemptJson:string} | {type:'verifyRecurringLifeInsightDispatch',moduleId:'schedule'|'todo',ticket:string,attemptId:string} | {type:'finishRecurringLifeInsight',moduleId:'schedule'|'todo',ticket:string,responseContent:string} | {type:'prepareAggregateLifeInsight',moduleId:'home'|'reports'} | {type:'recordAggregateLifeInsightAttempt',moduleId:'home'|'reports',ticket:string,attemptJson:string} | {type:'verifyAggregateLifeInsightDispatch',moduleId:'home'|'reports',ticket:string,attemptId:string} | {type:'finishAggregateLifeInsight',moduleId:'home'|'reports',ticket:string,responseContent:string} | {type:'inspectUsageTotals'} | {type:'inspectLifeBinding',moduleId:string} | {type:'setLifeBinding',moduleId:string,bindingRevision:number,selection:'inherit'|'none'} | {type:'setLifeBinding',moduleId:string,bindingRevision:number,selection:'actor',worldId:string,instanceId:string} | {type:'setLifeGrant',moduleId:string,bindingRevision:number,grantRevision:number,read:boolean,remember:boolean,share:boolean} | {type:'listCards',cursor?:string} | {type:'listActors',worldId:string,cursor?:string} | {type:'createGroup',worldId:string,title:string,actorIds:string} | {type:'inspectConversationKind',worldId:string,conversationId:string} | {type:'attachCard',worldId:string,cardId:string,versionId:string} | {type:'inspectWorldTitle', worldId:string} | {type:'inspectConversationTitle', worldId:string, conversationId:string} | {type:'renameWorld', worldId:string, expectedRevision:number, title:string} | {type:'renameConversation', worldId:string, conversationId:string, expectedRevision:number, title:string} | {type:'inspectMessageRevision',worldId:string,conversationId:string,messageId:string} | {type:'reviseMessage',worldId:string,conversationId:string,messageId:string,expectedRevision:number,content:string} | {type:'deleteMessage',worldId:string,conversationId:string,messageId:string,expectedRevision:number} | {type: 'listWorlds', cursor?: string} | {type: 'listConversations', worldId: string, cursor?: string}} ChatCommand */
 /** @typedef {{adopt(): Promise<unknown>, execute(input: {session: LiveSession, command: ChatCommand}): Promise<unknown>}} NativeChatTransport */
 
 /** @param {unknown} data @param {string} keys @returns {data is Record<string, unknown>} */
@@ -114,6 +114,20 @@ function toCommand(request) {
       return {type:'finishAggregateLifeInsight',moduleId:request.moduleId,ticket:request.ticket,responseContent:request.responseContent}
     throw unavailable()
   }
+  const roleRevision=(/** @type {unknown} */ v)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0&&v<Number.MAX_SAFE_INTEGER
+  if((exact(request,'bindingRevision,moduleId,selection,type')||exact(request,'bindingRevision,instanceId,moduleId,selection,type,worldId'))
+    &&request.type==='setLifeBinding'&&typeof request.moduleId==='string'&&LIFE_MODULES.has(request.moduleId)&&roleRevision(request.bindingRevision)){
+    if(exact(request,'bindingRevision,moduleId,selection,type')&&(request.selection==='inherit'||request.selection==='none'))
+      return {type:'setLifeBinding',moduleId:request.moduleId,bindingRevision:/** @type {number} */(request.bindingRevision),selection:request.selection}
+    if(exact(request,'bindingRevision,instanceId,moduleId,selection,type,worldId')&&request.selection==='actor'&&validCardId(request.worldId)&&validCardId(request.instanceId))
+      return {type:'setLifeBinding',moduleId:request.moduleId,bindingRevision:/** @type {number} */(request.bindingRevision),selection:'actor',worldId:request.worldId,instanceId:request.instanceId}
+    throw unavailable()
+  }
+  if(exact(request,'bindingRevision,grantRevision,moduleId,read,remember,share,type')&&request.type==='setLifeGrant'
+    &&typeof request.moduleId==='string'&&LIFE_MODULES.has(request.moduleId)&&roleRevision(request.bindingRevision)&&roleRevision(request.grantRevision)
+    &&typeof request.read==='boolean'&&typeof request.remember==='boolean'&&typeof request.share==='boolean')
+    return {type:'setLifeGrant',moduleId:request.moduleId,bindingRevision:/** @type {number} */(request.bindingRevision),
+      grantRevision:/** @type {number} */(request.grantRevision),read:request.read,remember:request.remember,share:request.share}
   if(exact(request,'type')&&request.type==='inspectUsageTotals')return {type:'inspectUsageTotals'}
   if(exact(request,'moduleId,type')&&request.type==='inspectLifeBinding'&&typeof request.moduleId==='string'&&LIFE_MODULES.has(request.moduleId))
     return {type:'inspectLifeBinding',moduleId:request.moduleId}
@@ -286,6 +300,34 @@ function validateRecurringProjection(moduleId,projection){
   }
 }
 
+/** @param {string} moduleId @param {unknown} data */
+function lifeBindingResult(moduleId,data){
+    if(!data||typeof data!=='object'||Array.isArray(data))throw unavailable()
+    const row=/** @type {Record<string,unknown>} */(data)
+    /** @param {string} keys @returns {boolean} */
+    const shape=keys=>exact(row,keys)
+    const simple=shape('bindingRevision,moduleId,source,status')
+    const selected=shape('bindingRevision,grantRevision,moduleId,read,remember,role,share,source,status')
+    if((!simple&&!selected)||row.moduleId!==moduleId
+      ||typeof row.source!=='string'||!['none','global','module'].includes(row.source)
+      ||typeof row.bindingRevision!=='number'||!Number.isSafeInteger(row.bindingRevision)||row.bindingRevision<0
+      ||(row.source!=='none'&&row.bindingRevision===0)
+      ||(row.source==='none'&&row.status!=='unselected'))throw unavailable()
+    const base={moduleId:moduleId,bindingRevision:row.bindingRevision,source:row.source,status:row.status}
+    if(simple){
+      if(row.status!=='unselected'&&row.status!=='unavailable')throw unavailable()
+      return base
+    }
+    if(row.status!=='ready'&&row.status!=='permission-required')throw unavailable()
+    if(!exact(row.role,'instanceId,name,worldId')||!validCardId(row.role.worldId)||!validCardId(row.role.instanceId)
+      ||!bounded(row.role.name,256)||/[\u0000\ud800-\udfff]/u.test(row.role.name)
+      ||typeof row.read!=='boolean'||typeof row.remember!=='boolean'||typeof row.share!=='boolean'
+      ||typeof row.grantRevision!=='number'||!Number.isSafeInteger(row.grantRevision)||row.grantRevision<0
+      ||(row.read!==(row.status==='ready'))||(!row.grantRevision&&(row.read||row.remember||row.share)))throw unavailable()
+    return {...base,role:{worldId:row.role.worldId,instanceId:row.role.instanceId,name:row.role.name},
+      read:row.read,remember:row.remember,share:row.share,grantRevision:row.grantRevision}
+}
+
 /** @param {ChatCommand} command @param {unknown} data */
 function resultForCommand(command, data) {
   if(command.type==='prepareLifeReminder'){
@@ -448,31 +490,23 @@ function resultForCommand(command, data) {
     return {moduleId:command.moduleId,status:'succeeded',body:data.body}
   }
   if(command.type==='inspectUsageTotals')return summarizeNativeAppUsage(data)
-  if(command.type==='inspectLifeBinding'){
-    if(!data||typeof data!=='object'||Array.isArray(data))throw unavailable()
-    const row=/** @type {Record<string,unknown>} */(data)
-    /** @param {string} keys @returns {boolean} */
-    const shape=keys=>exact(row,keys)
-    const simple=shape('bindingRevision,moduleId,source,status')
-    const selected=shape('bindingRevision,grantRevision,moduleId,read,remember,role,share,source,status')
-    if((!simple&&!selected)||row.moduleId!==command.moduleId
-      ||typeof row.source!=='string'||!['none','global','module'].includes(row.source)
-      ||typeof row.bindingRevision!=='number'||!Number.isSafeInteger(row.bindingRevision)||row.bindingRevision<0
-      ||(row.source!=='none'&&row.bindingRevision===0)
-      ||(row.source==='none'&&row.status!=='unselected'))throw unavailable()
-    const base={moduleId:command.moduleId,bindingRevision:row.bindingRevision,source:row.source,status:row.status}
-    if(simple){
-      if(row.status!=='unselected'&&row.status!=='unavailable')throw unavailable()
-      return base
+  if(command.type==='inspectLifeBinding')return lifeBindingResult(command.moduleId,data)
+  if(command.type==='setLifeBinding'||command.type==='setLifeGrant'){
+    if(!exact(data,'changed,projection')||typeof data.changed!=='boolean')throw unavailable()
+    const projection=lifeBindingResult(command.moduleId,data.projection)
+    if(command.type==='setLifeBinding'){
+      if(!data.changed||projection.bindingRevision!==command.bindingRevision+1)throw unavailable()
+      if(command.selection==='actor'){
+        const role='role' in projection?/** @type {Record<string,unknown>} */(projection.role):null
+        if(!role||role.worldId!==command.worldId||role.instanceId!==command.instanceId||projection.source!=='module')throw unavailable()
+      }
+      if(command.selection==='none'&&(projection.status!=='unselected'||projection.source!=='module'))throw unavailable()
+      if(command.selection==='inherit'&&projection.source==='module')throw unavailable()
+    }else{
+      if(!('role' in projection)||projection.bindingRevision!==command.bindingRevision||projection.grantRevision!==command.grantRevision+(data.changed?1:0)
+        ||projection.read!==command.read||projection.remember!==command.remember||projection.share!==command.share)throw unavailable()
     }
-    if(row.status!=='ready'&&row.status!=='permission-required')throw unavailable()
-    if(!exact(row.role,'instanceId,name,worldId')||!validCardId(row.role.worldId)||!validCardId(row.role.instanceId)
-      ||!bounded(row.role.name,256)||/[\u0000\ud800-\udfff]/u.test(row.role.name)
-      ||typeof row.read!=='boolean'||typeof row.remember!=='boolean'||typeof row.share!=='boolean'
-      ||typeof row.grantRevision!=='number'||!Number.isSafeInteger(row.grantRevision)||row.grantRevision<0
-      ||(row.read!==(row.status==='ready'))||(!row.grantRevision&&(row.read||row.remember||row.share)))throw unavailable()
-    return {...base,role:{worldId:row.role.worldId,instanceId:row.role.instanceId,name:row.role.name},
-      read:row.read,remember:row.remember,share:row.share,grantRevision:row.grantRevision}
+    return {changed:data.changed,projection}
   }
   if(command.type==='inspectMessageRevision'||command.type==='reviseMessage'||command.type==='deleteMessage'){
     const inspect=command.type==='inspectMessageRevision'
