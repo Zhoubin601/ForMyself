@@ -9,9 +9,10 @@
 const unavailable = () => new Error('P7_NATIVE_CHAT_UNAVAILABLE')
 const unconfirmed = () => new Error('P7_NATIVE_CHAT_SEND_UNCONFIRMED')
 const CHAT = 'chat'
+const LIFE_MODULES = new Set(['home','mood','weight','savings','schedule','todo','reports'])
 
 /** @typedef {{state: 'READY', lease: string, revision: number}} LiveSession */
-/** @typedef {{type: 'readConversation', worldId: string, conversationId: string} | {type: 'sendMessage', worldId: string, conversationId: string, text: string} | {type: 'prepareSyntheticReply', worldId: string, conversationId: string, sourceId: string} | {type: 'commitSyntheticReply', worldId: string, conversationId: string, ticket: string} | {type: 'prepareFullReply'|'prepareGroupReply', worldId:string, conversationId:string, sourceId:string} | {type: 'recordFullReplyAttempt'|'recordGroupReplyAttempt', worldId:string, conversationId:string, ticket:string, attemptJson:string} | {type: 'commitFullReply'|'commitGroupReply', worldId:string, conversationId:string, ticket:string, responseContent:string} | {type:'createWorld',title:string} | {type:'listCards',cursor?:string} | {type:'listActors',worldId:string,cursor?:string} | {type:'createGroup',worldId:string,title:string,actorIds:string} | {type:'inspectConversationKind',worldId:string,conversationId:string} | {type:'attachCard',worldId:string,cardId:string,versionId:string} | {type:'inspectWorldTitle', worldId:string} | {type:'inspectConversationTitle', worldId:string, conversationId:string} | {type:'renameWorld', worldId:string, expectedRevision:number, title:string} | {type:'renameConversation', worldId:string, conversationId:string, expectedRevision:number, title:string} | {type:'inspectMessageRevision',worldId:string,conversationId:string,messageId:string} | {type:'reviseMessage',worldId:string,conversationId:string,messageId:string,expectedRevision:number,content:string} | {type:'deleteMessage',worldId:string,conversationId:string,messageId:string,expectedRevision:number} | {type: 'listWorlds', cursor?: string} | {type: 'listConversations', worldId: string, cursor?: string}} ChatCommand */
+/** @typedef {{type: 'readConversation', worldId: string, conversationId: string} | {type: 'sendMessage', worldId: string, conversationId: string, text: string} | {type: 'prepareSyntheticReply', worldId: string, conversationId: string, sourceId: string} | {type: 'commitSyntheticReply', worldId: string, conversationId: string, ticket: string} | {type: 'prepareFullReply'|'prepareGroupReply', worldId:string, conversationId:string, sourceId:string} | {type: 'recordFullReplyAttempt'|'recordGroupReplyAttempt', worldId:string, conversationId:string, ticket:string, attemptJson:string} | {type: 'commitFullReply'|'commitGroupReply', worldId:string, conversationId:string, ticket:string, responseContent:string} | {type:'createWorld',title:string} | {type:'inspectLifeBinding',moduleId:string} | {type:'listCards',cursor?:string} | {type:'listActors',worldId:string,cursor?:string} | {type:'createGroup',worldId:string,title:string,actorIds:string} | {type:'inspectConversationKind',worldId:string,conversationId:string} | {type:'attachCard',worldId:string,cardId:string,versionId:string} | {type:'inspectWorldTitle', worldId:string} | {type:'inspectConversationTitle', worldId:string, conversationId:string} | {type:'renameWorld', worldId:string, expectedRevision:number, title:string} | {type:'renameConversation', worldId:string, conversationId:string, expectedRevision:number, title:string} | {type:'inspectMessageRevision',worldId:string,conversationId:string,messageId:string} | {type:'reviseMessage',worldId:string,conversationId:string,messageId:string,expectedRevision:number,content:string} | {type:'deleteMessage',worldId:string,conversationId:string,messageId:string,expectedRevision:number} | {type: 'listWorlds', cursor?: string} | {type: 'listConversations', worldId: string, cursor?: string}} ChatCommand */
 /** @typedef {{adopt(): Promise<unknown>, execute(input: {session: LiveSession, command: ChatCommand}): Promise<unknown>}} NativeChatTransport */
 
 /** @param {unknown} data @param {string} keys @returns {data is Record<string, unknown>} */
@@ -42,6 +43,8 @@ const isReady = data => exact(data, 'lease,revision,state') && data.state === 'R
 
 /** @param {unknown} request @returns {ChatCommand} */
 function toCommand(request) {
+  if(exact(request,'moduleId,type')&&request.type==='inspectLifeBinding'&&typeof request.moduleId==='string'&&LIFE_MODULES.has(request.moduleId))
+    return {type:'inspectLifeBinding',moduleId:request.moduleId}
   if(exact(request,'conversationId,messageId,type,worldId')&&request.type==='inspectMessageRevision'
     &&validCardId(request.worldId)&&validCardId(request.conversationId)&&validCardId(request.messageId))
     return {type:'inspectMessageRevision',worldId:request.worldId,conversationId:request.conversationId,messageId:request.messageId}
@@ -143,6 +146,32 @@ function toCommand(request) {
 
 /** @param {ChatCommand} command @param {unknown} data */
 function resultForCommand(command, data) {
+  if(command.type==='inspectLifeBinding'){
+    if(!data||typeof data!=='object'||Array.isArray(data))throw unavailable()
+    const row=/** @type {Record<string,unknown>} */(data)
+    /** @param {string} keys @returns {boolean} */
+    const shape=keys=>exact(row,keys)
+    const simple=shape('bindingRevision,moduleId,source,status')
+    const selected=shape('bindingRevision,grantRevision,moduleId,read,remember,role,share,source,status')
+    if((!simple&&!selected)||row.moduleId!==command.moduleId
+      ||typeof row.source!=='string'||!['none','global','module'].includes(row.source)
+      ||typeof row.bindingRevision!=='number'||!Number.isSafeInteger(row.bindingRevision)||row.bindingRevision<0
+      ||(row.source!=='none'&&row.bindingRevision===0)
+      ||(row.source==='none'&&row.status!=='unselected'))throw unavailable()
+    const base={moduleId:command.moduleId,bindingRevision:row.bindingRevision,source:row.source,status:row.status}
+    if(simple){
+      if(row.status!=='unselected'&&row.status!=='unavailable')throw unavailable()
+      return base
+    }
+    if(row.status!=='ready'&&row.status!=='permission-required')throw unavailable()
+    if(!exact(row.role,'instanceId,name,worldId')||!validCardId(row.role.worldId)||!validCardId(row.role.instanceId)
+      ||!bounded(row.role.name,256)||/[\u0000\ud800-\udfff]/u.test(row.role.name)
+      ||typeof row.read!=='boolean'||typeof row.remember!=='boolean'||typeof row.share!=='boolean'
+      ||typeof row.grantRevision!=='number'||!Number.isSafeInteger(row.grantRevision)||row.grantRevision<0
+      ||(row.read!==(row.status==='ready'))||(!row.grantRevision&&(row.read||row.remember||row.share)))throw unavailable()
+    return {...base,role:{worldId:row.role.worldId,instanceId:row.role.instanceId,name:row.role.name},
+      read:row.read,remember:row.remember,share:row.share,grantRevision:row.grantRevision}
+  }
   if(command.type==='inspectMessageRevision'||command.type==='reviseMessage'||command.type==='deleteMessage'){
     const inspect=command.type==='inspectMessageRevision'
     if(!exact(data,inspect?'content,conversationId,deleted,messageId,revision,worldId':'conversationId,deleted,messageId,revision,worldId')

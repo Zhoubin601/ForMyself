@@ -1998,6 +1998,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
         char[] password="Synthetic-P7-ordinary-stage-4681".toCharArray();
         KanataP7NativeLifeGrantRehearsal.Receipt result;String unchanged;
+        var inspected=new java.util.LinkedHashMap<String,java.util.Map<?,?>>();
         try{
             if(!cold&&!revoke){
                 try(var denied=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
@@ -2033,6 +2034,34 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                     assertEquals(digest,KanataP7NativeLifeGrantRehearsal.unchangedDigest(db,request,participants));
                     guard.check();return true;
                 });
+                // Exercise the same real read-only native command used by the
+                // visible UI. Independently compare to the known fixture
+                // selections, including inheritance and an explicit null.
+                String inspectionHash=KanataDurableTxControl.sha256FileHex(file);
+                for(String module:java.util.List.of("home","mood","reports","todo")){
+                    var command=KanataP7NativeChatCommand.parse(java.util.Map.of("type","inspectLifeBinding","moduleId",module));
+                    var answer=(java.util.Map<?,?>)session.execute(command);
+                    assertEquals("OK",answer.get("state"));
+                    var projection=(java.util.Map<?,?>)answer.get("data");
+                    assertEquals(module,projection.get("moduleId"));
+                    assertEquals(result.roleRevision(),((Number)projection.get("bindingRevision")).longValue());
+                    assertEquals("home".equals(module)?"global":"module",projection.get("source"));
+                    if("reports".equals(module)){
+                        assertEquals("unselected",projection.get("status"));assertFalse(projection.containsKey("role"));
+                    }else{
+                        var actor=(java.util.Map<?,?>)projection.get("role");assertNotNull(actor);
+                        assertEquals("mood".equals(module)?participants.otherWorld():world,actor.get("worldId"));
+                        assertEquals("mood".equals(module)?participants.otherActor():"todo".equals(module)?participants.b():participants.a(),actor.get("instanceId"));
+                        assertTrue(java.util.Set.of("ready","permission-required").contains(projection.get("status")));
+                        if("todo".equals(module)){
+                            assertEquals("ready",projection.get("status"));assertEquals(true,projection.get("read"));
+                            assertEquals(true,projection.get("remember"));assertEquals(true,projection.get("share"));
+                        }
+                        assertEquals(java.util.Set.of("bindingRevision","grantRevision","moduleId","read","remember","role","share","source","status"),projection.keySet());
+                    }
+                    inspected.put(module,projection);
+                }
+                assertEquals(inspectionHash,KanataDurableTxControl.sha256FileHex(file));
                 if(cold||revoke){
                     assertEquals(args.getString("p7LifeGrantId"),result.grantId());
                     assertEquals(Long.parseLong(args.getString("p7LifeRoleRevision")),result.roleRevision());
@@ -2040,7 +2069,36 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 }
             }
         }finally{java.util.Arrays.fill(password,'\0');}
+        String beforeUi=KanataDurableTxControl.sha256FileHex(file);
+        if(cold){
+            // A distinct authenticated WebView session in this already-cold
+            // process proves the actual UI/Capacitor command and exact role
+            // selection, not only an instrumentation-private reader.
+            try(var ui=ActivityScenario.launch(MainActivity.class)){
+                waitDom(ui,control("p7-native-chat-unlock"));
+                assertEquals("false",eval(ui,"Boolean("+control("p7-native-life-binding")+")"));
+                clickControl(ui,"p7-native-chat-unlock");enterDialog("Synthetic-P7-ordinary-stage-4681");
+                waitDom(ui,control("p7-native-life-inspect")+"&&!"+control("p7-native-life-inspect")+".disabled");
+                for(var expected:inspected.entrySet()){
+                    String field=control("p7-native-life-module"),proof=control("p7-native-life-binding");
+                    eval(ui,"(function(){let e="+field+";e.value="+JSONObject.quote(expected.getKey())+
+                        ";e.dispatchEvent(new Event('change',{bubbles:true}));})()");
+                    clickControl(ui,"p7-native-life-inspect");
+                    var data=expected.getValue();
+                    waitDom(ui,proof+"&&"+proof+".dataset.status==="+JSONObject.quote((String)data.get("status"))+
+                        "&&"+proof+".dataset.source==="+JSONObject.quote((String)data.get("source"))+
+                        "&&"+proof+".dataset.revision==="+JSONObject.quote(String.valueOf(data.get("bindingRevision"))));
+                    if(data.containsKey("role")){
+                        var role=(java.util.Map<?,?>)data.get("role");
+                        assertEquals("true",eval(ui,proof+".dataset.world==="+JSONObject.quote((String)role.get("worldId"))+
+                            "&&"+proof+".dataset.instance==="+JSONObject.quote((String)role.get("instanceId"))));
+                    }else assertEquals("true",eval(ui,"!"+proof+".hasAttribute('data-world')&&!"+proof+".hasAttribute('data-instance')"));
+                }
+                clickControl(ui,"p7-native-chat-lock");waitDom(ui,"!"+control("p7-native-life-binding"));
+            }
+        }
         String after=KanataDurableTxControl.sha256FileHex(file);
+        assertEquals(beforeUi,after);
         if(cold)assertEquals(hash,after);else assertNotEquals(hash,after);
         assertEquals(before.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
         var marker=new android.os.Bundle();
@@ -2050,6 +2108,8 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryLifeCopy",copy==null?"none":copy);marker.putString("ordinaryLifeGrantId",result.grantId());
         marker.putString("ordinaryLifeGrantRevision",String.valueOf(result.grantRevision()));
         marker.putString("ordinaryLifeRoleRevision",String.valueOf(result.roleRevision()));marker.putString("ordinaryLifeUnchanged",unchanged);
+        marker.putString("ordinaryLifeNativeInspection","true");
+        marker.putString("ordinaryLifeActualUi",String.valueOf(cold));
         marker.putString("ordinaryLifeExactBindingsAndRevocation","true");instr.sendStatus(0,marker);
     }
 

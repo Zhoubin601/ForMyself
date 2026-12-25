@@ -2178,6 +2178,7 @@ test('P7 role-bound SQLite daily reminder uses exact current grant and a fixed s
   let calls=0,reads=0
   const auth={sessionRevision:1,isLocked:false}
   const candidate={withDomains:async(opts,fn)=>{opts.assertOwner?.();return fn(domains)},isAvailable:()=>true}
+  domains.characters.promptActor=async()=>{throw Error('full actor projection forbidden for reminder')}
   const companion=createKanataSqliteLifeCompanion({candidate,auth,readers:{mood:async()=>{reads++;throw Error('life records must not be read')}},
     completion:async options=>{
       calls++;assert.equal(options.messages.length,2);assert.equal(options.maxTokens,16)
@@ -2217,4 +2218,38 @@ test('P7 role-bound SQLite daily reminder uses exact current grant and a fixed s
   await domains.roleBindings.set('mood',{worldId,instanceId},r2.revision)
   await assert.rejects(companion.request('mood','普通提醒',{mode:'reminder-generate',expectedFingerprint:newProbe.bindingFingerprint}),/LIFE_PERMISSION_REVISED/)
   assert.equal(calls,1)
+})
+
+test('bounded life role projection distinguishes global inheritance, explicit null, cross-world and revoked grant',async t=>{
+  const {db,scope,domains,other,state}=await setup(t)
+  const {lifeBindingProjectionSql}=await import('../src/features/chat/storage/sqlite/kanataLifeBindingProjection.js')
+  const set=async(module,role)=>domains.roleBindings.set(module,role,(await domains.roleBindings.read()).revision)
+  const source={worldId:scope.worldId,instanceId:scope.instanceId},target={worldId:other.worldId,instanceId:other.id}
+  const grant=async(module,role,flags)=>domains.autonomy.setGrant(role.worldId,role.instanceId,module,
+    (await domains.autonomy.getGrant(role.worldId,role.instanceId,module))?.revision??null,flags)
+  await set('global',source);await set('home','inherit');await set('mood',target);await set('reports',null)
+  await grant('home',source,{read:false,remember:true,share:true})
+  await grant('mood',target,{read:true,remember:false,share:false})
+  const inherited=await domains.roleBindings.readLifeProjection('home')
+  assert.equal(inherited.status,'permission-required');assert.equal(inherited.source,'global')
+  assert.deepEqual([inherited.role.worldId,inherited.role.instanceId],[source.worldId,source.instanceId])
+  assert.equal(inherited.remember,true);assert(!Object.hasOwn(inherited,'speechStyle'))
+  const deniedRaw=db.prepare(lifeBindingProjectionSql).get('home','home')
+  assert.equal(deniedRaw.speech_style,null);assert.equal(deniedRaw.conversation_id,null)
+  const none=await domains.roleBindings.readLifeProjection('reports')
+  assert.deepEqual(none,{moduleId:'reports',source:'module',bindingRevision:(await domains.roleBindings.read()).revision,status:'unselected'})
+  db.prepare("UPDATE character_instances SET overrides_json=json_set(overrides_json,'$.speechStyle',?,'$.summary',?) WHERE world_id=? AND id=?").run('🙂'.repeat(700),'never-transfer-'+('x'.repeat(200000)),target.worldId,target.instanceId)
+  state.queries.length=0
+  const ready=await domains.roleBindings.readLifeProjection('mood')
+  assert.equal(ready.status,'ready');assert.equal(ready.source,'module');assert.equal(ready.role.worldId,target.worldId)
+  assert.equal(ready.role.instanceId,target.instanceId);assert.equal(Array.from(ready.speechStyle).length,500)
+  assert.equal(ready.speechStyle.length,1000)
+  assert.deepEqual(state.queries,[lifeBindingProjectionSql])
+  assert(!JSON.stringify(ready).includes('never-transfer'))
+  await grant('mood',target,{read:false,remember:true,share:false})
+  assert.equal((await domains.roleBindings.readLifeProjection('mood')).status,'permission-required')
+  assert.equal(db.prepare(lifeBindingProjectionSql).get('mood','mood').speech_style,null)
+  db.prepare('UPDATE role_bindings SET instance_id=? WHERE scope=?').run(source.instanceId,'mood')
+  assert.equal((await domains.roleBindings.readLifeProjection('mood')).status,'unavailable')
+  await assert.rejects(domains.roleBindings.readLifeProjection('global'),/KANATA_BINDING_SCOPE_INVALID/)
 })

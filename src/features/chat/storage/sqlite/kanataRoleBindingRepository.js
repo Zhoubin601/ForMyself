@@ -1,5 +1,6 @@
 // @ts-check
 import { validateId } from '../../domain/kanataValidation.js'
+import { lifeBindingProjectionSql, readLifeBindingProjection } from './kanataLifeBindingProjection.js'
 import { requireSqliteValue as need } from './kanataRepositoryValues.js'
 
 /** @typedef {import('../../domain/kanataTypes').LifeModule} LifeModule */
@@ -16,7 +17,7 @@ const increment = 'UPDATE role_binding_state SET revision=revision+1 WHERE singl
 const put = `INSERT INTO role_bindings(scope,world_id,instance_id) VALUES(?,?,?)
   ON CONFLICT(scope) DO UPDATE SET world_id=excluded.world_id,instance_id=excluded.instance_id`
 const remove = 'DELETE FROM role_bindings WHERE scope=?'
-export const bindingQueries = [state, read, available]
+export const bindingQueries = [state, read, available, lifeBindingProjectionSql]
 export const bindingWrites = [createState, increment, put, remove]
 
 /** @param {Tx} tx */
@@ -38,6 +39,8 @@ async function readBinding(tx) {
 export function createKanataRoleBindingRepository(operation) {
   return {
     read: () => operation.transaction(readBinding),
+    /** @param {LifeModule} moduleId */
+    readLifeProjection: moduleId => operation.transaction(tx=>readLifeBindingProjection(tx,moduleId)),
     /** @param {LifeModule} moduleId */
     resolve: moduleId => operation.transaction(async tx => {
       need(scopes.includes(moduleId), 'KANATA_BINDING_SCOPE_INVALID')

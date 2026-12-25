@@ -263,3 +263,46 @@ it.each(['REHEARSAL_REPEAT_RESTORED_READY','REHEARSAL_READY'])('group %s uses or
     expect(external).not.toHaveBeenCalled()
   }finally{view.unmount();vi.unstubAllGlobals()}
 })
+
+describe('native read-only life binding UI',()=>{
+  it('displays the exact module and grant flags, then removes all proof on lock',async()=>{
+    mocked.chat.execute.mockImplementation(async({command})=>{
+      if(command.type==='listWorlds')return {state:'OK',data:{entries:[]}}
+      if(command.type==='inspectLifeBinding')return {state:'OK',data:{moduleId:command.moduleId,source:'module',bindingRevision:9,status:'permission-required',
+        role:{worldId:'different-world',instanceId:'different-actor',name:'跨世界选定角色'},read:false,remember:true,share:true,grantRevision:2}}
+      throw Error('unexpected command')
+    })
+    const view=mount(NativeView)
+    try{
+      await flushPromises();await view.get(button('chat-unlock')).trigger('click');await flushPromises()
+      await view.get(button('life-module')).setValue('todo')
+      await view.get(button('life-inspect')).trigger('click');await flushPromises()
+      const proof=view.get(button('life-binding'))
+      expect(proof.attributes('data-world')).toBe('different-world')
+      expect(proof.attributes('data-instance')).toBe('different-actor')
+      expect(proof.text()).toContain('跨世界选定角色')
+      expect(proof.text()).toContain('读取拒绝')
+      expect(proof.text()).toContain('记忆允许')
+      expect(calls('inspectLifeBinding')).toEqual([{type:'inspectLifeBinding',moduleId:'todo'}])
+      await view.get(button('life-module')).setValue('reports')
+      expect(view.find(button('life-binding')).exists()).toBe(false)
+      await view.get(button('life-inspect')).trigger('click');await flushPromises()
+      expect(view.find(button('life-binding')).exists()).toBe(true)
+      await view.get(button('chat-lock')).trigger('click');await flushPromises()
+      expect(view.find(button('life-binding')).exists()).toBe(false)
+    }finally{view.unmount()}
+  })
+  it('a late observation cannot repopulate a retired screen',async()=>{
+    const pending=defer()
+    mocked.chat.execute.mockImplementation(async({command})=>command.type==='listWorlds'?{state:'OK',data:{entries:[]}}:pending.promise)
+    const view=mount(NativeView)
+    try{
+      await flushPromises();await view.get(button('chat-unlock')).trigger('click');await flushPromises()
+      await view.get(button('life-inspect')).trigger('click');await flushPromises()
+      event(false);event(true);await flushPromises()
+      pending.resolve({state:'OK',data:{moduleId:'mood',source:'module',bindingRevision:3,status:'unselected'}})
+      await flushPromises()
+      expect(view.find(button('life-binding')).exists()).toBe(false)
+    }finally{view.unmount()}
+  })
+})

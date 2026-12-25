@@ -55,6 +55,16 @@ const cards=shallowRef([])
 const cardCursor=ref(null)
 const selectedCard=shallowRef(null)
 function clearCardPicker(){cardPicker.value=false;cards.value=[];cardCursor.value=null;selectedCard.value=null}
+const lifeModule=ref('mood')
+const lifeBinding=shallowRef(null)
+const lifeModules=Object.freeze([
+  ['home','首页'],['mood','心情'],['weight','体重'],['savings','省钱'],
+  ['schedule','日程'],['todo','待办'],['reports','报告']
+])
+const lifeBindingLabel=computed(()=>({
+  unselected:'未选择角色',unavailable:'所选角色或私聊不可用',
+  'permission-required':'角色已选择，尚无读取授权',ready:'角色与读取授权已验证',
+})[lifeBinding.value?.status]||'')
 const groupPicker=ref(false)
 const groupTitle=ref('')
 const actors=shallowRef([])
@@ -112,6 +122,8 @@ function clearData() {
   clearMessageEdit()
   clearCardPicker()
   clearGroupPicker()
+  lifeBinding.value=null
+  lifeModule.value='mood'
   reviewed.value = false
 }
 
@@ -354,6 +366,15 @@ async function perform(work) {
   catch {
     if (current()) { lock(); status.value = '会话已失效，请重新认证，不会转用旧存储。' }
   } finally { if (current()) busy.value = false }
+}
+
+async function inspectLifeBinding(){
+  lifeBinding.value=null
+  const moduleId=lifeModule.value
+  return perform(async current=>{
+    const proof=await nativeSession.execute('chat',{type:'inspectLifeBinding',moduleId})
+    if(current()&&lifeModule.value===moduleId)lifeBinding.value=proof
+  })
 }
 
 function startCreateWorld(){
@@ -788,6 +809,20 @@ onBeforeUnmount(() => {
     </template>
     <template v-else>
       <button data-test="p7-native-chat-lock" @click="lock">锁定</button>
+      <section aria-label="生活模块角色绑定验收">
+        <label>生活模块
+          <select v-model="lifeModule" data-test="p7-native-life-module" :disabled="busy" @change="lifeBinding=null">
+            <option v-for="[id,label] in lifeModules" :key="id" :value="id">{{ label }}</option>
+          </select>
+        </label>
+        <button data-test="p7-native-life-inspect" :disabled="busy" @click="inspectLifeBinding">核对角色与权限（只读）</button>
+        <div v-if="lifeBinding" data-test="p7-native-life-binding" :data-status="lifeBinding.status"
+          :data-world="lifeBinding.role?.worldId" :data-instance="lifeBinding.role?.instanceId"
+          :data-source="lifeBinding.source" :data-revision="lifeBinding.bindingRevision">
+          <p>{{ lifeBindingLabel }} · {{ lifeBinding.source==='module'?'模块设置':lifeBinding.source==='global'?'继承全局':'无绑定' }}</p>
+          <p v-if="lifeBinding.role">{{ lifeBinding.role.name }} · 读取{{ lifeBinding.read?'允许':'拒绝' }} · 记忆{{ lifeBinding.remember?'允许':'拒绝' }} · 分享{{ lifeBinding.share?'允许':'拒绝' }}</p>
+        </div>
+      </section>
       <ul aria-label="世界列表">
         <li v-for="entry in worlds" :key="entry.id">
           <button data-test="p7-native-world" :data-id="entry.id" :disabled="busy"

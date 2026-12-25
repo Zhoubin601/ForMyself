@@ -110,21 +110,16 @@ export function createKanataSqliteLifeCompanion({
       if(options.mode){
         /** @param {Domains} domains */
         const readPlan=async domains=>{
-          const bindingRevision=(await domains.roleBindings.read()).revision
-          const resolved=await domains.roleBindings.resolve(moduleId)
-          if(resolved.status!=='ready'||!resolved.binding)return {status:resolved.status}
-          const {worldId,instanceId}=resolved.binding
-          const grant=await domains.autonomy.getGrant(worldId,instanceId,moduleId)
-          if(!grant?.read)return {status:/** @type {const} */('permission-required')}
-          const conversationId=await domains.autonomy.actorPrivateConversation(worldId,instanceId)
-          if(!conversationId)throw fail('LIFE_CONVERSATION_UNAVAILABLE')
-          const world=await domains.worlds.get(worldId)
-          const conv=await domains.conversations.get({worldId,conversationId})
-          const actors=await domains.characters.promptActor(worldId,instanceId,false)
-          const actor=actors.instances.find(i=>i.id===instanceId)
-          if(!world||world.world.archived||!conv||!actor)throw fail('LIFE_CONVERSATION_UNAVAILABLE')
-          if((await domains.roleBindings.read()).revision!==bindingRevision)throw fail('LIFE_PERMISSION_REVISED')
-          return {status:/** @type {const} */('ready'),worldId,instanceId,conversationId,plan:makeRoleReminderPlan(moduleId,resolved.binding,grant,actor,resolveKanataCharacter(actors,instanceId),conv,world.identity.id,bindingRevision)}
+          const binding=await domains.roleBindings.readLifeProjection(moduleId)
+          if(binding.status!=='ready')return {status:binding.status}
+          const {worldId,instanceId}=binding.role
+          const plan=makeRoleReminderPlan(moduleId,{worldId,instanceId},
+            {id:binding.grantId,revision:binding.grantRevision,worldId,instanceId,moduleId,read:true},
+            {id:instanceId,worldId,revision:binding.actorRevision,cardVersionId:binding.cardVersionId},
+            {speechStyle:binding.speechStyle},
+            {id:binding.conversationId,worldId,type:'private',participantIds:[binding.identityId,instanceId],revision:binding.conversationRevision},
+            binding.identityId,binding.bindingRevision)
+          return {status:/** @type {const} */('ready'),worldId,instanceId,conversationId:binding.conversationId,plan}
         }
         const pre=await candidate.withDomains({assertOwner:assert},readPlan)
         assert()

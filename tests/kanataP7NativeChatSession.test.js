@@ -500,3 +500,37 @@ test('signed message revision transport requires exact scope and CAS; ambiguous 
   await assert.rejects(adapter.execute('chat',remove),/UNAVAILABLE/)
   assert.deepEqual(seen,[inspect,edit,remove])
 })
+
+test('native life binding inspection uses only the module and never trusts a caller-supplied scope',async()=>{
+  const command={type:'inspectLifeBinding',moduleId:'mood'}
+  const seen=[]
+  const ready={moduleId:'mood',source:'module',bindingRevision:12,status:'ready',
+    role:{worldId:'other-world',instanceId:'other-actor',name:'角色'},read:true,remember:false,share:false,grantRevision:3}
+  const adapter=createKanataP7NativeChatSession({adopt:async()=>live(),execute:async({command})=>{seen.push(command);return ok(ready)}})
+  adapter.resume();assert.equal(await adapter.adopt('chat'),true)
+  for(const malformed of [{...command,worldId:'injected'},{...command,instanceId:'injected'},{...command,moduleId:'global'},
+    {...command,moduleId:'query'},{...command,password:'forged'}, {...command,moduleId:['mood']}])
+    await assert.rejects(adapter.execute('chat',malformed),/UNAVAILABLE/)
+  assert.equal(seen.length,0)
+  assert.deepEqual(await adapter.execute('chat',command),ready)
+  assert.deepEqual(seen,[command])
+})
+
+test('native life binding response accepts explicit none and revoked read but not unsafe or cross-module data',async()=>{
+  const command={type:'inspectLifeBinding',moduleId:'mood'}
+  const ready={moduleId:'mood',source:'module',bindingRevision:12,status:'ready',
+    role:{worldId:'w',instanceId:'i',name:'角色'},read:true,remember:false,share:false,grantRevision:3}
+  for(const response of [{...ready,moduleId:'weight'},{...ready,source:'none'}, {...ready,speechStyle:'hidden'},
+    {...ready,role:{...ready.role,rawCard:'hidden'}},{...ready,grantRevision:0},{...ready,read:false},
+    {...ready,source:{toString:()=> 'module'}},{...ready,role:{...ready.role,name:'\u0000私密'}}]){
+    const adapter=createKanataP7NativeChatSession({adopt:async()=>live(),execute:async()=>ok(response)})
+    adapter.resume();assert(await adapter.adopt('chat'))
+    await assert.rejects(adapter.execute('chat',command),/UNAVAILABLE/)
+    await assert.rejects(adapter.execute('chat',command),/UNAVAILABLE/)
+  }
+  for(const result of [{moduleId:'mood',source:'module',bindingRevision:2,status:'unselected'},
+    {...ready,status:'permission-required',read:false,remember:true,share:true}]){
+    const adapter=createKanataP7NativeChatSession({adopt:async()=>live(),execute:async()=>ok(result)})
+    adapter.resume();assert(await adapter.adopt('chat'));assert.deepEqual(await adapter.execute('chat',command),result)
+  }
+})

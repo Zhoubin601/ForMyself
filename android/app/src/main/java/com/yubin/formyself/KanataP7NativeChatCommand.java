@@ -9,7 +9,7 @@ import java.util.Map;
  * This class does not register an entry point or execute SQL.
  */
 final class KanataP7NativeChatCommand {
-    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, COMMIT_FULL_REPLY, PREPARE_GROUP_REPLY, RECORD_GROUP_REPLY_ATTEMPT, COMMIT_GROUP_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD, LIST_CARDS, ATTACH_CARD, LIST_ACTORS, CREATE_GROUP, INSPECT_CONVERSATION_KIND, INSPECT_MESSAGE_REVISION, REVISE_MESSAGE, DELETE_MESSAGE }
+    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, COMMIT_FULL_REPLY, PREPARE_GROUP_REPLY, RECORD_GROUP_REPLY_ATTEMPT, COMMIT_GROUP_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD, LIST_CARDS, ATTACH_CARD, LIST_ACTORS, CREATE_GROUP, INSPECT_CONVERSATION_KIND, INSPECT_MESSAGE_REVISION, REVISE_MESSAGE, DELETE_MESSAGE, INSPECT_LIFE_BINDING }
 
     record Request(Kind kind, String worldId, String conversationId, String text, String cursor, String payload, long expectedRevision) {
         Request(Kind kind,String worldId,String conversationId,String text,String cursor,String payload){
@@ -32,6 +32,10 @@ final class KanataP7NativeChatCommand {
     static Request parse(Map<?, ?> input) {
         if (input == null) throw invalid();
         Object type = input.get("type");
+        if("inspectLifeBinding".equals(type)){
+            if(!input.keySet().equals(java.util.Set.of("type","moduleId"))||!isLifeModule(input.get("moduleId")))throw invalid();
+            return new Request(Kind.INSPECT_LIFE_BINDING,null,null,(String)input.get("moduleId"));
+        }
         if("inspectMessageRevision".equals(type)||"reviseMessage".equals(type)||"deleteMessage".equals(type)){
             boolean inspect="inspectMessageRevision".equals(type), deleted="deleteMessage".equals(type);
             var keys=new java.util.HashSet<>(java.util.Set.of("type","worldId","conversationId","messageId"));
@@ -160,6 +164,9 @@ final class KanataP7NativeChatCommand {
         if(ids.size()<2||ids.size()>50||new java.util.HashSet<>(ids).size()!=ids.size())throw invalid();
         for(String id:ids)cardId(id);
         return java.util.List.copyOf(ids);
+    }
+    static boolean isLifeModule(Object module){
+        return module instanceof String s&&java.util.Set.of("home","mood","weight","savings","schedule","todo","reports").contains(s);
     }
     private static String cardId(Object value){
         String id=requireText(value,200);

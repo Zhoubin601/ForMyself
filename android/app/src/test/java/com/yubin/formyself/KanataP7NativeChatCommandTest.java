@@ -79,6 +79,19 @@ public final class KanataP7NativeChatCommandTest {
         assertEquals("P7NativeChatRequest[COMMIT_FULL_REPLY]",commit.toString());
     }
 
+    @Test public void lifeBindingProjectionIsReadOnlyAndHasNoCallerScope(){
+        for(String module:java.util.List.of("home","mood","weight","savings","schedule","todo","reports")){
+            var request=KanataP7NativeChatCommand.parse(Map.of("type","inspectLifeBinding","moduleId",module));
+            assertEquals(KanataP7NativeChatCommand.Kind.INSPECT_LIFE_BINDING,request.kind());
+            assertEquals(module,request.text());assertNull(request.worldId());assertNull(request.conversationId());
+            assertFalse(KanataP7NativeChatCommand.isWriting(request));
+        }
+        assertInvalid(Map.of("type","inspectLifeBinding","moduleId","global"));
+        assertInvalid(Map.of("type","inspectLifeBinding","moduleId","mood","worldId","w"));
+        assertInvalid(Map.of("type","inspectLifeBinding","moduleId","mood","password","secret"));
+        assertInvalid(Map.of("type","inspectLifeBinding","moduleId",42));
+    }
+
     private static void assertInvalid(Map<?, ?> input) {
         assertEquals("P7_NATIVE_CHAT_COMMAND_INVALID", assertThrows(IllegalArgumentException.class,
                 () -> KanataP7NativeChatCommand.parse(input)).getMessage());

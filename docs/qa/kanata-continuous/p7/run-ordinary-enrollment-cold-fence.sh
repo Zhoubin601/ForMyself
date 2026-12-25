@@ -791,6 +791,8 @@ for scenario in "${fresh_scenarios[@]}"; do
                 grep -Fxq "INSTRUMENTATION_STATUS: ordinaryLifeCold=$life_cold" "$log"
                 grep -Fxq "INSTRUMENTATION_STATUS: ordinaryLifeRevoke=$life_revoke" "$log"
                 grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryLifeExactBindingsAndRevocation=true' "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryLifeNativeInspection=true' "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryLifeActualUi=$life_cold" "$log"
                 if [[ "$life_revoke" == true ]]; then
                     [[ "$obs_copy" =~ ^life-grant-[0-9a-f-]{36}-[0-9]+$ ]]
                     if [[ "$life_cold" == false ]]; then [[ "$obs_grant_rev" -eq $((life_grant_rev+2)) ]]; else [[ "$obs_copy" == "$life_copy" ]]; fi
