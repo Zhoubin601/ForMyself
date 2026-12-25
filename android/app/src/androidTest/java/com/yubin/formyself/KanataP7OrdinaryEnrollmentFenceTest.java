@@ -1976,6 +1976,85 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         return null;
     }
 
+    // Separate disposable lane: activate an empty authenticated database
+    // without the usual fake QA world, then initialize only upon a new
+    // explicit native confirmation in an independent process.
+    @Test public void ordinaryActivateEmptyForPreset() throws Exception {
+        var context=requireDisposableOrdinaryContext();
+        int prior=Integer.parseInt(InstrumentationRegistry.getArguments().getString("p7PriorFixturePid"));
+        assertNotEquals(prior,Process.myPid());
+        var root=KanataDurableTxControl.defaultControlRoot(context).getCanonicalFile();
+        var keys=KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        var before=KanataDurableTxControl.probe(context,root,keys,KanataDurableTxControl.FaultInjector.NONE);
+        assertEquals("P7_ORDINARY_WRITER_PREPARED_VETO",before.reasonCode);
+        var reg=before.headRecord.previousGeneration;
+        KanataP7FirstGenerationStage.verifySealedMaterial(root,reg);
+        var file=KanataDurableTxControl.generationDbFile(root,reg.generationId);
+        String original=KanataDurableTxControl.sha256FileHex(file);
+        try(var ui=androidx.test.core.app.ActivityScenario.launch(MainActivity.class)){
+            long[] epochs=closeBothOrdinaryWriters();
+            var action=KanataDurableTxControl.OrdinaryActiveRehearsalAction.ACTIVATE_EMPTY;
+            assertNull(nativeActive(ui,epochs,"wrong-fixture-password",action,null,null));
+            assertEquals(original,KanataDurableTxControl.sha256FileHex(file));
+            assertEquals(Boolean.TRUE,nativeActive(ui,epochs,CANDIDATE_PASSWORD,action,null,null));
+            assertNull(nativeActive(ui,epochs,CANDIDATE_PASSWORD,action,null,null));
+        }
+        var after=KanataDurableTxControl.probe(context,root,keys,KanataDurableTxControl.FaultInjector.NONE);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",after.reasonCode);
+        assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        reportPhase("ordinaryPresetEmptyPid");
+    }
+
+    @Test public void ordinaryDefaultPresetNativeSeed() throws Exception {
+        var context=requireDisposableOrdinaryContext();
+        int prior=Integer.parseInt(InstrumentationRegistry.getArguments().getString("p7PriorFixturePid"));
+        assertNotEquals(prior,Process.myPid());
+        var root=KanataDurableTxControl.defaultControlRoot(context).getCanonicalFile();
+        var keys=KanataDurableTxControl.AndroidKeyStoreBackend.INSTANCE;
+        var before=KanataDurableTxControl.probe(context,root,keys,KanataDurableTxControl.FaultInjector.NONE);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        var asset=InstrumentationRegistry.getInstrumentation().getContext();
+        String original=KanataDurableTxControl.sha256FileHex(file);
+        KanataP7DefaultPresetRehearsal.Receipt receipt;
+        try(var ui=androidx.test.core.app.ActivityScenario.launch(MainActivity.class)){
+            long[] epochs=closeBothOrdinaryWriters();
+            // Verify the actual pinned cold DB is still empty before asking.
+            char[] borrowed=CANDIDATE_PASSWORD.toCharArray();
+            try(var worker=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,asset,borrowed,epochs[0],epochs[1],()->true)){
+                assertNotNull(worker);
+                assertEquals(Boolean.TRUE,worker.backup((db,guard)->{
+                    KanataP7DefaultPresetRehearsal.requireEmpty(db,before.headRecord.previousGeneration.datasetIdentity,guard);
+                    return Boolean.TRUE;
+                }));
+            }finally{java.util.Arrays.fill(borrowed,'\0');}
+            var action=KanataDurableTxControl.OrdinaryActiveRehearsalAction.SEED_DEFAULT_PRESET;
+            assertNull(nativeActive(ui,epochs,null,action,null,null)); // actual native cancel
+            assertEquals(original,KanataDurableTxControl.sha256FileHex(file));
+            assertNull(nativeActive(ui,epochs,"wrong-fixture-password",action,null,null));
+            assertEquals(original,KanataDurableTxControl.sha256FileHex(file));
+            var result=nativeActive(ui,epochs,CANDIDATE_PASSWORD,action,null,null);
+            assertTrue(result instanceof KanataP7DefaultPresetRehearsal.Receipt);
+            receipt=(KanataP7DefaultPresetRehearsal.Receipt)result;
+            String seeded=KanataDurableTxControl.sha256FileHex(file);
+            assertNotEquals(original,seeded);
+            // Reconfirmation must not duplicate or overwrite the preset.
+            assertNull(nativeActive(ui,epochs,CANDIDATE_PASSWORD,action,null,null));
+            assertEquals(seeded,KanataDurableTxControl.sha256FileHex(file));
+        }
+        var after=KanataDurableTxControl.probe(context,root,keys,KanataDurableTxControl.FaultInjector.NONE);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",after.reasonCode);
+        assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var marker=new Bundle();
+        marker.putString("ordinaryPresetSeedPid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryPresetSeedDigest",receipt.digest());
+        marker.putString("ordinaryPresetSeedWorld",receipt.worldId());
+        marker.putString("ordinaryPresetDb",KanataDurableTxControl.sha256FileHex(file));
+        InstrumentationRegistry.getInstrumentation().sendStatus(0,marker);
+    }
+
     @Test public void ordinaryWriterPreparationFourthProcessRefusalAndReadback() throws Exception {
         var context = requireDisposableOrdinaryContext();
         int prior = Integer.parseInt(InstrumentationRegistry.getArguments().getString("p7PriorFixturePid"));
@@ -2148,7 +2227,9 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
                 };
                 callback.set(observer);
                 activity.getApplication().registerActivityLifecycleCallbacks(observer);
-                var dialog = KanataNativePasswordDialog.show(activity, "验证本地写入", borrowed -> {
+                String title=action==KanataDurableTxControl.OrdinaryActiveRehearsalAction.SEED_DEFAULT_PRESET
+                        ? "确认初始化阿拜多斯五人预设（隔离演练）" : "验证本地写入";
+                var dialog = KanataNativePasswordDialog.show(activity, title, borrowed -> {
                     char[] own = borrowed.clone();
                     try {
                         worker.execute(() -> {
@@ -2167,8 +2248,11 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
                 }, () -> result.complete(null));
                 var field = findNativeField(dialog.getWindow().getDecorView());
                 assertNotNull(field);
-                field.setText(password);
-                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+                if(password==null)dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick();
+                else {
+                    field.setText(password);
+                    dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+                }
             });
             return result.get(60, java.util.concurrent.TimeUnit.SECONDS);
         } finally {

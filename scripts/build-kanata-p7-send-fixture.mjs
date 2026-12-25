@@ -4,6 +4,8 @@ import { resolve, join } from 'node:path'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { kanataSqliteFixture, kanataFixtureCommands } from '../tests/helpers/kanataSqliteFixture.js'
 
+import { buildPresetSeedPlan } from './build-kanata-p7-preset-fixture.mjs'
+
 import { growthSeedSql } from '../docs/qa/kanata-sqlite-m4/fixture.mjs'
 
 export function createP7SendFixture() {
@@ -45,6 +47,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (!output) throw new Error('Test APK asset directory required')
   await mkdir(output, { recursive: true })
   await writeFile(join(output, 'kanata-p7-send-fixture.json'), JSON.stringify(createP7SendFixture()) + '\n', 'utf8')
+  await writeFile(join(output, 'kanata-p7-default-preset-v1.json'), JSON.stringify(buildPresetSeedPlan()) + '\n', 'utf8')
   // Only the fixed synthetic ciphertext, never its metadata or fixture credentials.
   const kpb1 = await readFile(new URL('../docs/qa/kanata-sqlite-m6/portable/node_interop_populated.kpb1', import.meta.url))
   if (kpb1.length !== 4292 || createHash('sha256').update(kpb1).digest('hex') !==

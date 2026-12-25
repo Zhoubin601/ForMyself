@@ -94,10 +94,13 @@ if (kanataP7Synthetic.get() || kanataOrdinaryEnrollmentRehearsal.get()) {
     tasks.register('generateKanataP7SendFixture', Exec) {
         workingDir kanataRepository
         inputs.files new File(kanataRepository, 'scripts/build-kanata-p7-send-fixture.mjs'),
+            new File(kanataRepository, 'scripts/build-kanata-p7-preset-fixture.mjs'),
+            new File(kanataRepository, 'scripts/kanata-p7-legacy-migration-catalog.mjs'),
             new File(kanataRepository, 'docs/qa/kanata-sqlite-m4/fixture.mjs'),
             new File(kanataRepository, 'tests/helpers/kanataSqliteFixture.js'),
             new File(kanataRepository, 'docs/qa/kanata-sqlite-m6/portable/node_interop_populated.kpb1')
         inputs.dir new File(kanataRepository, 'src/features/chat')
+        inputs.dir new File(kanataRepository, 'src/shared/crypto')
         outputs.dir kanataP7SendFixtureAssets
         commandLine 'node', 'scripts/build-kanata-p7-send-fixture.mjs', kanataP7SendFixtureAssets.get().asFile.absolutePath
     }

@@ -704,3 +704,9 @@ historyForSpeaker保留单页≤50条的固定提示词标量投影，长正文/
 revise/setStatus返回KanataMessageWriteReceipt（仅id/revision）。事务内以单槽TEMP暂存精确旧快照，实体CAS后插入审计并删除本次暂存，保持既有next_revision约束和删除脱敏；根消息及派生回复均不读取完整来源/扩展。失败由原BEGIN IMMEDIATE回滚，未知遗留stage不自动清理。输入幂等比较在SQLite JSON树内保留数组顺序/类型/缺失字段、忽略对象键顺序；没有新永久Schema。contracts、实际类型和strict正负例同步；主机/Android命令及真实结论见唯一清单G4与当前QA，未据内部切片提升M4。
 
 定向命令为`node --test tests/kanataSqliteRepository.test.js`（12项）；完整`npm run check`720 Node/406 Vue、strict正负及build通过。既有Windows白名单runner增加`-Mode message-bounded`及`-Mode workspace`选择器，并检查SystemUI和真实Activity RESUMED；新命令等待实际前台及可点击UI，不重试/吞掉旧会话失败。API34/SQLCipher4.17.0同APK/catalog的1k/10k、回滚/强停/冷开、宽来源回复、事件四路径、工作区和基础综合均有实际证据，普通APK实际DEX=false/legacy。失败与范围复用写入唯一清单G4及message-bounded-fingerprints.json，不代表G4/M4最终PASS；旧任务DTO、长正文与全生命周期仍待继续。
+
+### 2026-12-26 P7 签名普通包五人预设独立验证入口（不放行）
+
+- 新增仅隔离 API34 普通签名 instrumentation 的明确空库激活、单独原生确认初始化及冷读回路径；不注册新的 Web 命令、生产路由或 provider，不清理旧资料。激活空库前、原生事务开始和提交前核验既有 owner/HEAD/原生会话与 writer fence；任一业务表已存在记录即拒绝，包括仅有角色绑定状态、迁移记录等，不按空世界数推断空库。空库与 seed 是独立认证动作，取消/错密码保持原标记与数据库，重复确认不重建。
+- 构建时由 [既有纯预设](src/features/chat/domain/presetCore.js) 和 [M5 行映射](src/features/chat/storage/sqlite/kanataDataMigrationRows.js) 生成 test APK 内的固定行计划，唯一预设 id/version 与初始化键不变。原生从已认证目标读取 owner，并绑定原生时间与时区，按确定性规则派生身份及五条教师关系的 ID；固定表/列清单，禁止 renderer 提供计划、SQL、owner 或 ID。保留 metadata 和 001–005 Schema；单一 SQLite 事务 83 条业务插入 + 实体现有触发器派生，不使用全量迁移 journal 或重写 legacy。真实数据库核验精确行、FK、实体注册、成员、五私聊/一群聊、13 条世界书、25 条有向关系、自治/主动/通知关闭及零历史/任务/授权/用量。可见性与源文本沿既有预设，不引入官方图像或公开分发授权。
+- 主机定向：`node --test tests/kanataP7DefaultPresetSeed.test.js`；隔离 Android 新独立 `preset-seed` suite，走 [普通签名验收工作流](.github/workflows/p7-android-ordinary-enrollment-fence.yml)，由已经发布的首次建库凭据、三独立 PID、原生确认和真实 UI 目录读回提供证据。CI 未实际完成前为待验，不替代 P7 的正式生产认证、正式发布、代表性真机或资源参数验收。

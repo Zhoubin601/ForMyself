@@ -7490,7 +7490,7 @@ public final class KanataDurableTxControl {
         return true;
     }
 
-    enum OrdinaryActiveRehearsalAction { ACTIVATE_AND_SEED, WRITE_TURN, READ_CONVERSATION, NATIVE_COMMAND }
+    enum OrdinaryActiveRehearsalAction { ACTIVATE_AND_SEED, ACTIVATE_EMPTY, SEED_DEFAULT_PRESET, WRITE_TURN, READ_CONVERSATION, NATIVE_COMMAND }
 
     private static OrdinaryResumeClaim observeOrdinaryActiveLocked(Context context, File root,
             StableControlLock lock, long sqliteEpoch, long writerEpoch, boolean activate,
@@ -7514,11 +7514,14 @@ public final class KanataDurableTxControl {
             OrdinaryActiveRehearsalAction action, KanataP7NativeTurnWrite.Turn turn,
             KanataP7NativeChatCommand.Request read) throws Exception {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
+        if ((action == OrdinaryActiveRehearsalAction.ACTIVATE_EMPTY || action == OrdinaryActiveRehearsalAction.SEED_DEFAULT_PRESET)
+                && !BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL) return null;
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
                 || foreground == null || !foreground.getAsBoolean() || action == null
                 || action == OrdinaryActiveRehearsalAction.NATIVE_COMMAND
                 || password == null || password.length < 4 || password.length > 1024) return null;
-        boolean activate = action == OrdinaryActiveRehearsalAction.ACTIVATE_AND_SEED;
+        boolean activate = action == OrdinaryActiveRehearsalAction.ACTIVATE_AND_SEED
+                || action == OrdinaryActiveRehearsalAction.ACTIVATE_EMPTY;
         if (action == OrdinaryActiveRehearsalAction.WRITE_TURN) KanataP7NativeTurnWrite.validate(turn);
         else if (turn != null) return null;
         if (action == OrdinaryActiveRehearsalAction.READ_CONVERSATION) {
@@ -7573,7 +7576,8 @@ public final class KanataDurableTxControl {
             RotatedConversationSession.FullReplyWrite fullWriter, KanataP7NativeReplyContextRehearsal.GroupFixtureWrite groupWrite, KanataP7NativeReplyContextRehearsal.GroupRoleWrite groupRole, KanataP7NativeCardImportRehearsal.Request card,
             KanataP7NativeMessageRevisionRehearsal.Request revision, KanataP7NativeSummaryRehearsal.Request summary, KanataP7NativeAutonomyRehearsal.Request autonomy, KanataP7NativeLifeGrantRehearsal.Request lifeGrant, KanataP7NativeActivityRehearsal.Request activity, KanataP7NativeWorldIsolationRehearsal.Request isolation, KanataP7NativeContactRehearsal.Request contact, KanataP7NativeScopedWrite reminder) throws Exception {
         var keys = AndroidKeyStoreBackend.INSTANCE;
-        boolean activate = action == OrdinaryActiveRehearsalAction.ACTIVATE_AND_SEED;
+        boolean activate = action == OrdinaryActiveRehearsalAction.ACTIVATE_AND_SEED
+                || action == OrdinaryActiveRehearsalAction.ACTIVATE_EMPTY;
         if ((exporter != null || replyPlan != null || groupWrite != null || groupRole!=null || card!=null || revision!=null || summary!=null || autonomy!=null || lifeGrant!=null || activity!=null || isolation!=null || contact!=null || reminder!=null)
                 && (action != OrdinaryActiveRehearsalAction.NATIVE_COMMAND || turn != null || read != null
                     || ((exporter==null?0:1)+(replyPlan==null?0:1)+(groupWrite==null?0:1)+(groupRole==null?0:1)+(card==null?0:1)+(revision==null?0:1)+(summary==null?0:1)+(autonomy==null?0:1)+(lifeGrant==null?0:1)+(activity==null?0:1)+(isolation==null?0:1)+(contact==null?0:1)+(reminder==null?0:1)!=1)))
@@ -7589,6 +7593,12 @@ public final class KanataDurableTxControl {
                             | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS,
                     (unused, error) -> {}, null)) {
                 if (!ordinaryActiveDatasetVerified(db, reg.datasetIdentity)) return null;
+                if (action == OrdinaryActiveRehearsalAction.ACTIVATE_EMPTY) {
+                    KanataP7DefaultPresetRehearsal.requireEmpty(db, reg.datasetIdentity, () -> {
+                        if (!claim.same(observeOrdinaryActiveLocked(context, root, lock, sqliteEpoch,
+                                writerEpoch, true, foreground))) throw new IOException("P7_ACTIVE_FENCE_CHANGED");
+                    });
+                }
             }
             if (!claim.same(observeOrdinaryActiveLocked(context, root, lock, sqliteEpoch, writerEpoch,
                     true, foreground))) return null;
@@ -7678,8 +7688,16 @@ public final class KanataDurableTxControl {
                 }
                 db.beginTransactionNonExclusive();
                 try {
-                    if (activate) { seedOrdinaryActiveFixture(db, testAssets, reg.datasetIdentity); result = Boolean.TRUE; }
-                    else {
+                    if (action == OrdinaryActiveRehearsalAction.ACTIVATE_AND_SEED) {
+                        seedOrdinaryActiveFixture(db, testAssets, reg.datasetIdentity); result = Boolean.TRUE;
+                    } else if (action == OrdinaryActiveRehearsalAction.ACTIVATE_EMPTY) {
+                        // An active empty store is still under the signed-only
+                        // veto; explicit preset confirmation is a separate Auth.
+                        KanataP7DefaultPresetRehearsal.requireEmpty(db, reg.datasetIdentity, guard);
+                        result = Boolean.TRUE;
+                    } else if (action == OrdinaryActiveRehearsalAction.SEED_DEFAULT_PRESET) {
+                        result = KanataP7DefaultPresetRehearsal.seed(context,testAssets,db,reg.datasetIdentity,guard);
+                    } else {
                         var tx = KanataP7NativeTurnSqlTransaction.bind(db, catalog);
                         if(card!=null) result=KanataP7NativeCardImportRehearsal.commitPinned(context,testAssets,db,catalog,guard,card);
                         else if(revision!=null) result=KanataP7NativeMessageRevisionRehearsal.commitPinned(context,testAssets,db,catalog,guard,revision);

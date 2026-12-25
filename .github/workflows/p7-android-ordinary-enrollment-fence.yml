@@ -31,6 +31,13 @@ on:
       - 'android/app/src/main/java/**/KanataP7MigrationJsonFingerprint.java'
       - 'scripts/build-kanata-sqlite-catalog.mjs'
       - 'scripts/build-kanata-p7-legacy-migration-fixture.mjs'
+      - 'scripts/build-kanata-p7-preset-fixture.mjs'
+      - 'src/features/chat/presets/**'
+      - 'src/features/chat/domain/presetCore.js'
+      - 'src/features/chat/storage/sqlite/kanataDataMigrationRows.js'
+      - 'tests/kanataP7DefaultPresetSeed.test.js'
+      - 'scripts/build-kanata-p7-send-fixture.mjs'
+      - 'android/app/src/main/java/**/KanataP7DefaultPresetRehearsal.java'
       - 'scripts/kanata-p7-legacy-migration-catalog.mjs'
       - 'scripts/verify-kanata-p7-migration-catalog.mjs'
       - 'docs/qa/kanata-continuous/p7/ordinary-legacy-migration-device.mjs'
@@ -57,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [fresh, fresh-rollback, fresh-initial, fresh-initial-rollback, legacy, directory-create]
+        suite: [fresh, fresh-rollback, fresh-initial, fresh-initial-rollback, legacy, directory-create, preset-seed]
     steps:
       - uses: actions/checkout@v4
         with:

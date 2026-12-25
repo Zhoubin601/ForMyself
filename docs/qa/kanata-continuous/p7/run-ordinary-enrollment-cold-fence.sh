@@ -5,7 +5,7 @@ set -euo pipefail
 # within their own dedicated disposable emulator. Default remains all cases.
 suite="${1:-all}"
 [[ "$#" -le 1 ]]
-case "$suite" in all|fresh|fresh-rollback|fresh-initial|fresh-initial-rollback|legacy|directory-create) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
+case "$suite" in all|fresh|fresh-rollback|fresh-initial|fresh-initial-rollback|legacy|directory-create|preset-seed) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
 
 results="$PWD/p7-ordinary-fence-results"
 mkdir -p "$results"
@@ -488,7 +488,8 @@ case "$suite" in
     fresh) fresh_scenarios=(normal pre-head-interrupt) ;;
     fresh-rollback|fresh-initial-rollback) fresh_scenarios=(pre-head-rollback) ;;
     fresh-initial|directory-create) fresh_scenarios=(pre-head-interrupt) ;;
-    all) fresh_scenarios=(normal pre-head-interrupt pre-head-rollback) ;;
+    preset-seed) fresh_scenarios=(pre-head-preset) ;;
+    all) fresh_scenarios=(normal pre-head-interrupt pre-head-rollback pre-head-preset) ;;
 esac
 for scenario in "${fresh_scenarios[@]}"; do
     adb shell am force-stop "$app.test"
@@ -523,6 +524,30 @@ for scenario in "${fresh_scenarios[@]}"; do
         grep -Fxq "INSTRUMENTATION_STATUS: ordinaryWriterPreparedVetoPid=$resumed_pid" "$results/publish-$scenario-resumed.txt"
         adb shell am force-stop "$app.test"
         adb shell am force-stop "$app"
+        if [[ "$scenario" == pre-head-preset ]]; then
+            run_case ordinaryActivateEmptyForPreset "$results/preset-empty.txt" -e p7PriorFixturePid "$resumed_pid"
+            empty_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryPresetEmptyPid=\([0-9]*\)$/\1/p' "$results/preset-empty.txt")"
+            [[ "$empty_pid" =~ ^[1-9][0-9]*$ && "$empty_pid" != "$resumed_pid" ]]
+            adb shell am force-stop "$app.test"
+            adb shell am force-stop "$app"
+            run_case ordinaryDefaultPresetNativeSeed "$results/preset-seed.txt" -e p7PriorFixturePid "$empty_pid"
+            seed_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryPresetSeedPid=\([0-9]*\)$/\1/p' "$results/preset-seed.txt")"
+            seed_digest="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryPresetSeedDigest=\([0-9a-f]*\)$/\1/p' "$results/preset-seed.txt")"
+            seed_world="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryPresetSeedWorld=\([a-z0-9-]*\)$/\1/p' "$results/preset-seed.txt")"
+            seed_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryPresetDb=\([0-9a-f]*\)$/\1/p' "$results/preset-seed.txt")"
+            [[ "$seed_pid" =~ ^[1-9][0-9]*$ && "$seed_pid" != "$empty_pid" && "$seed_digest" =~ ^[0-9a-f]{64}$ && "$seed_world" =~ ^world-[0-9a-f]{32}$ && "$seed_db" =~ ^[0-9a-f]{64}$ ]]
+            adb shell am force-stop "$app.test"
+            adb shell am force-stop "$app"
+            klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryDefaultPresetColdDirectory "$results/preset-cold.txt" -e p7PriorFixturePid "$seed_pid" -e p7PresetSeedDigest "$seed_digest" -e p7PresetSeedWorld "$seed_world" -e p7PresetDb "$seed_db"
+            preset_cold_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryPresetColdPid=\([0-9]*\)$/\1/p' "$results/preset-cold.txt")"
+            [[ "$preset_cold_pid" =~ ^[1-9][0-9]*$ && "$preset_cold_pid" != "$seed_pid" && "$preset_cold_pid" != "$empty_pid" ]]
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryPresetColdDigest=$seed_digest" "$results/preset-cold.txt"
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryPresetDb=$seed_db" "$results/preset-cold.txt"
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryPresetExactUi=true" "$results/preset-cold.txt"
+            echo "P7_SIGNED_DEFAULT_PRESET_COLD_VERIFIED"
+            if [[ "$suite" == preset-seed ]]; then exit 0; fi
+            continue
+        fi
         run_case ordinaryWriterPreparationFourthProcessRefusalAndReadback "$results/publish-$scenario-writer-prepared.txt" -e p7PriorFixturePid "$resumed_pid"
         writer_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryWriterPreparationColdVetoPid=\([0-9][0-9]*\)$/\1/p' "$results/publish-$scenario-writer-prepared.txt")"
         [[ "$writer_pid" =~ ^[1-9][0-9]*$ && "$writer_pid" != "$resumed_pid" && "$writer_pid" != "$cold_pid" && "$writer_pid" != "$publish_pid" ]]
