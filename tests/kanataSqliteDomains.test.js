@@ -1972,3 +1972,74 @@ test('P7 owner activity SQL projects public/user-member events only and keeps go
   const projected=await domains.events.context(scope.worldId,{instanceId:outsider.id,group:false},[])
   assert(!projected.events.some(row=>row.id===hidden))
 })
+
+test('P7 recorded usage aggregate keeps measured, estimated, pending, unpriced and all worlds separate in one bounded snapshot',async t=>{
+  const {domains,fixture,scope,other,state,db}=await setup(t)
+  const {estimateKanataCost}=await import('../src/features/chat/domain/kanataUsage.js')
+  const original=await domains.usage.aggregateRecorded()
+  const otherConversation=fixture.conversations.find(c=>c.worldId===other.worldId&&c.participantIds.includes(other.id))
+  assert(otherConversation)
+  const base=fixture.usageEvents[0],records=[]
+  let n=0
+  for(const purpose of ['chat','memory','summary','world','proactive','life',undefined])
+    for(const status of ['pending','succeeded','failed'])
+      for(const [model,officialProvider] of [['deepseek-v4-flash',true],['deepseek-v4-pro',true],['custom-service',true],['deepseek-v4-flash',false]])
+        for(const usage of status==='pending'?[null]:[null,{promptTokens:101,completionTokens:17,cacheHitTokens:null},{promptTokens:103,completionTokens:19,cacheHitTokens:4}]){
+          n++
+          const remote=n%2===0
+          const event={...base,id:'p7-usage-aggregate-'+n,
+            ...(remote?{worldId:other.worldId,conversationId:otherConversation.id,instanceId:other.id}:scope),
+            model,officialProvider,status,usage,estimatedInputTokens:211,estimatedOutputTokens:37,
+            startedAt:2000+n,finishedAt:status==='pending'?null:3000+n,errorCode:status==='failed'?'HTTP_503':'',
+            finishReason:status==='succeeded'?'stop':'unknown'}
+          if(purpose===undefined)delete event.purpose;else event.purpose=purpose
+          await domains.usage.record(event);records.push(event)
+        }
+  // Archived worlds must not silently disappear from billing history.
+  const world=await domains.worlds.get(other.worldId)
+  await domains.worlds.archive(other.worldId,world.world.revision,true)
+  const rows=[]
+  state.observeRows=(sql,n)=>{if(sql.includes('FROM scoped GROUP BY'))rows.push(n)}
+  const aggregate=await domains.usage.aggregateRecorded()
+  assert(rows.length>1&&rows.every(n=>n<=50))
+  const measured=records.filter(e=>e.usage),estimated=records.filter(e=>!e.usage)
+  const expected=original.total,actual=aggregate.total
+  const sum=(entries,f)=>entries.reduce((v,row)=>v+f(row),0)
+  for(const [key,count] of [['count',records.length],['actualCount',measured.length],['estimatedCount',estimated.length],
+    ['actualInput',sum(measured,e=>e.usage.promptTokens)],['actualOutput',sum(measured,e=>e.usage.completionTokens)],
+    ['estimatedInput',sum(estimated,e=>e.estimatedInputTokens)],['estimatedOutput',sum(estimated,e=>e.estimatedOutputTokens)],
+    ['pending',records.filter(e=>e.status==='pending').length],['succeeded',records.filter(e=>e.status==='succeeded').length],['failed',records.filter(e=>e.status==='failed').length],
+    ['unpriced',records.filter(e=>estimateKanataCost({...e,status:'succeeded'}).minimumCny===null).length]])assert.equal(actual[key],expected[key]+count)
+  for(const [bucket,predicate] of [['actualCost',e=>e.status!=='pending'&&e.usage],['estimatedCost',e=>e.status!=='pending'&&!e.usage]]){
+    const costs=records.filter(predicate).map(estimateKanataCost).filter(c=>c.minimumCny!==null)
+    assert.equal(actual[bucket].count,expected[bucket].count+costs.length)
+    for(const key of ['minimumCny','maximumCny'])assert(Math.abs(actual[bucket][key]-expected[bucket][key]-sum(costs,c=>c[key]))<1e-9)
+  }
+  assert.equal(aggregate.purposes.reduce((sum,p)=>sum+p.totals.count,0),actual.count)
+  // Corrupt or mismatched ownership must refuse instead of returning partial metrics.
+  db.exec('PRAGMA foreign_keys=OFF') // deliberate corrupt-data boundary in this disposable database
+  db.prepare('UPDATE world_identities SET user_id=? WHERE world_id=?').run('foreign-owner',other.worldId)
+  await assert.rejects(domains.usage.aggregateRecorded(),/KANATA_USAGE_OWNER_MISMATCH/)
+})
+
+test('P7 detailed completion persists two transport attempts and a missing measurement into actual aggregate', async t=>{
+  const {domains,scope}=await setup(t)
+  const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+  const before=(await domains.usage.aggregateRecorded()).total
+  let calls=0
+  const completion=createDetailedCompletion(()=>({endpoint:'https://api.deepseek.com/chat/completions',
+    model:'deepseek-v4-flash',apiKey:'synthetic-never-sent'}),async(_url,_request)=>{
+    calls++
+    if(calls===1)return new Response('{}',{status:415})
+    return new Response(JSON.stringify({choices:[{message:{content:'合成回复'},finish_reason:'stop'}],usage:{prompt_tokens:19,completion_tokens:7,prompt_cache_hit_tokens:3}}),
+      {headers:{'content-type':'application/json'}})
+  })
+  const options={messages:[{role:'user',content:'合成请求'}],onAttempt:event=>domains.usage.record({...event,...scope,turnId:'synthetic-p7-accounting',purpose:'life'})}
+  assert.equal((await completion(options)).content,'合成回复');assert.equal(calls,2)
+  const after=(await domains.usage.aggregateRecorded()).total
+  assert.equal(after.count,before.count+2)
+  assert.equal(after.failed,before.failed+1);assert.equal(after.succeeded,before.succeeded+1)
+  assert.equal(after.pending,before.pending)
+  assert.equal(after.actualCount,before.actualCount+1);assert.equal(after.actualInput,before.actualInput+19);assert.equal(after.actualOutput,before.actualOutput+7)
+  assert.equal(after.estimatedCount,before.estimatedCount+1)
+})

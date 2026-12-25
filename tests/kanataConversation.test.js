@@ -89,4 +89,6 @@ test('P4 cost uses documented CNY range, cache accounting and unknown model/prov
   assert.equal(estimateKanataCost({...e,model:'deepseek-chat'}).maximumCny,null)
   assert.equal(estimateKanataCost({...e,officialProvider:false}).minimumCny,null)
   assert.equal(estimateKanataCost({...e,usage:null}).basis,'estimated-upper-bound')
+  const pending=estimateKanataCost({...e,status:'pending',usage:null})
+  assert.equal(pending.basis,'pending-unknown');assert.equal(pending.minimumCny,null);assert.equal(pending.maximumCny,null)
 })

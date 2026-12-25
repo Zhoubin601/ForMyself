@@ -28,10 +28,25 @@ const eventLedger=shallowRef(null), worldDraft=ref(null), settingsDraft=ref(null
 const cardPicker=shallowRef(null), instanceDraft=ref(null), cardLorePreview=shallowRef(null), memoryDraft=ref(null), memoryPolicyDraft=ref(null)
 let creationOptions
 const busy=ref(false),error=ref(''),name=ref('')
+const usageSummary=shallowRef(null),usageOpen=ref(false)
+const usageLabels={chat:'聊天',memory:'记忆提取',summary:'摘要',world:'自治交流',proactive:'主动联系',life:'生活陪伴',legacy:'早期未分类'}
+function closeUsage(){
+  generation++
+  usageOpen.value=false;usageSummary.value=null;busy.value=false;error.value=''
+}
+function loadUsage(){
+  if(!props.lifecycle.isAvailable())return
+  usageOpen.value=true;usageSummary.value=null
+  void read(guard=>props.worlds.aggregateRecordedUsage(guard),value=>{if(usageOpen.value)usageSummary.value=value})
+}
+function moneyRange(bucket){
+  return bucket.count===0?'暂无适用价格':`¥${bucket.minimumCny.toFixed(6)}～${bucket.maximumCny.toFixed(6)}`
+}
 const dialogOwner=Symbol('kanata-workspace')
 let generation=0, owner=null, autonomyOwner=shallowRef(null)
 function clear(){
   generation++
+  usageOpen.value=false;usageSummary.value=null
   props.worlds.clearSelection()
   props.autonomy?.cancel?.()
   owner=null
@@ -322,8 +337,9 @@ const stopGeneration=watch(()=>props.lifecycle.generation.value,()=>{
   clear()
   if(props.lifecycle.isAvailable())loadWorlds()
 },{flush:'sync'})
-const stopAvailability=watch(()=>props.lifecycle.isAvailable(),available=>{if(available&&!busy.value&&!world.value)loadWorlds()},{immediate:true})
+const stopAvailability=watch(()=>props.lifecycle.isAvailable(),available=>{if(!available&&usageOpen.value)closeUsage();else if(available&&!busy.value&&!world.value)loadWorlds()},{immediate:true,flush:'sync'})
 function handleBack(){
+  if(usageOpen.value){closeUsage();return true}
   if(worldDraft.value)closeWorld()
   else if(cardEditor.value)cardEditor.value=null
   else if(bindingEditor.value)bindingEditor.value=null
@@ -344,7 +360,7 @@ function handleBack(){
   else backToWorlds()
   return true
 }
-const unregister=registerBackHandler(handleBack,{priority:605,isActive:()=>Boolean(worldDraft.value||cardEditor.value||bindingEditor.value||world.value&&!chat.value)})
+const unregister=registerBackHandler(handleBack,{priority:605,isActive:()=>Boolean(usageOpen.value||worldDraft.value||cardEditor.value||bindingEditor.value||world.value&&!chat.value)})
 onBeforeUnmount(()=>{
   unregister()
   stopGeneration()
@@ -367,6 +383,29 @@ onBeforeUnmount(()=>{
     <p v-if="error" role="alert">{{ error }}</p>
     <KanataCandidateCardLibrary v-if="cardEditor" :model="cardEditor" @close="cardEditor=null" />
     <KanataCandidateBindings v-else-if="bindingEditor" :model="bindingEditor" @close="bindingEditor=null" />
+    <section v-else-if="usageOpen" aria-label="已记录 AI 用量汇总">
+      <h4>已记录 AI 用量（所有世界）</h4>
+      <p class="kanata-help">包含已写入彼方数据库的成功、失败和未决请求，分别记录重试。旧 AI 接口、未写入的调用及供应商账单不包含在内；未决输出未知，缺失 Token 的费用仅按已记录估算与固定价格快照计算，不是实际账单上限。</p>
+      <button type="button" @click="closeUsage">关闭用量汇总</button>
+      <button type="button" :disabled="busy" @click="loadUsage">刷新用量汇总</button>
+      <template v-if="usageSummary">
+        <p>共 {{ usageSummary.total.count }} 次，成功 {{ usageSummary.total.succeeded }}、失败 {{ usageSummary.total.failed }}、未决 {{ usageSummary.total.pending }}</p>
+        <p>服务端 Token（{{ usageSummary.total.actualCount }} 次）：输入 {{ usageSummary.total.actualInput }} / 输出 {{ usageSummary.total.actualOutput }}</p>
+        <p>缺失 Token 的保守估算（{{ usageSummary.total.estimatedCount }} 次）：输入 {{ usageSummary.total.estimatedInput }} / 输出 {{ usageSummary.total.estimatedOutput }}</p>
+        <p>有真实 Token 的已结束请求费用估算：{{ moneyRange(usageSummary.total.actualCost) }}</p>
+        <p>缺失 Token 的已结束请求费用估算：{{ moneyRange(usageSummary.total.estimatedCost) }}</p>
+        <p>未决（可能计费）费用未知：{{ usageSummary.total.pending }} 次</p>
+        <p>暂无适用价格：{{ usageSummary.total.unpriced }} 次；不等于零费用。</p>
+        <p class="kanata-help"><a :href="usageSummary.priceSource" target="_blank" rel="noopener noreferrer">价格来源</a> · {{ usageSummary.priceVersion }}</p>
+        <ul>
+          <li v-for="row in usageSummary.purposes" :key="row.purpose">
+            <strong>{{ usageLabels[row.purpose] }} · {{ row.totals.count }} 次</strong>
+            <p>服务端 Token：{{ row.totals.actualInput }} / {{ row.totals.actualOutput }}；缺失估算：{{ row.totals.estimatedInput }} / {{ row.totals.estimatedOutput }}；未决 {{ row.totals.pending }}</p>
+            <p>实际 Token 费用估算 {{ moneyRange(row.totals.actualCost) }}；缺失估算 {{ moneyRange(row.totals.estimatedCost) }}；未决费用未知 {{ row.totals.pending }} 次；未定价 {{ row.totals.unpriced }} 次</p>
+          </li>
+        </ul>
+      </template>
+    </section>
     <template v-else-if="!world">
       <button v-if="!worldDraft" type="button" :disabled="busy||!lifecycle.isAvailable()" @click="beginWorld">新建空白世界</button>
       <form v-if="worldDraft" class="kanata-form" aria-label="新建空白世界" @input="creationOptions=null" @submit.prevent="createWorld">
@@ -379,6 +418,7 @@ onBeforeUnmount(()=>{
       </form>
       <button type="button" :disabled="busy||Boolean(worldDraft)||!lifecycle.isAvailable()" @click="cardEditor=worlds.openCards()">全局角色卡库</button>
       <button type="button" :disabled="busy||Boolean(worldDraft)||!lifecycle.isAvailable()" @click="bindingEditor=worlds.openBindings()">生活角色绑定</button>
+      <button type="button" :disabled="busy||Boolean(worldDraft)||!lifecycle.isAvailable()" @click="loadUsage">已记录 AI 用量汇总</button>
       <ul v-if="directory&&!worldDraft">
         <li v-for="row in directory.entries" :key="row.id">
           <button type="button" :disabled="busy" @click="selectWorld(row.id)">{{ row.title }}{{ row.archived ? ' · 已归档' : '' }}</button>

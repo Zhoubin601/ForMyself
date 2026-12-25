@@ -668,3 +668,37 @@ it('P7 private social scene is explicit read-only and a late scene cannot return
   expect(wrapper.text()).not.toContain('仅管理可见的交流')
   expect(wrapper.text()).not.toContain('查看关联角色交流')
 })
+
+it('P7 owner usage summary labels recorded measurements and pending, hides stale aggregate after close or lock',async()=>{
+  const {ref}=await import('vue')
+  const generation=ref(0),available=ref(true),late=Promise.withResolvers()
+  const money=(count,minimumCny=0,maximumCny=0)=>({count,minimumCny,maximumCny})
+  const totals={count:5,succeeded:2,failed:1,pending:2,actualCount:2,estimatedCount:3,
+    actualInput:101,actualOutput:17,estimatedInput:211,estimatedOutput:37,unpriced:1,
+    actualCost:money(1,0.01,0.03),estimatedCost:money(1,0.02,0.04)}
+  const result={total:totals,purposes:[{purpose:'life',totals}],priceSource:'https://api-docs.deepseek.com/zh-cn/quick_start/pricing/',priceVersion:'snapshot'}
+  let calls=0
+  const worlds={
+    listWorlds:async()=>({entries:[],cursor:null}),clearSelection:vi.fn(),dispose:vi.fn(),
+    aggregateRecordedUsage:vi.fn(async()=>++calls===1?result:late.promise),
+  }
+  wrapper=mount(KanataCandidateWorkspace,{props:{worlds,lifecycle:{generation,isAvailable:()=>available.value,release:async()=>{}},createChat:()=>({})}})
+  await flushPromises()
+  await click('已记录 AI 用量汇总')
+  expect(wrapper.text()).toContain('服务端 Token（2 次）：输入 101 / 输出 17')
+  expect(wrapper.text()).toContain('缺失 Token 的保守估算（3 次）')
+  expect(wrapper.text()).toContain('未决（可能计费）')
+  expect(wrapper.text()).toContain('暂无适用价格：1 次；不等于零费用')
+  expect(wrapper.text()).toContain('旧 AI 接口、未写入的调用及供应商账单不包含在内')
+  await click('刷新用量汇总')
+  expect(wrapper.text()).not.toContain('输入 101 / 输出 17')
+  await click('关闭用量汇总')
+  late.resolve(result)
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('输入 101 / 输出 17')
+  await click('已记录 AI 用量汇总')
+  expect(wrapper.text()).toContain('输入 101 / 输出 17')
+  available.value=false
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('输入 101 / 输出 17')
+})

@@ -2,6 +2,7 @@
 import { cloneKanataJson, validateId } from '../../domain/kanataValidation.js'
 import { domainTable, writeOne } from './kanataDomainRows.js'
 import { equalDto, pageLimit, requireSqliteValue as need, safeInteger, scopeBindings, validId } from './kanataRepositoryValues.js'
+import { createKanataUsageTotals, KANATA_PRICE_GROUPS } from '../../domain/kanataUsage.js'
 import { assertWritableWorld } from './kanataWorldRepository.js'
 
 /** @typedef {import('../../domain/kanataTypes').KanataUsageEvent} Usage */
@@ -21,7 +22,27 @@ const conversationList = `SELECT ${usage.stored} FROM usage_events WHERE world_i
   ORDER BY started_at,id LIMIT ?`
 const finalize = `UPDATE usage_events SET finished_at=?,status=?,error_code=?,finish_reason=?,estimated_input_tokens=?,
   estimated_output_tokens=?,prompt_tokens=?,completion_tokens=?,cache_hit_tokens=? WHERE world_id=? AND id=? AND status='pending'`
-export const usageQueries = [usage.get, list, conversationCount, conversationList]
+const ownerDataset = 'SELECT user_id FROM dataset_metadata WHERE singleton=1'
+const aggregateOwnerMismatch = `SELECT 1 FROM usage_events u
+  LEFT JOIN worlds w ON w.id=u.world_id LEFT JOIN world_identities i ON i.world_id=w.id AND i.id=w.identity_id
+  WHERE i.user_id IS NULL OR i.user_id<>? LIMIT 1`
+// Bounded number of groups: purpose, status, fixed price tier, measured flag,
+// cache-known flag. Unknown model names never increase group count.
+const priceCase = Object.entries(KANATA_PRICE_GROUPS).map(([tier,group])=>
+  `WHEN official_provider=1 AND model IN (${group.models.map(model=>"'"+model+"'").join(',')}) THEN '${tier}'`).join(' ')
+const ownerAggregate = `WITH scoped AS (
+  SELECT coalesce(purpose,'legacy') AS purpose,status,
+    CASE ${priceCase} ELSE 'unpriced' END AS tier,
+    prompt_tokens IS NOT NULL AS measured,cache_hit_tokens IS NOT NULL AS cache_known,
+    coalesce(prompt_tokens,estimated_input_tokens) AS input_count,
+    coalesce(completion_tokens,estimated_output_tokens) AS output_count,cache_hit_tokens
+  FROM usage_events
+)
+SELECT purpose,status,tier,measured,cache_known,count(*) AS count,
+  sum(input_count) AS input_count,sum(output_count) AS output_count,sum(cache_hit_tokens) AS cache_hits
+FROM scoped GROUP BY purpose,status,tier,measured,cache_known
+ORDER BY purpose,status,tier,measured,cache_known LIMIT ? OFFSET ?`
+export const usageQueries = [usage.get, list, conversationCount, conversationList,ownerDataset,aggregateOwnerMismatch,ownerAggregate]
 export const usageWrites = [...usage.writeStatements, finalize]
 
 /** @param {Stored} dto @returns {Usage} */
@@ -33,6 +54,30 @@ function unpack({ promptTokens, completionTokens, cacheHitTokens, ...fields }) {
 /** @param {Operation} operation */
 export function createKanataUsageRepository(operation) {
   return {
+    // Owner session only. Includes archived worlds and all recorded purposes.
+    // All groups are read inside one pinned transaction for a coherent snapshot.
+    aggregateRecorded: () => operation.transaction(async tx=>{
+      const owners=await tx.query(ownerDataset)
+      need(owners.length===1&&typeof owners[0].user_id==='string','KANATA_USAGE_OWNER_REQUIRED')
+      need((await tx.query(aggregateOwnerMismatch,[String(owners[0].user_id)])).length===0,'KANATA_USAGE_OWNER_MISMATCH')
+      const totals=createKanataUsageTotals()
+      for(let offset=0;;offset+=50){
+        const rows=await tx.query(ownerAggregate,[50,offset])
+        for(const row of rows){
+          need(['pending','succeeded','failed'].includes(String(row.status))&&['flash','pro','unpriced'].includes(String(row.tier))
+            &&(row.measured===0||row.measured===1)&&(row.cache_known===0||row.cache_known===1)
+            &&(row.cache_known===1?row.cache_hits!==null:row.cache_hits===null),'KANATA_USAGE_GROUP_INVALID')
+          totals.add({purpose:/** @type {import('../../domain/kanataUsage').UsagePurpose} */ (row.purpose),
+            status:/** @type {'pending'|'succeeded'|'failed'} */ (row.status),tier:/** @type {'flash'|'pro'|'unpriced'} */ (row.tier),
+            measured:row.measured===1,count:Number(row.count),input:Number(row.input_count),output:Number(row.output_count),
+            cacheHits:row.cache_hits===null?null:Number(row.cache_hits)})
+        }
+        if(rows.length<50)break
+        // 7 purposes * 3 statuses * 3 price tiers * 2 measured * 2 cache flags.
+        need(offset<250,'KANATA_USAGE_GROUP_LIMIT')
+      }
+      return totals.result()
+    }),
     /** @param {import('./kanataRepositoryTypes').KanataMessageScope} scope
      * @param {{startedAt:number,id:string}} cursor @param {number} limit */
     forConversation: (scope, cursor = { startedAt: -1, id: '' }, limit = 50) => operation.transaction(async tx => {

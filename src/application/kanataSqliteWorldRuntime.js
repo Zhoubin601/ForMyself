@@ -13,6 +13,19 @@ export function createKanataSqliteWorldRuntime({ candidate, clock = Date.now, se
   let disposed = false
   let selected = ''
   return {
+    /** @param {()=>void} [guard] */
+    async aggregateRecordedUsage(guard=()=>{}){
+      const session=sessionGeneration(),selectedGeneration=generation
+      const assertOwner=()=>{
+        guard()
+        if(disposed||!isAvailable()||sessionGeneration()!==session||selectedGeneration!==generation)
+          throw new Error('KANATA_USAGE_OWNER_EXPIRED')
+      }
+      assertOwner()
+      const result=await candidate.withDomains({assertOwner},domains=>domains.usage.aggregateRecorded())
+      assertOwner()
+      return result
+    },
     /** @param {number} [cursor] @param {()=>void} [assertRequest] */
     async listWorlds(cursor, assertRequest = () => {}) {
       const session = sessionGeneration()
