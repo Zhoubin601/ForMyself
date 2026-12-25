@@ -23,6 +23,13 @@ export type KanataChatViewModel = ReturnType<typeof import('../features/chat/kan
 export type KanataSqliteChatRuntime = ReturnType<typeof import('./kanataSqliteChatRuntime.js').createKanataSqliteChatRuntime>
 /** Signed disposable native first-generation rehearsal, not production authorization. */
 export type KanataP7DefaultPresetCommand = { type: 'inspectDefaultPreset' } | { type: 'initializeDefaultPreset' }
+export interface KanataP7VirtualScheduleFields { daysMask:number;startMinute:number;endMinute:number;location:string;activity:string;resting:boolean }
+export type KanataP7VirtualScheduleCommand =
+  | {type:'listActorSchedules',worldId:string,actorId:string,cursor?:string}
+  | {type:'inspectActorSchedule',worldId:string,actorId:string,scheduleId:string}
+  | ({type:'createActorSchedule',worldId:string,actorId:string,worldRevision:number} & KanataP7VirtualScheduleFields)
+  | ({type:'editActorSchedule',worldId:string,actorId:string,worldRevision:number,scheduleId:string,scheduleRevision:number} & KanataP7VirtualScheduleFields)
+  | {type:'deleteActorSchedule',worldId:string,actorId:string,worldRevision:number,scheduleId:string,scheduleRevision:number}
 export type KanataP7ActivityControlCommand =
   | {type:'inspectWorldActivity',worldId:string}
   | {type:'inspectActorActivity',worldId:string,actorId:string}

@@ -9,7 +9,7 @@ import java.util.Map;
  * This class does not register an entry point or execute SQL.
  */
 final class KanataP7NativeChatCommand {
-    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, VERIFY_FULL_REPLY_DISPATCH, COMMIT_FULL_REPLY, PREPARE_GROUP_REPLY, RECORD_GROUP_REPLY_ATTEMPT, VERIFY_GROUP_REPLY_DISPATCH, COMMIT_GROUP_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD, LIST_CARDS, ATTACH_CARD, LIST_ACTORS, CREATE_GROUP, INSPECT_CONVERSATION_KIND, INSPECT_MESSAGE_REVISION, REVISE_MESSAGE, DELETE_MESSAGE, INSPECT_LIFE_BINDING, INSPECT_USAGE_TOTALS, PREPARE_LIFE_REMINDER, RECORD_LIFE_REMINDER_ATTEMPT, VERIFY_LIFE_REMINDER_DISPATCH, FINISH_LIFE_REMINDER, PREPARE_WEIGHT_INSIGHT, RECORD_WEIGHT_INSIGHT_ATTEMPT, VERIFY_WEIGHT_INSIGHT_DISPATCH, FINISH_WEIGHT_INSIGHT, PREPARE_ADDITIONAL_LIFE_INSIGHT, RECORD_ADDITIONAL_LIFE_INSIGHT_ATTEMPT, VERIFY_ADDITIONAL_LIFE_INSIGHT_DISPATCH, FINISH_ADDITIONAL_LIFE_INSIGHT, PREPARE_RECURRING_LIFE_INSIGHT, RECORD_RECURRING_LIFE_INSIGHT_ATTEMPT, VERIFY_RECURRING_LIFE_INSIGHT_DISPATCH, FINISH_RECURRING_LIFE_INSIGHT, PREPARE_AGGREGATE_LIFE_INSIGHT, RECORD_AGGREGATE_LIFE_INSIGHT_ATTEMPT, VERIFY_AGGREGATE_LIFE_INSIGHT_DISPATCH, FINISH_AGGREGATE_LIFE_INSIGHT, SET_LIFE_BINDING, SET_LIFE_GRANT, INSPECT_GROUP_LIMITS, SET_GROUP_LIMITS, SEND_DEFERRED_MESSAGE, INSPECT_DEFERRED_REPLY, CANCEL_DEFERRED_REPLY, PREPARE_DEFERRED_FULL_REPLY, PREPARE_IMMEDIATE_DEFERRED_REPLY, FINISH_DEFERRED_FAILURE, PREPARE_DEFERRED_GROUP_REPLY, PREPARE_IMMEDIATE_DEFERRED_GROUP_REPLY, FINISH_DEFERRED_GROUP_FAILURE, INSPECT_REPLY_TIMING, SET_REPLY_TIMING, SEND_CONFIGURED_MESSAGE, INSPECT_DEFAULT_PRESET, INITIALIZE_DEFAULT_PRESET, INSPECT_WORLD_ACTIVITY, INSPECT_ACTOR_ACTIVITY, SET_WORLD_ACTIVITY, SET_ACTOR_ACTIVITY }
+    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, VERIFY_FULL_REPLY_DISPATCH, COMMIT_FULL_REPLY, PREPARE_GROUP_REPLY, RECORD_GROUP_REPLY_ATTEMPT, VERIFY_GROUP_REPLY_DISPATCH, COMMIT_GROUP_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD, LIST_CARDS, ATTACH_CARD, LIST_ACTORS, CREATE_GROUP, INSPECT_CONVERSATION_KIND, INSPECT_MESSAGE_REVISION, REVISE_MESSAGE, DELETE_MESSAGE, INSPECT_LIFE_BINDING, INSPECT_USAGE_TOTALS, PREPARE_LIFE_REMINDER, RECORD_LIFE_REMINDER_ATTEMPT, VERIFY_LIFE_REMINDER_DISPATCH, FINISH_LIFE_REMINDER, PREPARE_WEIGHT_INSIGHT, RECORD_WEIGHT_INSIGHT_ATTEMPT, VERIFY_WEIGHT_INSIGHT_DISPATCH, FINISH_WEIGHT_INSIGHT, PREPARE_ADDITIONAL_LIFE_INSIGHT, RECORD_ADDITIONAL_LIFE_INSIGHT_ATTEMPT, VERIFY_ADDITIONAL_LIFE_INSIGHT_DISPATCH, FINISH_ADDITIONAL_LIFE_INSIGHT, PREPARE_RECURRING_LIFE_INSIGHT, RECORD_RECURRING_LIFE_INSIGHT_ATTEMPT, VERIFY_RECURRING_LIFE_INSIGHT_DISPATCH, FINISH_RECURRING_LIFE_INSIGHT, PREPARE_AGGREGATE_LIFE_INSIGHT, RECORD_AGGREGATE_LIFE_INSIGHT_ATTEMPT, VERIFY_AGGREGATE_LIFE_INSIGHT_DISPATCH, FINISH_AGGREGATE_LIFE_INSIGHT, SET_LIFE_BINDING, SET_LIFE_GRANT, INSPECT_GROUP_LIMITS, SET_GROUP_LIMITS, SEND_DEFERRED_MESSAGE, INSPECT_DEFERRED_REPLY, CANCEL_DEFERRED_REPLY, PREPARE_DEFERRED_FULL_REPLY, PREPARE_IMMEDIATE_DEFERRED_REPLY, FINISH_DEFERRED_FAILURE, PREPARE_DEFERRED_GROUP_REPLY, PREPARE_IMMEDIATE_DEFERRED_GROUP_REPLY, FINISH_DEFERRED_GROUP_FAILURE, INSPECT_REPLY_TIMING, SET_REPLY_TIMING, SEND_CONFIGURED_MESSAGE, INSPECT_DEFAULT_PRESET, INITIALIZE_DEFAULT_PRESET, INSPECT_WORLD_ACTIVITY, INSPECT_ACTOR_ACTIVITY, SET_WORLD_ACTIVITY, SET_ACTOR_ACTIVITY, LIST_ACTOR_SCHEDULES, INSPECT_ACTOR_SCHEDULE, CREATE_ACTOR_SCHEDULE, EDIT_ACTOR_SCHEDULE, DELETE_ACTOR_SCHEDULE }
 
     record Request(Kind kind, String worldId, String conversationId, String text, String cursor, String payload, long expectedRevision) {
         Request(Kind kind,String worldId,String conversationId,String text,String cursor,String payload){
@@ -34,6 +34,41 @@ final class KanataP7NativeChatCommand {
         Object type = input.get("type");
         // Only a signed first-generation native session may dispatch these.
         // No renderer preset data, SQL, owner, time or identifiers accepted.
+        if(type instanceof String&&java.util.Set.of("listActorSchedules","inspectActorSchedule","createActorSchedule","editActorSchedule","deleteActorSchedule").contains(type)){
+            boolean list="listActorSchedules".equals(type),inspect="inspectActorSchedule".equals(type),create="createActorSchedule".equals(type),delete="deleteActorSchedule".equals(type);
+            var keys=new java.util.HashSet<String>(java.util.Set.of("type","worldId","actorId"));
+            if(list){if(input.containsKey("cursor"))keys.add("cursor");}
+            else if(inspect)keys.add("scheduleId");
+            else{
+                keys.add("worldRevision");
+                if(!create)keys.addAll(java.util.Set.of("scheduleId","scheduleRevision"));
+                if(!delete)keys.addAll(java.util.Set.of("daysMask","startMinute","endMinute","location","activity","resting"));
+            }
+            if(!input.keySet().equals(keys))throw invalid();
+            String world=requireText(input.get("worldId"),128),actor=requireText(input.get("actorId"),128);
+            if(!world.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")||!actor.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"))throw invalid();
+            if(list){
+                String cursor=input.containsKey("cursor")?requireText(input.get("cursor"),200):null;
+                if(cursor!=null&&!cursor.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,199}"))throw invalid();
+                return new Request(Kind.LIST_ACTOR_SCHEDULES,world,actor,null,cursor);
+            }
+            if(inspect){
+                String id=requireText(input.get("scheduleId"),200);
+                if(!id.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,199}"))throw invalid();
+                return new Request(Kind.INSPECT_ACTOR_SCHEDULE,world,actor,null,id);
+            }
+            long wr=roleControlRevision(input.get("worldRevision")),sr=create?0:roleControlRevision(input.get("scheduleRevision"));
+            if(wr<1||!create&&sr<1)throw invalid();
+            String id=create?null:requireText(input.get("scheduleId"),200);
+            if(id!=null&&!id.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,199}"))throw invalid();
+            if(delete)return new Request(Kind.DELETE_ACTOR_SCHEDULE,world,actor,Long.toString(sr),id,null,wr);
+            long days=roleControlRevision(input.get("daysMask")),start=roleControlRevision(input.get("startMinute")),end=roleControlRevision(input.get("endMinute"));
+            if(days<1||days>127||start>=1440||end<=start||end>1440||!(input.get("resting") instanceof Boolean resting))throw invalid();
+            String location=requireText(input.get("location"),200),activity=requireText(input.get("activity"),200);
+            for(String field:new String[]{location,activity})if(field.indexOf(0)>=0||field.codePoints().anyMatch(cp->cp>=0xd800&&cp<=0xdfff))throw invalid();
+            String packed=days+","+start+","+end+","+(resting?1:0)+","+sr;
+            return new Request(create?Kind.CREATE_ACTOR_SCHEDULE:Kind.EDIT_ACTOR_SCHEDULE,world,actor,packed,id,location+'\0'+activity,wr);
+        }
         if(type instanceof String&&java.util.Set.of("inspectWorldActivity","inspectActorActivity","setWorldActivity","setActorActivity").contains(type)){
             boolean actor="inspectActorActivity".equals(type)||"setActorActivity".equals(type);
             boolean set="setWorldActivity".equals(type)||"setActorActivity".equals(type);
@@ -347,6 +382,7 @@ final class KanataP7NativeChatCommand {
 
     // Only the signed ordinary authenticated host dispatches these. Deliberately not a
     // generic isWriting command in migrated, restored, rotated or M2 sessions.
+    static boolean isScheduleControl(Request r){return r!=null&&java.util.Set.of(Kind.LIST_ACTOR_SCHEDULES,Kind.INSPECT_ACTOR_SCHEDULE,Kind.CREATE_ACTOR_SCHEDULE,Kind.EDIT_ACTOR_SCHEDULE,Kind.DELETE_ACTOR_SCHEDULE).contains(r.kind);}
     static boolean isActivityControl(Request r){return r!=null&&java.util.Set.of(Kind.INSPECT_WORLD_ACTIVITY,Kind.INSPECT_ACTOR_ACTIVITY,Kind.SET_WORLD_ACTIVITY,Kind.SET_ACTOR_ACTIVITY).contains(r.kind);}
     static boolean isReplyTiming(Request r){return r!=null&&(r.kind==Kind.INSPECT_REPLY_TIMING||r.kind==Kind.SET_REPLY_TIMING||r.kind==Kind.SEND_CONFIGURED_MESSAGE);}
     static boolean isDeferredCommand(Request r){return r!=null&&java.util.Set.of(Kind.SEND_DEFERRED_MESSAGE,Kind.INSPECT_DEFERRED_REPLY,

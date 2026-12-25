@@ -218,6 +218,34 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                             KanataP7NativeChatCommand.isAdditionalLifeInsight(request)?executeAdditionalLifeInsight(request):
                             KanataP7NativeChatCommand.isRecurringLifeInsight(request)?executeRecurringLifeInsight(request):
                             KanataP7NativeChatCommand.isAggregateLifeInsight(request)?executeAggregateLifeInsight(request):executeLifeReminder(request);
+                    }else if(KanataP7NativeChatCommand.isScheduleControl(request)){
+                        if(!commandMode||!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null)
+                            throw new IllegalStateException("P7_VIRTUAL_SCHEDULE_CONTROL_REFUSED");
+                        var scheduleSession=replySession();final long deadline=commandDeadline;
+                        Map<String,Object> data;
+                        if(request.kind()==KanataP7NativeChatCommand.Kind.LIST_ACTOR_SCHEDULES){
+                            var page=(KanataP7NativeVirtualSchedule.Page)scheduleSession.backup((db,guard)->{
+                                try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                                    var catalog=new org.json.JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+                                    return KanataP7NativeVirtualScheduleSql.list(db,catalog,guard,request);
+                                }
+                            });
+                            data=page.wire();
+                        }else if(request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_ACTOR_SCHEDULE){
+                            @SuppressWarnings("unchecked")
+                            Map<String,Object> selected=(Map<String,Object>)scheduleSession.backup((db,guard)->{
+                                try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                                    var catalog=new org.json.JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+                                    return KanataP7NativeVirtualScheduleSql.inspect(db,catalog,guard,request);
+                                }
+                            });
+                            data=selected;
+                        }else{
+                            var write=new KanataP7NativeVirtualScheduleSql.Write(request,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline);
+                            scheduleSession.executeScopedWriteRehearsal(testAssets,write);data=write.receipt().wire();
+                        }
+                        if(!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_VIRTUAL_SCHEDULE_CONTROL_REFUSED");
+                        value=Map.of("state","OK","data",data);
                     }else if(KanataP7NativeChatCommand.isActivityControl(request)){
                         if(!commandMode||!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null)
                             throw new IllegalStateException("P7_ACTIVITY_CONTROL_REFUSED");

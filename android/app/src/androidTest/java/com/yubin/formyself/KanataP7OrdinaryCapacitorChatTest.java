@@ -1389,6 +1389,121 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryActivityControlDb",committed);marker.putString("ordinaryActivityControlVerified","true");instr.sendStatus(0,marker);
     }
 
+    private static void scheduleField(ActivityScenario<MainActivity> ui,String name,String value)throws Exception{
+        String el=control(name);waitDom(ui,el+"&&!"+el+".disabled");
+        eval(ui,"(function(){let e="+el+";e.value="+JSONObject.quote(value)+";e.dispatchEvent(new Event('input',{bubbles:true}));})()");
+    }
+    private static String scheduleRow(String id){
+        return "Array.from(document.querySelectorAll('[data-test=p7-native-schedule-row]')).find(e=>e.dataset.id==="+JSONObject.quote(id)+")";
+    }
+    private static void scheduleRowClick(ActivityScenario<MainActivity> ui,String id,String action)throws Exception{
+        String element="("+scheduleRow(id)+")?.querySelector('[data-test="+action+"]')";
+        waitDom(ui,element+"&&!"+element+".disabled");eval(ui,element+".click()");
+    }
+    @Test public void ordinaryPresetVirtualScheduleUiAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean cold="true".equals(args.getString("p7VirtualScheduleCold"));
+        String world=args.getString("p7PresetSeedWorld"),actor=args.getString("p7ActivityControlActor"),schedule=args.getString("p7VirtualScheduleId");
+        assertNotNull(world);assertNotNull(actor);if(cold)assertNotNull(schedule);
+        String master="Synthetic-P7-ordinary-stage-4681",location="合成虚拟地点",activity="合成虚拟活动",edited="合成已编辑活动";
+        var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String original=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7VirtualScheduleDb"),original);
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            clickControl(ui,"p7-native-chat-unlock");enterDialog(master);choose(ui,"p7-native-world",world);
+            clickControl(ui,"p7-native-activity-controls");choose(ui,"p7-native-activity-actor",actor);clickControl(ui,"p7-native-schedule-list");
+            String editor=control("p7-native-schedule-editor"),count="document.querySelectorAll('[data-test=p7-native-schedule-row]').length";
+            waitDom(ui,editor+"&&"+editor+".getAttribute('data-world-revision')==='"+(cold?7:3)+"'&&"+count+"==="+(cold?1:0));
+            if(!cold){
+                clickControl(ui,"p7-native-schedule-new");scheduleField(ui,"p7-native-schedule-location",location);scheduleField(ui,"p7-native-schedule-activity",activity);
+                clickControl(ui,"p7-native-schedule-cancel");waitDom(ui,"!"+control("p7-native-schedule-save"));
+                assertEquals(original,KanataDurableTxControl.sha256FileHex(file));
+                clickControl(ui,"p7-native-schedule-new");scheduleField(ui,"p7-native-schedule-location",location);scheduleField(ui,"p7-native-schedule-activity",activity);
+                clickControl(ui,"p7-native-schedule-save");
+                waitDom(ui,editor+".getAttribute('data-world-revision')==='4'&&"+count+"===1");
+                schedule=uiRowId(ui,"document.querySelectorAll('[data-test=p7-native-schedule-row]')[0]");
+                scheduleRowClick(ui,schedule,"p7-native-schedule-edit");
+                scheduleField(ui,"p7-native-schedule-activity",edited);
+                String day="document.querySelector('[data-test=p7-native-schedule-day][data-day=\"2\"]')";
+                waitDom(ui,day+"&&!"+day+".disabled");eval(ui,day+".click()");
+                clickControl(ui,"p7-native-schedule-resting");clickControl(ui,"p7-native-schedule-save");
+                waitDom(ui,editor+".getAttribute('data-world-revision')==='5'&&"+scheduleRow(schedule)+".dataset.revision==='2'");
+                // A second same-time draft is blocked before dispatch; move it to a nonoverlap interval.
+                clickControl(ui,"p7-native-schedule-new");scheduleField(ui,"p7-native-schedule-location",location);scheduleField(ui,"p7-native-schedule-activity","合成第二活动");
+                assertEquals("true",eval(ui,control("p7-native-schedule-save")+".disabled"));
+                scheduleField(ui,"p7-native-schedule-start","700");scheduleField(ui,"p7-native-schedule-end","760");
+                clickControl(ui,"p7-native-schedule-save");
+                waitDom(ui,editor+".getAttribute('data-world-revision')==='6'&&"+count+"===2");
+                String second=uiRowId(ui,"Array.from(document.querySelectorAll('[data-test=p7-native-schedule-row]')).find(e=>e.dataset.id!=="+JSONObject.quote(schedule)+")");
+                scheduleRowClick(ui,second,"p7-native-schedule-remove");clickControl(ui,"p7-native-schedule-delete-cancel");
+                assertEquals("2",eval(ui,count));
+                scheduleRowClick(ui,second,"p7-native-schedule-remove");clickControl(ui,"p7-native-schedule-delete-confirm");
+                waitDom(ui,editor+".getAttribute('data-world-revision')==='7'&&"+count+"===1");
+            }
+            assertNotNull(schedule);
+            assertEquals("2",eval(ui,"Number("+scheduleRow(schedule)+".dataset.revision)"));
+            assertEquals("true",eval(ui,scheduleRow(schedule)+".textContent.includes("+JSONObject.quote(edited)+")"));
+            clickControl(ui,"p7-native-usage-inspect");
+            waitDom(ui,control("p7-native-usage-summary")+"&&"+control("p7-native-usage-summary")+".getAttribute('data-count')==='0'");
+            clickControl(ui,"p7-native-chat-lock");waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            if(!cold){
+                String committed=KanataDurableTxControl.sha256FileHex(file);assertNotEquals(original,committed);
+                var adopted=adopt(ui,master);assertTrue(adopted.getBoolean("ok"));
+                // Real native overlap refusal despite bypassing the renderer validation.
+                var overlap=new JSONObject().put("type","createActorSchedule").put("worldId",world).put("actorId",actor)
+                        .put("worldRevision",7).put("daysMask",1).put("startMinute",600).put("endMinute",630)
+                        .put("location",location).put("activity","合成重叠拒绝").put("resting",false);
+                assertFalse(command(ui,adopted.getJSONObject("value"),overlap).getBoolean("ok"));
+                assertEquals(committed,KanataDurableTxControl.sha256FileHex(file));
+            }
+        }
+        String selected=schedule;assertNotNull(selected);String committed=KanataDurableTxControl.sha256FileHex(file);
+        if(cold)assertEquals(original,committed);else assertNotEquals(original,committed);
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] password=master.toCharArray();
+        try(var worker=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+            assertNotNull(worker);assertEquals(Boolean.TRUE,worker.backup((db,guard)->{
+                try(var row=db.rawQuery("SELECT revision,autonomy_enabled,proactive_enabled,notifications_enabled FROM worlds WHERE id=?",new Object[]{world})){
+                    assertTrue(row.moveToFirst());assertEquals(7,row.getLong(0));assertEquals(1,row.getLong(1));assertEquals(0,row.getLong(2));assertEquals(1,row.getLong(3));assertFalse(row.moveToNext());
+                }
+                try(var row=db.rawQuery("SELECT id,instance_id,revision,start_minute,end_minute,location,activity,resting FROM virtual_schedules WHERE world_id=?",new Object[]{world})){
+                    assertTrue(row.moveToFirst());assertEquals(selected,row.getString(0));assertEquals(actor,row.getString(1));assertEquals(2,row.getLong(2));
+                    assertEquals(600,row.getLong(3));assertEquals(660,row.getLong(4));assertEquals(location,row.getString(5));assertEquals(edited,row.getString(6));assertEquals(1,row.getLong(7));assertFalse(row.moveToNext());
+                }
+                try(var row=db.rawQuery("SELECT day FROM virtual_schedule_days WHERE world_id=? AND schedule_id=? ORDER BY day",new Object[]{world,selected})){
+                    assertTrue(row.moveToFirst());assertEquals(1,row.getLong(0));assertTrue(row.moveToNext());assertEquals(2,row.getLong(0));assertFalse(row.moveToNext());
+                }
+                try(var row=db.rawQuery("SELECT count(*) FROM virtual_schedule_days WHERE world_id=?",new Object[]{world})){
+                    assertTrue(row.moveToFirst());assertEquals(2,row.getLong(0));
+                }
+                try(var row=db.rawQuery("SELECT revision,autonomy_enabled,proactive_enabled FROM character_instances WHERE world_id=? AND id=?",new Object[]{world,actor})){
+                    assertTrue(row.moveToFirst());assertEquals(2,row.getLong(0));assertEquals(1,row.getLong(1));assertEquals(1,row.getLong(2));assertFalse(row.moveToNext());
+                }
+                try(var row=db.rawQuery(KanataP7NativeReplyTiming.BUSY,new Object[]{world,actor,2L,610L,610L})){assertTrue(row.moveToFirst());assertEquals(1,row.getLong(0));assertFalse(row.moveToNext());}
+                try(var row=db.rawQuery(KanataP7NativeReplyTiming.BUSY,new Object[]{world,actor,3L,610L,610L})){assertFalse(row.moveToFirst());}
+                for(String table:java.util.List.of("messages","background_tasks","usage_events","life_grants")){
+                    try(var row=db.rawQuery("SELECT count(*) FROM "+table,new Object[]{})){assertTrue(row.moveToFirst());assertEquals(0,row.getLong(0));}
+                }
+                guard.check();return true;
+            }));
+        }finally{java.util.Arrays.fill(password,'\0');}
+        var after=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",after.reasonCode);
+        assertEquals(committed,KanataDurableTxControl.sha256FileHex(file));
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var marker=new android.os.Bundle();marker.putString("ordinaryVirtualSchedulePid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryVirtualScheduleCold",String.valueOf(cold));marker.putString("ordinaryVirtualScheduleId",selected);
+        marker.putString("ordinaryVirtualScheduleDb",committed);marker.putString("ordinaryVirtualScheduleVerified","true");instr.sendStatus(0,marker);
+    }
+
     @Test public void ordinaryFreshCreateWorldAndCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();

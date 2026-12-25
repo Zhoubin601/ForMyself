@@ -570,6 +570,31 @@ for scenario in "${fresh_scenarios[@]}"; do
                 previous_activity_pid="$next_activity_pid";activity_db="$next_activity_db";activity_actor="$next_activity_actor"
             done
             echo "P7_SIGNED_PRESET_ACTIVITY_CONTROL_COLD_VERIFIED"
+            previous_schedule_pid="$previous_activity_pid"
+            schedule_db="$activity_db"
+            schedule_id=""
+            for schedule_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/preset-schedule-$schedule_cold.txt"
+                schedule_args=()
+                if [[ "$schedule_cold" == true ]]; then schedule_args=(-e p7VirtualScheduleId "$schedule_id"); fi
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryPresetVirtualScheduleUiAndCold "$log" -e p7PriorFixturePid "$previous_schedule_pid" -e p7PresetSeedWorld "$seed_world" -e p7ActivityControlActor "$activity_actor" -e p7VirtualScheduleCold "$schedule_cold" -e p7VirtualScheduleDb "$schedule_db" "${schedule_args[@]}"
+                next_schedule_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryVirtualSchedulePid=\([0-9]*\)$/\1/p' "$log")"
+                next_schedule_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryVirtualScheduleDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                next_schedule_id="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryVirtualScheduleId=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                [[ "$next_schedule_pid" =~ ^[1-9][0-9]*$ && "$next_schedule_pid" != "$previous_schedule_pid" && "$next_schedule_db" =~ ^[0-9a-f]{64}$ && -n "$next_schedule_id" ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryVirtualScheduleCold=$schedule_cold" "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryVirtualScheduleVerified=true" "$log"
+                if [[ "$schedule_cold" == true ]]; then
+                    [[ "$next_schedule_db" == "$schedule_db" && "$next_schedule_id" == "$schedule_id" ]]
+                else
+                    [[ "$next_schedule_db" != "$schedule_db" ]]
+                fi
+                previous_schedule_pid="$next_schedule_pid";schedule_db="$next_schedule_db";schedule_id="$next_schedule_id"
+            done
+            echo "P7_SIGNED_PRESET_VIRTUAL_SCHEDULE_COLD_VERIFIED"
+
 
             if [[ "$suite" == preset-seed ]]; then exit 0; fi
             continue

@@ -9,6 +9,7 @@ import { runKanataP7NativeFullReply, runKanataP7NativeGroupReply, runKanataP7Nat
 import { runKanataP7NativeRoleReminder } from '../../application/kanataP7NativeRoleReminder.js'
 import { runKanataP7NativeWeightInsight, runKanataP7NativeAdditionalLifeInsight, runKanataP7NativeRecurringLifeInsight, runKanataP7NativeAggregateLifeInsight } from '../../application/kanataP7NativeWeightInsight.js'
 import { isRoleReminderModule,ROLE_REMINDER_TEMPLATES } from '../../services/kanataRoleReminderTemplates.js'
+import { sha256Text } from '../../shared/crypto/sha256Text.js'
 
 const bridge = registerPlugin('KanataP7NativeChat')
 const portableSettings = registerPlugin('KanataP7NativePortableSettings')
@@ -63,9 +64,10 @@ const titleDraft = ref('')
 const directoryUncertain = ref(false)
 const timingUncertainScope=shallowRef(null),timingReviewed=ref(false)
 const activityUncertainScope=shallowRef(null),activityReviewed=ref(false)
+const scheduleUncertainScope=shallowRef(null),scheduleReviewed=ref(false)
 function acknowledgeDirectory(){
-  if(busy.value||(groupPolicyUncertainScope.value&&!groupPolicyReviewed.value)||(timingUncertainScope.value&&!timingReviewed.value)||(activityUncertainScope.value&&!activityReviewed.value))return
-  directoryUncertain.value=false;groupPolicyUncertainScope.value=null;groupPolicyReviewed.value=false;timingUncertainScope.value=null;timingReviewed.value=false;activityUncertainScope.value=null;activityReviewed.value=false;armDeferredTimer()
+  if(busy.value||(groupPolicyUncertainScope.value&&!groupPolicyReviewed.value)||(timingUncertainScope.value&&!timingReviewed.value)||(activityUncertainScope.value&&!activityReviewed.value)||(scheduleUncertainScope.value&&!scheduleReviewed.value))return
+  directoryUncertain.value=false;groupPolicyUncertainScope.value=null;groupPolicyReviewed.value=false;timingUncertainScope.value=null;timingReviewed.value=false;activityUncertainScope.value=null;activityReviewed.value=false;scheduleUncertainScope.value=null;scheduleReviewed.value=false;armDeferredTimer()
 }
 function clearTitleEdit(){titleEdit.value=null;titleDraft.value=''}
 const cardPicker=ref(false)
@@ -129,7 +131,7 @@ const deferredDelay=ref(5000)
 const replyTiming=shallowRef(null),timingEnabled=ref(false),timingWait=ref(5000),timingError=ref('')
 function clearReplyTiming(){replyTiming.value=null;timingEnabled.value=false;timingWait.value=5000;timingError.value='';timingReviewed.value=false}
 const activityProjection=shallowRef(null),activityDraft=ref(null),activityActors=shallowRef([]),activityCursor=ref(null)
-function clearActivityEditor(){activityProjection.value=null;activityDraft.value=null;activityActors.value=[];activityCursor.value=null;activityReviewed.value=false}
+function clearActivityEditor(){clearScheduleEditor();activityProjection.value=null;activityDraft.value=null;activityActors.value=[];activityCursor.value=null;activityReviewed.value=false}
 function acceptActivityProjection(receipt){
   const value=receipt.projection
   activityProjection.value=value
@@ -142,6 +144,25 @@ const activityDraftChanged=computed(()=>{
   return Boolean(prior&&d&&(d.autonomyEnabled!==prior.autonomyEnabled||d.proactiveEnabled!==prior.proactiveEnabled
     ||(!activityProjection.value.actor&&d.notificationsEnabled!==prior.notificationsEnabled)))
 })
+const schedulePage=shallowRef(null),scheduleDraft=ref(null),scheduleDelete=shallowRef(null),scheduleReviewItem=shallowRef(null)
+function clearScheduleEditor(){schedulePage.value=null;scheduleDraft.value=null;scheduleDelete.value=null;scheduleReviewItem.value=null;scheduleReviewed.value=false}
+const scheduleDays=['一','二','三','四','五','六','日']
+const localScheduleConflict=computed(()=>{
+  const d=scheduleDraft.value
+  return Boolean(d&&schedulePage.value?.entries.some(row=>row.id!==d.id&&(row.daysMask&d.daysMask)!==0
+    &&row.startMinute<d.endMinute&&d.startMinute<row.endMinute))
+})
+const validScheduleDraft=computed(()=>{
+  const d=scheduleDraft.value
+  return Boolean(d&&Number.isSafeInteger(d.daysMask)&&d.daysMask>=1&&d.daysMask<=127
+    &&Number.isSafeInteger(d.startMinute)&&d.startMinute>=0&&d.startMinute<1440&&Number.isSafeInteger(d.endMinute)
+    &&d.endMinute>d.startMinute&&d.endMinute<=1440&& !localScheduleConflict.value&&d.location.trim()&&d.location.length<=200&&d.activity.trim()&&d.activity.length<=200)
+})
+function formatScheduleMinute(minute){return String(Math.floor(minute/60)).padStart(2,'0')+':'+String(minute%60).padStart(2,'0')}
+function scheduleDayLabel(mask){return scheduleDays.filter((_,i)=>Boolean(mask&(1<<i))).join('、')}
+function scheduleFieldsFrom(d){return {daysMask:d.daysMask,startMinute:d.startMinute,endMinute:d.endMinute,location:d.location,activity:d.activity,resting:d.resting}}
+function sameScheduleFields(a,b){return a&&b&&JSON.stringify(scheduleFieldsFrom(a))===JSON.stringify(scheduleFieldsFrom(b))}
+function scheduleProof(value){return sha256Text(JSON.stringify(scheduleFieldsFrom(value)))}
 const validTimingWait=computed(()=>Number.isSafeInteger(timingWait.value)&&timingWait.value>=1000&&timingWait.value<=30000)
 
 let deferredTimer
@@ -942,7 +963,7 @@ async function openActivityControls(actorId=null){
   // A missing receipt may only be reconciled against the exact original target.
   if(pending)actorId=pending.command.actorId||null
   return perform(async current=>{
-    clearTitleEdit();clearCardPicker();clearGroupPicker();clearMessageEdit();clearGroupLimits()
+    clearTitleEdit();clearCardPicker();clearGroupPicker();clearMessageEdit();clearGroupLimits();clearScheduleEditor()
     const receipt=await nativeSession.execute('chat',inspectActivityCommand(worldId,actorId))
     if(!current())return
     acceptActivityProjection(receipt)
@@ -985,10 +1006,106 @@ async function saveActivityControls(){
     if(!current())return
     if(!receipt.changed||!matchingActivity(checked,command,prior)||JSON.stringify(receipt.projection)!==JSON.stringify(checked.projection))
       throw Error('P7_ACTIVITY_CONTROL_READBACK_REQUIRED')
-    acceptActivityProjection(checked)
+    acceptActivityProjection(checked);clearScheduleEditor()
     // No provider/notification/autonomous dispatch from a flag mutation.
     directoryUncertain.value=false;activityUncertainScope.value=null;activityReviewed.value=false
     status.value='自主活动开关已保存并读回。'
+  })
+}
+async function readActorSchedules(){
+  const a=activityProjection.value
+  if(!a?.actor||a.world.worldId!==world.value||busy.value||uncertain.value||directoryUncertain.value)return
+  return perform(async current=>{
+    const page=await nativeSession.execute('chat',{type:'listActorSchedules',worldId:world.value,actorId:a.actor.id})
+    if(!current())return
+    if(page.worldRevision!==a.world.worldRevision)throw Error('P7_SCHEDULE_WORLD_CHANGED')
+    schedulePage.value=page;scheduleDraft.value=null;scheduleDelete.value=null
+  })
+}
+async function moreActorSchedules(){
+  const old=schedulePage.value
+  if(!old?.cursor||old.worldId!==world.value||busy.value||uncertain.value
+    ||directoryUncertain.value&&scheduleUncertainScope.value?.command.actorId!==old.actorId)return
+  return perform(async current=>{
+    const page=await nativeSession.execute('chat',{type:'listActorSchedules',worldId:old.worldId,actorId:old.actorId,cursor:old.cursor})
+    if(!current())return
+    if(page.worldRevision!==old.worldRevision||page.entries.some(row=>old.entries.some(entry=>entry.id===row.id)))throw Error('P7_SCHEDULE_WORLD_CHANGED')
+    schedulePage.value={...page,entries:[...old.entries,...page.entries]}
+    if(directoryUncertain.value&&scheduleUncertainScope.value&&!page.cursor)scheduleReviewed.value=true
+  })
+}
+function startSchedule(item=null){
+  if(!schedulePage.value||busy.value||directoryUncertain.value)return
+  scheduleDelete.value=null
+  scheduleDraft.value=item?{id:item.id,revision:item.revision,...scheduleFieldsFrom(item)}:
+    {daysMask:1,startMinute:600,endMinute:660,location:'',activity:'',resting:false}
+}
+function toggleScheduleDay(index){if(scheduleDraft.value&&!busy.value&&!directoryUncertain.value)scheduleDraft.value.daysMask^=1<<index}
+function confirmScheduleDelete(item){
+  if(!schedulePage.value?.entries.some(row=>row.id===item.id&&row.revision===item.revision)||busy.value||directoryUncertain.value)return
+  scheduleDraft.value=null;scheduleDelete.value=item
+}
+function matchesScheduleReadback(read,command,receipt){
+  if(read.worldRevision!==receipt.worldRevision||read.actorId!==command.actorId||read.worldId!==command.worldId)return false
+  if(command.type==='deleteActorSchedule')return !read.present&&receipt.deletedId===command.scheduleId
+  return read.present&&read.item.id===receipt.item.id&&read.item.revision===receipt.item.revision&&sameScheduleFields(read.item,command)
+}
+async function saveActorSchedule(deleting=false){
+  const page=schedulePage.value,d=scheduleDraft.value,del=scheduleDelete.value
+  if(!page||page.worldId!==world.value||activityProjection.value?.actor?.id!==page.actorId||busy.value||uncertain.value||directoryUncertain.value)return
+  if(deleting?!del:!validScheduleDraft.value||!d)return
+  const {worldId,actorId,worldRevision}=page
+  const command=deleting?{type:'deleteActorSchedule',worldId,actorId,worldRevision,scheduleId:del.id,scheduleRevision:del.revision}:
+    d.id?{type:'editActorSchedule',worldId,actorId,worldRevision,scheduleId:d.id,scheduleRevision:d.revision,...scheduleFieldsFrom(d)}:
+      {type:'createActorSchedule',worldId,actorId,worldRevision,...scheduleFieldsFrom(d)}
+  directoryUncertain.value=true
+  // The lock/revoke path retains scope and a digest, never the plaintext
+  // location/activity draft. A lost create has no trustworthy native ID.
+  scheduleUncertainScope.value={command:{type:command.type,worldId,actorId,worldRevision,
+    ...(command.scheduleId&&{scheduleId:command.scheduleId,scheduleRevision:command.scheduleRevision})},
+    proof:deleting?null:scheduleProof(command)}
+  scheduleReviewed.value=false
+  await perform(async current=>{
+    const receipt=await nativeSession.execute('chat',command)
+    if(!current())return
+    const scheduleId=receipt.item?.id||receipt.deletedId
+    const read=await nativeSession.execute('chat',{type:'inspectActorSchedule',worldId,actorId,scheduleId})
+    if(!current())return
+    if(!matchesScheduleReadback(read,command,receipt))throw Error('P7_SCHEDULE_READBACK_REQUIRED')
+    const activity=await nativeSession.execute('chat',{type:'inspectActorActivity',worldId,actorId})
+    if(!current())return
+    const fresh=await nativeSession.execute('chat',{type:'listActorSchedules',worldId,actorId})
+    if(!current())return
+    if(fresh.worldRevision!==receipt.worldRevision||activity.projection.world.worldRevision!==receipt.worldRevision)throw Error('P7_SCHEDULE_WORLD_CHANGED')
+    acceptActivityProjection(activity);schedulePage.value=fresh;scheduleDraft.value=null;scheduleDelete.value=null
+    directoryUncertain.value=false;scheduleUncertainScope.value=null;scheduleReviewed.value=false
+    status.value='角色虚拟日程已保存并读回。'
+  })
+}
+async function reviewActorSchedule(){
+  const pending=scheduleUncertainScope.value
+  if(!pending||!directoryUncertain.value||pending.command.worldId!==world.value||busy.value||uncertain.value)return
+  const command=pending.command,{worldId,actorId}=command
+  return perform(async current=>{
+    const activity=await nativeSession.execute('chat',{type:'inspectActorActivity',worldId,actorId})
+    if(!current())return
+    const page=await nativeSession.execute('chat',{type:'listActorSchedules',worldId,actorId})
+    if(!current())return
+    if(activity.projection.world.worldRevision!==page.worldRevision)throw Error('P7_SCHEDULE_WORLD_CHANGED')
+    acceptActivityProjection(activity);schedulePage.value=page;scheduleDraft.value=null;scheduleDelete.value=null
+    if(command.scheduleId){
+      const checked=await nativeSession.execute('chat',{type:'inspectActorSchedule',worldId,actorId,scheduleId:command.scheduleId})
+      if(!current())return
+      if(checked.worldRevision!==page.worldRevision)throw Error('P7_SCHEDULE_WORLD_CHANGED')
+      scheduleReviewItem.value=checked
+      scheduleReviewed.value=true
+      if(checked.worldRevision===command.worldRevision+1&&(command.type==='deleteActorSchedule'?!checked.present:
+          checked.present&&checked.item.revision===command.scheduleRevision+1&&scheduleProof(checked.item)===pending.proof)){
+        directoryUncertain.value=false;scheduleUncertainScope.value=null;scheduleReviewed.value=false
+        status.value='已核实上次虚拟日程保存成功。';return
+      }
+    }else scheduleReviewed.value=!page.cursor
+    status.value='已读取原角色日程，请核对全部相关日程，不会自动重试上次操作。'
   })
 }
 async function inspectReplyTiming(){
@@ -1392,7 +1509,7 @@ onBeforeUnmount(() => {
     <p v-if="vaultStatus" data-test="p7-native-vault-status" role="status">{{ vaultStatus }}</p>
     <p v-if="cardImportStatus" data-test="p7-native-card-import-status" role="status">{{ cardImportStatus }}</p>
     <p v-if="portableStatus" data-test="p7-native-backup-status" role="status">{{ portableStatus }}</p>
-    <p v-if="directoryUncertain" role="alert">上次目录写入结果未确认，重新解锁并核对实际世界、会话或配置，不会自动重试。 <button v-if="unlocked" data-test="p7-native-directory-review" :disabled="busy || (Boolean(groupPolicyUncertainScope) && !groupPolicyReviewed) || (Boolean(timingUncertainScope) && !timingReviewed) || (Boolean(activityUncertainScope) && !activityReviewed)" @click="acknowledgeDirectory">已核对目录和配置</button></p>
+    <p v-if="directoryUncertain" role="alert">上次目录写入结果未确认，重新解锁并核对实际世界、会话或配置，不会自动重试。 <button v-if="unlocked" data-test="p7-native-directory-review" :disabled="busy || (Boolean(groupPolicyUncertainScope) && !groupPolicyReviewed) || (Boolean(timingUncertainScope) && !timingReviewed) || (Boolean(activityUncertainScope) && !activityReviewed) || (Boolean(scheduleUncertainScope) && !scheduleReviewed)" @click="acknowledgeDirectory">已核对目录和配置</button></p>
     <p v-if="uncertain" role="alert">上次保存结果未确认，请先核对会话记录，勿重复提交。</p>
     <template v-if="!unlocked">
       <button v-if="recoveryState" data-test="p7-native-restore-recover" :disabled="busy || portableBusy || !foreground" @click="resolveRestore">恢复处理</button>
@@ -1519,6 +1636,46 @@ onBeforeUnmount(() => {
         <label v-if="!activityProjection.actor"><input v-model="activityDraft.notificationsEnabled" data-test="p7-native-activity-notifications" type="checkbox" :disabled="busy || directoryUncertain" /> 本地通知</label>
         <button data-test="p7-native-activity-save" :disabled="busy || uncertain || directoryUncertain || !activityDraftChanged" @click="saveActivityControls">确认保存开关</button>
         <button data-test="p7-native-activity-close" :disabled="busy || directoryUncertain" @click="clearActivityEditor">取消或关闭</button>
+      </section>
+      <button v-if="world && scheduleUncertainScope?.command.worldId===world" data-test="p7-native-schedule-review" :disabled="busy || uncertain" @click="reviewActorSchedule">核对上次虚拟日程操作</button>
+      <section v-if="activityProjection?.actor" aria-label="当前角色虚拟日程">
+        <button data-test="p7-native-schedule-list" :disabled="busy || uncertain || directoryUncertain" @click="readActorSchedules">读取角色虚拟日程</button>
+        <div v-if="schedulePage" data-test="p7-native-schedule-editor" :data-world-revision="schedulePage.worldRevision" :data-actor-id="schedulePage.actorId">
+          <p>仅编辑当前世界的选定角色。日程决定新回复是否需要等待，不补发旧消息或调用模型。</p>
+          <p v-if="!schedulePage.entries.length">尚无虚拟日程。</p>
+          <p v-if="directoryUncertain && scheduleReviewItem" data-test="p7-native-schedule-reviewed-item">
+            上次目标日程：{{ scheduleReviewItem.present ? scheduleReviewItem.item.activity + ' · ' + scheduleReviewItem.item.location + ' · ' + formatScheduleMinute(scheduleReviewItem.item.startMinute) + '–' + formatScheduleMinute(scheduleReviewItem.item.endMinute) : '当前不存在' }}
+          </p>
+          <ul>
+            <li v-for="entry in schedulePage.entries" :key="entry.id" data-test="p7-native-schedule-row" :data-id="entry.id" :data-revision="entry.revision">
+              {{ entry.activity }} · {{ entry.location }} · 周{{ scheduleDayLabel(entry.daysMask) }} {{ formatScheduleMinute(entry.startMinute) }}–{{ formatScheduleMinute(entry.endMinute) }}
+              <button data-test="p7-native-schedule-edit" :disabled="busy || directoryUncertain" @click="startSchedule(entry)">编辑</button>
+              <button data-test="p7-native-schedule-remove" :disabled="busy || directoryUncertain" @click="confirmScheduleDelete(entry)">删除</button>
+            </li>
+          </ul>
+          <button v-if="schedulePage.cursor" data-test="p7-native-schedule-more" :disabled="busy || (directoryUncertain && !scheduleUncertainScope)" @click="moreActorSchedules">更多日程</button>
+          <button data-test="p7-native-schedule-new" :disabled="busy || directoryUncertain" @click="startSchedule()">新增日程</button>
+          <div v-if="scheduleDraft" aria-label="编辑角色虚拟日程">
+            <div>
+              重复日：
+              <button v-for="(day,index) in scheduleDays" :key="day" data-test="p7-native-schedule-day" :data-day="index+1" :aria-pressed="Boolean(scheduleDraft.daysMask & (1<<index))" :disabled="busy || directoryUncertain" @click="toggleScheduleDay(index)">周{{ day }}</button>
+            </div>
+            <label>虚拟地点 <input v-model="scheduleDraft.location" data-test="p7-native-schedule-location" maxlength="200" :disabled="busy || directoryUncertain" /></label>
+            <label>活动内容 <input v-model="scheduleDraft.activity" data-test="p7-native-schedule-activity" maxlength="200" :disabled="busy || directoryUncertain" /></label>
+            <label>开始分钟 <input v-model.number="scheduleDraft.startMinute" data-test="p7-native-schedule-start" type="number" min="0" max="1439" step="1" :disabled="busy || directoryUncertain" /></label>
+            <label>结束分钟 <input v-model.number="scheduleDraft.endMinute" data-test="p7-native-schedule-end" type="number" min="1" max="1440" step="1" :disabled="busy || directoryUncertain" /></label>
+            <p>0 为 00:00，1440 为 24:00；开始必须早于结束，同一角色同日时段不得重叠。</p>
+            <p v-if="localScheduleConflict" role="alert">与当前已读取的角色日程重叠，请调整时段。</p>
+            <label><input v-model="scheduleDraft.resting" data-test="p7-native-schedule-resting" type="checkbox" :disabled="busy || directoryUncertain" /> 休息活动</label>
+            <button data-test="p7-native-schedule-save" :disabled="busy || directoryUncertain || !validScheduleDraft" @click="saveActorSchedule()">确认保存日程</button>
+            <button data-test="p7-native-schedule-cancel" :disabled="busy || directoryUncertain" @click="scheduleDraft=null">取消</button>
+          </div>
+          <div v-if="scheduleDelete" aria-label="确认删除角色日程">
+            <p>确认删除这条日程：{{ scheduleDelete.activity }}？不会删除聊天或其他角色日程。</p>
+            <button data-test="p7-native-schedule-delete-confirm" :disabled="busy || directoryUncertain" @click="saveActorSchedule(true)">确认删除日程</button>
+            <button data-test="p7-native-schedule-delete-cancel" :disabled="busy || directoryUncertain" @click="scheduleDelete=null">取消</button>
+          </div>
+        </div>
       </section>
       <button v-if="world" data-test="p7-native-card-picker" :disabled="busy || uncertain || directoryUncertain" @click="openCardPicker">从全局库加入角色</button>
       <div v-if="cardPicker" aria-label="全局角色卡列表">

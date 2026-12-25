@@ -768,3 +768,28 @@ test('P7 signed activity DTO rejects extra fields, invalid scope/revisions and u
   await assert.rejects(a.execute('chat',inspect),/UNAVAILABLE/)
   assert.deepEqual(seen,[inspect,write,write])
 })
+
+test('P7 actor schedule DTO bounds fields, pagination, exact scope and unconfirmed writes',async()=>{
+  const worldId='world-one',actorId='actor-one',id='12345678-1234-4234-8234-123456789abc'
+  const fields={daysMask:1,startMinute:600,endMinute:660,location:'合成地点',activity:'合成活动',resting:false}
+  const create={type:'createActorSchedule',worldId,actorId,worldRevision:1,...fields}
+  const list={type:'listActorSchedules',worldId,actorId}
+  let response=ok({worldId,actorId,worldRevision:1,entries:[]}),seen=[]
+  const a=createKanataP7NativeChatSession({adopt:async()=>live(),execute:async scope=>{seen.push(scope.command);return response}})
+  a.resume();await a.adopt('chat')
+  assert.deepEqual(await a.execute('chat',list),response.data)
+  for(const c of [{...create,clock:1},{...create,daysMask:0},{...create,daysMask:128},{...create,startMinute:660},{...create,endMinute:1441},{...create,location:'  '},{...create,resting:1},{...create,scheduleId:id},{...list,actorId:'foreign actor'}])
+    await assert.rejects(a.execute('chat',c),/UNAVAILABLE/)
+  assert.deepEqual(seen,[list])
+  const item={id,revision:1,...fields}
+  response=ok({worldId,actorId,worldRevision:2,changed:true,item})
+  assert.deepEqual(await a.execute('chat',create),response.data)
+  const inspect={type:'inspectActorSchedule',worldId,actorId,scheduleId:id}
+  response=ok({worldId,actorId,worldRevision:2,present:true,item})
+  assert.deepEqual(await a.execute('chat',inspect),response.data)
+  const deleteCmd={type:'deleteActorSchedule',worldId,actorId,worldRevision:2,scheduleId:id,scheduleRevision:1}
+  response=ok({worldId,actorId,worldRevision:3,changed:true,deletedId:'foreign'})
+  await assert.rejects(a.execute('chat',deleteCmd),/SEND_UNCONFIRMED/)
+  await assert.rejects(a.execute('chat',list),/UNAVAILABLE/)
+  assert.deepEqual(seen,[list,create,inspect,deleteCmd])
+})
