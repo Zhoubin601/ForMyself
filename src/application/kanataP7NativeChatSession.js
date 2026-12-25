@@ -203,12 +203,13 @@ function resultForCommand(command, data) {
   }
   if (command.type === 'prepareFullReply'||command.type==='prepareGroupReply') {
     const group=command.type==='prepareGroupReply'
-    if(group&&(!bounded(data?.speakerId,128)||!Number.isSafeInteger(data.index)||!Number.isSafeInteger(data.count)
-      ||data.index<0||data.count<1||data.count>8||data.index>=data.count))throw unavailable()
     if (!exact(data,group?'conversationId,count,index,messages,sourceId,speakerId,ticket,worldId':'conversationId,messages,sourceId,ticket,worldId') || data.worldId!==command.worldId
       || data.conversationId!==command.conversationId || data.sourceId!==command.sourceId
       || typeof data.ticket!=='string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(data.ticket)
       || !Array.isArray(data.messages)||data.messages.length<2||data.messages.length>51) throw unavailable()
+    if(group&&(!bounded(data.speakerId,128)||typeof data.index!=='number'||typeof data.count!=='number'
+      ||!Number.isSafeInteger(data.index)||!Number.isSafeInteger(data.count)
+      ||data.index<0||data.count<1||data.count>8||data.index>=data.count))throw unavailable()
     const encoder=new TextEncoder()
     let bytes=0
     const messages=data.messages.map((row,i)=>{
@@ -236,7 +237,7 @@ function resultForCommand(command, data) {
   if(command.type==='commitGroupReply'){
     if(!exact(data,'conversationId,messageId,remaining,sourceId,speakerId,worldId')||data.worldId!==command.worldId
       ||data.conversationId!==command.conversationId||!bounded(data.sourceId,128)||!bounded(data.messageId,128)
-      ||data.messageId===data.sourceId||!bounded(data.speakerId,128)||!Number.isSafeInteger(data.remaining)||data.remaining<0||data.remaining>7)throw unavailable()
+      ||data.messageId===data.sourceId||!bounded(data.speakerId,128)||typeof data.remaining!=='number'||!Number.isSafeInteger(data.remaining)||data.remaining<0||data.remaining>7)throw unavailable()
     return {worldId:command.worldId,conversationId:command.conversationId,sourceId:data.sourceId,messageId:data.messageId,speakerId:data.speakerId,remaining:data.remaining}
   }
   if (command.type === 'commitSyntheticReply' || command.type === 'commitFullReply') {

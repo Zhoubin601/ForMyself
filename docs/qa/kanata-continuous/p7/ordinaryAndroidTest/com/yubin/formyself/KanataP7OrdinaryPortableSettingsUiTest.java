@@ -36,6 +36,24 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
         }
         throw new AssertionError("P7_NATIVE_SETTINGS_UI_STATE_TIMEOUT: " + predicate);
     }
+    // ActivityScenario.getState may briefly throw while DocumentsUI returns and
+    // the activity lifecycle is still STARTED. Wait only for that exact transition;
+    // don't swallow unrelated exceptions or accept anything except RESUMED.
+    private static void awaitResumed(ActivityScenario<MainActivity> ui) throws Exception {
+        long deadline = SystemClock.elapsedRealtime() + 60_000;
+        for (;;) {
+            try {
+                if (ui.getState() == Lifecycle.State.RESUMED) return;
+            } catch (NullPointerException transition) {
+                if (transition.getMessage() == null
+                        || !transition.getMessage().contains("due to the transition is incomplete")) throw transition;
+            }
+            if (SystemClock.elapsedRealtime() >= deadline)
+                throw new AssertionError("P7_NATIVE_SETTINGS_ACTIVITY_RESUME_TIMEOUT");
+            Thread.sleep(100);
+        }
+    }
+
     private static void enterDialog(String password) throws Exception {
         long deadline = SystemClock.elapsedRealtime() + 30_000;
         for (;;) {
@@ -79,10 +97,7 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
             enterDialog(BACKUP_PASSWORD);
             enterDialog(master);
             filename = KanataP7OrdinarySafFixtureDriver.saveGeneratedBackup();
-            long deadline = SystemClock.elapsedRealtime() + 60_000;
-            while (ui.getState() != Lifecycle.State.RESUMED && SystemClock.elapsedRealtime() < deadline)
-                Thread.sleep(100);
-            assertEquals(Lifecycle.State.RESUMED, ui.getState());
+            awaitResumed(ui);
             enterDialog(master);
             waitDom(ui, STATUS + "&&" + STATUS + ".textContent.includes('备份已导出，读回验证成功。')");
             assertEquals("true", eval(ui, "document.querySelector('input[type=password]')===null"));
@@ -131,10 +146,7 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
             enterDialog(BACKUP_PASSWORD);
             enterDialog(master);
             refusedFilename = KanataP7OrdinarySafFixtureDriver.saveGeneratedBackup();
-            long refusedDeadline = SystemClock.elapsedRealtime() + 60_000;
-            while (ui.getState() != Lifecycle.State.RESUMED && SystemClock.elapsedRealtime() < refusedDeadline)
-                Thread.sleep(100);
-            assertEquals(Lifecycle.State.RESUMED, ui.getState());
+            awaitResumed(ui);
             enterDialog(rotated?("target".equals(args.getString("p7FreshRotationDirection"))?
                     "Synthetic-P7-ordinary-stage-4681":"原生改密🙂-fixture-only"):"wrong-fixture-password");
             waitDom(ui, STATUS + "&&" + STATUS + ".textContent.includes('备份未确认成功')");
@@ -145,10 +157,7 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
             enterDialog(BACKUP_PASSWORD);
             enterDialog(master);
             filename = KanataP7OrdinarySafFixtureDriver.saveGeneratedBackup();
-            long deadline = SystemClock.elapsedRealtime() + 60_000;
-            while (ui.getState() != Lifecycle.State.RESUMED && SystemClock.elapsedRealtime() < deadline)
-                Thread.sleep(100);
-            assertEquals(Lifecycle.State.RESUMED, ui.getState());
+            awaitResumed(ui);
             enterDialog(master);
             waitDom(ui, STATUS + "&&" + STATUS + ".textContent.includes('备份已导出，读回验证成功。')");
             assertEquals("true", eval(ui, "document.querySelector('input[type=password]')===null"));
@@ -480,18 +489,14 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
             assertEquals("true",eval(ui,"document.querySelector('input[type=password]')===null"));
             eval(ui,BUTTON+".click()");enterDialog(BACKUP_PASSWORD);enterDialog(BACKUP_PASSWORD);enterDialog(master);
             refusedFilename=KanataP7OrdinarySafFixtureDriver.saveGeneratedBackup();
-            long deadline=SystemClock.elapsedRealtime()+60_000;
-            while(ui.getState()!=Lifecycle.State.RESUMED&&SystemClock.elapsedRealtime()<deadline)Thread.sleep(100);
-            assertEquals(Lifecycle.State.RESUMED,ui.getState());
+            awaitResumed(ui);
             enterDialog(wrong);
             waitDom(ui,STATUS+"&&"+STATUS+".textContent.includes('备份未确认成功')");
             assertEquals(selectedHash,KanataDurableTxControl.sha256FileHex(selected));verifyRotatedOriginals(preserved);
             waitDom(ui,BUTTON+"&&!"+BUTTON+".disabled");
             eval(ui,BUTTON+".click()");enterDialog(BACKUP_PASSWORD);enterDialog(BACKUP_PASSWORD);enterDialog(master);
             filename=KanataP7OrdinarySafFixtureDriver.saveGeneratedBackup();
-            deadline=SystemClock.elapsedRealtime()+60_000;
-            while(ui.getState()!=Lifecycle.State.RESUMED&&SystemClock.elapsedRealtime()<deadline)Thread.sleep(100);
-            assertEquals(Lifecycle.State.RESUMED,ui.getState());enterDialog(master);
+            awaitResumed(ui);enterDialog(master);
             waitDom(ui,STATUS+"&&"+STATUS+".textContent.includes('备份已导出，读回验证成功。')");
             assertEquals("true",eval(ui,"document.querySelector('input[type=password]')===null"));
         }
