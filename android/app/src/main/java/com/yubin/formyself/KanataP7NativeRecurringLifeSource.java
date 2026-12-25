@@ -44,24 +44,30 @@ final class KanataP7NativeRecurringLifeSource {
     private KanataP7NativeRecurringLifeSource(){}
     private static IllegalStateException refused(){return new IllegalStateException("P7_RECURRING_LIFE_SOURCE_UNAVAILABLE");}
     private static KanataP7NativeLifeBindingQuery.Scope scope(Module module,SQLiteDatabase db,JSONObject catalog,
-            KanataP7NativeTurnWrite.Guard guard,boolean committing)throws Exception{
+            KanataP7NativeTurnWrite.Guard guard,boolean committing,KanataP7NativeLifeBindingQuery.Scope aggregate)throws Exception{
+        if(aggregate!=null)return KanataP7NativeLifeBindingQuery.readAggregateSource(db,catalog,aggregate,module.key,guard,committing);
         return committing?KanataP7NativeLifeBindingQuery.readScopeForCommit(db,catalog,module.key,guard):
             KanataP7NativeLifeBindingQuery.readScope(db,catalog,module.key);
     }
     static Admission read(Context context,Module module,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception{
-        return readChecked(context,module,db,catalog,guard,false);
+        return readChecked(context,module,db,catalog,guard,false,null);
+    }
+    static Admission readForAggregate(Context context,Module module,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,
+            KanataP7NativeLifeBindingQuery.Scope aggregate,boolean committing)throws Exception{
+        if(aggregate==null)throw refused();
+        return readChecked(context,module,db,catalog,guard,committing,aggregate);
     }
     static Admission readForCommit(Context context,Module module,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception{
-        return readChecked(context,module,db,catalog,guard,true);
+        return readChecked(context,module,db,catalog,guard,true,null);
     }
     private static String raw(File prefs,Module module)throws Exception{
         return module==Module.SCHEDULE?KanataP7NativeInstallationUsage.readPinnedScheduleXml(prefs):
             KanataP7NativeInstallationUsage.readPinnedTodoXml(prefs);
     }
     private static Admission readChecked(Context context,Module module,SQLiteDatabase db,JSONObject catalog,
-            KanataP7NativeTurnWrite.Guard guard,boolean committing)throws Exception{
+            KanataP7NativeTurnWrite.Guard guard,boolean committing,KanataP7NativeLifeBindingQuery.Scope aggregate)throws Exception{
         if(module==null)throw refused();guard.check();
-        var admitted=scope(module,db,catalog,guard,committing);guard.check();
+        var admitted=scope(module,db,catalog,guard,committing,aggregate);guard.check();
         if(!"ready".equals(admitted.status())||!admitted.read())return new Admission(admitted.status(),admitted,null);
         try{
             if(context==null||context.isDeviceProtectedStorage()||!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL
@@ -73,7 +79,7 @@ final class KanataP7NativeRecurringLifeSource {
             guard.check();
             String result=projectPinned(context,module,value,System.currentTimeMillis(),guard);
             guard.check();
-            if(!digest.equals(KanataP7NativeLifeSource.digest(raw(prefs,module)))||!admitted.equals(scope(module,db,catalog,guard,committing)))throw refused();
+            if(!digest.equals(KanataP7NativeLifeSource.digest(raw(prefs,module)))||!admitted.equals(scope(module,db,catalog,guard,committing,aggregate)))throw refused();
             guard.check();return new Admission("ready",admitted,new Projection(module,digest,result));
         }catch(Exception|LinkageError invalid){guard.check();throw refused();}
     }

@@ -896,6 +896,32 @@ for scenario in "${fresh_scenarios[@]}"; do
                 fi
                 recurring_usage="$obs_rec_usage";recurring_protected="$obs_rec_protected";recurring_date="$obs_rec_date";group_db="$recurring_db";previous_pid="$recurring_pid"
             done
+            aggregate_usage=none;aggregate_protected=none;aggregate_date=none
+            for aggregate_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/aggregate-life-insight-$aggregate_cold.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeAggregateLifeInsightAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7AggregateBeforeDb "$group_db" -e p7AggregateCold "$aggregate_cold" -e p7LifeWorld "$new_world" -e p7LifeGroup "$group_conv" -e p7LifeOtherSource "$fresh_ui_id" -e p7LifeFirstMemory "$life_first" -e p7LifeSecondMemory "$life_second" -e p7LifeCopy "$life_copy" -e p7LifeRoleRevision "$life_role_rev" -e p7AggregateDate "$aggregate_date" -e p7AggregateUsageDigest "$aggregate_usage" -e p7AggregateProtectedDigest "$aggregate_protected"
+                aggregate_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAggregatePid=\([0-9]*\)$/\1/p' "$log")"
+                aggregate_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAggregateDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                obs_agg_usage="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAggregateUsageDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+                obs_agg_protected="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAggregateProtectedDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+                obs_agg_date="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAggregateDate=\([0-9-]*\)$/\1/p' "$log")"
+                [[ "$aggregate_pid" =~ ^[1-9][0-9]*$ && "$aggregate_pid" != "$previous_pid" && "$aggregate_db" =~ ^[0-9a-f]{64}$ && "$obs_agg_usage" =~ ^[0-9a-f]{64}$ && "$obs_agg_protected" =~ ^[0-9a-f]{64}$ && "$obs_agg_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryAggregateCold=$aggregate_cold" "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryAggregateCount=3' "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryAggregateExact=true' "$log"
+                if [[ "$aggregate_cold" == false ]]; then
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryAggregateDispatchRefused=true' "$log"
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryAggregateActualUi=true' "$log"
+                    [[ "$aggregate_db" != "$group_db" ]]
+                else
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryAggregateDispatchRefused=false' "$log"
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryAggregateActualUi=false' "$log"
+                    [[ "$aggregate_db" == "$group_db" && "$obs_agg_usage" == "$aggregate_usage" && "$obs_agg_protected" == "$aggregate_protected" && "$obs_agg_date" == "$aggregate_date" ]]
+                fi
+                aggregate_usage="$obs_agg_usage";aggregate_protected="$obs_agg_protected";aggregate_date="$obs_agg_date";group_db="$aggregate_db";previous_pid="$aggregate_pid"
+            done
             activity_usage=none;activity_preserved=none
             for activity_channel in private group; do
             activity_public=none;activity_member=none;activity_hidden=none;activity_scene=none;activity_message=none;activity_conversation=none;activity_unchanged=none

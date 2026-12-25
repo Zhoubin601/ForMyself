@@ -53,12 +53,20 @@ const text=(value,units)=>{
 
 /** @param {Tx} tx @param {LifeModule} moduleId */
 export async function readLifeBindingProjection(tx,moduleId){
-  need(LIFE_BINDING_MODULES.includes(moduleId),'KANATA_BINDING_SCOPE_INVALID')
-  const rows=await tx.query(lifeBindingProjectionSql,[moduleId,moduleId])
+  return readSelectionProjection(tx,moduleId,moduleId)
+}
+/** Read one role binding and a possibly different module grant for THAT role.
+ * The separate catalog parameters already exist; only explicit aggregate
+ * callers can select a submodule and they must recheck the full aggregate.
+ * @param {Tx} tx @param {LifeModule} selection @param {LifeModule} moduleId */
+async function readSelectionProjection(tx,selection,moduleId){
+  need(LIFE_BINDING_MODULES.includes(selection)&&LIFE_BINDING_MODULES.includes(moduleId)
+    &&(selection===moduleId||['home','reports'].includes(selection)&&['mood','weight','savings','schedule','todo'].includes(moduleId)),'KANATA_BINDING_SCOPE_INVALID')
+  const rows=await tx.query(lifeBindingProjectionSql,[selection,moduleId])
   need(rows.length===1||rows.length===2,'P7_LIFE_PROJECTION_INVALID')
   const row=rows[0]
   const bindingRevision=revision(row.binding_revision,0)
-  need(row.scope===null||row.scope===moduleId||row.scope==='global','P7_LIFE_PROJECTION_INVALID')
+  need(row.scope===null||row.scope===selection||row.scope==='global','P7_LIFE_PROJECTION_INVALID')
   const source=row.scope===null?/** @type {const} */('none'):row.scope==='global'?/** @type {const} */('global'):/** @type {const} */('module')
   const base={moduleId,source,bindingRevision}
   if(row.scope!==null)need(bindingRevision>0,'P7_LIFE_PROJECTION_INVALID')
@@ -71,17 +79,37 @@ export async function readLifeBindingProjection(tx,moduleId){
   const read=flag(row.can_read),remember=flag(row.can_remember),share=flag(row.can_share)
   const grantRevision=row.grant_id===null?0:revision(row.grant_revision,1)
   if(!grantRevision)need(!read&&!remember&&!share&&row.grant_revision===null,'P7_LIFE_PROJECTION_INVALID')
-  const selection={...base,role,read,remember,share,grantRevision}
+  const observed={...base,role,read,remember,share,grantRevision}
   if(!read){
     need(row.speech_style===null&&row.style_type===null&&row.conversation_id===null,'P7_LIFE_PROJECTION_INVALID')
-    return {...selection,status:/** @type {const} */('permission-required')}
+    return {...observed,status:/** @type {const} */('permission-required')}
   }
   if(row.conversation_id===null)return {...base,status:/** @type {const} */('unavailable')}
   need(row.style_type==='text'&&grantRevision>0,'P7_LIFE_PROJECTION_INVALID')
   const identityId=identifier(row.identity_id)
   need(identityId!==instanceId,'P7_LIFE_PROJECTION_INVALID')
-  return {...selection,status:/** @type {const} */('ready'),
+  return {...observed,status:/** @type {const} */('ready'),
     grantId:identifier(row.grant_id),actorRevision:revision(row.actor_revision,1),cardVersionId:identifier(row.card_version_id),
     conversationId:identifier(row.conversation_id),conversationRevision:revision(row.conversation_revision,1),
     identityId,speechStyle:text(row.speech_style,1000)}
+}
+
+
+/** @param {Tx} tx @param {Awaited<ReturnType<typeof readLifeBindingProjection>>} aggregate @param {LifeModule} moduleId */
+export async function readAggregateLifeSourceProjection(tx,aggregate,moduleId){
+  if(aggregate?.status!=='ready')throw Error('KANATA_BINDING_SCOPE_INVALID')
+  need(['home','reports'].includes(aggregate.moduleId)&&['mood','weight','savings','schedule','todo'].includes(moduleId),'KANATA_BINDING_SCOPE_INVALID')
+  const current=await readLifeBindingProjection(tx,aggregate.moduleId)
+  need(JSON.stringify(current)===JSON.stringify(aggregate),'LIFE_PERMISSION_REVISED')
+  const source=await readSelectionProjection(tx,aggregate.moduleId,moduleId)
+  need(source.bindingRevision===aggregate.bindingRevision&&source.source===aggregate.source
+    &&'role' in source&&source.role.worldId===aggregate.role.worldId&&source.role.instanceId===aggregate.role.instanceId
+    &&source.role.name===aggregate.role.name,'LIFE_PERMISSION_REVISED')
+  if(source.status==='ready'){
+    need(source.actorRevision===aggregate.actorRevision&&source.cardVersionId===aggregate.cardVersionId&&source.conversationId===aggregate.conversationId
+      &&source.conversationRevision===aggregate.conversationRevision&&source.identityId===aggregate.identityId&&source.speechStyle===aggregate.speechStyle,'LIFE_PERMISSION_REVISED')
+  }else need(source.status==='permission-required'&&!source.read,'LIFE_PERMISSION_REVISED')
+  const after=await readLifeBindingProjection(tx,aggregate.moduleId)
+  need(JSON.stringify(after)===JSON.stringify(aggregate),'LIFE_PERMISSION_REVISED')
+  return source
 }

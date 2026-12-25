@@ -53,20 +53,26 @@ final class KanataP7NativeAdditionalLifeSource {
         @Override public String toString(){return "P7LifeAdmission[redacted]";}
     }
     private static KanataP7NativeLifeBindingQuery.Scope scope(Module module,SQLiteDatabase db,JSONObject catalog,
-            KanataP7NativeTurnWrite.Guard guard,boolean commit)throws Exception{
+            KanataP7NativeTurnWrite.Guard guard,boolean commit,KanataP7NativeLifeBindingQuery.Scope aggregate)throws Exception{
+        if(aggregate!=null)return KanataP7NativeLifeBindingQuery.readAggregateSource(db,catalog,aggregate,module.key,guard,commit);
         return commit?KanataP7NativeLifeBindingQuery.readScopeForCommit(db,catalog,module.key,guard):
             KanataP7NativeLifeBindingQuery.readScope(db,catalog,module.key);
     }
     static Admission read(Context context,Module module,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception{
-        return readChecked(context,module,db,catalog,guard,false);
+        return readChecked(context,module,db,catalog,guard,false,null);
+    }
+    static Admission readForAggregate(Context context,Module module,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,
+            KanataP7NativeLifeBindingQuery.Scope aggregate,boolean committing)throws Exception{
+        if(aggregate==null)throw refused();
+        return readChecked(context,module,db,catalog,guard,committing,aggregate);
     }
     static Admission readForCommit(Context context,Module module,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception{
-        return readChecked(context,module,db,catalog,guard,true);
+        return readChecked(context,module,db,catalog,guard,true,null);
     }
     private static Admission readChecked(Context context,Module module,SQLiteDatabase db,JSONObject catalog,
-            KanataP7NativeTurnWrite.Guard guard,boolean commit)throws Exception{
+            KanataP7NativeTurnWrite.Guard guard,boolean commit,KanataP7NativeLifeBindingQuery.Scope aggregate)throws Exception{
         if(module==null)throw refused();guard.check();
-        var admitted=scope(module,db,catalog,guard,commit);guard.check();
+        var admitted=scope(module,db,catalog,guard,commit,aggregate);guard.check();
         if(!"ready".equals(admitted.status())||!admitted.read())return new Admission(admitted.status(),admitted,null);
         try{
             if(context==null||context.isDeviceProtectedStorage()||!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL
@@ -78,7 +84,7 @@ final class KanataP7NativeAdditionalLifeSource {
                 case SAVINGS->KanataP7NativeInstallationUsage.readPinnedSavingsXml(prefs);
             };
             Projection value=project(module,raw);guard.check();
-            if(!admitted.equals(scope(module,db,catalog,guard,commit)))throw refused();
+            if(!admitted.equals(scope(module,db,catalog,guard,commit,aggregate)))throw refused();
             guard.check();return new Admission("ready",admitted,value);
         }catch(Exception|LinkageError invalid){throw refused();}
     }

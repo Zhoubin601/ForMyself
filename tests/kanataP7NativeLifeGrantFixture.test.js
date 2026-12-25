@@ -152,7 +152,26 @@ for(const assetMode of [false,true])for(const existing of [true,false])test('lif
   assert.equal(JSON.stringify(rows('memories')),oldMemories);assert.equal(JSON.stringify(rows('memory_life_sources')),oldSources)
   assert.equal(JSON.stringify(rows('memory_links')),oldLinks);assert.equal(unchanged(),original);assert.equal(other(),otherBefore)
   const last=snap();await assert.rejects(call(recurringRequest),/P7_LIFE_GRANT_REFUSED|P7_LIFE_GRANT_NATIVE_REFUSED/);assert.equal(snap(),last)
-  db.close();db=new DatabaseSync(file);assert.equal(snap(),last)
+  db.close();db=new DatabaseSync(file);db.exec('PRAGMA foreign_keys=ON');assert.equal(snap(),last)
+  const aggregateRequest={...request,stage:'aggregate',copyId:revoked.copyId}
+  const protectedGrants=()=>JSON.stringify(rows('life_grants',"WHERE NOT((world_id=? AND instance_id=? AND module_id='home') OR (world_id=? AND instance_id=? AND module_id IN ('reports','todo')))",[worldId,actorA,otherWorldId,otherActor]))
+  const preserved=protectedGrants(),previousOtherTodo=rows('life_grants',"WHERE world_id=? AND instance_id=? AND module_id='todo'",[otherWorldId,otherActor])
+  revoke=true;await assert.rejects(call(aggregateRequest),/expired-owner|P7_LIFE_GRANT_NATIVE_REFUSED/);revoke=false;live=true;assert.equal(snap(),last)
+  failCommit=true;await assert.rejects(call(aggregateRequest),/injected commit failure/);failCommit=false;assert.equal(snap(),last)
+  const aggregate=await call(aggregateRequest)
+  assert.equal(aggregate.roleRevision,recurring.roleRevision+1);assert.equal(aggregate.grantId,revoked.grantId);assert.equal(aggregate.grantRevision,revoked.grantRevision)
+  assert.deepEqual({...db.prepare("SELECT world_id,instance_id FROM role_bindings WHERE scope='reports'").get()},{world_id:otherWorldId,instance_id:otherActor})
+  assert.equal(db.prepare("SELECT world_id FROM role_bindings WHERE scope='home'").get(),undefined)
+  for(const [world,actor,module] of [[worldId,actorA,'home'],[otherWorldId,otherActor,'reports'],[otherWorldId,otherActor,'todo']]){
+    const grant=rows('life_grants','WHERE world_id=? AND instance_id=? AND module_id=?',[world,actor,module])
+    assert.equal(grant.length,1);assert.equal(grant[0].can_read,1)
+    if(module!=='todo')assert.deepEqual([grant[0].can_remember,grant[0].can_share],[0,0])
+  }
+  if(previousOtherTodo[0]?.can_read===1)assert.deepEqual(rows('life_grants',"WHERE world_id=? AND instance_id=? AND module_id='todo'",[otherWorldId,otherActor]),previousOtherTodo)
+  assert.equal(protectedGrants(),preserved);assert.equal(JSON.stringify(rows('memories')),oldMemories)
+  assert.equal(JSON.stringify(rows('memory_life_sources')),oldSources);assert.equal(JSON.stringify(rows('memory_links')),oldLinks);assert.equal(unchanged(),original)
+  const aggregateFinal=snap();await assert.rejects(call(aggregateRequest),/P7_LIFE_GRANT_REFUSED|P7_LIFE_GRANT_NATIVE_REFUSED/);assert.equal(snap(),aggregateFinal)
+  db.close();db=new DatabaseSync(file);assert.equal(snap(),aggregateFinal)
 })
 test('both asset and direct traversals match the fixed SQL modes',()=>{
   for(const observed of Object.values(observations))assert.deepEqual(Object.fromEntries([...observed].sort()),LIFE_GRANT_STATEMENTS)

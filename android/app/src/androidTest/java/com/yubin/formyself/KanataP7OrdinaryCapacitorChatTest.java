@@ -2658,6 +2658,191 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryRecurringActualUi",String.valueOf(!cold));instr.sendStatus(0,marker);
     }
 
+    private record AggregateInsightProof(String protectedDigest,String usageDigest,long usageCount,int insightCount){}
+    private static AggregateInsightProof aggregateInsightProof(android.content.Context context,android.content.Context assets,
+            KanataP7NativeLifeGrantRehearsal.Request request,String today,boolean sourceCheck)throws Exception{
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] password="Synthetic-P7-ordinary-stage-4681".toCharArray();
+        try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+            assertNotNull(session);
+            return (AggregateInsightProof)session.backup((db,guard)->{
+                guard.check();var party=KanataP7NativeLifeGrantRehearsal.participants(db,request);
+                KanataP7NativeLifeGrantRehearsal.verifyProof(db,request,party,request.copyId());
+                JSONObject catalog;
+                try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));}
+                var scopes=new java.util.LinkedHashMap<String,KanataP7NativeLifeBindingQuery.Scope>();
+                for(String module:java.util.List.of("home","reports")){
+                    var scope=KanataP7NativeLifeBindingQuery.readScope(db,catalog,module);scopes.put(module,scope);
+                    assertEquals("ready",scope.status());assertTrue(scope.read());assertFalse(scope.remember());assertFalse(scope.share());
+                    assertEquals("home".equals(module)?request.worldId():party.otherWorld(),scope.role().worldId());
+                    assertEquals("home".equals(module)?party.a():party.otherActor(),scope.role().instanceId());
+                    if(sourceCheck){
+                        // Null context proves denied individual source branches
+                        // do not open any file even though another role is granted.
+                        if("home".equals(module)){
+                            var no=KanataP7NativeRecurringLifeSource.readForAggregate(null,KanataP7NativeRecurringLifeSource.Module.TODO,db,catalog,guard,scope,false);
+                            assertEquals("permission-required",no.status());assertNull(no.projection());assertEquals(scope.role(),no.scope().role());
+                        }else{
+                            var no=KanataP7NativeAdditionalLifeSource.readForAggregate(null,KanataP7NativeAdditionalLifeSource.Module.MOOD,db,catalog,guard,scope,false);
+                            assertEquals("permission-required",no.status());assertNull(no.projection());assertEquals(scope.role(),no.scope().role());
+                        }
+                        var result=KanataP7NativeAggregateLifeInsight.prepare(context,db,catalog,guard,module);
+                        assertEquals("ready",result.status());assertNotNull(result.plan());assertEquals(scope,result.plan().anchor());
+                        var projected=result.plan().parts();
+                        var wanted="home".equals(module)?java.util.List.of("mood","weight","savings","schedule"):java.util.List.of("todo");
+                        assertEquals(wanted,projected.stream().map(KanataP7NativeAggregateLifeInsight.Part::module).collect(java.util.stream.Collectors.toList()));
+                        for(var grant:result.plan().grants()){
+                            assertEquals(scope.role(),grant.role());assertEquals(wanted.contains(grant.module()),grant.read());
+                        }
+                        for(var part:projected){
+                            String raw=switch(part.module()){
+                                case "mood","savings" -> supplementalLifeSource(part.module());
+                                case "weight" -> syntheticWeightSource();
+                                case "schedule","todo" -> recurringLifeFixture(part.module(),today);
+                                default -> throw new IllegalStateException("P7_UNEXPECTED_MODULE");
+                            };
+                            assertEquals(KanataP7NativeLifeSource.digest(raw),part.rawDigest());assertTrue(part.boundedJson().length()<=5000);
+                        }
+                        var prompt=KanataP7NativeAggregateLifeInsight.prompt(result.plan());
+                        var entries=new JSONObject((String)prompt.get(1).get("content")).getJSONArray("entries");
+                        assertEquals(wanted.size(),entries.length());
+                        for(int i=0;i<wanted.size();i++)assertEquals(wanted.get(i),entries.getJSONObject(i).getString("moduleId"));
+                    }
+                }
+                var digest=java.security.MessageDigest.getInstance("SHA-256");int rows=0,bytes=0;
+                for(String sql:java.util.List.of("SELECT * FROM messages ORDER BY world_id,id","SELECT * FROM memories ORDER BY world_id,id",
+                    "SELECT * FROM memory_life_sources ORDER BY world_id,memory_id,grant_id","SELECT * FROM memory_links ORDER BY world_id,memory_id,target_memory_id",
+                    "SELECT * FROM role_bindings ORDER BY scope","SELECT * FROM life_grants ORDER BY world_id,id","SELECT * FROM role_binding_state ORDER BY singleton",
+                    "SELECT * FROM background_tasks ORDER BY world_id,id","SELECT * FROM worlds ORDER BY id","SELECT * FROM character_instances ORDER BY world_id,id",
+                    "SELECT * FROM usage_events WHERE turn_id NOT LIKE 'life-home-%' AND turn_id NOT LIKE 'life-reports-%' ORDER BY world_id,id")){
+                    digest.update(sql.getBytes(StandardCharsets.UTF_8));
+                    try(var c=db.rawQuery(sql,new Object[0])){
+                        while(c.moveToNext()){
+                            assertTrue(++rows<=10000);var row=new org.json.JSONArray();for(int col=0;col<c.getColumnCount();col++)row.put(c.isNull(col)?JSONObject.NULL:c.getString(col));
+                            byte[] value=row.toString().getBytes(StandardCharsets.UTF_8);bytes+=value.length;assertTrue(bytes<=4*1024*1024);
+                            digest.update(java.nio.ByteBuffer.allocate(4).putInt(value.length).array());digest.update(value);
+                        }
+                    }
+                }
+                long total;try(var c=db.rawQuery("SELECT count(*) FROM usage_events",new Object[0])){assertTrue(c.moveToFirst());total=c.getLong(0);assertFalse(c.moveToNext());}
+                var attempts=new org.json.JSONArray();var seen=new java.util.HashSet<String>();
+                try(var c=db.rawQuery("SELECT id,turn_id,world_id,instance_id,conversation_id,status,model,official_provider,prompt_tokens,completion_tokens,cache_hit_tokens,purpose,error_code,estimated_output_tokens FROM usage_events WHERE turn_id LIKE 'life-home-%' OR turn_id LIKE 'life-reports-%' ORDER BY id",new Object[0])){
+                    while(c.moveToNext()){
+                        String turn=c.getString(1),module=turn.startsWith("life-home-")?"home":"reports";var scope=scopes.get(module);
+                        assertTrue(seen.add(module+":"+c.getString(5)));assertTrue(turn.matches("life-"+module+"-[0-9a-f-]{36}"));assertTrue(c.getString(0).matches("attempt-[0-9a-f-]{36}"));
+                        assertEquals(scope.role().worldId(),c.getString(2));assertEquals(scope.role().instanceId(),c.getString(3));assertEquals(scope.conversationId(),c.getString(4));
+                        assertEquals("p7-offline-rehearsal",c.getString(6));assertEquals(0,c.getInt(7));assertTrue(c.isNull(10));assertEquals("life",c.getString(11));
+                        if("failed".equals(c.getString(5))){
+                            assertEquals("home",module);assertEquals("LIFE_PERMISSION_REVISED",c.getString(12));assertTrue(c.isNull(8));assertTrue(c.isNull(9));assertEquals(0L,c.getLong(13));
+                        }else{
+                            assertEquals("succeeded",c.getString(5));assertEquals("",c.getString(12));assertEquals(31L,c.getLong(8));assertEquals(9L,c.getLong(9));
+                        }
+                        var row=new org.json.JSONArray();for(int col=0;col<c.getColumnCount();col++)row.put(c.isNull(col)?JSONObject.NULL:c.getString(col));attempts.put(row);
+                    }
+                }
+                assertTrue(attempts.length()==0||attempts.length()==3&&seen.equals(java.util.Set.of("home:failed","home:succeeded","reports:succeeded")));
+                guard.check();return new AggregateInsightProof(KanataDurableTxControl.sha256Hex(digest.digest()),KanataDurableTxControl.sha256Hex(attempts.toString().getBytes(StandardCharsets.UTF_8)),total,attempts.length());
+            });
+        }finally{java.util.Arrays.fill(password,'\0');}
+    }
+    private static void assertStaleAggregateDispatchRefused(android.content.Context context,android.content.Context assets,String synthetic)throws Exception{
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        var prefs=context.getSharedPreferences("CapacitorStorage",android.content.Context.MODE_PRIVATE);
+        String key="my_weight_records_data";assertTrue(synthetic.equals(prefs.getString(key,null)));
+        char[] password="Synthetic-P7-ordinary-stage-4681".toCharArray();
+        try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+            assertNotNull(session);
+            var admitted=(KanataP7NativeAggregateLifeInsight.Admission)session.backup((db,guard)->{
+                try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                    return KanataP7NativeAggregateLifeInsight.prepare(context,db,new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8)),guard,"home");
+                }
+            });
+            assertEquals("ready",admitted.status());assertNotNull(admitted.plan());var plan=admitted.plan();
+            var pending=new KanataP7NativeProviderAttempt.Attempt("attempt-"+java.util.UUID.randomUUID(),"p7-offline-rehearsal",false,1L,null,"json","pending","","",null,12L,0L);
+            session.recordLifeCallRehearsal(new KanataP7NativeAggregateLifeInsight.Write(plan,null,pending,()->true));
+            assertTrue(prefs.edit().putString(key,"[]").commit());
+            try{
+                assertEquals(Boolean.FALSE,session.backup((db,guard)->{
+                    try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                        return KanataP7NativeAggregateLifeInsight.verifyDispatch(context,db,new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8)),guard,plan);
+                    }
+                }));
+                var terminal=new KanataP7NativeProviderAttempt.Attempt(pending.id(),pending.model(),false,1L,2L,"json","failed","LIFE_PERMISSION_REVISED","",null,12L,0L);
+                session.recordLifeCallRehearsal(new KanataP7NativeAggregateLifeInsight.Write(plan,pending,terminal,()->true));
+            }finally{assertTrue(prefs.edit().putString(key,synthetic).commit());}
+        }finally{java.util.Arrays.fill(password,'\0');}
+    }
+    @Test public void ordinaryNativeAggregateLifeInsightAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean cold="true".equals(args.getString("p7AggregateCold"));String today=TodoRepository.today();
+        if(cold)assertEquals(args.getString("p7AggregateDate"),today);
+        var request=new KanataP7NativeLifeGrantRehearsal.Request(KanataP7NativeLifeGrantRehearsal.Stage.AGGREGATE,
+            args.getString("p7LifeWorld"),args.getString("p7LifeGroup"),args.getString("p7LifeOtherSource"),args.getString("p7LifeFirstMemory"),
+            args.getString("p7LifeSecondMemory"),args.getString("p7LifeCopy"));
+        var root=KanataDurableTxControl.defaultControlRoot(context);var head=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",head.reasonCode);
+        var file=KanataDurableTxControl.generationDbFile(root,head.headRecord.activeGenerationId);
+        String beforeHash=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7AggregateBeforeDb"),beforeHash);
+        var prefs=context.getSharedPreferences("CapacitorStorage",android.content.Context.MODE_PRIVATE);
+        var sources=java.util.Map.of("my_mood_records_data",supplementalLifeSource("mood"),"my_weight_records_data",syntheticWeightSource(),
+            "my_debt_manager_data",supplementalLifeSource("savings"),"my_schedule_data_v2",recurringLifeFixture("schedule",today),"my_todo_data_v1",recurringLifeFixture("todo",today));
+        if(!cold){
+            for(String key:sources.keySet())assertFalse(prefs.contains(key));
+            KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+            KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+            KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+            char[] password="Synthetic-P7-ordinary-stage-4681".toCharArray();
+            try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+                assertNotNull(session);var result=session.lifeGrantRehearsal(request);
+                assertEquals(Long.parseLong(args.getString("p7LifeRoleRevision"))+4,result.roleRevision());
+            }finally{java.util.Arrays.fill(password,'\0');}
+            var edit=prefs.edit();for(var source:sources.entrySet())edit.putString(source.getKey(),source.getValue());assertTrue(edit.commit());
+        }else for(var source:sources.entrySet())assertTrue(source.getValue().equals(prefs.getString(source.getKey(),null)));
+        var proof=aggregateInsightProof(context,assets,request,today,true);
+        if(cold){assertEquals(3,proof.insightCount());assertEquals(args.getString("p7AggregateUsageDigest"),proof.usageDigest());assertEquals(args.getString("p7AggregateProtectedDigest"),proof.protectedDigest());}
+        else{assertEquals(0,proof.insightCount());assertStaleAggregateDispatchRefused(context,assets,sources.get("my_weight_records_data"));}
+        var prefsFile=new java.io.File(new java.io.File(context.getDataDir(),"shared_prefs"),"CapacitorStorage.xml");
+        String prefsHash=KanataDurableTxControl.sha256FileHex(prefsFile);
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");clickControl(ui,"p7-native-chat-unlock");enterDialog("Synthetic-P7-ordinary-stage-4681");
+            String insight=control("p7-native-aggregate-insight-result"),usage=control("p7-native-usage-summary");
+            waitDom(ui,control("p7-native-life-inspect")+"&&!"+control("p7-native-life-inspect")+".disabled");assertEquals("false",eval(ui,"Boolean("+insight+")"));
+            for(String module:java.util.List.of("home","reports")){
+                selectReminderModule(ui,module);
+                if(!cold){
+                    clickControl(ui,"p7-native-aggregate-insight");waitDom(ui,insight+"&&"+insight+".dataset.status==='succeeded'&&"+insight+".dataset.recorded==='true'");
+                    String body="home".equals(module)?"离线综合分析：4 个授权生活模块。仅回顾本次可见记录。":"离线综合分析：1 个授权生活模块。仅回顾本次可见记录。";
+                    assertEquals("true",eval(ui,insight+".textContent.includes("+JSONObject.quote(body)+")"));
+                }else{
+                    clickControl(ui,"p7-native-life-inspect");waitDom(ui,control("p7-native-life-binding")+"&&"+control("p7-native-life-binding")+".dataset.status==='ready'");
+                    assertEquals("false",eval(ui,"Boolean("+insight+")"));
+                }
+            }
+            clickControl(ui,"p7-native-usage-inspect");waitDom(ui,usage+"&&"+usage+".dataset.count==="+JSONObject.quote(String.valueOf(proof.usageCount()+(cold?0:3))));
+            clickControl(ui,"p7-native-chat-lock");waitDom(ui,"!"+insight+"&&!"+usage);
+        }
+        assertEquals(prefsHash,KanataDurableTxControl.sha256FileHex(prefsFile));
+        if(cold){var edit=prefs.edit();for(String key:sources.keySet())edit.remove(key);assertTrue(edit.commit());}
+        var after=aggregateInsightProof(context,assets,request,today,!cold);
+        assertEquals(3,after.insightCount());assertEquals(proof.protectedDigest(),after.protectedDigest());assertEquals(proof.usageCount()+(cold?0:3),after.usageCount());
+        String afterHash=KanataDurableTxControl.sha256FileHex(file);
+        if(cold){assertEquals(proof,after);assertEquals(beforeHash,afterHash);}else assertNotEquals(beforeHash,afterHash);
+        assertEquals(head.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
+        var marker=new android.os.Bundle();marker.putString("ordinaryAggregatePid",String.valueOf(Process.myPid()));marker.putString("ordinaryAggregateDb",afterHash);
+        marker.putString("ordinaryAggregateCold",String.valueOf(cold));marker.putString("ordinaryAggregateDate",today);
+        marker.putString("ordinaryAggregateProtectedDigest",after.protectedDigest());marker.putString("ordinaryAggregateUsageDigest",after.usageDigest());
+        marker.putString("ordinaryAggregateCount",String.valueOf(after.insightCount()));marker.putString("ordinaryAggregateExact","true");
+        marker.putString("ordinaryAggregateDispatchRefused",String.valueOf(!cold));marker.putString("ordinaryAggregateActualUi",String.valueOf(!cold));instr.sendStatus(0,marker);
+    }
+
     @Test public void ordinaryNativeActivityProjectionAndCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();

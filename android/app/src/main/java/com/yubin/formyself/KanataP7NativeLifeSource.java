@@ -45,20 +45,27 @@ final class KanataP7NativeLifeSource {
     // Only read the typed CE source once the same pinned SQLite grant is ready.
     // This is the signed ordinary rehearsal boundary, not an ordinary release gate.
     static WeightAdmission readWeight(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception{
-        return readWeightChecked(context,db,catalog,guard,false);
+        return readWeightChecked(context,db,catalog,guard,false,null);
     }
     /** Only the typed native provider pending transaction reaches this path.
      * The caller must keep the exact existing durable write/session guard. */
     static WeightAdmission readWeightForCommit(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception{
-        return readWeightChecked(context,db,catalog,guard,true);
+        return readWeightChecked(context,db,catalog,guard,true,null);
     }
-    private static KanataP7NativeLifeBindingQuery.Scope scope(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,boolean committing)throws Exception{
+    static WeightAdmission readWeightForAggregate(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,
+            KanataP7NativeLifeBindingQuery.Scope aggregate,boolean committing)throws Exception{
+        if(aggregate==null)throw refused();
+        return readWeightChecked(context,db,catalog,guard,committing,aggregate);
+    }
+    private static KanataP7NativeLifeBindingQuery.Scope scope(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,boolean committing,
+            KanataP7NativeLifeBindingQuery.Scope aggregate)throws Exception{
+        if(aggregate!=null)return KanataP7NativeLifeBindingQuery.readAggregateSource(db,catalog,aggregate,"weight",guard,committing);
         return committing?KanataP7NativeLifeBindingQuery.readScopeForCommit(db,catalog,"weight",guard):
             KanataP7NativeLifeBindingQuery.readScope(db,catalog,"weight");
     }
-    private static WeightAdmission readWeightChecked(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,boolean committing)throws Exception{
+    private static WeightAdmission readWeightChecked(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,boolean committing,KanataP7NativeLifeBindingQuery.Scope aggregate)throws Exception{
         guard.check();
-        var scope=scope(db,catalog,guard,committing);
+        var scope=scope(db,catalog,guard,committing,aggregate);
         guard.check();
         if(!"ready".equals(scope.status())||!scope.read())return new WeightAdmission(scope.status(),scope,null);
         try{
@@ -68,7 +75,7 @@ final class KanataP7NativeLifeSource {
             String raw=KanataP7NativeInstallationUsage.readPinnedWeightXml(new File(data.getCanonicalFile(),"shared_prefs"));
             var projection=projectWeight(raw);
             guard.check();
-            if(!scope.equals(scope(db,catalog,guard,committing)))throw refused();
+            if(!scope.equals(scope(db,catalog,guard,committing,aggregate)))throw refused();
             guard.check();
             return new WeightAdmission("ready",scope,projection);
         }catch(Exception|LinkageError invalid){

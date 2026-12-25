@@ -7,7 +7,7 @@ import { observeKanataP7NativeChatActivity } from '../../application/kanataP7Nat
 import { createDetailedCompletion } from '../../platform/ai/completion.js'
 import { runKanataP7NativeFullReply, runKanataP7NativeGroupReply } from '../../application/kanataP7NativeFullReply.js'
 import { runKanataP7NativeRoleReminder } from '../../application/kanataP7NativeRoleReminder.js'
-import { runKanataP7NativeWeightInsight, runKanataP7NativeAdditionalLifeInsight, runKanataP7NativeRecurringLifeInsight } from '../../application/kanataP7NativeWeightInsight.js'
+import { runKanataP7NativeWeightInsight, runKanataP7NativeAdditionalLifeInsight, runKanataP7NativeRecurringLifeInsight, runKanataP7NativeAggregateLifeInsight } from '../../application/kanataP7NativeWeightInsight.js'
 import { isRoleReminderModule,ROLE_REMINDER_TEMPLATES } from '../../services/kanataRoleReminderTemplates.js'
 
 const bridge = registerPlugin('KanataP7NativeChat')
@@ -893,6 +893,39 @@ async function generateRecurringLifeInsight(){
   })
 }
 
+// Explicit home/report action; the native plan owns the one selected role
+// and independently granted source list. The signed UI only sees the
+// approved bounded prompt and uses an isolated deterministic transport.
+const offlineAggregateInsightCompletion=createDetailedCompletion(
+  ()=>({endpoint:'https://p7-provider.invalid/v1/chat/completions',apiKey:'synthetic-only',model:'p7-offline-rehearsal'}),
+  async(url,options)=>{
+    if(url!=='https://p7-provider.invalid/v1/chat/completions'||options.signal?.aborted)throw Error('ABORTED')
+    const payload=JSON.parse(options.body)
+    if(payload.max_tokens!==512||payload.stream!==false||!Array.isArray(payload.messages)||payload.messages.length!==2)throw Error('INVALID_MESSAGES')
+    const entries=JSON.parse(payload.messages[1].content).entries
+    if(!Array.isArray(entries)||entries.length<1||entries.length>5)throw Error('INVALID_MESSAGES')
+    const body='离线综合分析：'+entries.length+' 个授权生活模块。仅回顾本次可见记录。'
+    return new Response(JSON.stringify({choices:[{message:{content:body},finish_reason:'stop'}],usage:{prompt_tokens:31,completion_tokens:9}}),{headers:{'content-type':'application/json'}})
+  }
+)
+async function generateAggregateLifeInsight(){
+  const moduleId=lifeModule.value
+  if(!freshLimited.value||(moduleId!=='home'&&moduleId!=='reports')||!unlocked.value||busy.value)return
+  weightInsight.value=null;usageRecorded.value=null
+  await perform(async current=>{
+    const controller=new AbortController()
+    providerAbort=controller
+    try{
+      const result=await runKanataP7NativeAggregateLifeInsight({execute:nativeSession.execute,complete:offlineAggregateInsightCompletion,moduleId,signal:controller.signal,current})
+      if(!current()||moduleId!==lifeModule.value)return
+      weightInsight.value=result
+    }finally{
+      if(providerAbort===controller)providerAbort=undefined
+      controller.abort()
+    }
+  })
+}
+
 async function fullReply(group=false) {
   if(group?!canGroupReply.value:!canSyntheticReply.value)return
   const worldId=world.value,conversationId=conversation.value,sourceId=latestUserSource.value
@@ -1006,7 +1039,8 @@ onBeforeUnmount(() => {
         <button v-if="freshLimited&&lifeModule==='weight'" data-test="p7-native-weight-insight" :disabled="busy" @click="generateWeightInsight">体重角色分析（离线验收）</button>
         <button v-if="freshLimited&&(lifeModule==='mood'||lifeModule==='savings')" data-test="p7-native-additional-insight" :disabled="busy" @click="generateAdditionalLifeInsight">{{ lifeModule==='mood'?'心情':'储蓄' }}角色分析（离线验收）</button>
         <button v-if="freshLimited&&(lifeModule==='schedule'||lifeModule==='todo')" data-test="p7-native-recurring-insight" :disabled="busy" @click="generateRecurringLifeInsight">{{ lifeModule==='schedule'?'日程':'待办' }}角色分析（离线验收）</button>
-        <div v-if="weightInsight" :data-test="lifeModule==='weight'?'p7-native-weight-insight-result':(lifeModule==='schedule'||lifeModule==='todo')?'p7-native-recurring-insight-result':'p7-native-additional-insight-result'" :data-status="weightInsight.status" :data-recorded="String(weightInsight.recorded)">
+        <button v-if="freshLimited&&(lifeModule==='home'||lifeModule==='reports')" data-test="p7-native-aggregate-insight" :disabled="busy" @click="generateAggregateLifeInsight">{{ lifeModule==='home'?'首页':'报告' }}角色综合分析（离线验收）</button>
+        <div v-if="weightInsight" :data-test="lifeModule==='weight'?'p7-native-weight-insight-result':(lifeModule==='schedule'||lifeModule==='todo')?'p7-native-recurring-insight-result':(lifeModule==='home'||lifeModule==='reports')?'p7-native-aggregate-insight-result':'p7-native-additional-insight-result'" :data-status="weightInsight.status" :data-recorded="String(weightInsight.recorded)">
           <p>{{ weightInsight.body }}</p>
           <p>{{ weightInsight.recorded?'角色离线分析及用量已核验，未写入记忆或发送通知。':'没有获得所选生活模块角色读取授权，未调用模型。' }}</p>
         </div>

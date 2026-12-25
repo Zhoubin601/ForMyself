@@ -64,7 +64,7 @@ final class KanataP7NativeLifeBindingQuery {
     }
     static Scope readScope(SQLiteDatabase db,JSONObject catalog,String module)throws Exception{
         if(db==null||!db.isOpen()||!db.isReadOnly()||db.inTransaction())throw refused();
-        return readChecked(db,catalog,module);
+        return readChecked(db,catalog,module,module);
     }
     // Native-internal transaction recheck for a future role reminder attempt.
     // A read-only projection is not permission to commit; this path requires
@@ -72,18 +72,42 @@ final class KanataP7NativeLifeBindingQuery {
     static Scope readScopeForCommit(SQLiteDatabase db,JSONObject catalog,String module,
             KanataP7NativeTurnWrite.Guard guard)throws Exception{
         if(db==null||!db.isOpen()||db.isReadOnly()||!db.inTransaction()||guard==null)throw refused();
-        guard.check();var result=readChecked(db,catalog,module);guard.check();return result;
+        guard.check();var result=readChecked(db,catalog,module,module);guard.check();return result;
     }
-    private static Scope readChecked(SQLiteDatabase db,JSONObject catalog,String module)throws Exception{
-        if(!KanataP7NativeChatCommand.isLifeModule(module))throw refused();
+    static boolean aggregateModule(String module){return "home".equals(module)||"reports".equals(module);}
+    static boolean sourceModule(String module){return module!=null&&java.util.Set.of("mood","weight","savings","schedule","todo").contains(module);}
+    // Select the aggregate role ONCE. Never resolve a different module's
+    // independent role setting as the owner of home/report data. Reuse the
+    // exact fixed catalog query's separate selection and grant parameters.
+    static Scope readAggregateSource(SQLiteDatabase db,JSONObject catalog,Scope aggregate,String module,
+            KanataP7NativeTurnWrite.Guard guard,boolean committing)throws Exception{
+        if(aggregate==null||!aggregateModule(aggregate.module())||!sourceModule(module)||!"ready".equals(aggregate.status())
+                ||aggregate.role()==null||guard==null)throw refused();
+        guard.check();
+        var current=committing?readScopeForCommit(db,catalog,aggregate.module(),guard):readScope(db,catalog,aggregate.module());
+        if(!aggregate.equals(current))throw refused();
+        var source=readChecked(db,catalog,aggregate.module(),module);guard.check();
+        if(!aggregate.role().equals(source.role())||aggregate.bindingRevision()!=source.bindingRevision()||!aggregate.source().equals(source.source()))throw refused();
+        if("ready".equals(source.status())){
+            if(aggregate.actorRevision()!=source.actorRevision()||!aggregate.cardVersionId().equals(source.cardVersionId())
+                ||!aggregate.conversationId().equals(source.conversationId())||aggregate.conversationRevision()!=source.conversationRevision()
+                ||!aggregate.identityId().equals(source.identityId())||!aggregate.speechStyle().equals(source.speechStyle()))throw refused();
+        }else if(!"permission-required".equals(source.status())||source.read())throw refused();
+        var after=committing?readScopeForCommit(db,catalog,aggregate.module(),guard):readScope(db,catalog,aggregate.module());
+        if(!aggregate.equals(after))throw refused();
+        guard.check();return source;
+    }
+    private static Scope readChecked(SQLiteDatabase db,JSONObject catalog,String selection,String module)throws Exception{
+        if(!KanataP7NativeChatCommand.isLifeModule(selection)||!KanataP7NativeChatCommand.isLifeModule(module)
+                ||!selection.equals(module)&&(!aggregateModule(selection)||!sourceModule(module)))throw refused();
         var entry=catalog.getJSONObject("statements").getJSONObject(fingerprint(SQL));
         if(!"business".equals(entry.getString("phase"))||!"query".equals(entry.getString("mode"))
                 ||!SQL.equals(entry.getString("sql"))||entry.getInt("arity")!=2)throw refused();
-        try(var rows=db.rawQuery(SQL,new Object[]{module,module})){
+        try(var rows=db.rawQuery(SQL,new Object[]{selection,module})){
             if(!rows.moveToFirst())throw refused();
             long rev=revision(rows,"binding_revision",0);
             String scope=get(rows,"scope"),world=get(rows,"world_id"),instance=get(rows,"instance_id");
-            if(scope!=null&&!module.equals(scope)&&!"global".equals(scope))throw refused();
+            if(scope!=null&&!selection.equals(scope)&&!"global".equals(scope))throw refused();
             String source=scope==null?"none":"global".equals(scope)?"global":"module";
             if(scope!=null&&rev==0)throw refused();
             if(world==null&&instance==null){

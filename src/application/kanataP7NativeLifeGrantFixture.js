@@ -12,7 +12,7 @@ import { validId } from '../features/chat/storage/sqlite/kanataRepositoryValues.
 /** @typedef {import('../features/chat/domain/kanataTypes').LifeGrant} Grant */
 /** @typedef {import('../features/chat/domain/kanataTypes').LifeSource} LifeSource */
 /** @typedef {import('../features/chat/domain/kanataTypes').RoleBinding} Binding */
-/** @typedef {{stage:'grant'|'revoke'|'additional'|'recurring',copyId?:string,worldId:string,actorA:string,actorB:string,otherWorldId:string,otherActor:string,firstMemoryId:string,secondMemoryId:string}} Request */
+/** @typedef {{stage:'grant'|'revoke'|'additional'|'recurring'|'aggregate',copyId?:string,worldId:string,actorA:string,actorB:string,otherWorldId:string,otherActor:string,firstMemoryId:string,secondMemoryId:string}} Request */
 /** @param {unknown} condition */
 function need(condition){if(!condition)throw Error('P7_LIFE_GRANT_REFUSED')}
 /** @param {()=>Promise<unknown>} work @param {string[]} codes */
@@ -33,13 +33,13 @@ function same(actual,expected){return actual?.worldId===expected.worldId&&actual
 /** @param {{request:Request,operation:Operation,assertOwner:()=>void,tools:{id:()=>string,clock:()=>number}}} input */
 export async function runKanataP7NativeLifeGrantFixture({request,operation,assertOwner,tools}){
   assertOwner()
-  need(request&&Object.keys(request).sort().join(',')===((request.stage==='additional'||request.stage==='recurring')?
+  need(request&&Object.keys(request).sort().join(',')===((request.stage==='additional'||request.stage==='recurring'||request.stage==='aggregate')?
     'actorA,actorB,copyId,firstMemoryId,otherActor,otherWorldId,secondMemoryId,stage,worldId':
     'actorA,actorB,firstMemoryId,otherActor,otherWorldId,secondMemoryId,stage,worldId'))
   const {worldId,actorA,actorB,otherWorldId,otherActor,firstMemoryId,secondMemoryId,stage}=request
   need([worldId,actorA,actorB,otherWorldId,otherActor,firstMemoryId,secondMemoryId].every(validId)
     &&worldId!==otherWorldId&&new Set([actorA,actorB,otherActor]).size===3&&firstMemoryId!==secondMemoryId
-    &&(stage==='grant'||stage==='revoke'||(stage==='additional'||stage==='recurring')&&validId(request.copyId)))
+    &&(stage==='grant'||stage==='revoke'||(stage==='additional'||stage==='recurring'||stage==='aggregate')&&validId(request.copyId)))
   return operation.transaction(async tx=>{
     /** @type {import('../platform/storage/kanataSqliteTypes').KanataSqliteTransaction} */
     const guarded={
@@ -69,22 +69,29 @@ export async function runKanataP7NativeLifeGrantFixture({request,operation,asser
     })
     const proveBindings=async()=>{
       const current=await bindings.read()
-      need(same(current.global,a)&&same(current.modules.todo??null,b)&&same(current.modules.mood??null,(stage==='additional'||stage==='recurring')?a:c)
-        &&Object.hasOwn(current.modules,'reports')&&current.modules.reports===null&&!Object.hasOwn(current.modules,'home')&&same(current.modules.weight??null,a)&&Object.hasOwn(current.modules,'savings')&&((stage==='additional'||stage==='recurring')?same(current.modules.savings??null,a):current.modules.savings===null))
+      need(same(current.global,a)&&same(current.modules.todo??null,b)&&same(current.modules.mood??null,(stage==='additional'||stage==='recurring'||stage==='aggregate')?a:c)
+        &&Object.hasOwn(current.modules,'reports')&&(stage==='aggregate'?same(current.modules.reports??null,c):current.modules.reports===null)&&!Object.hasOwn(current.modules,'home')&&same(current.modules.weight??null,a)&&Object.hasOwn(current.modules,'savings')&&((stage==='additional'||stage==='recurring'||stage==='aggregate')?same(current.modules.savings??null,a):current.modules.savings===null))
       const home=await bindings.resolve('home'),todo=await bindings.resolve('todo'),mood=await bindings.resolve('mood'),reports=await bindings.resolve('reports'),weight=await bindings.resolve('weight'),savings=await bindings.resolve('savings')
       need(home.status==='ready'&&same(home.binding,a)&&todo.status==='ready'&&same(todo.binding,b)
-        &&mood.status==='ready'&&same(mood.binding,(stage==='additional'||stage==='recurring')?a:c)&&reports.status==='unselected'&&reports.binding===null&&weight.status==='ready'&&same(weight.binding,a)&&((stage==='additional'||stage==='recurring')?savings.status==='ready'&&same(savings.binding,a):savings.status==='unselected'&&savings.binding===null))
+        &&mood.status==='ready'&&same(mood.binding,(stage==='additional'||stage==='recurring'||stage==='aggregate')?a:c)&&(stage==='aggregate'?reports.status==='ready'&&same(reports.binding,c):reports.status==='unselected'&&reports.binding===null)&&weight.status==='ready'&&same(weight.binding,a)&&((stage==='additional'||stage==='recurring'||stage==='aggregate')?savings.status==='ready'&&same(savings.binding,a):savings.status==='unselected'&&savings.binding===null))
       const reminderGrant=await grants.getGrant(worldId,actorA,'weight')
       need(reminderGrant?.read&&!reminderGrant.remember&&!reminderGrant.share)
-      if(stage==='additional'||stage==='recurring')for(const module of /** @type {const} */ (['mood','savings'])){
+      if(stage==='additional'||stage==='recurring'||stage==='aggregate')for(const module of /** @type {const} */ (['mood','savings'])){
         const grant=await grants.getGrant(worldId,actorA,module)
         need(grant?.read&&!grant.remember&&!grant.share)
       }
-      if(stage==='recurring'){
+      if(stage==='recurring'||stage==='aggregate'){
         const schedule=await bindings.resolve('schedule')
         need(schedule.status==='ready'&&same(schedule.binding,a)&&same(current.modules.schedule??null,a))
         const grant=await grants.getGrant(worldId,actorA,'schedule'),todoGrant=await grants.getGrant(worldId,actorB,'todo')
         need(grant?.read&&!grant.remember&&!grant.share&&todoGrant?.read&&todoGrant.remember&&todoGrant.share)
+      }
+      if(stage==='aggregate'){
+        const homeGrant=await grants.getGrant(worldId,actorA,'home')
+        const reportGrant=await grants.getGrant(otherWorldId,otherActor,'reports')
+        const todoGrant=await grants.getGrant(otherWorldId,otherActor,'todo')
+        need(homeGrant?.read&&!homeGrant.remember&&!homeGrant.share&&reportGrant?.read&&!reportGrant.remember&&!reportGrant.share&&todoGrant?.read)
+        for(const module of /** @type {const} */ (['mood','weight','savings','schedule']))need(!(await grants.getGrant(otherWorldId,otherActor,module))?.read)
       }
       return current.revision
     }
@@ -153,6 +160,28 @@ export async function runKanataP7NativeLifeGrantFixture({request,operation,asser
       if(!todo)throw Error('P7_LIFE_GRANT_REFUSED')
       await permission(todo,{...b,group:false})
       await denyPermission(todo,{...a,group:false})
+      copyId=request.copyId??null
+      await denyMemory(()=>memories.readFor(a,firstMemoryId))
+      await denyMemory(()=>memories.readFor(b,copyId??''))
+    }else if(stage==='aggregate'){
+      const initial=await grants.getGrant(worldId,actorA,'todo')
+      need(initial&&!initial.read&&initial.remember&&initial.share)
+      let current=await bindings.read()
+      need(same(current.global,a)&&!Object.hasOwn(current.modules,'home')&&current.modules.reports===null&&same(current.modules.schedule??null,a))
+      // Explicit report election in the other world. It receives its own
+      // grants, never those belonging to home or the independently bound
+      // todo actor. Leave the preceding role and history proofs intact.
+      current=await bindings.set('reports',c,current.revision)
+      for(const [module,role] of /** @type {const} */ ([['home',a],['reports',c],['todo',c]])){
+        const old=await grants.getGrant(role.worldId,role.instanceId,module)
+        // Existing todo authority remains intact: this read-only rehearsal
+        // must not revoke prior remember/share or invalidate old memories.
+        const grant=module==='todo'&&old?.read?old:
+          await grants.setGrant(role.worldId,role.instanceId,module,old?.revision??null,{read:true,remember:false,share:false})
+        await permission(grant,{...role,group:false})
+        if(!grant.remember)await denyPermission(grant,{...role,group:false,remember:true})
+        await denyPermission(grant,{...(role===a?c:a),group:false})
+      }
       copyId=request.copyId??null
       await denyMemory(()=>memories.readFor(a,firstMemoryId))
       await denyMemory(()=>memories.readFor(b,copyId??''))

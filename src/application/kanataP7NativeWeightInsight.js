@@ -16,11 +16,17 @@ export async function runKanataP7NativeRecurringLifeInsight(options){
   if(options.moduleId!=='schedule'&&options.moduleId!=='todo')throw fail()
   return runInsight(options,options.moduleId)
 }
-/** @param {InsightOptions} options @param {'weight'|'mood'|'savings'|'schedule'|'todo'} moduleId */
+/** @param {InsightOptions&{moduleId:'home'|'reports'}} options */
+export async function runKanataP7NativeAggregateLifeInsight(options){
+  if(options.moduleId!=='home'&&options.moduleId!=='reports')throw fail()
+  return runInsight(options,options.moduleId)
+}
+/** @param {InsightOptions} options @param {'weight'|'mood'|'savings'|'schedule'|'todo'|'home'|'reports'} moduleId */
 async function runInsight({execute,complete,signal,current},moduleId){
   const types=moduleId==='weight'?{prepare:'prepareWeightInsight',verify:'verifyWeightInsightDispatch',record:'recordWeightInsightAttempt',finish:'finishWeightInsight'}:
     (moduleId==='mood'||moduleId==='savings')?{prepare:'prepareAdditionalLifeInsight',verify:'verifyAdditionalLifeInsightDispatch',record:'recordAdditionalLifeInsightAttempt',finish:'finishAdditionalLifeInsight'}:
-    {prepare:'prepareRecurringLifeInsight',verify:'verifyRecurringLifeInsightDispatch',record:'recordRecurringLifeInsightAttempt',finish:'finishRecurringLifeInsight'}
+    (moduleId==='schedule'||moduleId==='todo')?{prepare:'prepareRecurringLifeInsight',verify:'verifyRecurringLifeInsightDispatch',record:'recordRecurringLifeInsightAttempt',finish:'finishRecurringLifeInsight'}:
+    {prepare:'prepareAggregateLifeInsight',verify:'verifyAggregateLifeInsightDispatch',record:'recordAggregateLifeInsightAttempt',finish:'finishAggregateLifeInsight'}
   const check=()=>{if(signal.aborted||!current())throw Error('ABORTED')}
   const call=async (/** @type {Record<string,unknown>} */ command)=>{
     check();const result=await execute('chat',{...command,moduleId});check()
