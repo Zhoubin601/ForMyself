@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 /** Signed disposable ordinary-package card selection. Only the bounded
- * synthetic JSON rehearsal is supported. Native owns the picker grant,
+ * synthetic JSON/PNG rehearsal is supported. Native owns the picker grant,
  * reacquires Auth, and checks the same pre-picker HEAD and DB image at write
  * admission. No bridge registration, renderer URI/bytes/password or grant
  * persistence. Not a production activation path. */
@@ -107,9 +107,9 @@ final class KanataP7OrdinarySafCardSelection implements DefaultLifecycleObserver
             String name=row.getString(row.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME));
             int size=row.getColumnIndexOrThrow(OpenableColumns.SIZE);
             String type=host.getContentResolver().getType(uri);
-            if(name==null||!name.matches("p7-card-[a-zA-Z0-9-]{1,100}\\.json")||row.isNull(size)
+            if(name==null||!name.matches("p7-card-[a-zA-Z0-9-]{1,100}\\.(json|png)")||row.isNull(size)
                     ||row.getLong(size)<1||row.getLong(size)>MAX_BYTES||row.moveToNext()
-                    ||!("application/json".equals(type)||"application/octet-stream".equals(type)))return null;
+                    ||!(name.endsWith(".png")?"image/png".equals(type):"application/json".equals(type)))return null;
             return new Metadata(name,type);
         }catch(RuntimeException e){return null;}
     }

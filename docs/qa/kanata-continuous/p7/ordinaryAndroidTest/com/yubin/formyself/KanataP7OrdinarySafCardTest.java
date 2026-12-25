@@ -25,13 +25,17 @@ public final class KanataP7OrdinarySafCardTest {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
         assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
         boolean cold="true".equals(args.getString("p7SafCardCold"));
+        boolean png="true".equals(args.getString("p7SafCardPng"));
         var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
         assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
         var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
         String hash=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7SafCardBeforeDb"),hash);
-        byte[] bytes=new JSONObject().put("spec","chara_card_v3").put("spec_version","3.0")
-                .put("data",new JSONObject().put("name","系统选择器合成角色")
-                        .put("description","系统选择器精确读回").put("first_mes","测试")).toString().getBytes(StandardCharsets.UTF_8);
+        String title=png?"PNG 系统选择器合成角色":"系统选择器合成角色";
+        var source=new JSONObject().put("spec","chara_card_v3").put("spec_version","3.0")
+                .put("data",new JSONObject().put("name",title)
+                        .put("description","系统选择器精确读回").put("first_mes","测试")
+                        .put("extensions",new JSONObject().put("vendor.unknown",new JSONObject().put("keep","原始扩展"))));
+        byte[] bytes=png?syntheticPng(source):source.toString().getBytes(StandardCharsets.UTF_8);
         String encoded=android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP);
         String digest=KanataDurableTxControl.sha256Hex(encoded.getBytes(StandardCharsets.US_ASCII));
         KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
@@ -43,19 +47,19 @@ public final class KanataP7OrdinarySafCardTest {
             if(!cold){
                 var pin=KanataP7OrdinarySafCardSelection.capture(context,assets,password,se,we,()->true);
                 assertEquals(hash,pin.database());assertEquals(before.headRecord.recordDigest,pin.head());
-                String name="p7-card-"+java.util.UUID.randomUUID()+".json";
+                String name="p7-card-"+java.util.UUID.randomUUID()+(png?".png":".json");
                 var resolver=context.getContentResolver();var values=new android.content.ContentValues();
                 values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,name);
-                values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE,"application/json");
+                values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE,png?"image/png":"application/json");
                 values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,android.os.Environment.DIRECTORY_DOWNLOADS);
                 values.put(android.provider.MediaStore.MediaColumns.IS_PENDING,1);
                 var uri=resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,values);assertNotNull(uri);
                 try{
                     try(var out=resolver.openOutputStream(uri,"w")){assertNotNull(out);out.write(bytes);}
                     values.clear();values.put(android.provider.MediaStore.MediaColumns.IS_PENDING,0);assertEquals(1,resolver.update(uri,values,null,null));
-                    for(String attempt:new String[]{"cancel","wrong","correct"}){
+                    for(String attempt:png?new String[]{"correct"}:new String[]{"cancel","wrong","correct"}){
                         if("correct".equals(attempt)){
-                            var displayed=runCeremony(password,name);
+                            var displayed=runCeremony(password,name,title);
                             card=displayed.getString("card");version=displayed.getString("version");continue;
                         }
                         try(var ui=ActivityScenario.launch(MainActivity.class)){
@@ -120,9 +124,14 @@ public final class KanataP7OrdinarySafCardTest {
             try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,currentSe,currentWe,()->true)){
                 assertNotNull(session);
                 session.backup((db,guard)->{
-                    try(var rows=db.rawQuery("SELECT c.id,c.current_version_id,v.id,v.revision,json_extract(v.imported_json,'$.sourceBase64') FROM character_cards c JOIN card_versions v ON v.card_id=c.id WHERE json_extract(v.imported_json,'$.sourceBase64')=?",new Object[]{encoded})){
+                    try(var rows=db.rawQuery("SELECT c.id,c.current_version_id,v.id,v.revision,json_extract(v.imported_json,'$.sourceBase64'),json_extract(v.imported_json,'$.format'),v.raw_data_json,json_extract(v.definition_json,'$.avatarDataUrl') FROM character_cards c JOIN card_versions v ON v.card_id=c.id WHERE json_extract(v.imported_json,'$.sourceBase64')=?",new Object[]{encoded})){
                         assertTrue(rows.moveToFirst());assertEquals(cardId,rows.getString(0));assertEquals(versionId,rows.getString(1));
-                        assertEquals(versionId,rows.getString(2));assertEquals(1L,rows.getLong(3));assertEquals(encoded,rows.getString(4));assertFalse(rows.moveToNext());
+                        assertEquals(versionId,rows.getString(2));assertEquals(1L,rows.getLong(3));assertEquals(encoded,rows.getString(4));
+                        assertEquals(png?"png":"json",rows.getString(5));
+                        var raw=new JSONObject(rows.getString(6));assertEquals(title,raw.getJSONObject("data").getString("name"));
+                        assertEquals("原始扩展",raw.getJSONObject("data").getJSONObject("extensions").getJSONObject("vendor.unknown").getString("keep"));
+                        if(png)assertEquals("data:image/png;base64,"+encoded,rows.getString(7));
+                        assertFalse(rows.moveToNext());
                     }
                     try(var row=db.rawQuery("SELECT count(*) FROM card_versions WHERE json_extract(definition_json,'$.name')='过期选择合成角色'",new Object[0])){
                         assertTrue(row.moveToFirst());assertEquals(0L,row.getLong(0));assertFalse(row.moveToNext());
@@ -136,10 +145,37 @@ public final class KanataP7OrdinarySafCardTest {
         assertEquals(before.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
         var result=new android.os.Bundle();result.putString("ordinarySafCardPid",String.valueOf(Process.myPid()));
         result.putString("ordinarySafCardDb",after);result.putString("ordinarySafCardId",card);result.putString("ordinarySafCardVersion",version);
-        result.putString("ordinarySafCardCold",String.valueOf(cold));result.putString("ordinarySafCardExactSource","true");instr.sendStatus(0,result);
+        result.putString("ordinarySafCardCold",String.valueOf(cold));result.putString("ordinarySafCardPng",String.valueOf(png));result.putString("ordinarySafCardExactSource","true");instr.sendStatus(0,result);
     }
 
 
+
+    private static byte[] syntheticPng(JSONObject v3)throws Exception{
+        var bytes=new java.io.ByteArrayOutputStream();var out=new java.io.DataOutputStream(bytes);
+        out.write(new byte[]{(byte)137,80,78,71,13,10,26,10});
+        var h=java.nio.ByteBuffer.allocate(13);h.putInt(1).putInt(1).put((byte)8).put((byte)6);
+        writeChunk(out,"IHDR",h.array());
+        // CCv3 must take precedence over the legacy card chunk, unknown
+        // metadata remains inert and the original PNG is retained byte-exact.
+        var decoy=new JSONObject().put("spec","chara_card_v2").put("spec_version","2.0")
+                .put("data",new JSONObject().put("name","非选中旧版合成角色"));
+        writeChunk(out,"tEXt",textChunk("chara",decoy));
+        writeChunk(out,"tEXt",textChunk("ccv3",v3));
+        writeChunk(out,"tEXt","synthetic-note\0inert".getBytes(StandardCharsets.US_ASCII));
+        var compressed=new java.io.ByteArrayOutputStream();
+        try(var z=new java.util.zip.DeflaterOutputStream(compressed)){z.write(new byte[]{0,90,100,110,(byte)255});}
+        writeChunk(out,"IDAT",compressed.toByteArray());writeChunk(out,"IEND",new byte[0]);
+        out.flush();return bytes.toByteArray();
+    }
+    private static byte[] textChunk(String key,JSONObject value){
+        String base64=android.util.Base64.encodeToString(value.toString().getBytes(StandardCharsets.UTF_8),android.util.Base64.NO_WRAP);
+        return (key+'\0'+base64).getBytes(StandardCharsets.US_ASCII);
+    }
+    private static void writeChunk(java.io.DataOutputStream out,String kind,byte[] payload)throws Exception{
+        byte[] code=kind.getBytes(StandardCharsets.US_ASCII);
+        var crc=new java.util.zip.CRC32();crc.update(code);crc.update(payload);
+        out.writeInt(payload.length);out.write(code);out.write(payload);out.writeInt((int)crc.getValue());
+    }
     private static String eval(ActivityScenario<MainActivity> ui,String js)throws Exception{
         var answer=new CompletableFuture<String>();
         ui.onActivity(activity->activity.getBridge().getWebView().evaluateJavascript(js,answer::complete));
@@ -153,7 +189,7 @@ public final class KanataP7OrdinarySafCardTest {
         }
         fail("Expected signed card UI state did not appear");
     }
-    private static JSONObject runCeremony(char[] password,String name)throws Exception{
+    private static JSONObject runCeremony(char[] password,String name,String title)throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();
         try(var ui=ActivityScenario.launch(MainActivity.class)){
             String button="document.querySelector('[data-test=p7-native-card-import]')";
@@ -183,7 +219,7 @@ public final class KanataP7OrdinarySafCardTest {
                 waitDom(ui,world+"&&!"+world+".disabled");eval(ui,world+".click()");
                 String picker="document.querySelector('[data-test=p7-native-card-picker]')";
                 waitDom(ui,picker+"&&!"+picker+".disabled");eval(ui,picker+".click()");
-                String displayed="Array.from(document.querySelectorAll('[data-test=p7-native-card]')).find(e=>e.textContent.trim()==='系统选择器合成角色')";
+                String displayed="Array.from(document.querySelectorAll('[data-test=p7-native-card]')).find(e=>e.textContent.trim()==="+JSONObject.quote(title)+")";
                 waitDom(ui,displayed);
                 String raw=eval(ui,"(()=>{const e="+displayed+";return {card:e.dataset.id,version:e.dataset.version}})()");
                 var result=new JSONObject(raw);assertFalse(result.getString("card").isBlank());assertFalse(result.getString("version").isBlank());
