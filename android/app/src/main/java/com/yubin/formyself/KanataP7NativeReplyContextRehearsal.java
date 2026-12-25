@@ -39,8 +39,11 @@ public final class KanataP7NativeReplyContextRehearsal {
     record GroupFixtureWrite(String world,String conversation,String source,GroupProof expected) {}
     record GroupBatch(GroupProof plan,java.util.List<String> replies) {}
     record GroupRoleRequest(GroupFixtureWrite selected,java.util.List<String> prefix) {}
-    record GroupRolePrepared(GroupRoleRequest request,String speaker,String fingerprint,java.util.List<java.util.Map<String,String>> messages) {}
-    record GroupRoleWrite(GroupRolePrepared prepared,String response) {}
+    record GroupRolePrepared(GroupRoleRequest request,String speaker,String fingerprint,java.util.List<java.util.Map<String,String>> messages) { @Override public String toString(){return "P7GroupRolePrepared[redacted]";} }
+    record GroupRoleWrite(GroupRolePrepared prepared,String response,KanataP7NativeProviderAttempt.Attempt before,KanataP7NativeProviderAttempt.Attempt attempt) {
+        GroupRoleWrite(GroupRolePrepared prepared,String response){this(prepared,response,null,null);}
+        @Override public String toString(){return "P7GroupRoleWrite[redacted]";}
+    }
     record GroupRoleReceipt(String speaker,String messageId) {}
     private record GroupScope(String world,String conversation,long conversationRevision,String source,
                               long sourceRevision,String turnId,String sourceHash) {}
@@ -240,11 +243,24 @@ public final class KanataP7NativeReplyContextRehearsal {
     static GroupRoleReceipt commitGroupRolePinned(Context host,Context assets,SQLiteDatabase db,JSONObject catalog,
                                                    KanataP7NativeTurnWrite.Guard guard,GroupRoleWrite write)throws Exception{
         requireRehearsal(host,assets);
-        if(write==null||write.prepared()==null||!db.inTransaction()||db.isReadOnly())throw refused();
+        if(write==null||write.prepared()==null||write.attempt()!=null||write.before()!=null||!db.inTransaction()||db.isReadOnly())throw refused();
         KanataP7NativeChatCommand.requireText(write.response(),4000);
         var result=(GroupRoleReceipt)runGroupRole(host,db,catalog,guard,write.prepared().request(),write.prepared().fingerprint(),write.response());
         if(!result.speaker().equals(write.prepared().speaker()))throw refused();
         return result;
+    }
+
+    static Object recordGroupRoleUsagePinned(Context host,Context assets,SQLiteDatabase db,JSONObject catalog,
+                                             KanataP7NativeTurnWrite.Guard guard,GroupRoleWrite write)throws Exception{
+        requireRehearsal(host,assets);
+        if(write==null||write.prepared()==null||write.response()!=null||write.attempt()==null||!db.inTransaction()||db.isReadOnly())throw refused();
+        var exact=(GroupRolePrepared)runGroupRole(host,db,catalog,guard,write.prepared().request(),null,null);
+        if(!exact.speaker().equals(write.prepared().speaker())||!exact.fingerprint().equals(write.prepared().fingerprint()))throw refused();
+        var selected=exact.request().selected();
+        String turn=new JSONObject(selected.expected().planJson()).getString("turnId");
+        KanataP7NativeProviderAttempt.recordScoped(db,catalog,guard,
+                new KanataP7NativeProviderAttempt.Scope(selected.world(),selected.conversation(),exact.speaker(),turn),write.before(),write.attempt());
+        return Boolean.TRUE;
     }
 
     private static Object runGroupRole(Context host,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,
@@ -339,7 +355,8 @@ public final class KanataP7NativeReplyContextRehearsal {
         if(group!=null?(plan!=null||ui||(responseContent!=null&&role==null)):(plan==null||role!=null))throw refused();
         if(role!=null&&committing&&responseContent==null)throw refused();
         if(ui&&committing&&responseContent==null)throw refused();
-        if(committing ? db.isReadOnly()||!db.inTransaction() : !db.isReadOnly()||db.inTransaction())throw refused();
+        if(committing ? db.isReadOnly()||!db.inTransaction() :
+                role!=null ? (db.isReadOnly()==db.inTransaction()) : !db.isReadOnly()||db.inTransaction())throw refused();
         String seed=committing?java.util.UUID.randomUUID().toString():"";
         long createdAt=committing?(group!=null?System.currentTimeMillis():Math.max(System.currentTimeMillis(),plan.sourceCreatedAt()+1)):0L;
         var bridge=new Bridge();

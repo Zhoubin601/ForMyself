@@ -11,7 +11,7 @@ const unconfirmed = () => new Error('P7_NATIVE_CHAT_SEND_UNCONFIRMED')
 const CHAT = 'chat'
 
 /** @typedef {{state: 'READY', lease: string, revision: number}} LiveSession */
-/** @typedef {{type: 'readConversation', worldId: string, conversationId: string} | {type: 'sendMessage', worldId: string, conversationId: string, text: string} | {type: 'prepareSyntheticReply', worldId: string, conversationId: string, sourceId: string} | {type: 'commitSyntheticReply', worldId: string, conversationId: string, ticket: string} | {type: 'prepareFullReply', worldId:string, conversationId:string, sourceId:string} | {type: 'recordFullReplyAttempt', worldId:string, conversationId:string, ticket:string, attemptJson:string} | {type: 'commitFullReply', worldId:string, conversationId:string, ticket:string, responseContent:string} | {type:'createWorld',title:string} | {type:'listCards',cursor?:string} | {type:'listActors',worldId:string,cursor?:string} | {type:'createGroup',worldId:string,title:string,actorIds:string} | {type:'inspectConversationKind',worldId:string,conversationId:string} | {type:'attachCard',worldId:string,cardId:string,versionId:string} | {type:'inspectWorldTitle', worldId:string} | {type:'inspectConversationTitle', worldId:string, conversationId:string} | {type:'renameWorld', worldId:string, expectedRevision:number, title:string} | {type:'renameConversation', worldId:string, conversationId:string, expectedRevision:number, title:string} | {type: 'listWorlds', cursor?: string} | {type: 'listConversations', worldId: string, cursor?: string}} ChatCommand */
+/** @typedef {{type: 'readConversation', worldId: string, conversationId: string} | {type: 'sendMessage', worldId: string, conversationId: string, text: string} | {type: 'prepareSyntheticReply', worldId: string, conversationId: string, sourceId: string} | {type: 'commitSyntheticReply', worldId: string, conversationId: string, ticket: string} | {type: 'prepareFullReply'|'prepareGroupReply', worldId:string, conversationId:string, sourceId:string} | {type: 'recordFullReplyAttempt'|'recordGroupReplyAttempt', worldId:string, conversationId:string, ticket:string, attemptJson:string} | {type: 'commitFullReply'|'commitGroupReply', worldId:string, conversationId:string, ticket:string, responseContent:string} | {type:'createWorld',title:string} | {type:'listCards',cursor?:string} | {type:'listActors',worldId:string,cursor?:string} | {type:'createGroup',worldId:string,title:string,actorIds:string} | {type:'inspectConversationKind',worldId:string,conversationId:string} | {type:'attachCard',worldId:string,cardId:string,versionId:string} | {type:'inspectWorldTitle', worldId:string} | {type:'inspectConversationTitle', worldId:string, conversationId:string} | {type:'renameWorld', worldId:string, expectedRevision:number, title:string} | {type:'renameConversation', worldId:string, conversationId:string, expectedRevision:number, title:string} | {type: 'listWorlds', cursor?: string} | {type: 'listConversations', worldId: string, cursor?: string}} ChatCommand */
 /** @typedef {{adopt(): Promise<unknown>, execute(input: {session: LiveSession, command: ChatCommand}): Promise<unknown>}} NativeChatTransport */
 
 /** @param {unknown} data @param {string} keys @returns {data is Record<string, unknown>} */
@@ -93,19 +93,19 @@ function toCommand(request) {
     return { type: 'listConversations', worldId: request.worldId,
       ...(typeof request.cursor === 'string' && { cursor: request.cursor }) }
   }
-  if (exact(request, 'conversationId,sourceId,type,worldId') && request.type === 'prepareFullReply'
+  if (exact(request, 'conversationId,sourceId,type,worldId') && (request.type === 'prepareFullReply'||request.type==='prepareGroupReply')
     && bounded(request.worldId,128) && bounded(request.conversationId,128) && bounded(request.sourceId,128)) {
-    return {type:'prepareFullReply',worldId:request.worldId,conversationId:request.conversationId,sourceId:request.sourceId}
+    return {type:request.type,worldId:request.worldId,conversationId:request.conversationId,sourceId:request.sourceId}
   }
   if (request && typeof request === 'object'
     && (exact(request,'attemptJson,conversationId,ticket,type,worldId') || exact(request,'conversationId,responseContent,ticket,type,worldId'))
     && bounded(request.worldId,128) && bounded(request.conversationId,128)
     && typeof request.ticket==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(request.ticket)) {
     const base={worldId:request.worldId,conversationId:request.conversationId,ticket:request.ticket}
-    if (request.type==='recordFullReplyAttempt' && exact(request,'attemptJson,conversationId,ticket,type,worldId')
-      && bounded(request.attemptJson,2048)) return {type:'recordFullReplyAttempt',...base,attemptJson:request.attemptJson}
-    if (request.type==='commitFullReply' && exact(request,'conversationId,responseContent,ticket,type,worldId')
-      && bounded(request.responseContent,4000)) return {type:'commitFullReply',...base,responseContent:request.responseContent}
+    if ((request.type==='recordFullReplyAttempt'||request.type==='recordGroupReplyAttempt') && exact(request,'attemptJson,conversationId,ticket,type,worldId')
+      && bounded(request.attemptJson,2048)) return {type:request.type,...base,attemptJson:request.attemptJson}
+    if ((request.type==='commitFullReply'||request.type==='commitGroupReply') && exact(request,'conversationId,responseContent,ticket,type,worldId')
+      && bounded(request.responseContent,4000)) return {type:request.type,...base,responseContent:request.responseContent}
     throw unavailable()
   }
   if (exact(request, 'conversationId,sourceId,type,worldId') && request.type === 'prepareSyntheticReply'
@@ -201,8 +201,11 @@ function resultForCommand(command, data) {
     if (paged && (entries.length !== 50 || !bounded(data.cursor, 128) || entries[49].id !== data.cursor)) throw unavailable()
     return { entries, ...(!worlds && { worldId: command.worldId }), ...(paged && { cursor: data.cursor }) }
   }
-  if (command.type === 'prepareFullReply') {
-    if (!exact(data,'conversationId,messages,sourceId,ticket,worldId') || data.worldId!==command.worldId
+  if (command.type === 'prepareFullReply'||command.type==='prepareGroupReply') {
+    const group=command.type==='prepareGroupReply'
+    if(group&&(!bounded(data?.speakerId,128)||!Number.isSafeInteger(data.index)||!Number.isSafeInteger(data.count)
+      ||data.index<0||data.count<1||data.count>8||data.index>=data.count))throw unavailable()
+    if (!exact(data,group?'conversationId,count,index,messages,sourceId,speakerId,ticket,worldId':'conversationId,messages,sourceId,ticket,worldId') || data.worldId!==command.worldId
       || data.conversationId!==command.conversationId || data.sourceId!==command.sourceId
       || typeof data.ticket!=='string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(data.ticket)
       || !Array.isArray(data.messages)||data.messages.length<2||data.messages.length>51) throw unavailable()
@@ -215,9 +218,9 @@ function resultForCommand(command, data) {
       if(bytes>128000)throw unavailable()
       return {role:row.role,content:row.content}
     })
-    return {worldId:command.worldId,conversationId:command.conversationId,sourceId:command.sourceId,ticket:data.ticket,messages}
+    return {worldId:command.worldId,conversationId:command.conversationId,sourceId:command.sourceId,ticket:data.ticket,messages,...(group&&{speakerId:data.speakerId,index:data.index,count:data.count})}
   }
-  if (command.type === 'recordFullReplyAttempt') {
+  if (command.type === 'recordFullReplyAttempt'||command.type==='recordGroupReplyAttempt') {
     const attempt=JSON.parse(command.attemptJson)
     if(!exact(data,'attemptId,conversationId,status,worldId')||data.worldId!==command.worldId
       ||data.conversationId!==command.conversationId||data.attemptId!==attempt.id||data.status!==attempt.status
@@ -229,6 +232,12 @@ function resultForCommand(command, data) {
       || data.conversationId !== command.conversationId || data.sourceId !== command.sourceId
       || typeof data.ticket !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(data.ticket)) throw unavailable()
     return { worldId: command.worldId, conversationId: command.conversationId, sourceId: command.sourceId, ticket: data.ticket }
+  }
+  if(command.type==='commitGroupReply'){
+    if(!exact(data,'conversationId,messageId,remaining,sourceId,speakerId,worldId')||data.worldId!==command.worldId
+      ||data.conversationId!==command.conversationId||!bounded(data.sourceId,128)||!bounded(data.messageId,128)
+      ||data.messageId===data.sourceId||!bounded(data.speakerId,128)||!Number.isSafeInteger(data.remaining)||data.remaining<0||data.remaining>7)throw unavailable()
+    return {worldId:command.worldId,conversationId:command.conversationId,sourceId:data.sourceId,messageId:data.messageId,speakerId:data.speakerId,remaining:data.remaining}
   }
   if (command.type === 'commitSyntheticReply' || command.type === 'commitFullReply') {
     if (!exact(data, 'conversationId,messageId,sourceId,worldId') || data.worldId !== command.worldId
@@ -349,7 +358,7 @@ export function createKanataP7NativeChatSession(native) {
         if (epoch === started && session === owner) clear()
         // After dispatch a write might have committed. Do not claim it failed
         // before execution or resend it automatically; reconcile via readback.
-        throw command.type === 'sendMessage' || command.type === 'commitSyntheticReply' || command.type === 'commitFullReply' || command.type==='renameWorld' || command.type==='renameConversation' || command.type==='createWorld' || command.type==='attachCard' || command.type==='createGroup' ? unconfirmed() : unavailable()
+        throw command.type === 'sendMessage' || command.type === 'commitSyntheticReply' || command.type === 'commitFullReply' || command.type==='commitGroupReply' || command.type==='renameWorld' || command.type==='renameConversation' || command.type==='createWorld' || command.type==='attachCard' || command.type==='createGroup' ? unconfirmed() : unavailable()
       }
     },
   })

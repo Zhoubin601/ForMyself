@@ -9,7 +9,7 @@ import java.util.Map;
  * This class does not register an entry point or execute SQL.
  */
 final class KanataP7NativeChatCommand {
-    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, COMMIT_FULL_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD, LIST_CARDS, ATTACH_CARD, LIST_ACTORS, CREATE_GROUP, INSPECT_CONVERSATION_KIND }
+    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, COMMIT_FULL_REPLY, PREPARE_GROUP_REPLY, RECORD_GROUP_REPLY_ATTEMPT, COMMIT_GROUP_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD, LIST_CARDS, ATTACH_CARD, LIST_ACTORS, CREATE_GROUP, INSPECT_CONVERSATION_KIND }
 
     record Request(Kind kind, String worldId, String conversationId, String text, String cursor, String payload, long expectedRevision) {
         Request(Kind kind,String worldId,String conversationId,String text,String cursor,String payload){
@@ -93,18 +93,20 @@ final class KanataP7NativeChatCommand {
             String cursor = paged ? requireText(input.get("cursor"), 128) : null;
             return new Request(worlds ? Kind.LIST_WORLDS : Kind.LIST_CONVERSATIONS, world, null, null, cursor);
         }
-        if ("prepareFullReply".equals(type) || "recordFullReplyAttempt".equals(type) || "commitFullReply".equals(type)) {
-            boolean preparing="prepareFullReply".equals(type);
-            boolean attempt="recordFullReplyAttempt".equals(type);
+        if ("prepareFullReply".equals(type) || "recordFullReplyAttempt".equals(type) || "commitFullReply".equals(type)
+                ||"prepareGroupReply".equals(type)||"recordGroupReplyAttempt".equals(type)||"commitGroupReply".equals(type)) {
+            boolean group="prepareGroupReply".equals(type)||"recordGroupReplyAttempt".equals(type)||"commitGroupReply".equals(type);
+            boolean preparing="prepareFullReply".equals(type)||"prepareGroupReply".equals(type);
+            boolean attempt="recordFullReplyAttempt".equals(type)||"recordGroupReplyAttempt".equals(type);
             var expected=preparing?java.util.Set.of("type","worldId","conversationId","sourceId"):
                     java.util.Set.of("type","worldId","conversationId","ticket",attempt?"attemptJson":"responseContent");
             if(!input.keySet().equals(expected))throw invalid();
             String world=requireText(input.get("worldId"),128),conversation=requireText(input.get("conversationId"),128);
-            if(preparing)return new Request(Kind.PREPARE_FULL_REPLY,world,conversation,requireText(input.get("sourceId"),128));
+            if(preparing)return new Request(group?Kind.PREPARE_GROUP_REPLY:Kind.PREPARE_FULL_REPLY,world,conversation,requireText(input.get("sourceId"),128));
             String ticket=requireText(input.get("ticket"),36);
             if(!ticket.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))throw invalid();
             String payload=requireText(input.get(attempt?"attemptJson":"responseContent"),attempt?2048:4000);
-            return new Request(attempt?Kind.RECORD_FULL_REPLY_ATTEMPT:Kind.COMMIT_FULL_REPLY,world,conversation,ticket,null,payload);
+            return new Request(group?(attempt?Kind.RECORD_GROUP_REPLY_ATTEMPT:Kind.COMMIT_GROUP_REPLY):(attempt?Kind.RECORD_FULL_REPLY_ATTEMPT:Kind.COMMIT_FULL_REPLY),world,conversation,ticket,null,payload);
         }
         if ("prepareSyntheticReply".equals(type) || "commitSyntheticReply".equals(type)) {
             boolean prepare = "prepareSyntheticReply".equals(type);
@@ -125,6 +127,7 @@ final class KanataP7NativeChatCommand {
         return new Request(read ? Kind.READ_CONVERSATION : Kind.SEND_MESSAGE, world, conversation, text);
     }
 
+    static boolean isGroupReply(Request r){return r!=null&&(r.kind==Kind.PREPARE_GROUP_REPLY||r.kind==Kind.RECORD_GROUP_REPLY_ATTEMPT||r.kind==Kind.COMMIT_GROUP_REPLY);}
     static boolean isDirectoryRename(Request r){return r!=null&&(r.kind==Kind.RENAME_WORLD||r.kind==Kind.RENAME_CONVERSATION);}
     static boolean isDirectoryInspect(Request r){return r!=null&&(r.kind==Kind.INSPECT_WORLD_TITLE||r.kind==Kind.INSPECT_CONVERSATION_TITLE);}
     static boolean isDirectoryMutation(Request r){return r!=null&&(r.kind==Kind.CREATE_WORLD||r.kind==Kind.ATTACH_CARD||r.kind==Kind.CREATE_GROUP||isDirectoryRename(r));}

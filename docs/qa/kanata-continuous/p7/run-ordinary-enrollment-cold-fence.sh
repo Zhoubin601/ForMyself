@@ -540,7 +540,7 @@ for scenario in "${fresh_scenarios[@]}"; do
                 if [[ "$group_cold" == true ]]; then [[ "$group_conv" == "$obs_group" && "$group_message" == "$obs_message" && "$group_db" == "$obs_db" && "$group_plan" == "$obs_plan" ]]; fi
                 group_conv="$obs_group";group_message="$obs_message";group_db="$obs_db";group_plan="$obs_plan";previous_pid="$group_pid"
             done
-            for role_mode in false true; do
+            for role_mode in false true provider; do
             batch_source="none";batch_reply1="none";batch_reply2="none"
             for batch_cold in false true; do
                 adb shell am force-stop "$app.test"

@@ -7535,7 +7535,9 @@ public final class KanataDurableTxControl {
                     if (activate) { seedOrdinaryActiveFixture(db, testAssets, reg.datasetIdentity); result = Boolean.TRUE; }
                     else {
                         var tx = KanataP7NativeTurnSqlTransaction.bind(db, catalog);
-                        if(groupRole!=null) result=KanataP7NativeReplyContextRehearsal.commitGroupRolePinned(context,testAssets,db,catalog,guard,groupRole);
+                        if(groupRole!=null) result=groupRole.attempt()!=null?
+                                KanataP7NativeReplyContextRehearsal.recordGroupRoleUsagePinned(context,testAssets,db,catalog,guard,groupRole):
+                                KanataP7NativeReplyContextRehearsal.commitGroupRolePinned(context,testAssets,db,catalog,guard,groupRole);
                         else if(groupWrite!=null) result=KanataP7NativeReplyContextRehearsal.commitGroupPinned(context,testAssets,db,catalog,guard,groupWrite);
                         else if (fullWriter != null) {
                             var actual = KanataP7NativePrivateReply.prepare(tx, guard, replyPlan.world(),
@@ -7670,8 +7672,13 @@ public final class KanataDurableTxControl {
         }
 
         KanataP7NativeReplyContextRehearsal.GroupRoleReceipt commitGroupRole(KanataP7NativeReplyContextRehearsal.GroupRoleWrite role)throws Exception{
-            if(role==null||privateReplyPlan!=null)throw new IOException("P7_GROUP_ROLE_REFUSED");
+            if(role==null||role.attempt()!=null||privateReplyPlan!=null)throw new IOException("P7_GROUP_ROLE_REFUSED");
             return (KanataP7NativeReplyContextRehearsal.GroupRoleReceipt)executePinned(null,null,null,null,null,role);
+        }
+
+        void recordGroupRoleUsage(KanataP7NativeReplyContextRehearsal.GroupRoleWrite role)throws Exception{
+            if(role==null||role.attempt()==null||role.response()!=null||privateReplyPlan!=null)throw new IOException("P7_GROUP_ROLE_USAGE_REFUSED");
+            if(!Boolean.TRUE.equals(executePinned(null,null,null,null,null,role)))throw new IOException("P7_GROUP_ROLE_USAGE_REFUSED");
         }
 
         private Object executePinned(KanataP7NativeChatCommand.Request command,

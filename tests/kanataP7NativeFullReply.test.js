@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { runKanataP7NativeFullReply } from '../src/application/kanataP7NativeFullReply.js'
+import { runKanataP7NativeFullReply,runKanataP7NativeGroupReply } from '../src/application/kanataP7NativeFullReply.js'
 import { createDetailedCompletion } from '../src/platform/ai/completion.js'
 
 const scope={worldId:'w',conversationId:'c',sourceId:'s'}
@@ -96,4 +96,41 @@ test('known M5 one-bubble normalization permits both exact daily and roleplay te
   }
   const wrong=fixture({content,stored:'First paragraph'})
   assert.equal((await runKanataP7NativeFullReply(wrong.options)).verified,false)
+})
+
+test('group provider handoff serializes two roles and stops before duplicate or revoked work',async()=>{
+  for(const mode of ['ok','duplicate','missing-final']){
+    const controller=new AbortController(),log=[],saved=[]
+    let i=0
+    const complete=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid/v1/chat/completions',apiKey:'synthetic',model:'test'}),async()=>{
+      log.push('provider-'+i);return response('role '+i)
+    })
+    const execute=async(module,c)=>{
+      assert.equal(module,'chat')
+      if(c.type==='prepareGroupReply'){
+        log.push('prepare-'+i)
+        return {...bound,sourceId:'s',ticket,speakerId:mode==='duplicate'?'role0':'role'+i,index:i,count:2,messages:prompt}
+      }
+      if(c.type==='recordGroupReplyAttempt'){
+        const a=JSON.parse(c.attemptJson);log.push(a.status+'-'+i)
+        if(mode==='missing-final'&&i===1&&a.status==='succeeded')throw Error('lost usage')
+        return {...bound,attemptId:a.id,status:a.status}
+      }
+      if(c.type==='commitGroupReply'){
+        log.push('commit-'+i);const id='r'+i
+        saved.push({id,role:'assistant',text:c.responseContent})
+        const result={...bound,sourceId:'s',messageId:id,speakerId:'role'+i,remaining:1-i};i++;return result
+      }
+      if(c.type==='readConversation'){log.push('readback');return {...bound,messages:[...saved]}}
+      throw Error('unexpected command')
+    }
+    const opts={execute,complete,scope,signal:controller.signal,current:()=>true,beforeCommit:()=>{},onReceipt:()=>{}}
+    if(mode==='ok'){
+      assert.equal((await runKanataP7NativeGroupReply(opts)).verified,true)
+      assert.deepEqual(log,['prepare-0','pending-0','provider-0','succeeded-0','commit-0','readback','prepare-1','pending-1','provider-1','succeeded-1','commit-1','readback'])
+    }else{
+      await assert.rejects(runKanataP7NativeGroupReply(opts));assert.equal(saved.length,1)
+      assert.ok(!log.includes('commit-1'));if(mode==='duplicate')assert.ok(!log.includes('provider-1'))
+    }
+  }
 })

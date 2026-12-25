@@ -1350,10 +1350,35 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         String world=args.getString("p7GroupWorld"),group=args.getString("p7GroupConversation");
         boolean cold="true".equals(args.getString("p7GroupBatchCold"));
         boolean roleMode="true".equals(args.getString("p7GroupRoleMode"));
+        boolean providerMode="provider".equals(args.getString("p7GroupRoleMode"));
         var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
         var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
         String oldHash=KanataDurableTxControl.sha256FileHex(file);
         assertEquals(args.getString("p7GroupBeforeDb"),oldHash);
+        String uiSource=null;java.util.List<String> uiReplies=null;
+        if(providerMode&&!cold){
+            try(var ui=ActivityScenario.launch(MainActivity.class)){
+                waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+                var adopted=adopt(ui,"Synthetic-P7-ordinary-stage-4681");assertTrue(adopted.getBoolean("ok"));
+                var actors=command(ui,adopted.getJSONObject("value"),new JSONObject().put("type","listActors").put("worldId",world))
+                        .getJSONObject("value").getJSONObject("data").getJSONArray("entries");
+                assertEquals(2,actors.length());
+                String text="@"+actors.getJSONObject(0).getString("title")+" @"+actors.getJSONObject(1).getString("title")+" 模型用量专项";
+                launch(ui,"revoke",new JSONObject());assertTrue(result(ui).getBoolean("ok"));
+                clickControl(ui,"p7-native-chat-unlock");enterDialog("Synthetic-P7-ordinary-stage-4681");
+                choose(ui,"p7-native-world",world);choose(ui,"p7-native-conversation",group);
+                waitDom(ui,control("p7-native-draft")+"&&!"+control("p7-native-draft")+".disabled");
+                eval(ui,"(function(){let el="+control("p7-native-draft")+";el.value="+JSONObject.quote(text)+";el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                clickControl(ui,"p7-native-save");String sourceRows=uiRowsWith(text);
+                waitDom(ui,sourceRows+".length===1&&"+control("p7-native-group-full-reply")+"&&!"+control("p7-native-group-full-reply")+".disabled");
+                uiSource=uiRowId(ui,sourceRows+"[0]");
+                clickControl(ui,"p7-native-group-full-reply");
+                String replyRows=uiRowsWith("完整上下文离线模型回复");
+                waitDom(ui,replyRows+".length===2&&"+control("p7-native-group-full-reply")+".disabled");
+                uiReplies=java.util.List.of(uiRowId(ui,replyRows+"[0]"),uiRowId(ui,replyRows+"[1]"));
+                clickControl(ui,"p7-native-chat-lock");waitDom(ui,"!"+control("p7-native-messages"));
+            }
+        }
         KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
         KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
         KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
@@ -1361,7 +1386,8 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         String source;java.util.List<String> replies;
         try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
             assertNotNull(session);
-            if(!cold){
+            if(providerMode&&!cold){source=uiSource;replies=uiReplies;}
+            else if(!cold){
                 var actors=new JSONObject((java.util.Map)session.execute(KanataP7NativeChatCommand.parse(java.util.Map.of("type","listActors","worldId",world)))).getJSONObject("data").getJSONArray("entries");
                 assertEquals(2,actors.length());
                 String a=actors.getJSONObject(0).getString("title"),b=actors.getJSONObject(1).getString("title");
@@ -1401,7 +1427,12 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                     var row=tx.one(KanataP7NativeTurnWrite.Statement.REPLY_SOURCE,world,group,pinnedReplies.get(i));
                     assertNotNull(row);assertEquals("assistant",row.get("role"));assertEquals(pinnedSource,row.get("reply_to_message_id"));
                     assertEquals(sourceRow.get("revision"),row.get("reply_to_revision"));assertEquals(sourceRow.get("turn_id"),row.get("turn_id"));
-                    assertEquals("群聊原生专项合成回复 "+(i+1),row.get("content"));assertTrue(speakers.add((String)row.get("sender_id")));
+                    assertEquals(providerMode?"完整上下文离线模型回复":"群聊原生专项合成回复 "+(i+1),row.get("content"));assertTrue(speakers.add((String)row.get("sender_id")));
+                    if(providerMode)try(var usage=db.rawQuery("SELECT status,model,prompt_tokens,completion_tokens FROM usage_events WHERE world_id=? AND conversation_id=? AND turn_id=? AND instance_id=?",
+                            new Object[]{world,group,sourceRow.get("turn_id"),row.get("sender_id")})){
+                        assertTrue(usage.moveToFirst());assertEquals("succeeded",usage.getString(0));assertEquals("p7-offline-rehearsal",usage.getString(1));
+                        assertEquals(12,usage.getLong(2));assertEquals(4,usage.getLong(3));assertFalse(usage.moveToNext());
+                    }
                     long at=((Number)row.get("created_at")).longValue();assertTrue(at>last);last=at;guard.check();
                 }
                 return Boolean.TRUE;

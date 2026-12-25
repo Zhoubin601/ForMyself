@@ -41,6 +41,9 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     private KanataP7NativeReplyContextRehearsal.UiPrepared fullReply;
     private KanataP7NativeProviderAttempt.Attempt pendingProvider,lastProvider;
     private int providerAttempts;
+    private KanataP7NativeReplyContextRehearsal.GroupFixtureWrite groupSelected;
+    private KanataP7NativeReplyContextRehearsal.GroupRolePrepared groupPrepared;
+    private final java.util.ArrayList<String> groupPrefix=new java.util.ArrayList<>();
 
     private final boolean commandMode;
     private final long sqliteEpoch, writerEpoch;
@@ -168,9 +171,15 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
             Map<String, Object> value = null;
             try {
                 if (live.get() && !result.isCancelled()) {
+                    if(groupSelected!=null&&!KanataP7NativeChatCommand.isGroupReply(request)
+                            &&request.kind()!=KanataP7NativeChatCommand.Kind.READ_CONVERSATION)
+                        throw new IllegalStateException("P7_GROUP_REPLY_PENDING");
                     if(KanataP7NativeChatCommand.isDirectoryMutation(request)&&(replyPlan!=null||fullReply!=null))
                         throw new IllegalStateException("P7_DIRECTORY_REPLY_PENDING");
-                    if (commandMode && (freshRestoredSession!=null || freshSession != null)) {
+                    if(KanataP7NativeChatCommand.isGroupReply(request)){
+                        if(!commandMode||freshSession==null||freshRestoredSession!=null)throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");
+                        value=executeGroupReply(request);
+                    }else if (commandMode && (freshRestoredSession!=null || freshSession != null)) {
                         // Same signed offline provider ceremony, authenticated against
                         // the fresh session's own native Auth/HEAD, never a legacy alias.
                         if (request.kind() == KanataP7NativeChatCommand.Kind.PREPARE_SYNTHETIC_REPLY
@@ -290,6 +299,58 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                 "sourceId",prepared.plan().source(),"messageId",receipt.replyId()));
     }
 
+    // Separate group ceremony. The renderer receives only the next role prompt
+    // and opaque one-use ticket; selected members and prefix stay on this worker.
+    private Map<String,Object> executeGroupReply(KanataP7NativeChatCommand.Request request)throws Exception{
+        if(!workerCurrent()||freshSession==null||replyPlan!=null||fullReply!=null)throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");
+        if(request.kind()==KanataP7NativeChatCommand.Kind.PREPARE_GROUP_REPLY){
+            if(groupPrepared!=null||replyTicket!=null||pendingProvider!=null)throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");
+            if(groupSelected==null){
+                var plan=KanataP7NativeReplyContextRehearsal.readGroupPlan(context,testAssets,freshSession,request.worldId(),request.conversationId(),request.text());
+                groupSelected=new KanataP7NativeReplyContextRehearsal.GroupFixtureWrite(request.worldId(),request.conversationId(),request.text(),plan);
+                groupPrefix.clear();
+            }
+            if(!groupSelected.world().equals(request.worldId())||!groupSelected.conversation().equals(request.conversationId())
+                    ||!groupSelected.source().equals(request.text())||groupPrefix.size()>=groupSelected.expected().speakers().size())throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");
+            groupPrepared=KanataP7NativeReplyContextRehearsal.prepareGroupRole(context,testAssets,freshSession,
+                    new KanataP7NativeReplyContextRehearsal.GroupRoleRequest(groupSelected,java.util.List.copyOf(groupPrefix)));
+            if(!workerCurrent())throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");
+            replyTicket=java.util.UUID.randomUUID().toString();
+            replyDeadline=Math.min(commandDeadline,android.os.SystemClock.elapsedRealtime()+150_000L);
+            return Map.of("state","OK","data",Map.of("worldId",groupSelected.world(),"conversationId",groupSelected.conversation(),
+                    "sourceId",groupSelected.source(),"ticket",replyTicket,"speakerId",groupPrepared.speaker(),
+                    "index",groupPrefix.size(),"count",groupSelected.expected().speakers().size(),"messages",groupPrepared.messages()));
+        }
+        if(groupSelected==null||groupPrepared==null||replyTicket==null||!replyTicket.equals(request.text())
+                ||!groupSelected.world().equals(request.worldId())||!groupSelected.conversation().equals(request.conversationId())
+                ||android.os.SystemClock.elapsedRealtime()>=replyDeadline)throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");
+        if(request.kind()==KanataP7NativeChatCommand.Kind.RECORD_GROUP_REPLY_ATTEMPT){
+            var attempt=KanataP7NativeProviderAttempt.parse(request.payload());
+            if("pending".equals(attempt.status())){
+                if(pendingProvider!=null||providerAttempts>=2||(lastProvider!=null&&!"failed".equals(lastProvider.status())))throw new IllegalStateException("P7_GROUP_USAGE_REFUSED");
+                freshSession.recordGroupRoleUsage(new KanataP7NativeReplyContextRehearsal.GroupRoleWrite(groupPrepared,null,null,attempt));
+                pendingProvider=attempt;providerAttempts++;
+            }else{
+                if(pendingProvider==null||!pendingProvider.sameRequest(attempt))throw new IllegalStateException("P7_GROUP_USAGE_REFUSED");
+                freshSession.recordGroupRoleUsage(new KanataP7NativeReplyContextRehearsal.GroupRoleWrite(groupPrepared,null,pendingProvider,attempt));
+                pendingProvider=null;lastProvider=attempt;
+            }
+            if(!workerCurrent())throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");
+            return Map.of("state","OK","data",Map.of("worldId",request.worldId(),"conversationId",request.conversationId(),
+                    "attemptId",attempt.id(),"status",attempt.status()));
+        }
+        if(request.kind()!=KanataP7NativeChatCommand.Kind.COMMIT_GROUP_REPLY||pendingProvider!=null||lastProvider==null||!"succeeded".equals(lastProvider.status()))
+            throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");
+        var prepared=groupPrepared;groupPrepared=null;replyTicket=null;replyDeadline=0;lastProvider=null;providerAttempts=0;
+        var receipt=freshSession.commitGroupRole(new KanataP7NativeReplyContextRehearsal.GroupRoleWrite(prepared,request.payload()));
+        if(!workerCurrent()||!prepared.speaker().equals(receipt.speaker())||groupPrefix.contains(receipt.messageId()))throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");
+        groupPrefix.add(receipt.messageId());int remaining=groupSelected.expected().speakers().size()-groupPrefix.size();
+        var data=Map.of("worldId",groupSelected.world(),"conversationId",groupSelected.conversation(),"sourceId",groupSelected.source(),
+                "speakerId",receipt.speaker(),"messageId",receipt.messageId(),"remaining",remaining);
+        if(remaining==0){groupSelected=null;groupPrefix.clear();}
+        return Map.of("state","OK","data",data);
+    }
+
     /** Renderer-shaped entry for disposable Android rehearsal. The dialog owns
      * the password; the returned receipt is opaque and only this host can use it.
      * Still not registered as a production Capacitor plugin. */
@@ -376,6 +437,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     private void releaseWorkerSession() {
         replyPlan = null; replyTicket = null; replyDeadline = 0;
         fullReply=null;pendingProvider=null;lastProvider=null;providerAttempts=0;
+        groupSelected=null;groupPrepared=null;groupPrefix.clear();
         var restoredFreshPrevious=freshRestoredSession; freshRestoredSession=null;
         if(restoredFreshPrevious!=null){
             try{restoredFreshPrevious.close();}catch(RuntimeException refused){closeFailed.set(true);}

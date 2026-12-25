@@ -5,7 +5,7 @@ import { App } from '@capacitor/app'
 import { createKanataP7NativeChatSession } from '../../application/kanataP7NativeChatSession.js'
 import { observeKanataP7NativeChatActivity } from '../../application/kanataP7NativeChatHost.js'
 import { createDetailedCompletion } from '../../platform/ai/completion.js'
-import { runKanataP7NativeFullReply } from '../../application/kanataP7NativeFullReply.js'
+import { runKanataP7NativeFullReply, runKanataP7NativeGroupReply } from '../../application/kanataP7NativeFullReply.js'
 
 const bridge = registerPlugin('KanataP7NativeChat')
 const portableSettings = registerPlugin('KanataP7NativePortableSettings')
@@ -76,6 +76,8 @@ const latestUserSource = computed(() => {
 })
 const canSyntheticReply = computed(() => unlocked.value && !busy.value && !uncertain.value
   && conversationKind.value==='private' && Boolean(world.value && conversation.value && latestUserSource.value))
+const canGroupReply = computed(() => freshLimited.value && unlocked.value && !busy.value && !uncertain.value
+  && conversationKind.value==='group' && Boolean(world.value && conversation.value && latestUserSource.value))
 
 function clearData() {
   providerAbort?.abort()
@@ -641,14 +643,14 @@ const offlineCompletion = createDetailedCompletion(
     ].join('\n\n')+'\n\n',{headers:{'content-type':'text/event-stream'}})
   },
 )
-async function fullReply() {
-  if(!canSyntheticReply.value)return
+async function fullReply(group=false) {
+  if(group?!canGroupReply.value:!canSyntheticReply.value)return
   const worldId=world.value,conversationId=conversation.value,sourceId=latestUserSource.value
   await perform(async current=>{
     const controller=new AbortController()
     providerAbort=controller
     try {
-      const outcome=await runKanataP7NativeFullReply({
+      const outcome=await (group?runKanataP7NativeGroupReply:runKanataP7NativeFullReply)({
         execute:nativeSession.execute,complete:offlineCompletion,scope:{worldId,conversationId,sourceId},
         signal:controller.signal,current,
         beforeCommit:()=>{
@@ -671,7 +673,7 @@ async function fullReply() {
       uncertainScope=null
       uncertainMessageId=null
       reviewed.value=false
-      status.value='完整上下文离线模型回复及用量已保存并读回。'
+      status.value=group?'群聊离线模型回复及用量已保存并读回。':'完整上下文离线模型回复及用量已保存并读回。'
     }finally{
       if(providerAbort===controller)providerAbort=undefined
       controller.abort()
@@ -772,9 +774,10 @@ onBeforeUnmount(() => {
         </ol>
         <label>消息 <textarea v-model="draft" data-test="p7-native-draft" maxlength="4000" :disabled="busy || uncertain" /></label>
         <button data-test="p7-native-save" :disabled="!canSave" @click="save">保存消息</button>
-        <p v-if="conversationKind==='group'" data-test="p7-native-group-reply-note">群聊暂时仅支持消息保存，多角色回复仍待验收。</p>
+        <p v-if="conversationKind==='group'" data-test="p7-native-group-reply-note">群聊多角色回复仅首次建库离线验收可用。</p>
         <button v-if="conversationKind==='private'" data-test="p7-native-synthetic-reply" :disabled="!canSyntheticReply" @click="syntheticReply">单角色合成回复（验收）</button>
-        <button v-if="conversationKind==='private'" data-test="p7-native-full-reply" :disabled="!canSyntheticReply" @click="fullReply">完整上下文离线回复（验收）</button>
+        <button v-if="conversationKind==='private'" data-test="p7-native-full-reply" :disabled="!canSyntheticReply" @click="fullReply(false)">完整上下文离线回复（验收）</button>
+        <button v-if="conversationKind==='group' && freshLimited" data-test="p7-native-group-full-reply" :disabled="!canGroupReply" @click="fullReply(true)">群聊完整上下文离线回复（验收）</button>
         <button v-if="uncertain" :disabled="busy" @click="chooseConversation(conversation)">核对记录</button>
         <button v-if="uncertain && reviewed && uncertainScope?.worldId === world && uncertainScope?.conversationId === conversation"
           :disabled="busy" @click="acknowledgeReview">确认已核对，不重发上一条</button>

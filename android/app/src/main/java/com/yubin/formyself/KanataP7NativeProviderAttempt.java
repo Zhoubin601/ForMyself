@@ -91,7 +91,8 @@ final class KanataP7NativeProviderAttempt {
             return cmd.executeUpdateDelete();
         }
     }
-    private static void verify(SQLiteDatabase db,JSONObject catalog,KanataP7NativePrivateReply.Plan plan,Attempt attempt)throws Exception{
+    record Scope(String world,String conversation,String speaker,String turnId) {}
+    private static void verify(SQLiteDatabase db,JSONObject catalog,Scope plan,Attempt attempt)throws Exception{
         try(var row=db.rawQuery(statement(catalog,READ,"query",2),new Object[]{plan.world(),attempt.id()})){
             need(row.moveToFirst());
             for(var pair:java.util.Map.of("world_id",plan.world(),"id",attempt.id(),"conversation_id",plan.conversation(),
@@ -118,6 +119,13 @@ final class KanataP7NativeProviderAttempt {
     }
     static void record(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,
                        KanataP7NativePrivateReply.Plan plan,Attempt before,Attempt attempt)throws Exception{
+        need(plan!=null);
+        recordScoped(db,catalog,guard,new Scope(plan.world(),plan.conversation(),plan.speaker(),plan.turnId()),before,attempt);
+    }
+    // Scope is assembled by the native role owner after rechecking group plan,
+    // exact completed prefix and full prompt fingerprint inside the transaction.
+    static void recordScoped(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,
+                             Scope plan,Attempt before,Attempt attempt)throws Exception{
         need(db!=null&&!db.isReadOnly()&&db.inTransaction()&&plan!=null&&attempt!=null);
         guard.check();
         if(before==null){
