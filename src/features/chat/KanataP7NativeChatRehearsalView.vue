@@ -13,6 +13,8 @@ const portableAvailable = Capacitor.isPluginAvailable('KanataP7NativePortableSet
 const portableBusy = ref(false)
 const portableStatus = ref('')
 const portableImportReady = ref(false)
+const cardImportStatus=ref('')
+const cardImportBusy=ref(false)
 
 let revocation = Promise.resolve()
 const nativeSession = createKanataP7NativeChatSession({
@@ -119,7 +121,7 @@ function revokeNative() {
 }
 
 async function probe() {
-  if (!foreground.value || disposed || busy.value) return
+  if (!foreground.value || disposed || busy.value || portableBusy.value) return
   const ticket = ++epoch
   const current = () => !disposed && foreground.value && ticket === epoch
   busy.value = true
@@ -219,6 +221,26 @@ async function exportBackup() {
       nativeSession.resume()
       void probe()
     }
+  }
+}
+
+async function importNativeCard() {
+  if (!freshLimited.value || !portableAvailable || !ready.value || unlocked.value || busy.value || portableBusy.value || disposed || !foreground.value) return
+  portableBusy.value=true
+  cardImportBusy.value=true
+  cardImportStatus.value='请在原生窗口验证密码并选择角色卡。'
+  revokeNative()
+  try {
+    await revocation
+    const reply=await portableSettings.importCard({})
+    if(!disposed)cardImportStatus.value=reply&&Object.keys(reply).length===1&&reply.state==='IMPORTED'
+      ? '角色卡已导入，请重新解锁后查看全局角色库。' : '导入结果未确认，请核对角色库。'
+  }catch{
+    if(!disposed)cardImportStatus.value='未确认导入成功，请核对角色库；不会自动重试。'
+  }finally{
+    cardImportBusy.value=false
+    portableBusy.value=false
+    if(!disposed&&foreground.value){nativeSession.resume();void probe()}
   }
 }
 
@@ -687,6 +709,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   disposed = true
+  if(cardImportBusy.value)void portableSettings.cancelCardImport({}).catch(()=>{})
   window.removeEventListener('kanata-p7-native-chat-lifecycle', nativeLifecycleBoundary)
   stopActivity?.()
   revokeNative()
@@ -699,6 +722,7 @@ onBeforeUnmount(() => {
     <h2>彼方 · SQLite 原生会话验收</h2>
     <p role="status">{{ status }}</p>
     <p v-if="vaultStatus" data-test="p7-native-vault-status" role="status">{{ vaultStatus }}</p>
+    <p v-if="cardImportStatus" data-test="p7-native-card-import-status" role="status">{{ cardImportStatus }}</p>
     <p v-if="portableStatus" data-test="p7-native-backup-status" role="status">{{ portableStatus }}</p>
     <p v-if="directoryUncertain" role="alert">上次目录写入结果未确认，重新解锁并核对世界或会话，不会自动重试。 <button v-if="unlocked" :disabled="busy" @click="directoryUncertain=false">已核对名称</button></p>
     <p v-if="uncertain" role="alert">上次保存结果未确认，请先核对会话记录，勿重复提交。</p>
@@ -712,6 +736,7 @@ onBeforeUnmount(() => {
       <button v-if="rotationReady && ready" data-test="p7-native-rotation" :disabled="busy || portableBusy || !foreground" @click="rotatePassword">修改主密码（验收）</button>
       <button v-if="portableAvailable && ready" data-test="p7-native-backup-export" :disabled="busy || portableBusy"
         @click="exportBackup">导出备份（验收）</button>
+      <button v-if="portableAvailable && ready && freshLimited" data-test="p7-native-card-import" :disabled="busy || portableBusy || !foreground" @click="importNativeCard">导入角色卡（原生验收）</button>
       <button v-if="portableImportReady && ready" data-test="p7-native-backup-import" :disabled="busy || portableBusy"
         @click="importBackup">导入备份（验收）</button>
     </template>

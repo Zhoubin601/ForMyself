@@ -33,6 +33,39 @@ public final class KanataP7NativeChatPlugin extends Plugin {
     private KanataP7OrdinaryVaultEditorHost vault,retiringVault;
     private volatile long epoch;
     private volatile boolean destroyed;
+    // The portable settings plugin owns the picker and its separate lifecycle.
+    // The chat plugin reserves the native operation slot until that worker
+    // has actually drained; normal chat revoke still clears all chat data.
+    private volatile CardAdmission cardAdmission;
+    static final class CardAdmission {
+        private final KanataP7NativeChatPlugin owner;
+        private final KanataP7OrdinaryNativeReadHost chat;
+        private final KanataP7OrdinaryRotationCeremonyHost rotation;
+        private final KanataP7OrdinaryVaultEditorHost vault;
+        private final java.util.concurrent.atomic.AtomicBoolean live=new java.util.concurrent.atomic.AtomicBoolean(true);
+        private CardAdmission(KanataP7NativeChatPlugin owner,KanataP7OrdinaryNativeReadHost chat,
+                              KanataP7OrdinaryRotationCeremonyHost rotation,KanataP7OrdinaryVaultEditorHost vault){
+            this.owner=owner;this.chat=chat;this.rotation=rotation;this.vault=vault;
+        }
+        boolean active(){return live.get()&&!owner.destroyed&&owner.cardAdmission==this;}
+        void awaitDrained()throws Exception{
+            if(chat!=null)chat.awaitDrained(60,java.util.concurrent.TimeUnit.SECONDS);
+            if(rotation!=null)rotation.awaitDrained();
+            if(vault!=null)vault.awaitDrained();
+            if(!active())throw new IllegalStateException(DENIED);
+        }
+        void release(){
+            live.set(false);
+            if(owner.cardAdmission==this)owner.cardAdmission=null;
+        }
+    }
+    CardAdmission reserveCard(MainActivity main){
+        if(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper()||!current(main)||pending!=null||host!=null
+                ||recovery!=null||rotation!=null||vault!=null)throw new IllegalStateException(DENIED);
+        var reserved=new CardAdmission(this,retiringHost,retiringRotation,retiringVault);
+        cardAdmission=reserved;
+        return reserved;
+    }
 
     static boolean rehearsalBuild(Context context) {
         return context != null && BuildConfig.DEBUG && BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL
@@ -48,7 +81,7 @@ public final class KanataP7NativeChatPlugin extends Plugin {
     }
 
     private boolean current(MainActivity main) {
-        if (destroyed || main == null || main != activity() || !rehearsalBuild(main)
+        if (destroyed || cardAdmission!=null || main == null || main != activity() || !rehearsalBuild(main)
                 || main.isDestroyed() || main.isFinishing()
                 || !main.getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED)) return false;
         String url = getBridge().getWebView().getUrl();
@@ -319,7 +352,7 @@ public final class KanataP7NativeChatPlugin extends Plugin {
 
     @Override protected void handleOnDestroy() {
         MainActivity main = activity();
-        if (main != null) main.runOnUiThread(() -> { destroyed = true; revokeNow(); });
+        if (main != null) main.runOnUiThread(() -> { destroyed = true; var card=cardAdmission;if(card!=null)card.release();revokeNow(); });
         preflight.shutdownNow();
     }
 }

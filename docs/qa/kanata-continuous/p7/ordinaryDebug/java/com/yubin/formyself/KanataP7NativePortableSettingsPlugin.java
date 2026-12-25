@@ -17,6 +17,8 @@ public final class KanataP7NativePortableSettingsPlugin extends Plugin {
     private static final String DENIED = "P7_NATIVE_BACKUP_UNAVAILABLE";
     private KanataP7OrdinaryPortableBackupFlow flow;
     private KanataP7OrdinaryPortableRestoreFlow restore;
+    private KanataP7OrdinaryCardCeremonyHost card;
+    private KanataP7NativeChatPlugin.CardAdmission cardAdmission;
     private final java.util.concurrent.ExecutorService probeWorker = java.util.concurrent.Executors.newSingleThreadExecutor();
     private PluginCall pending;
 
@@ -57,7 +59,7 @@ public final class KanataP7NativePortableSettingsPlugin extends Plugin {
     @PluginMethod public void prepareRestore(PluginCall call) {
         if (!(getActivity() instanceof MainActivity main)) { call.reject(DENIED); return; }
         main.runOnUiThread(() -> {
-            if (!current(main) || call.getData().length() != 0 || pending != null || flow != null || restore != null) {
+            if (!current(main) || call.getData().length() != 0 || pending != null || flow != null || restore != null || card != null) {
                 call.reject(DENIED); return;
             }
             try {
@@ -83,7 +85,7 @@ public final class KanataP7NativePortableSettingsPlugin extends Plugin {
     @PluginMethod public void createBackup(PluginCall call) {
         if (!(getActivity() instanceof MainActivity main)) { call.reject(DENIED); return; }
         main.runOnUiThread(() -> {
-            if (!current(main) || call.getData().length() != 0 || pending != null || flow != null || restore != null) {
+            if (!current(main) || call.getData().length() != 0 || pending != null || flow != null || restore != null || card != null) {
                 call.reject(DENIED); return;
             }
             try {
@@ -106,11 +108,59 @@ public final class KanataP7NativePortableSettingsPlugin extends Plugin {
         });
     }
 
+    @PluginMethod public void importCard(PluginCall call) {
+        if (!(getActivity() instanceof MainActivity main)) { call.reject(DENIED); return; }
+        main.runOnUiThread(() -> {
+            if(!current(main)||call.getData().length()!=0||pending!=null||flow!=null||restore!=null||card!=null){
+                call.reject(DENIED);return;
+            }
+            try{
+                Context assets=main.createPackageContext("com.yubin.formyself.test",0);
+                KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(main,assets);
+                var handle=getBridge().getPlugin("KanataP7NativeChat");
+                if(handle==null||!(handle.getInstance() instanceof KanataP7NativeChatPlugin chat))throw new IllegalStateException(DENIED);
+                var admission=chat.reserveCard(main);cardAdmission=admission;pending=call;
+                var bound=KanataP7OrdinaryCardCeremonyHost.start(main,assets,admission);card=bound;
+                bound.result().whenComplete((receipt,error)->{
+                    try{
+                        probeWorker.execute(()->{
+                            boolean drained=false;
+                            try{bound.awaitDrained();drained=true;}catch(Exception refused){}
+                            final boolean stopped=drained;
+                            main.runOnUiThread(()->{
+                                if(card!=bound||pending!=call)return;
+                                if(!stopped){pending=null;call.reject(DENIED);return;}
+                                card=null;cardAdmission=null;pending=null;admission.release();
+                                if(error!=null||receipt==null||!current(main))call.reject(DENIED);
+                                else call.resolve(new JSObject().put("state","IMPORTED"));
+                            });
+                        });
+                    }catch(RuntimeException refused){main.runOnUiThread(()->{
+                        if(pending==call){pending=null;call.reject(DENIED);}
+                    });}
+                });
+            }catch(Exception|LinkageError refused){
+                pending=null;if(card!=null)card.close();card=null;
+                if(cardAdmission!=null)cardAdmission.release();cardAdmission=null;call.reject(DENIED);
+            }
+        });
+    }
+    // Explicit view disposal cancels the ceremony. Activity pause does not call
+    // this: only the native owner decides if a system-picker pause is valid.
+    @PluginMethod public void cancelCardImport(PluginCall call){
+        if(!(getActivity() instanceof MainActivity main)||call.getData().length()!=0){call.reject(DENIED);return;}
+        main.runOnUiThread(()->{if(card!=null)card.close();call.resolve();});
+    }
+
     @Override protected void handleOnDestroy() {
         if (getActivity() instanceof MainActivity main) main.runOnUiThread(() -> {
             var old = flow; flow = null;
             var read = restore; restore = null;
+            var importing=card;card=null;
+            var lease=cardAdmission;cardAdmission=null;
             var awaiting = pending; pending = null;
+            if(importing!=null)importing.close();
+            if(lease!=null)lease.release();
             if (old != null) old.close();
             if (read != null) read.close();
             if (awaiting != null) awaiting.reject(DENIED);

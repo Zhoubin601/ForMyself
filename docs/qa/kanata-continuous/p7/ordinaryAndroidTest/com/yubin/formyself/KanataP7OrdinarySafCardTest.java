@@ -55,10 +55,8 @@ public final class KanataP7OrdinarySafCardTest {
                     values.clear();values.put(android.provider.MediaStore.MediaColumns.IS_PENDING,0);assertEquals(1,resolver.update(uri,values,null,null));
                     for(String attempt:new String[]{"cancel","wrong","correct"}){
                         if("correct".equals(attempt)){
-                            var receipt=runCeremony(assets,password,name);
-                            assertEquals(digest,receipt.sourceDigest());assertEquals(1L,receipt.revision());
-                            assertEquals(receipt.versionId(),receipt.originalVersionId());
-                            card=receipt.cardId();version=receipt.versionId();continue;
+                            var displayed=runCeremony(password,name);
+                            card=displayed.getString("card");version=displayed.getString("version");continue;
                         }
                         try(var ui=ActivityScenario.launch(MainActivity.class)){
                             var selection=new CompletableFuture<KanataP7OrdinarySafCardSelection>();
@@ -125,13 +123,27 @@ public final class KanataP7OrdinarySafCardTest {
     }
 
 
-    private static KanataP7NativeCardImportRehearsal.Receipt runCeremony(android.content.Context assets,char[] password,String name)throws Exception{
+    private static String eval(ActivityScenario<MainActivity> ui,String js)throws Exception{
+        var answer=new CompletableFuture<String>();
+        ui.onActivity(activity->activity.getBridge().getWebView().evaluateJavascript(js,answer::complete));
+        return answer.get(30,TimeUnit.SECONDS);
+    }
+    private static void waitDom(ActivityScenario<MainActivity> ui,String expression)throws Exception{
+        long deadline=android.os.SystemClock.elapsedRealtime()+40000L;
+        while(android.os.SystemClock.elapsedRealtime()<deadline){
+            try{if("true".equals(eval(ui,"Boolean("+expression+")")))return;}catch(IllegalStateException paused){}
+            Thread.sleep(150);
+        }
+        fail("Expected signed card UI state did not appear");
+    }
+    private static JSONObject runCeremony(char[] password,String name)throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();
         try(var ui=ActivityScenario.launch(MainActivity.class)){
-            var host=new CompletableFuture<KanataP7OrdinaryCardCeremonyHost>();
-            ui.onActivity(activity->{try{host.complete(KanataP7OrdinaryCardCeremonyHost.start(activity,assets));}
-                catch(Throwable e){host.completeExceptionally(e);}});
-            var ceremony=host.get(30,TimeUnit.SECONDS);var automation=instr.getUiAutomation();
+            String button="document.querySelector('[data-test=p7-native-card-import]')";
+            waitDom(ui,button+"&&!"+button+".disabled");
+            assertEquals("true",eval(ui,"document.querySelector('input[type=password]')===null"));
+            eval(ui,button+".click()");
+            var automation=instr.getUiAutomation();
             var info=automation.getServiceInfo();int flags=info.flags;
             info.flags|=android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;automation.setServiceInfo(info);
             try{
@@ -145,11 +157,22 @@ public final class KanataP7OrdinarySafCardTest {
                 assertNotNull("Actual ceremony picker absent",pkg);
                 KanataP7OrdinarySafFixtureDriver.activateExactDocumentOnce(automation,pkg,"Downloads",name);
                 nativePassword("再次验证主密码以导入选中角色卡",password);
-                var receipt=ceremony.result().get(180,TimeUnit.SECONDS);assertNotNull(receipt);
-                ceremony.awaitDrained();return receipt;
+                String status="document.querySelector('[data-test=p7-native-card-import-status]')";
+                waitDom(ui,status+"&&"+status+".textContent.includes('角色卡已导入')");
+                String unlock="document.querySelector('[data-test=p7-native-chat-unlock]')";
+                waitDom(ui,unlock+"&&!"+unlock+".disabled");eval(ui,unlock+".click()");
+                nativePassword("解锁本地会话",password);
+                String world="document.querySelector('[data-test=p7-native-world]')";
+                waitDom(ui,world+"&&!"+world+".disabled");eval(ui,world+".click()");
+                String picker="document.querySelector('[data-test=p7-native-card-picker]')";
+                waitDom(ui,picker+"&&!"+picker+".disabled");eval(ui,picker+".click()");
+                String displayed="Array.from(document.querySelectorAll('[data-test=p7-native-card]')).find(e=>e.textContent.trim()==='系统选择器合成角色')";
+                waitDom(ui,displayed);
+                String raw=eval(ui,"(()=>{const e="+displayed+";return {card:e.dataset.id,version:e.dataset.version}})()");
+                var result=new JSONObject(raw);assertFalse(result.getString("card").isBlank());assertFalse(result.getString("version").isBlank());
+                return result;
             }finally{
                 info.flags=flags;automation.setServiceInfo(info);
-                ui.onActivity(activity->ceremony.close());
             }
         }
     }

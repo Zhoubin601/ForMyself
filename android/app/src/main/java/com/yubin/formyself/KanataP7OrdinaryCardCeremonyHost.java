@@ -23,6 +23,7 @@ final class KanataP7OrdinaryCardCeremonyHost implements DefaultLifecycleObserver
     private enum Phase { PREPARING, FIRST_AUTH, PINNING, PICKER, SECOND_AUTH, COMMITTING, CLOSED }
     private final MainActivity activity;
     private final Context assets;
+    private final KanataP7NativeChatPlugin.CardAdmission admission;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Handler main=new Handler(Looper.getMainLooper());
     private final CompletableFuture<KanataP7NativeCardImportRehearsal.Receipt> result=new CompletableFuture<>();
@@ -32,13 +33,18 @@ final class KanataP7OrdinaryCardCeremonyHost implements DefaultLifecycleObserver
     private boolean pickerPaused, pickerReturned;
     private AlertDialog dialog;
     private KanataP7OrdinarySafCardSelection picker;
-    private KanataP7OrdinaryCardCeremonyHost(MainActivity activity,Context assets){this.activity=activity;this.assets=assets;}
+    private KanataP7OrdinaryCardCeremonyHost(MainActivity activity,Context assets,KanataP7NativeChatPlugin.CardAdmission admission){
+        this.activity=activity;this.assets=assets;this.admission=admission;
+    }
 
     static KanataP7OrdinaryCardCeremonyHost start(MainActivity activity,Context assets)throws Exception{
+        return start(activity,assets,null);
+    }
+    static KanataP7OrdinaryCardCeremonyHost start(MainActivity activity,Context assets,KanataP7NativeChatPlugin.CardAdmission admission)throws Exception{
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(activity,assets);
         if(!KanataP7NativeChatPlugin.rehearsalBuild(activity)||Looper.myLooper()!=Looper.getMainLooper()
                 ||activity.getLifecycle().getCurrentState()!=Lifecycle.State.RESUMED)throw refused();
-        var ceremony=new KanataP7OrdinaryCardCeremonyHost(activity,assets);
+        var ceremony=new KanataP7OrdinaryCardCeremonyHost(activity,assets,admission);
         activity.getLifecycle().addObserver(ceremony);
         try{ceremony.worker.execute(ceremony::preflight);return ceremony;}
         catch(RuntimeException e){ceremony.finish(null);throw e;}
@@ -48,11 +54,12 @@ final class KanataP7OrdinaryCardCeremonyHost implements DefaultLifecycleObserver
     void awaitDrained()throws Exception{
         if(!worker.awaitTermination(60,TimeUnit.SECONDS))throw refused();
     }
-    private boolean current(){return live.get()&&foreground.get();}
+    private boolean current(){return live.get()&&foreground.get()&&(admission==null||admission.active());}
     private boolean currentMain(){return Looper.myLooper()==Looper.getMainLooper()&&current()
             &&!activity.isFinishing()&&!activity.isDestroyed()&&activity.getLifecycle().getCurrentState()==Lifecycle.State.RESUMED;}
     private void preflight(){
         try{
+            if(admission!=null)admission.awaitDrained();
             if(!current())throw refused();
             // Existing general writers remain vetoed. No native command host
             // may be retained by the caller when this ceremony is started.
