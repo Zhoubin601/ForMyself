@@ -63,7 +63,7 @@ async function run(){
     },
   }
   const receipt=await importKanataP7NativeCard({bytes,fileName:scope.fileName,mimeType:scope.mimeType,
-    sourceDigest:scope.sourceDigest,operation,assertOwner:current,
+    sourceDigest:scope.sourceDigest,operation,assertOwner:current,nativeStatementGuards:true,
     options:{key:scope.operationKey,now:scope.now,timeZone:'UTC',idFactory:kind=>kind+'-'+scope.operationKey+'-'+(++seq)}})
   current();call('finish',{receipt})
 }

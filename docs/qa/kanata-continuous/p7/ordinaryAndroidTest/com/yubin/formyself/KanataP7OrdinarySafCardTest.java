@@ -63,7 +63,7 @@ public final class KanataP7OrdinarySafCardTest {
                     values.clear();values.put(android.provider.MediaStore.MediaColumns.IS_PENDING,0);assertEquals(1,resolver.update(uri,values,null,null));
                     for(String attempt:png?new String[]{"correct"}:new String[]{"cancel","wrong","correct"}){
                         if("correct".equals(attempt)){
-                            var displayed=runCeremony(password,name,title);
+                            var displayed=runCeremony(password,name,title,limit);
                             card=displayed.getString("card");version=displayed.getString("version");continue;
                         }
                         try(var ui=ActivityScenario.launch(MainActivity.class)){
@@ -211,9 +211,12 @@ public final class KanataP7OrdinarySafCardTest {
         out.writeInt(payload.length);out.write(code);out.write(payload);out.writeInt((int)crc.getValue());
     }
     private static String eval(ActivityScenario<MainActivity> ui,String js)throws Exception{
+        return eval(ui,js,30000L);
+    }
+    private static String eval(ActivityScenario<MainActivity> ui,String js,long timeoutMs)throws Exception{
         var answer=new CompletableFuture<String>();
         ui.onActivity(activity->activity.getBridge().getWebView().evaluateJavascript(js,answer::complete));
-        return answer.get(30,TimeUnit.SECONDS);
+        return answer.get(timeoutMs,TimeUnit.MILLISECONDS);
     }
     private static void waitDom(ActivityScenario<MainActivity> ui,String expression)throws Exception{
         long deadline=android.os.SystemClock.elapsedRealtime()+40000L;
@@ -223,7 +226,32 @@ public final class KanataP7OrdinarySafCardTest {
         }
         fail("Expected signed card UI state did not appear");
     }
-    private static JSONObject runCeremony(char[] password,String name,String title)throws Exception{
+    // The native worker already has its own 180-second deadline and
+    // fail-closed lifecycle guard. The 30-second renderer probe previously
+    // tore down the Activity mid-transaction. For the 8 MiB functionality
+    // test ONLY allow observation through the bounded native deadline plus
+    // auth/teardown overhead. Report the original 40-second UI target
+    // explicitly; do not hide a performance miss in a functional PASS.
+    private static void waitLargeCardStatus(ActivityScenario<MainActivity> ui,String status)throws Exception{
+        long started=android.os.SystemClock.elapsedRealtime(),deadline=started+210000L;
+        while(android.os.SystemClock.elapsedRealtime()<deadline){
+            long remaining=deadline-android.os.SystemClock.elapsedRealtime();
+            if(remaining<=0)break;
+            String observed=eval(ui,"(()=>{const e="+status+";return e?e.textContent:''})()",remaining);
+            if(observed.contains("角色卡已导入")){
+                long elapsed=android.os.SystemClock.elapsedRealtime()-started;
+                var evidence=new android.os.Bundle();
+                evidence.putString("ordinarySafCardUiObservedMs",String.valueOf(elapsed));
+                evidence.putString("ordinarySafCardUiWithin40s",String.valueOf(elapsed<=40000L));
+                InstrumentationRegistry.getInstrumentation().sendStatus(0,evidence);
+                return;
+            }
+            if(observed.contains("导入结果未确认"))fail("Native card import returned no confirmed receipt");
+            Thread.sleep(150);
+        }
+        fail("8 MiB card status exceeded bounded native observation deadline");
+    }
+    private static JSONObject runCeremony(char[] password,String name,String title,boolean limit)throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();
         try(var ui=ActivityScenario.launch(MainActivity.class)){
             String button="document.querySelector('[data-test=p7-native-card-import]')";
@@ -245,7 +273,8 @@ public final class KanataP7OrdinarySafCardTest {
                 KanataP7OrdinarySafFixtureDriver.activateExactDocumentOnce(automation,pkg,"Downloads",name);
                 nativePassword("再次验证主密码以导入选中角色卡",password);
                 String status="document.querySelector('[data-test=p7-native-card-import-status]')";
-                waitDom(ui,status+"&&"+status+".textContent.includes('角色卡已导入')");
+                if(limit)waitLargeCardStatus(ui,status);
+                else waitDom(ui,status+"&&"+status+".textContent.includes('角色卡已导入')");
                 String unlock="document.querySelector('[data-test=p7-native-chat-unlock]')";
                 waitDom(ui,unlock+"&&!"+unlock+".disabled");eval(ui,unlock+".click()");
                 nativePassword("解锁本地会话",password);

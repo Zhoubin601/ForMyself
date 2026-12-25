@@ -115,7 +115,7 @@ test('exact separate card bundle uses native scope, chunks and catalog statement
           const req=JSON.parse(raw);used.push(req.op)
           try{
             if(req.op==='scope')return ok(pinned)
-            if(req.op==='fail'||req.op==='finish'){clearTimeout(timeout);resolve(req);return ok(null)}
+            if(req.op==='fail'||req.op==='finish'){clearTimeout(timeout);resolve(req.op==='finish'&&!live?{op:'fail'}:req);return ok(null)}
             if(!live)return '{"ok":false}'
             if(pendingLarge)assert.ok(['largeArg','finishLarge'].includes(req.op))
             if(req.op==='current')return ok(null)
@@ -135,7 +135,7 @@ test('exact separate card bundle uses native scope, chunks and catalog statement
               const entry=catalog.statements[pendingLarge.id]
               statements.push({id:pendingLarge.id,mode:entry.mode,sql:entry.sql})
               const affectedRows=Number(db.prepare(entry.sql).run(...pendingLarge.args).changes)
-              pendingLarge=null;if(revoke)live=false;return ok({affectedRows})
+              pendingLarge=null;if(revoke===true)live=false;return ok({affectedRows})
             }
             if(req.op==='sourceChunk'){
               assert.equal(req.count,Math.min(196608,wire.length-req.offset))
@@ -145,10 +145,10 @@ test('exact separate card bundle uses native scope, chunks and catalog statement
               const entry=catalog.statements[req.id]
               assert.ok(entry&&allowed.includes(req.id)&&entry.phase==='business'&&entry.arity===req.args.length)
               statements.push({id:req.id,mode:entry.mode,sql:entry.sql})
-              if(req.op==='query'){assert.equal(entry.mode,'query');return ok(db.prepare(entry.sql).all(...req.args))}
+              if(req.op==='query'){assert.equal(entry.mode,'query');const rows=db.prepare(entry.sql).all(...req.args);if(revoke==='readback'&&statements.some(e=>e.mode==='write')&&/SELECT substr\((definition_json|raw_data_json|imported_json),/.test(entry.sql)){live=false;return '{"ok":false}'}return ok(rows)}
               assert.equal(entry.mode,'write')
               const affectedRows=Number(db.prepare(entry.sql).run(...req.args).changes)
-              if(revoke)live=false
+              if(revoke===true)live=false
               return ok({affectedRows})
             }
             throw Error('unexpected card bridge action')
@@ -177,6 +177,8 @@ test('exact separate card bundle uses native scope, chunks and catalog statement
   const largeRaw=structuredClone(raw);largeRaw.data.extensions['vendor.unknown'].blob='x'.repeat(1400000)
   const largeBytes=new TextEncoder().encode(JSON.stringify(largeRaw)),largeWire=Buffer.from(largeBytes).toString('base64')
   const largeScope={...scope,byteLength:largeBytes.length,sourceDigest:sha256Text(largeWire),operationKey:'c0e333f2-1c0e-4a24-9294-e456c553b720'}
+  const interrupted=await invoke(largeScope,'readback',largeWire)
+  assert.equal(interrupted.result.op,'fail');assert.equal(db.prepare('SELECT count(*) AS n FROM character_cards').get().n,1)
   const large=await invoke(largeScope,false,largeWire)
   assert.equal(large.result.op,'finish');assert.ok(large.used.filter(op=>op==='sourceChunk').length>1);assert.equal(large.used.filter(op=>op==='largeArg').length,82)
   const largeDuplicate=await invoke({...largeScope,operationKey:'c0e333f2-1c0e-4a24-9294-e456c553b721'},false,largeWire)
@@ -202,6 +204,7 @@ test('exact separate card bundle uses native scope, chunks and catalog statement
   assert.equal(full.result.op,'finish');assert.equal(full.used.filter(op=>op==='largeArg').length,124)
   const fullColumnReads=full.statements.filter(e=>e.mode==='query'&&/SELECT substr\((definition_json|raw_data_json|imported_json),/.test(e.sql))
   assert(fullColumnReads.length>100&&fullColumnReads.length<170,'initial 8 MiB row must not be read in full twice')
+  assert(full.used.filter(op=>op==='current').length<25,'native statement guards must avoid per-query current round trips')
   assert.equal(full.used.filter(op=>op==='sourceChunk').length,Math.ceil(pngWire.length/196608))
   const card=(await createKanataCharacterRepository(operation(db)).versions(full.result.receipt.cardId,0,1)).versions[0]
   assert.deepEqual(card.rawData,pngRaw);assert.equal(card.imported.sourceBase64,pngWire)

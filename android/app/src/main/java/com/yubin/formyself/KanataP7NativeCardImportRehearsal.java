@@ -216,7 +216,10 @@ public final class KanataP7NativeCardImportRehearsal {
         }
         // Original and current may be the same immutable version. Scan once
         // in that case; use safe bounded native cursor chunks, not one huge row.
-        final int verifyChunk=196608;
+        // Canonical base64 is ASCII and at most 512 KiB per native cursor
+        // row here. The independent exact comparison is unchanged; fewer
+        // JSON extractions avoid rescanning the entire stored image.
+        final int verifyChunk=524288;
         for(String id:original.equals(version)?new String[]{original}:new String[]{original,version})for(int at=0;at<encoded.length();at+=verifyChunk){
             int count=Math.min(verifyChunk,encoded.length()-at);
             try(var cursor=db.rawQuery("SELECT substr(json_extract(imported_json,'$.sourceBase64'),?,?) FROM card_versions WHERE card_id=? AND id=?",new Object[]{at+1,count,card,id})){

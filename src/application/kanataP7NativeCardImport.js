@@ -16,9 +16,9 @@ function requireImport(condition) {
 /** The caller's digest is SHA-256 of the exact canonical base64 of native bytes,
  * not a card name, parsed preview or uncontrolled renderer-supplied identity.
  * @param {{bytes:Uint8Array,fileName:string,mimeType?:string,sourceDigest:string,
- * operation:Operation,options:ImportOptions,assertOwner:()=>void}} input
+ * operation:Operation,options:ImportOptions,assertOwner:()=>void,nativeStatementGuards?:boolean}} input
  */
-export async function importKanataP7NativeCard({bytes,fileName,mimeType,sourceDigest,operation,options,assertOwner}){
+export async function importKanataP7NativeCard({bytes,fileName,mimeType,sourceDigest,operation,options,assertOwner,nativeStatementGuards=false}){
   assertOwner()
   requireImport(typeof sourceDigest==='string'&&/^[0-9a-f]{64}$/.test(sourceDigest))
   const parsed=parseCharacterCardBytes(bytes,{fileName,mimeType})
@@ -30,7 +30,12 @@ export async function importKanataP7NativeCard({bytes,fileName,mimeType,sourceDi
   return operation.transaction(async tx=>{
     assertOwner()
     /** @type {import('../platform/storage/kanataSqliteTypes').KanataSqliteTransaction} */
-    const guarded={
+    // Only the signed detached asset may opt into this transport contract:
+    // its native transaction worker verifies the full pin before and after
+    // EVERY query/write, including each chunk of a large bound value.
+    // Avoid two redundant synchronous bridge round trips per statement.
+    // The generic/host caller retains explicit per-statement checks.
+    const guarded=nativeStatementGuards?tx:{
       async query(sql,parameters){assertOwner();const rows=await tx.query(sql,parameters);assertOwner();return rows},
       async execute(sql,parameters){assertOwner();const result=await tx.execute(sql,parameters);assertOwner();return result},
     }
