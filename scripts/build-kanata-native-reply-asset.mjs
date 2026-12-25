@@ -3,6 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { CARD_IMPORT_STATEMENT_IDS } from './kanata-native-card-statements.mjs'
 import { REVISION_STATEMENTS } from './kanata-native-revision-statements.mjs'
+import { SUMMARY_STATEMENTS } from './kanata-native-summary-statements.mjs'
 
 const output = process.argv[2]
 if (!output) throw new Error('Native reply asset output directory required')
@@ -32,3 +33,12 @@ const revision = await build({
 if (revision.outputFiles.length !== 1) throw new Error('Expected one detached native revision asset')
 await writeFile(join(output, 'kanata-sqlite-native-revision.js'), revision.outputFiles[0].contents)
 await writeFile(join(output, 'kanata-sqlite-native-revision-statements.json'), JSON.stringify(REVISION_STATEMENTS))
+
+// A separate signed one-source summary fixture, with no product planner or provider.
+const summary = await build({
+  entryPoints: ['src/application/kanataP7NativeSummaryAsset.js'],
+  bundle: true, platform: 'browser', format: 'iife', write: false, target: 'chrome100',
+})
+if (summary.outputFiles.length !== 1) throw new Error('Expected one detached native summary asset')
+await writeFile(join(output, 'kanata-sqlite-native-summary.js'), summary.outputFiles[0].contents)
+await writeFile(join(output, 'kanata-sqlite-native-summary-statements.json'), JSON.stringify(SUMMARY_STATEMENTS))

@@ -1795,6 +1795,86 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryRevisionReplyAudit","true");instr.sendStatus(0,marker);
     }
 
+    @Test public void ordinaryNativeSummaryFailureAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        String world=args.getString("p7SummaryWorld"),conversation=args.getString("p7SummaryConversation"),source=args.getString("p7SummarySource");
+        boolean cold="true".equals(args.getString("p7SummaryCold")),success="true".equals(args.getString("p7SummarySuccess"));
+        String task=!cold&&!success?"p7-summary-task-"+java.util.UUID.randomUUID():args.getString("p7SummaryTask");
+        String prior=!cold&&!success?"p7-summary-prior-"+java.util.UUID.randomUUID():args.getString("p7SummaryPrior");
+        var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String hash=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7SummaryBeforeDb"),hash);
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] password="Synthetic-P7-ordinary-stage-4681".toCharArray();
+        try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+            assertNotNull(session);
+            String actor=(String)session.backup((db,guard)->{
+                try(var row=db.rawQuery("SELECT participant_id FROM conversation_participants WHERE world_id=? AND conversation_id=? AND kind='character'",
+                        new Object[]{world,conversation})){
+                    assertTrue(row.moveToFirst());String id=row.getString(0);assertFalse(row.moveToNext());guard.check();return id;
+                }
+            });
+            if(!cold&&!success){
+                var seed=session.summaryRehearsal(new KanataP7NativeSummaryRehearsal.Request(KanataP7NativeSummaryRehearsal.Stage.SEED,
+                        world,conversation,actor,task,prior,source,1,0,0));
+                assertEquals("running",seed.state());assertEquals(1,seed.attempt());
+                var failed=session.summaryRehearsal(new KanataP7NativeSummaryRehearsal.Request(KanataP7NativeSummaryRehearsal.Stage.INVALID,
+                        world,conversation,actor,task,prior,source,1,seed.attempt(),seed.leaseUntil()));
+                assertEquals("failed",failed.state());assertEquals("INVALID_MEMORY_RESPONSE",failed.errorCode());
+            }else if(!cold){
+                var retried=session.summaryRehearsal(new KanataP7NativeSummaryRehearsal.Request(KanataP7NativeSummaryRehearsal.Stage.RETRY,
+                        world,conversation,actor,task,prior,source,1,1,0));
+                assertEquals(2,retried.attempt());
+                var failed=session.summaryRehearsal(new KanataP7NativeSummaryRehearsal.Request(KanataP7NativeSummaryRehearsal.Stage.PROVIDER_FAILED,
+                        world,conversation,actor,task,prior,source,1,retried.attempt(),retried.leaseUntil()));
+                assertEquals("failed",failed.state());assertEquals("MEMORY_GENERATION_FAILED",failed.errorCode());
+                var again=session.summaryRehearsal(new KanataP7NativeSummaryRehearsal.Request(KanataP7NativeSummaryRehearsal.Stage.RETRY,
+                        world,conversation,actor,task,prior,source,1,2,0));
+                assertEquals(3,again.attempt());
+                var done=session.summaryRehearsal(new KanataP7NativeSummaryRehearsal.Request(KanataP7NativeSummaryRehearsal.Stage.SUCCESS,
+                        world,conversation,actor,task,prior,source,1,again.attempt(),again.leaseUntil()));
+                assertEquals("succeeded",done.state());assertNull(done.errorCode());
+            }
+            session.backup((db,guard)->{
+                try(var row=db.rawQuery("SELECT content,revision,coalesce(deleted,0),status FROM messages WHERE world_id=? AND conversation_id=? AND id=?",
+                        new Object[]{world,conversation,source})){
+                    assertTrue(row.moveToFirst());assertEquals("新世界独立私聊的第一条消息",row.getString(0));assertEquals(1,row.getLong(1));
+                    assertEquals(0,row.getInt(2));assertEquals("complete",row.getString(3));assertFalse(row.moveToNext());
+                }
+                try(var row=db.rawQuery("SELECT content,revision,status,owner_id,conversation_id FROM memories WHERE world_id=? AND id=?",
+                        new Object[]{world,prior})){
+                    assertTrue(row.moveToFirst());assertEquals("之前有效的摘要",row.getString(0));assertEquals(1,row.getLong(1));
+                    assertEquals("active",row.getString(2));assertEquals(actor,row.getString(3));assertEquals(conversation,row.getString(4));assertFalse(row.moveToNext());
+                }
+                try(var row=db.rawQuery("SELECT state,attempt,lease_until,error_code FROM background_tasks WHERE world_id=? AND id=?",
+                        new Object[]{world,task})){
+                    assertTrue(row.moveToFirst());assertEquals(success?"succeeded":"failed",row.getString(0));assertEquals(success?3:1,row.getLong(1));
+                    assertEquals(0,row.getLong(2));if(success)assertTrue(row.isNull(3));else assertEquals("INVALID_MEMORY_RESPONSE",row.getString(3));assertFalse(row.moveToNext());
+                }
+                try(var row=db.rawQuery("SELECT m.content,m.status,m.layer,m.owner_id,s.message_id,s.message_revision FROM task_result_memories t JOIN memories m ON m.world_id=t.world_id AND m.id=t.memory_id JOIN memory_sources s ON s.world_id=m.world_id AND s.memory_id=m.id WHERE t.world_id=? AND t.task_id=?",
+                        new Object[]{world,task})){
+                    if(!success)assertFalse(row.moveToFirst());
+                    else{assertTrue(row.moveToFirst());assertEquals("保留原文的新摘要",row.getString(0));assertEquals("active",row.getString(1));
+                        assertEquals("L2",row.getString(2));assertEquals(actor,row.getString(3));assertEquals(source,row.getString(4));assertEquals(1,row.getLong(5));assertFalse(row.moveToNext());}
+                }
+                guard.check();return true;
+            });
+        }finally{java.util.Arrays.fill(password,'\0');}
+        String after=KanataDurableTxControl.sha256FileHex(file);if(cold)assertEquals(hash,after);else assertNotEquals(hash,after);
+        assertEquals(before.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
+        var marker=new android.os.Bundle();marker.putString("ordinarySummaryPid",String.valueOf(Process.myPid()));
+        marker.putString("ordinarySummaryDb",after);marker.putString("ordinarySummaryCold",String.valueOf(cold));
+        marker.putString("ordinarySummarySuccess",String.valueOf(success));marker.putString("ordinarySummaryTask",task);marker.putString("ordinarySummaryPrior",prior);
+        marker.putString("ordinarySummaryOriginalAndPrior","true");instr.sendStatus(0,marker);
+    }
+
     @Test public void ordinaryRepeatGroupProviderAndCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();

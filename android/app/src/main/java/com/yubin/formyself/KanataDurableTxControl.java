@@ -7462,7 +7462,7 @@ public final class KanataDurableTxControl {
                 if (!claim.same(observeOrdinaryActiveLocked(context, root, lock, sqliteEpoch, writerEpoch,
                         activate, foreground))) return null;
                 return runOrdinaryActiveAuthorized(context, testAssets, root, lock, claim, sqliteEpoch,
-                        writerEpoch, foreground, action, turn, read, raw, null, null, null, null,null,null,null);
+                        writerEpoch, foreground, action, turn, read, raw, null, null, null, null,null,null,null,null);
             }
         } finally {
             if (kek != null) Arrays.fill(kek, (byte) 0);
@@ -7480,12 +7480,12 @@ public final class KanataDurableTxControl {
             KanataP7NativeTurnWrite.Turn turn, KanataP7NativeChatCommand.Request read, byte[] raw,
             RotatedConversationSession.BackupRead exporter, KanataP7NativePrivateReply.Plan replyPlan,
             RotatedConversationSession.FullReplyWrite fullWriter, KanataP7NativeReplyContextRehearsal.GroupFixtureWrite groupWrite, KanataP7NativeReplyContextRehearsal.GroupRoleWrite groupRole, KanataP7NativeCardImportRehearsal.Request card,
-            KanataP7NativeMessageRevisionRehearsal.Request revision) throws Exception {
+            KanataP7NativeMessageRevisionRehearsal.Request revision, KanataP7NativeSummaryRehearsal.Request summary) throws Exception {
         var keys = AndroidKeyStoreBackend.INSTANCE;
         boolean activate = action == OrdinaryActiveRehearsalAction.ACTIVATE_AND_SEED;
-        if ((exporter != null || replyPlan != null || groupWrite != null || groupRole!=null || card!=null || revision!=null)
+        if ((exporter != null || replyPlan != null || groupWrite != null || groupRole!=null || card!=null || revision!=null || summary!=null)
                 && (action != OrdinaryActiveRehearsalAction.NATIVE_COMMAND || turn != null || read != null
-                    || ((exporter==null?0:1)+(replyPlan==null?0:1)+(groupWrite==null?0:1)+(groupRole==null?0:1)+(card==null?0:1)+(revision==null?0:1)!=1)))
+                    || ((exporter==null?0:1)+(replyPlan==null?0:1)+(groupWrite==null?0:1)+(groupRole==null?0:1)+(card==null?0:1)+(revision==null?0:1)+(summary==null?0:1)!=1)))
             throw new IOException("P7_ORDINARY_OPERATION_REFUSED");
         if (fullWriter != null && replyPlan == null) throw new IOException("P7_ORDINARY_OPERATION_REFUSED");
         var reg = claim.record.previousGeneration;
@@ -7532,7 +7532,7 @@ public final class KanataDurableTxControl {
         try (var input = context.getAssets().open("kanata-sqlite-catalog.json")) {
             catalog = new JSONObject(new String(input.readAllBytes(), StandardCharsets.UTF_8));
         }
-        boolean writing = replyPlan != null || groupWrite != null || groupRole!=null || card!=null || revision!=null || (exporter == null
+        boolean writing = replyPlan != null || groupWrite != null || groupRole!=null || card!=null || revision!=null || summary!=null || (exporter == null
                 && action != OrdinaryActiveRehearsalAction.READ_CONVERSATION
                 && (action != OrdinaryActiveRehearsalAction.NATIVE_COMMAND
                     || KanataP7NativeChatCommand.isWriting(read)));
@@ -7591,6 +7591,7 @@ public final class KanataDurableTxControl {
                         var tx = KanataP7NativeTurnSqlTransaction.bind(db, catalog);
                         if(card!=null) result=KanataP7NativeCardImportRehearsal.commitPinned(context,testAssets,db,catalog,guard,card);
                         else if(revision!=null) result=KanataP7NativeMessageRevisionRehearsal.commitPinned(context,testAssets,db,catalog,guard,revision);
+                        else if(summary!=null) result=KanataP7NativeSummaryRehearsal.commitPinned(context,testAssets,db,catalog,guard,summary);
                         else if(groupRole!=null) result=groupRole.attempt()!=null?
                                 KanataP7NativeReplyContextRehearsal.recordGroupRoleUsagePinned(context,testAssets,db,catalog,guard,groupRole):
                                 KanataP7NativeReplyContextRehearsal.commitGroupRolePinned(context,testAssets,db,catalog,guard,groupRole);
@@ -7748,26 +7749,32 @@ public final class KanataDurableTxControl {
                 RotatedConversationSession.BackupRead exporter, KanataP7NativePrivateReply.Plan plan,
                 RotatedConversationSession.FullReplyWrite writer, KanataP7NativeReplyContextRehearsal.GroupFixtureWrite group,
                 KanataP7NativeReplyContextRehearsal.GroupRoleWrite role) throws Exception {
-            return executePinned(command,exporter,plan,writer,group,role,null,null);
+            return executePinned(command,exporter,plan,writer,group,role,null,null,null);
         }
         KanataP7NativeCardImportRehearsal.Receipt importCardRehearsal(KanataP7NativeCardImportRehearsal.Request card)throws Exception{
             if(card==null||privateReplyPlan!=null)throw new IOException("P7_CARD_IMPORT_REFUSED");
-            return (KanataP7NativeCardImportRehearsal.Receipt)executePinned(null,null,null,null,null,null,card,null);
+            return (KanataP7NativeCardImportRehearsal.Receipt)executePinned(null,null,null,null,null,null,card,null,null);
         }
         // Signed disposable direct worker operation only. Never registered as
         // a generic chat command or delegated to a rotated/migrated/M2 writer.
         KanataP7NativeMessageRevisionRehearsal.Receipt reviseMessageRehearsal(KanataP7NativeMessageRevisionRehearsal.Request revision)throws Exception{
             if(revision==null||privateReplyPlan!=null)throw new IOException("P7_MESSAGE_REVISION_REFUSED");
-            return (KanataP7NativeMessageRevisionRehearsal.Receipt)executePinned(null,null,null,null,null,null,null,revision);
+            return (KanataP7NativeMessageRevisionRehearsal.Receipt)executePinned(null,null,null,null,null,null,null,revision,null);
+        }
+        // Only the signed one-source fixture can exercise these summary task
+        // operations. No production planner or general web writer authority.
+        KanataP7NativeSummaryRehearsal.Receipt summaryRehearsal(KanataP7NativeSummaryRehearsal.Request summary)throws Exception{
+            if(summary==null||privateReplyPlan!=null)throw new IOException("P7_SUMMARY_REFUSED");
+            return (KanataP7NativeSummaryRehearsal.Receipt)executePinned(null,null,null,null,null,null,null,null,summary);
         }
         private Object executePinned(KanataP7NativeChatCommand.Request command,
                 RotatedConversationSession.BackupRead exporter, KanataP7NativePrivateReply.Plan plan,
                 RotatedConversationSession.FullReplyWrite writer, KanataP7NativeReplyContextRehearsal.GroupFixtureWrite group,
                 KanataP7NativeReplyContextRehearsal.GroupRoleWrite role, KanataP7NativeCardImportRehearsal.Request card,
-            KanataP7NativeMessageRevisionRehearsal.Request revision) throws Exception {
+            KanataP7NativeMessageRevisionRehearsal.Request revision, KanataP7NativeSummaryRehearsal.Request summary) throws Exception {
             if(Thread.currentThread()!=worker) throw new IOException("P7_ORDINARY_SESSION_WRONG_WORKER");
             if(closed || inOperation)throw new IOException("P7_ORDINARY_SESSION_REVOKED");
-            if ((command==null?0:1)+(exporter==null?0:1)+(plan==null?0:1)+(group==null?0:1)+(role==null?0:1)+(card==null?0:1)+(revision==null?0:1)!=1 || (writer!=null && plan==null))
+            if ((command==null?0:1)+(exporter==null?0:1)+(plan==null?0:1)+(group==null?0:1)+(role==null?0:1)+(card==null?0:1)+(revision==null?0:1)+(summary==null?0:1)!=1 || (writer!=null && plan==null))
                 throw new IOException("P7_ORDINARY_OPERATION_REFUSED");
             inOperation=true;
             byte[] dek=null, raw=null;
@@ -7783,7 +7790,7 @@ public final class KanataDurableTxControl {
                 dek=KanataKeyEnvelope.unwrap(kek, KanataKeyEnvelope.readHeader(new android.util.AtomicFile(env)));
                 raw=KanataKeyEnvelope.rawSqlCipherKey(dek);
                 var answer=runOrdinaryActiveAuthorized(context,assets,root,lock,current,sqliteEpoch,writerEpoch,
-                        currentLife,OrdinaryActiveRehearsalAction.NATIVE_COMMAND,null,command,raw,exporter,plan,writer,group,role,card,revision);
+                        currentLife,OrdinaryActiveRehearsalAction.NATIVE_COMMAND,null,command,raw,exporter,plan,writer,group,role,card,revision,summary);
                 if (answer==null) throw new IOException("P7_ORDINARY_COMMAND_REFUSED");
                 return answer;
             } catch (Exception | LinkageError refused) { close(); throw refused; }

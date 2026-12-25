@@ -658,6 +658,26 @@ for scenario in "${fresh_scenarios[@]}"; do
                 group_db="$revision_db";previous_pid="$revision_pid"
             done
             done
+            summary_task=none; summary_prior=none
+            for summary_success in false true; do
+            for summary_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/summary-$summary_success-$summary_cold.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeSummaryFailureAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7SummaryBeforeDb "$group_db" -e p7SummaryCold "$summary_cold" -e p7SummarySuccess "$summary_success" -e p7SummaryWorld "$new_world" -e p7SummaryConversation "$attach_conversation" -e p7SummarySource "$attach_message" -e p7SummaryTask "$summary_task" -e p7SummaryPrior "$summary_prior"
+                summary_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySummaryPid=\([0-9]*\)$/\1/p' "$log")"
+                summary_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySummaryDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                obs_task="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySummaryTask=\([A-Za-z0-9-]*\)$/\1/p' "$log")"
+                obs_prior="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySummaryPrior=\([A-Za-z0-9-]*\)$/\1/p' "$log")"
+                [[ "$summary_pid" =~ ^[1-9][0-9]*$ && "$summary_pid" != "$previous_pid" && "$summary_db" =~ ^[0-9a-f]{64}$ && "$obs_task" =~ ^p7-summary-task-[0-9a-f-]{36}$ && "$obs_prior" =~ ^p7-summary-prior-[0-9a-f-]{36}$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinarySummaryCold=$summary_cold" "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinarySummarySuccess=$summary_success" "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinarySummaryOriginalAndPrior=true' "$log"
+                if [[ "$summary_cold" == true ]]; then [[ "$summary_db" == "$group_db" ]]; else [[ "$summary_db" != "$group_db" ]]; fi
+                if [[ "$summary_task" != none ]]; then [[ "$summary_task" == "$obs_task" && "$summary_prior" == "$obs_prior" ]]; fi
+                summary_task="$obs_task";summary_prior="$obs_prior";group_db="$summary_db";previous_pid="$summary_pid"
+            done
+            done
             echo "P7 fresh native directory creation and independent cold reopen verified"
             exit 0
         fi
