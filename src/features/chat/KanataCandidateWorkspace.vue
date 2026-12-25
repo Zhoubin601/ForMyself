@@ -139,6 +139,10 @@ function groupSaved(id, edited, created){
   if(edited)appToast(created?'已另建群聊，原群和历史均保留。':'已保存群聊成员。',{tone:'success'})
   if(edited&&created)openEntry({id})
 }
+function openActivityGroup(target){
+  if(section.value!=='tasks'||!owner||!world.value||target.worldId!==world.value.id||!props.lifecycle.isAvailable())return
+  chat.value={runtime:props.createChat(),scope:{worldId:world.value.id},conversationId:target.conversationId}
+}
 function openEntry(entry){
   if(section.value==='conversations'){
     groupEditor.value=null
@@ -540,7 +544,7 @@ onBeforeUnmount(()=>{
       <KanataCandidateEventLedger v-if="eventLedger" :key="eventLedger.id" :model="eventLedger.model" :event-id="eventLedger.id"
         :archived="world.archived" @close="eventLedger=null" @saved="eventSaved" />
       <KanataCandidateActivityPanel v-if="section==='tasks'&&autonomyOwner" :key="world.id" :model="autonomyOwner"
-        :world-id="world.id" :archived="world.archived" @updated="loadSection('tasks')" />
+        :world-id="world.id" :archived="world.archived" @updated="loadSection('tasks')" @open-group="openActivityGroup" />
       <section v-if="eventGraph" aria-label="候选事件因果">
         <button type="button" @click="eventGraph=null">关闭因果详情</button>
         <button type="button" @click="loadEventGraph(eventGraph.id,'cause')">查看前因</button>

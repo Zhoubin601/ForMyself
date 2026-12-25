@@ -8,6 +8,7 @@
 
 - `86ea58c` 最新主机 SQLite 全域 56/56；10 万条合成用量聚合读 180.4 ms，仅主机成绩。候选隔离 Android [scope](https://github.com/Zhoubin601/ForMyself/actions/runs/51806278329) 通过。此前 API25 [安装失败](https://github.com/Zhoubin601/ForMyself/actions/runs/51802582397/job/160148981204) 在后续两个候选 Quality API25 job [160160178703](https://github.com/Zhoubin601/ForMyself/actions/runs/51806104685/job/160160178703) 与 [160160715295](https://github.com/Zhoubin601/ForMyself/actions/runs/51806278338/job/160160715295) 均复验成功；保留原失败且根因未确认。
 - 场景 12 新增签名普通目录现有四阶段的真实用量只读聚合，复用产品 SQLite 仓库，固定仅新增三条只读语句。原生独立逐行核对按用途、失败/待定/完成、实际/估算 token、未知模型及冻结报价；四阶段的原用量摘要和数据库冷读约束不变。主机直接和实际编译资产 5/5，含混合状态/跨世界/未知价、撤权及回滚，类型检查和 Java/Bash 语法通过；Android 实际结果待 CI。不是未记录旧 AI 的全 App 汇总，不是正式产品入口或真实 provider 证据。
+- 场景 09 补候选世界动态的关联群聊导航：上帝模式仅标记真实成功自治任务对应的本世界群，点击重新核验本世界身份为群成员、事件与两条当前未删除来源，不能以其他世界、私密角色会话或任意群 ID 跳转。候选 UI 切换普通视角、世界、锁定时取消延迟结果。真实本机 SQLite 三项专项、签名资产映射五项、管理组件 25/25、类型与 Java 语法检查通过；正式 Android 群动态导航仍待验证。
 
 ### 23:15 续接增量
 

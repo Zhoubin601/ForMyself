@@ -702,3 +702,61 @@ it('P7 owner usage summary labels recorded measurements and pending, hides stale
   await flushPromises()
   expect(wrapper.text()).not.toContain('输入 101 / 输出 17')
 })
+
+it('P7 activity group jump is explicit, scoped and refuses a late response after leaving god view',async()=>{
+  const late=Promise.withResolvers()
+  const row={id:'group-event',summary:'群内交流',status:'committed',effectiveAt:1000,groupScene:true}
+  const target={worldId:'w1',conversationId:'group-a',eventId:row.id}
+  let calls=0
+  const model={
+    readConfig:async()=>({world:{id:'w1',revision:1,autonomyEnabled:true,proactiveEnabled:false,notificationsEnabled:false},
+      policy:{worldId:'w1',revision:1,dailyDialogueLimit:0,maxCatchUpHours:3,freedom:'standard',socialChannel:'group'}}),
+    actorFlagsPage:async()=>({entries:[],cursor:null}),schedulesPage:async()=>({entries:[],cursor:null}),cancel:vi.fn(),
+    userActivityPage:vi.fn(async mode=>({entries:mode==='god'?[row]:[],cursor:null})),
+    userActivityGroup:vi.fn(async()=>++calls===1?target:late.promise),
+  }
+  wrapper=mount(KanataCandidateActivityPanel,{props:{model,worldId:'w1'}})
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('打开关联群聊')
+  await click('上帝视角')
+  expect(model.userActivityGroup).not.toHaveBeenCalled()
+  await click('打开关联群聊')
+  expect(wrapper.emitted('openGroup')).toEqual([[target]])
+  await click('打开关联群聊')
+  await click('普通视角')
+  late.resolve(target)
+  await flushPromises()
+  expect(wrapper.emitted('openGroup')).toEqual([[target]])
+  expect(wrapper.text()).not.toContain('打开关联群聊')
+})
+
+it('P7 workspace opens only the resolved group in its selected world and clears on lock',async()=>{
+  const {ref}=await import('vue')
+  const generation=ref(0),available=ref(true)
+  const row={id:'group-event',summary:'群内交流',status:'committed',effectiveAt:1000,groupScene:true}
+  const model={
+    readConfig:async()=>({world:{id:'w1',revision:1,autonomyEnabled:true,proactiveEnabled:false,notificationsEnabled:false},
+      policy:{worldId:'w1',revision:1,dailyDialogueLimit:0,maxCatchUpHours:3,freedom:'standard',socialChannel:'group'}}),
+    actorFlagsPage:async()=>({entries:[],cursor:null}),schedulesPage:async()=>({entries:[],cursor:null}),cancel:vi.fn(),
+    userActivityPage:async mode=>({entries:mode==='god'?[row]:[],cursor:null}),
+    userActivityGroup:vi.fn(async()=>({worldId:'w1',conversationId:'group-a',eventId:row.id})),
+  }
+  const worlds={listWorlds:async()=>({entries:[{id:'w1',title:'活跃世界',archived:false,revision:1}],cursor:null}),
+    select:()=>({overview:async()=>({id:'w1',title:'活跃世界',archived:false,revision:1}),list:async()=>({entries:[],cursor:null})}),
+    clearSelection:vi.fn(),dispose:vi.fn()}
+  const autonomy={select:()=>model,cancel:vi.fn(),dispose:vi.fn()}
+  const createChat=vi.fn(()=>({}))
+  wrapper=mount(KanataCandidateWorkspace,{props:{worlds,lifecycle:{generation,isAvailable:()=>available.value,release:async()=>{}},createChat,autonomy},
+    global:{stubs:{KanataConversationView:{props:['conversationId','candidate'],template:'<div aria-label="合成会话">{{ conversationId }} / {{ candidate.scope.worldId }}</div>'}}}})
+  await flushPromises()
+  await click('活跃世界');await click('自治任务');await click('上帝视角')
+  await wrapper.findComponent(KanataCandidateActivityPanel).vm.$emit('openGroup',{worldId:'other',conversationId:'foreign',eventId:row.id})
+  await flushPromises()
+  expect(createChat).not.toHaveBeenCalled()
+  await click('打开关联群聊')
+  expect(wrapper.get('[aria-label="合成会话"]').text()).toBe('group-a / w1')
+  expect(createChat).toHaveBeenCalledTimes(1)
+  available.value=false;generation.value++
+  await flushPromises()
+  expect(wrapper.find('[aria-label="合成会话"]').exists()).toBe(false)
+})

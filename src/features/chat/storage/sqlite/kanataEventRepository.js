@@ -49,6 +49,23 @@ const ownerPrivateScene = `SELECT t.id,t.conversation_id FROM world_events e JOI
   JOIN conversations c ON c.world_id=t.world_id AND c.id=t.conversation_id
   WHERE e.world_id=? AND e.id=? AND e.status='committed' AND t.kind='world' AND t.state='succeeded'
     AND json_type(t.metadata_json,'$.social')='object' AND c.type='character' LIMIT 2`
+// God-view group navigation is separate from the private scene and cannot
+// name arbitrary conversations. The owner must still be a group member.
+const groupSceneJoin = `FROM task_result_events r JOIN background_tasks t ON t.world_id=r.world_id AND t.id=r.task_id
+  JOIN conversations c ON c.world_id=t.world_id AND c.id=t.conversation_id
+  JOIN conversation_participants p ON p.world_id=c.world_id AND p.conversation_id=c.id
+  WHERE r.world_id=e.world_id AND r.event_id=e.id AND e.status='committed'
+    AND t.kind='world' AND t.state='succeeded' AND json_type(t.metadata_json,'$.social')='object'
+    AND c.type='group' AND p.kind='user' AND p.participant_id=scope.identity`
+const ownerGroupScene = `WITH scope(world,identity,event) AS (VALUES(?,?,?))
+  SELECT t.id,t.conversation_id FROM scope JOIN world_events e ON e.world_id=scope.world AND e.id=scope.event
+  JOIN task_result_events r ON r.world_id=e.world_id AND r.event_id=e.id
+  JOIN background_tasks t ON t.world_id=r.world_id AND t.id=r.task_id
+  JOIN conversations c ON c.world_id=t.world_id AND c.id=t.conversation_id
+  JOIN conversation_participants p ON p.world_id=c.world_id AND p.conversation_id=c.id
+  WHERE e.status='committed' AND t.kind='world' AND t.state='succeeded'
+    AND json_type(t.metadata_json,'$.social')='object' AND c.type='group'
+    AND p.kind='user' AND p.participant_id=scope.identity LIMIT 2`
 const ownerPrivateSceneMessages = `SELECT m.id,substr(m.sender_name_snapshot,1,257) AS sender_name_snapshot,substr(m.content,1,4001) AS preview,m.created_at
   FROM event_sources s JOIN messages m ON m.world_id=s.world_id AND m.id=s.message_id AND m.revision=s.message_revision
   JOIN task_sources ts ON ts.world_id=s.world_id AND ts.message_id=s.message_id AND ts.message_revision=s.message_revision
@@ -58,7 +75,8 @@ const ownerPrivateSceneMessages = `SELECT m.id,substr(m.sender_name_snapshot,1,2
 const ownerActivityQuery = (/** @type {boolean} */ management) => `WITH scope(world,identity,before_ordinal) AS (VALUES(?,?,?))
   SELECT e.id,e.status,e.visibility,e.effective_at,e.revision,o.ordinal,
     substr(e.summary,1,2001) AS preview,
-    ${management ? `EXISTS(SELECT 1 ${privateSceneJoin})` : '0'} AS private_scene
+    ${management ? `EXISTS(SELECT 1 ${privateSceneJoin})` : '0'} AS private_scene,
+    ${management ? `EXISTS(SELECT 1 ${groupSceneJoin})` : '0'} AS group_scene
   FROM scope JOIN event_array_order o ON o.world_id=scope.world
   JOIN world_events e ON e.world_id=o.world_id AND e.id=o.entity_id
   WHERE (scope.before_ordinal IS NULL OR o.ordinal<scope.before_ordinal)
@@ -130,7 +148,7 @@ const provenanceGrants = dependentQueries.eventLifeSources.replace('LIMIT 128','
 const deniedEventGrant = `WITH ${grantAccess}
   SELECT 1 FROM event_life_sources s CROSS JOIN access WHERE s.world_id=? AND s.event_id=?
     AND NOT ${grantAllowed} LIMIT 1`
-export const eventQueries = [ownerActivityIdentity, ownerPrivateScene, ownerPrivateSceneMessages, ...Object.values(ownerActivityQueries), graphRoot, ...Object.values(graphQueries), outgoing, managedEventRelations, managedEventCauses, relationDimensions, pathHasEffects, contextCandidates, contextBody, eventMembership, targetEvents, eventCharacters, effectInput, eventIdentity, originRows, provenanceSources, provenanceGrants, deniedEventGrant, relation.get, relationEvents, relationshipHeader, baselineValue]
+export const eventQueries = [ownerActivityIdentity, ownerPrivateScene, ownerPrivateSceneMessages, ...Object.values(ownerActivityQueries), ownerGroupScene, graphRoot, ...Object.values(graphQueries), outgoing, managedEventRelations, managedEventCauses, relationDimensions, pathHasEffects, contextCandidates, contextBody, eventMembership, targetEvents, eventCharacters, effectInput, eventIdentity, originRows, provenanceSources, provenanceGrants, deniedEventGrant, relation.get, relationEvents, relationshipHeader, baselineValue]
 export const eventWrites = [eventInsert, eventStatus, eventParticipant, eventSource, eventCause, eventLifeClear,
   effectInsert, baselineInsert, relationLink, ...relation.writeStatements]
 
@@ -452,7 +470,7 @@ export function createKanataEventRepository(operation, tools) {
         const preview=Array.from(String(row.preview))
         return {id:String(row.id),status:String(row.status),visibility:String(row.visibility),
           effectiveAt:Number(row.effective_at),revision:Number(row.revision),
-          summary:preview.slice(0,2000).join(''),truncated:preview.length>2000,privateScene:row.private_scene===1}
+          summary:preview.slice(0,2000).join(''),truncated:preview.length>2000,privateScene:row.private_scene===1,groupScene:row.group_scene===1}
       })
       return {entries,cursor:rows.length>30?{worldId,mode,before:Number(rows[29].ordinal)}:null}
     }),
@@ -472,6 +490,22 @@ export function createKanataEventRepository(operation, tools) {
       need(rows.length===2&&rows.every(row=>Array.from(String(row.preview)).length<=4000&&Array.from(String(row.sender_name_snapshot)).length<=256),'EVENT_ACTIVITY_SCENE_UNAVAILABLE')
       return {eventId,entries:rows.map(row=>({id:String(row.id),senderName:String(row.sender_name_snapshot),
         content:String(row.preview),createdAt:Number(row.created_at)}))}
+    }),
+    /** Resolve only the current social event's group. Never expose a private
+     * character conversation or a stale/deleted source as a navigation target.
+     * @param {string} worldId @param {'ordinary'|'god'} mode @param {string} eventId */
+    userActivityGroup: (worldId,mode,eventId)=>operation.transaction(async tx=>{
+      need(mode==='god','EVENT_ACTIVITY_GROUP_DENIED')
+      validateId(worldId,'worldId');validateId(eventId,'eventId')
+      const [identity]=await tx.query(ownerActivityIdentity,[worldId])
+      need(identity,'EVENT_ACTIVITY_OWNER_REQUIRED')
+      await assertDomainArrayOrder(tx,worldId)
+      const tasks=await tx.query(ownerGroupScene,[worldId,String(identity.id),eventId])
+      need(tasks.length===1,'EVENT_ACTIVITY_GROUP_DENIED')
+      const task=tasks[0],conversationId=String(task.conversation_id)
+      const current=await tx.query(ownerPrivateSceneMessages,[worldId,eventId,String(task.id),conversationId])
+      need(current.length===2,'EVENT_ACTIVITY_GROUP_UNAVAILABLE')
+      return {worldId,conversationId,eventId}
     }),
     ...createEventRevocation(operation,tools,(tx,plan,summary)=>
       prepareCorrection(tx,plan.worldId,plan.eventId,summary,tools)),

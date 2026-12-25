@@ -4,7 +4,7 @@ import AppTimeField from '../../../components/AppTimeField.vue'
 import { registerBackHandler } from '../../../services/backNavigation.js'
 
 const props = defineProps({ model: { type: Object, required: true }, worldId: { type: String, required: true }, archived: Boolean })
-const emit = defineEmits(['updated'])
+const emit = defineEmits(['updated','openGroup'])
 const config = shallowRef(null)
 const actors = shallowRef(null)
 const schedules = shallowRef(null)
@@ -33,6 +33,24 @@ async function openScene(eventId) {
     privateScene.value=result
   } catch {
     if(active&&version===sceneGeneration) activityError.value='关联交流暂不可读取。'
+  }
+}
+async function openGroup(eventId) {
+  if(activityMode.value!=='god')return
+  closeScene()
+  const version=sceneGeneration, model=props.model, worldId=props.worldId
+  const guard=()=>{
+    if(!active||version!==sceneGeneration||activityMode.value!=='god'||model!==props.model||worldId!==props.worldId)
+      throw new Error('KANATA_ACTIVITY_OWNER_EXPIRED')
+  }
+  try{
+    const target=await model.userActivityGroup('god',eventId,guard)
+    guard()
+    if(target?.worldId!==worldId||target?.eventId!==eventId||typeof target?.conversationId!=='string'||!target.conversationId)
+      throw new Error('EVENT_ACTIVITY_GROUP_DENIED')
+    emit('openGroup',target)
+  }catch{
+    if(active&&version===sceneGeneration)activityError.value='关联群聊暂不可打开。'
   }
 }
 let activityGeneration = 0
@@ -440,6 +458,7 @@ void loadActivity()
         <p>{{ event.summary }}{{ event.truncated?'…':'' }}</p>
         <small>{{ event.status }} · {{ new Date(event.effectiveAt).toLocaleString() }}</small>
         <button v-if="activityMode==='god'&&event.privateScene" type="button" @click="openScene(event.id)">查看关联角色交流</button>
+        <button v-if="activityMode==='god'&&event.groupScene" type="button" @click="openGroup(event.id)">打开关联群聊</button>
       </article>
       <section v-if="activityMode==='god'&&privateScene" aria-label="角色间交流 · 只读管理">
         <h4>角色间交流 · 只读管理</h4>

@@ -2065,3 +2065,39 @@ test('P7 recorded usage aggregation never transfers 100k per-attempt rows across
   assert.equal(actual.actualCount,before.actualCount+66667)
   assert(rowCounts.length>0&&rowCounts.every(n=>n<=50)&&rowCounts.reduce((a,b)=>a+b,0)<40)
 })
+
+test('P7 god activity resolves only an actual current same-world social group and never a private or deleted scene',async t=>{
+  const {createKanataSqliteAutonomyRuntime}=await import('../src/application/kanataSqliteAutonomyRuntime.js')
+  const {db,domains,scope,state,other,messages}=await setup(t)
+  const {worldId,instanceId}=scope
+  const actorB=db.prepare('SELECT id FROM character_instances WHERE world_id=? AND id<>? ORDER BY id LIMIT 1').get(worldId,instanceId).id
+  const group=await domains.conversations.createGroup(worldId,{title:'合成动态关联群',instanceIds:[instanceId,actorB]},{
+    id:'activity-group-actual',commandId:'activity-group-actual-command'})
+  const candidate={isAvailable:()=>true,withDomains:async(opts,work)=>{opts.assertOwner?.();return work(domains)}}
+  state.now=Date.UTC(2026,10,16,2,0,0)
+  const runtime=createKanataSqliteAutonomyRuntime({candidate,auth:{sessionRevision:1},clock:()=>state.now,
+    completion:async()=>({content:'合成群内台词'}),notify:async()=>({status:'scheduled'})})
+  const ctl=runtime.select(worldId)
+  let cfg=await ctl.readConfig()
+  await ctl.setActivity({autonomyEnabled:true,proactiveEnabled:false,notificationsEnabled:false},cfg.world.revision)
+  cfg=await ctl.readConfig()
+  await ctl.configure({policy:{...cfg.policy,dailyDialogueLimit:2,maxCatchUpHours:6,socialChannel:'group'},
+    instanceFlags:[{id:instanceId,autonomyEnabled:true,proactiveEnabled:false},{id:actorB,autonomyEnabled:true,proactiveEnabled:false}],
+    schedules:[instanceId,actorB].map((id,n)=>({id:'activity-group-schedule-'+n,worldId,instanceId:id,days:[1],startMinute:0,
+      endMinute:1439,location:'合成群聊地点',activity:'合成交流',resting:false,revision:1}))},cfg.world.revision)
+  state.now+=35*60000
+  assert.equal((await ctl.advance()).windows,1)
+  const result=await ctl.runSocial()
+  assert.equal(result.status,'succeeded')
+  const row=(await ctl.userActivityPage('god',null)).entries.find(e=>e.id===result.eventId)
+  assert.equal(row.groupScene,true);assert.equal(row.privateScene,false)
+  assert(!(await ctl.userActivityPage('ordinary',null)).entries.some(e=>e.id===result.eventId))
+  assert.deepEqual(await ctl.userActivityGroup('god',result.eventId),{worldId,conversationId:group.id,eventId:result.eventId})
+  await assert.rejects(ctl.userActivityGroup('ordinary',result.eventId),/EVENT_ACTIVITY_GROUP_DENIED/)
+  await assert.rejects(domains.events.userActivityGroup(other.worldId,'god',result.eventId),/EVENT_ACTIVITY_GROUP_DENIED/)
+  await assert.rejects(ctl.userActivityGroup('god',group.id),/EVENT_ACTIVITY_GROUP_DENIED/)
+  await assert.rejects(ctl.userActivityPrivateScene('god',result.eventId),/EVENT_ACTIVITY_SCENE_DENIED/)
+  const source=db.prepare('SELECT message_id,message_revision FROM event_sources WHERE world_id=? AND event_id=? LIMIT 1').get(worldId,result.eventId)
+  await messages.revise({worldId,conversationId:group.id},source.message_id,source.message_revision,{content:'',deleted:true})
+  await assert.rejects(ctl.userActivityGroup('god',result.eventId),/EVENT_ACTIVITY_GROUP_(DENIED|UNAVAILABLE)/)
+})
