@@ -261,3 +261,5 @@
 
 - 868024d 全顺序主机 Node 1036/1036、组件 820/820（72 文件）均通过；签名 Android 增量实际编译执行仍待 CI。
 - 延迟消息来源与 pending 任务使用既有冻结 SQL catalog，在同一 native scoped 事务持久化。原生自行生成 source/task ID、时钟与期限，仅签名普通隔离测试入口，尚无 renderer 注册或后台调度权限。认领须校验当前世界/对话、本次最新用户源消息/版本，due 前不认领、撤销或失效源取消；超期 lease 失败，旧 attempt 和 lease 不能终结新版任务。成功结算须实际已提交同世界对话、同源版本及 turn 的 assistant 行；拒绝预测 ID。三个独立 Android 进程专项检查 source/task/cancel、到期认领及重复拒绝、伪造成功拒绝且 DB 不变、原任务失败结算、同 DB HEAD 与冷读；尚待实际 CI。主机实际 SQLite repository 18/18（包含精确 SQL SHA、lease/attempt、重领），Java 21 typed synthetic transaction 3/3 和 6 Java 语法/Bash 通过。尚未实现产品 UI、实际延迟发送调度或后台运行；P7 NO-GO 不变。
+
+- Android fixture follow-up: native session rejects a null result and revokes itself after refused operations by design. Box a legitimate empty pending query; use a second independently authenticated disposable session for each negative case, preserving the primary session. No guard, expected result, or product code relaxed; Java syntax checked, Android CI pending.

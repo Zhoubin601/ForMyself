@@ -24,8 +24,12 @@ public final class KanataP7OrdinaryDeferredReplyTest {
     }
     private static KanataP7NativeDeferredReply.Pending pending(KanataDurableTxControl.OrdinaryActiveConversationSession session,
             JSONObject catalog,String world,String conversation)throws Exception{
-        return (KanataP7NativeDeferredReply.Pending)session.backup((db,guard)->
-            KanataP7NativeDeferredReply.pending(KanataP7NativeTurnSqlTransaction.observe(db,catalog),guard,world,conversation));
+        // Native session treats a null backup result as a refused operation and
+        // intentionally revokes the session. Box an actually empty result.
+        Object boxed=session.backup((db,guard)->java.util.Optional.ofNullable(
+            KanataP7NativeDeferredReply.pending(KanataP7NativeTurnSqlTransaction.observe(db,catalog),guard,world,conversation)));
+        assertTrue(boxed instanceof java.util.Optional<?>);
+        return (KanataP7NativeDeferredReply.Pending)((java.util.Optional<?>)boxed).orElse(null);
     }
     @Test public void ordinaryNativeDeferredReplyFoundation()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
@@ -60,7 +64,13 @@ public final class KanataP7OrdinaryDeferredReplyTest {
                 var one=write1.receipt();var two=write2.receipt();assertEquals(1L,one.sourceRevision());assertEquals(1L,two.sourceRevision());
                 var p1=pending(session,catalog,world,c1);var p2=pending(session,catalog,world,c2);
                 assertNotNull(p1);assertNotNull(p2);assertEquals(one.pendingId(),p1.id());assertEquals(two.pendingId(),p2.id());
-                assertEquals(one.sourceId(),p1.source());assertEquals(two.sourceId(),p2.source());assertThrows(IllegalArgumentException.class,()->pending(session,catalog,world,c1+"-wrong"));
+                assertEquals(one.sourceId(),p1.source());assertEquals(two.sourceId(),p2.source());
+                // Refusals revoke their native worker by design. Exercise them
+                // on a separate authenticated disposable session.
+                try(var refused=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+                    assertNotNull(refused);
+                    assertThrows(IllegalArgumentException.class,()->pending(refused,catalog,world,c1+"-wrong"));
+                }
                 var cancel=new KanataP7NativeDeferredReply.ActionWrite(KanataP7NativeDeferredReply.Action.CANCEL,p2,null,null,()->true);
                 session.executeScopedWriteRehearsal(assets,cancel);assertTrue(cancel.applied());assertNull(pending(session,catalog,world,c2));
                 refs=new String[]{world,c1,one.sourceId(),one.pendingId(),c2,two.sourceId(),two.pendingId()};
@@ -79,7 +89,10 @@ public final class KanataP7OrdinaryDeferredReplyTest {
                 session.executeScopedWriteRehearsal(assets,repeat);assertNull(repeat.claimed());
                 String runningHash=KanataDurableTxControl.sha256FileHex(file);
                 var forged=new KanataP7NativeDeferredReply.ActionWrite(KanataP7NativeDeferredReply.Action.FINISH_SUCCEEDED,null,owned,"nonexistent-reply",()->true);
-                assertThrows(IllegalStateException.class,()->session.executeScopedWriteRehearsal(assets,forged));
+                try(var refused=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+                    assertNotNull(refused);
+                    assertThrows(IllegalStateException.class,()->refused.executeScopedWriteRehearsal(assets,forged));
+                }
                 assertEquals(runningHash,KanataDurableTxControl.sha256FileHex(file));
                 var fail=new KanataP7NativeDeferredReply.ActionWrite(KanataP7NativeDeferredReply.Action.FINISH_FAILED,null,owned,null,()->true);
                 session.executeScopedWriteRehearsal(assets,fail);assertTrue(fail.applied());
