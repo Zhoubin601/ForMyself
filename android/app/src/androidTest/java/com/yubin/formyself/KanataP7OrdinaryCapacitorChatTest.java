@@ -1699,6 +1699,102 @@ public final class KanataP7OrdinaryCapacitorChatTest {
     }
 
 
+    @Test public void ordinaryNativeMessageRevisionCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        String world=args.getString("p7RevisionWorld"),group=args.getString("p7RevisionConversation");
+        String source=args.getString("p7RevisionSource"),unrelated=args.getString("p7FreshUiMessageId");
+        var replies=java.util.List.of(args.getString("p7RevisionReply1"),args.getString("p7RevisionReply2"));
+        boolean cold="true".equals(args.getString("p7RevisionCold")),deleted="true".equals(args.getString("p7RevisionDelete"));
+        long revision=deleted?3:2;
+        String changed="原生历史修订专项正文",redacted="（已删除的原始记录）";
+        var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String hash=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7RevisionBeforeDb"),hash);
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] password="Synthetic-P7-ordinary-stage-4681".toCharArray();
+        try{
+            if(!cold){
+                // Wrong scope and stale CAS must independently reach the actual
+                // native request fence, not be accidentally denied by a closed session.
+                for(boolean wrongScope:new boolean[]{true,false}){
+                    try(var refused=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+                        assertNotNull(refused);
+                        var request=new KanataP7NativeMessageRevisionRehearsal.Request(wrongScope?"wrong-world":world,
+                                group,source,wrongScope?revision-1:revision,changed,false);
+                        try{refused.reviseMessageRehearsal(request);fail("Stale or cross-world edit committed");}
+                        catch(IllegalStateException expected){assertEquals("P7_MESSAGE_REVISION_NATIVE_REFUSED",expected.getMessage());}
+                    }
+                    assertEquals(hash,KanataDurableTxControl.sha256FileHex(file));
+                }
+            }
+            try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+                assertNotNull(session);
+                if(!cold){
+                    var receipt=session.reviseMessageRehearsal(new KanataP7NativeMessageRevisionRehearsal.Request(
+                            world,group,source,revision-1,deleted?"":changed,deleted));
+                    assertEquals(source,receipt.id());assertEquals(revision,receipt.revision());assertEquals(deleted,receipt.deleted());
+                }
+                session.backup((db,guard)->{
+                    String turn;
+                    try(var row=db.rawQuery("SELECT revision,content,deleted,turn_id FROM messages WHERE world_id=? AND conversation_id=? AND id=?",
+                            new Object[]{world,group,source})){
+                        assertTrue(row.moveToFirst());assertEquals(revision,row.getLong(0));
+                        assertEquals(deleted?redacted:changed,row.getString(1));assertEquals(deleted?1:0,row.getInt(2));
+                        turn=row.getString(3);assertFalse(row.moveToNext());
+                    }
+                    try(var rows=db.rawQuery("SELECT previous_revision,next_revision,json_extract(previous_json,'$.content'),json_extract(next_json,'$.content'),json_extract(next_json,'$.deleted') FROM message_audits WHERE world_id=? AND message_id=? ORDER BY next_revision",
+                            new Object[]{world,source})){
+                        int count=0;boolean latest=false;
+                        while(rows.moveToNext()){
+                            count++;
+                            if(deleted){assertEquals(redacted,rows.getString(2));assertEquals(redacted,rows.getString(3));assertEquals(1,rows.getInt(4));}
+                            if(rows.getLong(1)==revision){
+                                assertEquals(revision-1,rows.getLong(0));assertEquals(deleted?redacted:changed,rows.getString(3));
+                                if(!deleted)assertNotEquals(changed,rows.getString(2));latest=true;
+                            }
+                        }
+                        assertTrue(latest);assertTrue(count>=revision-1);
+                    }
+                    for(String reply:replies){
+                        try(var row=db.rawQuery("SELECT revision,status,reply_to_message_id,reply_to_revision,content FROM messages WHERE world_id=? AND conversation_id=? AND id=?",
+                                new Object[]{world,group,reply})){
+                            assertTrue(row.moveToFirst());assertEquals(revision,row.getLong(0));assertEquals("stopped",row.getString(1));
+                            assertEquals(source,row.getString(2));assertEquals(1L,row.getLong(3));assertEquals("完整上下文离线模型回复",row.getString(4));
+                            assertFalse(row.moveToNext());
+                        }
+                        try(var row=db.rawQuery("SELECT json_extract(next_json,'$.status') FROM message_audits WHERE world_id=? AND message_id=? AND next_revision=?",
+                                new Object[]{world,reply,revision})){
+                            assertTrue(row.moveToFirst());assertEquals("stopped",row.getString(0));assertFalse(row.moveToNext());
+                        }
+                    }
+                    try(var row=db.rawQuery("SELECT count(*),sum(prompt_tokens),sum(completion_tokens) FROM usage_events WHERE world_id=? AND conversation_id=? AND turn_id=? AND status='succeeded'",
+                            new Object[]{world,group,turn})){
+                        assertTrue(row.moveToFirst());assertEquals(2,row.getLong(0));assertEquals(24,row.getLong(1));assertEquals(8,row.getLong(2));assertFalse(row.moveToNext());
+                    }
+                    try(var row=db.rawQuery("SELECT world_id,content,revision,coalesce(deleted,0) FROM messages WHERE id=?",new Object[]{unrelated})){
+                        assertTrue(row.moveToFirst());assertNotEquals(world,row.getString(0));assertEquals(FRESH_UI_SOURCE,row.getString(1));
+                        assertEquals(1,row.getLong(2));assertEquals(0,row.getInt(3));assertFalse(row.moveToNext());
+                    }
+                    guard.check();return true;
+                });
+            }
+        }finally{java.util.Arrays.fill(password,'\0');}
+        String after=KanataDurableTxControl.sha256FileHex(file);
+        if(cold)assertEquals(hash,after);else assertNotEquals(hash,after);
+        assertEquals(before.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
+        var marker=new android.os.Bundle();marker.putString("ordinaryRevisionPid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryRevisionDb",after);marker.putString("ordinaryRevisionCold",String.valueOf(cold));
+        marker.putString("ordinaryRevisionDelete",String.valueOf(deleted));marker.putString("ordinaryRevisionVersion",String.valueOf(revision));
+        marker.putString("ordinaryRevisionReplyAudit","true");instr.sendStatus(0,marker);
+    }
+
     @Test public void ordinaryRepeatGroupProviderAndCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();

@@ -637,6 +637,27 @@ for scenario in "${fresh_scenarios[@]}"; do
                 saf_card_id="$obs_card";saf_card_version="$obs_version";group_db="$card_db";previous_pid="$card_pid"
             done
             done
+            for revision_delete in false true; do
+            for revision_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/message-revision-$revision_delete-$revision_cold.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeMessageRevisionCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7RevisionBeforeDb "$group_db" -e p7RevisionCold "$revision_cold" -e p7RevisionDelete "$revision_delete" -e p7RevisionWorld "$new_world" -e p7RevisionConversation "$group_conv" -e p7RevisionSource "$batch_source" -e p7RevisionReply1 "$batch_reply1" -e p7RevisionReply2 "$batch_reply2" -e p7FreshUiMessageId "$fresh_ui_id"
+                revision_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRevisionPid=\([0-9]*\)$/\1/p' "$log")"
+                revision_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRevisionDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                [[ "$revision_pid" =~ ^[1-9][0-9]*$ && "$revision_pid" != "$previous_pid" && "$revision_db" =~ ^[0-9a-f]{64}$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryRevisionCold=$revision_cold" "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryRevisionDelete=$revision_delete" "$log"
+                if [[ "$revision_delete" == true ]]; then
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryRevisionVersion=3' "$log"
+                else
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryRevisionVersion=2' "$log"
+                fi
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryRevisionReplyAudit=true' "$log"
+                if [[ "$revision_cold" == true ]]; then [[ "$revision_db" == "$group_db" ]]; else [[ "$revision_db" != "$group_db" ]]; fi
+                group_db="$revision_db";previous_pid="$revision_pid"
+            done
+            done
             echo "P7 fresh native directory creation and independent cold reopen verified"
             exit 0
         fi
