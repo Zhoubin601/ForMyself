@@ -827,16 +827,18 @@ for scenario in "${fresh_scenarios[@]}"; do
                 obs_count="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryReminderUsageCount=\([0-9]*\)$/\1/p' "$log")"
                 obs_weight_digest="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryWeightInsightDigest=\([0-9a-f]*\)$/\1/p' "$log")"
                 [[ "$obs_weight_digest" =~ ^[0-9a-f]{64}$ ]]
-                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryWeightInsightCount=2' "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryWeightInsightCount=3' "$log"
                 [[ "$reminder_pid" =~ ^[1-9][0-9]*$ && "$reminder_pid" != "$previous_pid" && "$reminder_db" =~ ^[0-9a-f]{64}$ && "$obs_attempt" =~ ^attempt-[0-9a-f-]{36}$ && "$obs_turn" =~ ^reminder-[0-9a-f-]{36}$ && "$obs_digest" =~ ^[0-9a-f]{64}$ && "$obs_count" =~ ^[1-9][0-9]*$ ]]
                 grep -Fxq "INSTRUMENTATION_STATUS: ordinaryReminderCold=$reminder_cold" "$log"
                 grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryReminderExact=true' "$log"
                 if [[ "$reminder_cold" == false ]]; then
                     grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryReminderStaleRefused=true' "$log"
                     grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryWeightInsightStaleRefused=true' "$log"
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryWeightInsightDispatchRefused=true' "$log"
                     grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryWeightInsightActualUi=true' "$log"
                 else grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryReminderStaleRefused=false' "$log";
                     grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryWeightInsightStaleRefused=false' "$log"
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryWeightInsightDispatchRefused=false' "$log"
                     grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryWeightInsightActualUi=false' "$log"; fi
                 if [[ "$reminder_cold" == true ]]; then
                     [[ "$reminder_db" == "$group_db" && "$obs_attempt" == "$reminder_attempt" && "$obs_turn" == "$reminder_turn" && "$obs_digest" == "$reminder_digest" && "$obs_count" == "$reminder_count" && "$obs_weight_digest" == "$weight_insight_digest" ]]

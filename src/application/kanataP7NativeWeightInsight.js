@@ -20,6 +20,12 @@ export async function runKanataP7NativeWeightInsight({execute,complete,signal,cu
   let pending=null,succeeded=null,count=0,recording=false,refused=false
   const seen=new Set()
   const result=await complete({messages:prepared.messages,signal,stream:false,maxTokens:512,
+    beforeTransport:async()=>{
+      check()
+      if(refused||recording||!pending||succeeded)throw fail()
+      const admission=await call({type:'verifyWeightInsightDispatch',ticket:prepared.ticket,attemptId:pending})
+      if(admission.attemptId!==pending||admission.status!=='ready')throw Object.assign(Error('LIFE_PERMISSION_REVISED'),{code:'LIFE_PERMISSION_REVISED'})
+    },
     onAttempt:async attempt=>{
       if(refused||recording||succeeded){refused=true;throw fail()}
       recording=true

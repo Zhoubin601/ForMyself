@@ -45,6 +45,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     // message, raw life record or memory is persisted by this ceremony.
     private KanataP7NativeRoleReminder.Plan reminderPlan;
     private KanataP7NativeWeightInsight.Plan weightPlan;
+    private String weightDispatchedAttempt,weightDispatchCheckedAttempt;
     private String reminderTicket;
     private long reminderDeadline;
     private KanataP7NativeProviderAttempt.Attempt reminderPending,reminderLast;
@@ -289,7 +290,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     }
 
     private void clearReminder(){
-        reminderPlan=null;weightPlan=null;reminderTicket=null;reminderDeadline=0;
+        reminderPlan=null;weightPlan=null;weightDispatchedAttempt=null;weightDispatchCheckedAttempt=null;reminderTicket=null;reminderDeadline=0;
         reminderPending=null;reminderLast=null;reminderAttempts=0;
     }
 
@@ -314,6 +315,20 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
         if(weightPlan==null||reminderPlan!=null||reminderTicket==null||!reminderTicket.equals(request.cursor())
                 ||android.os.SystemClock.elapsedRealtime()>=reminderDeadline)throw new IllegalStateException("P7_WEIGHT_INSIGHT_REFUSED");
         final long deadline=reminderDeadline;
+        if(request.kind()==KanataP7NativeChatCommand.Kind.VERIFY_WEIGHT_INSIGHT_DISPATCH){
+            if(reminderPending==null||!reminderPending.id().equals(request.payload())||weightDispatchCheckedAttempt!=null)
+                throw new IllegalStateException("P7_WEIGHT_INSIGHT_REFUSED");
+            boolean ready=Boolean.TRUE.equals(freshSession.backup((db,guard)->{
+                try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                    var catalog=new org.json.JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+                    return KanataP7NativeWeightInsight.verifyDispatch(context,db,catalog,guard,weightPlan);
+                }
+            }));
+            if(!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_WEIGHT_INSIGHT_REFUSED");
+            weightDispatchCheckedAttempt=reminderPending.id();
+            if(ready)weightDispatchedAttempt=reminderPending.id();
+            return Map.of("state","OK","data",Map.of("moduleId","weight","attemptId",reminderPending.id(),"status",ready?"ready":"stale"));
+        }
         if(request.kind()==KanataP7NativeChatCommand.Kind.RECORD_WEIGHT_INSIGHT_ATTEMPT){
             var attempt=KanataP7NativeProviderAttempt.parse(request.payload());
             if("pending".equals(attempt.status())){
@@ -321,9 +336,11 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                         &&(!"failed".equals(reminderLast.status())||reminderLast.id().equals(attempt.id()))))
                     throw new IllegalStateException("P7_PROVIDER_ATTEMPT_REFUSED");
                 freshSession.recordLifeCallRehearsal(new KanataP7NativeWeightInsight.Write(weightPlan,null,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
-                reminderPending=attempt;reminderAttempts++;
+                reminderPending=attempt;weightDispatchedAttempt=null;weightDispatchCheckedAttempt=null;reminderAttempts++;
             }else{
-                if(reminderPending==null||!reminderPending.sameRequest(attempt))
+                if(reminderPending==null||!reminderPending.sameRequest(attempt)
+                        ||!attempt.id().equals(weightDispatchedAttempt)&&("succeeded".equals(attempt.status())
+                            ||attempt.usage()!=null||attempt.output()!=0L||!attempt.reason().isEmpty()))
                     throw new IllegalStateException("P7_PROVIDER_ATTEMPT_REFUSED");
                 freshSession.recordLifeCallRehearsal(new KanataP7NativeWeightInsight.Write(weightPlan,reminderPending,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
                 reminderPending=null;reminderLast=attempt;

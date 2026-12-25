@@ -44,9 +44,9 @@ final class KanataP7NativeWeightInsight {
             KanataP7NativeProviderAttempt.Attempt before,KanataP7NativeProviderAttempt.Attempt attempt)throws Exception{
         if(plan==null||attempt==null)throw refused();
         guard.check();
-        var current=KanataP7NativeLifeBindingQuery.readScopeForCommit(db,catalog,"weight",guard);
-        if(!plan.scope().equals(current))throw refused();
+        var current=plan.scope();
         if("pending".equals(attempt.status())){
+            if(!current.equals(KanataP7NativeLifeBindingQuery.readScopeForCommit(db,catalog,"weight",guard)))throw refused();
             // Repeat complete typed source+role verification at every paid
             // attempt, including transport retries. No stale snapshot sends.
             var source=KanataP7NativeLifeSource.readWeightForCommit(context,db,catalog,guard);
@@ -54,11 +54,27 @@ final class KanataP7NativeWeightInsight {
         }
         var role=current.role();
         // A terminal usage receipt is not a new source read or provider call.
-        // If source changed during a request, preserve actual terminal usage;
-        // final display below still refuses the stale result.
+        // If source or role changed after pending, preserve only the old
+        // exact scoped terminal receipt. recordScoped compares the already
+        // persisted pending row; no new attempt or data access is admitted.
+        // Final display below still refuses the stale result.
         KanataP7NativeProviderAttempt.recordScoped(db,catalog,guard,
             new KanataP7NativeProviderAttempt.Scope(role.worldId(),current.conversationId(),role.instanceId(),plan.turnId(),KanataP7NativeProviderAttempt.Purpose.LIFE),before,attempt);
         guard.check();
+    }
+    // After durable pending receipt, verify the same source once more at
+    // final dispatch admission. A changed source is not a transport error
+    // and must not destroy the pending receipt before it can be settled.
+    static boolean verifyDispatch(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,Plan plan)throws Exception{
+        if(plan==null)throw refused();guard.check();
+        try{
+            var source=KanataP7NativeLifeSource.readWeight(context,db,catalog,guard);
+            guard.check();return plan.scope().equals(source.scope())&&plan.source().equals(source.projection());
+        }catch(IllegalStateException stale){
+            guard.check();
+            if("P7_WEIGHT_SOURCE_UNAVAILABLE".equals(stale.getMessage()))return false;
+            throw stale;
+        }
     }
     static String finish(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,Plan plan,String response)throws Exception{
         if(plan==null||response==null||response.isBlank()||response.length()>4000||response.indexOf(0)>=0

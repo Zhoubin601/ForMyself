@@ -1989,34 +1989,43 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                         id=row.getString(0);turn=row.getString(1);
                         assertTrue(id.matches("attempt-[0-9a-f-]{36}"));assertTrue(turn.matches("reminder-[0-9a-f-]{36}"));
                         assertEquals(expectedWorld,row.getString(2));assertEquals(weight.role().instanceId(),row.getString(3));
-                        assertEquals(weight.conversationId(),row.getString(4));assertEquals("succeeded",row.getString(5));
+                        assertEquals(weight.conversationId(),row.getString(4));
                         assertEquals("p7-offline-rehearsal",row.getString(6));assertEquals(0,row.getInt(7));
                         assertEquals(9,row.getLong(8));assertEquals(1,row.getLong(9));assertTrue(row.isNull(10));
                         assertEquals("life",row.getString(11));assertFalse(row.moveToNext());
                     }
                 }
-                // The two weight turns must be uniquely scoped: one actual
+                // The three weight turns must be uniquely scoped: one actual
                 // offline transport (17/5) and one stale-final synthetic
-                // receipt (19/7) retained without showing a result.
+                // receipt (19/7) retained without showing a result, and one
+                // failed pre-dispatch attempt with no transmitted usage.
                 var weightAttempts=new org.json.JSONArray();
-                boolean valid=false,stale=false;
-                try(var row=db.rawQuery("SELECT id,turn_id,world_id,instance_id,conversation_id,status,model,official_provider,prompt_tokens,completion_tokens,cache_hit_tokens,purpose FROM usage_events WHERE turn_id LIKE 'life-weight-%' ORDER BY id",new Object[0])){
+                boolean valid=false,stale=false,refusedDispatch=false;
+                try(var row=db.rawQuery("SELECT id,turn_id,world_id,instance_id,conversation_id,status,model,official_provider,prompt_tokens,completion_tokens,cache_hit_tokens,purpose,error_code,estimated_output_tokens FROM usage_events WHERE turn_id LIKE 'life-weight-%' ORDER BY id",new Object[0])){
                     while(row.moveToNext()){
-                        assertTrue(weightAttempts.length()<2);
+                        assertTrue(weightAttempts.length()<3);
                         assertTrue(row.getString(0).matches("attempt-[0-9a-f-]{36}"));
                         assertTrue(row.getString(1).matches("life-weight-[0-9a-f-]{36}"));
                         assertEquals(expectedWorld,row.getString(2));assertEquals(weight.role().instanceId(),row.getString(3));
-                        assertEquals(weight.conversationId(),row.getString(4));assertEquals("succeeded",row.getString(5));
+                        assertEquals(weight.conversationId(),row.getString(4));
                         assertEquals("p7-offline-rehearsal",row.getString(6));assertEquals(0,row.getInt(7));
                         assertTrue(row.isNull(10));assertEquals("life",row.getString(11));
-                        if(row.getLong(8)==17&&row.getLong(9)==5){assertFalse(valid);valid=true;}
-                        else{assertEquals(19,row.getLong(8));assertEquals(7,row.getLong(9));assertFalse(stale);stale=true;}
+                        if("failed".equals(row.getString(5))){
+                            assertFalse(refusedDispatch);refusedDispatch=true;
+                            assertEquals("LIFE_PERMISSION_REVISED",row.getString(12));
+                            assertTrue(row.isNull(8));assertTrue(row.isNull(9));assertEquals(0L,row.getLong(13));
+                        }else{
+                            assertEquals("succeeded",row.getString(5));assertEquals("",row.getString(12));
+                            if(row.getLong(8)==17&&row.getLong(9)==5){assertFalse(valid);valid=true;}
+                            else{assertEquals(19,row.getLong(8));assertEquals(7,row.getLong(9));assertFalse(stale);stale=true;}
+                        }
                         // No record or prompt content is stored as a usage event.
                         weightAttempts.put(new org.json.JSONArray().put(row.getString(0)).put(row.getString(1))
-                            .put(row.getLong(8)).put(row.getLong(9)));
+                            .put(row.getString(5)).put(row.getString(12))
+                            .put(row.isNull(8)?JSONObject.NULL:row.getLong(8)).put(row.isNull(9)?JSONObject.NULL:row.getLong(9)));
                     }
                 }
-                assertTrue(weightAttempts.length()==0||weightAttempts.length()==2&&valid&&stale);
+                assertTrue(weightAttempts.length()==0||weightAttempts.length()==3&&valid&&stale&&refusedDispatch);
                 String weightDigest=KanataDurableTxControl.sha256Hex(weightAttempts.toString().getBytes(StandardCharsets.UTF_8));
                 guard.check();return new RoleReminderProof(digest,count,id,turn,weightDigest,weightAttempts.length());
             });
@@ -2053,7 +2062,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
     }
 
     private static void assertStaleWeightSourceRefused(android.content.Context context,android.content.Context assets,
-            boolean afterPending,String synthetic)throws Exception{
+            String phase,String synthetic)throws Exception{
         KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
         KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
         KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
@@ -2072,14 +2081,35 @@ public final class KanataP7OrdinaryCapacitorChatTest {
             var plan=admitted.plan();assertEquals(14,plan.source().rows().size());
             var pending=new KanataP7NativeProviderAttempt.Attempt("attempt-"+java.util.UUID.randomUUID(),"p7-offline-rehearsal",false,1L,null,
                     "json","pending","","",null,12L,0L);
-            if(afterPending)session.recordLifeCallRehearsal(new KanataP7NativeWeightInsight.Write(plan,null,pending,()->true));
+            assertTrue(java.util.Set.of("before-pending","before-dispatch","after-dispatch").contains(phase));
+            if(!"before-pending".equals(phase))session.recordLifeCallRehearsal(new KanataP7NativeWeightInsight.Write(plan,null,pending,()->true));
+            if("after-dispatch".equals(phase)){
+                assertEquals(Boolean.TRUE,session.backup((db,guard)->{
+                    try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                        var catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+                        return KanataP7NativeWeightInsight.verifyDispatch(context,db,catalog,guard,plan);
+                    }
+                }));
+            }
             // Only this test-owned preference is changed. This deliberately
             // simulates an external source write between native operations.
             assertTrue(prefs.edit().putString(key,"[]").commit());
             try{
-                if(!afterPending){
+                if("before-pending".equals(phase)){
                     try{session.recordLifeCallRehearsal(new KanataP7NativeWeightInsight.Write(plan,null,pending,()->true));fail("Stale weight source admitted");}
                     catch(IllegalStateException refused){assertEquals("P7_WEIGHT_INSIGHT_REFUSED",refused.getMessage());}
+                }else if("before-dispatch".equals(phase)){
+                    assertEquals(Boolean.FALSE,session.backup((db,guard)->{
+                        try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                            var catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+                            return KanataP7NativeWeightInsight.verifyDispatch(context,db,catalog,guard,plan);
+                        }
+                    }));
+                    // The offline transport must not be invoked after the
+                    // changed source was refused. Settle the pending attempt.
+                    var terminal=new KanataP7NativeProviderAttempt.Attempt(pending.id(),pending.model(),false,1L,2L,
+                            "json","failed","LIFE_PERMISSION_REVISED","",null,12L,0L);
+                    session.recordLifeCallRehearsal(new KanataP7NativeWeightInsight.Write(plan,pending,terminal,()->true));
                 }else{
                     var terminal=new KanataP7NativeProviderAttempt.Attempt(pending.id(),pending.model(),false,1L,2L,
                             "json","succeeded","","stop",new KanataP7NativeProviderAttempt.Usage(19L,7L,null),12L,8L);
@@ -2119,7 +2149,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         String weightKey="my_weight_records_data",synthetic=syntheticWeightSource();
         if(cold){
             assertTrue(synthetic.equals(prefs.getString(weightKey,null)));
-            assertEquals(2,before.weightCount());
+            assertEquals(3,before.weightCount());
             assertEquals(args.getString("p7WeightInsightDigest"),before.weightDigest());
             assertEquals(args.getString("p7ReminderAttempt"),before.attempt());assertEquals(args.getString("p7ReminderTurn"),before.turn());
             assertEquals(args.getString("p7ReminderDigest"),before.digest());
@@ -2129,9 +2159,10 @@ public final class KanataP7OrdinaryCapacitorChatTest {
             assertTrue(prefs.edit().putString(weightKey,synthetic).commit());
             assertStaleRoleReminderRefused(context,assets);
             assertEquals(beforeHash,KanataDurableTxControl.sha256FileHex(file));
-            assertStaleWeightSourceRefused(context,assets,false,synthetic);
+            assertStaleWeightSourceRefused(context,assets,"before-pending",synthetic);
             assertEquals(beforeHash,KanataDurableTxControl.sha256FileHex(file));
-            assertStaleWeightSourceRefused(context,assets,true,synthetic);
+            assertStaleWeightSourceRefused(context,assets,"before-dispatch",synthetic);
+            assertStaleWeightSourceRefused(context,assets,"after-dispatch",synthetic);
         }
         var prefsFile=new java.io.File(new java.io.File(context.getDataDir(),"shared_prefs"),"CapacitorStorage.xml");
         String prefsHash=KanataDurableTxControl.sha256FileHex(prefsFile);
@@ -2161,15 +2192,15 @@ public final class KanataP7OrdinaryCapacitorChatTest {
             }
             clickControl(ui,"p7-native-usage-inspect");
             String usage=control("p7-native-usage-summary");
-            waitDom(ui,usage+"&&"+usage+".dataset.count==="+JSONObject.quote(String.valueOf(before.usageCount()+(cold?0:3))));
+            waitDom(ui,usage+"&&"+usage+".dataset.count==="+JSONObject.quote(String.valueOf(before.usageCount()+(cold?0:4))));
             clickControl(ui,"p7-native-chat-lock");waitDom(ui,"!"+el+"&&!"+insight+"&&!"+usage);
         }
         assertEquals(prefsHash,KanataDurableTxControl.sha256FileHex(prefsFile));
         if(cold)assertTrue(prefs.edit().remove(weightKey).commit());
         var after=roleReminderProof(context,assets,world);
-        assertEquals(2,after.weightCount());
+        assertEquals(3,after.weightCount());
         assertEquals(before.digest(),after.digest());
-        assertEquals(before.usageCount()+(cold?0:3),after.usageCount());
+        assertEquals(before.usageCount()+(cold?0:4),after.usageCount());
         assertNotEquals("none",after.attempt());
         String afterHash=KanataDurableTxControl.sha256FileHex(file);
         if(cold){assertEquals(before,after);assertEquals(beforeHash,afterHash);}else assertNotEquals(beforeHash,afterHash);
@@ -2182,6 +2213,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryWeightInsightDigest",after.weightDigest());
         marker.putString("ordinaryWeightInsightCount",String.valueOf(after.weightCount()));
         marker.putString("ordinaryWeightInsightStaleRefused",String.valueOf(!cold));
+        marker.putString("ordinaryWeightInsightDispatchRefused",String.valueOf(!cold));
         marker.putString("ordinaryWeightInsightActualUi",String.valueOf(!cold));
         instr.sendStatus(0,marker);
     }

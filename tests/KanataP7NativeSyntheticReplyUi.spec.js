@@ -426,6 +426,7 @@ describe('explicit foreground native weight insight',()=>{
         const attempt=JSON.parse(command.attemptJson);attempts.push(attempt)
         return ok({moduleId,attemptId:attempt.id,status:attempt.status})
       }
+      if(command.type==='verifyWeightInsightDispatch')return ok({moduleId,attemptId:command.attemptId,status:'ready'})
       if(command.type==='finishWeightInsight'){
         expect(command.responseContent).toBe(content);return ok({moduleId,status:'succeeded',body:content})
       }
