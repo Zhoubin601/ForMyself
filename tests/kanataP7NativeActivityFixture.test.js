@@ -1,0 +1,114 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { DatabaseSync } from 'node:sqlite'
+import { mkdtempSync,rmSync,readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { execFileSync } from 'node:child_process'
+import { runInNewContext } from 'node:vm'
+import { ACTIVITY_STATEMENTS } from '../scripts/kanata-native-activity-statements.mjs'
+import { migrateKanataSchema } from '../src/features/chat/storage/sqlite/kanataSchemaMigrator.js'
+import { kanataSchemaAdapter } from '../src/features/chat/storage/sqlite/kanataSchemaAdapter.js'
+import { kanataSqliteFixture,kanataFixtureCommands } from './helpers/kanataSqliteFixture.js'
+import { sha256Text } from '../src/shared/crypto/sha256Text.js'
+import { runKanataP7NativeActivityFixture } from '../src/application/kanataP7NativeActivityFixture.js'
+
+const observations={direct:new Map(),asset:new Map()}
+for(const assetMode of [false,true])for(const existing of [true,false])test('P7 activity actual social scene, scoped visibility, cold read and deleted refusal, policy '+existing+' '+(assetMode?'exact asset':'direct'),async t=>{
+  const all=observations[assetMode?'asset':'direct']
+  const dir=mkdtempSync(join(tmpdir(),'p7-activity-')),file=join(dir,'store.db')
+  let db=new DatabaseSync(file);t.after(()=>{if(db.isOpen)db.close();rmSync(dir,{recursive:true,force:true})})
+  db.exec('PRAGMA foreign_keys=ON')
+  let seq=0,live=true,revoke=false,failCommit=false,trace=false,readOnly=false
+  const tools={id:()=>`p7-activity-${++seq}`,clock:()=>0}
+  const operation={async transaction(action){
+    db.exec('BEGIN IMMEDIATE')
+    try{
+      const result=await action({
+        async query(sql,args=[]){if(trace)all.set(sha256Text(sql),'query');return db.prepare(sql).all(...args)},
+        async execute(sql,args=[]){assert.equal(readOnly,false,'cold read must not execute SQL writes');if(trace)all.set(sha256Text(sql),/^\s*(CREATE|DROP)/i.test(sql)?'ddl':'write');const affectedRows=Number(db.prepare(sql).run(...args).changes);if(revoke)live=false;return {affectedRows}},
+      })
+      if(failCommit)throw Error('injected commit failure')
+      db.exec('COMMIT');return result
+    }catch(e){db.exec('ROLLBACK');throw e}
+  }}
+  await migrateKanataSchema(kanataSchemaAdapter(operation))
+  const fixture=kanataSqliteFixture()
+  await operation.transaction(async tx=>{for(const {sql,parameters} of kanataFixtureCommands(fixture))await tx.execute(sql,parameters)})
+  const worldId=fixture.worlds[0].id,otherWorldId=fixture.worlds[1].id
+  if(!existing)db.prepare('DELETE FROM autonomy_policies WHERE world_id=?').run(worldId)
+  const actors=fixture.instances.filter(i=>i.worldId===worldId).slice(0,2).map(i=>i.id)
+  const request={worldId,otherWorldId,actors,stage:'seed'}
+  const tables=['worlds','world_events','event_participants','event_sources','event_array_order','world_effects','background_tasks','messages','usage_events','autonomy_policies','virtual_schedules','conversations','conversation_participants']
+  const rows=(table,where='',args=[])=>db.prepare('SELECT * FROM '+table+' '+where+' ORDER BY rowid').all(...args)
+  const snapshot=()=>JSON.stringify(tables.map(table=>rows(table)))
+  const others=()=>JSON.stringify(tables.map(table=>rows(table,table==='worlds'?'WHERE id=?':'WHERE world_id=?',[otherWorldId])))
+  const before=snapshot(),otherBefore=others()
+  const assertOwner=()=>{if(!live)throw Error('expired-owner')}
+  let asset,catalog
+  if(assetMode){
+    execFileSync(process.execPath,['scripts/build-kanata-native-reply-asset.mjs',dir])
+    execFileSync(process.execPath,['scripts/build-kanata-sqlite-catalog.mjs',dir])
+    asset=readFileSync(join(dir,'kanata-sqlite-native-activity.js'),'utf8')
+    catalog=JSON.parse(readFileSync(join(dir,'kanata-sqlite-catalog.json'),'utf8')).statements
+    assert.deepEqual(JSON.parse(readFileSync(join(dir,'kanata-sqlite-native-activity-statements.json'),'utf8')),ACTIVITY_STATEMENTS)
+    for(const [id,mode] of Object.entries(ACTIVITY_STATEMENTS)){
+      assert.equal(catalog[id]?.mode,mode);assert.equal(catalog[id]?.phase,'business')
+    }
+  }
+  async function invoke(request){
+    db.exec('BEGIN IMMEDIATE')
+    try{
+      const result=await new Promise((resolve,reject)=>{
+        const timeout=setTimeout(()=>reject(Error('activity asset timeout')),10000)
+        const ok=value=>JSON.stringify({ok:true,value})
+        const scope={mode:'activity-fixture',operationKey:'c0e333f2-1c0e-4a24-9294-'+String(++seq).padStart(12,'0'),request}
+        const bridge={invoke(raw){
+          const req=JSON.parse(raw)
+          try{
+            if(req.op==='scope')return ok(scope)
+            if(req.op==='finish'||req.op==='fail'){clearTimeout(timeout);resolve(req);return ok(null)}
+            if(!live)return '{"ok":false}'
+            if(req.op==='current')return ok(null)
+            const entry=catalog[req.id],mode=ACTIVITY_STATEMENTS[req.id]
+            assert.ok(entry&&mode&&entry.arity===req.args.length)
+            all.set(req.id,mode)
+            if(req.op==='query'){assert.equal(mode,'query');return ok(db.prepare(entry.sql).all(...req.args))}
+            assert.equal(req.op,'execute')
+            assert.equal(readOnly,false,'cold read must not execute SQL writes')
+            if(mode==='ddl'){assert.equal(req.args.length,0);db.exec(entry.sql);return ok({affectedRows:0})}
+            assert.equal(mode,'write')
+            const affectedRows=Number(db.prepare(entry.sql).run(...req.args).changes)
+            if(revoke)live=false
+            return ok({affectedRows})
+          }catch(e){clearTimeout(timeout);reject(e);return '{"ok":false}'}
+        }}
+        runInNewContext(asset,{window:{P7ActivityFixture:bridge},TextEncoder,TextDecoder})
+      })
+      if(result.op!=='finish')throw Error(result.code)
+      if(failCommit)throw Error('injected commit failure')
+      db.exec('COMMIT');return result.receipt
+    }catch(e){db.exec('ROLLBACK');throw e}
+  }
+  const call=async request=>{trace=true;readOnly=request.stage==='read'||request.stage==='deleted-read';try{return assetMode?await invoke(request):await runKanataP7NativeActivityFixture({request,operation,tools,assertOwner})}finally{trace=false;readOnly=false}}
+
+  await assert.rejects(call({...request,actors:[actors[0],fixture.instances.find(i=>i.worldId===otherWorldId).id]}),/P7_ACTIVITY_FIXTURE_REFUSED/)
+  revoke=true;await assert.rejects(call(request),/expired-owner|P7_ACTIVITY_NATIVE_REFUSED/);revoke=false;live=true;assert.equal(snapshot(),before)
+  failCommit=true;await assert.rejects(call(request),/injected commit failure/);failCommit=false;assert.equal(snapshot(),before)
+  const seed=await call(request)
+  assert.deepEqual([seed.ordinaryHidden,seed.godExplicit,seed.foreignDenied,seed.actorDenied,seed.deleted],[true,true,true,true,false])
+  assert.equal(others(),otherBefore)
+  const next={...request,proof:seed.proof}
+  const persisted=snapshot();db.close();db=new DatabaseSync(file);db.exec('PRAGMA foreign_keys=ON')
+  assert.equal(snapshot(),persisted)
+  assert.deepEqual(await call({...next,stage:'read'}),{...seed,stage:'read'})
+  assert.equal(snapshot(),persisted)
+  const deleted=await call({...next,stage:'delete'})
+  assert.equal(deleted.deleted,true)
+  assert.equal(db.prepare('SELECT deleted FROM messages WHERE id=?').get(seed.proof.messageId).deleted,1)
+  const after=snapshot();db.close();db=new DatabaseSync(file);db.exec('PRAGMA foreign_keys=ON')
+  assert.equal(snapshot(),after)
+  assert.deepEqual(await call({...next,stage:'deleted-read'}),{...deleted,stage:'deleted-read'})
+  assert.equal(snapshot(),after);assert.equal(others(),otherBefore)
+})
+test('both traversals match the exact fixed activity manifest',()=>{for(const observed of Object.values(observations))assert.deepEqual(Object.fromEntries([...observed].sort()),ACTIVITY_STATEMENTS)})

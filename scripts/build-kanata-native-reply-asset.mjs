@@ -5,6 +5,7 @@ import { CARD_IMPORT_STATEMENT_IDS } from './kanata-native-card-statements.mjs'
 import { REVISION_STATEMENTS } from './kanata-native-revision-statements.mjs'
 import { SUMMARY_STATEMENTS } from './kanata-native-summary-statements.mjs'
 import { AUTONOMY_STATEMENTS } from './kanata-native-autonomy-statements.mjs'
+import { ACTIVITY_STATEMENTS } from './kanata-native-activity-statements.mjs'
 import { LIFE_GRANT_STATEMENTS } from './kanata-native-life-grant-statements.mjs'
 
 const output = process.argv[2]
@@ -62,3 +63,12 @@ const lifeGrant = await build({
 if (lifeGrant.outputFiles.length !== 1) throw new Error('Expected one detached native life grant asset')
 await writeFile(join(output, 'kanata-sqlite-native-life-grant.js'), lifeGrant.outputFiles[0].contents)
 await writeFile(join(output, 'kanata-sqlite-native-life-grant-statements.json'), JSON.stringify(LIFE_GRANT_STATEMENTS))
+
+// Dedicated signed activity projection proof. No product renderer registration.
+const activity = await build({
+  entryPoints: ['src/application/kanataP7NativeActivityAsset.js'],
+  bundle: true, platform: 'browser', format: 'iife', write: false, target: 'chrome100',
+})
+if (activity.outputFiles.length !== 1) throw new Error('Expected one detached native activity asset')
+await writeFile(join(output, 'kanata-sqlite-native-activity.js'), activity.outputFiles[0].contents)
+await writeFile(join(output, 'kanata-sqlite-native-activity-statements.json'), JSON.stringify(ACTIVITY_STATEMENTS))

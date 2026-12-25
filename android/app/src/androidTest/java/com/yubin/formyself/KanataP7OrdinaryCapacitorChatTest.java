@@ -1816,6 +1816,69 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryRevisionReplyAudit","true");marker.putString("ordinaryRevisionUi","true");instr.sendStatus(0,marker);
     }
 
+    @Test public void ordinaryNativeActivityProjectionAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        var stage=KanataP7NativeActivityRehearsal.Stage.valueOf(args.getString("p7ActivityStage").toUpperCase(java.util.Locale.ROOT).replace('-','_'));
+        String world=args.getString("p7ActivityWorld"),group=args.getString("p7ActivityGroup"),otherSource=args.getString("p7ActivityOtherSource");
+        var proof=stage==KanataP7NativeActivityRehearsal.Stage.SEED?null:new KanataP7NativeActivityRehearsal.Proof(
+                args.getString("p7ActivityPublic"),args.getString("p7ActivityMember"),args.getString("p7ActivityHidden"),
+                args.getString("p7ActivityScene"),args.getString("p7ActivityMessage"),args.getString("p7ActivityConversation"));
+        var request=new KanataP7NativeActivityRehearsal.Request(stage,world,group,otherSource,proof);
+        var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String hash=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7ActivityBeforeDb"),hash);
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] password="Synthetic-P7-ordinary-stage-4681".toCharArray();
+        KanataP7NativeActivityRehearsal.Receipt result;
+        try{
+            if(stage==KanataP7NativeActivityRehearsal.Stage.SEED){
+                try(var denied=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+                    assertNotNull(denied);
+                    try{
+                        denied.activityRehearsal(new KanataP7NativeActivityRehearsal.Request(stage,world,"wrong-group",otherSource,null));
+                        fail("Unknown group was admitted");
+                    }catch(IllegalStateException expected){assertEquals("P7_ACTIVITY_NATIVE_REFUSED",expected.getMessage());}
+                }
+                assertEquals(hash,KanataDurableTxControl.sha256FileHex(file));
+            }
+            try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+                assertNotNull(session);
+                var participants=(KanataP7NativeActivityRehearsal.Participants)session.backup((db,guard)->{
+                    guard.check();return KanataP7NativeActivityRehearsal.participants(db,request);
+                });
+                var unchanged=(String)session.backup((db,guard)->{
+                    guard.check();return KanataP7NativeActivityRehearsal.unchangedDigest(db,participants);
+                });
+                if(proof!=null)assertEquals(args.getString("p7ActivityUnchanged"),unchanged);
+                result=session.activityRehearsal(request);
+                if(proof!=null)assertEquals(proof,result.proof());
+                assertEquals(unchanged,result.unchanged());
+                session.backup((db,guard)->{
+                    guard.check();KanataP7NativeActivityRehearsal.verifyProof(db,request,participants,result.proof(),request.deleted());
+                    assertEquals(unchanged,KanataP7NativeActivityRehearsal.unchangedDigest(db,participants));
+                    guard.check();return true;
+                });
+            }
+        }finally{java.util.Arrays.fill(password,'\0');}
+        String after=KanataDurableTxControl.sha256FileHex(file);
+        if(request.writing())assertNotEquals(hash,after);else assertEquals(hash,after);
+        assertEquals(before.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
+        var marker=new android.os.Bundle();
+        marker.putString("ordinaryActivityPid",String.valueOf(Process.myPid()));marker.putString("ordinaryActivityDb",after);
+        marker.putString("ordinaryActivityStage",request.stageName());marker.putString("ordinaryActivityUnchanged",result.unchanged());
+        marker.putString("ordinaryActivityPublic",result.proof().publicId());marker.putString("ordinaryActivityMember",result.proof().memberId());
+        marker.putString("ordinaryActivityHidden",result.proof().hiddenId());marker.putString("ordinaryActivityScene",result.proof().sceneId());
+        marker.putString("ordinaryActivityMessage",result.proof().messageId());marker.putString("ordinaryActivityConversation",result.proof().conversationId());
+        marker.putString("ordinaryActivityProjectionAndDeletion","true");instr.sendStatus(0,marker);
+    }
+
     @Test public void ordinaryNativeLifeGrantAndBindingCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();

@@ -1,8 +1,13 @@
-# P7 Android 云端证据与待验边界（2026-12-25 22:15 CST）
+# P7 Android 云端证据与待验边界（2026-12-25 22:45 CST）
 
 状态：**NO-GO，尚不是正式 P7 签核**。范围仅 Android；Web 作为共享代码质量回归，不再作为独立交付平台。M7 已按例外关闭，不重新宣称严格 PASS。本页只记录当前云端证据，不替代 ARM 真机或原始产品验收。
 
 ## 最新可核查证据
+
+### 22:45 续接增量
+
+- [`5487a69` 六条普通签名链](https://github.com/Zhoubin601/ForMyself/actions/runs/51795154186) 503/503（49+69+69+86+82+148），[Quality](https://github.com/Zhoubin601/ForMyself/actions/runs/51795154076) 6/6。当前候选视角修复 `ae0f721` 的 [Android scope smoke](https://github.com/Zhoubin601/ForMyself/actions/runs/51798830436) 通过；Quality 其余 Android 回归尚未全部结束。主机完整 SQLite domain 53/53，补齐稀疏工作区原本缺失的原始 frozen schema 指纹后完整运行（非产品修复）。
+- 场景 09 新签名候选：复用真实自治、事件、消息仓库实际生成一场两角色合成交流，创建公开、用户参与、第三方私密三类已提交事件，普通视角排除私密、owner 管理显式读取两条真实 SQLite 来源，跨世界/普通直接查询拒绝，另一角色上下文拒绝；实际删除原始来源后不可回查，冷读回原始数据与删除状态。独立资产和固定业务目录 106 条（61 query、42 write、3 个精确临时 DDL），直连与精确 JS 资产、既有/新策略、故障回滚、撤权、另世界保存及独立文件冷读经主机复验；与旧规则/授权专项共 15/15。两次冷读阶段禁止任何 execute。Java 与 Bash 语法检查通过，签名 Android 四阶段与真实编译运行仍待 CI。这不是实际生产 provider、原生正式 UI 或发行证明。
 
 ### 22:15 续接增量
 
