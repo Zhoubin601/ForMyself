@@ -387,6 +387,23 @@ run_fresh_rotated_ui_and_backup() {
         fi
         directory_wr="$obs_wr"; directory_cr="$obs_cr"; directory_message="$obs_message"; directory_db="$obs_db"; previous_pid="$directory_pid"
     done
+    restored_group_world=none; restored_group_conv=none; restored_group_source=none; restored_group_r1=none; restored_group_r2=none
+    for restored_group_cold in false true; do
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        log="$results/publish-$scenario-repeat-group-$restored_group_cold.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryRepeatGroupProviderAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7RepeatRestoreHead "$repeat_head" -e p7FreshRotationDirection "$rotation_direction" -e p7DirectoryPriorDb "$directory_db" -e p7RestoredGroupCold "$restored_group_cold" -e p7RestoredGroupWorld "$restored_group_world" -e p7RestoredGroupConversation "$restored_group_conv" -e p7RestoredGroupSource "$restored_group_source" -e p7RestoredGroupReply1 "$restored_group_r1" -e p7RestoredGroupReply2 "$restored_group_r2"
+        obs_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredGroupPid=\([0-9]*\)$/\1/p' "$log")"
+        obs_world="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredGroupWorld=\([0-9a-f-]*\)$/\1/p' "$log")"
+        obs_conv="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredGroupConversation=\([0-9a-f-]*\)$/\1/p' "$log")"
+        obs_source="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredGroupSource=\([0-9a-f-]*\)$/\1/p' "$log")"
+        obs_r1="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredGroupReply1=\(message-batch-[0-9a-f-]*\)$/\1/p' "$log")"
+        obs_r2="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredGroupReply2=\(message-batch-[0-9a-f-]*\)$/\1/p' "$log")"
+        obs_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredGroupDb=\([0-9a-f]*\)$/\1/p' "$log")"
+        [[ "$obs_pid" =~ ^[1-9][0-9]*$ && "$obs_pid" != "$previous_pid" && "$obs_world" =~ ^[0-9a-f-]{36}$ && "$obs_conv" =~ ^[0-9a-f-]{36}$ && "$obs_source" =~ ^[0-9a-f-]{36}$ && "$obs_r1" =~ ^message-batch-[0-9a-f-]+-0$ && "$obs_r2" =~ ^message-batch-[0-9a-f-]+-0$ && "$obs_r1" != "$obs_r2" && "$obs_db" =~ ^[0-9a-f]{64}$ ]]
+        if [[ "$restored_group_cold" == true ]]; then [[ "$restored_group_world" == "$obs_world" && "$restored_group_conv" == "$obs_conv" && "$restored_group_source" == "$obs_source" && "$restored_group_r1" == "$obs_r1" && "$restored_group_r2" == "$obs_r2" && "$directory_db" == "$obs_db" ]]; fi
+        previous_pid="$obs_pid"; restored_group_world="$obs_world"; restored_group_conv="$obs_conv"; restored_group_source="$obs_source"; restored_group_r1="$obs_r1"; restored_group_r2="$obs_r2"; directory_db="$obs_db"
+    done
 
 }
 

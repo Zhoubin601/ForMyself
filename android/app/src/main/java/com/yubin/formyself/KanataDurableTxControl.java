@@ -6094,15 +6094,25 @@ public final class KanataDurableTxControl {
         }
         private Object executePinned(KanataP7NativeChatCommand.Request command,RotatedConversationSession.BackupRead exporter,
                 KanataP7NativePrivateReply.Plan plan,RotatedConversationSession.FullReplyWrite writer)throws Exception{
+            return executePinned(command,exporter,plan,writer,null,null);
+        }
+        Object executeGroupRoleRehearsal(Context assets,KanataP7NativeReplyContextRehearsal.GroupRoleWrite role)throws Exception{
+            KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+            if(role==null||privateReplyPlan!=null)throw new IOException("P7_GROUP_ROLE_REFUSED");
+            return executePinned(null,null,null,null,assets,role);
+        }
+        private Object executePinned(KanataP7NativeChatCommand.Request command,RotatedConversationSession.BackupRead exporter,
+                KanataP7NativePrivateReply.Plan plan,RotatedConversationSession.FullReplyWrite writer,Context assets,
+                KanataP7NativeReplyContextRehearsal.GroupRoleWrite role)throws Exception{
             if(Thread.currentThread()!=worker||closed||inOperation||
-                    (command==null?0:1)+(exporter==null?0:1)+(plan==null?0:1)!=1||(writer!=null&&plan==null))
+                    (command==null?0:1)+(exporter==null?0:1)+(plan==null?0:1)+(role==null?0:1)!=1||(writer!=null&&plan==null))
                 throw new IOException("P7_FRESH_RESTORE_SESSION_REVOKED");
             inOperation=true;
             File file=generationDbFile(root,reg.generationId);
             try(var lock=acquireExistingControlLock(root)){
                 fence(lock,file);requireFinalized();
                 int flags=net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
-                boolean writing=plan!=null||KanataP7NativeChatCommand.isWriting(command);
+                boolean writing=plan!=null||role!=null||KanataP7NativeChatCommand.isWriting(command);
                 Object result;
                 try(var db=net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(file.getPath(),raw,null,flags|
                         (writing?net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READWRITE:net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY),
@@ -6131,7 +6141,10 @@ public final class KanataDurableTxControl {
                         db.beginTransactionNonExclusive();
                         try{
                             var tx=KanataP7NativeTurnSqlTransaction.bind(db,catalog);
-                            if(writer!=null){
+                            if(role!=null)result=role.attempt()!=null?
+                                    KanataP7NativeReplyContextRehearsal.recordGroupRoleUsagePinned(context,assets,db,catalog,guard,role):
+                                    KanataP7NativeReplyContextRehearsal.commitGroupRolePinned(context,assets,db,catalog,guard,role);
+                            else if(writer!=null){
                                 var actual=KanataP7NativePrivateReply.prepare(tx,guard,plan.world(),plan.conversation(),plan.source());
                                 if(!plan.equals(actual))throw new IOException("P7_PRIVATE_REPLY_CONTEXT_STALE");
                                 result=writer.commit(db,guard,plan);

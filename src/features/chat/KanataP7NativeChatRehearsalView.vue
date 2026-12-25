@@ -76,7 +76,7 @@ const latestUserSource = computed(() => {
 })
 const canSyntheticReply = computed(() => unlocked.value && !busy.value && !uncertain.value
   && conversationKind.value==='private' && Boolean(world.value && conversation.value && latestUserSource.value))
-const canGroupReply = computed(() => freshLimited.value && unlocked.value && !busy.value && !uncertain.value
+const canGroupReply = computed(() => (freshLimited.value||freshRestoredLimited.value) && unlocked.value && !busy.value && !uncertain.value
   && conversationKind.value==='group' && Boolean(world.value && conversation.value && latestUserSource.value))
 
 function clearData() {
@@ -774,10 +774,10 @@ onBeforeUnmount(() => {
         </ol>
         <label>消息 <textarea v-model="draft" data-test="p7-native-draft" maxlength="4000" :disabled="busy || uncertain" /></label>
         <button data-test="p7-native-save" :disabled="!canSave" @click="save">保存消息</button>
-        <p v-if="conversationKind==='group'" data-test="p7-native-group-reply-note">群聊多角色回复仅首次建库离线验收可用。</p>
+        <p v-if="conversationKind==='group'" data-test="p7-native-group-reply-note">群聊多角色回复仅首次建库及原生恢复后离线验收可用。</p>
         <button v-if="conversationKind==='private'" data-test="p7-native-synthetic-reply" :disabled="!canSyntheticReply" @click="syntheticReply">单角色合成回复（验收）</button>
         <button v-if="conversationKind==='private'" data-test="p7-native-full-reply" :disabled="!canSyntheticReply" @click="fullReply(false)">完整上下文离线回复（验收）</button>
-        <button v-if="conversationKind==='group' && freshLimited" data-test="p7-native-group-full-reply" :disabled="!canGroupReply" @click="fullReply(true)">群聊完整上下文离线回复（验收）</button>
+        <button v-if="conversationKind==='group' && (freshLimited || freshRestoredLimited)" data-test="p7-native-group-full-reply" :disabled="!canGroupReply" @click="fullReply(true)">群聊完整上下文离线回复（验收）</button>
         <button v-if="uncertain" :disabled="busy" @click="chooseConversation(conversation)">核对记录</button>
         <button v-if="uncertain && reviewed && uncertainScope?.worldId === world && uncertainScope?.conversationId === conversation"
           :disabled="busy" @click="acknowledgeReview">确认已核对，不重发上一条</button>

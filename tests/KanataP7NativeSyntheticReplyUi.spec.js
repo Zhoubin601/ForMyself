@@ -79,9 +79,10 @@ describe('native fixed synthetic reply UI', () => {
     try {
       await openConversation(view)
       expect(view.get(button('messages')).text()).toContain('source only')
-      expect(view.get(button('group-reply-note')).text()).toContain('多角色回复仍待验收')
+      expect(view.get(button('group-reply-note')).text()).toContain('首次建库及原生恢复后离线验收可用')
       expect(view.find(button('synthetic-reply')).exists()).toBe(false)
       expect(view.find(button('full-reply')).exists()).toBe(false)
+      expect(view.find(button('group-full-reply')).exists()).toBe(false)
       expect(calls('inspectConversationKind')).toEqual([{type:'inspectConversationKind',...scope}])
       expect(calls('prepareSyntheticReply')).toHaveLength(0)
     }finally{view.unmount()}
@@ -214,5 +215,51 @@ it('full reply with wrong readback content remains uncertain even after selectin
     expect(view.text()).not.toContain('已核实上一条消息保存成功')
     expect(view.get(button('full-reply')).attributes('disabled')).toBeDefined()
     expect(calls('commitFullReply')).toHaveLength(1)
+  }finally{view.unmount();vi.unstubAllGlobals()}
+})
+
+it('restored group uses ordered offline role tickets and usage without private controls',async()=>{
+  const {webcrypto}=await import('node:crypto')
+  vi.stubGlobal('crypto',webcrypto)
+  const external=vi.fn(async()=>{throw Error('external network forbidden')})
+  vi.stubGlobal('fetch',external)
+  mocked.chat.probe.mockResolvedValue({state:'REHEARSAL_REPEAT_RESTORED_READY'})
+  let index=0,pending
+  const rows=[],seen=[]
+  mocked.chat.execute.mockImplementation(async({command})=>{
+    switch(command.type){
+      case 'listWorlds':return {state:'OK',data:{entries:[{id:'w',title:'world'}]}}
+      case 'listConversations':return {state:'OK',data:{worldId:'w',entries:[{id:'c',title:'chat'}]}}
+      case 'inspectConversationKind':return {state:'OK',data:{...scope,kind:'group'}}
+      case 'readConversation':return {state:'OK',data:{...scope,messages:[...rows].reverse().concat(messages)}}
+      case 'prepareGroupReply':
+        seen.push('prepare'+index)
+        return {state:'OK',data:{...scope,sourceId:'source',ticket,index,count:2,speakerId:'actor'+index,messages:[{role:'system',content:'Synthetic context'},{role:'user',content:'Synthetic source'}]}}
+      case 'recordGroupReplyAttempt':{
+        const attempt=JSON.parse(command.attemptJson);seen.push(attempt.status+index)
+        if(attempt.status==='pending')pending=attempt.id
+        else{expect(attempt.id).toBe(pending);expect(attempt.usage).toEqual({promptTokens:12,completionTokens:4,cacheHitTokens:null})}
+        return {state:'OK',data:{...scope,attemptId:attempt.id,status:attempt.status}}
+      }
+      case 'commitGroupReply':{
+        seen.push('commit'+index)
+        const row={id:'role-reply-'+index,role:'assistant',text:command.responseContent}
+        rows.push(row)
+        const data={...scope,sourceId:'source',speakerId:'actor'+index,messageId:row.id,remaining:1-index}
+        index++
+        return {state:'OK',data}
+      }
+      default:throw Error('unexpected command '+command.type)
+    }
+  })
+  const view=mount(NativeView)
+  try{
+    await openConversation(view)
+    expect(view.find(button('synthetic-reply')).exists()).toBe(false)
+    expect(view.find(button('full-reply')).exists()).toBe(false)
+    await view.get(button('group-full-reply')).trigger('click');await flushPromises()
+    expect(seen).toEqual(['prepare0','pending0','succeeded0','commit0','prepare1','pending1','succeeded1','commit1'])
+    expect(view.text()).toContain('群聊离线模型回复及用量已保存并读回')
+    expect(external).not.toHaveBeenCalled()
   }finally{view.unmount();vi.unstubAllGlobals()}
 })

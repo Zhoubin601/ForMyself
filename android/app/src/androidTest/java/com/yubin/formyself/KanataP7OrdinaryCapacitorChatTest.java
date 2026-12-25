@@ -1447,6 +1447,85 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryBatchReply2",replies.get(1));marker.putString("ordinaryBatchDb",hash);instr.sendStatus(0,marker);
     }
 
+    @Test public void ordinaryRepeatGroupProviderAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        String master="target".equals(args.getString("p7FreshRotationDirection"))?"原生改密🙂-fixture-only":"Synthetic-P7-ordinary-stage-4681";
+        boolean cold="true".equals(args.getString("p7RestoredGroupCold"));
+        var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_REPEAT_RESTORE_FINALIZED_VETO",before.reasonCode);assertEquals(args.getString("p7RepeatRestoreHead"),before.headRecord.recordDigest);
+        var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String oldHash=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7DirectoryPriorDb"),oldHash);
+        String world=args.getString("p7RestoredGroupWorld"),group=args.getString("p7RestoredGroupConversation");
+        String source=args.getString("p7RestoredGroupSource");java.util.List<String> replies=java.util.List.of(args.getString("p7RestoredGroupReply1"),args.getString("p7RestoredGroupReply2"));
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            String text=null;
+            if(!cold){
+                var admission=adopt(ui,master);assertTrue(admission.getBoolean("ok"));var lease=admission.getJSONObject("value");
+                var cards=command(ui,lease,new JSONObject().put("type","listCards")).getJSONObject("value").getJSONObject("data").getJSONArray("entries");
+                assertTrue(cards.length()>=2);
+                var created=command(ui,lease,new JSONObject().put("type","createWorld").put("title","恢复群聊专项世界")).getJSONObject("value").getJSONObject("data");
+                world=created.getString("worldId");
+                for(int i=0;i<2;i++){
+                    var card=cards.getJSONObject(i);
+                    assertTrue(command(ui,lease,new JSONObject().put("type","attachCard").put("worldId",world).put("cardId",card.getString("id"))
+                            .put("versionId",card.getString("versionId"))).getBoolean("ok"));
+                }
+                var actors=command(ui,lease,new JSONObject().put("type","listActors").put("worldId",world)).getJSONObject("value").getJSONObject("data").getJSONArray("entries");
+                assertEquals(2,actors.length());
+                var groupReceipt=command(ui,lease,new JSONObject().put("type","createGroup").put("worldId",world).put("title","恢复组会话")
+                        .put("actorIds",actors.getJSONObject(0).getString("id")+","+actors.getJSONObject(1).getString("id"))).getJSONObject("value").getJSONObject("data");
+                group=groupReceipt.getString("conversationId");
+                text="@"+actors.getJSONObject(0).getString("title")+" @"+actors.getJSONObject(1).getString("title")+" 恢复群聊模型用量专项";
+                launch(ui,"revoke",new JSONObject());assertTrue(result(ui).getBoolean("ok"));
+            }
+            clickControl(ui,"p7-native-chat-unlock");enterDialog(master);choose(ui,"p7-native-world",world);choose(ui,"p7-native-conversation",group);
+            String replyRows=uiRowsWith("完整上下文离线模型回复");
+            if(!cold){
+                waitDom(ui,control("p7-native-draft")+"&&!"+control("p7-native-draft")+".disabled");
+                eval(ui,"(function(){let el="+control("p7-native-draft")+";el.value="+JSONObject.quote(text)+";el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                clickControl(ui,"p7-native-save");String sourceRows=uiRowsWith(text);
+                waitDom(ui,sourceRows+".length===1&&"+control("p7-native-group-full-reply")+"&&!"+control("p7-native-group-full-reply")+".disabled");
+                source=uiRowId(ui,sourceRows+"[0]");clickControl(ui,"p7-native-group-full-reply");
+                waitDom(ui,replyRows+".length===2&&"+control("p7-native-group-full-reply")+".disabled");
+                replies=java.util.List.of(uiRowId(ui,replyRows+"[0]"),uiRowId(ui,replyRows+"[1]"));
+            }else{
+                waitDom(ui,replyRows+".length===2");assertEquals(replies.get(0),uiRowId(ui,replyRows+"[0]"));assertEquals(replies.get(1),uiRowId(ui,replyRows+"[1]"));
+            }
+            clickControl(ui,"p7-native-chat-lock");waitDom(ui,"!"+control("p7-native-messages"));
+        }
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] password=master.toCharArray();final String w=world,g=group,src=source;final var ids=replies;
+        try(var session=KanataDurableTxControl.openPortableBackupRehearsal(context,assets,before,password,se,we,()->true)){
+            assertNotNull(session);
+            session.backup((db,guard)->{
+                var catalog=new JSONObject(new String(context.getAssets().open("kanata-sqlite-catalog.json").readAllBytes(),StandardCharsets.UTF_8));
+                var tx=KanataP7NativeTurnSqlTransaction.observe(db,catalog);var origin=tx.one(KanataP7NativeTurnWrite.Statement.REPLY_SOURCE,w,g,src);
+                assertNotNull(origin);var actors=new java.util.HashSet<String>();
+                for(String id:ids){var row=tx.one(KanataP7NativeTurnWrite.Statement.REPLY_SOURCE,w,g,id);assertNotNull(row);
+                    assertEquals(src,row.get("reply_to_message_id"));assertEquals(origin.get("turn_id"),row.get("turn_id"));
+                    assertEquals(origin.get("revision"),row.get("reply_to_revision"));assertEquals("完整上下文离线模型回复",row.get("content"));
+                    assertTrue(actors.add((String)row.get("sender_id")));
+                    try(var usage=db.rawQuery("SELECT status,prompt_tokens,completion_tokens FROM usage_events WHERE world_id=? AND conversation_id=? AND turn_id=? AND instance_id=?",
+                            new Object[]{w,g,origin.get("turn_id"),row.get("sender_id")})){
+                        assertTrue(usage.moveToFirst());assertEquals("succeeded",usage.getString(0));assertEquals(12,usage.getLong(1));assertEquals(4,usage.getLong(2));assertFalse(usage.moveToNext());
+                    }guard.check();
+                }return Boolean.TRUE;
+            });
+        }finally{java.util.Arrays.fill(password,'\0');}
+        String hash=KanataDurableTxControl.sha256FileHex(file);if(cold)assertEquals(oldHash,hash);else assertNotEquals(oldHash,hash);
+        assertEquals(before.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
+        var marker=new android.os.Bundle();marker.putString("ordinaryRestoredGroupPid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryRestoredGroupWorld",world);marker.putString("ordinaryRestoredGroupConversation",group);
+        marker.putString("ordinaryRestoredGroupSource",source);marker.putString("ordinaryRestoredGroupReply1",replies.get(0));marker.putString("ordinaryRestoredGroupReply2",replies.get(1));marker.putString("ordinaryRestoredGroupDb",hash);instr.sendStatus(0,marker);
+    }
+
     private static final String UI_REPLY_SOURCE = "应用界面合成回复专项来源";
 
     private static String uiRowsWith(String text) {

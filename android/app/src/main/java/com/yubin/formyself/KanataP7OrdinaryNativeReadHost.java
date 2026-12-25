@@ -177,7 +177,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                     if(KanataP7NativeChatCommand.isDirectoryMutation(request)&&(replyPlan!=null||fullReply!=null))
                         throw new IllegalStateException("P7_DIRECTORY_REPLY_PENDING");
                     if(KanataP7NativeChatCommand.isGroupReply(request)){
-                        if(!commandMode||freshSession==null||freshRestoredSession!=null)throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");
+                        if(!commandMode||(freshSession==null)==(freshRestoredSession==null))throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");
                         value=executeGroupReply(request);
                     }else if (commandMode && (freshRestoredSession!=null || freshSession != null)) {
                         // Same signed offline provider ceremony, authenticated against
@@ -302,17 +302,18 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     // Separate group ceremony. The renderer receives only the next role prompt
     // and opaque one-use ticket; selected members and prefix stay on this worker.
     private Map<String,Object> executeGroupReply(KanataP7NativeChatCommand.Request request)throws Exception{
-        if(!workerCurrent()||freshSession==null||replyPlan!=null||fullReply!=null)throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");
+        if(!workerCurrent()||(freshSession==null)==(freshRestoredSession==null)||replyPlan!=null||fullReply!=null)throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");
+        var groupSession=replySession();
         if(request.kind()==KanataP7NativeChatCommand.Kind.PREPARE_GROUP_REPLY){
             if(groupPrepared!=null||replyTicket!=null||pendingProvider!=null)throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");
             if(groupSelected==null){
-                var plan=KanataP7NativeReplyContextRehearsal.readGroupPlan(context,testAssets,freshSession,request.worldId(),request.conversationId(),request.text());
+                var plan=KanataP7NativeReplyContextRehearsal.readGroupPlan(context,testAssets,groupSession,request.worldId(),request.conversationId(),request.text());
                 groupSelected=new KanataP7NativeReplyContextRehearsal.GroupFixtureWrite(request.worldId(),request.conversationId(),request.text(),plan);
                 groupPrefix.clear();
             }
             if(!groupSelected.world().equals(request.worldId())||!groupSelected.conversation().equals(request.conversationId())
                     ||!groupSelected.source().equals(request.text())||groupPrefix.size()>=groupSelected.expected().speakers().size())throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");
-            groupPrepared=KanataP7NativeReplyContextRehearsal.prepareGroupRole(context,testAssets,freshSession,
+            groupPrepared=KanataP7NativeReplyContextRehearsal.prepareGroupRole(context,testAssets,groupSession,
                     new KanataP7NativeReplyContextRehearsal.GroupRoleRequest(groupSelected,java.util.List.copyOf(groupPrefix)));
             if(!workerCurrent())throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");
             replyTicket=java.util.UUID.randomUUID().toString();
@@ -328,11 +329,11 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
             var attempt=KanataP7NativeProviderAttempt.parse(request.payload());
             if("pending".equals(attempt.status())){
                 if(pendingProvider!=null||providerAttempts>=2||(lastProvider!=null&&!"failed".equals(lastProvider.status())))throw new IllegalStateException("P7_GROUP_USAGE_REFUSED");
-                freshSession.recordGroupRoleUsage(new KanataP7NativeReplyContextRehearsal.GroupRoleWrite(groupPrepared,null,null,attempt));
+                recordGroupRoleUsage(new KanataP7NativeReplyContextRehearsal.GroupRoleWrite(groupPrepared,null,null,attempt));
                 pendingProvider=attempt;providerAttempts++;
             }else{
                 if(pendingProvider==null||!pendingProvider.sameRequest(attempt))throw new IllegalStateException("P7_GROUP_USAGE_REFUSED");
-                freshSession.recordGroupRoleUsage(new KanataP7NativeReplyContextRehearsal.GroupRoleWrite(groupPrepared,null,pendingProvider,attempt));
+                recordGroupRoleUsage(new KanataP7NativeReplyContextRehearsal.GroupRoleWrite(groupPrepared,null,pendingProvider,attempt));
                 pendingProvider=null;lastProvider=attempt;
             }
             if(!workerCurrent())throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");
@@ -342,13 +343,20 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
         if(request.kind()!=KanataP7NativeChatCommand.Kind.COMMIT_GROUP_REPLY||pendingProvider!=null||lastProvider==null||!"succeeded".equals(lastProvider.status()))
             throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");
         var prepared=groupPrepared;groupPrepared=null;replyTicket=null;replyDeadline=0;lastProvider=null;providerAttempts=0;
-        var receipt=freshSession.commitGroupRole(new KanataP7NativeReplyContextRehearsal.GroupRoleWrite(prepared,request.payload()));
+        var write=new KanataP7NativeReplyContextRehearsal.GroupRoleWrite(prepared,request.payload());
+        var receipt=freshRestoredSession!=null?(KanataP7NativeReplyContextRehearsal.GroupRoleReceipt)freshRestoredSession.executeGroupRoleRehearsal(testAssets,write):freshSession.commitGroupRole(write);
         if(!workerCurrent()||!prepared.speaker().equals(receipt.speaker())||groupPrefix.contains(receipt.messageId()))throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");
         groupPrefix.add(receipt.messageId());int remaining=groupSelected.expected().speakers().size()-groupPrefix.size();
         var data=Map.of("worldId",groupSelected.world(),"conversationId",groupSelected.conversation(),"sourceId",groupSelected.source(),
                 "speakerId",receipt.speaker(),"messageId",receipt.messageId(),"remaining",remaining);
         if(remaining==0){groupSelected=null;groupPrefix.clear();}
         return Map.of("state","OK","data",data);
+    }
+
+    private void recordGroupRoleUsage(KanataP7NativeReplyContextRehearsal.GroupRoleWrite write)throws Exception{
+        if(freshRestoredSession!=null){
+            if(!Boolean.TRUE.equals(freshRestoredSession.executeGroupRoleRehearsal(testAssets,write)))throw new IllegalStateException("P7_GROUP_USAGE_REFUSED");
+        }else freshSession.recordGroupRoleUsage(write);
     }
 
     /** Renderer-shaped entry for disposable Android rehearsal. The dialog owns
