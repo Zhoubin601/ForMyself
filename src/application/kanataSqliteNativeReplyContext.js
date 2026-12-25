@@ -2,6 +2,7 @@
 // key, or caller SQL; the native worker independently fences every operation.
 import { commitKanataSqlitePreparedReply } from './kanataSqliteReplyCommit.js'
 import { commitKanataSqliteGroupFixtureBatch } from './kanataSqliteGroupReplyBatch.js'
+import { readKanataSqliteGroupRoleContext } from './kanataSqliteGroupRoleContext.js'
 import { readKanataSqliteGroupReplyPlan } from './kanataSqliteGroupReplyPlan.js'
 import { readKanataSqliteReplyContext } from './kanataSqliteReplyContext.js'
 import { createKanataMessageRepository } from '../features/chat/storage/sqlite/kanataMessageRepository.js'
@@ -19,10 +20,12 @@ async function run(verifyFixture, fixtureContent) {
   const scope = call('scope')
   const current = () => call('current')
   const groupCommit = scope.mode === 'group-commit-fixture'
-  const committing = scope.mode === 'commit' || scope.mode === 'commit-ui' || groupCommit
+  const groupRoleCommit = scope.mode === 'group-role-commit'
+  const committing = scope.mode === 'commit' || scope.mode === 'commit-ui' || groupCommit || groupRoleCommit
   const ui = scope.mode === 'prepare-ui' || scope.mode === 'commit-ui'
   const groupPlan = scope.mode === 'group-plan'
-  if (!ui && !groupPlan && !groupCommit && typeof verifyFixture !== 'function') throw Object.assign(new Error('P7_REPLY_CONTEXT_MODE_DENIED'), { code:'P7_REPLY_CONTEXT_MODE_DENIED' })
+  const groupRole = scope.mode === 'group-role-prepare' || groupRoleCommit
+  if (!ui && !groupPlan && !groupCommit && !groupRole && typeof verifyFixture !== 'function') throw Object.assign(new Error('P7_REPLY_CONTEXT_MODE_DENIED'), { code:'P7_REPLY_CONTEXT_MODE_DENIED' })
   const operation = {
     async transaction(action) {
       current()
@@ -40,6 +43,29 @@ async function run(verifyFixture, fixtureContent) {
   const tools = { id: () => { throw new Error('P7_REPLY_CONTEXT_ID_DENIED') }, clock: () => 0 }
   const messages = createKanataMessageRepository(operation, tools)
   const domains = createKanataSqliteDomains(operation, tools)
+  if (groupRole) {
+    const readRole=()=>readKanataSqliteGroupRoleContext({
+      scope: {worldId:scope.worldId,conversationId:scope.conversationId},
+      source:{id:scope.sourceId,revision:scope.sourceRevision},conversationRevision:scope.conversationRevision,
+      messages,domains,assertOwner:current,plan:scope.groupPlan,prefix:scope.groupPrefix,
+    })
+    const {instanceId,context}=await readRole()
+    current()
+    if(groupRoleCommit){
+      if(context.fingerprint!==scope.expectedFingerprint||typeof scope.responseContent!=='string'||!scope.responseContent.trim()||scope.responseContent.length>4000)throw Error('P7_GROUP_ROLE_STALE')
+      const saved=await commitKanataSqlitePreparedReply({
+        scope:{worldId:scope.worldId,conversationId:scope.conversationId},
+        source:{id:scope.sourceId,revision:scope.sourceRevision,turnId:scope.groupPlan.turnId},
+        conversationRevision:scope.conversationRevision,instanceId,expectedFingerprint:scope.expectedFingerprint,
+        readCurrent:async()=>{const role=await readRole();if(role.instanceId!==instanceId)throw Error('P7_GROUP_ROLE_STALE');return role.context},
+        messages,responseContent:scope.responseContent,bubbleLimit:1,clock:()=>scope.replyCreatedAt,id:()=>scope.replySeed,assertOwner:current,
+      })
+      if(saved.sourceId!==scope.sourceId||saved.messageIds.length!==1||saved.messageIds[0]!=='message-batch-'+scope.replySeed+'-0')throw Error('P7_GROUP_ROLE_RECEIPT_REFUSED')
+      current()
+      call('finishGroupRoleCommit',{speakerId:instanceId,fingerprint:context.fingerprint,messageId:saved.messageIds[0],normalizedContent:splitKanataBubbles(scope.responseContent,context.prompt.mode,1)[0]})
+    }else call('finishGroupRole', {speakerId:instanceId,fingerprint:context.fingerprint,messages:context.prompt.messages})
+    return
+  }
   if (groupCommit) {
     const batch = await commitKanataSqliteGroupFixtureBatch({
       scope: { worldId: scope.worldId, conversationId: scope.conversationId },

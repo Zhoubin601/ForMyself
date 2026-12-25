@@ -3,7 +3,7 @@
 // owns the entire SQLite write transaction and rolls it back on any failure.
 // This is NOT a provider or renderer grant; never reselect after partial work.
 import { readKanataSqliteGroupReplyPlan } from './kanataSqliteGroupReplyPlan.js'
-import { readKanataSqliteReplyContext } from './kanataSqliteReplyContext.js'
+import { readKanataSqliteGroupRoleContext } from './kanataSqliteGroupRoleContext.js'
 import { commitKanataSqlitePreparedReply } from './kanataSqliteReplyCommit.js'
 /** @typedef {Parameters<typeof readKanataSqliteGroupReplyPlan>[0]} PlanInput */
 /** @param {PlanInput & {expectedFingerprint:string, seed:string, clock:()=>number}} input */
@@ -16,7 +16,7 @@ export async function commitKanataSqliteGroupFixtureBatch(input) {
   const replies=[]
   for(const [index,instanceId] of plan.speakers.entries()){
     assertOwner()
-    const readCurrent=()=>readKanataSqliteReplyContext({scope,source,conversationRevision,instanceId,messages,domains,lifeReaders:{},assertOwner})
+    const readCurrent=async()=>{const role=await readKanataSqliteGroupRoleContext({...input,plan,prefix:replies});if(role.instanceId!==instanceId)throw Error('P7_GROUP_BATCH_PREFIX_CHANGED');return role.context}
     const context=await readCurrent()
     // No hidden prior or substituted speaker may enter the batch. Each role
     // sees the committed prefix, including preceding role replies if permitted.

@@ -73,12 +73,12 @@ test('read-only group turn uses existing speaker selector and per-speaker contex
             return ok(db.prepare(entry.sql).all(...req.args))
           }
           if(req.op==='execute'){
-            assert.equal(pinned.mode,'group-commit-fixture')
+            assert.ok(['group-commit-fixture','group-role-commit'].includes(pinned.mode))
             const entry=catalog.statements[req.id]
             assert.ok(entry&&entry.phase==='business'&&(entry.mode==='write'||entry.mode==='ddl')&&entry.arity===req.args.length)
             return ok({affectedRows:Number(db.prepare(entry.sql).run(...req.args).changes)})
           }
-          if(req.op==='finishGroupPlan'||req.op==='finishGroupBatch'||req.op==='fail'){
+          if(req.op==='finishGroupPlan'||req.op==='finishGroupBatch'||req.op==='finishGroupRole'||req.op==='finishGroupRoleCommit'||req.op==='fail'){
             clearTimeout(timer);resolve({req,queries});return ok(null)
           }
           throw Error('unexpected native operation '+req.op)
@@ -104,6 +104,27 @@ test('read-only group turn uses existing speaker selector and per-speaker contex
   await assert.rejects(readKanataSqliteGroupReplyPlan({...input,scope:{...scope,worldId:fixture.worlds.find(w=>w.id!==group.worldId).id}}))
   let cut=0;await assert.rejects(readKanataSqliteGroupReplyPlan({...input,assertOwner:()=>{if(++cut===6)throw Error('owner revoked')}}),/owner revoked/)
   assert.ok(checks>20)
+  assert.deepEqual(db.prepare('SELECT * FROM messages ORDER BY id').all(),before)
+  // Exercise independently authorized per-role read/commit. Retain only native
+  // plan + completed prefix; reject changed source, forged prefix and stale
+  // role fingerprint before a write. Provider strings stand for test outputs.
+  const groupRole={...nativeScope,mode:'group-role-prepare',groupPlan:plan,groupPrefix:[]}
+  const r1=await runAsset(groupRole);assert.equal(r1.req.op,'finishGroupRole')
+  assert.equal(r1.req.speakerId,plan.speakers[0])
+  assert.ok(r1.req.messages.some(m=>m.role==='user'&&m.content.includes('请发言')))
+  const roleCommit={...groupRole,mode:'group-role-commit',expectedFingerprint:r1.req.fingerprint,replySeed:'role-1',replyCreatedAt:900001,responseContent:'第一角色独立回复'}
+  db.exec('BEGIN IMMEDIATE')
+  const first=await runAsset(roleCommit);assert.equal(first.req.op,'finishGroupRoleCommit')
+  const prefix=[{speakerId:first.req.speakerId,messageId:first.req.messageId}]
+  const second=await runAsset({...groupRole,groupPrefix:prefix});assert.equal(second.req.op,'finishGroupRole')
+  assert.equal(second.req.speakerId,plan.speakers[1]);assert.notEqual(second.req.fingerprint,r1.req.fingerprint)
+  assert.ok(second.req.messages.some(m=>m.role==='user'&&m.content.includes('第一角色独立回复')))
+  assert.equal((await runAsset({...groupRole,groupPrefix:[{...prefix[0],speakerId:plan.speakers[1]}]})).req.op,'fail')
+  assert.equal((await runAsset(groupRole)).req.op,'fail')
+  assert.equal((await runAsset({...roleCommit,groupPrefix:prefix,replySeed:'role-2'})).req.op,'fail')
+  const secondSave=await runAsset({...roleCommit,groupPrefix:prefix,expectedFingerprint:second.req.fingerprint,replySeed:'role-2',responseContent:'第二角色独立回复'})
+  assert.equal(secondSave.req.op,'finishGroupRoleCommit');assert.equal(secondSave.req.speakerId,plan.speakers[1])
+  db.exec('ROLLBACK')
   assert.deepEqual(db.prepare('SELECT * FROM messages ORDER BY id').all(),before)
   // The real canonical repository inserts one reply per selected actor,
   // re-reading live context after the first reply. All are in the outer

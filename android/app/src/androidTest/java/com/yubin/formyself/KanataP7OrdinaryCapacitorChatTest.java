@@ -1349,6 +1349,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
         String world=args.getString("p7GroupWorld"),group=args.getString("p7GroupConversation");
         boolean cold="true".equals(args.getString("p7GroupBatchCold"));
+        boolean roleMode="true".equals(args.getString("p7GroupRoleMode"));
         var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
         var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
         String oldHash=KanataDurableTxControl.sha256FileHex(file);
@@ -1370,8 +1371,20 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 source=receipt.getJSONObject("data").getString("messageId");
                 var plan=KanataP7NativeReplyContextRehearsal.readGroupPlan(context,assets,session,world,group,source);
                 assertEquals(java.util.List.of(actors.getJSONObject(0).getString("id"),actors.getJSONObject(1).getString("id")),plan.speakers());
-                var batch=session.commitGroupFixture(new KanataP7NativeReplyContextRehearsal.GroupFixtureWrite(world,group,source,plan));
-                replies=batch.replies();assertEquals(2,replies.size());
+                var selected=new KanataP7NativeReplyContextRehearsal.GroupFixtureWrite(world,group,source,plan);
+                if(roleMode){
+                    var prefix=new java.util.ArrayList<String>();
+                    for(int i=0;i<2;i++){
+                        var prepared=KanataP7NativeReplyContextRehearsal.prepareGroupRole(context,assets,session,
+                                new KanataP7NativeReplyContextRehearsal.GroupRoleRequest(selected,java.util.List.copyOf(prefix)));
+                        assertEquals(plan.speakers().get(i),prepared.speaker());
+                        if(i==1)assertTrue(prepared.messages().stream().anyMatch(m->m.get("content").contains("群聊原生专项合成回复 1")));
+                        var result=session.commitGroupRole(new KanataP7NativeReplyContextRehearsal.GroupRoleWrite(prepared,"群聊原生专项合成回复 "+(i+1)));
+                        assertEquals(prepared.speaker(),result.speaker());prefix.add(result.messageId());
+                    }
+                    replies=java.util.List.copyOf(prefix);
+                }else replies=session.commitGroupFixture(selected).replies();
+                assertEquals(2,replies.size());
             }else{
                 source=args.getString("p7GroupBatchSource");replies=java.util.List.of(args.getString("p7GroupBatchReply1"),args.getString("p7GroupBatchReply2"));
             }
