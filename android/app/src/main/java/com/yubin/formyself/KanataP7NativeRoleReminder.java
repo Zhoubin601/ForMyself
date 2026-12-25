@@ -26,8 +26,17 @@ final class KanataP7NativeRoleReminder {
         @Override public String toString(){return "P7ReminderPlan[redacted]";}
     }
     record Admission(String status,Plan plan){}
-    record Write(Plan plan,KanataP7NativeProviderAttempt.Attempt before,KanataP7NativeProviderAttempt.Attempt attempt,java.util.function.BooleanSupplier current){
+    // The durable writer accepts only these closed, typed life operations.
+    // No renderer-controlled SQL or arbitrary transaction callback.
+    sealed interface ScopedWrite permits Write, KanataP7NativeWeightInsight.Write{
+        java.util.function.BooleanSupplier current();
+        void record(android.content.Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception;
+    }
+    record Write(Plan plan,KanataP7NativeProviderAttempt.Attempt before,KanataP7NativeProviderAttempt.Attempt attempt,java.util.function.BooleanSupplier current) implements ScopedWrite{
         Write{if(plan==null||attempt==null||current==null)throw refused();}
+        @Override public void record(android.content.Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception{
+            recordPinned(db,catalog,guard,plan,before,attempt);
+        }
         @Override public String toString(){return "P7ReminderWrite[redacted]";}
     }
     static Admission prepare(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,String module)throws Exception{

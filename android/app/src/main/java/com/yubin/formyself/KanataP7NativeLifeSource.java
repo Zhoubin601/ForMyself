@@ -45,8 +45,20 @@ final class KanataP7NativeLifeSource {
     // Only read the typed CE source once the same pinned SQLite grant is ready.
     // This is the signed ordinary rehearsal boundary, not an ordinary release gate.
     static WeightAdmission readWeight(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception{
+        return readWeightChecked(context,db,catalog,guard,false);
+    }
+    /** Only the typed native provider pending transaction reaches this path.
+     * The caller must keep the exact existing durable write/session guard. */
+    static WeightAdmission readWeightForCommit(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception{
+        return readWeightChecked(context,db,catalog,guard,true);
+    }
+    private static KanataP7NativeLifeBindingQuery.Scope scope(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,boolean committing)throws Exception{
+        return committing?KanataP7NativeLifeBindingQuery.readScopeForCommit(db,catalog,"weight",guard):
+            KanataP7NativeLifeBindingQuery.readScope(db,catalog,"weight");
+    }
+    private static WeightAdmission readWeightChecked(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,boolean committing)throws Exception{
         guard.check();
-        var scope=KanataP7NativeLifeBindingQuery.readScope(db,catalog,"weight");
+        var scope=scope(db,catalog,guard,committing);
         guard.check();
         if(!"ready".equals(scope.status())||!scope.read())return new WeightAdmission(scope.status(),scope,null);
         try{
@@ -56,7 +68,7 @@ final class KanataP7NativeLifeSource {
             String raw=KanataP7NativeInstallationUsage.readPinnedWeightXml(new File(data.getCanonicalFile(),"shared_prefs"));
             var projection=projectWeight(raw);
             guard.check();
-            if(!scope.equals(KanataP7NativeLifeBindingQuery.readScope(db,catalog,"weight")))throw refused();
+            if(!scope.equals(scope(db,catalog,guard,committing)))throw refused();
             guard.check();
             return new WeightAdmission("ready",scope,projection);
         }catch(Exception|LinkageError invalid){

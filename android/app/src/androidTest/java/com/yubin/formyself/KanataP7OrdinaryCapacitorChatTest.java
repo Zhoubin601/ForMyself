@@ -1932,7 +1932,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryIsolationExact","true");instr.sendStatus(0,marker);
     }
 
-    private record RoleReminderProof(String digest,long usageCount,String attempt,String turn) {}
+    private record RoleReminderProof(String digest,long usageCount,String attempt,String turn,String weightDigest,int weightCount) {}
     private static RoleReminderProof roleReminderProof(android.content.Context context,android.content.Context assets,
             String expectedWorld)throws Exception{
         KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
@@ -1995,7 +1995,30 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                         assertEquals("life",row.getString(11));assertFalse(row.moveToNext());
                     }
                 }
-                guard.check();return new RoleReminderProof(digest,count,id,turn);
+                // The two weight turns must be uniquely scoped: one actual
+                // offline transport (17/5) and one stale-final synthetic
+                // receipt (19/7) retained without showing a result.
+                var weightAttempts=new org.json.JSONArray();
+                boolean valid=false,stale=false;
+                try(var row=db.rawQuery("SELECT id,turn_id,world_id,instance_id,conversation_id,status,model,official_provider,prompt_tokens,completion_tokens,cache_hit_tokens,purpose FROM usage_events WHERE turn_id LIKE 'life-weight-%' ORDER BY id",new Object[0])){
+                    while(row.moveToNext()){
+                        assertTrue(weightAttempts.length()<2);
+                        assertTrue(row.getString(0).matches("attempt-[0-9a-f-]{36}"));
+                        assertTrue(row.getString(1).matches("life-weight-[0-9a-f-]{36}"));
+                        assertEquals(expectedWorld,row.getString(2));assertEquals(weight.role().instanceId(),row.getString(3));
+                        assertEquals(weight.conversationId(),row.getString(4));assertEquals("succeeded",row.getString(5));
+                        assertEquals("p7-offline-rehearsal",row.getString(6));assertEquals(0,row.getInt(7));
+                        assertTrue(row.isNull(10));assertEquals("life",row.getString(11));
+                        if(row.getLong(8)==17&&row.getLong(9)==5){assertFalse(valid);valid=true;}
+                        else{assertEquals(19,row.getLong(8));assertEquals(7,row.getLong(9));assertFalse(stale);stale=true;}
+                        // No record or prompt content is stored as a usage event.
+                        weightAttempts.put(new org.json.JSONArray().put(row.getString(0)).put(row.getString(1))
+                            .put(row.getLong(8)).put(row.getLong(9)));
+                    }
+                }
+                assertTrue(weightAttempts.length()==0||weightAttempts.length()==2&&valid&&stale);
+                String weightDigest=KanataDurableTxControl.sha256Hex(weightAttempts.toString().getBytes(StandardCharsets.UTF_8));
+                guard.check();return new RoleReminderProof(digest,count,id,turn,weightDigest,weightAttempts.length());
             });
         }finally{java.util.Arrays.fill(password,'\0');}
     }
@@ -2029,6 +2052,52 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         }finally{java.util.Arrays.fill(password,'\0');}
     }
 
+    private static void assertStaleWeightSourceRefused(android.content.Context context,android.content.Context assets,
+            boolean afterPending,String synthetic)throws Exception{
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        var prefs=context.getSharedPreferences("CapacitorStorage",android.content.Context.MODE_PRIVATE);
+        String key="my_weight_records_data";assertTrue(synthetic.equals(prefs.getString(key,null)));
+        char[] password="Synthetic-P7-ordinary-stage-4681".toCharArray();
+        try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+            assertNotNull(session);
+            var admitted=(KanataP7NativeWeightInsight.Admission)session.backup((db,guard)->{
+                try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                    var catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+                    return KanataP7NativeWeightInsight.prepare(context,db,catalog,guard);
+                }
+            });
+            assertEquals("ready",admitted.status());assertNotNull(admitted.plan());
+            var plan=admitted.plan();assertEquals(14,plan.source().rows().size());
+            var pending=new KanataP7NativeProviderAttempt.Attempt("attempt-"+java.util.UUID.randomUUID(),"p7-offline-rehearsal",false,1L,null,
+                    "json","pending","","",null,12L,0L);
+            if(afterPending)session.recordLifeCallRehearsal(new KanataP7NativeWeightInsight.Write(plan,null,pending,()->true));
+            // Only this test-owned preference is changed. This deliberately
+            // simulates an external source write between native operations.
+            assertTrue(prefs.edit().putString(key,"[]").commit());
+            try{
+                if(!afterPending){
+                    try{session.recordLifeCallRehearsal(new KanataP7NativeWeightInsight.Write(plan,null,pending,()->true));fail("Stale weight source admitted");}
+                    catch(IllegalStateException refused){assertEquals("P7_WEIGHT_INSIGHT_REFUSED",refused.getMessage());}
+                }else{
+                    var terminal=new KanataP7NativeProviderAttempt.Attempt(pending.id(),pending.model(),false,1L,2L,
+                            "json","succeeded","","stop",new KanataP7NativeProviderAttempt.Usage(19L,7L,null),12L,8L);
+                    // Simulated already-issued request: retain exact terminal
+                    // usage after source mutation without permitting display.
+                    session.recordLifeCallRehearsal(new KanataP7NativeWeightInsight.Write(plan,pending,terminal,()->true));
+                    try{session.backup((db,guard)->{
+                        try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                            var catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+                            return KanataP7NativeWeightInsight.finish(context,db,catalog,guard,plan,"STALE-SYNTHETIC-RESULT");
+                        }
+                    });fail("Stale weight response shown");}
+                    catch(IllegalStateException refused){assertEquals("P7_WEIGHT_INSIGHT_REFUSED",refused.getMessage());}
+                }
+            }finally{assertTrue(prefs.edit().putString(key,synthetic).commit());}
+        }finally{java.util.Arrays.fill(password,'\0');}
+    }
+
     private static void selectReminderModule(ActivityScenario<MainActivity> ui,String module)throws Exception{
         String field=control("p7-native-life-module");waitDom(ui,field+"&&!"+field+".disabled");
         eval(ui,"(function(){let e="+field+";e.value="+JSONObject.quote(module)+";e.dispatchEvent(new Event('change',{bubbles:true}));})()");
@@ -2046,20 +2115,32 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         var file=KanataDurableTxControl.generationDbFile(root,head.headRecord.activeGenerationId);
         String beforeHash=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7ReminderPriorDb"),beforeHash);
         var before=roleReminderProof(context,assets,world);
+        var prefs=context.getSharedPreferences("CapacitorStorage",android.content.Context.MODE_PRIVATE);
+        String weightKey="my_weight_records_data",synthetic=syntheticWeightSource();
         if(cold){
+            assertTrue(synthetic.equals(prefs.getString(weightKey,null)));
+            assertEquals(2,before.weightCount());
+            assertEquals(args.getString("p7WeightInsightDigest"),before.weightDigest());
             assertEquals(args.getString("p7ReminderAttempt"),before.attempt());assertEquals(args.getString("p7ReminderTurn"),before.turn());
             assertEquals(args.getString("p7ReminderDigest"),before.digest());
         }else{
-            assertEquals("none",before.attempt());
+            assertEquals("none",before.attempt());assertEquals(0,before.weightCount());
+            assertFalse(prefs.contains(weightKey));
+            assertTrue(prefs.edit().putString(weightKey,synthetic).commit());
             assertStaleRoleReminderRefused(context,assets);
             assertEquals(beforeHash,KanataDurableTxControl.sha256FileHex(file));
+            assertStaleWeightSourceRefused(context,assets,false,synthetic);
+            assertEquals(beforeHash,KanataDurableTxControl.sha256FileHex(file));
+            assertStaleWeightSourceRefused(context,assets,true,synthetic);
         }
+        var prefsFile=new java.io.File(new java.io.File(context.getDataDir(),"shared_prefs"),"CapacitorStorage.xml");
+        String prefsHash=KanataDurableTxControl.sha256FileHex(prefsFile);
         try(var ui=ActivityScenario.launch(MainActivity.class)){
             waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
             clickControl(ui,"p7-native-chat-unlock");enterDialog("Synthetic-P7-ordinary-stage-4681");
-            String el=control("p7-native-life-reminder-result");
+            String el=control("p7-native-life-reminder-result"),insight=control("p7-native-weight-insight-result");
             waitDom(ui,control("p7-native-life-inspect")+"&&!"+control("p7-native-life-inspect")+".disabled");
-            assertEquals("false",eval(ui,"Boolean("+el+")"));
+            assertEquals("false",eval(ui,"Boolean("+el+"||"+insight+")"));
             if(!cold){
                 // Explicitly absent binding must not make a chargeable attempt.
                 selectReminderModule(ui,"savings");
@@ -2069,20 +2150,26 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 clickControl(ui,"p7-native-life-reminder");
                 waitDom(ui,el+"&&"+el+".dataset.status==='succeeded'&&"+el+".dataset.recorded==='true'");
                 assertEquals("true",eval(ui,el+".textContent.includes("+JSONObject.quote("记得今天的记录，不必急于评价自己。")+")"));
+                clickControl(ui,"p7-native-weight-insight");
+                waitDom(ui,insight+"&&"+insight+".dataset.status==='succeeded'&&"+insight+".dataset.recorded==='true'");
+                assertEquals("true",eval(ui,insight+".textContent.includes("+JSONObject.quote("离线体重分析：14 条授权记录，近期记录上升。")+")"));
             }else{
                 selectReminderModule(ui,"weight");clickControl(ui,"p7-native-life-inspect");
                 waitDom(ui,control("p7-native-life-binding")+"&&"+control("p7-native-life-binding")+".dataset.status==='ready'");
                 // Cold restart never automatically replays a model request.
-                assertEquals("false",eval(ui,"Boolean("+el+")"));
+                assertEquals("false",eval(ui,"Boolean("+el+"||"+insight+")"));
             }
             clickControl(ui,"p7-native-usage-inspect");
             String usage=control("p7-native-usage-summary");
-            waitDom(ui,usage+"&&"+usage+".dataset.count==="+JSONObject.quote(String.valueOf(before.usageCount()+(cold?0:1))));
-            clickControl(ui,"p7-native-chat-lock");waitDom(ui,"!"+el+"&&!"+usage);
+            waitDom(ui,usage+"&&"+usage+".dataset.count==="+JSONObject.quote(String.valueOf(before.usageCount()+(cold?0:3))));
+            clickControl(ui,"p7-native-chat-lock");waitDom(ui,"!"+el+"&&!"+insight+"&&!"+usage);
         }
+        assertEquals(prefsHash,KanataDurableTxControl.sha256FileHex(prefsFile));
+        if(cold)assertTrue(prefs.edit().remove(weightKey).commit());
         var after=roleReminderProof(context,assets,world);
+        assertEquals(2,after.weightCount());
         assertEquals(before.digest(),after.digest());
-        assertEquals(before.usageCount()+(cold?0:1),after.usageCount());
+        assertEquals(before.usageCount()+(cold?0:3),after.usageCount());
         assertNotEquals("none",after.attempt());
         String afterHash=KanataDurableTxControl.sha256FileHex(file);
         if(cold){assertEquals(before,after);assertEquals(beforeHash,afterHash);}else assertNotEquals(beforeHash,afterHash);
@@ -2092,6 +2179,10 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryReminderDigest",after.digest());marker.putString("ordinaryReminderAttempt",after.attempt());marker.putString("ordinaryReminderTurn",after.turn());
         marker.putString("ordinaryReminderUsageCount",String.valueOf(after.usageCount()));
         marker.putString("ordinaryReminderStaleRefused",String.valueOf(!cold));marker.putString("ordinaryReminderExact","true");
+        marker.putString("ordinaryWeightInsightDigest",after.weightDigest());
+        marker.putString("ordinaryWeightInsightCount",String.valueOf(after.weightCount()));
+        marker.putString("ordinaryWeightInsightStaleRefused",String.valueOf(!cold));
+        marker.putString("ordinaryWeightInsightActualUi",String.valueOf(!cold));
         instr.sendStatus(0,marker);
     }
 

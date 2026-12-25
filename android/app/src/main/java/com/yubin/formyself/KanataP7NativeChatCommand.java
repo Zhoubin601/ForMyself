@@ -9,7 +9,7 @@ import java.util.Map;
  * This class does not register an entry point or execute SQL.
  */
 final class KanataP7NativeChatCommand {
-    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, COMMIT_FULL_REPLY, PREPARE_GROUP_REPLY, RECORD_GROUP_REPLY_ATTEMPT, COMMIT_GROUP_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD, LIST_CARDS, ATTACH_CARD, LIST_ACTORS, CREATE_GROUP, INSPECT_CONVERSATION_KIND, INSPECT_MESSAGE_REVISION, REVISE_MESSAGE, DELETE_MESSAGE, INSPECT_LIFE_BINDING, INSPECT_USAGE_TOTALS, PREPARE_LIFE_REMINDER, RECORD_LIFE_REMINDER_ATTEMPT, FINISH_LIFE_REMINDER }
+    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, COMMIT_FULL_REPLY, PREPARE_GROUP_REPLY, RECORD_GROUP_REPLY_ATTEMPT, COMMIT_GROUP_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD, LIST_CARDS, ATTACH_CARD, LIST_ACTORS, CREATE_GROUP, INSPECT_CONVERSATION_KIND, INSPECT_MESSAGE_REVISION, REVISE_MESSAGE, DELETE_MESSAGE, INSPECT_LIFE_BINDING, INSPECT_USAGE_TOTALS, PREPARE_LIFE_REMINDER, RECORD_LIFE_REMINDER_ATTEMPT, FINISH_LIFE_REMINDER, PREPARE_WEIGHT_INSIGHT, RECORD_WEIGHT_INSIGHT_ATTEMPT, FINISH_WEIGHT_INSIGHT }
 
     record Request(Kind kind, String worldId, String conversationId, String text, String cursor, String payload, long expectedRevision) {
         Request(Kind kind,String worldId,String conversationId,String text,String cursor,String payload){
@@ -44,6 +44,17 @@ final class KanataP7NativeChatCommand {
             String payload=requireText(input.get(record?"attemptJson":"selection"),record?2048:1);
             if(!record&&!payload.matches("[123]"))throw invalid();
             return new Request(record?Kind.RECORD_LIFE_REMINDER_ATTEMPT:Kind.FINISH_LIFE_REMINDER,null,null,module,ticket,payload);
+        }
+        if("prepareWeightInsight".equals(type)||"recordWeightInsightAttempt".equals(type)||"finishWeightInsight".equals(type)){
+            boolean prepare="prepareWeightInsight".equals(type),record="recordWeightInsightAttempt".equals(type);
+            if(!input.keySet().equals(prepare?java.util.Set.of("type","moduleId"):
+                    java.util.Set.of("type","moduleId","ticket",record?"attemptJson":"responseContent"))||!"weight".equals(input.get("moduleId")))throw invalid();
+            if(prepare)return new Request(Kind.PREPARE_WEIGHT_INSIGHT,null,null,"weight");
+            String ticket=requireText(input.get("ticket"),36);
+            if(!ticket.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))throw invalid();
+            String payload=requireText(input.get(record?"attemptJson":"responseContent"),record?2048:4000);
+            if(payload.indexOf(0)>=0||payload.codePoints().anyMatch(cp->cp>=0xd800&&cp<=0xdfff))throw invalid();
+            return new Request(record?Kind.RECORD_WEIGHT_INSIGHT_ATTEMPT:Kind.FINISH_WEIGHT_INSIGHT,null,null,"weight",ticket,payload);
         }
         if("inspectUsageTotals".equals(type)){
             if(!input.keySet().equals(java.util.Set.of("type")))throw invalid();
@@ -171,6 +182,8 @@ final class KanataP7NativeChatCommand {
     static boolean isMessageRevision(Request r){return r!=null&&(r.kind==Kind.INSPECT_MESSAGE_REVISION
             ||r.kind==Kind.REVISE_MESSAGE||r.kind==Kind.DELETE_MESSAGE);}
     static boolean isLifeReminder(Request r){return r!=null&&(r.kind==Kind.PREPARE_LIFE_REMINDER||r.kind==Kind.RECORD_LIFE_REMINDER_ATTEMPT||r.kind==Kind.FINISH_LIFE_REMINDER);}
+    static boolean isWeightInsight(Request r){return r!=null&&(r.kind==Kind.PREPARE_WEIGHT_INSIGHT||r.kind==Kind.RECORD_WEIGHT_INSIGHT_ATTEMPT||r.kind==Kind.FINISH_WEIGHT_INSIGHT);}
+    static boolean isLifeCall(Request r){return isLifeReminder(r)||isWeightInsight(r);}
     static boolean isGroupReply(Request r){return r!=null&&(r.kind==Kind.PREPARE_GROUP_REPLY||r.kind==Kind.RECORD_GROUP_REPLY_ATTEMPT||r.kind==Kind.COMMIT_GROUP_REPLY);}
     static boolean isDirectoryRename(Request r){return r!=null&&(r.kind==Kind.RENAME_WORLD||r.kind==Kind.RENAME_CONVERSATION);}
     static boolean isDirectoryInspect(Request r){return r!=null&&(r.kind==Kind.INSPECT_WORLD_TITLE||r.kind==Kind.INSPECT_CONVERSATION_TITLE);}

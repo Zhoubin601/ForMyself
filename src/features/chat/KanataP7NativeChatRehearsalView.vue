@@ -7,6 +7,7 @@ import { observeKanataP7NativeChatActivity } from '../../application/kanataP7Nat
 import { createDetailedCompletion } from '../../platform/ai/completion.js'
 import { runKanataP7NativeFullReply, runKanataP7NativeGroupReply } from '../../application/kanataP7NativeFullReply.js'
 import { runKanataP7NativeRoleReminder } from '../../application/kanataP7NativeRoleReminder.js'
+import { runKanataP7NativeWeightInsight } from '../../application/kanataP7NativeWeightInsight.js'
 import { isRoleReminderModule,ROLE_REMINDER_TEMPLATES } from '../../services/kanataRoleReminderTemplates.js'
 
 const bridge = registerPlugin('KanataP7NativeChat')
@@ -63,6 +64,7 @@ const moneyRange=cost=>cost&&cost.count?('¥'+cost.minimumCny.toFixed(6)+' ~ ¥'
 const lifeModule=ref('mood')
 const lifeBinding=shallowRef(null)
 const lifeReminder=shallowRef(null)
+const weightInsight=shallowRef(null)
 const lifeModules=Object.freeze([
   ['home','首页'],['mood','心情'],['weight','体重'],['savings','省钱'],
   ['schedule','日程'],['todo','待办'],['reports','报告']
@@ -130,6 +132,7 @@ function clearData() {
   clearGroupPicker()
   lifeBinding.value=null
   lifeReminder.value=null
+  weightInsight.value=null
   usageRecorded.value=null
   lifeModule.value='mood'
   reviewed.value = false
@@ -777,6 +780,40 @@ async function generateLifeReminder(){
   })
 }
 
+// Explicit foreground rehearsal only: run the real protocol using a local
+// synthetic response derived from the bounded records. Never network or log data.
+const offlineWeightInsightCompletion=createDetailedCompletion(
+  ()=>({endpoint:'https://p7-provider.invalid/v1/chat/completions',apiKey:'synthetic-only',model:'p7-offline-rehearsal'}),
+  async(url,options)=>{
+    if(url!=='https://p7-provider.invalid/v1/chat/completions'||options.signal?.aborted)throw Error('ABORTED')
+    const payload=JSON.parse(options.body)
+    if(payload.max_tokens!==512||payload.stream!==false||!Array.isArray(payload.messages)||payload.messages.length!==2)throw Error('INVALID_MESSAGES')
+    const task=JSON.parse(payload.messages[1].content)
+    const records=task.records
+    if(!Array.isArray(records)||records.length>14||records.some(record=>!Number.isFinite(record.weight)))throw Error('INVALID_MESSAGES')
+    const trend=records.length<2?'记录不足':records[0].weight>records[records.length-1].weight?'近期记录上升':
+      records[0].weight<records[records.length-1].weight?'近期记录下降':'首尾记录相同'
+    const body='离线体重分析：'+records.length+' 条授权记录，'+trend+'。'
+    return new Response(JSON.stringify({choices:[{message:{content:body},finish_reason:'stop'}],usage:{prompt_tokens:17,completion_tokens:5}}),{headers:{'content-type':'application/json'}})
+  }
+)
+async function generateWeightInsight(){
+  if(!freshLimited.value||lifeModule.value!=='weight'||!unlocked.value||busy.value)return
+  weightInsight.value=null;usageRecorded.value=null
+  await perform(async current=>{
+    const controller=new AbortController()
+    providerAbort=controller
+    try{
+      const result=await runKanataP7NativeWeightInsight({execute:nativeSession.execute,complete:offlineWeightInsightCompletion,signal:controller.signal,current})
+      if(!current()||lifeModule.value!=='weight')return
+      weightInsight.value=result
+    }finally{
+      if(providerAbort===controller)providerAbort=undefined
+      controller.abort()
+    }
+  })
+}
+
 async function fullReply(group=false) {
   if(group?!canGroupReply.value:!canSyntheticReply.value)return
   const worldId=world.value,conversationId=conversation.value,sourceId=latestUserSource.value
@@ -878,7 +915,7 @@ onBeforeUnmount(() => {
       </section>
       <section aria-label="生活模块角色绑定验收">
         <label>生活模块
-          <select v-model="lifeModule" data-test="p7-native-life-module" :disabled="busy" @change="lifeBinding=null;lifeReminder=null">
+          <select v-model="lifeModule" data-test="p7-native-life-module" :disabled="busy" @change="lifeBinding=null;lifeReminder=null;weightInsight=null">
             <option v-for="[id,label] in lifeModules" :key="id" :value="id">{{ label }}</option>
           </select>
         </label>
@@ -887,6 +924,11 @@ onBeforeUnmount(() => {
         <div v-if="lifeReminder" data-test="p7-native-life-reminder-result" :data-status="lifeReminder.status" :data-recorded="String(lifeReminder.recorded)">
           <p>{{ lifeReminder.body }}</p>
           <p>{{ lifeReminder.recorded?'角色离线模型及用量已核验，未发送实际通知。':'没有获得角色读取授权，保留普通默认提醒，未调用模型。' }}</p>
+        </div>
+        <button v-if="freshLimited&&lifeModule==='weight'" data-test="p7-native-weight-insight" :disabled="busy" @click="generateWeightInsight">体重角色分析（离线验收）</button>
+        <div v-if="weightInsight" data-test="p7-native-weight-insight-result" :data-status="weightInsight.status" :data-recorded="String(weightInsight.recorded)">
+          <p>{{ weightInsight.body }}</p>
+          <p>{{ weightInsight.recorded?'角色离线分析及用量已核验，未写入记忆或发送通知。':'没有获得体重角色读取授权，未调用模型。' }}</p>
         </div>
         <div v-if="lifeBinding" data-test="p7-native-life-binding" :data-status="lifeBinding.status"
           :data-world="lifeBinding.role?.worldId" :data-instance="lifeBinding.role?.instanceId"
