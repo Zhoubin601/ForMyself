@@ -112,7 +112,33 @@ export async function readKanataSqliteReplyContext({ scope, source, conversation
     conversations: [conversation], memoryPolicies, lifeGrants, relationships: relations.relationships,
     events: [], effects: [], memories: [], lorebookEntries: [],
   }
-  const life = await collectKanataLifeContext(data, { worldId: scope.worldId, instanceId, group }, lifeReaders, assertOwner)
+  // The prompt may combine several asynchronous module repositories. An
+  // actor's once-read grant array is not permission to open a later source
+  // after a different reader yields. Use the same admitted SQL lease to
+  // recheck the full grant revision set and exact conversation/speaker scope.
+  const grantSignature = (/** @type {typeof lifeGrants} */ grants) =>
+    JSON.stringify([...grants].sort((a,b)=>a.id.localeCompare(b.id)))
+  const admittedGrants=grantSignature(lifeGrants)
+  const assertLifeAuthority=async()=>{
+    assertOwner()
+    const current=await domains.chatView.summary(scope)
+    assertOwner()
+    requireCurrent(current&&!current.world.archived&&current.conversation.type===conversation.type
+      &&current.conversation.revision===conversationRevision,'STALE_CONTEXT')
+    requireCurrent(await domains.chatView.hasSpeaker(scope,instanceId),'SPEAKER_ACCESS_DENIED')
+    assertOwner()
+    const grants=await domains.autonomy.grantsForActor(scope.worldId,instanceId)
+    assertOwner()
+    requireCurrent(grantSignature(grants)===admittedGrants,'LIFE_PERMISSION_REVISED')
+  }
+  const scopedReaders=Object.fromEntries(Object.entries(lifeReaders).filter(([,reader])=>typeof reader==='function').map(([key,reader])=>[key,async()=>{
+    await assertLifeAuthority();assertOwner()
+    const value=await reader()
+    await assertLifeAuthority();assertOwner()
+    return value
+  }]))
+  const life = await collectKanataLifeContext(data, { worldId: scope.worldId, instanceId, group }, scopedReaders, assertOwner)
+  if(Object.keys(scopedReaders).length)await assertLifeAuthority()
   assertOwner()
   const prompt = buildKanataConversationContext(data, scope.conversationId, instanceId, {
     repositoryHistory: true, lifeEntries: life.entries, lifeSources: life.lifeSources,

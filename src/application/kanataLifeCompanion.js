@@ -39,6 +39,7 @@ export function createKanataLifeCompanion(adapters) {
     ownerRevision=auth.sessionRevision;await assertLive()
     const data=/** @type {Data} */(store.snapshot),binding=resolveKanataRoleBinding(data,moduleId)
     if(binding.status!=='ready')return{status:binding.status,text:''}
+    const bindingRevision=data.roleBindings?.revision??0
     const chosen=/** @type {import('../features/chat/domain/kanataTypes').RoleBinding} */(binding.binding)
     const grant=data.lifeGrants.find(g=>g.worldId===chosen.worldId&&g.instanceId===chosen.instanceId&&g.moduleId===moduleId)
     if(!grant?.read)return{status:/** @type {const} */('permission-required'),text:''}
@@ -48,7 +49,7 @@ export function createKanataLifeCompanion(adapters) {
     try{
       const outcome=await access.runOperation(['chat'],async()=>{
         await assertLive();const current=/** @type {Data} */(store.snapshot),resolved=resolveKanataRoleBinding(current,moduleId)
-        if(JSON.stringify(resolved)!==JSON.stringify(binding)||current.lifeGrants.find(g=>g.id===grant.id)?.revision!==grant.revision)throw fail('LIFE_PERMISSION_REVISED')
+        if((current.roleBindings?.revision??0)!==bindingRevision||JSON.stringify(resolved)!==JSON.stringify(binding)||current.lifeGrants.find(g=>g.id===grant.id)?.revision!==grant.revision)throw fail('LIFE_PERMISSION_REVISED')
         const c=current.conversations.find(c=>c.worldId===chosen.worldId&&c.type==='private'&&c.participantIds.includes(chosen.instanceId))
         if(!c)throw fail('LIFE_CONVERSATION_UNAVAILABLE')
         if(options.mode){
@@ -59,7 +60,7 @@ export function createKanataLifeCompanion(adapters) {
             const actor=live.instances.find(i=>i.id===chosen.instanceId)
             const conversation=live.conversations.find(item=>item.id===c.id)
             const identity=live.identities.find(item=>item.worldId===chosen.worldId)
-            if(resolvedNow.status!=='ready'||JSON.stringify(resolvedNow)!==JSON.stringify(binding)||!grantNow?.read||!actor||!conversation||!identity)throw fail('LIFE_PERMISSION_REVISED')
+            if((live.roleBindings?.revision??0)!==bindingRevision||resolvedNow.status!=='ready'||JSON.stringify(resolvedNow)!==JSON.stringify(binding)||!grantNow?.read||!actor||!conversation||!identity)throw fail('LIFE_PERMISSION_REVISED')
             return makeRoleReminderPlan(moduleId,chosen,grantNow,actor,resolveKanataCharacter(live,actor.id),conversation,identity.id,live.roleBindings?.revision??0)
           }
           const plan=readPlan(current)
@@ -69,7 +70,7 @@ export function createKanataLifeCompanion(adapters) {
           const check=draft=>{if(readPlan(draft).fingerprint!==plan.fingerprint)throw fail('LIFE_PERMISSION_REVISED')}
           const turnId='reminder-'+crypto.randomUUID()
           await assertLive();check(/** @type {Data} */(store.snapshot))
-          const response=await completion({messages:plan.messages,stream:false,maxTokens:64,signal:owned.signal,onAttempt:async attempt=>{
+          const response=await completion({messages:plan.messages,stream:false,maxTokens:64,signal:owned.signal,beforeTransport:async()=>{await assertLive();check(/** @type {Data} */(store.snapshot))},onAttempt:async attempt=>{
             await assertLive()
             await store.update(draft=>{assert();if(attempt.status==='pending')check(draft);Object.assign(draft,recordKanataAttempt(draft,{...attempt,worldId:chosen.worldId,conversationId:c.id,instanceId:chosen.instanceId,turnId,purpose:'life'}))})
           }})
@@ -84,7 +85,7 @@ export function createKanataLifeCompanion(adapters) {
         const assertRead=()=>{
           assert()
           const latest=/** @type {Data} */(store.snapshot)
-          if(JSON.stringify(resolveKanataRoleBinding(latest,moduleId))!==JSON.stringify(binding)||grantSnapshot(latest)!==admittedGrants)throw fail('LIFE_PERMISSION_REVISED')
+          if((latest.roleBindings?.revision??0)!==bindingRevision||JSON.stringify(resolveKanataRoleBinding(latest,moduleId))!==JSON.stringify(binding)||grantSnapshot(latest)!==admittedGrants)throw fail('LIFE_PERMISSION_REVISED')
         }
         // Multi-module home/report reads must not invoke another reader on
         // old route or grant evidence after a previous asynchronous reader.
@@ -104,7 +105,7 @@ export function createKanataLifeCompanion(adapters) {
         const lifeSources=[...life.lifeSources,ownSource]
         /** @param {Data} live */
         const requireLiveGrant=live=>{
-          if(JSON.stringify(resolveKanataRoleBinding(live,moduleId))!==JSON.stringify(binding)
+          if((live.roleBindings?.revision??0)!==bindingRevision||grantSnapshot(live)!==admittedGrants||JSON.stringify(resolveKanataRoleBinding(live,moduleId))!==JSON.stringify(binding)
             ||live.lifeGrants.find(g=>g.id===grant.id)?.revision!==grant.revision
             ||!canUseKanataLifeSources(live,lifeSources,scope))throw fail('LIFE_PERMISSION_REVISED')
         }
@@ -113,17 +114,22 @@ export function createKanataLifeCompanion(adapters) {
         const contextData={...beforeRequest,messages:[...beforeRequest.messages,virtual],memories:beforeRequest.memories.filter(m=>!m.lifeSources?.length||['home','reports'].includes(moduleId)||m.lifeSources.every(s=>s.moduleId===moduleId))}
         const context=buildKanataConversationContext(contextData,c.id,chosen.instanceId,{lifeEntries:life.entries,lifeSources,historyMessageIds:[virtual.id]})
         await assertLive();requireLiveGrant(/** @type {Data} */(store.snapshot))
-        const response=await completion({messages:context.messages,stream:false,maxTokens:512,signal:owned.signal,onAttempt:async attempt=>{await assertLive();await store.update(draft=>{assert();if(attempt.status==='pending')requireLiveGrant(draft);Object.assign(draft,recordKanataAttempt(draft,{...attempt,worldId:chosen.worldId,conversationId:c.id,instanceId:chosen.instanceId,turnId,purpose:'life'}))})}})
-        await assertLive()
-        const after=await collectKanataLifeContext(/** @type {Data} */(store.snapshot),scope,scopedReaders,assertRead)
-        await assertLive()
-        const latest=/** @type {Data} */(store.snapshot)
-        if(after.signature!==life.signature||JSON.stringify(resolveKanataRoleBinding(latest,moduleId))!==JSON.stringify(binding)||latest.lifeGrants.find(g=>g.id===grant.id)?.revision!==grant.revision)throw fail('LIFE_PERMISSION_REVISED')
-        const actor=latest.instances.find(i=>i.id===chosen.instanceId)
-        if(actor?.revision!==context.instanceRevision)throw fail('STALE_CONTEXT')
-        const freshData={...latest,messages:[...latest.messages,virtual],memories:latest.memories.filter(m=>!m.lifeSources?.length||['home','reports'].includes(moduleId)||m.lifeSources.every(s=>s.moduleId===moduleId))}
-        const freshContext=buildKanataConversationContext(freshData,c.id,chosen.instanceId,{lifeEntries:after.entries,lifeSources,historyMessageIds:[virtual.id]})
-        if(freshContext.knowledgeSignature!==context.knowledgeSignature||JSON.stringify(freshContext.messages)!==JSON.stringify(context.messages))throw fail('STALE_CONTEXT')
+        const validatePrepared=async()=>{
+          await assertLive();assertRead()
+          const after=await collectKanataLifeContext(/** @type {Data} */(store.snapshot),scope,scopedReaders,assertRead)
+          await assertLive()
+          const latest=/** @type {Data} */(store.snapshot);requireLiveGrant(latest)
+          if(after.signature!==life.signature||JSON.stringify(resolveKanataRoleBinding(latest,moduleId))!==JSON.stringify(binding)||latest.lifeGrants.find(g=>g.id===grant.id)?.revision!==grant.revision)throw fail('LIFE_PERMISSION_REVISED')
+          const actor=latest.instances.find(i=>i.id===chosen.instanceId)
+          if(actor?.revision!==context.instanceRevision)throw fail('STALE_CONTEXT')
+          const freshData={...latest,messages:[...latest.messages,virtual],memories:latest.memories.filter(m=>!m.lifeSources?.length||['home','reports'].includes(moduleId)||m.lifeSources.every(s=>s.moduleId===moduleId))}
+          const freshContext=buildKanataConversationContext(freshData,c.id,chosen.instanceId,{lifeEntries:after.entries,lifeSources,historyMessageIds:[virtual.id]})
+          if(freshContext.knowledgeSignature!==context.knowledgeSignature||JSON.stringify(freshContext.messages)!==JSON.stringify(context.messages))throw fail('STALE_CONTEXT')
+          await assertLive();requireLiveGrant(/** @type {Data} */(store.snapshot))
+          return latest
+        }
+        const response=await completion({messages:context.messages,stream:false,maxTokens:512,signal:owned.signal,beforeTransport:validatePrepared,onAttempt:async attempt=>{await assertLive();if(attempt.status==='pending')await validatePrepared();await store.update(draft=>{assert();if(attempt.status==='pending')requireLiveGrant(draft);Object.assign(draft,recordKanataAttempt(draft,{...attempt,worldId:chosen.worldId,conversationId:c.id,instanceId:chosen.instanceId,turnId,purpose:'life'}))})}})
+        const latest=await validatePrepared()
         await assertLive()
         if(canUseKanataLifeSources(latest,lifeSources,{...scope,remember:true}))await store.update(draft=>{assert();requireLiveGrant(draft);if(draft.instances.find(i=>i.id===chosen.instanceId)?.revision!==context.instanceRevision)throw fail('STALE_CONTEXT');Object.assign(draft,saveKanataMemory(draft,{id:'memory-'+crypto.randomUUID(),worldId:chosen.worldId,ownerType:'character',ownerId:chosen.instanceId,layer:'L3',key:'life:'+moduleId+':'+life.signature.slice(0,16),content:response.content.slice(0,4000),sourceRefs:[],status:'candidate',revision:1,visibility:'private',knownBy:[chosen.instanceId],lifeSources,confidence:'inference',conversationId:c.id},null))})
         await assertLive();requireLiveGrant(/** @type {Data} */(store.snapshot))

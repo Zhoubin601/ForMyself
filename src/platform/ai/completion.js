@@ -40,7 +40,7 @@ export function createDetailedCompletion(resolveRuntime, fetchProvider = (input,
       await options.onAttempt({ ...attempt }) // Persistence must succeed before chargeable work.
       const controller = new AbortController(), abort = () => controller.abort()
       options.signal?.addEventListener('abort', abort, { once: true })
-      let timedOut = false, text = '', count = 0, done = false
+      let timedOut = false, text = '', count = 0, done = false, transportStarted = false
       const timer = setTimeout(() => { timedOut = true; controller.abort() }, timeout)
       /** @param {any} data */
       const accept = data => {
@@ -67,8 +67,14 @@ export function createDetailedCompletion(resolveRuntime, fetchProvider = (input,
       let errorCode = ''
       try {
         if (options.signal?.aborted) throw failure('ABORTED')
+        // A pending ledger receipt is not permission to transmit stale source
+        // data. Keep this guard inside the terminal accounting boundary so
+        // a revoked request is recorded failed without contacting a provider.
+        if(options.beforeTransport)await options.beforeTransport()
+        if(options.signal?.aborted||controller.signal.aborted)throw failure(timedOut?'TIMEOUT':'ABORTED')
         const payload = { model: runtime.model, messages: options.messages, max_tokens: maxTokens, temperature: 0.8,
           ...(stream ? { stream: true, stream_options: { include_usage: true } } : { stream: false }) }
+        transportStarted=true
         const response = await fetchProvider(runtime.endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + runtime.apiKey }, body: JSON.stringify(payload), signal: controller.signal })
         if (!response.ok) throw failure(response.status === 413 ? 'CONTEXT_LENGTH_EXCEEDED' : 'HTTP_' + response.status)
         if (stream && String(response.headers.get('content-type')).includes('text/event-stream')) {
@@ -131,8 +137,8 @@ export function createDetailedCompletion(resolveRuntime, fetchProvider = (input,
       await options.onAttempt({ ...attempt })
       if (!errorCode) return { content: text.trim(), attemptId: attempt.id }
       // One bounded retry total. Never replay a partially emitted broken stream automatically.
-      if (!retried && errorCode === 'OUTPUT_TRUNCATED' && maxTokens < 4096) { retried = true; maxTokens = Math.min(4096, maxTokens * 2); options.onDelta?.(''); continue }
-      if (!retried && stream && !text && ['STREAM_UNSUPPORTED','INVALID_RESPONSE','HTTP_400','HTTP_415'].includes(errorCode)) { retried = true; stream = false; continue }
+      if (transportStarted && !retried && errorCode === 'OUTPUT_TRUNCATED' && maxTokens < 4096) { retried = true; maxTokens = Math.min(4096, maxTokens * 2); options.onDelta?.(''); continue }
+      if (transportStarted && !retried && stream && !text && ['STREAM_UNSUPPORTED','INVALID_RESPONSE','HTTP_400','HTTP_415'].includes(errorCode)) { retried = true; stream = false; continue }
       throw failure(errorCode)
     }
   }

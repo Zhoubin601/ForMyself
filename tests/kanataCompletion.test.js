@@ -161,3 +161,21 @@ test('malformed streamed non-text content is finalized once with known usage',as
   assert.deepEqual(attempts[1].usage,{promptTokens:8,completionTokens:2,cacheHitTokens:null})
   assert.equal(attempts[1].estimatedOutputTokens,0)
 })
+
+test('P7 final transport admission happens after durable pending and refuses without a retry or network call',async()=>{
+  for(const code of ['LIFE_PERMISSION_REVISED','OUTPUT_TRUNCATED','HTTP_415']){
+    const attempts=[];let fetches=0,guards=0
+    await assert.rejects(run(()=>{fetches++;return json()},{
+      onAttempt:async a=>attempts.push(structuredClone(a)),
+      beforeTransport:async()=>{
+        guards++
+        assert.equal(attempts.at(-1).status,'pending')
+        throw Object.assign(Error(code),{code})
+      }
+    }),{code})
+    assert.equal(fetches,0);assert.equal(guards,1)
+    assert.deepEqual(attempts.map(a=>a.status),['pending','failed'])
+    assert.equal(attempts[1].errorCode,code)
+    assert.equal(attempts[0].id,attempts[1].id)
+  }
+})

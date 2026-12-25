@@ -214,18 +214,45 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
         const remaining = limits.maxMessages - context.done.length
         if (remaining <= 0) break
         const bubbleLimit = Math.min(4, remaining - Math.min(turn.speakers.length - index - 1, remaining - 1))
+        // Every physical provider attempt must still own the exact prompt
+        // and life authority, including truncation/fallback retries. A later
+        // response CAS alone cannot prevent sending already-revoked data.
+        const requirePrepared = async () => {
+          assertOwner()
+          const current=await replyContext(instanceId)
+          requireCurrent(current.fingerprint===context.fingerprint,'STALE_CONTEXT')
+          assertOwner()
+        }
         const response = await completion({
           messages: context.prompt.messages, signal: abort.signal, stream: options.stream !== false,
           onDelta(content) {
-            if (abort.signal.aborted) return
+            // Data-bearing context is not previewed before its final
+            // authorization check/CAS, since a delta cannot recheck SQL grants.
+            if (context.prompt.lifeSources.length || abort.signal.aborted) return
             try { assertOwner() } catch { return }
             options.onDelta?.({ instanceId, name: context.name, content })
           },
+          // Final check after pending durability acknowledgement, inside
+          // the detailed transport's exception/terminal receipt boundary.
+          beforeTransport: requirePrepared,
           async onAttempt(attempt) {
             assertOwner()
             const usage = { ...attempt, ...scope, instanceId, turnId: turn.source.turnId, purpose: /** @type {const} */ ('chat') }
-            if (onAttempt) await onAttempt(usage)
-            else await candidate.withDomains({ assertOwner }, domains => domains.usage.record(usage))
+            if (onAttempt) {
+              if(attempt.status==='pending')await requirePrepared()
+              await onAttempt(usage)
+            } else if(attempt.status==='pending') {
+              await candidate.withRepositories({assertOwner},async(messages,_conversations,_deferred,domains)=>{
+                const current=await readContext(messages,instanceId,domains)
+                requireCurrent(current.fingerprint===context.fingerprint,'STALE_CONTEXT')
+                assertOwner()
+                await domains.usage.record(usage)
+              })
+            } else {
+              // Preserve the actual terminal accounting even if a grant
+              // changed after the request; it is not fresh transport permission.
+              await candidate.withDomains({ assertOwner }, domains => domains.usage.record(usage))
+            }
             assertOwner()
           },
         })

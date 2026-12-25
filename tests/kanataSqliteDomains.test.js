@@ -2321,3 +2321,32 @@ test('P7 SQLite life: revoke between prompt and real transport or before truncat
   const row=db.prepare("SELECT status,error_code FROM usage_events WHERE purpose='life' ORDER BY started_at DESC LIMIT 1").get()
   assert.deepEqual([row.status,row.error_code],['failed','OUTPUT_TRUNCATED'])
 })
+
+test('P7 SQLite role life source changed after durable pending is never transported and is settled failed',async t=>{
+  const {createKanataSqliteLifeCompanion}=await import('../src/application/kanataSqliteLifeCompanion.js')
+  const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+  const {domains,scope,db}=await setup(t)
+  const {worldId,instanceId}=scope
+  const bind=await domains.roleBindings.read()
+  await domains.roleBindings.set('mood',{worldId,instanceId},bind.revision)
+  const old=await domains.autonomy.getGrant(worldId,instanceId,'mood')
+  await domains.autonomy.setGrant(worldId,instanceId,'mood',old?.revision??null,{read:true,remember:false,share:false})
+  let source=[{note:'合成旧资料'}],fetches=0
+  const original=domains.usage.record
+  domains.usage.record=async event=>{
+    await original(event)
+    if(event.status==='pending')source=[]
+  }
+  const companion=createKanataSqliteLifeCompanion({
+    candidate:{withDomains:async(opts,fn)=>{opts.assertOwner?.();return fn(domains)},isAvailable:()=>true},
+    auth:{sessionRevision:1,isLocked:false},readers:{mood:async()=>source},
+    completion:createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid/v1/chat/completions',model:'fixture',apiKey:'synthetic'}),async()=>{
+      fetches++;return new Response(JSON.stringify({choices:[{message:{content:'旧资料结果'},finish_reason:'stop'}],usage:{prompt_tokens:12,completion_tokens:1}}),{headers:{'content-type':'application/json'}})
+    })
+  })
+  t.after(()=>companion.dispose())
+  await assert.rejects(companion.request('mood','合成任务'),/LIFE_PERMISSION_REVISED|STALE_CONTEXT/)
+  assert.equal(fetches,0)
+  const row=db.prepare("SELECT status,error_code FROM usage_events WHERE purpose='life' ORDER BY started_at DESC LIMIT 1").get()
+  assert.deepEqual([row.status,row.error_code],['failed','LIFE_PERMISSION_REVISED'])
+})

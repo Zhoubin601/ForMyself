@@ -192,3 +192,31 @@ describe('bound reminder in real legacy route',()=>{
     }finally{m.dispose()}
   })
 })
+
+describe('P7 legacy role life final transport admission',()=>{
+  it('rejects binding ABA before pending and deleted source after pending without transport',async()=>{
+    const m=await experienceFixture()
+    try{
+      await m.runtime.setBinding('global',m.binding);await m.grant()
+      const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+      const transport=vi.fn(async()=>new Response(JSON.stringify({choices:[{message:{content:'旧资料回复'},finish_reason:'stop'}],usage:{prompt_tokens:12,completion_tokens:1}}),{headers:{'content-type':'application/json'}}))
+      const actual=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid/v1/chat/completions',model:'fixture',apiKey:'synthetic'}),transport)
+      m.completion.mockImplementationOnce(async options=>{
+        await m.runtime.setBinding('global',null)
+        await m.runtime.setBinding('global',m.binding)
+        return actual(options)
+      })
+      await expect(m.life.request('mood','合成 ABA')).rejects.toThrow('LIFE_PERMISSION_REVISED')
+      expect(transport).not.toHaveBeenCalled()
+      expect(m.disk().usageEvents??[]).toHaveLength(0)
+      m.completion.mockImplementation(async options=>actual({...options,onAttempt:async attempt=>{
+        await options.onAttempt(attempt)
+        if(attempt.status==='pending')m.readers.mood.mockResolvedValue([])
+      }}))
+      await expect(m.life.request('mood','合成持久后删除')).rejects.toThrow('LIFE_PERMISSION_REVISED')
+      expect(transport).not.toHaveBeenCalled()
+      expect(m.disk().usageEvents).toHaveLength(1)
+      expect(m.disk().usageEvents[0].status).toBe('failed')
+    }finally{m.dispose()}
+  })
+})

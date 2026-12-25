@@ -6,9 +6,10 @@ import {createKanataStore} from '../src/features/chat/kanataStore.js'
 import {instantiateWorldPreset} from '../src/features/chat/domain/presetCore.js'
 import {createEmptyKanataData} from '../src/features/chat/domain/kanataCore.js'
 import {createKanataChatRuntime} from '../src/application/kanataChatRuntime.js'
+import {createDetailedCompletion} from '../src/platform/ai/completion.js'
 import {restoreState} from '../src/platform/storage/restoreState.js'
 let seq=0
-const fixture=async()=>{
+const fixture=async({lifeReaders}={})=>{
   const initial=instantiateWorldPreset(createEmptyKanataData('user'),preset,{initializationKey:'first',now:1000,timeZone:'Asia/Shanghai',idFactory:kind=>kind+'-'+(++seq)})
   let disk=initial,fail=false
   const state={loaded:false,loadError:'',saveError:'',hasPendingSave:false}
@@ -22,7 +23,7 @@ const fixture=async()=>{
     await options.onAttempt({...event,status:'succeeded',finishedAt:2000,finishReason:'stop',usage:{promptTokens:100,completionTokens:20,cacheHitTokens:0}})
     return{content:'第一段。\n\n第二段。',attemptId:event.id}
   })
-  const runtime=createKanataChatRuntime({store,auth,settings,access,completion,idFactory:()=>String(++seq),clock:()=>2000})
+  const runtime=createKanataChatRuntime({store,auth,settings,access,completion,...(lifeReaders&&{lifeReaders}),idFactory:()=>String(++seq),clock:()=>2000})
   return{store,auth,access,settings,completion,runtime,c:initial.conversations[0],initial,fail:()=>{fail=true},disk:()=>disk}
 }
 beforeEach(()=>{setActivePinia(createPinia());Object.assign(restoreState,{blocked:false,busy:false})})
@@ -150,5 +151,59 @@ describe('P4 actual Store + protected application runtime',()=>{
     cancelled.access.runOperation.mockResolvedValueOnce(false)
     await expect(cancelled.runtime.setGroupLimits(c.id,1,{maxSpeakers:1,maxMessages:1})).rejects.toThrow('KANATA_OPERATION_CANCELLED')
     expect(cancelled.store.snapshot.conversations.find(i=>i.id===c.id).replyLimits).toBeUndefined();cancelled.runtime.dispose()
+  })
+})
+
+describe('P7 live legacy chat life source admission',()=>{
+  // Fixture uses only synthetic records and the actual persisted project store.
+  const grant=async(h,moduleId,read)=>h.store.update(d=>{
+    const actor=h.initial.instances[0],existing=d.lifeGrants.find(g=>g.worldId===actor.worldId&&g.instanceId===actor.id&&g.moduleId===moduleId)
+    if(existing){existing.read=read;existing.revision++}
+    else d.lifeGrants.push({id:'live-legacy-grant-'+moduleId,worldId:actor.worldId,instanceId:actor.id,moduleId,revision:1,read,remember:false,share:false})
+  })
+  it('does not open another granted-at-start source once the earlier read revokes it',async()=>{
+    let h,first=0,later=0
+    h=await fixture({lifeReaders:{todo:async()=>{first++;await grant(h,'weight',false);return '合成待办'},
+      weight:async()=>{later++;return '已经撤权的体重'}}})
+    try{
+      await grant(h,'todo',true);await grant(h,'weight',true)
+      await expect(h.runtime.send(h.c.id,{text:'合成权限检查',timing:'immediate'})).rejects.toThrow('LIFE_PERMISSION_REVISED')
+      expect(first).toBe(1);expect(later).toBe(0);expect(h.completion).not.toHaveBeenCalled()
+    }finally{h.runtime.dispose()}
+  })
+  it('checks real provider admission before and after pending receipt and again at retry, hides protected streamed deltas',async()=>{
+    const h=await fixture({lifeReaders:{todo:async()=>({note:'合成私密待办'})}})
+    let mode='before-pending',requests=0
+    const deltas=vi.fn()
+    const complete=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid/v1/chat/completions',apiKey:'synthetic',model:'fixture'}),async()=>{
+      requests++
+      if(mode==='before-retry'&&requests===1){
+        await grant(h,'todo',false)
+        return new Response(JSON.stringify({choices:[{message:{content:'partial'},finish_reason:'length'}],usage:{prompt_tokens:10,completion_tokens:2}}),{headers:{'content-type':'application/json'}})
+      }
+      return new Response(JSON.stringify({choices:[{message:{content:'合成结果'},finish_reason:'stop'}],usage:{prompt_tokens:10,completion_tokens:2}}),{headers:{'content-type':'application/json'}})
+    })
+    h.completion.mockImplementation(async options=>{
+      if(mode==='before-pending')await grant(h,'todo',false)
+      return complete({...options,onAttempt:async attempt=>{
+        await options.onAttempt(attempt)
+        if(mode==='after-pending'&&attempt.status==='pending')await grant(h,'todo',false)
+      }})
+    })
+    try{
+      await grant(h,'todo',true)
+      await expect(h.runtime.send(h.c.id,{text:'合成撤权',stream:false,timing:'immediate',onDelta:deltas})).rejects.toThrow(/LIFE_PERMISSION_REVISED|STALE_CONTEXT/)
+      expect(requests).toBe(0);expect(h.disk().usageEvents??[]).toHaveLength(0)
+      await grant(h,'todo',true);mode='before-retry'
+      await expect(h.runtime.send(h.c.id,{text:'合成截断',stream:false,timing:'immediate',onDelta:deltas})).rejects.toThrow(/LIFE_PERMISSION_REVISED|STALE_CONTEXT/)
+      expect(requests).toBe(1);expect(h.disk().usageEvents).toHaveLength(1)
+      expect(h.disk().usageEvents[0].status).toBe('failed')
+      await grant(h,'todo',true);mode='after-pending'
+      await expect(h.runtime.send(h.c.id,{text:'合成持久后撤权',stream:false,timing:'immediate',onDelta:deltas})).rejects.toThrow(/LIFE_PERMISSION_REVISED|STALE_CONTEXT/)
+      expect(requests).toBe(1);expect(h.disk().usageEvents).toHaveLength(2)
+      expect(h.disk().usageEvents.at(-1).status).toBe('failed')
+      expect(deltas).not.toHaveBeenCalled()
+      expect(h.disk().messages.filter(m=>m.role==='assistant')).toHaveLength(0)
+    }finally{h.runtime.dispose()}
   })
 })

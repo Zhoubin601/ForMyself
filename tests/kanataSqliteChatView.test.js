@@ -632,3 +632,78 @@ test('actual SQLite chat uses the real completion pipeline outside transactions 
     }
   }
 })
+
+test('P7 live chat context stops before a later reader when actual SQLite grant is revoked during the first reader',async t=>{
+  const {operation,fixture}=await setup(t)
+  let sequence=0
+  const tools={id:()=>`live-life-reader-${++sequence}`,clock:()=>90000}
+  const domains=createKanataSqliteDomains(operation,tools),messages=createKanataMessageRepository(operation,tools)
+  const conversation=fixture.conversations[0],scope={worldId:conversation.worldId,conversationId:conversation.id}
+  const identity=fixture.identities.find(row=>row.worldId===scope.worldId)
+  const speaker=fixture.instances.find(row=>row.worldId===scope.worldId&&conversation.participantIds.includes(row.id))
+  const source={...scope,id:'live-life-reader-source',role:'user',senderType:'user',senderId:identity.id,
+    senderNameSnapshot:identity.displayName,content:'合成权限检查',createdAt:90000,revision:1,status:'complete',
+    turnId:'live-life-reader-turn',batchId:'live-life-reader-turn'}
+  await messages.insert(source)
+  const grant=async(module,read)=>domains.autonomy.setGrant(scope.worldId,speaker.id,module,
+    (await domains.autonomy.getGrant(scope.worldId,speaker.id,module))?.revision??null,{read,remember:false,share:false})
+  await grant('todo',true);await grant('weight',true)
+  let first=0,later=0
+  await assert.rejects(readKanataSqliteReplyContext({scope,source,conversationRevision:conversation.revision,
+    instanceId:speaker.id,messages,domains,lifeReaders:{
+      todo:async()=>{first++;await grant('weight',false);return '合成待办'},
+      weight:async()=>{later++;return '已经撤权的体重'}},assertOwner(){}}),/LIFE_PERMISSION_REVISED/)
+  assert.equal(first,1);assert.equal(later,0)
+})
+
+test('P7 live chat pending admission and each retry recheck real SQLite grants before actual HTTP',async t=>{
+  const {operation,fixture,db}=await setup(t)
+  const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+  let sequence=0,requests=0,deltas=0
+  const tools={id:()=>`live-attempt-${++sequence}`,clock:()=>90000}
+  const domains=createKanataSqliteDomains(operation,tools),messages=createKanataMessageRepository(operation,tools)
+  const conversations=createKanataConversationRepository(operation),deferred=createKanataDeferredReplyRepository(operation)
+  const conversation=fixture.conversations[0],scope={worldId:conversation.worldId,conversationId:conversation.id}
+  const speaker=fixture.instances.find(row=>row.worldId===scope.worldId&&conversation.participantIds.includes(row.id))
+  const grant=async read=>domains.autonomy.setGrant(scope.worldId,speaker.id,'todo',
+    (await domains.autonomy.getGrant(scope.worldId,speaker.id,'todo'))?.revision??null,{read,remember:false,share:false})
+  await grant(true)
+  const generation=shallowRef(0)
+  const run=async(request,action)=>{request.assertOwner?.();const value=await action();request.assertOwner?.();return value}
+  const candidate={generation,isAvailable:()=>true,release:async()=>{generation.value++},
+    withRepositories:(request,work)=>run(request,()=>work(messages,conversations,deferred,domains)),
+    withDomains:(request,work)=>run(request,()=>work(domains))}
+  let mode='before-pending'
+  const recordUsage=domains.usage.record
+  domains.usage.record=async usage=>{
+    await recordUsage(usage)
+    if(mode==='after-pending'&&usage.status==='pending')await grant(false)
+  }
+  const complete=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid/v1/chat/completions',model:'fixture',apiKey:'synthetic'}),async()=>{
+    requests++
+    if(mode==='before-retry'&&requests===1){
+      await grant(false)
+      return new Response(JSON.stringify({choices:[{message:{content:'partial'},finish_reason:'length'}],usage:{prompt_tokens:10,completion_tokens:2}}),{headers:{'content-type':'application/json'}})
+    }
+    return new Response(JSON.stringify({choices:[{message:{content:'合成结果'},finish_reason:'stop'}],usage:{prompt_tokens:10,completion_tokens:2}}),{headers:{'content-type':'application/json'}})
+  })
+  const runtime=createKanataSqliteChatRuntime({candidate,auth:{sessionRevision:1,isLocked:false},...tools,
+    lifeReaders:{todo:async()=>({note:'合成私密待办'})},
+    completion:async options=>{if(mode==='before-pending')await grant(false);return complete(options)}})
+  try{
+    runtime.activate(scope)
+    const before=db.prepare('SELECT count(*) AS n FROM usage_events').get().n
+    await assert.rejects(runtime.send(scope.conversationId,{text:'合成权限检查',stream:false,timing:'immediate'}),/LIFE_PERMISSION_REVISED|STALE_CONTEXT/)
+    assert.equal(requests,0);assert.equal(db.prepare('SELECT count(*) AS n FROM usage_events').get().n,before)
+    await grant(true);mode='before-retry'
+    await assert.rejects(runtime.send(scope.conversationId,{text:'合成截断检查',stream:false,timing:'immediate',onDelta:()=>{deltas++}}),/LIFE_PERMISSION_REVISED|STALE_CONTEXT/)
+    assert.equal(requests,1);assert.equal(deltas,0);assert.equal(db.prepare('SELECT count(*) AS n FROM usage_events').get().n,before+1)
+    assert.equal(db.prepare("SELECT status FROM usage_events ORDER BY started_at DESC LIMIT 1").get().status,'failed')
+    await grant(true);mode='after-pending'
+    await assert.rejects(runtime.send(scope.conversationId,{text:'合成持久后撤权',stream:false,timing:'immediate'}),/LIFE_PERMISSION_REVISED|STALE_CONTEXT/)
+    assert.equal(requests,1)
+    const blocked=db.prepare("SELECT status,error_code FROM usage_events WHERE error_code='STALE_CONTEXT'").all()
+    assert.equal(blocked.length,1);assert.equal(blocked[0].status,'failed')
+    assert.equal(db.prepare('SELECT count(*) AS n FROM usage_events').get().n,before+2)
+  }finally{await runtime.dispose()}
+})

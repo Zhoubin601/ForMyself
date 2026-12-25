@@ -80,13 +80,15 @@ export function createKanataChatRuntime(adapters={}) {
           })
           return{messageId,turnId,deferred:true,activityDelayed:Boolean(activityWait&&!manualWait)}
         }
+        const sourceRevision=(/** @type {Data} */(store.snapshot)).messages.find(m=>m.id===messageId&&m.worldId===worldId&&m.conversationId===conversationId)?.revision
         const assertCurrent=()=>{
-          assertSession();if(owned.signal.aborted)throw failure('ABORTED')
+          assertSession();if(restoreState.busy)throw failure('RESTORE_RECOVERY_REQUIRED');if(owned.signal.aborted)throw failure('ABORTED')
           const data=/** @type {Data} */(store.snapshot)
           const currentConversation=kanataConversation(data,conversationId)
           if(currentConversation.revision!==c.revision||JSON.stringify(kanataReplyLimits(currentConversation))!==JSON.stringify(limits)||JSON.stringify(currentConversation.replyTiming)!==JSON.stringify(c.replyTiming))throw failure('STALE_CONTEXT')
           const latest=data.messages.filter(m=>m.conversationId===conversationId&&m.role==='user').at(-1)
-          if(latest?.id!==messageId)throw failure('STALE_TURN')
+          if(latest?.id!==messageId||latest.worldId!==worldId||latest.senderId!==identity.id
+            ||latest.revision!==sourceRevision||latest.deleted||latest.status!=='complete')throw failure('STALE_TURN')
         }
         assertCurrent();if(wait)await delay(wait,owned.signal)
         /** @param {Data} data */
@@ -101,29 +103,75 @@ export function createKanataChatRuntime(adapters={}) {
           if(remaining<1)break
           const reserved=Math.min(pending.length-index-1,remaining-1)
           const bubbleLimit=Math.min(4,remaining-reserved)
-          const life=await collectKanataLifeContext(data,{worldId,instanceId,group:c.type==='group'},lifeReaders)
-          assertCurrent();data=/** @type {Data} */(store.snapshot)
-          const lifeNow=await collectKanataLifeContext(data,{worldId,instanceId,group:c.type==='group'},lifeReaders)
+          const lifeScope={worldId,instanceId,group:c.type==='group'}
+          /** @param {Data} value */
+          const grantSignature=value=>JSON.stringify(value.lifeGrants.filter(grant=>grant.worldId===worldId)
+            .sort((a,b)=>a.id.localeCompare(b.id)))
+          const admittedGrants=grantSignature(data)
+          /** @param {Data} value */
+          const assertLifeAuthority=value=>{
+            assertCurrent()
+            const world=value.worlds.find(w=>w.id===worldId),conversation=kanataConversation(value,conversationId)
+            if(!world||world.archived||!conversation.participantIds.includes(instanceId)
+              ||!value.instances.some(i=>i.id===instanceId&&i.worldId===worldId))throw failure('STALE_CONTEXT')
+            if(grantSignature(value)!==admittedGrants)throw failure('LIFE_PERMISSION_REVISED')
+          }
+          const live=()=>/** @type {Data} */(store.snapshot)
+          const scopedReaders=Object.fromEntries(Object.entries(lifeReaders).filter(([,reader])=>typeof reader==='function').map(([key,reader])=>[key,async()=>{
+            assertLifeAuthority(live())
+            const value=await reader()
+            assertLifeAuthority(live())
+            return value
+          }]))
+          const readLife=async()=>{
+            const current=live();assertLifeAuthority(current)
+            const result=await collectKanataLifeContext(current,lifeScope,scopedReaders,()=>assertLifeAuthority(live()))
+            assertLifeAuthority(live());return result
+          }
+          const life=await readLife()
+          const lifeNow=await readLife()
           if(life.signature!==lifeNow.signature)throw failure('LIFE_PERMISSION_REVISED')
-          assertCurrent();data=/** @type {Data} */(store.snapshot)
+          data=live();assertLifeAuthority(data)
           const context=buildKanataConversationContext(data,c.id,instanceId,{lifeEntries:life.entries,lifeSources:life.lifeSources})
+          /** @param {ReturnType<typeof buildKanataConversationContext>} current */
+          const requireSameContext=current=>{
+            if(current.knowledgeSignature!==context.knowledgeSignature||JSON.stringify(current.messages)!==JSON.stringify(context.messages)
+              ||JSON.stringify(current.lifeSources)!==JSON.stringify(context.lifeSources))throw failure('STALE_CONTEXT')
+          }
+          const requirePrepared=async()=>{
+            const currentLife=await readLife()
+            if(currentLife.signature!==life.signature)throw failure('LIFE_PERMISSION_REVISED')
+            const current=live();assertLifeAuthority(current)
+            requireSameContext(buildKanataConversationContext(current,c.id,instanceId,{lifeEntries:currentLife.entries,lifeSources:currentLife.lifeSources}))
+            return current
+          }
           const response=await completion({messages:context.messages,signal:owned.signal,stream:options.stream!==false,
-            onDelta:content=>{if(!disposed&&revision===auth.sessionRevision&&!owned.signal.aborted)options.onDelta?.({instanceId,content})},
+            beforeTransport:requirePrepared,
+            // Protected source previews are withheld until final authorization
+            // and context CAS. A synchronous delta callback cannot prove a
+            // grant still exists while an HTTP stream is in flight.
+            onDelta:content=>{if(!context.lifeSources.length&&!disposed&&revision===auth.sessionRevision&&!owned.signal.aborted)options.onDelta?.({instanceId,content})},
             onAttempt:async attempt=>{
               assertSession()
-              await store.update(draft=>{Object.assign(draft,recordKanataAttempt(draft,{...attempt,worldId,conversationId,instanceId,turnId}))})
+              if(attempt.status==='pending')await requirePrepared()
+              await store.update(draft=>{
+                if(attempt.status==='pending'){
+                  assertLifeAuthority(draft)
+                  requireSameContext(buildKanataConversationContext(draft,c.id,instanceId,{lifeEntries:life.entries,lifeSources:life.lifeSources}))
+                }
+                Object.assign(draft,recordKanataAttempt(draft,{...attempt,worldId,conversationId,instanceId,turnId}))
+              })
             }})
-          assertCurrent();data=/** @type {Data} */(store.snapshot)
-          if(data.instances.find(i=>i.id===instanceId)?.revision!==context.instanceRevision||data.conversations.find(v=>v.id===conversationId)?.revision!==context.conversationRevision)throw failure('STALE_CONTEXT')
-          const afterLife=await collectKanataLifeContext(data,{worldId,instanceId,group:c.type==='group'},lifeReaders)
-          assertCurrent()
-          const freshContext=buildKanataConversationContext(/** @type {Data} */(store.snapshot),c.id,instanceId,{lifeEntries:afterLife.entries,lifeSources:afterLife.lifeSources})
-          if(afterLife.signature!==life.signature||freshContext.knowledgeSignature!==context.knowledgeSignature||JSON.stringify(freshContext.messages)!==JSON.stringify(context.messages))throw failure('STALE_CONTEXT')
+          data=await requirePrepared()
           const bubbles=splitKanataBubbles(response.content,context.mode,bubbleLimit),batchId='batch-'+id(),name=resolveKanataCharacter(data,instanceId).name
-          // All bubbles of one speaker commit together: cancellation/save failure cannot leave
-          // a complete first bubble that makes retry incorrectly skip the remaining reply.
+          // All bubbles of one speaker commit together. Recheck the exact live
+          // store inside its writer, not only the preceding asynchronous read.
           assertCurrent()
-          await store.update(draft=>{for(const content of bubbles)draft.messages.push({id:'message-'+id(),worldId,conversationId,role:'assistant',senderType:'character',senderId:instanceId,senderNameSnapshot:name,content,createdAt:clock(),revision:1,status:'complete',turnId,batchId,replyToMessageId:messageId,replyToRevision:draft.messages.find(m=>m.id===messageId)?.revision||1,lifeSources:context.lifeSources})})
+          await store.update(draft=>{
+            assertLifeAuthority(draft)
+            requireSameContext(buildKanataConversationContext(draft,c.id,instanceId,{lifeEntries:life.entries,lifeSources:life.lifeSources}))
+            for(const content of bubbles)draft.messages.push({id:'message-'+id(),worldId,conversationId,role:'assistant',senderType:'character',senderId:instanceId,senderNameSnapshot:name,content,createdAt:clock(),revision:1,status:'complete',turnId,batchId,replyToMessageId:messageId,replyToRevision:sourceRevision||1,lifeSources:context.lifeSources})
+          })
         }
         return{messageId,turnId}
       })

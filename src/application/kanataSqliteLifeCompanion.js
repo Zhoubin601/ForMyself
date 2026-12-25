@@ -133,7 +133,8 @@ export function createKanataSqliteLifeCompanion({
           assert()
         }
         const turnId='reminder-'+idFactory()
-        const response=await completion({messages:pre.plan.messages,stream:false,maxTokens:64,signal:owned.signal,async onAttempt(attempt){
+        const response=await completion({messages:pre.plan.messages,stream:false,maxTokens:64,signal:owned.signal,
+          beforeTransport:()=>candidate.withDomains({assertOwner:assert},check),async onAttempt(attempt){
           assert()
           await candidate.withDomains({assertOwner:assert},async domains=>{
             if(attempt.status==='pending')await check(domains)
@@ -233,10 +234,67 @@ export function createKanataSqliteLifeCompanion({
           hiddenTargetIds: new Set([...pre.verified.hiddenTargetIds, ...pre.relations.hiddenTargetIds]),
         },
       })
+      /** @param {string} [rememberText] */
+      const validatePrepared=async (rememberText)=>{
+        assert()
+        if (owned.signal.aborted) throw fail('ABORTED')
+        const freshGrantsSnapshot = await recheckAuthority()
+        const afterLife = await collectKanataLifeContext({
+          worlds: [pre.worldRecord.world], instances: pre.actors.instances, lifeGrants: freshGrantsSnapshot,
+        }, lifeScope, scopedReaders, assert)
+        assert()
+        const freshHistory = candidate.withRepositories
+          ? await candidate.withRepositories({ assertOwner: assert }, messages =>
+            messages.historyForSpeaker({ worldId, conversationId: pre.conversationId }, instanceId, 12))
+          : /** @type {import('../features/chat/domain/kanataTypes').Message[]} */ ([])
+        assert()
+        await candidate.withDomains({ assertOwner: assert }, async domains => {
+          const latestAllGrants = await readAuthority(domains)
+          const latestGrant = latestAllGrants.find(value=>value.id===pre.grant.id)
+          const latestWorld = await domains.worlds.get(worldId)
+          const latestConv = await domains.conversations.get({ worldId, conversationId: pre.conversationId })
+          const actor = await domains.characters.getInstance(worldId, instanceId)
+          if (afterLife.signature !== life.signature
+            || !latestGrant || latestGrant.revision !== pre.grant.revision || !latestGrant.read) throw fail('LIFE_PERMISSION_REVISED')
+          if (!latestWorld || latestWorld.world.archived || !latestConv || actor?.revision !== context.instanceRevision) throw fail('STALE_CONTEXT')
+          const freshKnowledge = await readContextKnowledge(domains, worldId, pre.conversationId, instanceId, moduleId, task)
+          const freshPromptData = {
+            ...freshKnowledge.actors, worlds: [latestWorld.world], identities: [latestWorld.identity],
+            messages: [...freshHistory, virtual], conversations: [latestConv], memoryPolicies: [], lifeGrants: latestAllGrants,
+            relationships: freshKnowledge.relations.relationships, events: [], effects: [], memories: [], lorebookEntries: [],
+          }
+          const freshContext = buildKanataConversationContext(freshPromptData, pre.conversationId, instanceId, {
+            lifeEntries: afterLife.entries, lifeSources, repositoryHistory: true,
+            historyMessageIds: [...freshHistory.map((/** @type {import('../features/chat/domain/kanataTypes').Message} */ m) => m.id), virtual.id],
+            repositoryKnowledge: {
+              memories: freshKnowledge.memories, lorebook: freshKnowledge.lorebook, events: freshKnowledge.verified.events,
+              hiddenTargetIds: new Set([...freshKnowledge.verified.hiddenTargetIds, ...freshKnowledge.relations.hiddenTargetIds]),
+            },
+          })
+          if (freshContext.knowledgeSignature !== context.knowledgeSignature
+            || JSON.stringify(freshContext.messages) !== JSON.stringify(context.messages)) throw fail('STALE_CONTEXT')
+          const writeGrants = await readAuthority(domains)
+          if (rememberText!==undefined && latestGrant.remember && canUseKanataLifeSources({ lifeGrants: writeGrants }, lifeSources, {
+            worldId, instanceId, group: false, remember: true,
+          })) {
+            await domains.memories.save({
+              id: 'memory-' + idFactory(), worldId, ownerType: 'character', ownerId: instanceId, layer: 'L3',
+              key: 'life:' + moduleId + ':' + life.signature.slice(0, 16),
+              content: rememberText.slice(0, 4000), sourceRefs: [], status: 'candidate', revision: 1,
+              visibility: 'private', knownBy: [instanceId], lifeSources, confidence: 'inference',
+              conversationId: pre.conversationId,
+            }, null)
+          }
+        })
+        await recheckAuthority()
+        assert()
+      }
       const response = await completion({
         messages: context.messages, stream: false, maxTokens: 512, signal: owned.signal,
+        beforeTransport:()=>validatePrepared(),
         async onAttempt(attempt) {
           assert()
+          if(attempt.status==='pending')await validatePrepared()
           await candidate.withDomains({ assertOwner: assert }, async domains => {
             // Each pending record is a new transport admission, including
             // truncation retries. Terminal receipts must retain actual usage
@@ -250,58 +308,7 @@ export function createKanataSqliteLifeCompanion({
           assert()
         },
       })
-      assert()
-      if (owned.signal.aborted) throw fail('ABORTED')
-      const freshGrantsSnapshot = await recheckAuthority()
-      const afterLife = await collectKanataLifeContext({
-        worlds: [pre.worldRecord.world], instances: pre.actors.instances, lifeGrants: freshGrantsSnapshot,
-      }, lifeScope, scopedReaders, assert)
-      assert()
-      const freshHistory = candidate.withRepositories
-        ? await candidate.withRepositories({ assertOwner: assert }, messages =>
-          messages.historyForSpeaker({ worldId, conversationId: pre.conversationId }, instanceId, 12))
-        : /** @type {import('../features/chat/domain/kanataTypes').Message[]} */ ([])
-      assert()
-      await candidate.withDomains({ assertOwner: assert }, async domains => {
-        const latestAllGrants = await readAuthority(domains)
-        const latestGrant = latestAllGrants.find(value=>value.id===pre.grant.id)
-        const latestWorld = await domains.worlds.get(worldId)
-        const latestConv = await domains.conversations.get({ worldId, conversationId: pre.conversationId })
-        const actor = await domains.characters.getInstance(worldId, instanceId)
-        if (afterLife.signature !== life.signature
-          || !latestGrant || latestGrant.revision !== pre.grant.revision || !latestGrant.read) throw fail('LIFE_PERMISSION_REVISED')
-        if (!latestWorld || latestWorld.world.archived || !latestConv || actor?.revision !== context.instanceRevision) throw fail('STALE_CONTEXT')
-        const freshKnowledge = await readContextKnowledge(domains, worldId, pre.conversationId, instanceId, moduleId, task)
-        const freshPromptData = {
-          ...freshKnowledge.actors, worlds: [latestWorld.world], identities: [latestWorld.identity],
-          messages: [...freshHistory, virtual], conversations: [latestConv], memoryPolicies: [], lifeGrants: latestAllGrants,
-          relationships: freshKnowledge.relations.relationships, events: [], effects: [], memories: [], lorebookEntries: [],
-        }
-        const freshContext = buildKanataConversationContext(freshPromptData, pre.conversationId, instanceId, {
-          lifeEntries: afterLife.entries, lifeSources, repositoryHistory: true,
-          historyMessageIds: [...freshHistory.map((/** @type {import('../features/chat/domain/kanataTypes').Message} */ m) => m.id), virtual.id],
-          repositoryKnowledge: {
-            memories: freshKnowledge.memories, lorebook: freshKnowledge.lorebook, events: freshKnowledge.verified.events,
-            hiddenTargetIds: new Set([...freshKnowledge.verified.hiddenTargetIds, ...freshKnowledge.relations.hiddenTargetIds]),
-          },
-        })
-        if (freshContext.knowledgeSignature !== context.knowledgeSignature
-          || JSON.stringify(freshContext.messages) !== JSON.stringify(context.messages)) throw fail('STALE_CONTEXT')
-        const writeGrants = await readAuthority(domains)
-        if (latestGrant.remember && canUseKanataLifeSources({ lifeGrants: writeGrants }, lifeSources, {
-          worldId, instanceId, group: false, remember: true,
-        })) {
-          await domains.memories.save({
-            id: 'memory-' + idFactory(), worldId, ownerType: 'character', ownerId: instanceId, layer: 'L3',
-            key: 'life:' + moduleId + ':' + life.signature.slice(0, 16),
-            content: response.content.slice(0, 4000), sourceRefs: [], status: 'candidate', revision: 1,
-            visibility: 'private', knownBy: [instanceId], lifeSources, confidence: 'inference',
-            conversationId: pre.conversationId,
-          }, null)
-        }
-      })
-      await recheckAuthority()
-      assert()
+      await validatePrepared(response.content)
       return {
         status: /** @type {const} */ ('succeeded'),
         text: response.content,
