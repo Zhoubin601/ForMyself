@@ -1917,3 +1917,45 @@ test('MR8 Round 1 remediations: home/reports aggregate grants, event+memory line
 })
 
 
+
+test('P7 owner activity SQL projects public/user-member events only and keeps god mode out of actor context', async t => {
+  const { domains, fixture, scope, move, other, state } = await setup(t)
+  const user = fixture.identities.find(row=>row.worldId===scope.worldId).id
+  const outsider = fixture.instances.find(actor=>actor.worldId===scope.worldId&&actor.id!==scope.instanceId)
+  const put = async(fields,key) => {
+    const {id}=await domains.events.proposeAcknowledged({...move('activity'),kind:'note',action:{},...fields},key)
+    await domains.events.commitAcknowledged(fields.worldId??scope.worldId,id,1)
+    return id
+  }
+  const hidden=await put({summary:'仅角色之间私密',participantIds:[scope.instanceId]},'owner-activity-hidden')
+  const member=await put({summary:'用户参与私密',participantIds:[user,scope.instanceId]},'owner-activity-member')
+  const pub=await put({summary:'世界公开',visibility:'public',participantIds:[scope.instanceId]},'owner-activity-public')
+  const foreign=await put({worldId:other.worldId,summary:'外世界公开',visibility:'public',participantIds:[other.id]},'owner-activity-foreign')
+  const pages=[]
+  for(let i=0;i<32;i++) pages.push(await put({summary:'分页 '+i,visibility:'public'},'owner-activity-'+i))
+  const rows=[]
+  state.observeRows=(sql,n)=>{if(sql.includes('AS preview'))rows.push(n)}
+  const take=async mode=>{
+    let cursor=null, all=[]
+    do {
+      const page=await domains.events.userActivityPage(scope.worldId,mode,cursor)
+      assert(page.entries.length<=30)
+      all.push(...page.entries)
+      cursor=page.cursor
+    }while(cursor)
+    return all.map(row=>row.id)
+  }
+  const normal=await take('ordinary'), god=await take('god')
+  assert.deepEqual(normal.slice(0,32),pages.slice().reverse())
+  assert.equal(normal.length,new Set(normal).size)
+  assert(normal.includes(member)&&normal.includes(pub)&&!normal.includes(hidden)&&!normal.includes(foreign))
+  assert(god.includes(member)&&god.includes(pub)&&god.includes(hidden)&&!god.includes(foreign))
+  assert(rows.every(n=>n<=31))
+  const first=await domains.events.userActivityPage(scope.worldId,'god')
+  await assert.rejects(domains.events.userActivityPage(scope.worldId,'ordinary',first.cursor),/EVENT_ACTIVITY_CURSOR_INVALID/)
+  await assert.rejects(domains.events.userActivityPage(other.worldId,'god',first.cursor),/EVENT_ACTIVITY_CURSOR_INVALID/)
+  await assert.rejects(domains.events.userActivityPage(scope.worldId,'unknown'),/EVENT_ACTIVITY_MODE_INVALID/)
+  await assert.rejects(domains.events.userActivityPage('missing-world','god'),/EVENT_ACTIVITY_OWNER_REQUIRED/)
+  const projected=await domains.events.context(scope.worldId,{instanceId:outsider.id,group:false},[])
+  assert(!projected.events.some(row=>row.id===hidden))
+})

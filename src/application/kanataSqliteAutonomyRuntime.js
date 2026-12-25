@@ -429,6 +429,8 @@ export function createKanataSqliteAutonomyRuntime({
     }
 
     return {
+      /** @param {'ordinary'|'god'} mode @param {Parameters<Domains['events']['userActivityPage']>[2]} cursor @param {()=>void} [guard] */
+      userActivityPage: (mode,cursor,guard=()=>{}) => run(domains => domains.events.userActivityPage(worldId,mode,cursor),guard),
       readConfig: (guard = () => {}) => run(domains => domains.autonomy.readConfig(worldId), guard),
       actorFlagsPage: (cursor = '', guard = () => {}) => run(domains => domains.autonomy.actorFlagsPage(worldId, cursor), guard),
       schedulesPage: (cursor = '', guard = () => {}) => run(domains => domains.autonomy.schedulesPage(worldId, cursor), guard),

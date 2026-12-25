@@ -604,3 +604,37 @@ it('MR8 saveGrant refreshes grant revision without kicking workspace back to wor
   }
   expect(cand.generation.value).toBe(1)
 })
+
+it('P7 candidate activity clears god data on view switch and discards late private and previous-world results',async()=>{
+  const late=Promise.withResolvers()
+  const row=summary=>({id:summary,status:'committed',effectiveAt:1000,summary})
+  let godCount=0
+  const model={
+    readConfig:async()=>({world:{id:'w1',revision:1,autonomyEnabled:true,proactiveEnabled:false,notificationsEnabled:false},
+      policy:{worldId:'w1',revision:1,dailyDialogueLimit:0,maxCatchUpHours:3,freedom:'standard',socialChannel:'private'}}),
+    actorFlagsPage:async()=>({entries:[],cursor:null}),schedulesPage:async()=>({entries:[],cursor:null}),cancel:vi.fn(),
+    userActivityPage:vi.fn(async(mode,cursor)=>{
+      if(mode==='ordinary')return {entries:[row('普通公开动态')],cursor:null}
+      if(++godCount===1)return {entries:[row('用户管理私密动态')],cursor:{worldId:'w1',mode:'god',before:2}}
+      return late.promise
+    }),
+  }
+  wrapper=mount(KanataCandidateActivityPanel,{props:{model,worldId:'w1'}})
+  await flushPromises()
+  expect(wrapper.text()).toContain('普通公开动态')
+  expect(wrapper.text()).not.toContain('用户管理私密动态')
+  await click('上帝视角')
+  expect(wrapper.text()).toContain('用户管理私密动态')
+  await click('下一页世界动态')
+  expect(wrapper.text()).not.toContain('用户管理私密动态')
+  await click('普通视角')
+  expect(wrapper.text()).toContain('普通公开动态')
+  late.resolve({entries:[row('延迟私密动态')],cursor:null})
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('延迟私密动态')
+  await wrapper.setProps({worldId:'w2',model:{...model,userActivityPage:async()=>({entries:[row('新世界公开动态')],cursor:null})}})
+  await flushPromises()
+  expect(wrapper.text()).toContain('新世界公开动态')
+  expect(wrapper.text()).not.toContain('普通公开动态')
+  expect(wrapper.text()).not.toContain('延迟私密动态')
+})

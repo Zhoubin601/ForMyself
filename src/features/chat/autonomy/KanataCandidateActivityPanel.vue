@@ -1,5 +1,5 @@
 <script setup>
-import { onBeforeUnmount, ref, shallowRef } from 'vue'
+import { onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import AppTimeField from '../../../components/AppTimeField.vue'
 import { registerBackHandler } from '../../../services/backNavigation.js'
 
@@ -8,6 +8,51 @@ const emit = defineEmits(['updated'])
 const config = shallowRef(null)
 const actors = shallowRef(null)
 const schedules = shallowRef(null)
+const activityMode = ref('ordinary')
+const activityPage = shallowRef(null)
+const activityBusy = ref(false)
+const activityError = ref('')
+let activityGeneration = 0
+function clearActivity() {
+  activityGeneration++
+  activityPage.value = null
+  activityBusy.value = false
+  activityError.value = ''
+}
+async function loadActivity(cursor = null) {
+  const version = ++activityGeneration
+  const mode = activityMode.value
+  const model = props.model
+  const worldId = props.worldId
+  const guard = () => {
+    if (!active || version !== activityGeneration || mode !== activityMode.value || model !== props.model || worldId !== props.worldId) {
+      throw new Error('KANATA_ACTIVITY_OWNER_EXPIRED')
+    }
+  }
+  activityBusy.value = true
+  activityPage.value = null
+  activityError.value = ''
+  try {
+    const result = await model.userActivityPage(mode,cursor,guard)
+    guard()
+    activityPage.value = result
+  } catch {
+    if (active && version === activityGeneration) activityError.value = '世界动态暂时无法读取。'
+  } finally {
+    if (active && version === activityGeneration) activityBusy.value = false
+  }
+}
+function switchActivity(mode) {
+  if (mode === activityMode.value) return
+  clearActivity()
+  activityMode.value = mode
+  void loadActivity()
+}
+watch(() => [props.model,props.worldId], () => {
+  clearActivity()
+  activityMode.value = 'ordinary'
+  void loadActivity()
+}, {flush:'sync'})
 const flags = ref({ autonomyEnabled: false, proactiveEnabled: false, notificationsEnabled: false })
 const policy = ref(null)
 const actorFlags = ref([])
@@ -226,6 +271,7 @@ function runAdvance() {
     const res = await props.model.advance(guard)
     guard()
     emit('updated')
+    void loadActivity()
     notice.value = `已有限补算 ${res.windows} 个时间窗口。`
   })
 }
@@ -235,6 +281,7 @@ function runSocial() {
     const res = await props.model.runSocial(guard)
     guard()
     emit('updated')
+    void loadActivity()
     notice.value = res.status === 'succeeded' ? '已完成一场角色间交流。' : '当前没有达到条件的角色间交流。'
   })
 }
@@ -244,6 +291,7 @@ function runContact() {
     const res = await props.model.runContact(guard)
     guard()
     emit('updated')
+    void loadActivity()
     notice.value = res.status === 'succeeded' ? '已生成并发送一次主动联系。' : '未到联系时间、处于免打扰或已过期。'
   })
 }
@@ -256,6 +304,7 @@ const unregister = registerBackHandler(() => {
 
 onBeforeUnmount(() => {
   active = false
+  clearActivity()
   generation++
   props.model.cancel()
   unregister()
@@ -265,6 +314,7 @@ onBeforeUnmount(() => {
 })
 
 load()
+void loadActivity()
 </script>
 
 <template>
@@ -351,6 +401,23 @@ load()
       <button type="submit">保留日程草稿</button>
       <button type="button" @click="scheduleDraft=null">取消日程编辑</button>
     </form>
+    <section aria-label="世界动态">
+      <h4>世界动态</h4>
+      <div class="kanata-actions">
+        <button type="button" :aria-pressed="activityMode==='ordinary'" @click="switchActivity('ordinary')">普通视角</button>
+        <button type="button" :aria-pressed="activityMode==='god'" @click="switchActivity('god')">上帝视角</button>
+      </div>
+      <p class="kanata-help">{{ activityMode==='god'?'用户只读管理查询，不会让角色获知隐藏事件。':'仅显示公开动态和你参与的事件。' }}</p>
+      <p v-if="activityBusy" role="status">正在读取世界动态</p>
+      <p v-if="activityError" role="alert">{{ activityError }}</p>
+      <p v-if="activityPage&&!activityPage.entries.length">这个视角暂时没有可见事件。</p>
+      <article v-for="event in activityPage?.entries||[]" :key="event.id" class="kanata-experience-card">
+        <p>{{ event.summary }}{{ event.truncated?'…':'' }}</p>
+        <small>{{ event.status }} · {{ new Date(event.effectiveAt).toLocaleString() }}</small>
+      </article>
+      <button v-if="activityPage?.cursor" type="button" :disabled="activityBusy" @click="loadActivity(activityPage.cursor)">下一页世界动态</button>
+      <button type="button" :disabled="activityBusy" @click="loadActivity()">刷新世界动态</button>
+    </section>
     <div class="kanata-actions">
       <button type="button" :disabled="busy||archived||!config.world.autonomyEnabled" @click="runAdvance">现在有限补算</button>
       <button type="button" :disabled="busy||archived||!config.world.autonomyEnabled" @click="runSocial">生成角色交流</button>

@@ -31,6 +31,20 @@ const contextCandidates = `WITH scope(world,actor,group_mode,before_id) AS (VALU
   WHERE e.status='committed' AND o.ordinal<scope.before_id AND (scope.group_mode=0 OR e.visibility='public')
     AND EXISTS (SELECT 1 FROM event_participants p WHERE p.world_id=e.world_id AND p.event_id=e.id AND p.participant_id=scope.actor)
   ORDER BY o.ordinal DESC LIMIT 50`
+// Owner-facing projection only. Character/group context always uses its own
+// participant and provenance checks; it never consumes this management view.
+const ownerActivityIdentity = `SELECT i.id FROM worlds w JOIN world_identities i
+  ON i.world_id=w.id AND i.id=w.identity_id JOIN dataset_metadata d
+  ON d.singleton=1 AND d.user_id=i.user_id WHERE w.id=?`
+const ownerActivityQuery = (/** @type {boolean} */ management) => `WITH scope(world,identity,before_ordinal) AS (VALUES(?,?,?))
+  SELECT e.id,e.status,e.visibility,e.effective_at,e.revision,o.ordinal,
+    substr(e.summary,1,2001) AS preview
+  FROM scope JOIN event_array_order o ON o.world_id=scope.world
+  JOIN world_events e ON e.world_id=o.world_id AND e.id=o.entity_id
+  WHERE (scope.before_ordinal IS NULL OR o.ordinal<scope.before_ordinal)
+    ${management ? '' : "AND (e.visibility='public' OR EXISTS(SELECT 1 FROM event_participants p WHERE p.world_id=e.world_id AND p.event_id=e.id AND p.participant_id=scope.identity))"}
+  ORDER BY o.ordinal DESC LIMIT 31`
+const ownerActivityQueries = {ordinary:ownerActivityQuery(false),god:ownerActivityQuery(true)}
 const contextBody = 'SELECT id,summary,effective_at,revision FROM world_events WHERE world_id=? AND id=?'
 const eventMembership = 'SELECT 1 FROM event_participants WHERE world_id=? AND event_id=? AND participant_id=?'
 const targetEvents = `SELECT DISTINCT f.event_id FROM world_effects f JOIN world_events e ON e.world_id=f.world_id AND e.id=f.event_id
@@ -96,7 +110,7 @@ const provenanceGrants = dependentQueries.eventLifeSources.replace('LIMIT 128','
 const deniedEventGrant = `WITH ${grantAccess}
   SELECT 1 FROM event_life_sources s CROSS JOIN access WHERE s.world_id=? AND s.event_id=?
     AND NOT ${grantAllowed} LIMIT 1`
-export const eventQueries = [graphRoot, ...Object.values(graphQueries), outgoing, managedEventRelations, managedEventCauses, relationDimensions, pathHasEffects, contextCandidates, contextBody, eventMembership, targetEvents, eventCharacters, effectInput, eventIdentity, originRows, provenanceSources, provenanceGrants, deniedEventGrant, relation.get, relationEvents, relationshipHeader, baselineValue]
+export const eventQueries = [ownerActivityIdentity, ...Object.values(ownerActivityQueries), graphRoot, ...Object.values(graphQueries), outgoing, managedEventRelations, managedEventCauses, relationDimensions, pathHasEffects, contextCandidates, contextBody, eventMembership, targetEvents, eventCharacters, effectInput, eventIdentity, originRows, provenanceSources, provenanceGrants, deniedEventGrant, relation.get, relationEvents, relationshipHeader, baselineValue]
 export const eventWrites = [eventInsert, eventStatus, eventParticipant, eventSource, eventCause, eventLifeClear,
   effectInsert, baselineInsert, relationLink, ...relation.writeStatements]
 
@@ -403,6 +417,25 @@ export function createKanataEventRepository(operation, tools) {
   }
   return {
     ...createEventRead(operation, assertEventProvenance),
+    /** Owner-only, bounded view; no raw transcript or character context.
+     * @param {string} worldId @param {'ordinary'|'god'} mode
+     * @param {{worldId:string,mode:'ordinary'|'god',before:number}|null} [cursor] */
+    userActivityPage: (worldId,mode,cursor=null) => operation.transaction(async tx=>{
+      need(mode==='ordinary'||mode==='god','EVENT_ACTIVITY_MODE_INVALID')
+      validateId(worldId,'worldId')
+      if(cursor) need(cursor.worldId===worldId&&cursor.mode===mode&&safeInteger(cursor.before),'EVENT_ACTIVITY_CURSOR_INVALID')
+      const [identity]=await tx.query(ownerActivityIdentity,[worldId])
+      need(identity,'EVENT_ACTIVITY_OWNER_REQUIRED')
+      await assertDomainArrayOrder(tx,worldId)
+      const rows=await tx.query(ownerActivityQueries[mode],[worldId,String(identity.id),cursor?.before??null])
+      const entries=rows.slice(0,30).map(row=>{
+        const preview=Array.from(String(row.preview))
+        return {id:String(row.id),status:String(row.status),visibility:String(row.visibility),
+          effectiveAt:Number(row.effective_at),revision:Number(row.revision),
+          summary:preview.slice(0,2000).join(''),truncated:preview.length>2000}
+      })
+      return {entries,cursor:rows.length>30?{worldId,mode,before:Number(rows[29].ordinal)}:null}
+    }),
     ...createEventRevocation(operation,tools,(tx,plan,summary)=>
       prepareCorrection(tx,plan.worldId,plan.eventId,summary,tools)),
     /** @param {string} worldId @param {string} after */
