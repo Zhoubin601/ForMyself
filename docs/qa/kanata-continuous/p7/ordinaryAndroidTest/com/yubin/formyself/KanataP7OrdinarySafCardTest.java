@@ -54,6 +54,12 @@ public final class KanataP7OrdinarySafCardTest {
                     try(var out=resolver.openOutputStream(uri,"w")){assertNotNull(out);out.write(bytes);}
                     values.clear();values.put(android.provider.MediaStore.MediaColumns.IS_PENDING,0);assertEquals(1,resolver.update(uri,values,null,null));
                     for(String attempt:new String[]{"cancel","wrong","correct"}){
+                        if("correct".equals(attempt)){
+                            var receipt=runCeremony(assets,password,name);
+                            assertEquals(digest,receipt.sourceDigest());assertEquals(1L,receipt.revision());
+                            assertEquals(receipt.versionId(),receipt.originalVersionId());
+                            card=receipt.cardId();version=receipt.versionId();continue;
+                        }
                         try(var ui=ActivityScenario.launch(MainActivity.class)){
                             var selection=new CompletableFuture<KanataP7OrdinarySafCardSelection>();
                             ui.onActivity(host->{try{selection.complete(KanataP7OrdinarySafCardSelection.launch(host,assets,pin));}
@@ -83,19 +89,11 @@ public final class KanataP7OrdinarySafCardTest {
                                         Thread.sleep(100);
                                     }
                                     assertEquals(Lifecycle.State.RESUMED,ui.getState());
-                                    if("wrong".equals(attempt)){
-                                        char[] wrong="Wrong-Synthetic-P7-card-password".toCharArray();
-                                        try{assertThrows(java.io.IOException.class,()->picker.complete(wrong,se,we));}
-                                        finally{java.util.Arrays.fill(wrong,'\0');}
-                                        assertEquals(hash,KanataDurableTxControl.sha256FileHex(file));
-                                        assertThrows(java.io.IOException.class,()->picker.complete(password,se,we));
-                                    }else{
-                                        var receipt=picker.complete(password,se,we);
-                                        assertEquals(digest,receipt.sourceDigest());assertEquals(1L,receipt.revision());
-                                        assertEquals(receipt.versionId(),receipt.originalVersionId());
-                                        card=receipt.cardId();version=receipt.versionId();
-                                        assertThrows(java.io.IOException.class,()->picker.complete(password,se,we));
-                                    }
+                                    char[] wrong="Wrong-Synthetic-P7-card-password".toCharArray();
+                                    try{assertThrows(java.io.IOException.class,()->picker.complete(wrong,se,we));}
+                                    finally{java.util.Arrays.fill(wrong,'\0');}
+                                    assertEquals(hash,KanataDurableTxControl.sha256FileHex(file));
+                                    assertThrows(java.io.IOException.class,()->picker.complete(password,se,we));
                                 }
                             }finally{
                                 info.flags=flags;automation.setServiceInfo(info);
@@ -106,7 +104,8 @@ public final class KanataP7OrdinarySafCardTest {
                 }finally{resolver.delete(uri,null,null);}
             }
             final String cardId=card,versionId=version;
-            try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+            long currentSe=KanataSqlitePlugin.getAdmissionBarrierEpoch(),currentWe=KanataDurableWriterCoordinator.getBarrierEpoch();
+            try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,currentSe,currentWe,()->true)){
                 assertNotNull(session);
                 session.backup((db,guard)->{
                     try(var rows=db.rawQuery("SELECT c.id,c.current_version_id,v.id,v.revision,json_extract(v.imported_json,'$.sourceBase64') FROM character_cards c JOIN card_versions v ON v.card_id=c.id WHERE json_extract(v.imported_json,'$.sourceBase64')=?",new Object[]{encoded})){
@@ -125,4 +124,50 @@ public final class KanataP7OrdinarySafCardTest {
         result.putString("ordinarySafCardCold",String.valueOf(cold));result.putString("ordinarySafCardExactSource","true");instr.sendStatus(0,result);
     }
 
+
+    private static KanataP7NativeCardImportRehearsal.Receipt runCeremony(android.content.Context assets,char[] password,String name)throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            var host=new CompletableFuture<KanataP7OrdinaryCardCeremonyHost>();
+            ui.onActivity(activity->{try{host.complete(KanataP7OrdinaryCardCeremonyHost.start(activity,assets));}
+                catch(Throwable e){host.completeExceptionally(e);}});
+            var ceremony=host.get(30,TimeUnit.SECONDS);var automation=instr.getUiAutomation();
+            var info=automation.getServiceInfo();int flags=info.flags;
+            info.flags|=android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;automation.setServiceInfo(info);
+            try{
+                nativePassword("验证主密码以选择角色卡",password);
+                long deadline=android.os.SystemClock.elapsedRealtime()+30000L;String pkg=null;
+                while(android.os.SystemClock.elapsedRealtime()<deadline){
+                    var active=automation.getRootInActiveWindow();String p=active==null?"":String.valueOf(active.getPackageName());
+                    if("com.android.documentsui".equals(p)||"com.google.android.documentsui".equals(p)){pkg=p;break;}
+                    Thread.sleep(100);
+                }
+                assertNotNull("Actual ceremony picker absent",pkg);
+                KanataP7OrdinarySafFixtureDriver.activateExactDocumentOnce(automation,pkg,"Downloads",name);
+                nativePassword("再次验证主密码以导入选中角色卡",password);
+                var receipt=ceremony.result().get(180,TimeUnit.SECONDS);assertNotNull(receipt);
+                ceremony.awaitDrained();return receipt;
+            }finally{
+                info.flags=flags;automation.setServiceInfo(info);
+                ui.onActivity(activity->ceremony.close());
+            }
+        }
+    }
+    private static void nativePassword(String title,char[] password)throws Exception{
+        long deadline=android.os.SystemClock.elapsedRealtime()+30000L;
+        for(;;){
+            try{
+                androidx.test.espresso.Espresso.onView(androidx.test.espresso.matcher.ViewMatchers.withText(title))
+                        .inRoot(androidx.test.espresso.matcher.RootMatchers.isDialog())
+                        .check(androidx.test.espresso.assertion.ViewAssertions.matches(androidx.test.espresso.matcher.ViewMatchers.isDisplayed()));
+                androidx.test.espresso.Espresso.onView(androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom(android.widget.EditText.class))
+                        .inRoot(androidx.test.espresso.matcher.RootMatchers.isDialog())
+                        .perform(androidx.test.espresso.action.ViewActions.replaceText(new String(password)));
+                break;
+            }catch(RuntimeException|AssertionError pending){if(android.os.SystemClock.elapsedRealtime()>=deadline)throw pending;Thread.sleep(150);}
+        }
+        androidx.test.espresso.Espresso.onView(androidx.test.espresso.matcher.ViewMatchers.withId(android.R.id.button1))
+                .inRoot(androidx.test.espresso.matcher.RootMatchers.isDialog())
+                .perform(androidx.test.espresso.action.ViewActions.click());
+    }
 }
