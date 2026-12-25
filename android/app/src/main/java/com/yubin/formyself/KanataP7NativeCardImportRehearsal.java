@@ -23,7 +23,9 @@ import net.zetetic.database.sqlcipher.SQLiteDatabase;
 /** Offline, signed ordinary-package card import rehearsal. No renderer registration,
  * no authority to select a file or open a database. Caller owns the transaction. */
 public final class KanataP7NativeCardImportRehearsal {
-    private static final int MAX_BYTES=256*1024, CHUNK=65536, MAX_CHARS=2*1024*1024;
+    private static final int MAX_BYTES=2*1024*1024, CHUNK=65536, MAX_CHARS=2*1024*1024;
+    private static final String LARGE_VERSION="accb231ee0d1bdd5b63045696be79007922891e27b39880a9953fad68a916ffb";
+    private static final int LARGE_ARGS=82, LARGE_CHARS=20_000_000;
     private static final String REFUSED="{\"ok\":false}";
     private static final java.util.Set<String> IDS=java.util.Set.of(
         "2b68808c9b60912240847106e7ff12a903ae2ba8ca7461a9e0f9eb9d3081cde1",
@@ -109,6 +111,7 @@ public final class KanataP7NativeCardImportRehearsal {
                          +script.replace("</script","<\\/script")+"</script>","text/html","UTF-8",null);
             });
             boolean issued=false; int offset=0,queries=0,calls=0;
+            JSONArray pendingLarge=null;long pendingChars=0;
             while(SystemClock.elapsedRealtime()<deadline){
                 guard.check();
                 Call call=bridge.queue.poll(200,TimeUnit.MILLISECONDS);
@@ -120,6 +123,7 @@ public final class KanataP7NativeCardImportRehearsal {
                         issued=true;call.answer().complete(ok(scope));continue;
                     }
                     if(!issued)throw refused();
+                    if(pendingLarge!=null&&!("largeArg".equals(op)||"finishLarge".equals(op)))throw refused();
                     if("current".equals(op)&&request.length()==1){
                         guard.check();call.answer().complete(ok(JSONObject.NULL));
                     }else if("sourceChunk".equals(op)&&request.length()==3&&offset<encoded.length()){
@@ -127,9 +131,33 @@ public final class KanataP7NativeCardImportRehearsal {
                         if(request.getInt("offset")!=offset||request.getInt("count")!=count)throw refused();
                         var part=encoded.substring(offset,offset+count);offset+=count;
                         guard.check();call.answer().complete(ok(part));
+                    }else if("beginLarge".equals(op)&&request.length()==2&&offset==encoded.length()&&pendingLarge==null){
+                        String id=request.getString("id");
+                        var entry=catalog.getJSONObject("statements").getJSONObject(id);
+                        if(!LARGE_VERSION.equals(id)||!"business".equals(entry.getString("phase"))
+                                ||!"write".equals(entry.getString("mode"))||entry.getInt("arity")!=LARGE_ARGS)throw refused();
+                        pendingLarge=new JSONArray();pendingChars=0;guard.check();call.answer().complete(ok(JSONObject.NULL));
+                    }else if("largeArg".equals(op)&&request.length()==3&&pendingLarge!=null){
+                        int index=pendingLarge.length();Object value=request.get("value");
+                        if(index>=LARGE_ARGS||request.getInt("index")!=index)throw refused();
+                        // Exact existing 82-argument version insert. One
+                        // repository chunk per bridge call, no arbitrary SQL.
+                        if(index==2){
+                            if(!(value instanceof Number n)||n.longValue()<1||n.doubleValue()!=n.longValue())throw refused();
+                        }else if(value instanceof String text){
+                            if(text.length()>(index<4?200:250000))throw refused();
+                            pendingChars+=text.length();
+                        }else if(value!=JSONObject.NULL||index<4)throw refused();
+                        if(pendingChars>LARGE_CHARS)throw refused();
+                        pendingLarge.put(value);guard.check();call.answer().complete(ok(JSONObject.NULL));
+                    }else if("finishLarge".equals(op)&&request.length()==1&&pendingLarge!=null&&pendingLarge.length()==LARGE_ARGS){
+                        guard.check();
+                        int affected=execute(db,catalog,LARGE_VERSION,pendingLarge);
+                        pendingLarge=null;pendingChars=0;
+                        guard.check();call.answer().complete(ok(new JSONObject().put("affectedRows",affected)));
                     }else if(("query".equals(op)||"execute".equals(op))&&request.length()==3&&offset==encoded.length()){
                         String id=request.getString("id");
-                        if(!IDS.contains(id))throw refused();
+                        if(!IDS.contains(id)||LARGE_VERSION.equals(id))throw refused();
                         guard.check();
                         Object result;
                         if("query".equals(op)){queries++;result=query(db,catalog,id,request.getJSONArray("args"));}

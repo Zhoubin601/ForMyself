@@ -1628,9 +1628,9 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                         .put("personality","沉稳").put("mes_example","").put("first_mes","测试问候")
                         .put("extensions",new JSONObject().put("vendor.unknown",new JSONObject().put("keep","扩展"))));
         if(large)source.getJSONObject("data").getJSONObject("extensions").getJSONObject("vendor.unknown")
-                .put("blob","x".repeat(220000));
+                .put("blob","x".repeat(1400000));
         byte[] bytes=source.toString().getBytes(StandardCharsets.UTF_8);
-        if(large)assertTrue(bytes.length>220000&&bytes.length<256*1024);
+        if(large)assertTrue(bytes.length>1400000&&bytes.length<2*1024*1024);
         var request=new KanataP7NativeCardImportRehearsal.Request(bytes,"synthetic-card.json","application/json");
         String encoded=android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP);
         String digest=KanataDurableTxControl.sha256Hex(encoded.getBytes(StandardCharsets.US_ASCII));
@@ -1650,13 +1650,30 @@ public final class KanataP7OrdinaryCapacitorChatTest {
             }
             final String cardId=card,versionId=version;
             session.backup((db,guard)->{
-                try(var rows=db.rawQuery("SELECT c.current_version_id,v.id,v.revision,json_extract(v.imported_json,'$.sourceBase64'),v.raw_data_json FROM character_cards c JOIN card_versions v ON v.card_id=c.id WHERE json_extract(v.imported_json,'$.sourceBase64')=?",new Object[]{encoded})){
+                int rawLength;
+                try(var rows=db.rawQuery("SELECT c.current_version_id,v.id,v.revision,length(json_extract(v.imported_json,'$.sourceBase64')),length(v.raw_data_json) FROM character_cards c JOIN card_versions v ON v.card_id=c.id WHERE c.id=?",new Object[]{cardId})){
                     assertTrue(rows.moveToFirst());assertEquals(versionId,rows.getString(0));assertEquals(versionId,rows.getString(1));
-                    assertEquals(1L,rows.getLong(2));assertEquals(encoded,rows.getString(3));
-                    assertEquals("扩展",new JSONObject(rows.getString(4)).getJSONObject("data").getJSONObject("extensions").getJSONObject("vendor.unknown").getString("keep"));
-                    if(large)assertEquals("x".repeat(220000),new JSONObject(rows.getString(4)).getJSONObject("data")
-                            .getJSONObject("extensions").getJSONObject("vendor.unknown").getString("blob"));
+                    assertEquals(1L,rows.getLong(2));assertEquals(encoded.length(),rows.getInt(3));rawLength=rows.getInt(4);
                     assertFalse(rows.moveToNext());
+                }
+                assertTrue(rawLength>0&&rawLength<=2*1024*1024);
+                for(int at=0;at<encoded.length();at+=65536){
+                    int count=Math.min(65536,encoded.length()-at);
+                    try(var rows=db.rawQuery("SELECT substr(json_extract(imported_json,'$.sourceBase64'),?,?) FROM card_versions WHERE card_id=? AND id=?",new Object[]{at+1,count,cardId,versionId})){
+                        assertTrue(rows.moveToFirst());assertEquals(encoded.substring(at,at+count),rows.getString(0));assertFalse(rows.moveToNext());
+                    }
+                }
+                var rawText=new StringBuilder();
+                for(int at=0;at<rawLength;at+=65536){
+                    try(var rows=db.rawQuery("SELECT substr(raw_data_json,?,?) FROM card_versions WHERE card_id=? AND id=?",new Object[]{at+1,Math.min(65536,rawLength-at),cardId,versionId})){
+                        assertTrue(rows.moveToFirst());rawText.append(rows.getString(0));assertFalse(rows.moveToNext());
+                    }
+                }
+                var extension=new JSONObject(rawText.toString()).getJSONObject("data").getJSONObject("extensions").getJSONObject("vendor.unknown");
+                assertEquals("扩展",extension.getString("keep"));
+                if(large){String blob=extension.getString("blob");assertEquals(1400000,blob.length());assertTrue(blob.chars().allMatch(ch->ch=='x'));}
+                try(var count=db.rawQuery("SELECT count(*) FROM card_versions WHERE json_extract(imported_json,'$.sourceBase64')=?",new Object[]{encoded})){
+                    assertTrue(count.moveToFirst());assertEquals(1L,count.getLong(0));assertFalse(count.moveToNext());
                 }
                 try(var rows=db.rawQuery("SELECT id FROM character_cards WHERE current_version_id=?",new Object[]{versionId})){
                     assertTrue(rows.moveToFirst());assertEquals(cardId,rows.getString(0));assertFalse(rows.moveToNext());

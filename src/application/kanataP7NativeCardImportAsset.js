@@ -6,7 +6,8 @@ import { decodeCardBase64 } from '../features/chat/cards/characterCardImport.js'
 import { importKanataP7NativeCard } from './kanataP7NativeCardImport.js'
 import { sha256Text } from '../shared/crypto/sha256Text.js'
 
-const CHUNK=65536, MAX_REHEARSAL_BYTES=256*1024
+const CHUNK=65536, MAX_REHEARSAL_BYTES=2*1024*1024
+const LARGE_VERSION='accb231ee0d1bdd5b63045696be79007922891e27b39880a9953fad68a916ffb'
 function requireInput(ok){if(!ok)throw Object.assign(Error('P7_CARD_IMPORT_SCOPE_REFUSED'),{code:'P7_CARD_IMPORT_SCOPE_REFUSED'})}
 function call(op, fields={}){
   const reply=JSON.parse(window.P7CardImportFixture.invoke(JSON.stringify({op,...fields})))
@@ -44,7 +45,14 @@ async function run(){
         current()
         const result=await action({
           async query(sql,args=[]){return call('query',{id:sha256Text(sql),args})},
-          async execute(sql,args=[]){return call('execute',{id:sha256Text(sql),args})},
+          async execute(sql,args=[]){
+            const id=sha256Text(sql)
+            if(id!==LARGE_VERSION)return call('execute',{id,args})
+            requireInput(args.length===82)
+            call('beginLarge',{id})
+            for(let index=0;index<args.length;index++)call('largeArg',{index,value:args[index]})
+            return call('finishLarge')
+          },
         })
         current();return result
       }finally{inTransaction=false}

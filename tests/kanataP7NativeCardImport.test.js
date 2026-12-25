@@ -83,7 +83,7 @@ test('exact separate card bundle uses native scope, chunks and catalog statement
   const scope={mode:'card-import-rehearsal',byteLength:bytes.length,fileName:'synthetic-card.json',
     mimeType:'application/json',sourceDigest,now:1800000,operationKey:'c0e333f2-1c0e-4a24-9294-e456c553b71e'}
   async function invoke(pinned,revoke=false,wire=sourceBase64){
-    const used=[],statements=[];let live=true
+    const used=[],statements=[];let live=true,pendingLarge=null
     db.exec('BEGIN IMMEDIATE')
     try{
       const result=await new Promise((resolve,reject)=>{
@@ -95,7 +95,26 @@ test('exact separate card bundle uses native scope, chunks and catalog statement
             if(req.op==='scope')return ok(pinned)
             if(req.op==='fail'||req.op==='finish'){clearTimeout(timeout);resolve(req);return ok(null)}
             if(!live)return '{"ok":false}'
+            if(pendingLarge)assert.ok(['largeArg','finishLarge'].includes(req.op))
             if(req.op==='current')return ok(null)
+            if(req.op==='beginLarge'){
+              assert.equal(req.id,'accb231ee0d1bdd5b63045696be79007922891e27b39880a9953fad68a916ffb')
+              const entry=catalog.statements[req.id];assert.equal(entry.arity,82)
+              pendingLarge={id:req.id,args:[]};return ok(null)
+            }
+            if(req.op==='largeArg'){
+              assert.equal(req.index,pendingLarge.args.length)
+              assert.ok(typeof req.value!=='string'||req.value.length<=250000)
+              assert.ok(raw.length<=2*1024*1024)
+              pendingLarge.args.push(req.value);return ok(null)
+            }
+            if(req.op==='finishLarge'){
+              assert.equal(pendingLarge.args.length,82)
+              const entry=catalog.statements[pendingLarge.id]
+              statements.push({id:pendingLarge.id,mode:entry.mode,sql:entry.sql})
+              const affectedRows=Number(db.prepare(entry.sql).run(...pendingLarge.args).changes)
+              pendingLarge=null;if(revoke)live=false;return ok({affectedRows})
+            }
             if(req.op==='sourceChunk'){
               assert.equal(req.count,Math.min(65536,wire.length-req.offset))
               return ok(wire.slice(req.offset,req.offset+req.count))
@@ -127,11 +146,11 @@ test('exact separate card bundle uses native scope, chunks and catalog statement
   const duplicate=await invoke({...scope,operationKey:'c0e333f2-1c0e-4a24-9294-e456c553b71f'})
   assert.equal(duplicate.result.receipt.cardId,completed.result.receipt.cardId)
   assert.equal(db.prepare('SELECT count(*) AS n FROM character_cards').get().n,1)
-  const largeRaw=structuredClone(raw);largeRaw.data.extensions['vendor.unknown'].blob='x'.repeat(220000)
+  const largeRaw=structuredClone(raw);largeRaw.data.extensions['vendor.unknown'].blob='x'.repeat(1400000)
   const largeBytes=new TextEncoder().encode(JSON.stringify(largeRaw)),largeWire=Buffer.from(largeBytes).toString('base64')
   const largeScope={...scope,byteLength:largeBytes.length,sourceDigest:sha256Text(largeWire),operationKey:'c0e333f2-1c0e-4a24-9294-e456c553b720'}
   const large=await invoke(largeScope,false,largeWire)
-  assert.equal(large.result.op,'finish');assert.ok(large.used.filter(op=>op==='sourceChunk').length>1)
+  assert.equal(large.result.op,'finish');assert.ok(large.used.filter(op=>op==='sourceChunk').length>1);assert.equal(large.used.filter(op=>op==='largeArg').length,82)
   const largeDuplicate=await invoke({...largeScope,operationKey:'c0e333f2-1c0e-4a24-9294-e456c553b721'},false,largeWire)
   assert.equal(largeDuplicate.result.receipt.cardId,large.result.receipt.cardId)
   assert.equal(db.prepare('SELECT count(*) AS n FROM character_cards').get().n,2)
