@@ -278,6 +278,9 @@ export interface RestoreCoordinatorOptions<Snapshot> {
   state: RestoreState
   prepare(options?: { recovering?: boolean }): Promise<unknown>
   capture(): Snapshot | Promise<Snapshot>
+  /** Optional validated-target preparation/capture for subset restores; default callers are unchanged. */
+  prepareForSnapshot?(snapshot: Snapshot, options?: { recovering?: boolean }): Promise<unknown>
+  captureForSnapshot?(snapshot: Snapshot): Snapshot | Promise<Snapshot>
   apply(snapshot: Snapshot): Promise<unknown>
   validate(value: unknown): Snapshot
   validateRecovery?(value: unknown): Snapshot

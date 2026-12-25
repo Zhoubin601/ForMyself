@@ -150,6 +150,25 @@ export function createKanataBackupImageAdapter(exportParts) {
   }
 }
 
+/**
+ * Internal nonchat capture: a preserve operation has no dependency on the chat
+ * participant, cannot contain its graph, and can only compensate nonchat data.
+ * @param {Record<string, BackupPart>} parts @returns {KanataRestoreSnapshot}
+ */
+export function captureKanataPreservingRestoreSnapshot(parts) {
+  assertKanataJson(parts)
+  const known = ['savings', 'weight', 'mood', 'passwords', 'schedules', 'todos', 'settings']
+  requireValue(Object.keys(parts).every(key => known.includes(key)), 'UNSUPPORTED_BACKUP_FORMAT_PART')
+  for (const key of known) {
+    if (key === 'todos' && !Object.hasOwn(parts, key)) continue
+    requireValue(Object.hasOwn(parts, key), 'MISSING_BACKUP_PARTICIPANT:' + key)
+    record(parts[key], 'INVALID_BACKUP_PART:' + key)
+    requireValue(Object.hasOwn(parts[key], 'data'), 'MISSING_BACKUP_DATA:' + key)
+  }
+  const backup = buildFullBackupFromParts({ ...parts, chat: { data: {} } })
+  return { type: RESTORE_TYPE, version: 1, mode: 'preserve', backup: legacyShell(backup), kanata: null }
+}
+
 /** Parse imported wire data into the actual coordinator's canonical operation.
  * Older backups require explicit discard acknowledgement even if they predate the chat field.
  * @param {unknown} input @param {{legacyChat?: 'discard'}} [options] @returns {KanataRestoreSnapshot}

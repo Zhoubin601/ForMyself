@@ -8,6 +8,8 @@ export function createRestoreCoordinator({
   state,
   prepare,
   capture,
+  prepareForSnapshot,
+  captureForSnapshot,
   apply,
   validate,
   validateRecovery = validate,
@@ -39,7 +41,7 @@ export function createRestoreCoordinator({
   // This helper returns no snapshot in journal mode. Its capture cannot stay in the
   // long-lived apply closure after the complete authenticated journal has been persisted.
   const prepareRollback=async (/** @type {Snapshot} */ target,/** @type {string} */ password)=>{
-    const previous=validate(await capture())
+    const previous=validate(await (captureForSnapshot ? captureForSnapshot(target) : capture()))
     checkSession()
     reportPhase('journal_persisting')
     const prepared=await journal.prepare({version:1,previous,target},password)
@@ -103,7 +105,8 @@ export function createRestoreCoordinator({
         try {
           checkSession()
           reportPhase('coordinator_prepare')
-          await prepare()
+          if (prepareForSnapshot) await prepareForSnapshot(target)
+          else await prepare()
           checkSession()
           const {retained,digest} = await prepareRollback(target,password)
           recorded = true
@@ -264,7 +267,8 @@ export function createRestoreCoordinator({
         if (snapshots.version !== 1) throw new Error('UNSUPPORTED_RESTORE_RECORD')
         const target = validateRecovery(record.committed ? snapshots.target : snapshots.previous)
         reportPhase('coordinator_prepare')
-        await prepare({ recovering: true })
+        if (prepareForSnapshot) await prepareForSnapshot(target, { recovering: true })
+        else await prepare({ recovering: true })
         checkSession()
         reportPhase('applying')
         await apply(target)

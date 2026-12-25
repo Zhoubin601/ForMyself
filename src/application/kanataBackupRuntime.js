@@ -5,7 +5,7 @@ import { assertKanataData } from '../features/chat/domain/kanataValidation.js'
 import { fullBackupParts } from '../services/fullBackup.js'
 import {ownKanataRestoreImage} from '../features/chat/domain/kanataOwnedImage.js'
 import {
-  createKanataBackupImageAdapter, prepareKanataFullRestore, validateKanataRestoreSnapshot
+  createKanataBackupImageAdapter, captureKanataPreservingRestoreSnapshot, prepareKanataFullRestore, validateKanataRestoreSnapshot
 } from '../features/chat/backup/kanataBackup.js'
 
 /**
@@ -15,7 +15,7 @@ import {
  * participants: import('./contracts').BackupParticipant[],
  * journal: import('./contracts').RestoreJournal<import('../features/chat/backup/kanataBackup').KanataRestoreSnapshot>,
  * state: import('./contracts').RestoreState,
- * prepare(options?: {recovering?: boolean}): Promise<unknown>,
+ * prepare(options?: {recovering?: boolean, mode?: 'preserve' | 'replace'}): Promise<unknown>,
  * synchronize?(): Promise<unknown>
  * }} options
  */
@@ -53,6 +53,18 @@ export function createKanataBackupRuntime({ participants, journal, state, prepar
   const validate = input => input && typeof input==='object' && owned.has(input)
     ? /** @type {Snapshot} */(input) : own(validateKanataRestoreSnapshot(input))
   const capture = () => own(images.capture())
+  const nonchatIds = registry.list.filter(p => p.id !== 'chat').map(p => p.id)
+  /** @param {Snapshot} target */
+  const captureForSnapshot = target => target.mode === 'preserve'
+    ? own(captureKanataPreservingRestoreSnapshot(registry.exportAll(nonchatIds))) : capture()
+  /** @param {{recovering?: boolean, mode?: 'preserve' | 'replace'}} [options] */
+  const prepareParticipants = async options => {
+    await prepare(options)
+    const ids = options?.mode === 'preserve' ? nonchatIds : undefined
+    await registry.initialize(ids)
+    await registry.flush(ids)
+    await registry.prepareExports(ids)
+  }
   /** @param {Snapshot} input */
   const apply = input => {
     if (!owned.has(input)) throw new Error('KANATA_CANONICAL_SNAPSHOT_REQUIRED')
@@ -62,13 +74,9 @@ export function createKanataBackupRuntime({ participants, journal, state, prepar
     return registry.restoreAll(parts)
   }
   const coordinator = createRestoreCoordinator({
-    journal, state, journalRollback:true, prepare: async options => {
-      await prepare(options)
-      await registry.initialize()
-      await registry.flush()
-      await registry.prepareExports()
-    },
-    capture, apply, validate,
+    journal, state, journalRollback:true, prepare: prepareParticipants,
+    prepareForSnapshot: (target, options) => prepareParticipants({ ...options, mode: target.mode }),
+    capture, captureForSnapshot, apply, validate,
     validateRecovery: input => {
       const value = /** @type {{type?:unknown,version?:unknown}} */(input)
       return value?.type === 'formyself-full-backup' && Number.isInteger(value.version) && Number(value.version) <= 12
@@ -84,10 +92,7 @@ export function createKanataBackupRuntime({ participants, journal, state, prepar
     retrySynchronization: coordinator.retrySynchronization,
     async exportFull() {
       if (state.blocked || state.busy) throw new Error('RESTORE_RECOVERY_REQUIRED')
-      await prepare()
-      await registry.initialize()
-      await registry.flush()
-      await registry.prepareExports()
+      await prepareParticipants()
       return images.exportFull()
     },
     restore(input, password, options = {}) {

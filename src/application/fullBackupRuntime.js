@@ -22,7 +22,7 @@ import { getRoleBoundReminderBodies } from '../services/reminderSchedule.js'
 import { syncScheduleNotifications } from '../features/schedule/scheduleNotificationService.js'
 
 /** Product composition root. Old full backups are filtered into a canonical nonchat operation,
- * while capture/rollback preserves the entire new Kanata graph. No legacy outbox is materialized.
+ * while replace capture/rollback preserves the entire new Kanata graph. Preserve mode never opens chat. No legacy outbox is materialized.
  */
 export function createFullBackupRuntime() {
   const debtStore = useDebtStore(), weightStore = useWeightStore(), moodStore = useMoodStore()
@@ -51,9 +51,10 @@ export function createFullBackupRuntime() {
     }
   })
 
-  const prepare = async ({ recovering = false } = {}) => {
+  const prepare = async ({ recovering = false, mode = 'replace' } = {}) => {
     await nextTick() // Unmount editors/cancel view-owned requests before durable capture.
-    const ready = recovering ? await protectedAccess.prepareRecovery() : await protectedAccess.ensureModules()
+    const ids = mode === 'preserve' ? protectedAccess.moduleIds.filter(id => id !== 'chat') : protectedAccess.moduleIds
+    const ready = recovering ? await protectedAccess.prepareRecovery(ids) : await protectedAccess.ensureModules(ids)
     if (!ready) throw new Error('BACKUP_AUTHENTICATION_REQUIRED')
   }
   const synchronize = async () => {

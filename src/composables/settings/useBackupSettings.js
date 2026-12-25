@@ -55,6 +55,9 @@ export function useBackupSettings() {
   const protectedAccess = useProtectedAccessStore()
   const backupModules = () => exportDataType.value === 'full' ? protectedAccess.moduleIds
     : moduleRegistry.list.filter(m => m.access && m.backup?.id === exportDataType.value).map(m => m.id)
+  // A full import's authenticated preview does not know the wire version yet.
+  // Only the confirmed coordinator chooses its exact module set.
+  const importModules = () => exportDataType.value === 'full' ? [] : backupModules()
   const debtStore = useDebtStore()
   const weightStore = useWeightStore()
   const moodStore = useMoodStore()
@@ -417,7 +420,7 @@ export function useBackupSettings() {
   const exportJSON = () => protectedAccess.runOperation(backupModules(), exportJSONAuthenticated)
 
   const triggerImport = async () => {
-    if (!await protectedAccess.ensureModules(backupModules())) return
+    if (!await protectedAccess.ensureModules(importModules())) return
     if (!fileInputRef.value) return
     beginNativeActivityGuard()
     fileInputRef.value.click()
@@ -427,7 +430,7 @@ export function useBackupSettings() {
     const file = event.target.files[0]
     if (!file) return
     const reader = new FileReader()
-    reader.onload = async (e) => protectedAccess.runOperation(backupModules(), async (password, session) => {
+    reader.onload = async (e) => protectedAccess.runOperation(importModules(), async (password, session) => {
       let decoded = false
       try {
         const encryptedContent = e.target.result
@@ -457,7 +460,7 @@ export function useBackupSettings() {
           )
           if (!confirmed) return
           if (session !== authStore.sessionRevision) return
-          await restoreFullBackup(snapshot, legacy ? { legacyChat: 'discard' } : {})
+          await fullBackup.restore(snapshot, password, legacy ? { legacyChat: 'discard' } : {})
           appToast('完整数据恢复成功', { tone: 'success', duration: 3200 })
           return
         }

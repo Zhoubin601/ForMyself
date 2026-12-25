@@ -311,3 +311,9 @@
 
 - 明确空库、已认证同一原生 worker、无未决回复或角色执行计划的签名普通包专用路径新增零参数 inspectDefaultPreset / initializeDefaultPreset；实际全业务表空及 metadata 检查与原生事务守卫保持不变。界面只在真实 native available 时显示两步显式初始化，取消不写，错误或回执丢失不自动重放，重新认证并复核目录后才允许主动操作。严格返回 world/digest，实际目录读回单世界六会话；后台回执不触发 UI。签名 instrumentation 改由真实 renderer 按钮取消及确认，原生再次认证后重复初始化拒绝且数据未变；独立冷 PID 检查精确行集、六空会话、SQLite SHA 与 HEAD、无 provider、无用量。保持签名 QA 边界，不开放正式生产写权限。
 - 完整本地 cloud npm run check exit 0：Node 1053/1053、组件 841/841（73 文件），类型检查及 Vite 构建通过；lint 0 errors（初次 95 warnings，后续纯格式修复两条新增警告，目标文件 0 errors / 33 既有警告）。定向 Node 37/37，组件 78/78，新增 UI 7/7；Java21 typed-stub 27/27、6 Java 源语法及 Bash 通过。前一提交完整组件两项旧路由失败记录保留，独立 19/19、新轮全量 841/841 已通过，没有放宽测试门槛。Android 签名 UI suite 的实际编译执行仍待 CI，不能用主机/模拟 stub 替代正式 Android 验收；N-03 物理设备未授权重试，生产 provider/profile 0x0001 禁止，P7 NO-GO。
+
+### 2026-12-26 07:13 续接：旧全备 preserve 的失败补偿与选定日志恢复隔离
+
+- 发现已有 v1–v12 的 target 仅非 chat，但实际 shared coordinator 原先仍在准备/捕获时初始化、flush、展开全部聊天，previous 变成 replace，非 chat 恢复失败时反而可能重写当前聊天。新增仅采用经过验证 target 的 prepareForSnapshot/captureForSnapshot；registry 支持精确子集，旧 preserve 模式仅初始化、flush、prepareExport、capture、apply 非 chat，previous/target 均为 preserve、kanata=null、chat 空 sentinel。加密记录的恢复按实际已认证选择的 snapshot.mode 准备，历史 mixed-mode 仍尊重原 replace previous，绝不自动降为 preserve。native decision_then_apply 路径、加密、恢复门禁和 v13 replace 完整图保持不变。
+- 真实旧组合根的 Settings 全备导入先验证身份解密预览，确认版本后由 coordinator 选择正确参与者，在原 operation lease 中使用已借用密码；旧恢复 controller 不预先开启 chat；正式 SQLite/UNKNOWN 不走旧路由的安全门禁不变。真实 store / 模拟加密文件和 journal 验证 v1–v12，错误密码保留 journal，失败补偿/失败后选定 previous、已有混合模式 journal、缺失聊天归档时非聊天恢复仍可操作，聊天密文字节完全一致，现有未加载聊天也不重开；取消预览零写入。该证据是共享旧版备份兼容链，不是 active SQLite native 备份或生产签核。
+- 定向 53/53 后新增产品测试 2/2；完整 npm run check exit 0：Node 1053/1053，组件 848/848（73 文件），lint 0 errors / 93 已有 warnings，类型检查和 Vite build 通过，diff whitespace 无错误。没有改门槛、真实 provider、生产权限、profile 0x0001、N-03 真机。最新签名 Android ordinary 51861713207（7 job）与 Quality 51861713217 仍排队，历史失败保留。P7 NO-GO。

@@ -23,15 +23,17 @@ export function createBackupRegistry(participants) {
       ids.forEach(assertReady)
       for (const id of ids) await get(id).prepareExport?.()
     },
-    async initialize() {
-      const results = await Promise.allSettled(list.map(p => Promise.resolve().then(() => p.initialize?.())))
+    async initialize(ids = [...entries.keys()]) {
+      const selected = ids.map(get)
+      const results = await Promise.allSettled(selected.map(p => Promise.resolve().then(() => p.initialize?.())))
       const failed = results.find(result => result.status === 'rejected')
       if (failed) throw failed.reason
-      list.forEach(p => assertReady(p.id))
+      selected.forEach(p => assertReady(p.id))
     },
-    exportAll() {
-      list.forEach(p => assertReady(p.id))
-      return Object.fromEntries(list.map(p => {
+    exportAll(ids = [...entries.keys()]) {
+      const selected = ids.map(get)
+      selected.forEach(p => assertReady(p.id))
+      return Object.fromEntries(selected.map(p => {
         const part=p.export()
         return [p.id,p.detachedExport===true?part:JSON.parse(JSON.stringify(part))]
       }))

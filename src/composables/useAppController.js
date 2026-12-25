@@ -637,11 +637,13 @@ export function useAppController() {
         }
       }
       markAppPerformance('restore:retry:legacy-auth')
-      if (!await protectedAccess.prepareRecovery()) { markAppPerformance('restore:retry:legacy-auth-refused'); return }
+      // Authenticate before decoding the journal; its authenticated selected snapshot
+      // determines which participants must be prepared. Never pre-open chat here.
+      if (!await protectedAccess.prepareRecovery([])) { markAppPerformance('restore:retry:legacy-auth-refused'); return }
       markAppPerformance('restore:retry:legacy-auth-ready')
       const { createFullBackupRuntime } = await import('../application/fullBackupRuntime.js')
       const runtime = createFullBackupRuntime()
-      await protectedAccess.runOperation(protectedAccess.moduleIds, password => runtime.recover(password), { recovering: true })
+      await protectedAccess.runOperation([], password => runtime.recover(password), { recovering: true })
     } catch { markAppPerformance('restore:retry:exception'); appToast(restoreState.message || '恢复失败，请保留应用数据并重试', { tone: 'danger' }) }
   }
   const retryRestoreSync = async () => {

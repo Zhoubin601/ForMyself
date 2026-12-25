@@ -161,6 +161,41 @@ describe('Kanata P2 product runtime: actual stores, encrypted files and restore 
     expect(driver.files.get(KANATA_DATA_PATH)).toBe(previous);expect(useWeightStore().weightRecords).toEqual(weight)
   })
 
+  it('P7 old full restore remains independent of a missing chat archive, including failed compensation and authenticated recovery',async()=>{
+    const runtime=createFullBackupRuntime(),target=await runtime.exportFull(),data=archiveData()
+    target.data.chat=data;await runtime.restore(target,original)
+    await chat.archiveHistory({worldId:data.worlds[0].id,conversationId:data.conversations.find(c=>c.type==='private').id,keepRecent:50})
+    const page=chat.snapshot.messageArchives[0]
+    const missingPath='formyself/kanata-pages-v1/'+page.key+'.enc'
+    driver.files.delete(missingPath)
+    const previous=driver.files.get(KANATA_DATA_PATH),before=clone(chat.snapshot)
+    await expect(runtime.exportFull()).rejects.toThrow('KANATA_ARCHIVE_READ_FAILED')
+    const old=oldBackup('preserve-target','synthetic legacy discarded')
+    // A failing nonchat store must not cause replay, hydration or writes to chat.
+    driver.alwaysFailPreference=STORAGE_KEYS.debtGroups
+    const first=driver.calls.length
+    await expect(runtime.restore(old,original,{legacyChat:'discard'})).rejects.toHaveProperty('rollbackFailed',true)
+    const record=await restoreJournal.inspect()
+    const images=await openRestoreRecord(record.encrypted,original)
+    for(const image of [images.previous,images.target]){
+      expect(image.mode).toBe('preserve');expect(image.kanata).toBe(null);expect(image.backup.data.chat).toEqual({})
+    }
+    expect(driver.files.get(KANATA_DATA_PATH)).toBe(previous);expect(chat.snapshot).toEqual(before)
+    expect(driver.files.has(missingPath)).toBe(false)
+    expect(restoreState.blocked).toBe(true)
+    driver.alwaysFailPreference=null
+    await runtime.recover(original)
+    expect(useWeightStore().weightRecords[0].id).toBe('previous-weight')
+    expect(driver.files.get(KANATA_DATA_PATH)).toBe(previous);expect(chat.snapshot).toEqual(before)
+    expect(driver.files.has(missingPath)).toBe(false)
+    expect(restoreState.blocked).toBe(false);expect(await restoreJournal.inspect()).toBe(null)
+    await runtime.restore(old,original,{legacyChat:'discard'})
+    expect(useWeightStore().weightRecords[0].id).toBe('preserve-target')
+    expect(driver.files.get(KANATA_DATA_PATH)).toBe(previous);expect(chat.snapshot).toEqual(before)
+    expect(driver.calls.slice(first).filter(([,path])=>String(path).includes('kanata-pages-v1')||path===KANATA_DATA_PATH)).toEqual([])
+    expect(await restoreJournal.inspect()).toBe(null)
+  },15000)
+
   it('P7 compressed self-contained journal survives failed compensation and the actual coordinator recovers every source body',async()=>{
     const runtime=createFullBackupRuntime(),target=await runtime.exportFull(),data=archiveData(800)
     target.data.chat=data;await runtime.restore(target,original)
@@ -248,6 +283,26 @@ describe('Kanata P2 product runtime: actual stores, encrypted files and restore 
     expect(appToast).toHaveBeenCalledWith('完整数据恢复成功', expect.any(Object))
     expect(driver.files.has(CHAT_DATA_PATH)).toBe(false)
     expect(driver.files.has(RESTORE_PATH)).toBe(false)
+  })
+
+  it('P7 settings authenticates old full preview without reopening a released chat store',async()=>{
+    await createFullBackupRuntime().exportFull()
+    const settings=useBackupSettings(),before=driver.files.get(KANATA_DATA_PATH)
+    auth.expireSession({lockApp:false})
+    await vi.waitFor(()=>expect(chat.snapshot).toBe(null))
+    expect(await auth.unlockWithPassword(original,{unlockApp:false})).toBe(true)
+    expect(access.status.chat).toBe('idle')
+    appConfirm.mockResolvedValueOnce(false)
+    const initial=driver.calls.length
+    await importThroughSettings(settings,oldBackup('cancelled-target','synthetic discarded'))
+    expect(appConfirm).toHaveBeenCalled();expect(chat.snapshot).toBe(null)
+    expect(driver.calls.slice(initial)).toEqual([])
+    appConfirm.mockResolvedValueOnce(true)
+    await importThroughSettings(settings,oldBackup('confirmed-target','synthetic discarded'))
+    expect(useWeightStore().weightRecords[0].id).toBe('confirmed-target')
+    expect(chat.snapshot).toBe(null);expect(access.status.chat).toBe('idle')
+    expect(driver.files.get(KANATA_DATA_PATH)).toBe(before)
+    expect(appToast).toHaveBeenCalledWith('完整数据恢复成功',expect.any(Object))
   })
 
   it('settings rejects old single chat before asking and does not turn cancellation into a graph merge', async () => {

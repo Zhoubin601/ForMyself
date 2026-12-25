@@ -214,13 +214,13 @@ export const createProtectedAccessStore = (baseRegistry = protectedModules, id =
     }
   }, { flush: 'sync' })
 
-  const prepareRecovery = async () => {
+  const prepareRecovery = async (modules = registry.ids) => {
     if (!await authenticate()) return false
     if (recoveryRequired.value) {
       recoveryRequired.value = false
       for (const module of Object.keys(status)) status[module] = 'idle'
     }
-    return ensureModules()
+    return ensureModules(modules)
   }
 
   const reencryptors = async () => Promise.all(registry.ids.map(async id => (await runtime(id)).reencrypt))
