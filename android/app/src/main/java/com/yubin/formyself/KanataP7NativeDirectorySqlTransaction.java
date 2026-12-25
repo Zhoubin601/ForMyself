@@ -65,8 +65,7 @@ final class KanataP7NativeDirectorySqlTransaction {
                 java.util.UUID.randomUUID().toString(),java.util.UUID.randomUUID().toString(),title,zone,System.currentTimeMillis());
         return Map.of("state","OK","data",Map.of("worldId",entry.id(),"title",entry.title(),"revision",entry.revision()));
     }
-    // Prepared only; no command exposes this until the native card picker
-    // and explicit version selection are connected.
+    // Native current-card attachment. Caller owns the pinned transaction and authority.
     static Map<String,Object> attachCard(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,
             String world,String card,String version)throws Exception{
         String instance=java.util.UUID.randomUUID().toString(),conversation=java.util.UUID.randomUUID().toString();
@@ -78,6 +77,10 @@ final class KanataP7NativeDirectorySqlTransaction {
         if(command!=null&&command.kind()==KanataP7NativeChatCommand.Kind.CREATE_WORLD){
             if(command.worldId()!=null||command.conversationId()!=null||command.expectedRevision()!=0L)throw denied();
             return createWorld(db,catalog,guard,command.text());
+        }
+        if(command!=null&&command.kind()==KanataP7NativeChatCommand.Kind.ATTACH_CARD){
+            if(command.worldId()==null||command.conversationId()!=null||command.cursor()!=null||command.expectedRevision()!=0L)throw denied();
+            return attachCard(db,catalog,guard,command.worldId(),command.text(),command.payload());
         }
         boolean rename=KanataP7NativeChatCommand.isDirectoryRename(command);
         if(!rename&&!KanataP7NativeChatCommand.isDirectoryInspect(command))throw denied();

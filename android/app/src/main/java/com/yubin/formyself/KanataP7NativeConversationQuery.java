@@ -89,6 +89,8 @@ final class KanataP7NativeConversationQuery {
     }
     static Map<String, Object> read(SQLiteDatabase readDb, JSONObject catalog,
             KanataP7NativeChatCommand.Request checked) throws Exception {
+        if(checked!=null&&checked.kind()==KanataP7NativeChatCommand.Kind.LIST_CARDS)
+            return activeCards(readDb,catalog,checked.cursor());
         if (checked != null && (checked.kind() == KanataP7NativeChatCommand.Kind.LIST_WORLDS
                 || checked.kind() == KanataP7NativeChatCommand.Kind.LIST_CONVERSATIONS))
             return directory(readDb, catalog, checked);

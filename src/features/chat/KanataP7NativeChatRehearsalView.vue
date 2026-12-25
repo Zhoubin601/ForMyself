@@ -44,6 +44,11 @@ const titleEdit = shallowRef(null)
 const titleDraft = ref('')
 const directoryUncertain = ref(false)
 function clearTitleEdit(){titleEdit.value=null;titleDraft.value=''}
+const cardPicker=ref(false)
+const cards=shallowRef([])
+const cardCursor=ref(null)
+const selectedCard=shallowRef(null)
+function clearCardPicker(){cardPicker.value=false;cards.value=[];cardCursor.value=null;selectedCard.value=null}
 // A lost commit response is never approval to resend. Retain only the uncertainty
 // flag across reauthentication, not the previous message text or displayed data.
 const uncertain = ref(false)
@@ -88,6 +93,7 @@ function clearData() {
   conversationCursor.value = null
   draft.value = ''
   clearTitleEdit()
+  clearCardPicker()
   reviewed.value = false
 }
 
@@ -310,6 +316,7 @@ async function perform(work) {
 }
 
 function startCreateWorld(){
+  clearCardPicker()
   if(!unlocked.value||busy.value||uncertain.value||directoryUncertain.value)return
   titleEdit.value={create:true,original:''}
   titleDraft.value=''
@@ -336,6 +343,7 @@ async function createWorld(title){
 }
 
 function inspectTitle(worldOnly) {
+  clearCardPicker()
   if(!world.value || (!worldOnly&&!conversation.value) || uncertain.value || directoryUncertain.value)return
   const worldId=world.value,conversationId=worldOnly?null:conversation.value
   return perform(async current=>{
@@ -370,6 +378,49 @@ function saveTitle() {
   })
 }
 
+function openCardPicker(){
+  if(!world.value||uncertain.value||directoryUncertain.value)return
+  return perform(async current=>{
+    clearTitleEdit();clearCardPicker()
+    const page=await nativeSession.execute('chat',{type:'listCards'})
+    if(!current())return
+    cards.value=page.entries;cardCursor.value=page.cursor??null;cardPicker.value=true
+  })
+}
+
+function moreCards(){
+  if(!cardPicker.value||cardCursor.value===null)return
+  const cursor=cardCursor.value
+  return perform(async current=>{
+    const page=await nativeSession.execute('chat',{type:'listCards',cursor})
+    if(!current())return
+    cards.value=[...cards.value,...page.entries.filter(row=>!cards.value.some(old=>old.id===row.id))]
+    cardCursor.value=page.cursor??null
+  })
+}
+
+function selectCard(row){
+  if(cardPicker.value&&!busy.value&&world.value)selectedCard.value={...row,worldId:world.value}
+}
+
+function attachSelectedCard(){
+  const item=selectedCard.value
+  if(!item||!cardPicker.value||item.worldId!==world.value||uncertain.value||directoryUncertain.value)return
+  return perform(async current=>{
+    directoryUncertain.value=true
+    const receipt=await nativeSession.execute('chat',{type:'attachCard',worldId:item.worldId,cardId:item.id,versionId:item.versionId})
+    if(!current())return
+    if(receipt.title!==item.title||conversations.value.some(row=>row.id===receipt.conversationId))throw Error('P7_ATTACH_RECEIPT_REFUSED')
+    const page=await nativeSession.execute('chat',{type:'readConversation',worldId:item.worldId,conversationId:receipt.conversationId})
+    if(!current())return
+    if(page.messages.length!==0||page.hasMore)throw Error('P7_NEW_PRIVATE_CHAT_NOT_EMPTY')
+    conversations.value=[...conversations.value,{id:receipt.conversationId,title:receipt.title}]
+    conversation.value=receipt.conversationId;messages.value=[];draft.value='';reviewed.value=false
+    directoryUncertain.value=false;clearCardPicker()
+    status.value='角色已加入当前世界，独立私聊已创建。'
+  })
+}
+
 function moreWorlds() {
   if (worldCursor.value === null) return
   const cursor = worldCursor.value
@@ -384,6 +435,7 @@ function moreWorlds() {
 function chooseWorld(id) {
   return perform(async current => {
     clearTitleEdit()
+    clearCardPicker()
     world.value = id
     conversation.value = ''
     reviewed.value = false
@@ -404,13 +456,14 @@ function moreConversations() {
   return perform(async current => {
     const page = await nativeSession.execute('chat', { type: 'listConversations', worldId: id, cursor })
     if (!current()) return
-    conversations.value = [...conversations.value, ...page.entries]
+    conversations.value = [...conversations.value, ...page.entries.filter(row=>!conversations.value.some(old=>old.id===row.id))]
     conversationCursor.value = page.cursor ?? null
   })
 }
 
 function chooseConversation(id) {
   clearTitleEdit()
+  clearCardPicker()
   const worldId = world.value
   return perform(async current => {
     conversation.value = id
@@ -617,6 +670,21 @@ onBeforeUnmount(() => {
         @click="inspectTitle(true)">修改世界名称</button>
       <button v-if="conversation" data-test="p7-native-conversation-rename" :disabled="busy || uncertain || directoryUncertain"
         @click="inspectTitle(false)">修改会话名称</button>
+      <button v-if="world" data-test="p7-native-card-picker" :disabled="busy || uncertain || directoryUncertain" @click="openCardPicker">从全局库加入角色</button>
+      <div v-if="cardPicker" aria-label="全局角色卡列表">
+        <p>选择当前版本的角色卡，新世界不会继承其他世界的对话或记忆。</p>
+        <p v-if="!cards.length">暂无可用角色卡</p>
+        <ul>
+          <li v-for="row in cards" :key="row.id">
+            <button data-test="p7-native-card" :data-id="row.id" :data-version="row.versionId" :aria-pressed="selectedCard?.id===row.id"
+              :disabled="busy" @click="selectCard(row)">{{ row.title }}</button>
+          </li>
+        </ul>
+        <button v-if="cardCursor" :disabled="busy" @click="moreCards">更多角色卡</button>
+        <button data-test="p7-native-card-confirm" :disabled="busy || !selectedCard || directoryUncertain"
+          @click="attachSelectedCard">确认加入并创建私聊</button>
+        <button :disabled="busy" @click="clearCardPicker">取消</button>
+      </div>
       <div v-if="titleEdit">
         <label>新名称 <input v-model="titleDraft" data-test="p7-native-title-input" maxlength="200" :disabled="busy" /></label>
         <button data-test="p7-native-title-save" :disabled="busy || !titleDraft.trim() || titleDraft===titleEdit.original"

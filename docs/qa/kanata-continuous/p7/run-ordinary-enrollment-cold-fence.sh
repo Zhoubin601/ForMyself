@@ -500,6 +500,26 @@ for scenario in "${fresh_scenarios[@]}"; do
                 if [[ "$new_world_cold" == true ]]; then [[ "$new_world" == "$observed_world" && "$new_world_db" == "$observed_db" ]]; fi
                 new_world="$observed_world"; new_world_db="$observed_db"; previous_pid="$world_pid"
             done
+            attach_conversation="none";attach_message="none";attach_reply="none";attach_db="$new_world_db"
+            for attach_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/attach-card-$attach_cold.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryFreshAttachCardAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshUiMessageId "$fresh_ui_id" -e p7AttachCold "$attach_cold" -e p7AttachWorldId "$new_world" -e p7AttachBeforeDb "$attach_db" -e p7AttachConversation "$attach_conversation" -e p7AttachMessage "$attach_message" -e p7AttachReply "$attach_reply"
+                attach_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAttachPid=\([0-9][0-9]*\)$/\1/p' "$log")"
+                obs_conv="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAttachConversation=\([0-9a-f-]*\)$/\1/p' "$log")"
+                obs_message="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAttachMessage=\([0-9a-f-]*\)$/\1/p' "$log")"
+                obs_reply="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAttachReply=\([0-9a-f-]*\)$/\1/p' "$log")"
+                obs_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAttachDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                [[ "$attach_pid" =~ ^[1-9][0-9]*$ && "$attach_pid" != "$previous_pid" && "$obs_conv" =~ ^[0-9a-f-]{36}$ && "$obs_message" =~ ^[0-9a-f-]{36}$ && "$obs_reply" =~ ^[0-9a-f-]{36}$ && "$obs_db" =~ ^[0-9a-f]{64}$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryAttachCold=$attach_cold" "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryAttachWorld=$new_world" "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryAttachOldMessage=$fresh_ui_id" "$log"
+                if [[ "$attach_cold" == true ]]; then
+                    [[ "$attach_conversation" == "$obs_conv" && "$attach_message" == "$obs_message" && "$attach_reply" == "$obs_reply" && "$attach_db" == "$obs_db" ]]
+                fi
+                attach_conversation="$obs_conv";attach_message="$obs_message";attach_reply="$obs_reply";attach_db="$obs_db";previous_pid="$attach_pid"
+            done
             echo "P7 fresh native directory creation and independent cold reopen verified"
             exit 0
         fi

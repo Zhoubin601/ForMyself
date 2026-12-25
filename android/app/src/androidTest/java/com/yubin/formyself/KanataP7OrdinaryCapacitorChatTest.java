@@ -1159,6 +1159,82 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         instr.sendStatus(0,marker);
     }
 
+    @Test public void ordinaryFreshAttachCardAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean cold="true".equals(args.getString("p7AttachCold"));
+        String master="Synthetic-P7-ordinary-stage-4681",world=args.getString("p7AttachWorldId");
+        String source="新世界独立私聊的第一条消息",conversation,message,reply;
+        var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        var db=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String oldHash=KanataDurableTxControl.sha256FileHex(db);assertEquals(args.getString("p7AttachBeforeDb"),oldHash);
+        JSONObject fixture;try(var in=assets.getAssets().open("kanata-p7-send-fixture.json")){
+            fixture=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+        }
+        String previousWorld=fixture.getString("worldId"),previousConv=fixture.getString("conversationId");
+        assertNotEquals(previousWorld,world);
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            String selectedCard=null,selectedTitle=null;
+            if(!cold){
+                var admitted=adopt(ui,master);assertTrue(admitted.getBoolean("ok"));var lease=admitted.getJSONObject("value");
+                var cards=command(ui,lease,new JSONObject().put("type","listCards")).getJSONObject("value").getJSONObject("data").getJSONArray("entries");
+                assertTrue(cards.length()>0);var first=cards.getJSONObject(0);
+                selectedCard=first.getString("id");selectedTitle=first.getString("title");
+                // A version not currently selected by that card cannot create anything.
+                assertFalse(command(ui,lease,new JSONObject().put("type","attachCard").put("worldId",world)
+                    .put("cardId",selectedCard).put("versionId","missing-current-version")).getBoolean("ok"));
+                assertEquals(oldHash,KanataDurableTxControl.sha256FileHex(db));
+                launch(ui,"revoke",new JSONObject());assertTrue(result(ui).getBoolean("ok"));
+            }
+            clickControl(ui,"p7-native-chat-unlock");enterDialog(master);
+            choose(ui,"p7-native-world",world);
+            if(!cold){
+                waitDom(ui,control("p7-native-card-picker")+"&&!"+control("p7-native-card-picker")+".disabled");
+                assertEquals("0",eval(ui,"document.querySelectorAll('[data-test=p7-native-conversation]').length"));
+                clickControl(ui,"p7-native-card-picker");choose(ui,"p7-native-card",selectedCard);
+                clickControl(ui,"p7-native-card-confirm");
+                String selected="document.querySelector('[data-test=p7-native-conversation][aria-pressed=true]')";
+                waitDom(ui,selected+"&&"+control("p7-native-draft")+"&&!"+control("p7-native-draft")+".disabled");
+                conversation=uiRowId(ui,selected);
+                assertEquals(selectedTitle,new org.json.JSONTokener(eval(ui,selected+".textContent")).nextValue());
+                assertEquals("0",eval(ui,"document.querySelectorAll('[data-test=p7-native-messages] li').length"));
+                eval(ui,"(function(){let el="+control("p7-native-draft")+";el.value="+JSONObject.quote(source)+";el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                clickControl(ui,"p7-native-save");waitDom(ui,uiRowsWith(source)+".length===1");
+                clickControl(ui,"p7-native-synthetic-reply");
+            }else{
+                conversation=args.getString("p7AttachConversation");choose(ui,"p7-native-conversation",conversation);
+            }
+            assertTrue(conversation.matches("[0-9a-f-]{36}"));assertNotEquals(previousConv,conversation);
+            String userRows=uiRowsWith(source),assistantRows=uiRowsWith(KanataP7NativePrivateReply.SYNTHETIC_RESPONSE);
+            waitDom(ui,userRows+".length===1&&"+assistantRows+".length===1");
+            message=uiRowId(ui,userRows+"[0]");reply=uiRowId(ui,assistantRows+"[0]");
+            assertTrue(message.matches("[0-9a-f-]{36}"));assertTrue(reply.matches("[0-9a-f-]{36}"));assertNotEquals(message,reply);
+            if(cold){assertEquals(args.getString("p7AttachMessage"),message);assertEquals(args.getString("p7AttachReply"),reply);}
+            choose(ui,"p7-native-world",previousWorld);choose(ui,"p7-native-conversation",previousConv);
+            var oldRows=uiRowsWith(FRESH_UI_SOURCE);waitDom(ui,oldRows+".length===1");
+            assertEquals(args.getString("p7FreshUiMessageId"),uiRowId(ui,oldRows+"[0]"));
+            assertEquals("0",eval(ui,userRows+".length"));assertEquals("0",eval(ui,"Array.from(document.querySelectorAll('[data-test=p7-native-conversation]')).filter(e=>e.dataset.id==="+JSONObject.quote(conversation)+").length"));
+            choose(ui,"p7-native-world",world);choose(ui,"p7-native-conversation",conversation);
+            waitDom(ui,userRows+".length===1&&"+assistantRows+".length===1");
+            assertEquals(message,uiRowId(ui,userRows+"[0]"));assertEquals(reply,uiRowId(ui,assistantRows+"[0]"));
+            assertEquals("0",eval(ui,oldRows+".length"));
+        }
+        var after=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",after.reasonCode);
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        String hash=KanataDurableTxControl.sha256FileHex(db);if(cold)assertEquals(oldHash,hash);else assertNotEquals(oldHash,hash);
+        var marker=new android.os.Bundle();marker.putString("ordinaryAttachPid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryAttachCold",String.valueOf(cold));marker.putString("ordinaryAttachWorld",world);
+        marker.putString("ordinaryAttachConversation",conversation);marker.putString("ordinaryAttachMessage",message);
+        marker.putString("ordinaryAttachReply",reply);marker.putString("ordinaryAttachDb",hash);marker.putString("ordinaryAttachOldMessage",args.getString("p7FreshUiMessageId"));instr.sendStatus(0,marker);
+    }
+
     private static final String UI_REPLY_SOURCE = "应用界面合成回复专项来源";
 
     private static String uiRowsWith(String text) {

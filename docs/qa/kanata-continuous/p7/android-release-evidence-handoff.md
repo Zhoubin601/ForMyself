@@ -245,3 +245,9 @@
 - 固定 `6dd7cd673c2bd7778fe118687984bb09b33b373d` [普通 Android 验收](https://github.com/Zhoubin601/ForMyself/actions/runs/51684954768) 五分片 **440/440**（67、67、84、80、142），四个实际改名分片均在不同 PID 独立冷进程核对相同世界/会话 revision、原消息 ID 及数据库摘要。[Quality](https://github.com/Zhoubin601/ForMyself/actions/runs/51684954652) 六项适用作业全部通过。
 - 固定 `3cc9e7acdc29a7f853b31ce09ef18425604a2017` [新建空白世界短分片](https://github.com/Zhoubin601/ForMyself/actions/runs/51688924238/job/159782271327) **13/13**，真实操作与独立 PID 6924、7104 冷读回相同新世界 UUID、旧聊天消息 ID 及数据库摘要；无会话的新世界不会误用原世界上下文。正式普通 release 未被授权。
 - 下一业务为把现有全局角色卡的当前版本加入指定世界：复用 M6 既有角色实例、私聊和成员 SQL，原生派生该世界身份，四次写入同一事务并逐步守卫，读回核对角色、用户与角色两名成员、全局登记及空消息。完整真实 SQLite schema host 通过，包括失效版本/归档拒绝、重复 ID、第二个成员写入失败回滚、最后守卫拒绝回滚、既有角色卡与历史不变；有界全局卡名称/版本列表验证，不读取角色原始定义给界面。原生业务界面与实际 Android 冷读回尚待接入，正式签核仍为 NO-GO。
+
+
+## 2026-12-25 08:45 CST：新建世界复验及角色加入界面
+
+- 固定 `3cc9e7acdc29a7f853b31ce09ef18425604a2017` [普通 Android 复验](https://github.com/Zhoubin601/ForMyself/actions/runs/51688924238) 五个完整分片 440/440、独立新建世界短分片 13/13；[Quality](https://github.com/Zhoubin601/ForMyself/actions/runs/51688924279) 适用六项全部通过。固定 `40705f808132d70d51c71814a7d2ee1d2a35bc90` [Quality Android](https://github.com/Zhoubin601/ForMyself/actions/runs/51692782799/job/159795033678) 新增角色加入事务及全局卡有界查询 host 通过，普通界面回归通过；[短分片](https://github.com/Zhoubin601/ForMyself/actions/runs/51692782801/job/159795033603) 通过，其余完整分片与 M6 现代平台复验未完成。
+- 全局卡只投影当前非归档卡的名称、ID、版本，原生会话明确选择世界及精确版本。实际 Vue 验收页选择并确认，原生事务生成角色和私聊、验证空历史，回执绑定世界/角色/会话；失败须重新认证核对，不重放。扩展 `directory-create` 短分片，在此前空白世界冷启动后实际加入角色、写入首条消息并生成合成回复，独立冷进程核对聊天与原世界隔离。JS 桥接新增用例通过；新的 Android 运行尚待执行，不是正式 release/真实模型/ARM 证据。

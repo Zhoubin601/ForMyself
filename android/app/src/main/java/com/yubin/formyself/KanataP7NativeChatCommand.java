@@ -9,7 +9,7 @@ import java.util.Map;
  * This class does not register an entry point or execute SQL.
  */
 final class KanataP7NativeChatCommand {
-    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, COMMIT_FULL_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD }
+    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, COMMIT_FULL_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD, LIST_CARDS, ATTACH_CARD }
 
     record Request(Kind kind, String worldId, String conversationId, String text, String cursor, String payload, long expectedRevision) {
         Request(Kind kind,String worldId,String conversationId,String text,String cursor,String payload){
@@ -32,6 +32,17 @@ final class KanataP7NativeChatCommand {
     static Request parse(Map<?, ?> input) {
         if (input == null) throw invalid();
         Object type = input.get("type");
+        if("listCards".equals(type)){
+            boolean paged=input.containsKey("cursor");
+            if(!input.keySet().equals(paged?java.util.Set.of("type","cursor"):java.util.Set.of("type")))throw invalid();
+            return new Request(Kind.LIST_CARDS,null,null,null,paged?cardId(input.get("cursor")):null);
+        }
+        if("attachCard".equals(type)){
+            if(!input.keySet().equals(java.util.Set.of("type","worldId","cardId","versionId")))throw invalid();
+            // For this exact command only, text carries card ID and payload carries version ID.
+            return new Request(Kind.ATTACH_CARD,requireText(input.get("worldId"),128),null,
+                    cardId(input.get("cardId")),null,cardId(input.get("versionId")));
+        }
         if("createWorld".equals(type)){
             if(!input.keySet().equals(java.util.Set.of("type","title")))throw invalid();
             return new Request(Kind.CREATE_WORLD,null,null,requireText(input.get("title"),200));
@@ -101,8 +112,13 @@ final class KanataP7NativeChatCommand {
 
     static boolean isDirectoryRename(Request r){return r!=null&&(r.kind==Kind.RENAME_WORLD||r.kind==Kind.RENAME_CONVERSATION);}
     static boolean isDirectoryInspect(Request r){return r!=null&&(r.kind==Kind.INSPECT_WORLD_TITLE||r.kind==Kind.INSPECT_CONVERSATION_TITLE);}
-    static boolean isDirectoryMutation(Request r){return r!=null&&(r.kind==Kind.CREATE_WORLD||isDirectoryRename(r));}
+    static boolean isDirectoryMutation(Request r){return r!=null&&(r.kind==Kind.CREATE_WORLD||r.kind==Kind.ATTACH_CARD||isDirectoryRename(r));}
     static boolean isWriting(Request r){return r!=null&&(r.kind==Kind.SEND_MESSAGE||isDirectoryMutation(r));}
+    private static String cardId(Object value){
+        String id=requireText(value,200);
+        if(!id.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,199}"))throw invalid();
+        return id;
+    }
     static String requireText(Object value, int maxUnits) {
         if (!(value instanceof String text) || text.isEmpty() || text.length() > maxUnits) throw invalid();
         // Match the renderer's blank check without trimming or rewriting a scope ID.

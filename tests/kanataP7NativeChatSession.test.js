@@ -410,3 +410,33 @@ test('native world creation accepts only title, exact UUID and revision, and nev
   await assert.rejects(adapter.execute('chat',create),/UNAVAILABLE/)
   assert.deepEqual(seen,[create,create])
 })
+
+test('global card projection and exact scoped attach reject raw definitions and unknown write replay', async () => {
+  const seen=[]
+  const entries=Array.from({length:50},(_,i)=>({id:'card-'+String(i).padStart(2,'0'),title:'角色'+i,versionId:'v-'+i}))
+  const instanceId='02000000-0000-4000-8000-000000000003', conversationId='02000000-0000-4000-8000-000000000004'
+  let attaches=0
+  const adapter=createKanataP7NativeChatSession({
+    async adopt(){return live()},
+    async execute({command}){
+      seen.push(command)
+      if(command.type==='listCards')return command.cursor?ok({entries:[]}):ok({entries,cursor:entries[49].id})
+      attaches++
+      return ok({worldId:attaches===1?command.worldId:'other-world',instanceId,conversationId,title:entries[0].title,revision:1})
+    },
+  })
+  adapter.resume(); assert.equal(await adapter.adopt('chat'),true)
+  assert.deepEqual(await adapter.execute('chat',{type:'listCards'}),{entries,cursor:entries[49].id})
+  assert.deepEqual(await adapter.execute('chat',{type:'listCards',cursor:entries[49].id}),{entries:[]})
+  const input={type:'attachCard',worldId:'world-1',cardId:entries[0].id,versionId:entries[0].versionId}
+  for(const malformed of [{...input,instanceId},{...input,rawDefinition:'forbidden'},{...input,versionId:' '},{...input,cardId:'a/b'}]){
+    await assert.rejects(adapter.execute('chat',malformed),/UNAVAILABLE/)
+  }
+  assert.deepEqual(await adapter.execute('chat',input),{worldId:input.worldId,instanceId,conversationId,title:entries[0].title,revision:1})
+  await assert.rejects(adapter.execute('chat',input),/SEND_UNCONFIRMED/)
+  await assert.rejects(adapter.execute('chat',input),/UNAVAILABLE/)
+  assert.equal(seen.length,4)
+  const malformedPicker=createKanataP7NativeChatSession({async adopt(){return live()},async execute(){return ok({entries:[{...entries[0],definition:'not exposed'}]})}})
+  malformedPicker.resume();await malformedPicker.adopt('chat')
+  await assert.rejects(malformedPicker.execute('chat',{type:'listCards'}),/UNAVAILABLE/)
+})
