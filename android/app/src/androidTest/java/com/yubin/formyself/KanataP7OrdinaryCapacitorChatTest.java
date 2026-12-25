@@ -2212,6 +2212,41 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         catch(IllegalStateException expected){}
     }
 
+    private static String syntheticWeightSource()throws Exception{
+        var array=new org.json.JSONArray();
+        // Oldest to newest; source carries unrelated
+        // fields and a bounded note, but only approved scalar values project.
+        for(int i=1;i<=24;i++){
+            array.put(new JSONObject().put("id","fixture-"+String.format(java.util.Locale.ROOT,"%02d",i))
+                .put("date","2026-12-"+String.format(java.util.Locale.ROOT,"%02d",i)).put("time","08:00")
+                .put("weight",70+i/10.0).put("note",i==24?"x".repeat(419)+"🙂":"synthetic")
+                .put("unrelated",new JSONObject().put("secret","SYNTHETIC-NOT-A-PROJECTED-FIELD")));
+        }
+        return array.toString();
+    }
+    private static void verifyWeightSourceParser()throws Exception{
+        String raw=syntheticWeightSource();
+        var parsed=KanataP7NativeLifeSource.projectWeight(raw);
+        assertEquals(14,parsed.rows().size());assertEquals("fixture-24",parsed.rows().get(0).id());
+        assertEquals("fixture-11",parsed.rows().get(13).id());assertEquals(419,parsed.rows().get(0).note().length());
+        assertFalse(parsed.projected().toString().contains("SYNTHETIC-NOT-A-PROJECTED-FIELD"));
+        assertFalse(parsed.toString().contains("fixture-24"));
+        assertNotEquals(KanataP7NativeLifeSource.projectWeight(null).sourceDigest(),KanataP7NativeLifeSource.projectWeight("[]").sourceDigest());
+        String escaped=android.text.TextUtils.htmlEncode(raw);
+        String xml="<map><string name=\"my_ai_installation_usage_v1\">not-a-weight-record</string>"
+            +"<string name=\"my_weight_records_data\">"+escaped+"</string></map>";
+        assertEquals(raw,KanataP7NativeInstallationUsage.extractWeight(new java.io.ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8))));
+        String duplicate=xml.replace("</map>","<string name=\"my_weight_records_data\">[]</string></map>");
+        try{KanataP7NativeInstallationUsage.extractWeight(new java.io.ByteArrayInputStream(duplicate.getBytes(StandardCharsets.UTF_8)));fail("Duplicate source admitted");}
+        catch(IllegalStateException expected){}
+        for(String malformed:java.util.List.of(raw+" trailing",raw.replace("2026-12-24","2026-02-30"),
+            raw.replace("fixture-24","fixture-23"),"[{\"id\":\"a\",\"date\":\"2026-12-01\",\"weight\":null}]",
+            "[{\"id\":\"a\",\"id\":\"b\",\"date\":\"2026-12-01\",\"weight\":70}]")){
+            try{KanataP7NativeLifeSource.projectWeight(malformed);fail("Malformed source admitted");}
+            catch(IllegalStateException|java.io.IOException expected){}
+        }
+    }
+
     @Test public void ordinaryNativeLifeGrantAndBindingCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();
@@ -2238,7 +2273,8 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         var observedUsage=new java.util.LinkedHashMap<String,Long>();
         // Bounded unrelated synthetic preference values and a complete local
         // ledger are parsed without returning the receipt nonce or model.
-        if(!cold&&!revoke)verifyInstallationUsageParser(context);
+        String weightFingerprint="none";
+        if(!cold&&!revoke){verifyInstallationUsageParser(context);verifyWeightSourceParser();}
         try{
             if(!cold&&!revoke){
                 try(var denied=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
@@ -2260,6 +2296,17 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 });
                 if(cold||revoke)assertEquals(args.getString("p7LifeUnchanged"),unchanged);
                 if(!cold){
+                    if(!revoke){
+                        // Unauthorized module must not even open the preference
+                        // source (null Context is intentional for this negative).
+                        var deniedWeight=(KanataP7NativeLifeSource.WeightAdmission)session.backup((db,guard)->{
+                            try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                                var catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+                                return KanataP7NativeLifeSource.readWeight(null,db,catalog,guard);
+                            }
+                        });
+                        assertNotEquals("ready",deniedWeight.status());assertNull(deniedWeight.projection());
+                    }
                     result=session.lifeGrantRehearsal(request);
                     copy=result.copyId();
                 }else{
@@ -2300,6 +2347,37 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                         assertEquals(java.util.Set.of("bindingRevision","grantRevision","moduleId","read","remember","role","share","source","status"),projection.keySet());
                     }
                     inspected.put(module,projection);
+                }
+                // The disposable ordinary App uses the exact CE preference
+                // source, not an injected repository. Preserve the synthetic
+                // source across two independent PIDs; only create an absent
+                // test key, never replace an existing record.
+                if(!revoke){
+                    var prefs=context.getSharedPreferences("CapacitorStorage",android.content.Context.MODE_PRIVATE);
+                    String weightKey="my_weight_records_data",synthetic=syntheticWeightSource();
+                    if(!cold){
+                        assertFalse(prefs.contains(weightKey));
+                        assertTrue(prefs.edit().putString(weightKey,synthetic).commit());
+                    }else assertTrue(synthetic.equals(prefs.getString(weightKey,null)));
+                    var prefsFile=new java.io.File(new java.io.File(context.getDataDir(),"shared_prefs"),"CapacitorStorage.xml");
+                    String prefsHash=KanataDurableTxControl.sha256FileHex(prefsFile);
+                    try{
+                        var weight=(KanataP7NativeLifeSource.WeightAdmission)session.backup((db,guard)->{
+                            try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                                var catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+                                return KanataP7NativeLifeSource.readWeight(context,db,catalog,guard);
+                            }
+                        });
+                        assertEquals("ready",weight.status());assertEquals(world,weight.scope().role().worldId());
+                        assertEquals(participants.a(),weight.scope().role().instanceId());assertTrue(weight.scope().read());
+                        assertFalse(weight.scope().remember());assertFalse(weight.scope().share());
+                        assertEquals(KanataP7NativeLifeSource.projectWeight(synthetic),weight.projection());
+                        assertEquals(prefsHash,KanataDurableTxControl.sha256FileHex(prefsFile));
+                        weightFingerprint=weight.projection().sourceDigest();
+                        if(cold)assertEquals(args.getString("p7LifeWeightFingerprint"),weightFingerprint);
+                    }finally{
+                        if(cold)assertTrue(prefs.edit().remove(weightKey).commit());
+                    }
                 }
                 // Same fixed native command/UI backing the recorded AI totals.
                 // Compare compact grouped totals to an independent scalar query
@@ -2396,6 +2474,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryLifeNativeInspection","true");
         marker.putString("ordinaryLifeNativeUsageRead","true");
         marker.putString("ordinaryLifeNativeInstallationRead","true");
+        marker.putString("ordinaryLifeNativeWeightFingerprint",weightFingerprint);
         marker.putString("ordinaryLifeActualCombinedUi",String.valueOf(cold));
         marker.putString("ordinaryLifeActualUsageUi",String.valueOf(cold));
         marker.putString("ordinaryLifeNativeUsageCount",String.valueOf(observedUsage.get("count")));

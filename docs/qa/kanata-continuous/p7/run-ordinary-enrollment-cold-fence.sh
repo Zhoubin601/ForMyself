@@ -771,13 +771,13 @@ for scenario in "${fresh_scenarios[@]}"; do
                 autonomy_first="$obs_first";autonomy_watermark="$obs_watermark";autonomy_nonrule="$obs_nonrule";group_db="$autonomy_db";previous_pid="$autonomy_pid"
             done
             done
-            life_first=none;life_second=none;life_copy=none;life_grant=none;life_grant_rev=none;life_role_rev=none;life_unchanged=none
+            life_first=none;life_second=none;life_copy=none;life_grant=none;life_grant_rev=none;life_role_rev=none;life_unchanged=none;life_weight=none
             for life_revoke in false true; do
             for life_cold in false true; do
                 adb shell am force-stop "$app.test"
                 adb shell am force-stop "$app"
                 log="$results/life-grant-$life_revoke-$life_cold.txt"
-                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeLifeGrantAndBindingCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7LifeBeforeDb "$group_db" -e p7LifeCold "$life_cold" -e p7LifeRevoke "$life_revoke" -e p7LifeWorld "$new_world" -e p7LifeGroup "$group_conv" -e p7LifeOtherSource "$fresh_ui_id" -e p7LifeFirstMemory "$life_first" -e p7LifeSecondMemory "$life_second" -e p7LifeCopy "$life_copy" -e p7LifeGrantId "$life_grant" -e p7LifeGrantRevision "$life_grant_rev" -e p7LifeRoleRevision "$life_role_rev" -e p7LifeUnchanged "$life_unchanged"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeLifeGrantAndBindingCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7LifeBeforeDb "$group_db" -e p7LifeCold "$life_cold" -e p7LifeRevoke "$life_revoke" -e p7LifeWorld "$new_world" -e p7LifeGroup "$group_conv" -e p7LifeOtherSource "$fresh_ui_id" -e p7LifeFirstMemory "$life_first" -e p7LifeSecondMemory "$life_second" -e p7LifeCopy "$life_copy" -e p7LifeGrantId "$life_grant" -e p7LifeGrantRevision "$life_grant_rev" -e p7LifeRoleRevision "$life_role_rev" -e p7LifeUnchanged "$life_unchanged" -e p7LifeWeightFingerprint "$life_weight"
                 life_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryLifePid=\([0-9]*\)$/\1/p' "$log")"
                 life_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryLifeDb=\([0-9a-f]*\)$/\1/p' "$log")"
                 obs_first="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryLifeFirstMemory=\([A-Za-z0-9-]*\)$/\1/p' "$log")"
@@ -794,6 +794,12 @@ for scenario in "${fresh_scenarios[@]}"; do
                 grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryLifeNativeInspection=true' "$log"
                 grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryLifeNativeUsageRead=true' "$log"
                 grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryLifeNativeInstallationRead=true' "$log"
+                obs_weight="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryLifeNativeWeightFingerprint=\([a-z0-9]*\)$/\1/p' "$log")"
+                if [[ "$life_revoke" == false ]]; then
+                    [[ "$obs_weight" =~ ^[0-9a-f]{64}$ ]]
+                    if [[ "$life_cold" == true ]]; then [[ "$obs_weight" == "$life_weight" ]]; fi
+                    life_weight="$obs_weight"
+                else [[ "$obs_weight" == none ]]; fi
                 grep -Fxq "INSTRUMENTATION_STATUS: ordinaryLifeActualCombinedUi=$life_cold" "$log"
                 grep -Fxq "INSTRUMENTATION_STATUS: ordinaryLifeActualUsageUi=$life_cold" "$log"
                 grep -Eq '^INSTRUMENTATION_STATUS: ordinaryLifeNativeUsageCount=[1-9][0-9]*$' "$log"

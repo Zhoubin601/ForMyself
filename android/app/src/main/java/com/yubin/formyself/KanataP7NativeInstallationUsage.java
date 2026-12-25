@@ -27,8 +27,15 @@ import java.util.Set;
  * SharedPreferences.get(): it may recover a backup or silently return
  * an empty map for malformed XML. No other value or raw ledger is returned. */
 final class KanataP7NativeInstallationUsage {
-    private static final String KEY="my_ai_installation_usage_v1";
     private static final int MAX_LEDGER=512_000,MAX_PENDING=512,MAX_TERMINAL=72;
+    // Fixed internal reader choices only; do not expose a preference key to
+    // the renderer. Weight projection has its own bounded JSON decoder.
+    private enum Source{
+        LEDGER("my_ai_installation_usage_v1",MAX_LEDGER),
+        WEIGHT("my_weight_records_data",12*1024*1024);
+        final String key;final int max;
+        Source(String key,int max){this.key=key;this.max=max;}
+    }
     private static final long MAX_INTEGER=9_007_199_254_740_991L,MAX_XML_BYTES=32L*1024*1024;
     private static final Set<String> SOURCES=Set.of("legacy","reminder","connection");
     private static final Set<String> TERMINAL=Set.of("succeeded","failed");
@@ -66,7 +73,9 @@ final class KanataP7NativeInstallationUsage {
         if(stat(new File(file.getPath()+".bak"))!=null||stat(new File(file.getPath()+".new"))!=null)throw refused();
     }
     // Java-internal reader; production supplies only the canonical CE path.
-    static String readPinnedXml(File dir)throws Exception{
+    static String readPinnedXml(File dir)throws Exception{return readPinnedXml(dir,Source.LEDGER);}
+    static String readPinnedWeightXml(File dir)throws Exception{return readPinnedXml(dir,Source.WEIGHT);}
+    private static String readPinnedXml(File dir,Source source)throws Exception{
         var directory=stat(dir);
         if(directory==null){if(stat(dir)!=null)throw refused();return null;}
         if(!OsConstants.S_ISDIR(directory.st_mode))throw refused();
@@ -79,7 +88,7 @@ final class KanataP7NativeInstallationUsage {
         try{
             if(!same(before,Os.fstat(fd)))throw refused();
             try(var stream=new FileInputStream(fd)){
-                String value=extractLedger(new BoundedInput(stream));
+                String value=extract(new BoundedInput(stream),source);
                 if(!same(before,Os.fstat(fd))||!same(before,stat(file))||!same(directory,stat(dir)))throw refused();
                 noRecovery(file);return value;
             }
@@ -132,7 +141,9 @@ final class KanataP7NativeInstallationUsage {
         };
     }
     /** Parser only, also used for bounded synthetic Android fixture tests. */
-    static String extractLedger(InputStream stream)throws Exception{
+    static String extractLedger(InputStream stream)throws Exception{return extract(stream,Source.LEDGER);}
+    static String extractWeight(InputStream stream)throws Exception{return extract(stream,Source.WEIGHT);}
+    private static String extract(InputStream stream,Source source)throws Exception{
         var parser=Xml.newPullParser();parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL,false);parser.setInput(stream,"UTF-8");
         boolean root=false,closed=false,seen=false;String found=null;
         for(int event=parser.nextToken();event!=XmlPullParser.END_DOCUMENT;event=parser.nextToken()){
@@ -141,13 +152,13 @@ final class KanataP7NativeInstallationUsage {
                 if(parser.getDepth()==1){
                     if(root||closed||!"map".equals(parser.getName()))throw refused();root=true;
                 }else if(!root||closed)throw refused();
-                if(parser.getDepth()==2&&KEY.equals(parser.getAttributeValue(null,"name"))){
+                if(parser.getDepth()==2&&source.key.equals(parser.getAttributeValue(null,"name"))){
                     if(seen||!"string".equals(parser.getName())||parser.getAttributeCount()!=1)throw refused();
                     seen=true;var value=new StringBuilder();
                     for(int part=parser.nextToken();;part=parser.nextToken()){
                         if(part==XmlPullParser.END_TAG&&parser.getDepth()==2&&"string".equals(parser.getName()))break;
                         if(part!=XmlPullParser.TEXT&&part!=XmlPullParser.CDSECT&&part!=XmlPullParser.ENTITY_REF&&part!=XmlPullParser.IGNORABLE_WHITESPACE)throw refused();
-                        String text=parser.getText();if(text==null||text.length()>MAX_LEDGER-value.length())throw refused();value.append(text);
+                        String text=parser.getText();if(text==null||text.length()>source.max-value.length())throw refused();value.append(text);
                     }
                     found=value.toString();
                 }
