@@ -275,3 +275,15 @@ const acknowledgedEvent: Promise<KanataEventAcknowledgement> =
 void acknowledgedEvent.then(event => event.lifeSources)
 // @ts-expect-error Candidate commands must provide the current request guard.
 void sqliteWorld.commitEventAcknowledged('event', 1)
+
+// Only the signed first-generation host can authorize a default preset;
+// the bridge command cannot carry a renderer-supplied graph or owner.
+const inspectPreset: import('../../src/application/contracts').KanataP7DefaultPresetCommand = { type: 'inspectDefaultPreset' }
+const initializePreset: import('../../src/application/contracts').KanataP7DefaultPresetCommand = { type: 'initializeDefaultPreset' }
+// @ts-expect-error preset command does not accept caller-provided owner
+const invalidPresetOwner: import('../../src/application/contracts').KanataP7DefaultPresetCommand = { type: 'initializeDefaultPreset', owner: 'foreign' }
+// @ts-expect-error inspect cannot accept a preset graph
+const invalidPresetGraph: import('../../src/application/contracts').KanataP7DefaultPresetCommand = { type: 'inspectDefaultPreset', graph: {} }
+// @ts-expect-error native result is explicit boolean, not a truthy string
+const invalidPresetAvailability: import('../../src/application/contracts').KanataP7DefaultPresetAvailability = { available: 'yes' }
+void [inspectPreset, initializePreset, invalidPresetOwner, invalidPresetGraph, invalidPresetAvailability]

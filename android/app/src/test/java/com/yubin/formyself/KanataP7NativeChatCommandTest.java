@@ -48,6 +48,17 @@ public final class KanataP7NativeChatCommandTest {
         assertInvalid(Map.of("type", "listConversations", "worldId", "w", "limit", 1000));
     }
 
+    @Test public void presetCommandsHaveNoRendererFieldsOrGenericWriterAuthority() {
+        var inspect=KanataP7NativeChatCommand.parse(Map.of("type","inspectDefaultPreset"));
+        var seed=KanataP7NativeChatCommand.parse(Map.of("type","initializeDefaultPreset"));
+        assertEquals(KanataP7NativeChatCommand.Kind.INSPECT_DEFAULT_PRESET,inspect.kind());
+        assertEquals(KanataP7NativeChatCommand.Kind.INITIALIZE_DEFAULT_PRESET,seed.kind());
+        assertFalse(KanataP7NativeChatCommand.isWriting(seed));
+        assertFalse(KanataP7NativeChatCommand.isDirectoryMutation(seed));
+        assertInvalid(Map.of("type","initializeDefaultPreset","owner","foreign"));
+        assertInvalid(Map.of("type","inspectDefaultPreset","sql","x"));
+    }
+
     @Test public void syntheticReplyAcceptsOnlyExactSourceAndTicketWithoutAssistantBytes() {
         var prepare = KanataP7NativeChatCommand.parse(Map.of("type","prepareSyntheticReply","worldId","w",
                 "conversationId","c","sourceId","source"));

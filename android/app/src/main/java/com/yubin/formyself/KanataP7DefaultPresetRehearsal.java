@@ -122,6 +122,16 @@ final class KanataP7DefaultPresetRehearsal {
         }
         guard.check();
     }
+    static boolean available(Context context,Context testAssets,SQLiteDatabase db,String expectedOwner,
+                             KanataP7NativeTurnWrite.Guard guard) throws Exception {
+        need(db!=null&&db.isReadOnly()&&!db.inTransaction());
+        asset(context,testAssets);
+        try { requireEmpty(db,expectedOwner,guard); return true; }
+        catch(IllegalArgumentException nonempty) {
+            if(!"P7_PRESET_NOT_EMPTY".equals(nonempty.getMessage()))throw nonempty;
+            guard.check();return false;
+        }
+    }
     private static Plan materialize(JSONObject asset,String owner,long now,String zone) throws Exception {
         need(now>=0 && now<=MAX_SAFE && zone!=null && zone.matches("[a-zA-Z0-9_+/:.-]{1,80}"));
         String world=asset.getString("worldId"), identity=fixedId("identity",world,owner);

@@ -38,6 +38,7 @@ const unlocked = ref(false)
 const busy = ref(false)
 const status = ref('正在确认本地数据库…')
 const worlds = shallowRef([])
+const presetAvailable=ref(false),presetConfirm=ref(false)
 const conversations = shallowRef([])
 const messages = shallowRef([])
 const worldCursor = ref(null)
@@ -167,6 +168,7 @@ function clearData() {
   vaultReady.value = false
   busy.value = false
   worlds.value = []
+  presetAvailable.value=false;presetConfirm.value=false
   conversations.value = []
   messages.value = []
   world.value = ''
@@ -409,6 +411,14 @@ async function unlock() {
     if (!current()) return
     worlds.value = page.entries
     worldCursor.value = page.cursor ?? null
+    presetAvailable.value=false;presetConfirm.value=false
+    // A visible empty world list is not proof that there are no archived
+    // worlds, cards, bindings, or pending migration rows.
+    if(freshLimited.value && !page.entries.length && !page.cursor){
+      const eligibility=await nativeSession.execute('chat',{type:'inspectDefaultPreset'})
+      if(!current())return
+      presetAvailable.value=eligibility.available
+    }
     unlocked.value = true
     status.value = '已解锁本地 SQLite 会话。'
   } catch {
@@ -493,8 +503,35 @@ async function saveLifeGrant(){
   })
 }
 
+function startPreset(){
+  if(!freshLimited.value||!presetAvailable.value||!unlocked.value||busy.value||uncertain.value||directoryUncertain.value
+    ||worlds.value.length||worldCursor.value)return
+  clearTitleEdit();clearCardPicker();clearGroupPicker()
+  presetConfirm.value=true
+}
+async function confirmPreset(){
+  if(!presetConfirm.value||!freshLimited.value||!presetAvailable.value||!unlocked.value||busy.value||uncertain.value
+    ||directoryUncertain.value||worlds.value.length||worldCursor.value)return
+  return perform(async current=>{
+    presetConfirm.value=false;presetAvailable.value=false;directoryUncertain.value=true
+    // No source graph, time, requested owner or SQL crosses the bridge.
+    const receipt=await nativeSession.execute('chat',{type:'initializeDefaultPreset'})
+    if(!current())return
+    const page=await nativeSession.execute('chat',{type:'listWorlds'})
+    if(!current())return
+    if(page.cursor||page.entries.length!==1||page.entries[0].id!==receipt.worldId)throw Error('P7_PRESET_DIRECTORY_MISMATCH')
+    const entries=await nativeSession.execute('chat',{type:'listConversations',worldId:receipt.worldId})
+    if(!current())return
+    if(entries.cursor||entries.entries.length!==6)throw Error('P7_PRESET_DIRECTORY_MISMATCH')
+    worlds.value=page.entries;worldCursor.value=null;world.value=receipt.worldId
+    conversations.value=entries.entries;conversationCursor.value=null
+    clearDeferred();conversation.value='';conversationKind.value='';messages.value=[];draft.value=''
+    directoryUncertain.value=false;status.value='五人预设已初始化并完成原生读回。'
+  })
+}
+
 function startCreateWorld(){
-  clearCardPicker();clearGroupPicker()
+  presetConfirm.value=false;clearCardPicker();clearGroupPicker()
   if(!unlocked.value||busy.value||uncertain.value||directoryUncertain.value)return
   titleEdit.value={create:true,original:''}
   titleDraft.value=''
@@ -512,6 +549,7 @@ async function createWorld(title){
     // current directory page. The unmodified native cursor remains authoritative.
     if(worlds.value.some(row=>row.id===receipt.worldId))throw Error('P7_NEW_WORLD_ID_REUSED')
     worlds.value=[...worlds.value,{id:receipt.worldId,title:receipt.title}]
+    presetAvailable.value=false;presetConfirm.value=false
     world.value=receipt.worldId
     clearDeferred();conversation.value='';conversationKind.value='';conversations.value=[];conversationCursor.value=null
     messages.value=[];draft.value='';reviewed.value=false
@@ -1364,6 +1402,15 @@ onBeforeUnmount(() => {
         </li>
       </ul>
       <button v-if="conversationCursor" :disabled="busy" @click="moreConversations">更多会话</button>
+      <button v-if="freshLimited && presetAvailable && !worlds.length && !worldCursor" data-test="p7-native-preset-start"
+        :disabled="busy || uncertain || directoryUncertain" @click="startPreset">
+        初始化阿拜多斯五人预设（验收）
+      </button>
+      <div v-if="presetConfirm" data-test="p7-native-preset-confirmation" role="group" aria-label="确认首次初始化">
+        <p>仅初始化已经认证且完全空白的 SQLite 库。不覆盖或清理历史资料，不调用模型。</p>
+        <button data-test="p7-native-preset-confirm" :disabled="busy || uncertain || directoryUncertain" @click="confirmPreset">确认初始化五人预设</button>
+        <button data-test="p7-native-preset-cancel" :disabled="busy" @click="presetConfirm=false">取消</button>
+      </div>
       <button data-test="p7-native-world-create" :disabled="busy || uncertain || directoryUncertain" @click="startCreateWorld">创建空白世界</button>
       <button v-if="world" data-test="p7-native-world-rename" :disabled="busy || uncertain || directoryUncertain"
         @click="inspectTitle(true)">修改世界名称</button>

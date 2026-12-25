@@ -721,3 +721,28 @@ test('deferred group commands accept bounded selected speaker proof but no rende
   assert.equal(seen.length,n)
   malformed=true;await assert.rejects(adapter.execute('chat',now),/UNAVAILABLE/)
 })
+
+test('signed default preset commands are exact and never replay an ambiguous receipt', async()=>{
+  const commands=[]
+  let lose=false
+  const adapter=createKanataP7NativeChatSession({
+    async adopt(){return live()},
+    async execute({command}){
+      commands.push(command)
+      if(command.type==='inspectDefaultPreset')return ok({available:true})
+      if(lose)throw Error('synthetic missing commit acknowledgement')
+      return ok({worldId:'world-'+'a'.repeat(32),digest:'b'.repeat(64)})
+    },
+  })
+  adapter.resume()
+  assert.equal(await adapter.adopt('chat'),true)
+  for(const value of [{type:'initializeDefaultPreset',owner:'forged'},{type:'inspectDefaultPreset',sql:'x'},{type:'initializeDefaultPreset',worldId:'forged'}])
+    await assert.rejects(adapter.execute('chat',value),/UNAVAILABLE/)
+  assert.deepEqual(await adapter.execute('chat',{type:'inspectDefaultPreset'}),{available:true})
+  lose=true
+  await assert.rejects(adapter.execute('chat',{type:'initializeDefaultPreset'}),/SEND_UNCONFIRMED/)
+  await assert.rejects(adapter.execute('chat',{type:'initializeDefaultPreset'}),/UNAVAILABLE/)
+  assert.deepEqual(commands,[{type:'inspectDefaultPreset'},{type:'initializeDefaultPreset'}])
+  await adapter.adopt('chat');lose=false
+  assert.deepEqual(await adapter.execute('chat',{type:'initializeDefaultPreset'}),{worldId:'world-'+'a'.repeat(32),digest:'b'.repeat(64)})
+})

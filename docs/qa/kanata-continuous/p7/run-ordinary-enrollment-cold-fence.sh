@@ -530,7 +530,8 @@ for scenario in "${fresh_scenarios[@]}"; do
             [[ "$empty_pid" =~ ^[1-9][0-9]*$ && "$empty_pid" != "$resumed_pid" ]]
             adb shell am force-stop "$app.test"
             adb shell am force-stop "$app"
-            run_case ordinaryDefaultPresetNativeSeed "$results/preset-seed.txt" -e p7PriorFixturePid "$empty_pid"
+            klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryDefaultPresetSeedUi "$results/preset-seed.txt" -e p7PriorFixturePid "$empty_pid"
+            grep -Fxq "INSTRUMENTATION_STATUS: ordinaryPresetUiSeed=true" "$results/preset-seed.txt"
             seed_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryPresetSeedPid=\([0-9]*\)$/\1/p' "$results/preset-seed.txt")"
             seed_digest="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryPresetSeedDigest=\([0-9a-f]*\)$/\1/p' "$results/preset-seed.txt")"
             seed_world="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryPresetSeedWorld=\([a-z0-9-]*\)$/\1/p' "$results/preset-seed.txt")"

@@ -276,6 +276,7 @@ describe('native read-only life binding UI',()=>{
   it('displays the exact module and grant flags, then removes all proof on lock',async()=>{
     mocked.chat.execute.mockImplementation(async({command})=>{
       if(command.type==='listWorlds')return {state:'OK',data:{entries:[]}}
+      if(command.type==='inspectDefaultPreset')return {state:'OK',data:{available:false}}
       if(command.type==='inspectLifeBinding')return {state:'OK',data:{moduleId:command.moduleId,source:'module',bindingRevision:9,status:'permission-required',
         role:{worldId:'different-world',instanceId:'different-actor',name:'跨世界选定角色'},read:false,remember:true,share:true,grantRevision:2}}
       throw Error('unexpected command')
@@ -320,6 +321,7 @@ describe('native recorded usage UI',()=>{
     const {KANATA_PRICE_VERSION}=await import('../src/features/chat/domain/kanataUsage.js')
     mocked.chat.execute.mockImplementation(async({command})=>{
       if(command.type==='listWorlds')return {state:'OK',data:{entries:[]}}
+      if(command.type==='inspectDefaultPreset')return {state:'OK',data:{available:false}}
       if(command.type==='inspectUsageTotals')return {state:'OK',data:{priceVersion:KANATA_PRICE_VERSION,installation:{state:'UNAVAILABLE'},
         groups:[{purpose:'chat',status:'succeeded',tier:'flash',measured:true,count:2,input:10,output:1,cacheHits:null},
           {purpose:'life',status:'pending',tier:'unpriced',measured:false,count:1,input:5,output:0,cacheHits:null}]}}
@@ -343,6 +345,7 @@ it('native usage UI shows combined recorded scopes only when local ledger is ver
   const {KANATA_PRICE_VERSION}=await import('../src/features/chat/domain/kanataUsage.js')
   mocked.chat.execute.mockImplementation(async({command})=>{
     if(command.type==='listWorlds')return {state:'OK',data:{entries:[]}}
+      if(command.type==='inspectDefaultPreset')return {state:'OK',data:{available:false}}
     if(command.type==='inspectUsageTotals')return {state:'OK',data:{priceVersion:KANATA_PRICE_VERSION,
       groups:[{purpose:'chat',status:'succeeded',tier:'flash',measured:true,count:2,input:1,output:1,cacheHits:null}],
       installation:{state:'AVAILABLE',priceVersion:KANATA_PRICE_VERSION,groups:[
@@ -371,6 +374,7 @@ describe('native role reminder ceremony',()=>{
     const attempts=[]
     mocked.chat.execute.mockImplementation(async({command})=>{
       if(command.type==='listWorlds')return {state:'OK',data:{entries:[]}}
+      if(command.type==='inspectDefaultPreset')return {state:'OK',data:{available:false}}
       if(command.type==='prepareLifeReminder')return {state:'OK',data:command.moduleId==='savings'?
         {moduleId:'savings',status:'unselected'}:{moduleId,status:'ready',ticket,messages}}
       if(command.type==='recordLifeReminderAttempt'){
@@ -431,6 +435,7 @@ describe('explicit foreground native weight insight',()=>{
     const attempts=[];let denied=true
     mocked.chat.execute.mockImplementation(async({command})=>{
       if(command.type==='listWorlds')return ok({entries:[]})
+      if(command.type==='inspectDefaultPreset')return ok({available:false})
       if(command.type==='prepareWeightInsight')return denied?ok({moduleId,status:'permission-required'}):ok({moduleId,status:'ready',ticket,messages})
       if(command.type==='recordWeightInsightAttempt'){
         const attempt=JSON.parse(command.attemptJson);attempts.push(attempt)
@@ -473,6 +478,7 @@ describe('explicit foreground native weight insight',()=>{
     const pending=defer()
     mocked.chat.execute.mockImplementation(async({command})=>{
       if(command.type==='listWorlds')return ok({entries:[]})
+      if(command.type==='inspectDefaultPreset')return ok({available:false})
       if(command.type==='prepareWeightInsight')return ok({moduleId,status:'ready',ticket,messages})
       if(command.type==='recordWeightInsightAttempt'){
         const attempt=JSON.parse(command.attemptJson)
@@ -533,6 +539,7 @@ describe('explicit native mood and savings insight',()=>{
     const attempts=[]
     mocked.chat.execute.mockImplementation(async({command})=>{
       if(command.type==='listWorlds')return ok({entries:[]})
+      if(command.type==='inspectDefaultPreset')return ok({available:false})
       const moduleId=command.moduleId,fixture=fixtures[moduleId]
       expect(fixture).toBeDefined()
       if(command.type==='prepareAdditionalLifeInsight'){
@@ -603,6 +610,7 @@ describe('explicit native schedule and todo insight',()=>{
     const attempts=[]
     mocked.chat.execute.mockImplementation(async({command})=>{
       if(command.type==='listWorlds')return ok({entries:[]})
+      if(command.type==='inspectDefaultPreset')return ok({available:false})
       const moduleId=command.moduleId,fixture=fixtures[moduleId]
       expect(fixture).toBeDefined()
       if(command.type==='prepareRecurringLifeInsight')return ok({moduleId,status:'ready',ticket,messages:[
@@ -655,6 +663,7 @@ describe('explicit home/report aggregate native role analysis',()=>{
     const attempts=[];let denied=true
     mocked.chat.execute.mockImplementation(async({command})=>{
       if(command.type==='listWorlds')return ok({entries:[]})
+      if(command.type==='inspectDefaultPreset')return ok({available:false})
       const moduleId=command.moduleId;expect(entries[moduleId]).toBeDefined()
       if(command.type==='prepareAggregateLifeInsight')return denied?ok({moduleId,status:'permission-required'}):ok({moduleId,status:'ready',ticket,messages:[
         {role:'system',content:system},{role:'user',content:JSON.stringify({style:'synthetic',entries:entries[moduleId],scope,task})}]})

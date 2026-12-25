@@ -97,3 +97,20 @@ test('native fixed table and projection contract stays identical to the exact M5
   const counts=java.match(/COUNTS = Map.ofEntries\(([\s\S]+?)\);/)[1]
   assert.deepEqual(Object.fromEntries([...counts.matchAll(/Map.entry\("([^"]+)",([0-9]+)\)/g)].map(m=>[m[1],Number(m[2])])),presetCounts)
 })
+
+test('preset mutation is admitted only by the first-generation signed native host; generic writer remains closed',()=>{
+  const java=path=>readFileSync(new URL('../android/app/src/main/java/com/yubin/formyself/'+path,import.meta.url),'utf8')
+  const host=java('KanataP7OrdinaryNativeReadHost.java')
+  assert.match(host,/Kind\.INSPECT_DEFAULT_PRESET[\s\S]*?freshSession==null\|\|!exactlyOneReplySession\(\)[\s\S]*?freshSession\.execute\(request\)/)
+  const command=java('KanataP7NativeChatCommand.java')
+  assert.match(command,/static boolean isWriting\(Request r\)\{return r!=null&&\(r.kind==Kind.SEND_MESSAGE\|\|isDirectoryMutation\(r\)\);\}/)
+  const durable=java('KanataDurableTxControl.java')
+  const ordinary=durable.slice(durable.indexOf('static final class OrdinaryActiveConversationSession'),durable.indexOf('// Advisory only. Actual command admission'))
+  assert.match(ordinary,/Kind\.INITIALIZE_DEFAULT_PRESET/)
+  for(const cls of ['MigratedConversationSession','RotatedConversationSession','FreshRestoredConversationSession']){
+    const at=durable.indexOf('static final class '+cls)
+    assert.ok(at>=0)
+    const whitelist=durable.slice(at,durable.indexOf('static final class OrdinaryActiveConversationSession',at))
+    assert.doesNotMatch(whitelist, /command\.kind\(\)!=KanataP7NativeChatCommand\.Kind\.INITIALIZE_DEFAULT_PRESET/)
+  }
+})

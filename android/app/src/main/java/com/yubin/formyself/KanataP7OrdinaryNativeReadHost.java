@@ -202,7 +202,16 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                         throw new IllegalStateException("P7_DEFERRED_REPLY_REFUSED");
                     if(KanataP7NativeChatCommand.isDirectoryMutation(request)&&(replyPlan!=null||fullReply!=null))
                         throw new IllegalStateException("P7_DIRECTORY_REPLY_PENDING");
-                    if(KanataP7NativeChatCommand.isLifeCall(request)){
+                    if(request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_DEFAULT_PRESET
+                            ||request.kind()==KanataP7NativeChatCommand.Kind.INITIALIZE_DEFAULT_PRESET){
+                        if(!commandMode||freshSession==null||!exactlyOneReplySession()||replyPlan!=null
+                                ||fullReply!=null||groupSelected!=null||!workerCurrent())
+                            throw new IllegalStateException("P7_PRESET_ROUTE_REFUSED");
+                        @SuppressWarnings("unchecked")
+                        Map<String,Object> response=(Map<String,Object>)freshSession.execute(request);
+                        if(!workerCurrent()||response==null)throw new IllegalStateException("P7_PRESET_ROUTE_REFUSED");
+                        value=response;
+                    }else if(KanataP7NativeChatCommand.isLifeCall(request)){
                         if(!commandMode||!exactlyOneReplySession()||replyPlan!=null
                                 ||fullReply!=null||groupSelected!=null)throw new IllegalStateException("P7_ROLE_REMINDER_REFUSED");
                         value=KanataP7NativeChatCommand.isWeightInsight(request)?executeWeightInsight(request):

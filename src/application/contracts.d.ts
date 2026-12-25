@@ -21,6 +21,11 @@ export type { KanataSqliteDomains, KanataSqliteDomainOwner, KanataEventAcknowled
 export type KanataSqliteWorldRuntime = ReturnType<typeof import('./kanataSqliteWorldRuntime.js').createKanataSqliteWorldRuntime>
 export type KanataChatViewModel = ReturnType<typeof import('../features/chat/kanataChatViewModel.js').createKanataChatViewModel>
 export type KanataSqliteChatRuntime = ReturnType<typeof import('./kanataSqliteChatRuntime.js').createKanataSqliteChatRuntime>
+/** Signed disposable native first-generation rehearsal, not production authorization. */
+export type KanataP7DefaultPresetCommand = { type: 'inspectDefaultPreset' } | { type: 'initializeDefaultPreset' }
+export type KanataP7DefaultPresetAvailability = { available: boolean }
+export type KanataP7DefaultPresetReceipt = { worldId: string; digest: string }
+
 export type { KanataData, World, CharacterCard, CharacterCardVersion, CharacterInstance,
   WorldPreset, WorldUserIdentity, Conversation, GroupReplyLimits, ReplyTimingPolicy, Message, LorebookEntry, Memory,
   Relationship, WorldEvent, WorldEffect, BackgroundTask, LifeGrant, SeedOptions } from '../features/chat/domain/kanataTypes'

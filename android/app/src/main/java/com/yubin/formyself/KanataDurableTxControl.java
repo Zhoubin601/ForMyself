@@ -7637,7 +7637,8 @@ public final class KanataDurableTxControl {
         boolean writing = replyPlan != null || groupWrite != null || groupRole!=null || card!=null || revision!=null || summary!=null || autonomy!=null || lifeGrant!=null || activity!=null || isolation!=null || contact!=null || reminder!=null || (exporter == null
                 && action != OrdinaryActiveRehearsalAction.READ_CONVERSATION
                 && (action != OrdinaryActiveRehearsalAction.NATIVE_COMMAND
-                    || KanataP7NativeChatCommand.isWriting(read)));
+                    || KanataP7NativeChatCommand.isWriting(read)
+                    || (read!=null&&read.kind()==KanataP7NativeChatCommand.Kind.INITIALIZE_DEFAULT_PRESET)));
         int flags = (writing ? net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READWRITE
                 : net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY)
                 | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
@@ -7678,7 +7679,10 @@ public final class KanataDurableTxControl {
                         || !sourceDigest.equals(sha256FileHex(dbFile)))
                     throw new IOException("P7_ORDINARY_READ_SOURCE_CHANGED");
             } else if (!writing) {
-                result = KanataP7NativeChatCommand.isDirectoryInspect(read)?
+                if(read!=null&&read.kind()==KanataP7NativeChatCommand.Kind.INSPECT_DEFAULT_PRESET) {
+                    boolean available=KanataP7DefaultPresetRehearsal.available(context,testAssets,db,reg.datasetIdentity,guard);
+                    result=java.util.Map.of("state","OK","data",java.util.Map.of("available",available));
+                }else result = KanataP7NativeChatCommand.isDirectoryInspect(read)?
                             KanataP7NativeDirectorySqlTransaction.execute(db,catalog,guard,read):KanataP7NativeConversationQuery.readAuthenticated(db,catalog,read,context,guard);
                 guard.check();
             } else {
@@ -7697,6 +7701,10 @@ public final class KanataDurableTxControl {
                         result = Boolean.TRUE;
                     } else if (action == OrdinaryActiveRehearsalAction.SEED_DEFAULT_PRESET) {
                         result = KanataP7DefaultPresetRehearsal.seed(context,testAssets,db,reg.datasetIdentity,guard);
+                    } else if (action == OrdinaryActiveRehearsalAction.NATIVE_COMMAND && read!=null
+                            && read.kind()==KanataP7NativeChatCommand.Kind.INITIALIZE_DEFAULT_PRESET) {
+                        var receipt=KanataP7DefaultPresetRehearsal.seed(context,testAssets,db,reg.datasetIdentity,guard);
+                        result=java.util.Map.of("state","OK","data",java.util.Map.of("worldId",receipt.worldId(),"digest",receipt.digest()));
                     } else {
                         var tx = KanataP7NativeTurnSqlTransaction.bind(db, catalog);
                         if(card!=null) result=KanataP7NativeCardImportRehearsal.commitPinned(context,testAssets,db,catalog,guard,card);
@@ -7782,6 +7790,8 @@ public final class KanataDurableTxControl {
                     && command.kind()!=KanataP7NativeChatCommand.Kind.INSPECT_CONVERSATION_KIND
                     && command.kind()!=KanataP7NativeChatCommand.Kind.INSPECT_LIFE_BINDING
                     && command.kind()!=KanataP7NativeChatCommand.Kind.INSPECT_USAGE_TOTALS
+                    && command.kind()!=KanataP7NativeChatCommand.Kind.INSPECT_DEFAULT_PRESET
+                    && command.kind()!=KanataP7NativeChatCommand.Kind.INITIALIZE_DEFAULT_PRESET
                     && !KanataP7NativeChatCommand.isDirectoryMutation(command)&&!KanataP7NativeChatCommand.isDirectoryInspect(command)))
                 throw new IOException("P7_ORDINARY_COMMAND_REFUSED");
             return executePinned(command, null, null, null);

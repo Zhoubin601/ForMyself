@@ -1147,6 +1147,63 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         instr.sendStatus(0,marker);
     }
 
+    @Test public void ordinaryDefaultPresetSeedUi() throws Exception {
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        var root=KanataDurableTxControl.defaultControlRoot(context);
+        var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String original=KanataDurableTxControl.sha256FileHex(file),master="Synthetic-P7-ordinary-stage-4681",seeded;
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            clickControl(ui,"p7-native-chat-unlock");enterDialog("wrong-fixture-password");
+            waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            assertEquals("false",eval(ui,"Boolean("+control("p7-native-preset-start")+")"));
+            assertEquals(original,KanataDurableTxControl.sha256FileHex(file));
+            clickControl(ui,"p7-native-chat-unlock");enterDialog(master);
+            waitDom(ui,control("p7-native-preset-start")+"&&!"+control("p7-native-preset-start")+".disabled");
+            assertEquals("0",eval(ui,"document.querySelectorAll('[data-test=p7-native-world]').length"));
+            clickControl(ui,"p7-native-preset-start");clickControl(ui,"p7-native-preset-cancel");
+            waitDom(ui,"!"+control("p7-native-preset-confirmation"));
+            assertEquals(original,KanataDurableTxControl.sha256FileHex(file));
+            clickControl(ui,"p7-native-preset-start");clickControl(ui,"p7-native-preset-confirm");
+            // Actual renderer command commits on the native authenticated
+            // worker, then reconciles the real directory before success.
+            waitDom(ui,"document.querySelectorAll('[data-test=p7-native-world]').length===1"
+                    +"&&document.querySelectorAll('[data-test=p7-native-conversation]').length===6"
+                    +"&&"+control("p7-native-chat-rehearsal")+".getAttribute('aria-busy')==='false'"
+                    +"&&"+control("p7-native-chat-rehearsal")+".textContent.includes('五人预设已初始化并完成原生读回。')");
+            assertEquals("false",eval(ui,"Boolean("+control("p7-native-preset-start")+")"));
+            seeded=KanataDurableTxControl.sha256FileHex(file);assertNotEquals(original,seeded);
+            clickControl(ui,"p7-native-chat-lock");waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            var adopted=adopt(ui,master);assertTrue(adopted.getBoolean("ok"));
+            // Even a newly authenticated caller that bypasses the hidden
+            // UI button must not duplicate or overwrite the populated store.
+            assertFalse(command(ui,adopted.getJSONObject("value"),new JSONObject().put("type","initializeDefaultPreset")).getBoolean("ok"));
+            assertEquals(seeded,KanataDurableTxControl.sha256FileHex(file));
+        }
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] password=master.toCharArray();KanataP7DefaultPresetRehearsal.Receipt receipt;
+        try(var worker=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+            assertNotNull(worker);
+            receipt=(KanataP7DefaultPresetRehearsal.Receipt)worker.backup((db,guard)->KanataP7DefaultPresetRehearsal.verifyCold(context,assets,db,guard));
+        }finally{java.util.Arrays.fill(password,'\0');}
+        var after=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",after.reasonCode);
+        assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
+        assertEquals(seeded,KanataDurableTxControl.sha256FileHex(file));
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var marker=new android.os.Bundle();marker.putString("ordinaryPresetSeedPid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryPresetSeedDigest",receipt.digest());marker.putString("ordinaryPresetSeedWorld",receipt.worldId());
+        marker.putString("ordinaryPresetDb",seeded);marker.putString("ordinaryPresetUiSeed","true");instr.sendStatus(0,marker);
+    }
+
     private record PresetDirectory(KanataP7DefaultPresetRehearsal.Receipt receipt,String title,
                                    java.util.List<String[]> conversations) {}
 
