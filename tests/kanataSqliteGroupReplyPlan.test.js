@@ -55,7 +55,7 @@ test('read-only group turn uses existing speaker selector and per-speaker contex
   const asset=await readFile(join(dir,'kanata-sqlite-native-reply.js'),'utf8')
   const catalog=JSON.parse(await readFile(join(dir,'kanata-sqlite-catalog.json'),'utf8'))
   const nativeScope={mode:'group-plan',...scope,sourceId:source.id,sourceRevision:1,conversationRevision:group.revision}
-  async function runAsset(pinned,cutAt=Infinity){
+  async function runAsset(pinned,cutAt=Infinity,abortAfterFirst=false){
     let queries=0
     return new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>reject(Error('detached plan timeout')),3000)
@@ -66,12 +66,19 @@ test('read-only group turn uses existing speaker selector and per-speaker contex
           if(req.op==='scope')return ok(pinned)
           if(req.op==='current')return ok(null)
           if(req.op==='query'){
+            if(abortAfterFirst && db.prepare("SELECT count(*) AS n FROM messages WHERE reply_to_message_id=?").get(source.id).n===1)return '{"ok":false}'
             if(++queries===cutAt)return '{"ok":false}'
             const entry=catalog.statements[req.id]
             assert.ok(entry&&entry.phase==='business'&&entry.mode==='query'&&entry.arity===req.args.length)
             return ok(db.prepare(entry.sql).all(...req.args))
           }
-          if(req.op==='finishGroupPlan'||req.op==='fail'){
+          if(req.op==='execute'){
+            assert.equal(pinned.mode,'group-commit-fixture')
+            const entry=catalog.statements[req.id]
+            assert.ok(entry&&entry.phase==='business'&&(entry.mode==='write'||entry.mode==='ddl')&&entry.arity===req.args.length)
+            return ok({affectedRows:Number(db.prepare(entry.sql).run(...req.args).changes)})
+          }
+          if(req.op==='finishGroupPlan'||req.op==='finishGroupBatch'||req.op==='fail'){
             clearTimeout(timer);resolve({req,queries});return ok(null)
           }
           throw Error('unexpected native operation '+req.op)
@@ -98,5 +105,28 @@ test('read-only group turn uses existing speaker selector and per-speaker contex
   let cut=0;await assert.rejects(readKanataSqliteGroupReplyPlan({...input,assertOwner:()=>{if(++cut===6)throw Error('owner revoked')}}),/owner revoked/)
   assert.ok(checks>20)
   assert.deepEqual(db.prepare('SELECT * FROM messages ORDER BY id').all(),before)
+  // The real canonical repository inserts one reply per selected actor,
+  // re-reading live context after the first reply. All are in the outer
+  // native-style transaction; a failed second phase leaves no partial reply.
+  const commitScope={...nativeScope,mode:'group-commit-fixture',expectedFingerprint:plan.fingerprint,replySeed:'group-batch-test',replyCreatedAt:900001}
+  db.exec('BEGIN IMMEDIATE')
+  try{const bad=await runAsset(commitScope,Infinity,true);assert.equal(bad.req.op,'fail')}
+  finally{db.exec('ROLLBACK')}
+  assert.deepEqual(db.prepare('SELECT * FROM messages ORDER BY id').all(),before)
+  db.exec('BEGIN IMMEDIATE')
+  const batch=await runAsset(commitScope)
+  if(batch.req.op!=='finishGroupBatch'){db.exec('ROLLBACK');assert.fail(JSON.stringify(batch.req))}
+  db.exec('COMMIT')
+  const replies=batch.req.batch.replies
+  assert.deepEqual(replies.map(r=>r.speakerId),plan.speakers)
+  assert.notEqual(replies[0].contextFingerprint,replies[1].contextFingerprint)
+  const saved=db.prepare('SELECT id,sender_id,reply_to_message_id,reply_to_revision,turn_id,content FROM messages WHERE reply_to_message_id=? ORDER BY created_at,id').all(source.id)
+  assert.equal(saved.length,2)
+  assert.deepEqual(saved.map(r=>r.sender_id),plan.speakers)
+  assert.deepEqual(saved.map(r=>r.id),replies.map(r=>r.messageId))
+  assert.ok(saved.every(r=>r.reply_to_revision===1&&r.turn_id===source.turnId))
+  db.exec('BEGIN IMMEDIATE')
+  const replay=await runAsset(commitScope);assert.equal(replay.req.op,'fail');db.exec('ROLLBACK')
+  assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE reply_to_message_id=?').get(source.id).n,2)
   assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0)
 })

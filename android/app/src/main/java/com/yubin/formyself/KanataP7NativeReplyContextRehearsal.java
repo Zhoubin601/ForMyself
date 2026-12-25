@@ -36,6 +36,8 @@ public final class KanataP7NativeReplyContextRehearsal {
     record GroupProof(String fingerprint,java.util.List<String> speakers,int queries) {
         @Override public String toString(){return "P7GroupProof[redacted]";}
     }
+    record GroupFixtureWrite(String world,String conversation,String source,GroupProof expected) {}
+    record GroupBatch(GroupProof plan,java.util.List<String> replies) {}
     private record GroupScope(String world,String conversation,long conversationRevision,String source,
                               long sourceRevision,String turnId,String sourceHash) {}
     private record Call(String json, CompletableFuture<String> answer) {}
@@ -176,6 +178,13 @@ public final class KanataP7NativeReplyContextRehearsal {
         if(script.length()>MAX_REPLY_CHARS)throw refused();
         return (GroupProof)session.backup((db,guard)->{
             if(!db.isReadOnly()||db.inTransaction())throw refused();
+            var group=groupScope(db,guard,catalog,world,conversation,source);
+            return runPinnedInternal(host,db,guard,catalog,null,script,null,false,null,group);
+        });
+    }
+
+    private static GroupScope groupScope(SQLiteDatabase db,KanataP7NativeTurnWrite.Guard guard,
+                                         JSONObject catalog,String world,String conversation,String source)throws Exception{
             var tx=KanataP7NativeTurnSqlTransaction.observe(db,catalog);
             var c=KanataP7NativeTurnWrite.context(tx,guard,world,conversation);
             var row=tx.one(KanataP7NativeTurnWrite.Statement.CONVERSATION,world,conversation);
@@ -191,10 +200,53 @@ public final class KanataP7NativeReplyContextRehearsal {
                     ||!(saved.get("content") instanceof String body)||body.isBlank()||body.length()>8000
                     ||!(saved.get("turn_id") instanceof String turn)||turn.isBlank())throw refused();
             guard.check();
-            var group=new GroupScope(world,conversation,c.conversationRevision(),source,revision.longValue(),turn,
+            return new GroupScope(world,conversation,c.conversationRevision(),source,revision.longValue(),turn,
                     KanataDurableTxControl.sha256Hex(body.getBytes(StandardCharsets.UTF_8)));
-            return runPinnedInternal(host,db,guard,catalog,null,script,null,false,null,group);
-        });
+    }
+
+    // Disposable signed ordinary rehearsal only; caller owns the same guarded
+    // native transaction for every role. No network call or arbitrary provider text.
+    static GroupBatch commitGroupPinned(Context host,Context assets,SQLiteDatabase db,JSONObject catalog,
+                                        KanataP7NativeTurnWrite.Guard guard,GroupFixtureWrite write)throws Exception{
+        requireRehearsal(host,assets);
+        if(write==null||write.expected()==null||db.isReadOnly()||!db.inTransaction())throw refused();
+        String script;
+        try(var in=host.getAssets().open("kanata-sqlite-native-reply.js")){
+            script=new String(in.readAllBytes(),StandardCharsets.UTF_8);
+        }
+        if(script.length()>MAX_REPLY_CHARS)throw refused();
+        var group=groupScope(db,guard,catalog,write.world(),write.conversation(),write.source());
+        var result=(GroupBatch)runPinnedInternal(host,db,guard,catalog,null,script,write.expected().fingerprint(),false,null,group);
+        if(!write.expected().fingerprint().equals(result.plan().fingerprint())
+                ||!write.expected().speakers().equals(result.plan().speakers()))throw refused();
+        guard.check();
+        return result;
+    }
+
+    private static GroupBatch validateGroupBatch(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,
+                                                 GroupScope scope,JSONObject batch,int queries,String seed,String expected)throws Exception{
+        if(batch.length()!=2)throw refused();
+        var proof=validateGroupPlan(db,catalog,scope,batch.getJSONObject("plan"),queries);
+        if(!expected.equals(proof.fingerprint()))throw refused();
+        var rows=batch.getJSONArray("replies");
+        if(rows.length()!=proof.speakers().size())throw refused();
+        var tx=KanataP7NativeTurnSqlTransaction.observe(db,catalog);
+        var ids=new java.util.ArrayList<String>();
+        long previous=-1;
+        for(int i=0;i<rows.length();i++){
+            var item=rows.getJSONObject(i);String speaker=proof.speakers().get(i),id="message-batch-"+seed+"-"+i+"-0";
+            if(item.length()!=3||!speaker.equals(item.getString("speakerId"))||!id.equals(item.getString("messageId"))
+                    ||!item.getString("contextFingerprint").matches("[0-9a-f]{64}"))throw refused();
+            var row=tx.one(KanataP7NativeTurnWrite.Statement.REPLY_SOURCE,scope.world(),scope.conversation(),id);
+            if(row==null||!speaker.equals(row.get("sender_id"))||!"assistant".equals(row.get("role"))
+                    ||!"character".equals(row.get("sender_type"))||!"complete".equals(row.get("status"))
+                    ||!Long.valueOf(1).equals(row.get("revision"))||!scope.source().equals(row.get("reply_to_message_id"))
+                    ||!Long.valueOf(scope.sourceRevision()).equals(row.get("reply_to_revision"))||!scope.turnId().equals(row.get("turn_id"))
+                    ||!("群聊原生专项合成回复 "+(i+1)).equals(row.get("content"))
+                    ||!(row.get("created_at") instanceof Number at)||at.longValue()<=previous)throw refused();
+            previous=at.longValue();ids.add(id);guard.check();
+        }
+        return new GroupBatch(proof,java.util.List.copyOf(ids));
     }
 
     private static GroupProof validateGroupPlan(SQLiteDatabase db,JSONObject catalog,GroupScope scope,
@@ -246,11 +298,11 @@ public final class KanataP7NativeReplyContextRehearsal {
                                    JSONObject catalog,KanataP7NativePrivateReply.Plan plan,String script,
                                    String expectedFingerprint,boolean ui,String responseContent,GroupScope group) throws Exception {
         boolean committing=expectedFingerprint!=null;
-        if(group!=null?(plan!=null||ui||committing||responseContent!=null):plan==null)throw refused();
+        if(group!=null?(plan!=null||ui||responseContent!=null):plan==null)throw refused();
         if(ui&&committing&&responseContent==null)throw refused();
         if(committing ? db.isReadOnly()||!db.inTransaction() : !db.isReadOnly()||db.inTransaction())throw refused();
         String seed=committing?java.util.UUID.randomUUID().toString():"";
-        long createdAt=committing?Math.max(System.currentTimeMillis(),plan.sourceCreatedAt()+1):0L;
+        long createdAt=committing?(group!=null?System.currentTimeMillis():Math.max(System.currentTimeMillis(),plan.sourceCreatedAt()+1)):0L;
         var bridge=new Bridge();
         AtomicReference<WebView> view=new AtomicReference<>();
         final long deadline=SystemClock.elapsedRealtime()+180_000L;
@@ -287,9 +339,11 @@ public final class KanataP7NativeReplyContextRehearsal {
                         if(scopeIssued || request.length()!=1)throw refused();
                         scopeIssued=true;
                         if(group!=null){
-                            call.answer().complete(ok(new JSONObject().put("mode","group-plan").put("worldId",group.world())
+                            var scope=new JSONObject().put("mode",committing?"group-commit-fixture":"group-plan").put("worldId",group.world())
                                     .put("conversationId",group.conversation()).put("sourceId",group.source())
-                                    .put("sourceRevision",group.sourceRevision()).put("conversationRevision",group.conversationRevision())));
+                                    .put("sourceRevision",group.sourceRevision()).put("conversationRevision",group.conversationRevision());
+                            if(committing)scope.put("expectedFingerprint",expectedFingerprint).put("replySeed",seed).put("replyCreatedAt",createdAt);
+                            call.answer().complete(ok(scope));
                             continue;
                         }
                         var scope=new JSONObject().put("worldId",plan.world())
@@ -311,7 +365,10 @@ public final class KanataP7NativeReplyContextRehearsal {
                         guard.check();
                         int changed=execute(db,catalog,request.getString("id"),request.getJSONArray("args"));
                         guard.check();call.answer().complete(ok(new JSONObject().put("affectedRows",changed)));
-                    }else if("finishGroupPlan".equals(op)&&group!=null&&request.length()==2&&scopeIssued){
+                    }else if("finishGroupBatch".equals(op)&&group!=null&&committing&&request.length()==2&&scopeIssued){
+                        var result=validateGroupBatch(db,catalog,guard,group,request.getJSONObject("batch"),queries,seed,expectedFingerprint);
+                        guard.check();call.answer().complete(ok(JSONObject.NULL));return result;
+                    }else if("finishGroupPlan".equals(op)&&group!=null&&!committing&&request.length()==2&&scopeIssued){
                         var proof=validateGroupPlan(db,catalog,group,request.getJSONObject("plan"),queries);
                         guard.check();call.answer().complete(ok(JSONObject.NULL));
                         return proof;

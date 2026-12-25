@@ -1319,9 +1319,14 @@ public final class KanataP7OrdinaryCapacitorChatTest {
             groupProof=KanataP7NativeReplyContextRehearsal.readGroupPlan(context,assets,session,world,pinnedGroup,pinnedMessage);
             assertTrue(groupProof.fingerprint().matches("[0-9a-f]{64}"));assertTrue(groupProof.queries()>0);
             assertFalse(groupProof.speakers().isEmpty());assertTrue(groupProof.speakers().size()<=2);
-            assertThrows(Exception.class,()->KanataP7NativeReplyContextRehearsal.readGroupPlan(context,assets,session,previousWorld,pinnedGroup,pinnedMessage));
-            assertThrows(Exception.class,()->KanataP7NativeReplyContextRehearsal.readGroupPlan(context,assets,session,world,privateConv,args.getString("p7AttachMessage")));
-            assertThrows(Exception.class,()->KanataP7NativeReplyContextRehearsal.readGroupPlan(context,assets,session,world,pinnedGroup,args.getString("p7AttachMessage")));
+        }
+        try {
+            for(var bad:java.util.List.of(java.util.List.of(previousWorld,group,message),java.util.List.of(world,privateConv,args.getString("p7AttachMessage")),java.util.List.of(world,group,args.getString("p7AttachMessage")))){
+                try(var rejected=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,sqliteEpoch,writerEpoch,()->true)){
+                    assertNotNull(rejected);
+                    assertThrows(Exception.class,()->KanataP7NativeReplyContextRehearsal.readGroupPlan(context,assets,rejected,bad.get(0),bad.get(1),bad.get(2)));
+                }
+            }
         }finally{java.util.Arrays.fill(password,'\0');}
         assertEquals(beforePlan,KanataDurableTxControl.sha256FileHex(db));
         var after=KanataDurableTxControl.probe(context,root,null,null);
@@ -1334,6 +1339,68 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryGroupConversation",group);marker.putString("ordinaryGroupMessage",message);
         marker.putString("ordinaryGroupDb",hash);marker.putString("ordinaryGroupPlan",groupProof.fingerprint());marker.putString("ordinaryGroupPrivateMessage",args.getString("p7AttachMessage"));
         marker.putString("ordinaryGroupOldMessage",args.getString("p7FreshUiMessageId"));instr.sendStatus(0,marker);
+    }
+
+    @Test public void ordinaryGroupBatchCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        String world=args.getString("p7GroupWorld"),group=args.getString("p7GroupConversation");
+        boolean cold="true".equals(args.getString("p7GroupBatchCold"));
+        var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
+        var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String oldHash=KanataDurableTxControl.sha256FileHex(file);
+        assertEquals(args.getString("p7GroupBeforeDb"),oldHash);
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] password="Synthetic-P7-ordinary-stage-4681".toCharArray();
+        String source;java.util.List<String> replies;
+        try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+            assertNotNull(session);
+            if(!cold){
+                var actors=new JSONObject((java.util.Map)session.execute(KanataP7NativeChatCommand.parse(java.util.Map.of("type","listActors","worldId",world)))).getJSONObject("data").getJSONArray("entries");
+                assertEquals(2,actors.length());
+                String a=actors.getJSONObject(0).getString("title"),b=actors.getJSONObject(1).getString("title");
+                assertNotEquals(a,b);
+                String text="@"+a+" @"+b+" 请发言";
+                var receipt=new JSONObject((java.util.Map)session.execute(KanataP7NativeChatCommand.parse(java.util.Map.of("type","sendMessage","worldId",world,"conversationId",group,"text",text))));
+                source=receipt.getJSONObject("data").getString("messageId");
+                var plan=KanataP7NativeReplyContextRehearsal.readGroupPlan(context,assets,session,world,group,source);
+                assertEquals(java.util.List.of(actors.getJSONObject(0).getString("id"),actors.getJSONObject(1).getString("id")),plan.speakers());
+                var batch=session.commitGroupFixture(new KanataP7NativeReplyContextRehearsal.GroupFixtureWrite(world,group,source,plan));
+                replies=batch.replies();assertEquals(2,replies.size());
+            }else{
+                source=args.getString("p7GroupBatchSource");replies=java.util.List.of(args.getString("p7GroupBatchReply1"),args.getString("p7GroupBatchReply2"));
+            }
+            final String pinnedSource=source;final var pinnedReplies=replies;
+            session.backup((db,guard)->{
+                JSONObject catalog;try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                    catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+                }
+                var tx=KanataP7NativeTurnSqlTransaction.observe(db,catalog);
+                var sourceRow=tx.one(KanataP7NativeTurnWrite.Statement.REPLY_SOURCE,world,group,pinnedSource);
+                assertNotNull(sourceRow);assertEquals("user",sourceRow.get("role"));
+                var speakers=new java.util.HashSet<String>();long last=-1;
+                for(int i=0;i<2;i++){
+                    var row=tx.one(KanataP7NativeTurnWrite.Statement.REPLY_SOURCE,world,group,pinnedReplies.get(i));
+                    assertNotNull(row);assertEquals("assistant",row.get("role"));assertEquals(pinnedSource,row.get("reply_to_message_id"));
+                    assertEquals(sourceRow.get("revision"),row.get("reply_to_revision"));assertEquals(sourceRow.get("turn_id"),row.get("turn_id"));
+                    assertEquals("群聊原生专项合成回复 "+(i+1),row.get("content"));assertTrue(speakers.add((String)row.get("sender_id")));
+                    long at=((Number)row.get("created_at")).longValue();assertTrue(at>last);last=at;guard.check();
+                }
+                return Boolean.TRUE;
+            });
+        }finally{java.util.Arrays.fill(password,'\0');}
+        String hash=KanataDurableTxControl.sha256FileHex(file);
+        if(cold)assertEquals(oldHash,hash);else assertNotEquals(oldHash,hash);
+        var after=KanataDurableTxControl.probe(context,root,null,null);assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",after.reasonCode);
+        var marker=new android.os.Bundle();marker.putString("ordinaryBatchPid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryBatchSource",source);marker.putString("ordinaryBatchReply1",replies.get(0));
+        marker.putString("ordinaryBatchReply2",replies.get(1));marker.putString("ordinaryBatchDb",hash);instr.sendStatus(0,marker);
     }
 
     private static final String UI_REPLY_SOURCE = "应用界面合成回复专项来源";

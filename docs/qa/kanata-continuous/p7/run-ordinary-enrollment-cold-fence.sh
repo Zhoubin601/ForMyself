@@ -540,6 +540,21 @@ for scenario in "${fresh_scenarios[@]}"; do
                 if [[ "$group_cold" == true ]]; then [[ "$group_conv" == "$obs_group" && "$group_message" == "$obs_message" && "$group_db" == "$obs_db" && "$group_plan" == "$obs_plan" ]]; fi
                 group_conv="$obs_group";group_message="$obs_message";group_db="$obs_db";group_plan="$obs_plan";previous_pid="$group_pid"
             done
+            batch_source="none";batch_reply1="none";batch_reply2="none"
+            for batch_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/group-batch-$batch_cold.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryGroupBatchCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7GroupWorld "$new_world" -e p7GroupConversation "$group_conv" -e p7GroupBeforeDb "$group_db" -e p7GroupBatchCold "$batch_cold" -e p7GroupBatchSource "$batch_source" -e p7GroupBatchReply1 "$batch_reply1" -e p7GroupBatchReply2 "$batch_reply2"
+                batch_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryBatchPid=\([0-9]*\)$/\1/p' "$log")"
+                obs_source="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryBatchSource=\([0-9a-f-]*\)$/\1/p' "$log")"
+                obs_r1="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryBatchReply1=\(message-batch-[0-9a-f-]*\)$/\1/p' "$log")"
+                obs_r2="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryBatchReply2=\(message-batch-[0-9a-f-]*\)$/\1/p' "$log")"
+                obs_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryBatchDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                [[ "$batch_pid" =~ ^[1-9][0-9]*$ && "$batch_pid" != "$previous_pid" && "$obs_source" =~ ^[0-9a-f-]{36}$ && "$obs_r1" =~ ^message-batch-[0-9a-f-]+-0-0$ && "$obs_r2" =~ ^message-batch-[0-9a-f-]+-1-0$ && "$obs_db" =~ ^[0-9a-f]{64}$ ]]
+                if [[ "$batch_cold" == true ]]; then [[ "$batch_source" == "$obs_source" && "$batch_reply1" == "$obs_r1" && "$batch_reply2" == "$obs_r2" && "$group_db" == "$obs_db" ]]; fi
+                batch_source="$obs_source";batch_reply1="$obs_r1";batch_reply2="$obs_r2";group_db="$obs_db";previous_pid="$batch_pid"
+            done
             echo "P7 fresh native directory creation and independent cold reopen verified"
             exit 0
         fi

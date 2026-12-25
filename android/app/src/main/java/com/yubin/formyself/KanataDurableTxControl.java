@@ -7414,7 +7414,7 @@ public final class KanataDurableTxControl {
                 if (!claim.same(observeOrdinaryActiveLocked(context, root, lock, sqliteEpoch, writerEpoch,
                         activate, foreground))) return null;
                 return runOrdinaryActiveAuthorized(context, testAssets, root, lock, claim, sqliteEpoch,
-                        writerEpoch, foreground, action, turn, read, raw, null, null, null);
+                        writerEpoch, foreground, action, turn, read, raw, null, null, null, null);
             }
         } finally {
             if (kek != null) Arrays.fill(kek, (byte) 0);
@@ -7431,12 +7431,12 @@ public final class KanataDurableTxControl {
             java.util.function.BooleanSupplier foreground, OrdinaryActiveRehearsalAction action,
             KanataP7NativeTurnWrite.Turn turn, KanataP7NativeChatCommand.Request read, byte[] raw,
             RotatedConversationSession.BackupRead exporter, KanataP7NativePrivateReply.Plan replyPlan,
-            RotatedConversationSession.FullReplyWrite fullWriter) throws Exception {
+            RotatedConversationSession.FullReplyWrite fullWriter, KanataP7NativeReplyContextRehearsal.GroupFixtureWrite groupWrite) throws Exception {
         var keys = AndroidKeyStoreBackend.INSTANCE;
         boolean activate = action == OrdinaryActiveRehearsalAction.ACTIVATE_AND_SEED;
-        if ((exporter != null || replyPlan != null)
+        if ((exporter != null || replyPlan != null || groupWrite != null)
                 && (action != OrdinaryActiveRehearsalAction.NATIVE_COMMAND || turn != null || read != null
-                    || (exporter != null && replyPlan != null)))
+                    || ((exporter==null?0:1)+(replyPlan==null?0:1)+(groupWrite==null?0:1)!=1)))
             throw new IOException("P7_ORDINARY_OPERATION_REFUSED");
         if (fullWriter != null && replyPlan == null) throw new IOException("P7_ORDINARY_OPERATION_REFUSED");
         var reg = claim.record.previousGeneration;
@@ -7478,7 +7478,7 @@ public final class KanataDurableTxControl {
         try (var input = context.getAssets().open("kanata-sqlite-catalog.json")) {
             catalog = new JSONObject(new String(input.readAllBytes(), StandardCharsets.UTF_8));
         }
-        boolean writing = replyPlan != null || (exporter == null
+        boolean writing = replyPlan != null || groupWrite != null || (exporter == null
                 && action != OrdinaryActiveRehearsalAction.READ_CONVERSATION
                 && (action != OrdinaryActiveRehearsalAction.NATIVE_COMMAND
                     || KanataP7NativeChatCommand.isWriting(read)));
@@ -7535,7 +7535,8 @@ public final class KanataDurableTxControl {
                     if (activate) { seedOrdinaryActiveFixture(db, testAssets, reg.datasetIdentity); result = Boolean.TRUE; }
                     else {
                         var tx = KanataP7NativeTurnSqlTransaction.bind(db, catalog);
-                        if (fullWriter != null) {
+                        if(groupWrite!=null) result=KanataP7NativeReplyContextRehearsal.commitGroupPinned(context,testAssets,db,catalog,guard,groupWrite);
+                        else if (fullWriter != null) {
                             var actual = KanataP7NativePrivateReply.prepare(tx, guard, replyPlan.world(),
                                     replyPlan.conversation(), replyPlan.source());
                             if (!replyPlan.equals(actual)) throw new IOException("P7_PRIVATE_REPLY_CONTEXT_STALE");
@@ -7658,9 +7659,21 @@ public final class KanataDurableTxControl {
         private Object executePinned(KanataP7NativeChatCommand.Request command,
                 RotatedConversationSession.BackupRead exporter, KanataP7NativePrivateReply.Plan plan,
                 RotatedConversationSession.FullReplyWrite writer) throws Exception {
+            return executePinned(command,exporter,plan,writer,null);
+        }
+
+        // Signed disposable fixture only, no bridge command/production grant.
+        KanataP7NativeReplyContextRehearsal.GroupBatch commitGroupFixture(KanataP7NativeReplyContextRehearsal.GroupFixtureWrite group)throws Exception{
+            if(group==null||privateReplyPlan!=null)throw new IOException("P7_GROUP_FIXTURE_REFUSED");
+            return (KanataP7NativeReplyContextRehearsal.GroupBatch)executePinned(null,null,null,null,group);
+        }
+
+        private Object executePinned(KanataP7NativeChatCommand.Request command,
+                RotatedConversationSession.BackupRead exporter, KanataP7NativePrivateReply.Plan plan,
+                RotatedConversationSession.FullReplyWrite writer, KanataP7NativeReplyContextRehearsal.GroupFixtureWrite group) throws Exception {
             if(Thread.currentThread()!=worker) throw new IOException("P7_ORDINARY_SESSION_WRONG_WORKER");
             if(closed || inOperation)throw new IOException("P7_ORDINARY_SESSION_REVOKED");
-            if ((command==null?0:1)+(exporter==null?0:1)+(plan==null?0:1)!=1 || (writer!=null && plan==null))
+            if ((command==null?0:1)+(exporter==null?0:1)+(plan==null?0:1)+(group==null?0:1)!=1 || (writer!=null && plan==null))
                 throw new IOException("P7_ORDINARY_OPERATION_REFUSED");
             inOperation=true;
             byte[] dek=null, raw=null;
@@ -7676,7 +7689,7 @@ public final class KanataDurableTxControl {
                 dek=KanataKeyEnvelope.unwrap(kek, KanataKeyEnvelope.readHeader(new android.util.AtomicFile(env)));
                 raw=KanataKeyEnvelope.rawSqlCipherKey(dek);
                 var answer=runOrdinaryActiveAuthorized(context,assets,root,lock,current,sqliteEpoch,writerEpoch,
-                        currentLife,OrdinaryActiveRehearsalAction.NATIVE_COMMAND,null,command,raw,exporter,plan,writer);
+                        currentLife,OrdinaryActiveRehearsalAction.NATIVE_COMMAND,null,command,raw,exporter,plan,writer,group);
                 if (answer==null) throw new IOException("P7_ORDINARY_COMMAND_REFUSED");
                 return answer;
             } catch (Exception | LinkageError refused) { close(); throw refused; }

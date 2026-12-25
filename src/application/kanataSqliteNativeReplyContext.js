@@ -1,6 +1,7 @@
 // Shared detached offline native worker computation. No fixture data, network,
 // key, or caller SQL; the native worker independently fences every operation.
 import { commitKanataSqlitePreparedReply } from './kanataSqliteReplyCommit.js'
+import { commitKanataSqliteGroupFixtureBatch } from './kanataSqliteGroupReplyBatch.js'
 import { readKanataSqliteGroupReplyPlan } from './kanataSqliteGroupReplyPlan.js'
 import { readKanataSqliteReplyContext } from './kanataSqliteReplyContext.js'
 import { createKanataMessageRepository } from '../features/chat/storage/sqlite/kanataMessageRepository.js'
@@ -17,10 +18,11 @@ function call(op, fields = {}) {
 async function run(verifyFixture, fixtureContent) {
   const scope = call('scope')
   const current = () => call('current')
-  const committing = scope.mode === 'commit' || scope.mode === 'commit-ui'
+  const groupCommit = scope.mode === 'group-commit-fixture'
+  const committing = scope.mode === 'commit' || scope.mode === 'commit-ui' || groupCommit
   const ui = scope.mode === 'prepare-ui' || scope.mode === 'commit-ui'
   const groupPlan = scope.mode === 'group-plan'
-  if (!ui && !groupPlan && typeof verifyFixture !== 'function') throw Object.assign(new Error('P7_REPLY_CONTEXT_MODE_DENIED'), { code:'P7_REPLY_CONTEXT_MODE_DENIED' })
+  if (!ui && !groupPlan && !groupCommit && typeof verifyFixture !== 'function') throw Object.assign(new Error('P7_REPLY_CONTEXT_MODE_DENIED'), { code:'P7_REPLY_CONTEXT_MODE_DENIED' })
   const operation = {
     async transaction(action) {
       current()
@@ -38,6 +40,18 @@ async function run(verifyFixture, fixtureContent) {
   const tools = { id: () => { throw new Error('P7_REPLY_CONTEXT_ID_DENIED') }, clock: () => 0 }
   const messages = createKanataMessageRepository(operation, tools)
   const domains = createKanataSqliteDomains(operation, tools)
+  if (groupCommit) {
+    const batch = await commitKanataSqliteGroupFixtureBatch({
+      scope: { worldId: scope.worldId, conversationId: scope.conversationId },
+      source: { id: scope.sourceId, revision: scope.sourceRevision },
+      conversationRevision: scope.conversationRevision, messages, domains, assertOwner: current,
+      expectedFingerprint: scope.expectedFingerprint, seed: scope.replySeed,
+      clock: () => scope.replyCreatedAt,
+    })
+    current()
+    call('finishGroupBatch', { batch })
+    return
+  }
   if (groupPlan) {
     const plan = await readKanataSqliteGroupReplyPlan({
       scope: { worldId: scope.worldId, conversationId: scope.conversationId },
