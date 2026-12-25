@@ -471,3 +471,32 @@ test('same-world actor picker, ordered group creation, and exact conversation ki
   forged.resume();await forged.adopt('chat')
   await assert.rejects(forged.execute('chat',{type:'listActors',worldId:'world-1'}),/UNAVAILABLE/)
 })
+
+test('signed message revision transport requires exact scope and CAS; ambiguous receipt never replays',async()=>{
+  const seen=[]
+  const scope={worldId:'world-1',conversationId:'conversation-1',messageId:'message-1'}
+  const inspect={type:'inspectMessageRevision',...scope}
+  const edit={type:'reviseMessage',...scope,expectedRevision:1,content:'修订后的正文🙂'}
+  const remove={type:'deleteMessage',...scope,expectedRevision:2}
+  let calls=0
+  const adapter=createKanataP7NativeChatSession({
+    async adopt(){return live()},
+    async execute({command,session}){
+      assert.deepEqual(session,live());seen.push(command);calls++
+      if(command.type==='inspectMessageRevision')return ok({...scope,revision:1,deleted:false,content:'原文'})
+      if(command.type==='reviseMessage')return ok({...scope,revision:2,deleted:false})
+      return ok({...scope,worldId:'different-world',revision:3,deleted:true})
+    },
+  })
+  adapter.resume();assert.equal(await adapter.adopt('chat'),true)
+  for(const bad of [{...edit,ownerId:'untrusted'},{...edit,expectedRevision:'1'},{...edit,expectedRevision:1.1},
+    {...edit,expectedRevision:Number.MAX_SAFE_INTEGER},{...edit,content:' '},{...edit,content:'x'.repeat(4001)},
+    {...edit,content:'\u0000'},{...edit,content:'\ud800'},{...remove,content:''},{...inspect,messageId:'a/b'}])
+    await assert.rejects(adapter.execute('chat',bad),/UNAVAILABLE/)
+  assert.equal(calls,0)
+  assert.deepEqual(await adapter.execute('chat',inspect),{...scope,revision:1,deleted:false,content:'原文'})
+  assert.deepEqual(await adapter.execute('chat',edit),{...scope,revision:2,deleted:false})
+  await assert.rejects(adapter.execute('chat',remove),/SEND_UNCONFIRMED/)
+  await assert.rejects(adapter.execute('chat',remove),/UNAVAILABLE/)
+  assert.deepEqual(seen,[inspect,edit,remove])
+})

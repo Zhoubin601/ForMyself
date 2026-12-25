@@ -9,7 +9,7 @@ import java.util.Map;
  * This class does not register an entry point or execute SQL.
  */
 final class KanataP7NativeChatCommand {
-    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, COMMIT_FULL_REPLY, PREPARE_GROUP_REPLY, RECORD_GROUP_REPLY_ATTEMPT, COMMIT_GROUP_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD, LIST_CARDS, ATTACH_CARD, LIST_ACTORS, CREATE_GROUP, INSPECT_CONVERSATION_KIND }
+    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, COMMIT_FULL_REPLY, PREPARE_GROUP_REPLY, RECORD_GROUP_REPLY_ATTEMPT, COMMIT_GROUP_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD, LIST_CARDS, ATTACH_CARD, LIST_ACTORS, CREATE_GROUP, INSPECT_CONVERSATION_KIND, INSPECT_MESSAGE_REVISION, REVISE_MESSAGE, DELETE_MESSAGE }
 
     record Request(Kind kind, String worldId, String conversationId, String text, String cursor, String payload, long expectedRevision) {
         Request(Kind kind,String worldId,String conversationId,String text,String cursor,String payload){
@@ -32,6 +32,24 @@ final class KanataP7NativeChatCommand {
     static Request parse(Map<?, ?> input) {
         if (input == null) throw invalid();
         Object type = input.get("type");
+        if("inspectMessageRevision".equals(type)||"reviseMessage".equals(type)||"deleteMessage".equals(type)){
+            boolean inspect="inspectMessageRevision".equals(type), deleted="deleteMessage".equals(type);
+            var keys=new java.util.HashSet<>(java.util.Set.of("type","worldId","conversationId","messageId"));
+            if(!inspect)keys.add("expectedRevision");
+            if(!inspect&&!deleted)keys.add("content");
+            if(!input.keySet().equals(keys))throw invalid();
+            String world=cardId(input.get("worldId")),conversation=cardId(input.get("conversationId")),message=cardId(input.get("messageId"));
+            long revision=0;
+            if(!inspect){
+                if(!(input.get("expectedRevision") instanceof Number n))throw invalid();
+                revision=n.longValue();
+                if(revision<1||revision>=9007199254740991L||n.doubleValue()!=(double)revision)throw invalid();
+            }
+            String content=inspect||deleted?"":requireText(input.get("content"),4000);
+            if(content.indexOf(0)>=0||content.codePoints().anyMatch(cp->cp>=0xd800&&cp<=0xdfff))throw invalid();
+            return new Request(inspect?Kind.INSPECT_MESSAGE_REVISION:deleted?Kind.DELETE_MESSAGE:Kind.REVISE_MESSAGE,
+                    world,conversation,message,null,content,revision);
+        }
         if("listActors".equals(type)){
             boolean paged=input.containsKey("cursor");
             if(!input.keySet().equals(paged?java.util.Set.of("type","worldId","cursor"):java.util.Set.of("type","worldId")))throw invalid();
@@ -127,6 +145,10 @@ final class KanataP7NativeChatCommand {
         return new Request(read ? Kind.READ_CONVERSATION : Kind.SEND_MESSAGE, world, conversation, text);
     }
 
+    // Only the signed ordinary-active host dispatches these. Deliberately not a
+    // generic isWriting command in migrated, restored, rotated or M2 sessions.
+    static boolean isMessageRevision(Request r){return r!=null&&(r.kind==Kind.INSPECT_MESSAGE_REVISION
+            ||r.kind==Kind.REVISE_MESSAGE||r.kind==Kind.DELETE_MESSAGE);}
     static boolean isGroupReply(Request r){return r!=null&&(r.kind==Kind.PREPARE_GROUP_REPLY||r.kind==Kind.RECORD_GROUP_REPLY_ATTEMPT||r.kind==Kind.COMMIT_GROUP_REPLY);}
     static boolean isDirectoryRename(Request r){return r!=null&&(r.kind==Kind.RENAME_WORLD||r.kind==Kind.RENAME_CONVERSATION);}
     static boolean isDirectoryInspect(Request r){return r!=null&&(r.kind==Kind.INSPECT_WORLD_TITLE||r.kind==Kind.INSPECT_CONVERSATION_TITLE);}

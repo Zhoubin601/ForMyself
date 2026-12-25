@@ -43,6 +43,9 @@ const world = ref('')
 const conversation = ref('')
 const conversationKind = ref('')
 const draft = ref('')
+const messageEdit=shallowRef(null)
+const messageDraft=ref('')
+function clearMessageEdit(){messageEdit.value=null;messageDraft.value=''}
 const titleEdit = shallowRef(null)
 const titleDraft = ref('')
 const directoryUncertain = ref(false)
@@ -106,6 +109,7 @@ function clearData() {
   conversationCursor.value = null
   draft.value = ''
   clearTitleEdit()
+  clearMessageEdit()
   clearCardPicker()
   clearGroupPicker()
   reviewed.value = false
@@ -519,6 +523,7 @@ function moreWorlds() {
 function chooseWorld(id) {
   return perform(async current => {
     clearTitleEdit()
+    clearMessageEdit()
     clearCardPicker()
     clearGroupPicker()
     world.value = id
@@ -549,6 +554,7 @@ function moreConversations() {
 
 function chooseConversation(id) {
   clearTitleEdit()
+  clearMessageEdit()
   clearCardPicker()
   clearGroupPicker()
   const worldId = world.value
@@ -575,6 +581,43 @@ function chooseConversation(id) {
         reviewed.value = true
       }
     }
+  })
+}
+
+function inspectMessage(row){
+  if(!freshLimited.value||!world.value||!conversation.value||uncertain.value||directoryUncertain.value
+    ||row.role!=='user'||row.truncated||!row.text||row.text.length>4000)return
+  clearTitleEdit();clearCardPicker();clearGroupPicker();clearMessageEdit()
+  const worldId=world.value,conversationId=conversation.value,messageId=row.id
+  return perform(async current=>{
+    const entry=await nativeSession.execute('chat',{type:'inspectMessageRevision',worldId,conversationId,messageId})
+    if(!current())return
+    if(entry.deleted){status.value='这条记录已删除。';return}
+    if(entry.content!==row.text)throw Error('P7_MESSAGE_RELOAD_REQUIRED')
+    messageEdit.value=entry;messageDraft.value=entry.content
+  })
+}
+
+function saveMessageRevision(deleted){
+  const edit=messageEdit.value,content=messageDraft.value
+  if(!freshLimited.value||!edit||uncertain.value||directoryUncertain.value||edit.worldId!==world.value
+    ||edit.conversationId!==conversation.value||(!deleted&&(!content.trim()||content.length>4000||content===edit.content)))return
+  return perform(async current=>{
+    const {worldId,conversationId,messageId,revision}=edit
+    uncertain.value=true;uncertainScope={worldId,conversationId};uncertainMessageId=null;reviewed.value=false
+    const common={worldId,conversationId,messageId,expectedRevision:revision}
+    const receipt=await nativeSession.execute('chat',deleted?{type:'deleteMessage',...common}:{type:'reviseMessage',...common,content})
+    if(!current())return
+    const checked=await nativeSession.execute('chat',{type:'inspectMessageRevision',worldId,conversationId,messageId})
+    if(!current())return
+    if(checked.revision!==receipt.revision||checked.deleted!==deleted||checked.content!==(deleted?'':content))throw Error('P7_MESSAGE_READBACK_REQUIRED')
+    const page=await nativeSession.execute('chat',{type:'readConversation',worldId,conversationId})
+    if(!current())return
+    const shown=deleted?'（已删除的原始记录）':content
+    if(!page.messages.some(row=>row.id===messageId&&row.text===shown))throw Error('P7_MESSAGE_READBACK_REQUIRED')
+    messages.value=[...page.messages].reverse()
+    clearMessageEdit();uncertain.value=false;uncertainScope=null;reviewed.value=false
+    status.value=deleted?'记录已删除并读回。':'记录已修订并读回。'
   })
 }
 
@@ -800,6 +843,20 @@ onBeforeUnmount(() => {
         <ol aria-label="最近消息" data-test="p7-native-messages">
           <li v-for="row in messages" :key="row.id" :data-id="row.id">{{ row.text }}</li>
         </ol>
+        <div v-if="freshLimited" aria-label="修订历史记录">
+          <template v-for="row in messages" :key="row.id">
+            <button v-if="row.role==='user' && !row.truncated && row.text.length<=4000 && row.text!=='（已删除的原始记录）'"
+              data-test="p7-native-message-edit" :data-id="row.id" :disabled="busy || uncertain || directoryUncertain"
+              @click="inspectMessage(row)">修订：{{ row.text.slice(0,48) }}</button>
+          </template>
+          <div v-if="messageEdit">
+            <label>修订正文 <textarea v-model="messageDraft" data-test="p7-native-message-edit-text" maxlength="4000" :disabled="busy" /></label>
+            <button data-test="p7-native-message-edit-save" :disabled="busy || !messageDraft.trim() || messageDraft===messageEdit.content"
+              @click="saveMessageRevision(false)">确认修订</button>
+            <button data-test="p7-native-message-delete" :disabled="busy" @click="saveMessageRevision(true)">确认删除这条记录</button>
+            <button :disabled="busy" @click="clearMessageEdit">取消</button>
+          </div>
+        </div>
         <label>消息 <textarea v-model="draft" data-test="p7-native-draft" maxlength="4000" :disabled="busy || uncertain" /></label>
         <button data-test="p7-native-save" :disabled="!canSave" @click="save">保存消息</button>
         <p v-if="conversationKind==='group'" data-test="p7-native-group-reply-note">群聊多角色回复仅原生会话离线验收可用。</p>

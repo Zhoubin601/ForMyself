@@ -654,6 +654,7 @@ for scenario in "${fresh_scenarios[@]}"; do
                     grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryRevisionVersion=2' "$log"
                 fi
                 grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryRevisionReplyAudit=true' "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryRevisionUi=true' "$log"
                 if [[ "$revision_cold" == true ]]; then [[ "$revision_db" == "$group_db" ]]; else [[ "$revision_db" != "$group_db" ]]; fi
                 group_db="$revision_db";previous_pid="$revision_pid"
             done

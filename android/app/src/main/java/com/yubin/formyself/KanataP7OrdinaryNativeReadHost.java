@@ -180,7 +180,24 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                         throw new IllegalStateException("P7_GROUP_REPLY_PENDING");
                     if(KanataP7NativeChatCommand.isDirectoryMutation(request)&&(replyPlan!=null||fullReply!=null))
                         throw new IllegalStateException("P7_DIRECTORY_REPLY_PENDING");
-                    if(KanataP7NativeChatCommand.isGroupReply(request)){
+                    if(KanataP7NativeChatCommand.isMessageRevision(request)){
+                        if(!commandMode||freshSession==null||!exactlyOneReplySession()
+                                ||replyPlan!=null||fullReply!=null||groupSelected!=null)
+                            throw new IllegalStateException("P7_MESSAGE_REVISION_REFUSED");
+                        if(request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_MESSAGE_REVISION){
+                            @SuppressWarnings("unchecked")
+                            Map<String,Object> inspected=(Map<String,Object>)freshSession.backup((db,guard)->
+                                KanataP7NativeMessageRevisionRehearsal.inspectPinned(db,guard,request.worldId(),
+                                    request.conversationId(),request.text()));
+                            value=Map.of("state","OK","data",inspected);
+                        }else{
+                            boolean deleted=request.kind()==KanataP7NativeChatCommand.Kind.DELETE_MESSAGE;
+                            var receipt=freshSession.reviseMessageRehearsal(new KanataP7NativeMessageRevisionRehearsal.Request(
+                                    request.worldId(),request.conversationId(),request.text(),request.expectedRevision(),request.payload(),deleted));
+                            value=Map.of("state","OK","data",Map.of("worldId",request.worldId(),"conversationId",request.conversationId(),
+                                    "messageId",receipt.id(),"revision",receipt.revision(),"deleted",receipt.deleted()));
+                        }
+                    }else if(KanataP7NativeChatCommand.isGroupReply(request)){
                         if(!commandMode||!exactlyOneReplySession())throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");
                         value=executeGroupReply(request);
                     }else if (commandMode && (freshRestoredSession!=null || freshSession != null)) {

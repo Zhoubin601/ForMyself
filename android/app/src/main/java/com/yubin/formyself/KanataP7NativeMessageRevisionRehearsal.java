@@ -82,6 +82,24 @@ final class KanataP7NativeMessageRevisionRehearsal {
         if(!new Handler(Looper.getMainLooper()).post(task))throw refused();
         try{task.get(30,TimeUnit.SECONDS);}catch(Exception e){task.cancel(false);throw e;}
     }
+    // Bounded source inspection for the signed ordinary rehearsal UI. The
+    // worker owns the authenticated read connection and guard in both calls.
+    static java.util.Map<String,Object> inspectPinned(SQLiteDatabase db,KanataP7NativeTurnWrite.Guard guard,
+            String world,String conversation,String message)throws Exception{
+        if(!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||!db.isReadOnly())throw refused();
+        guard.check();
+        try(var row=db.rawQuery("SELECT m.revision,coalesce(m.deleted,0),substr(m.content,1,4001) FROM messages m JOIN conversations c ON c.world_id=m.world_id AND c.id=m.conversation_id JOIN worlds w ON w.id=c.world_id JOIN world_identities i ON i.world_id=w.id AND i.id=w.identity_id JOIN dataset_metadata d ON d.singleton=1 AND d.user_id=i.user_id WHERE m.world_id=? AND m.conversation_id=? AND m.id=? AND m.role='user' AND coalesce(w.archived,0)=0 AND c.type IN ('private','group')",
+                new Object[]{world,conversation,message})){
+            if(!row.moveToFirst())throw refused();
+            long revision=row.getLong(0);boolean deleted=row.getInt(1)!=0;
+            String content=deleted?"":row.getString(2);
+            if(revision<1||revision>=9007199254740991L||content==null||content.length()>4000
+                    ||content.indexOf(0)>=0||content.codePoints().anyMatch(cp->cp>=0xd800&&cp<=0xdfff)||row.moveToNext())throw refused();
+            guard.check();
+            return java.util.Map.of("worldId",world,"conversationId",conversation,"messageId",message,
+                    "revision",revision,"deleted",deleted,"content",content);
+        }
+    }
     static Receipt commitPinned(Context host,Context assets,SQLiteDatabase db,JSONObject catalog,
             KanataP7NativeTurnWrite.Guard guard,Request input)throws Exception{
         if(!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||input==null||db.isReadOnly()||!db.inTransaction())throw refused();
@@ -89,7 +107,7 @@ final class KanataP7NativeMessageRevisionRehearsal {
         guard.check();
         // Fix the exact active conversation and dataset owner before the asset
         // sees any data. An arbitrary or stale message ID cannot enter it.
-        try(var cursor=db.rawQuery("SELECT m.revision FROM messages m JOIN conversations c ON c.world_id=m.world_id AND c.id=m.conversation_id JOIN worlds w ON w.id=c.world_id JOIN world_identities i ON i.world_id=w.id AND i.id=w.identity_id JOIN dataset_metadata d ON d.singleton=1 AND d.user_id=i.user_id WHERE m.world_id=? AND m.conversation_id=? AND m.id=? AND coalesce(w.archived,0)=0 AND c.type IN ('private','group')",
+        try(var cursor=db.rawQuery("SELECT m.revision FROM messages m JOIN conversations c ON c.world_id=m.world_id AND c.id=m.conversation_id JOIN worlds w ON w.id=c.world_id JOIN world_identities i ON i.world_id=w.id AND i.id=w.identity_id JOIN dataset_metadata d ON d.singleton=1 AND d.user_id=i.user_id WHERE m.world_id=? AND m.conversation_id=? AND m.id=? AND m.role='user' AND coalesce(m.deleted,0)=0 AND coalesce(w.archived,0)=0 AND c.type IN ('private','group')",
                 new Object[]{input.worldId(),input.conversationId(),input.messageId()})){
             if(!cursor.moveToFirst()||cursor.getLong(0)!=input.expectedRevision()||cursor.moveToNext())throw refused();
         }

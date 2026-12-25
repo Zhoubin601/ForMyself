@@ -1734,13 +1734,34 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                     assertEquals(hash,KanataDurableTxControl.sha256FileHex(file));
                 }
             }
+            // Exercise actual signed ordinary WebView controls, while the
+            // preceding stale and cross-world mutations were independently denied.
+            try(var ui=ActivityScenario.launch(MainActivity.class)){
+                waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+                clickControl(ui,"p7-native-chat-unlock");enterDialog(new String(password));
+                choose(ui,"p7-native-world",world);choose(ui,"p7-native-conversation",group);
+                String row="Array.from(document.querySelectorAll('[data-test=p7-native-messages] li')).find(e=>e.dataset.id==="+JSONObject.quote(source)+")";
+                waitDom(ui,row);
+                if(!cold){
+                    choose(ui,"p7-native-message-edit",source);
+                    waitDom(ui,control("p7-native-message-edit-text"));
+                    if(deleted){
+                        clickControl(ui,"p7-native-message-delete");
+                    }else{
+                        eval(ui,"(function(){let el="+control("p7-native-message-edit-text")+";el.value="+JSONObject.quote(changed)+";el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                        clickControl(ui,"p7-native-message-edit-save");
+                    }
+                }
+                waitDom(ui,row+"?.textContent==="+JSONObject.quote(deleted?redacted:changed)+"&&!"+control("p7-native-message-edit-text"));
+                assertEquals(source,uiRowId(ui,row));
+                clickControl(ui,"p7-native-chat-lock");
+                waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            }
+            KanataSqlitePlugin.closeAdmission();se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+            KanataDurableWriterCoordinator.closeAdmission();we=KanataDurableWriterCoordinator.getBarrierEpoch();
+            KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
             try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
                 assertNotNull(session);
-                if(!cold){
-                    var receipt=session.reviseMessageRehearsal(new KanataP7NativeMessageRevisionRehearsal.Request(
-                            world,group,source,revision-1,deleted?"":changed,deleted));
-                    assertEquals(source,receipt.id());assertEquals(revision,receipt.revision());assertEquals(deleted,receipt.deleted());
-                }
                 session.backup((db,guard)->{
                     String turn;
                     try(var row=db.rawQuery("SELECT revision,content,deleted,turn_id FROM messages WHERE world_id=? AND conversation_id=? AND id=?",
@@ -1792,7 +1813,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         var marker=new android.os.Bundle();marker.putString("ordinaryRevisionPid",String.valueOf(Process.myPid()));
         marker.putString("ordinaryRevisionDb",after);marker.putString("ordinaryRevisionCold",String.valueOf(cold));
         marker.putString("ordinaryRevisionDelete",String.valueOf(deleted));marker.putString("ordinaryRevisionVersion",String.valueOf(revision));
-        marker.putString("ordinaryRevisionReplyAudit","true");instr.sendStatus(0,marker);
+        marker.putString("ordinaryRevisionReplyAudit","true");marker.putString("ordinaryRevisionUi","true");instr.sendStatus(0,marker);
     }
 
     @Test public void ordinaryNativeSummaryFailureAndCold()throws Exception{
