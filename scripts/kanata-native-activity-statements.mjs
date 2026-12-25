@@ -1,4 +1,4 @@
-// Fixed disposable activity fixture statements. No production command.
+// Fixed disposable activity and usage read statements. No production command.
 export const ACTIVITY_STATEMENTS=Object.freeze(
 {
   "0058b11ce43ad424c6a3c390cdc9bd5f0e24f33c04477f0b29cc1850e3ce13ec": "write",
@@ -28,6 +28,7 @@ export const ACTIVITY_STATEMENTS=Object.freeze(
   "2c9017be09b90e26666b57094b10a99879c0c9e1f991a7a1d0dc30f4b797f02a": "write",
   "2f215c475ebfc9edff8d3062d5f72be6bf4c3d65bf082b5e7c3900677029f679": "query",
   "30ed19bc2a6995ac77557ab16305854216086a116e4d5467b2025b93b7c3aa77": "write",
+  "3216bfe814ae47d37729a58e9e26828bcbbc75f56f7ce59b997d71ef0b3ce940": "query",
   "34e04ff753c896f1b7469874d2a607a03d32783da29e2773631cdf3a4c482870": "write",
   "368df93b9af85122c9e718d6d420f4fd4dbcdbc5e462845533362e3dbcda47b3": "query",
   "3e85d5118fed63f5eff96070642c4a34b1fb5d50f1fc8f099ea0666bb3a3c4d6": "query",
@@ -66,6 +67,7 @@ export const ACTIVITY_STATEMENTS=Object.freeze(
   "7ff34771f00dcc942a7ecda701572d66158f6025b140871227054c4b66802494": "write",
   "8179fdd8eb9ce21a8c6d5fe96c878247365335b6f9dc880e020dadcad3019365": "query",
   "86458950448b69e9e6020cc3e1978c869c60eb59bb528b0eac475f650925aecc": "query",
+  "8920533216317f97b292cfe32a172c8ce91086485b1c1b8bb6794e56cbaa07bc": "query",
   "8b57a71a64ad16ef517ae5e54c8d8b9b335f01c0b3f7e10bb5a2e11b834a77e2": "query",
   "8b689f4150bd095a1c1dea453d2f478027a807985c63e4253b68ec72efefbc2f": "query",
   "8c3790a41d1a99ca83d3e160cbf3219d6880dff18299e0a1128cdf19e921bf53": "query",
@@ -83,6 +85,7 @@ export const ACTIVITY_STATEMENTS=Object.freeze(
   "adfb71e4b3a6c15bff11a2011b98df59a426caeeb4983a9f2e391cc88bdb7082": "query",
   "b02d2aeeafb00d414d31fed25f73a5cc187c2b5d7b3b89d8284885674dbb7aa6": "query",
   "b046aa3325d1e1890af58f34ff0663f2f6cfaf1f8d36a80a20750fb180cb5280": "write",
+  "b17d56cd986ef3f9ae403ccc578c540d0f1906a0ccad7447da6dcee04fcc55e4": "query",
   "b239c4e36832abee5d98bd2b6048d32d27b6b63e8f1cba41512e2adcdef8c9a8": "ddl",
   "b3a06d3f3bc289beadffd69f65bf91e5f42cb3af20f0217a6d5573fb2a552951": "query",
   "b4ab4a04113eef722bcc1402efaff918180caa868e1c8bac1d78b3a7a823329b": "query",

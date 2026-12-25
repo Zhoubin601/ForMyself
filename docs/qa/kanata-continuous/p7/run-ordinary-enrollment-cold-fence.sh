@@ -736,7 +736,7 @@ for scenario in "${fresh_scenarios[@]}"; do
                 life_first="$obs_first";life_second="$obs_second";life_copy="$obs_copy";life_grant="$obs_grant";life_grant_rev="$obs_grant_rev";life_role_rev="$obs_role_rev";life_unchanged="$obs_unchanged";group_db="$life_db";previous_pid="$life_pid"
             done
             done
-            activity_public=none;activity_member=none;activity_hidden=none;activity_scene=none;activity_message=none;activity_conversation=none;activity_unchanged=none
+            activity_public=none;activity_member=none;activity_hidden=none;activity_scene=none;activity_message=none;activity_conversation=none;activity_unchanged=none;activity_usage=none
             for activity_stage in seed read delete deleted-read; do
                 adb shell am force-stop "$app.test"
                 adb shell am force-stop "$app"
@@ -755,6 +755,10 @@ for scenario in "${fresh_scenarios[@]}"; do
                 for proof_id in "$obs_pub" "$obs_member" "$obs_hidden" "$obs_scene" "$obs_message"; do [[ "$proof_id" =~ ^activity-[0-9a-f-]{36}-[0-9]+$ ]]; done
                 grep -Fxq "INSTRUMENTATION_STATUS: ordinaryActivityStage=$activity_stage" "$log"
                 grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryActivityProjectionAndDeletion=true' "$log"
+                obs_usage="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActivityUsageCount=\([0-9]*\)$/\1/p' "$log")"
+                [[ "$obs_usage" =~ ^[1-9][0-9]*$ ]]
+                if [[ "$activity_usage" != none ]]; then [[ "$obs_usage" == "$activity_usage" ]]; fi
+                activity_usage="$obs_usage"
                 if [[ "$activity_stage" != seed ]]; then
                     [[ "$obs_pub" == "$activity_public" && "$obs_member" == "$activity_member" && "$obs_hidden" == "$activity_hidden" && "$obs_scene" == "$activity_scene" && "$obs_message" == "$activity_message" && "$obs_conv" == "$activity_conversation" && "$obs_unchanged" == "$activity_unchanged" ]]
                 fi

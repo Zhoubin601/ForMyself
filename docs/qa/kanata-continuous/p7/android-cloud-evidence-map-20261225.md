@@ -4,6 +4,11 @@
 
 ## 最新可核查证据
 
+### 23:45 续接增量
+
+- `86ea58c` 最新主机 SQLite 全域 56/56；10 万条合成用量聚合读 180.4 ms，仅主机成绩。候选隔离 Android [scope](https://github.com/Zhoubin601/ForMyself/actions/runs/51806278329) 通过。此前 API25 [安装失败](https://github.com/Zhoubin601/ForMyself/actions/runs/51802582397/job/160148981204) 在后续两个候选 Quality API25 job [160160178703](https://github.com/Zhoubin601/ForMyself/actions/runs/51806104685/job/160160178703) 与 [160160715295](https://github.com/Zhoubin601/ForMyself/actions/runs/51806278338/job/160160715295) 均复验成功；保留原失败且根因未确认。
+- 场景 12 新增签名普通目录现有四阶段的真实用量只读聚合，复用产品 SQLite 仓库，固定仅新增三条只读语句。原生独立逐行核对按用途、失败/待定/完成、实际/估算 token、未知模型及冻结报价；四阶段的原用量摘要和数据库冷读约束不变。主机直接和实际编译资产 5/5，含混合状态/跨世界/未知价、撤权及回滚，类型检查和 Java/Bash 语法通过；Android 实际结果待 CI。不是未记录旧 AI 的全 App 汇总，不是正式产品入口或真实 provider 证据。
+
 ### 23:15 续接增量
 
 - [`3ddb98f` 世界动态专项](https://github.com/Zhoubin601/ForMyself/actions/runs/51802582432/job/160148981336) 53/53。seed→read PID 12597→12704，DB acec5f25…一致；delete→deleted-read PID 12810→12917，DB 3bbce581…一致，四阶段普通/上帝投影与删除拒绝 true。具体两角色交流、精确来源、跨世界错误查询及非参与角色上下文拒绝，另世界及用途摘要 22b9c46d…保持。是签名一次性原生事务实测，不是产品正式 UI 或生产 provider。该提交 scope smoke 成功，Quality API25 [安装 APK 失败](https://github.com/Zhoubin601/ForMyself/actions/runs/51802582397/job/160148981204)，0 个实测用例，不能归类为功能失效或消除失败；后续独立复验。

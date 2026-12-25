@@ -5,6 +5,7 @@ import { createKanataEventRepository } from '../features/chat/storage/sqlite/kan
 import { createKanataWorldRepository } from '../features/chat/storage/sqlite/kanataWorldRepository.js'
 import { createKanataAutonomyRepository } from '../features/chat/storage/sqlite/kanataAutonomyRepository.js'
 import { createKanataMessageRepository } from '../features/chat/storage/sqlite/kanataMessageRepository.js'
+import { createKanataUsageRepository } from '../features/chat/storage/sqlite/kanataUsageRepository.js'
 import { validId } from '../features/chat/storage/sqlite/kanataRepositoryValues.js'
 
 /** @typedef {import('../platform/storage/kanataSqliteTypes').KanataSqliteOperation} Operation */
@@ -110,8 +111,9 @@ export async function runKanataP7NativeActivityFixture({request,operation,assert
         await refuse(()=>events.userActivityPrivateScene(worldId,'god',proof.sceneId),/EVENT_ACTIVITY_SCENE_(DENIED|UNAVAILABLE)/)
       }
     }else await refuse(()=>events.userActivityPrivateScene(worldId,'god',proof.sceneId),/EVENT_ACTIVITY_SCENE_(DENIED|UNAVAILABLE)/)
+    const usage=await createKanataUsageRepository(op).aggregateRecorded()
     assertOwner()
-    return Object.freeze({proof,stage,ordinaryHidden:true,godExplicit:true,foreignDenied:true,actorDenied:true,
+    return Object.freeze({usage,proof,stage,ordinaryHidden:true,godExplicit:true,foreignDenied:true,actorDenied:true,
       deleted:stage==='delete'||stage==='deleted-read'})
   })
 }

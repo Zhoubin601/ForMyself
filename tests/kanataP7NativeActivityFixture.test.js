@@ -11,6 +11,7 @@ import { migrateKanataSchema } from '../src/features/chat/storage/sqlite/kanataS
 import { kanataSchemaAdapter } from '../src/features/chat/storage/sqlite/kanataSchemaAdapter.js'
 import { kanataSqliteFixture,kanataFixtureCommands } from './helpers/kanataSqliteFixture.js'
 import { sha256Text } from '../src/shared/crypto/sha256Text.js'
+import { createKanataUsageRepository } from '../src/features/chat/storage/sqlite/kanataUsageRepository.js'
 import { runKanataP7NativeActivityFixture } from '../src/application/kanataP7NativeActivityFixture.js'
 
 const observations={direct:new Map(),asset:new Map()}
@@ -37,6 +38,14 @@ for(const assetMode of [false,true])for(const existing of [true,false])test('P7 
   await operation.transaction(async tx=>{for(const {sql,parameters} of kanataFixtureCommands(fixture))await tx.execute(sql,parameters)})
   const worldId=fixture.worlds[0].id,otherWorldId=fixture.worlds[1].id
   if(!existing)db.prepare('DELETE FROM autonomy_policies WHERE world_id=?').run(worldId)
+  const usage=createKanataUsageRepository(operation)
+  const otherConversation=fixture.conversations.find(c=>c.worldId===otherWorldId)
+  const otherActor=fixture.instances.find(i=>i.worldId===otherWorldId)
+  const base={...fixture.usageEvents[0],worldId:otherWorldId,conversationId:otherConversation.id,instanceId:otherActor.id,
+    model:'deepseek-v4-flash',officialProvider:true,turnId:'synthetic-accounting-turn',purpose:'chat'}
+  await usage.record({...base,id:'activity-usage-measured',usage:{promptTokens:19,completionTokens:7,cacheHitTokens:3}})
+  await usage.record({...base,id:'activity-usage-failed',status:'failed',errorCode:'HTTP_415',usage:null,estimatedInputTokens:11,estimatedOutputTokens:0})
+  await usage.record({...base,id:'activity-usage-pending',status:'pending',finishedAt:null,finishReason:'',usage:null,estimatedInputTokens:13,estimatedOutputTokens:0})
   const actors=fixture.instances.filter(i=>i.worldId===worldId).slice(0,2).map(i=>i.id)
   const request={worldId,otherWorldId,actors,stage:'seed'}
   const tables=['worlds','world_events','event_participants','event_sources','event_array_order','world_effects','background_tasks','messages','usage_events','autonomy_policies','virtual_schedules','conversations','conversation_participants']
@@ -98,6 +107,14 @@ for(const assetMode of [false,true])for(const existing of [true,false])test('P7 
   const seed=await call(request)
   assert.deepEqual([seed.ordinaryHidden,seed.godExplicit,seed.foreignDenied,seed.actorDenied,seed.deleted],[true,true,true,true,false])
   assert.equal(others(),otherBefore)
+  const totals=seed.usage.total
+  assert.equal(totals.count,4)
+  assert.equal(totals.pending,1);assert.equal(totals.failed,1);assert.equal(totals.succeeded,2)
+  assert.equal(totals.actualCount,2);assert.equal(totals.actualInput,29);assert.equal(totals.actualOutput,12)
+  assert.equal(totals.estimatedCount,2);assert.equal(totals.estimatedInput,24);assert.equal(totals.estimatedOutput,0)
+  assert.equal(totals.unpriced,1);assert.equal(totals.actualCost.count,1);assert.equal(totals.estimatedCost.count,1)
+  assert.ok(Math.abs(totals.actualCost.minimumCny-(3*.04+16*2+7*8)/2e6)<1e-12)
+  assert.ok(Math.abs(totals.estimatedCost.maximumCny-11*2/1e6)<1e-12)
   const next={...request,proof:seed.proof}
   const persisted=snapshot();db.close();db=new DatabaseSync(file);db.exec('PRAGMA foreign_keys=ON')
   assert.equal(snapshot(),persisted)

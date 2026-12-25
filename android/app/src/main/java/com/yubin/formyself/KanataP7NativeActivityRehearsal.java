@@ -26,6 +26,9 @@ final class KanataP7NativeActivityRehearsal {
     private static final int MAX_CHARS=2*1024*1024;
     private static final String REFUSED="{\"ok\":false}";
     private static final java.util.Set<String> IDS=java.util.Set.of(
+        "8920533216317f97b292cfe32a172c8ce91086485b1c1b8bb6794e56cbaa07bc",
+        "3216bfe814ae47d37729a58e9e26828bcbbc75f56f7ce59b997d71ef0b3ce940",
+        "b17d56cd986ef3f9ae403ccc578c540d0f1906a0ccad7447da6dcee04fcc55e4",
         "0058b11ce43ad424c6a3c390cdc9bd5f0e24f33c04477f0b29cc1850e3ce13ec",
         "02050f722d1000a9b5c175d0333f7dd006352741652db73696e3019bd4244e5d",
         "03ec3ae6ca5767a27851178c1c724aa1fc3a30d3904bb72da4aeb699c075a64d",
@@ -150,7 +153,7 @@ final class KanataP7NativeActivityRehearsal {
             return new Proof(row.getString("publicId"),row.getString("memberId"),row.getString("hiddenId"),row.getString("sceneId"),row.getString("messageId"),row.getString("conversationId"));
         }
     }
-    record Receipt(Proof proof,String unchanged){}
+    record Receipt(Proof proof,String unchanged,long usageCount){}
     record Request(Stage stage,String worldId,String groupId,String otherSource,Proof proof){
         Request{
             for(String id:new String[]{worldId,groupId,otherSource})
@@ -345,14 +348,86 @@ final class KanataP7NativeActivityRehearsal {
         }
     }
     private static Receipt verifyReceipt(SQLiteDatabase db,Request input,Participants p,JSONObject receipt,String original)throws Exception{
-        if(receipt.length()!=7||!input.stageName().equals(receipt.getString("stage"))||!receipt.getBoolean("ordinaryHidden")
+        if(receipt.length()!=8||!input.stageName().equals(receipt.getString("stage"))||!receipt.getBoolean("ordinaryHidden")
                 ||!receipt.getBoolean("godExplicit")||!receipt.getBoolean("foreignDenied")||!receipt.getBoolean("actorDenied")
                 ||input.deleted()!=receipt.getBoolean("deleted"))throw refused();
         var proof=Proof.parse(receipt.getJSONObject("proof"));
         if(input.proof()!=null&&!input.proof().equals(proof))throw refused();
         verifyProof(db,input,p,proof,input.deleted());
         if(!original.equals(unchangedDigest(db,p)))throw refused();
-        return new Receipt(proof,original);
+        return new Receipt(proof,original,verifyUsage(db,receipt.getJSONObject("usage")));
+    }
+    // Independent bounded native row scan for the disposable fixture only.
+    // Production aggregation uses grouped SQL, not this assertion oracle.
+    private static final String[] PURPOSES={"chat","memory","summary","world","proactive","life","legacy"};
+    private static final String[] COUNTS={"count","succeeded","failed","pending","actualCount","estimatedCount",
+            "actualInput","actualOutput","estimatedInput","estimatedOutput","unpriced"};
+    private static final class UsageTotals {
+        final long[] counts=new long[COUNTS.length];
+        final long[] priced=new long[2];
+        final double[] low=new double[2],high=new double[2];
+        void add(Cursor c)throws Exception{
+            counts[0]++;
+            switch(c.getString(1)){case "succeeded"->counts[1]++;case "failed"->counts[2]++;case "pending"->counts[3]++;default->throw refused();}
+            boolean actual=!c.isNull(6);
+            if(actual==c.isNull(7))throw refused();
+            long input=c.getLong(actual?6:4),output=c.getLong(actual?7:5);
+            if(input<0||output<0)throw refused();
+            counts[actual?4:5]++;
+            counts[actual?6:8]=Math.addExact(counts[actual?6:8],input);
+            counts[actual?7:9]=Math.addExact(counts[actual?7:9],output);
+            double hit,miss,out;
+            String model=c.getString(2);
+            if(c.getInt(3)!=1){counts[10]++;return;}
+            switch(model){
+                case "deepseek-flash","deepseek-v4-flash","deepseek-v4-flash-vision-exp"->{hit=.04;miss=2;out=8;}
+                case "deepseek-v4-pro"->{hit=.30;miss=9;out=27;}
+                default->{counts[10]++;return;}
+            }
+            if("pending".equals(c.getString(1)))return;
+            double minInput,maxInput;
+            if(actual&&!c.isNull(8)){
+                long cache=c.getLong(8);
+                if(cache<0||cache>input)throw refused();
+                minInput=maxInput=cache*hit+(input-cache)*miss;
+            }else{minInput=input*hit;maxInput=input*miss;}
+            int b=actual?0:1;
+            priced[b]++;
+            low[b]+=(minInput+output*out)/2e6;high[b]+=(maxInput+output*out)/1e6;
+        }
+        void verify(JSONObject dto)throws Exception{
+            if(dto.length()!=COUNTS.length+2)throw refused();
+            for(int i=0;i<COUNTS.length;i++)if(dto.getLong(COUNTS[i])!=counts[i])throw refused();
+            for(int i=0;i<2;i++){
+                var cost=dto.getJSONObject(i==0?"actualCost":"estimatedCost");
+                if(cost.length()!=3||cost.getLong("count")!=priced[i]
+                    ||!close(cost.getDouble("minimumCny"),low[i])||!close(cost.getDouble("maximumCny"),high[i]))throw refused();
+            }
+        }
+        private static boolean close(double a,double b){return Double.isFinite(a)&&Math.abs(a-b)<=Math.max(1e-12,Math.abs(b)*1e-10);}
+    }
+    private static long verifyUsage(SQLiteDatabase db,JSONObject report)throws Exception{
+        if(report.length()!=4||!"deepseek-cny-20261028-range-v1".equals(report.getString("priceVersion"))
+                ||!"https://api-docs.deepseek.com/zh-cn/quick_start/pricing/".equals(report.getString("priceSource")))throw refused();
+        var total=new UsageTotals();var per=new java.util.LinkedHashMap<String,UsageTotals>();
+        for(String purpose:PURPOSES)per.put(purpose,new UsageTotals());
+        try(var c=db.rawQuery("SELECT coalesce(purpose,'legacy'),status,model,official_provider,estimated_input_tokens,estimated_output_tokens,prompt_tokens,completion_tokens,cache_hit_tokens FROM usage_events ORDER BY world_id,id",new Object[0])){
+            while(c.moveToNext()){
+                if(total.counts[0]>=5000)throw refused();
+                var bucket=per.get(c.getString(0));if(bucket==null)throw refused();
+                total.add(c);bucket.add(c);
+            }
+        }
+        if(total.counts[0]==0)throw refused();
+        total.verify(report.getJSONObject("total"));
+        var list=report.getJSONArray("purposes");
+        if(list.length()!=PURPOSES.length)throw refused();
+        for(int i=0;i<PURPOSES.length;i++){
+            var row=list.getJSONObject(i);
+            if(row.length()!=2||!PURPOSES[i].equals(row.getString("purpose")))throw refused();
+            per.get(PURPOSES[i]).verify(row.getJSONObject("totals"));
+        }
+        return total.counts[0];
     }
     private static JSONArray query(SQLiteDatabase db,JSONObject catalog,String id,JSONArray parameters) throws Exception {
         if((!db.isReadOnly() && !db.inTransaction()) || !id.matches("[0-9a-f]{64}") || parameters.length()>128)throw refused();

@@ -1876,7 +1876,8 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryActivityPublic",result.proof().publicId());marker.putString("ordinaryActivityMember",result.proof().memberId());
         marker.putString("ordinaryActivityHidden",result.proof().hiddenId());marker.putString("ordinaryActivityScene",result.proof().sceneId());
         marker.putString("ordinaryActivityMessage",result.proof().messageId());marker.putString("ordinaryActivityConversation",result.proof().conversationId());
-        marker.putString("ordinaryActivityProjectionAndDeletion","true");instr.sendStatus(0,marker);
+        marker.putString("ordinaryActivityProjectionAndDeletion","true");
+        marker.putString("ordinaryActivityUsageCount",String.valueOf(result.usageCount()));instr.sendStatus(0,marker);
     }
 
     @Test public void ordinaryNativeLifeGrantAndBindingCold()throws Exception{
