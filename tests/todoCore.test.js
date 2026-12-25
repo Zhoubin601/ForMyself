@@ -76,3 +76,51 @@ test('损坏版本链与未来未知格式不静默清空数据', () => {
   assert.throws(()=>readTodoBackup({type:'formyself-todo-backup',version:1}),/INVALID_TODO_BACKUP/)
   assert.throws(()=>readTodoBackup({...buildTodoBackup(create()),version:2}),/INVALID_TODO_BACKUP/)
 })
+
+test('large independent and deep todo version graphs normalize without quadratic scans or recursion',()=>{
+  const make=(id,extra={})=>({id,title:'fixture',startDate:'2026-12-26',recurrence:{type:'none'},createdAt:1,updatedAt:1,...extra})
+  const independent=Array.from({length:100000},(_,n)=>make('t'+n))
+  const begin=performance.now()
+  assert.equal(normalizeTodoData({tasks:independent},1).tasks.length,100000)
+  console.log(JSON.stringify({todoNormalizationHostCount:100000,elapsedMs:Math.round(performance.now()-begin)}))
+  const chain=Array.from({length:50000},(_,n)=>make('v'+n,{parentTaskId:n?'v'+(n-1):null,archived:n!==49999}))
+  assert.equal(normalizeTodoData({tasks:chain},1).tasks.length,50000)
+  chain[0].parentTaskId='v49999'
+  assert.throws(()=>normalizeTodoData({tasks:chain},1),/INVALID_TODO_PARENT/)
+})
+test('inclusive interval overlap uses exact active parent version, while archived versions remain valid',()=>{
+  let seed=501
+  const random=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/2**32)
+  const date=n=>'2026-12-'+String(n).padStart(2,'0')
+  // Independent small all-pairs oracle for the optimized parent and overlap check.
+  const expected=tasks=>{
+    const root=task=>{
+      const seen=new Set([task.id]);let p=task.parentTaskId
+      while(p){
+        if(seen.has(p))throw Error('INVALID_TODO_PARENT')
+        seen.add(p);const next=tasks.find(t=>t.id===p);if(!next)throw Error('INVALID_TODO_PARENT')
+        if(!next.parentTaskId)return next.id;p=next.parentTaskId
+      }
+      return task.id
+    }
+    const roots=tasks.map(root),end=t=>t.recurrence.type==='none'?t.startDate:t.endsOn||'9999-12-31'
+    for(let i=0;i<tasks.length;i++)for(let j=i+1;j<tasks.length;j++){
+      const a=tasks[i],b=tasks[j]
+      if(!a.archived&&!b.archived&&roots[i]===roots[j]&&a.startDate<=end(b)&&b.startDate<=end(a))throw Error('TODO_VERSION_OVERLAP')
+    }
+    return 'PASS'
+  }
+  const outcome=fn=>{try{return fn()}catch(e){return e.message}}
+  for(let run=0;run<100;run++){
+    const tasks=[]
+    for(let n=0;n<15;n++){
+      const day=1+Math.floor(random()*25)
+      tasks.push({id:'t'+n,title:'fixture',startDate:date(day),createdAt:1,updatedAt:1,
+        parentTaskId:n&&random()>.5?'t'+Math.floor(random()*n):null,archived:random()<.3,
+        recurrence:{type:random()<.5?'none':'daily'},endsOn:date(Math.min(31,day+Math.floor(random()*5)))})
+    }
+    if(run%13===0)tasks[0].parentTaskId='t0'
+    if(run%17===0)tasks[0].parentTaskId='missing'
+    assert.equal(outcome(()=>{normalizeTodoData({tasks},1);return 'PASS'}),outcome(()=>expected(tasks)))
+  }
+})

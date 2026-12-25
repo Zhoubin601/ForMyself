@@ -34,7 +34,9 @@ final class KanataP7NativeInstallationUsage {
         LEDGER("my_ai_installation_usage_v1",MAX_LEDGER),
         WEIGHT("my_weight_records_data",12*1024*1024),
         MOOD("my_mood_records_data",12*1024*1024),
-        SAVINGS("my_debt_manager_data",12*1024*1024);
+        SAVINGS("my_debt_manager_data",12*1024*1024),
+        SCHEDULE("my_schedule_data_v2",12*1024*1024),
+        TODO("my_todo_data_v1",12*1024*1024);
         final String key;final int max;
         Source(String key,int max){this.key=key;this.max=max;}
     }
@@ -79,6 +81,8 @@ final class KanataP7NativeInstallationUsage {
     static String readPinnedWeightXml(File dir)throws Exception{return readPinnedXml(dir,Source.WEIGHT);}
     static String readPinnedMoodXml(File dir)throws Exception{return readPinnedXml(dir,Source.MOOD);}
     static String readPinnedSavingsXml(File dir)throws Exception{return readPinnedXml(dir,Source.SAVINGS);}
+    static String readPinnedScheduleXml(File dir)throws Exception{return readPinnedXml(dir,Source.SCHEDULE);}
+    static String readPinnedTodoXml(File dir)throws Exception{return readPinnedXml(dir,Source.TODO);}
     private static String readPinnedXml(File dir,Source source)throws Exception{
         var directory=stat(dir);
         if(directory==null){if(stat(dir)!=null)throw refused();return null;}
@@ -149,6 +153,8 @@ final class KanataP7NativeInstallationUsage {
     static String extractWeight(InputStream stream)throws Exception{return extract(stream,Source.WEIGHT);}
     static String extractMood(InputStream stream)throws Exception{return extract(stream,Source.MOOD);}
     static String extractSavings(InputStream stream)throws Exception{return extract(stream,Source.SAVINGS);}
+    static String extractSchedule(InputStream stream)throws Exception{return extract(stream,Source.SCHEDULE);}
+    static String extractTodo(InputStream stream)throws Exception{return extract(stream,Source.TODO);}
     private static String extract(InputStream stream,Source source)throws Exception{
         var parser=Xml.newPullParser();parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL,false);parser.setInput(stream,"UTF-8");
         boolean root=false,closed=false,seen=false;String found=null;

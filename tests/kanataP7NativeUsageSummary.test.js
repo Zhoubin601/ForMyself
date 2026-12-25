@@ -60,18 +60,18 @@ test('anonymous installation groups keep separate source totals and combine only
   }
 })
 
-test('native CE reader admits only four fixed keys via typed entrypoints; installation totals remain ledger-only and frozen-price',async()=>{
+test('native CE reader admits only six fixed keys via typed entrypoints; installation totals remain ledger-only and frozen-price',async()=>{
   const {STORAGE_KEYS}=await import('../src/platform/storage/keys.js')
   const {KANATA_PRICE_GROUPS}=await import('../src/features/chat/domain/kanataUsage.js')
   const source=readFileSync(new URL('../android/app/src/main/java/com/yubin/formyself/KanataP7NativeInstallationUsage.java',import.meta.url),'utf8')
   const enumBody=/private enum Source\{([\s\S]+?)final String key;/.exec(source)[1]
   const entries=[...enumBody.matchAll(/([A-Z]+)\(("[^"]+"),[^)]+\)/g)].map(match=>[match[1],JSON.parse(match[2])])
   assert.deepEqual(entries,[['LEDGER',STORAGE_KEYS.installationAiUsage],['WEIGHT',STORAGE_KEYS.weightRecords],
-    ['MOOD',STORAGE_KEYS.moodRecords],['SAVINGS',STORAGE_KEYS.debtRecords]])
+    ['MOOD',STORAGE_KEYS.moodRecords],['SAVINGS',STORAGE_KEYS.debtRecords],['SCHEDULE',STORAGE_KEYS.scheduleData],['TODO','my_todo_data_v1']])
   assert.match(source,/String raw=readPinnedXml\(new File\(data.getCanonicalFile\(\),"shared_prefs"\)\);/)
   assert.match(source,/private static String readPinnedXml\(File dir,Source source\)/)
   assert.match(source,/private static String extract\(InputStream stream,Source source\)/)
-  for(const [entry,kind] of [['readPinnedXml','LEDGER'],['readPinnedWeightXml','WEIGHT'],['readPinnedMoodXml','MOOD'],['readPinnedSavingsXml','SAVINGS']]){
+  for(const [entry,kind] of [['readPinnedXml','LEDGER'],['readPinnedWeightXml','WEIGHT'],['readPinnedMoodXml','MOOD'],['readPinnedSavingsXml','SAVINGS'],['readPinnedScheduleXml','SCHEDULE'],['readPinnedTodoXml','TODO']]){
     assert.match(source,new RegExp('static String '+entry+'\\(File dir\\)throws Exception\\{return readPinnedXml\\(dir,Source\\.'+kind+'\\);\\}'))
   }
   // No public/arbitrary key path can select protected records.

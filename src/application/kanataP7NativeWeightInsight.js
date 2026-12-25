@@ -11,10 +11,16 @@ export async function runKanataP7NativeAdditionalLifeInsight(options){
   if(options.moduleId!=='mood'&&options.moduleId!=='savings')throw fail()
   return runInsight(options,options.moduleId)
 }
-/** @param {InsightOptions} options @param {'weight'|'mood'|'savings'} moduleId */
+/** @param {InsightOptions&{moduleId:'schedule'|'todo'}} options */
+export async function runKanataP7NativeRecurringLifeInsight(options){
+  if(options.moduleId!=='schedule'&&options.moduleId!=='todo')throw fail()
+  return runInsight(options,options.moduleId)
+}
+/** @param {InsightOptions} options @param {'weight'|'mood'|'savings'|'schedule'|'todo'} moduleId */
 async function runInsight({execute,complete,signal,current},moduleId){
   const types=moduleId==='weight'?{prepare:'prepareWeightInsight',verify:'verifyWeightInsightDispatch',record:'recordWeightInsightAttempt',finish:'finishWeightInsight'}:
-    {prepare:'prepareAdditionalLifeInsight',verify:'verifyAdditionalLifeInsightDispatch',record:'recordAdditionalLifeInsightAttempt',finish:'finishAdditionalLifeInsight'}
+    (moduleId==='mood'||moduleId==='savings')?{prepare:'prepareAdditionalLifeInsight',verify:'verifyAdditionalLifeInsightDispatch',record:'recordAdditionalLifeInsightAttempt',finish:'finishAdditionalLifeInsight'}:
+    {prepare:'prepareRecurringLifeInsight',verify:'verifyRecurringLifeInsightDispatch',record:'recordRecurringLifeInsightAttempt',finish:'finishRecurringLifeInsight'}
   const check=()=>{if(signal.aborted||!current())throw Error('ABORTED')}
   const call=async (/** @type {Record<string,unknown>} */ command)=>{
     check();const result=await execute('chat',{...command,moduleId});check()

@@ -11,7 +11,7 @@ export const todoKey = (id, date) => `${id}@${date}`
 const validTime = value => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value || '')
 const fail = (code, extra = {}) => { throw Object.assign(new Error(code), { code, ...extra }) }
 
-export function normalizeTodoTask(value = {}) {
+export function normalizeTodoTask(value = {}, normalizationTime=Date.now()) {
   if (!text(value.id, 80) || !parseLocalDate(value.startDate)) fail('INVALID_TODO_TASK')
   const title = text(value.title, 80)
   if (!title) fail('TODO_TITLE_REQUIRED')
@@ -30,44 +30,61 @@ export function normalizeTodoTask(value = {}) {
     recurrenceAnchorDate: parseLocalDate(value.recurrenceAnchorDate) ? value.recurrenceAnchorDate : value.startDate,
     recurrence: { type, weekdays: type === 'weekly' ? weekdays : [], intervalDays: type === 'custom' ? intervalDays : 2 },
     time, reminder: value.reminder === true && Boolean(time),
-    createdAt: Number(value.createdAt) || Date.now(), updatedAt: Number(value.updatedAt) || Date.now()
+    createdAt: Number(value.createdAt) || normalizationTime, updatedAt: Number(value.updatedAt) || normalizationTime
   }
 }
 
-export function normalizeTodoData(value = {}) {
+export function normalizeTodoData(value = {}, normalizationTime=Date.now()) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) fail('INVALID_TODO_DATA')
   if (value.version != null && value.version !== TODO_DATA_VERSION) fail('UNSUPPORTED_TODO_VERSION')
   for (const field of ['tasks', 'overrides', 'completions']) {
     if (value[field] != null && !Array.isArray(value[field])) fail('INVALID_TODO_DATA')
   }
-  const tasks = (value.tasks || []).map(normalizeTodoTask)
-  const ids = new Set(tasks.map(t => t.id))
+  const tasks = (value.tasks || []).map(task=>normalizeTodoTask(task,normalizationTime))
+  const byId = new Map(tasks.map(t => [t.id, t]))
+  const ids = new Set(byId.keys())
   if (ids.size !== tasks.length) fail('DUPLICATE_TODO_ID')
+  // Resolve each parent chain once. Keep iterative traversal so a long
+  // valid chain cannot overflow the stack and cycles fail deterministically.
+  const roots = new Map()
   for (const task of tasks) {
-    const visited = new Set([task.id])
-    let parent = task.parentTaskId
-    while (parent) {
-      if (!ids.has(parent) || visited.has(parent)) fail('INVALID_TODO_PARENT')
-      visited.add(parent)
-      parent = tasks.find(t => t.id === parent).parentTaskId
-    }
-  }
-  const root = task => {
     let item = task
-    while (item.parentTaskId) item = tasks.find(t => t.id === item.parentTaskId)
-    return item.id
+    const path = [], visited = new Set()
+    while (!roots.has(item.id)) {
+      if (visited.has(item.id)) fail('INVALID_TODO_PARENT')
+      visited.add(item.id); path.push(item.id)
+      if (!item.parentTaskId) { roots.set(item.id, item.id); break }
+      item = byId.get(item.parentTaskId)
+      if (!item) fail('INVALID_TODO_PARENT')
+    }
+    const root = roots.get(item.id)
+    for (const id of path) roots.set(id, root)
   }
-  for (let i = 0; i < tasks.length; i++) {
-    for (let j = i + 1; j < tasks.length; j++) {
-      const a = tasks[i], b = tasks[j]
-      const end = t => t.recurrence.type === 'none' ? t.startDate : t.endsOn || '9999-12-31'
-      if (!a.archived && !b.archived && root(a) === root(b) && a.startDate <= end(b) && b.startDate <= end(a)) fail('TODO_VERSION_OVERLAP')
+  // The old all-pairs comparison was independent of presentation order
+  // and compared only unarchived versions sharing a root. Sorting each
+  // root by inclusive start date and tracking the furthest occupied end
+  // detects exactly the same overlaps in O(n log n), not O(n²).
+  const versions = new Map()
+  for (const task of tasks) {
+    if (task.archived) continue
+    const root = roots.get(task.id)
+    if (!versions.has(root)) versions.set(root, [])
+    versions.get(root).push(task)
+  }
+  const end = t => t.recurrence.type === 'none' ? t.startDate : t.endsOn || '9999-12-31'
+  for (const series of versions.values()) {
+    series.sort((a,b) => a.startDate.localeCompare(b.startDate))
+    let occupiedUntil = ''
+    for (const version of series) {
+      if (version.startDate <= occupiedUntil) fail('TODO_VERSION_OVERLAP')
+      const finish = end(version)
+      if (finish > occupiedUntil) occupiedUntil = finish
     }
   }
   const normalizeState = (s, completion) => {
     if (!ids.has(s?.taskId) || !parseLocalDate(s.date)) fail('INVALID_TODO_STATE')
     const base = { taskId: s.taskId, date: s.date, key: todoKey(s.taskId, s.date) }
-    if (completion) return { ...base, completedAt: Number(s.completedAt) || Date.now() }
+    if (completion) return { ...base, completedAt: Number(s.completedAt) || normalizationTime }
     const changes = {}
     for (const k of ['title', 'note', 'time', 'reminder']) if (Object.hasOwn(s.changes || {}, k)) changes[k] = s.changes[k]
     if (Object.hasOwn(changes, 'title') && !text(changes.title, 80)) fail('TODO_TITLE_REQUIRED')

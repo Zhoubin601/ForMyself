@@ -870,6 +870,32 @@ for scenario in "${fresh_scenarios[@]}"; do
                 fi
                 additional_usage="$obs_add_usage";additional_protected="$obs_add_protected";group_db="$additional_db";previous_pid="$additional_pid"
             done
+            recurring_usage=none;recurring_protected=none;recurring_date=none
+            for recurring_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/recurring-life-insight-$recurring_cold.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeRecurringLifeInsightAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7RecurringBeforeDb "$group_db" -e p7RecurringCold "$recurring_cold" -e p7LifeWorld "$new_world" -e p7LifeGroup "$group_conv" -e p7LifeOtherSource "$fresh_ui_id" -e p7LifeFirstMemory "$life_first" -e p7LifeSecondMemory "$life_second" -e p7LifeCopy "$life_copy" -e p7LifeRoleRevision "$life_role_rev" -e p7RecurringDate "$recurring_date" -e p7RecurringUsageDigest "$recurring_usage" -e p7RecurringProtectedDigest "$recurring_protected"
+                recurring_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRecurringPid=\([0-9]*\)$/\1/p' "$log")"
+                recurring_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRecurringDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                obs_rec_usage="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRecurringUsageDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+                obs_rec_protected="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRecurringProtectedDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+                obs_rec_date="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRecurringDate=\([0-9-]*\)$/\1/p' "$log")"
+                [[ "$recurring_pid" =~ ^[1-9][0-9]*$ && "$recurring_pid" != "$previous_pid" && "$recurring_db" =~ ^[0-9a-f]{64}$ && "$obs_rec_usage" =~ ^[0-9a-f]{64}$ && "$obs_rec_protected" =~ ^[0-9a-f]{64}$ && "$obs_rec_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryRecurringCold=$recurring_cold" "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryRecurringCount=3' "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryRecurringExact=true' "$log"
+                if [[ "$recurring_cold" == false ]]; then
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryRecurringDispatchRefused=true' "$log"
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryRecurringActualUi=true' "$log"
+                    [[ "$recurring_db" != "$group_db" ]]
+                else
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryRecurringDispatchRefused=false' "$log"
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryRecurringActualUi=false' "$log"
+                    [[ "$recurring_db" == "$group_db" && "$obs_rec_usage" == "$recurring_usage" && "$obs_rec_protected" == "$recurring_protected" && "$obs_rec_date" == "$recurring_date" ]]
+                fi
+                recurring_usage="$obs_rec_usage";recurring_protected="$obs_rec_protected";recurring_date="$obs_rec_date";group_db="$recurring_db";previous_pid="$recurring_pid"
+            done
             activity_usage=none;activity_preserved=none
             for activity_channel in private group; do
             activity_public=none;activity_member=none;activity_hidden=none;activity_scene=none;activity_message=none;activity_conversation=none;activity_unchanged=none

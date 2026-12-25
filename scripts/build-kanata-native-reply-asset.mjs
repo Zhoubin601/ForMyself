@@ -95,3 +95,12 @@ const contact=await build({
 if(contact.outputFiles.length!==1)throw new Error('Expected one contact asset')
 await writeFile(join(output,'kanata-sqlite-native-contact.js'),contact.outputFiles[0].contents)
 await writeFile(join(output,'kanata-sqlite-native-contact-statements.json'),JSON.stringify(CONTACT_STATEMENTS))
+
+// Signed recurring life projection. The detached bridge has only the
+// selected, bounded pinned source and lease, never SQL or provider access.
+const recurringLife=await build({
+  entryPoints:['src/application/kanataP7NativeRecurringLifeAsset.js'],
+  bundle:true,platform:'browser',format:'iife',write:false,target:'chrome100',
+})
+if(recurringLife.outputFiles.length!==1)throw new Error('Expected one recurring life projection asset')
+await writeFile(join(output,'kanata-sqlite-native-recurring-life.js'),recurringLife.outputFiles[0].contents)

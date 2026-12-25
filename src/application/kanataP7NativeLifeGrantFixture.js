@@ -12,7 +12,7 @@ import { validId } from '../features/chat/storage/sqlite/kanataRepositoryValues.
 /** @typedef {import('../features/chat/domain/kanataTypes').LifeGrant} Grant */
 /** @typedef {import('../features/chat/domain/kanataTypes').LifeSource} LifeSource */
 /** @typedef {import('../features/chat/domain/kanataTypes').RoleBinding} Binding */
-/** @typedef {{stage:'grant'|'revoke'|'additional',copyId?:string,worldId:string,actorA:string,actorB:string,otherWorldId:string,otherActor:string,firstMemoryId:string,secondMemoryId:string}} Request */
+/** @typedef {{stage:'grant'|'revoke'|'additional'|'recurring',copyId?:string,worldId:string,actorA:string,actorB:string,otherWorldId:string,otherActor:string,firstMemoryId:string,secondMemoryId:string}} Request */
 /** @param {unknown} condition */
 function need(condition){if(!condition)throw Error('P7_LIFE_GRANT_REFUSED')}
 /** @param {()=>Promise<unknown>} work @param {string[]} codes */
@@ -33,13 +33,13 @@ function same(actual,expected){return actual?.worldId===expected.worldId&&actual
 /** @param {{request:Request,operation:Operation,assertOwner:()=>void,tools:{id:()=>string,clock:()=>number}}} input */
 export async function runKanataP7NativeLifeGrantFixture({request,operation,assertOwner,tools}){
   assertOwner()
-  need(request&&Object.keys(request).sort().join(',')===(request.stage==='additional'?
+  need(request&&Object.keys(request).sort().join(',')===((request.stage==='additional'||request.stage==='recurring')?
     'actorA,actorB,copyId,firstMemoryId,otherActor,otherWorldId,secondMemoryId,stage,worldId':
     'actorA,actorB,firstMemoryId,otherActor,otherWorldId,secondMemoryId,stage,worldId'))
   const {worldId,actorA,actorB,otherWorldId,otherActor,firstMemoryId,secondMemoryId,stage}=request
   need([worldId,actorA,actorB,otherWorldId,otherActor,firstMemoryId,secondMemoryId].every(validId)
     &&worldId!==otherWorldId&&new Set([actorA,actorB,otherActor]).size===3&&firstMemoryId!==secondMemoryId
-    &&(stage==='grant'||stage==='revoke'||stage==='additional'&&validId(request.copyId)))
+    &&(stage==='grant'||stage==='revoke'||(stage==='additional'||stage==='recurring')&&validId(request.copyId)))
   return operation.transaction(async tx=>{
     /** @type {import('../platform/storage/kanataSqliteTypes').KanataSqliteTransaction} */
     const guarded={
@@ -69,16 +69,22 @@ export async function runKanataP7NativeLifeGrantFixture({request,operation,asser
     })
     const proveBindings=async()=>{
       const current=await bindings.read()
-      need(same(current.global,a)&&same(current.modules.todo??null,b)&&same(current.modules.mood??null,stage==='additional'?a:c)
-        &&Object.hasOwn(current.modules,'reports')&&current.modules.reports===null&&!Object.hasOwn(current.modules,'home')&&same(current.modules.weight??null,a)&&Object.hasOwn(current.modules,'savings')&&(stage==='additional'?same(current.modules.savings??null,a):current.modules.savings===null))
+      need(same(current.global,a)&&same(current.modules.todo??null,b)&&same(current.modules.mood??null,(stage==='additional'||stage==='recurring')?a:c)
+        &&Object.hasOwn(current.modules,'reports')&&current.modules.reports===null&&!Object.hasOwn(current.modules,'home')&&same(current.modules.weight??null,a)&&Object.hasOwn(current.modules,'savings')&&((stage==='additional'||stage==='recurring')?same(current.modules.savings??null,a):current.modules.savings===null))
       const home=await bindings.resolve('home'),todo=await bindings.resolve('todo'),mood=await bindings.resolve('mood'),reports=await bindings.resolve('reports'),weight=await bindings.resolve('weight'),savings=await bindings.resolve('savings')
       need(home.status==='ready'&&same(home.binding,a)&&todo.status==='ready'&&same(todo.binding,b)
-        &&mood.status==='ready'&&same(mood.binding,stage==='additional'?a:c)&&reports.status==='unselected'&&reports.binding===null&&weight.status==='ready'&&same(weight.binding,a)&&(stage==='additional'?savings.status==='ready'&&same(savings.binding,a):savings.status==='unselected'&&savings.binding===null))
+        &&mood.status==='ready'&&same(mood.binding,(stage==='additional'||stage==='recurring')?a:c)&&reports.status==='unselected'&&reports.binding===null&&weight.status==='ready'&&same(weight.binding,a)&&((stage==='additional'||stage==='recurring')?savings.status==='ready'&&same(savings.binding,a):savings.status==='unselected'&&savings.binding===null))
       const reminderGrant=await grants.getGrant(worldId,actorA,'weight')
       need(reminderGrant?.read&&!reminderGrant.remember&&!reminderGrant.share)
-      if(stage==='additional')for(const module of /** @type {const} */ (['mood','savings'])){
+      if(stage==='additional'||stage==='recurring')for(const module of /** @type {const} */ (['mood','savings'])){
         const grant=await grants.getGrant(worldId,actorA,module)
         need(grant?.read&&!grant.remember&&!grant.share)
+      }
+      if(stage==='recurring'){
+        const schedule=await bindings.resolve('schedule')
+        need(schedule.status==='ready'&&same(schedule.binding,a)&&same(current.modules.schedule??null,a))
+        const grant=await grants.getGrant(worldId,actorA,'schedule'),todoGrant=await grants.getGrant(worldId,actorB,'todo')
+        need(grant?.read&&!grant.remember&&!grant.share&&todoGrant?.read&&todoGrant.remember&&todoGrant.share)
       }
       return current.revision
     }
@@ -130,6 +136,23 @@ export async function runKanataP7NativeLifeGrantFixture({request,operation,asser
         await denyPermission(grant,{...readScope,remember:true})
         await denyPermission(grant,{...c,group:false})
       }
+      copyId=request.copyId??null
+      await denyMemory(()=>memories.readFor(a,firstMemoryId))
+      await denyMemory(()=>memories.readFor(b,copyId??''))
+    }else if(stage==='recurring'){
+      const initial=await grants.getGrant(worldId,actorA,'todo')
+      need(initial&&!initial.read&&initial.remember&&initial.share)
+      let current=await bindings.read()
+      need(same(current.modules.mood??null,a)&&same(current.modules.savings??null,a)&&same(current.modules.todo??null,b)
+        &&!Object.hasOwn(current.modules,'schedule'))
+      current=await bindings.set('schedule',a,current.revision)
+      const old=await grants.getGrant(worldId,actorA,'schedule')
+      const grant=await grants.setGrant(worldId,actorA,'schedule',old?.revision??null,{read:true,remember:false,share:false})
+      await permission(grant,readScope);await denyPermission(grant,{...readScope,remember:true});await denyPermission(grant,{...c,group:false})
+      const todo=await grants.getGrant(worldId,actorB,'todo')
+      if(!todo)throw Error('P7_LIFE_GRANT_REFUSED')
+      await permission(todo,{...b,group:false})
+      await denyPermission(todo,{...a,group:false})
       copyId=request.copyId??null
       await denyMemory(()=>memories.readFor(a,firstMemoryId))
       await denyMemory(()=>memories.readFor(b,copyId??''))
