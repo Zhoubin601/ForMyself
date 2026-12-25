@@ -3,9 +3,10 @@ import {createPinia,setActivePinia} from 'pinia'
 import {defineComponent,h,KeepAlive,nextTick,ref} from 'vue'
 import {mount,flushPromises} from '@vue/test-utils'
 const state=vi.hoisted(()=>({model:null}))
-vi.mock('../src/application/kanataLifeCompanion.js',async original=>{
+vi.mock('../src/application/kanataRoutedLifeCompanion.js',async original=>{
   const real=await original()
-  return{...real,createKanataLifeCompanion:adapters=>adapters?.store?real.createKanataLifeCompanion(adapters):real.createKanataLifeCompanion({...state.model.adapters,readers:state.model.readers,onRelease:adapters?.onRelease})}
+  const {createKanataLifeCompanion}=await import('../src/application/kanataLifeCompanion.js')
+  return{...real,createRoutedKanataLifeCompanion:adapters=>createKanataLifeCompanion({...state.model.adapters,readers:state.model.readers,onRelease:adapters?.onRelease})}
 })
 import {experienceFixture} from './helpers/kanataExperienceFixture.js'
 import {useKanataLifeCompanion} from '../src/composables/useKanataLifeCompanion.js'

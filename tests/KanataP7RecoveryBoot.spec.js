@@ -5,6 +5,7 @@ const p7 = { platform: 'android', status: 'p7-unavailable', packageId: 'com.yubi
 const probe = (identity, ready = false, fresh = false) => ({
   resolveIdentity: vi.fn(async () => identity),
   ready: vi.fn(async () => ready), fresh: vi.fn(async () => fresh),
+  readNativeRoute: vi.fn(async () => ({packageId: identity?.packageId, state:'LEGACY'})),
 })
 
 describe('P7 boot storage routing', () => {
@@ -13,6 +14,7 @@ describe('P7 boot storage routing', () => {
     expect(await resolveAndroidRecoveryBootRoute(deps)).toBe('legacy')
     expect(deps.ready).not.toHaveBeenCalled()
     expect(deps.fresh).not.toHaveBeenCalled()
+    expect(deps.readNativeRoute).toHaveBeenCalledTimes(packageId==='com.yubin.formyself'?1:0)
   })
 
   it.each([[null], [undefined], [{ ...p7, status: 'legacy', isP7Qa: false }], [{ ...p7, packageId: '' }]])(
@@ -24,6 +26,29 @@ describe('P7 boot storage routing', () => {
     }
   )
 
+  it.each([
+    {packageId:'com.yubin.formyself',state:'SQLITE_CONFIGURED'},
+    {packageId:'com.yubin.formyself',state:'UNKNOWN'},
+    {packageId:'com.yubin.formyself.m2qa',state:'LEGACY'},
+    {packageId:'com.yubin.formyself',state:'LEGACY',extra:true},null,
+  ])('ordinary identity cannot start legacy recovery without exact native route %j',async route=>{
+    const deps=probe({platform:'android',status:'legacy',packageId:'com.yubin.formyself',isP7Qa:false},true,true)
+    deps.readNativeRoute.mockResolvedValueOnce(route)
+    expect(await resolveAndroidRecoveryBootRoute(deps)).toBe('blocked')
+    expect(deps.ready).not.toHaveBeenCalled();expect(deps.fresh).not.toHaveBeenCalled()
+  })
+  it('rejects a late legacy route and does not run fallback probes',async()=>{
+    vi.useFakeTimers()
+    try{
+      const deps=probe({platform:'android',status:'legacy',packageId:'com.yubin.formyself',isP7Qa:false},true,true)
+      let finish;deps.readNativeRoute.mockReturnValueOnce(new Promise(resolve=>{finish=resolve}))
+      const result=resolveAndroidRecoveryBootRoute({...deps,timeoutMs:10})
+      await vi.advanceTimersByTimeAsync(10);expect(await result).toBe('blocked')
+      finish({packageId:'com.yubin.formyself',state:'LEGACY'})
+      await vi.advanceTimersByTimeAsync(0)
+      expect(deps.ready).not.toHaveBeenCalled();expect(deps.fresh).not.toHaveBeenCalled()
+    }finally{vi.useRealTimers()}
+  })
   it('accepts only native proven fresh and ready P7, never falls back for P7', async () => {
     const deps = probe(p7, true, false)
     expect(await resolveAndroidRecoveryBootRoute(deps)).toBe('p7-ready')

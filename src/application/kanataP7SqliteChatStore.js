@@ -62,7 +62,7 @@ export function createKanataP7SqliteChatStore({
 }) {
   /** @type {ReturnType<typeof makeCandidate> | undefined} */
   let candidate
-  const bindings = shallowRef(/** @type {{world: ReturnType<ReturnType<typeof makeCandidate>['createWorldRuntime']>, chat: ReturnType<typeof makeChat>, readRecent: (scope: import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataMessageScope, guard: () => void) => Promise<import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataMessagePage>} | null} */ (null))
+  const bindings = shallowRef(/** @type {{world: ReturnType<ReturnType<typeof makeCandidate>['createWorldRuntime']>, chat: ReturnType<typeof makeChat>, createLifeCompanion: (options?:{onRelease?:()=>void})=>ReturnType<ReturnType<typeof makeCandidate>['createLifeCompanion']>, readRecent: (scope: import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataMessageScope, guard: () => void) => Promise<import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataMessagePage>} | null} */ (null))
   const loadError = shallowRef('')
   let epoch = 0
   let loading = false
@@ -71,11 +71,17 @@ export function createKanataP7SqliteChatStore({
   let disposed = false
   /** @type {(() => void) | undefined} */
   let stop
+  /** @type {Set<()=>void>} */
+  const lifeConsumers = new Set()
 
   function unpublish() {
     const current = bindings.value
     bindings.value = null
     if (!current) return
+    // All ordinary-page consumers belong to the exact published native
+    // candidate session, not to a separately constructed legacy store.
+    for (const close of [...lifeConsumers]) close()
+    lifeConsumers.clear()
     try { current.world.dispose() }
     finally { void current.chat.dispose().catch(() => {}) }
   }
@@ -164,6 +170,35 @@ export function createKanataP7SqliteChatStore({
       try {
         const chat = makeChat({ candidate: current, completion, auth, releaseOnDispose: false })
         const next = Object.freeze({ world, chat,
+          /** @param {{onRelease?:()=>void}} [options] */
+          createLifeCompanion: (options = {}) => {
+            const valid = () => bindings.value === next && !disposed && !auth.isLocked
+              && auth.sessionRevision === revision && current.isAvailable() && generation === current.generation.value
+            if (!valid() || typeof current.createLifeCompanion !== 'function') throw failure('KANATA_SQLITE_SESSION_CHANGED')
+            const inner = current.createLifeCompanion({ auth, completion, onRelease: options.onRelease })
+            let closed = false
+            const close = () => {
+              if (closed) return
+              closed = true
+              lifeConsumers.delete(close)
+              inner.dispose()
+            }
+            lifeConsumers.add(close)
+            return Object.freeze({
+              /** @type {typeof inner.request} */
+              request: async (moduleId, task) => {
+                if (closed || !valid()) throw failure('KANATA_SQLITE_SESSION_CHANGED')
+                // The route owner authenticates first. A stale consumer may
+                // never independently prompt or adopt another session.
+                const result = await inner.request(moduleId, task, { allowPrompt: false })
+                if (closed || !valid()) throw failure('KANATA_SQLITE_SESSION_CHANGED')
+                return result
+              },
+              cancel: () => { if (!closed) inner.cancel() },
+              isCurrent: (/** @type {number} */ revision) => !closed && valid() && inner.isCurrent(revision),
+              dispose: close,
+            })
+          },
           /** @type {(scope: import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataMessageScope, guard: () => void) => Promise<import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataMessagePage>} */
           readRecent: (scope, guard) => current.withRepositories({ assertOwner: () => {
             guard()

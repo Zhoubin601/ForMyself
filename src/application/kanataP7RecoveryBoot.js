@@ -1,6 +1,6 @@
 // @ts-check
 import { registerPlugin } from '@capacitor/core'
-import { isExactKanataP7Identity } from './kanataP7ProtectedChatRuntime.js'
+import { confirmLegacyChatStorage, isConfirmedLegacyKanataIdentity, isExactKanataP7Identity } from './kanataP7ProtectedChatRuntime.js'
 import { resolveKanataChatEntryIdentity } from '../platform/runtime/kanataEntryIdentity.js'
 
 const capability = /** @type {{p7Authority(input: {nonce: string}): Promise<Record<string, unknown>>}} */ (
@@ -30,11 +30,12 @@ async function probeFresh() {
  *   ready?: () => Promise<boolean>,
  *   fresh?: () => Promise<boolean>,
  *   timeoutMs?: number,
+ *   readNativeRoute?: () => unknown,
  * }} [options]
  * @returns {Promise<'legacy' | 'p7-ready' | 'p7-fresh' | 'blocked'>}
  */
 export async function resolveAndroidRecoveryBootRoute({
-  resolveIdentity = resolveKanataChatEntryIdentity, ready = probeReady, fresh = probeFresh, timeoutMs = 3000,
+  resolveIdentity = resolveKanataChatEntryIdentity, ready = probeReady, fresh = probeFresh, readNativeRoute, timeoutMs = 3000,
 } = {}) {
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer
@@ -42,11 +43,13 @@ export async function resolveAndroidRecoveryBootRoute({
   const probe = async () => {
     const raw = await resolveIdentity()
     if (expired) return /** @type {const} */ ('blocked')
-    if (raw && typeof raw === 'object' && 'platform' in raw && raw.platform === 'android'
-        && 'status' in raw && raw.status === 'legacy' && 'isP7Qa' in raw && raw.isP7Qa === false
-        && 'packageId' in raw && typeof raw.packageId === 'string'
-        && raw.packageId !== 'com.yubin.formyself.p7qa'
-        && /^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$/.test(raw.packageId)) return /** @type {const} */ ('legacy')
+    if (isConfirmedLegacyKanataIdentity(raw) && /** @type {any} */ (raw).platform === 'android') {
+      // Package identity alone is not storage authority. A migrated ordinary
+      // app or unfinished native enrollment must never enter RestoreJournal's
+      // legacy cleanup path. The exact isolated M2 recovery route stays intact.
+      const legacy = await confirmLegacyChatStorage(raw, readNativeRoute)
+      return !expired && legacy === true ? /** @type {const} */ ('legacy') : /** @type {const} */ ('blocked')
+    }
     if (!isExactKanataP7Identity(raw)) return /** @type {const} */ ('blocked')
     const readyProof = await ready()
     if (expired) return /** @type {const} */ ('blocked')

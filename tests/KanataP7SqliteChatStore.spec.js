@@ -8,7 +8,10 @@ function setup({ identity = id, ready = true, firstInstall } = {}) {
   const world = { dispose: vi.fn() }
   const chat = { dispose: vi.fn(async () => {}) }
   const generation = shallowRef(1)
+  const life = { request: vi.fn(async()=>({status:'succeeded',text:'synthetic',sessionRevision:auth.sessionRevision})),
+    cancel:vi.fn(),dispose:vi.fn(),isCurrent:vi.fn(r=>r===auth.sessionRevision) }
   const candidate = {
+    createLifeCompanion:vi.fn(()=>life),
     generation, isAvailable: () => !auth.isLocked, loadSession: vi.fn(async () => true),
     createWorldRuntime: vi.fn(() => world), release: vi.fn(async () => { generation.value++ }),
     dispose: vi.fn(async () => {}),
@@ -19,7 +22,7 @@ function setup({ identity = id, ready = true, firstInstall } = {}) {
   const runtime = createKanataP7SqliteChatStore({
     auth, access: {}, completion: vi.fn(), resolveIdentity: async () => identity, probe, makeCandidate, makeChat, firstInstall,
   })
-  return { ...runtime, auth, world, chat, candidate, makeCandidate, makeChat, probe }
+  return { ...runtime, auth, world, chat, life, candidate, makeCandidate, makeChat, probe }
 }
 
 describe('P7 SQLite chat adapter', () => {
@@ -54,6 +57,22 @@ describe('P7 SQLite chat adapter', () => {
     await ctx.dispose()
   })
 
+  it('only a published session creates life consumers; unpublish disposes them and refuses stale calls',async()=>{
+    const ctx=setup(),store=await ctx.adapter.resolve()
+    await ctx.adapter.load(store,'synthetic-only')
+    const factory=store.bindings.createLifeCompanion
+    const onRelease=vi.fn(),life=factory({onRelease})
+    expect(ctx.candidate.createLifeCompanion).toHaveBeenCalledWith(expect.objectContaining({auth:ctx.auth,onRelease}))
+    expect((await life.request('mood','synthetic',{allowPrompt:true})).status).toBe('succeeded')
+    expect(ctx.life.request).toHaveBeenCalledWith('mood','synthetic',{allowPrompt:false})
+    expect(life.isCurrent(17)).toBe(true)
+    ctx.candidate.generation.value++
+    expect(ctx.life.dispose).toHaveBeenCalledOnce()
+    expect(life.isCurrent(17)).toBe(false);expect(()=>factory()).toThrow('KANATA_SQLITE_SESSION_CHANGED')
+    await expect(life.request('mood','stale')).rejects.toThrow('KANATA_SQLITE_SESSION_CHANGED')
+    life.dispose();expect(ctx.life.dispose).toHaveBeenCalledOnce()
+    await ctx.dispose()
+  })
   it.each(['lock', 'release', 'generation'])('does not publish after late unlock result (%s)', async reason => {
     const ctx = setup()
     const store = await ctx.adapter.resolve()

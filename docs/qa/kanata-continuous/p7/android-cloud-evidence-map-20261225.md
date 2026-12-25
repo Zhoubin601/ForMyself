@@ -4,6 +4,11 @@
 
 ## 最新可核查证据
 
+### 2026-12-26 01:52 续接增量
+
+- 核对最新远端发现原保护模块、Kanata 界面已具原生聊天存储证明与缓存 loader 复核；未重复开发。其 Android 冷启动恢复入口仍把普通 Android 包名等同 LEGACY：改复用已有 getChatStorageRoute 精确肯定证明，普通 SQLITE_CONFIGURED、UNKNOWN、错误包名、超时/畸形拒绝进入 legacy RestoreJournal 清理；保留隔离 M2 旧恢复路径，签名普通原生排演独立主入口原样。保护模块与启动路由 44/44。
+- 场景 10–11 普通页面调用生活联动不再默认构造独立 legacy useKanataStore；只在当前已认证的 protected chat store 下按真实绑定创建 consumer、被授权主动点击才允许 ensureModule，未知/失效/不完整 SQLite 绑定不回退。隔离 P7 SQLite 已发布 binding 新增限定生命期工厂，不暴露候选、密码或生产授权，失效立即取消并 dispose，旧工厂不能再请求或自行验证；legacy 路径只能接收 router 已解析的确切 store，并在读取前后/实际 provider 前/记忆写入前复核严格原生路由与角色授权，跨生活模块的前一 reader 期间撤权即阻止下一 reader。生活 reader/route/生命周期/SQLite store 33/33、类型检查通过，真实 Android CI 待验。最新远端仍不激活正式普通 SQLite writer/provider 或 KPB1 0x0001。
+
 ### 2026-12-26 01:38 续接增量
 
 - 场景 10–11 产品实际读取源整改：原默认 reader 冷加载 Pinia 心情会自动补记及写回，日程会写归一化及 widget 状态，且原投影可能选到较旧记录；授权 AI 读取不应修改生活数据。改为五个原模块的确切持久化仓库只读接口，未授权模块连仓库 key 不读取，阻断恢复中读取，不主动 flush/重试 UI 草稿；心情按最新真实记录排除自动补记，体重按日期/时间排列，省钱仅白名单字段，日程复用真实重复/取消/完成规则并跨批保留最早 14 项，待办复用真实今日完成规则；限制序列化而非只限行数、异步指纹跟随 owner 复核。实际产品 reader 使用合成仓库底层输入的五项测试通过，生命周期与 reader 8/8，原权限/上下文/签名 life grant 21/21，类型通过。不代表用户真实数据、签名 Android 原生 life 调用或真实 provider 已验收。
