@@ -52,7 +52,13 @@ final class KanataP7NativeTurnWrite {
         SUPERSEDED("4184c5b0c8e31d59e0b541299a82e5f54ff938baf993dba2f30be9cb91a80937", true, 3),
         CREATE("2d650052fc9b34a45a1b2e1f23a1376c8dff73b4f36c78b6dae5f886bea577e5", true, 10),
         SOURCE("0058b11ce43ad424c6a3c390cdc9bd5f0e24f33c04477f0b29cc1850e3ce13ec", true, 4),
-        RESCHEDULE("41b362c273245f0a7d1fef70f9bff7b94826b95e8dd309b0fb9b5d5f36dc994f", true, 6);
+        RESCHEDULE("41b362c273245f0a7d1fef70f9bff7b94826b95e8dd309b0fb9b5d5f36dc994f", true, 6),
+        DEFERRED_ABANDON("9536c3b0e7accbf7fd56b3a29bafdd6510c4936f639fb0600e03860cae1ef9ca", true, 3),
+        DEFERRED_EXPIRE_LEASE("0cd91c14e08c6f2aa147c4767b1c41b01d35f8cd8cd8de69c1320822cc128436", true, 3),
+        DEFERRED_CLAIM("51750045ebc3432e6c269cfe86fb349fe68e118d5200c892658205bfacc7cd22", true, 4),
+        DEFERRED_FINISH("cbb3398eb289b722eae1e1aeaace1aff1c17479669198913c52ffa02b8bc364b", true, 5),
+        DEFERRED_HEADER("4558b1559f559c5c365b3f6a93cbcc1461fee1034c6aa9227d00b97db2e1f308", false, 2),
+        DEFERRED_LINK("98d07428524f13289a6abc7d14c959f4e95fc680777da2be9a9633121c7c2b10", false, 4);
         final String catalogId;
         final boolean write;
         final int arity;
@@ -143,10 +149,31 @@ final class KanataP7NativeTurnWrite {
         var checked = KanataP7NativeChatCommand.parse(Map.of("type", "sendMessage",
                 "worldId", request.worldId(), "conversationId", request.conversationId(), "text", request.text()));
         require(!blankOrTooLong(checked.text(), 8000));
-        var scope = context(tx, guard, checked.worldId(), checked.conversationId());
+        var turn=freshTurn(tx,guard,checked.worldId(),checked.conversationId(),checked.text(),null);
+        var receipt = save(tx, guard, turn);
+        require(receipt.sourceId().equals(turn.source()) && receipt.sourceRevision() == 1 && receipt.pendingId() == null);
+        return Map.of("state", "OK", "data", Map.of("worldId", checked.worldId(),
+                "conversationId", checked.conversationId(), "messageId", receipt.sourceId()));
+    }
+
+    // Test and future signed host take a bounded explicit wait; actual system
+    // clock, source/task IDs and source ownership are native, never JS.
+    // This entry is not a registered command or scheduler.
+    static Receipt saveFreshDeferred(Transaction tx,Guard guard,String world,String conversation,String text,long delayMs)throws Exception{
+        require(delayMs>=1000&&delayMs<=30000&&!blankOrTooLong(text,8000));
+        long now=System.currentTimeMillis();require(number(now,0)&&now<=MAX_SAFE-7200000L);
+        var deferred=new Deferred("deferred-"+java.util.UUID.randomUUID(),now+delayMs,now+7200000L,false);
+        var turn=freshTurn(tx,guard,world,conversation,text,deferred);
+        var receipt=save(tx,guard,turn);
+        require(receipt.sourceId().equals(turn.source())&&receipt.sourceRevision()==1&&deferred.id().equals(receipt.pendingId()));
+        return receipt;
+    }
+
+    private static Turn freshTurn(Transaction tx,Guard guard,String world,String conversation,String text,Deferred deferred)throws Exception{
+        var scope = context(tx, guard, world, conversation);
         long createdAt = System.currentTimeMillis();
         for (String role : new String[]{"user", "assistant"}) {
-            var latest = tx.one(Statement.LATEST, checked.worldId(), checked.conversationId(), role);
+            var latest = tx.one(Statement.LATEST, world, conversation, role);
             if (latest != null) {
                 long at = integer(latest, "created_at");
                 require(number(at, 0) && at < MAX_SAFE);
@@ -155,13 +182,9 @@ final class KanataP7NativeTurnWrite {
         }
         require(number(createdAt, 0));
         guard.check();
-        var turn = new Turn(checked.worldId(), checked.conversationId(), scope.conversationRevision(),
-                scope.senderId(), scope.senderName(), java.util.UUID.randomUUID().toString(), 1, false,
-                checked.text(), java.util.UUID.randomUUID().toString(), createdAt, null, null, null);
-        var receipt = save(tx, guard, turn);
-        require(receipt.sourceId().equals(turn.source()) && receipt.sourceRevision() == 1 && receipt.pendingId() == null);
-        return Map.of("state", "OK", "data", Map.of("worldId", checked.worldId(),
-                "conversationId", checked.conversationId(), "messageId", receipt.sourceId()));
+        return new Turn(world,conversation,scope.conversationRevision(),
+                scope.senderId(),scope.senderName(),java.util.UUID.randomUUID().toString(),1,false,
+                text,java.util.UUID.randomUUID().toString(),createdAt,null,null,deferred);
     }
 
     /** Called only inside one real write transaction. Refusal must roll back all steps. */

@@ -1,0 +1,162 @@
+package com.yubin.formyself;
+
+import android.content.Context;
+import net.zetetic.database.sqlcipher.SQLiteDatabase;
+import org.json.JSONObject;
+import java.util.Map;
+
+/** Native-only signed deferred source and claim lifecycle. Uses the exact
+ * existing M2/P7 repository catalog. No renderer registration, background
+ * provider, stale prompt, or automatic retry is granted by this foundation. */
+final class KanataP7NativeDeferredReply {
+    private static final long MAX=9007199254740991L,LEASE=120000L;
+    private KanataP7NativeDeferredReply(){}
+    enum Action { CLAIM,CANCEL,FINISH_FAILED,FINISH_SUCCEEDED }
+    record Pending(String world,String conversation,String id,String source,long sourceRevision,long notBefore,long expiresAt){
+        @Override public String toString(){return "P7Deferred[redacted]";}
+    }
+    record Claim(Pending pending,long leaseUntil,long attempt){
+        @Override public String toString(){return "P7DeferredClaim[redacted]";}
+    }
+    private static IllegalStateException refused(){return new IllegalStateException("P7_DEFERRED_REPLY_REFUSED");}
+    private static void need(boolean value){if(!value)throw refused();}
+    private static boolean id(Object value){return value instanceof String s&&s.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,199}");}
+    private static long integer(Map<String,Object> row,String key){
+        Object value=row.get(key);need(value instanceof Integer||value instanceof Long);long n=((Number)value).longValue();need(n>=0&&n<=MAX);return n;
+    }
+    private static String key(Pending p){return "deferred-reply-v1:"+p.source()+":"+p.sourceRevision();}
+    private static void validate(Pending p){
+        need(p!=null&&id(p.world())&&id(p.conversation())&&id(p.id())&&id(p.source())
+                &&p.sourceRevision()>=1&&p.sourceRevision()<=MAX&&p.notBefore()>=0&&p.expiresAt()>=p.notBefore()&&p.expiresAt()<=MAX);
+    }
+    static Pending pending(KanataP7NativeTurnWrite.Transaction tx,KanataP7NativeTurnWrite.Guard guard,String world,String conversation)throws Exception{
+        KanataP7NativeTurnWrite.context(tx,guard,world,conversation);guard.check();
+        var row=tx.one(KanataP7NativeTurnWrite.Statement.PENDING,world,conversation);
+        if(row==null)return null;
+        need(id(row.get("id"))&&id(row.get("deferred_message_id")));
+        var p=new Pending(world,conversation,(String)row.get("id"),(String)row.get("deferred_message_id"),
+                integer(row,"deferred_revision"),integer(row,"not_before"),integer(row,"deferred_expires_at"));
+        validate(p);guard.check();return p;
+    }
+    private static boolean liveSource(KanataP7NativeTurnWrite.Transaction tx,KanataP7NativeTurnWrite.Guard guard,Pending p)throws Exception{
+        var owner=KanataP7NativeTurnWrite.context(tx,guard,p.world(),p.conversation());
+        var latest=tx.one(KanataP7NativeTurnWrite.Statement.LATEST,p.world(),p.conversation(),"user");
+        var newest=tx.one(KanataP7NativeTurnWrite.Statement.NEWEST,p.world(),p.conversation());
+        return latest!=null&&newest!=null&&p.source().equals(latest.get("id"))&&p.source().equals(newest.get("id"))
+                &&integer(latest,"revision")==p.sourceRevision()&&integer(newest,"revision")==p.sourceRevision()
+                &&owner.senderId().equals(latest.get("sender_id"))&&"complete".equals(latest.get("status"))
+                &&(latest.get("deleted")==null||integer(latest,"deleted")==0);
+    }
+    // Header and source relation are independently read from the existing
+    // bounded catalog so a reclaimed task's old lease cannot be finalized.
+    private static Map<String,Object> header(KanataP7NativeTurnWrite.Transaction tx,Pending p)throws Exception{
+        var row=tx.one(KanataP7NativeTurnWrite.Statement.DEFERRED_HEADER,p.world(),p.id());
+        need(row!=null&&p.world().equals(row.get("world_id"))&&p.id().equals(row.get("id"))&&p.conversation().equals(row.get("conversation_id"))
+                &&"reply".equals(row.get("kind"))&&key(p).equals(row.get("idempotency_key"))&&integer(row,"source_revision")==p.sourceRevision()
+                &&integer(row,"not_before")==p.notBefore()&&integer(row,"has_reply")==1&&integer(row,"source_count")==1);
+        var link=tx.one(KanataP7NativeTurnWrite.Statement.DEFERRED_LINK,p.world(),p.id(),"",2L);
+        need(link!=null&&p.source().equals(link.get("id"))&&integer(link,"revision")==p.sourceRevision());
+        return row;
+    }
+    private static boolean state(KanataP7NativeTurnWrite.Transaction tx,Pending p,String expected)throws Exception{
+        var row=tx.one(KanataP7NativeTurnWrite.Statement.PRIOR,p.world(),p.conversation(),key(p));
+        return row!=null&&p.id().equals(row.get("id"))&&expected.equals(row.get("state"))
+                &&expected.equals(header(tx,p).get("state"));
+    }
+    private static void abandon(KanataP7NativeTurnWrite.Transaction tx,KanataP7NativeTurnWrite.Guard guard,Pending p)throws Exception{
+        guard.check();need(tx.execute(KanataP7NativeTurnWrite.Statement.DEFERRED_ABANDON,p.world(),p.conversation(),p.id())==1);
+        need(state(tx,p,"cancelled"));guard.check();
+    }
+    static boolean cancel(KanataP7NativeTurnWrite.Transaction tx,KanataP7NativeTurnWrite.Guard guard,Pending expected)throws Exception{
+        validate(expected);need(expected.equals(pending(tx,guard,expected.world(),expected.conversation())));
+        abandon(tx,guard,expected);return true;
+    }
+    // Clock is supplied by the native worker; the pure transaction method can
+    // be exercised with fixed synthetic time. Never claim before due, never
+    // reselect a running or expired lease, never dispatch a superseded source.
+    static Claim claim(KanataP7NativeTurnWrite.Transaction tx,KanataP7NativeTurnWrite.Guard guard,Pending expected,long now)throws Exception{
+        validate(expected);need(now>=0&&now<=MAX-LEASE);
+        KanataP7NativeTurnWrite.context(tx,guard,expected.world(),expected.conversation());
+        guard.check();tx.execute(KanataP7NativeTurnWrite.Statement.DEFERRED_EXPIRE_LEASE,expected.world(),expected.conversation(),now);
+        var current=pending(tx,guard,expected.world(),expected.conversation());
+        if(!expected.equals(current))return null;
+        if(current.expiresAt()<now||!liveSource(tx,guard,current)){abandon(tx,guard,current);return null;}
+        if(current.notBefore()>now)return null;
+        var prior=header(tx,current);long attempt=integer(prior,"attempt");need(attempt<MAX&&"pending".equals(prior.get("state")));
+        guard.check();long until=now+LEASE;
+        need(tx.execute(KanataP7NativeTurnWrite.Statement.DEFERRED_CLAIM,until,current.world(),current.conversation(),current.id())==1);
+        var after=header(tx,current);
+        need("running".equals(after.get("state"))&&integer(after,"lease_until")==until&&integer(after,"attempt")==attempt+1);
+        guard.check();return new Claim(current,until,attempt+1);
+    }
+    // Native-only task terminal. A successful claim MUST have an actual
+    // committed assistant row linked to the exact source/revision; renderer
+    // text, a predicted ID, or an uncompleted attempt is insufficient.
+    static void finish(KanataP7NativeTurnWrite.Transaction tx,KanataP7NativeTurnWrite.Guard guard,Claim claim,boolean success,String reply)throws Exception{
+        need(claim!=null&&claim.leaseUntil()>=0&&claim.leaseUntil()<=MAX&&claim.attempt()>0&&claim.attempt()<=MAX);
+        var p=claim.pending();validate(p);KanataP7NativeTurnWrite.context(tx,guard,p.world(),p.conversation());
+        var running=header(tx,p);
+        need("running".equals(running.get("state"))&&integer(running,"lease_until")==claim.leaseUntil()&&integer(running,"attempt")==claim.attempt());
+        if(success){
+            need(id(reply));
+            var source=tx.one(KanataP7NativeTurnWrite.Statement.REPLY_SOURCE,p.world(),p.conversation(),p.source());
+            var row=tx.one(KanataP7NativeTurnWrite.Statement.REPLY_SOURCE,p.world(),p.conversation(),reply);
+            need(source!=null&&p.source().equals(source.get("id"))&&p.world().equals(source.get("world_id"))
+                    &&p.conversation().equals(source.get("conversation_id"))&&"user".equals(source.get("role"))
+                    &&integer(source,"revision")==p.sourceRevision()&&"complete".equals(source.get("status"))
+                    &&(source.get("deleted")==null||integer(source,"deleted")==0)&&id(source.get("turn_id")));
+            need(row!=null&&reply.equals(row.get("id"))&&"assistant".equals(row.get("role"))&&"complete".equals(row.get("status"))
+                    &&p.world().equals(row.get("world_id"))&&p.conversation().equals(row.get("conversation_id"))
+                    &&"character".equals(row.get("sender_type"))&&source.get("turn_id").equals(row.get("turn_id"))
+                    &&p.source().equals(row.get("reply_to_message_id"))&&integer(row,"reply_to_revision")==p.sourceRevision()
+                    &&(row.get("deleted")==null||integer(row,"deleted")==0));
+        }else need(reply==null);
+        guard.check();String terminal=success?"succeeded":"failed";
+        need(tx.execute(KanataP7NativeTurnWrite.Statement.DEFERRED_FINISH,terminal,success?"":"DEFERRED_REPLY_FAILED",p.world(),p.conversation(),p.id())==1);
+        var after=header(tx,p);need(terminal.equals(after.get("state"))&&integer(after,"lease_until")==0&&integer(after,"attempt")==claim.attempt());guard.check();
+    }
+    static final class SourceWrite implements KanataP7NativeScopedWrite{
+        private final String world,conversation,text;
+        private final long delayMs;
+        private final java.util.function.BooleanSupplier current;
+        private KanataP7NativeTurnWrite.Receipt receipt;
+        SourceWrite(String world,String conversation,String text,long delayMs,java.util.function.BooleanSupplier current){
+            need(id(world)&&id(conversation)&&text!=null&&delayMs>=1000&&delayMs<=30000&&current!=null);
+            this.world=world;this.conversation=conversation;this.text=text;this.delayMs=delayMs;this.current=current;
+        }
+        @Override public java.util.function.BooleanSupplier current(){return current;}
+        @Override public void record(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception{
+            need(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&context!=null&&"com.yubin.formyself".equals(context.getPackageName())&&receipt==null&&current.getAsBoolean());
+            receipt=KanataP7NativeTurnWrite.saveFreshDeferred(KanataP7NativeTurnSqlTransaction.bind(db,catalog),guard,world,conversation,text,delayMs);
+        }
+        KanataP7NativeTurnWrite.Receipt receipt(){need(receipt!=null);return receipt;}
+    }
+    static final class ActionWrite implements KanataP7NativeScopedWrite{
+        private final Action action;
+        private final Pending expected;
+        private final Claim ownedClaim;
+        private final String reply;
+        private final java.util.function.BooleanSupplier current;
+        private boolean applied;
+        private Claim claimed;
+        ActionWrite(Action action,Pending expected,Claim ownedClaim,String reply,java.util.function.BooleanSupplier current){
+            need(action!=null&&current!=null);
+            if(action==Action.CLAIM||action==Action.CANCEL){validate(expected);need(ownedClaim==null&&reply==null);}
+            else{need(expected==null&&ownedClaim!=null);validate(ownedClaim.pending());need(action==Action.FINISH_SUCCEEDED?id(reply):reply==null);}
+            this.action=action;this.expected=expected;this.ownedClaim=ownedClaim;this.reply=reply;this.current=current;
+        }
+        @Override public java.util.function.BooleanSupplier current(){return current;}
+        @Override public void record(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception{
+            need(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&context!=null&&"com.yubin.formyself".equals(context.getPackageName())&&!applied&&current.getAsBoolean());
+            var tx=KanataP7NativeTurnSqlTransaction.bind(db,catalog);
+            switch(action){
+                case CLAIM -> claimed=claim(tx,guard,expected,System.currentTimeMillis());
+                case CANCEL -> cancel(tx,guard,expected);
+                case FINISH_FAILED,FINISH_SUCCEEDED -> finish(tx,guard,ownedClaim,action==Action.FINISH_SUCCEEDED,reply);
+            }
+            applied=true;
+        }
+        Claim claimed(){need(applied&&action==Action.CLAIM);return claimed;}
+        boolean applied(){return applied;}
+    }
+}

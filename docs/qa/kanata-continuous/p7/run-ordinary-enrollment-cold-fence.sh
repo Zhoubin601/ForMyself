@@ -1034,6 +1034,27 @@ for scenario in "${fresh_scenarios[@]}"; do
                 fi
                 previous_pid="$reply_dispatch_pid";group_db="$reply_dispatch_db";reply_dispatch_refs="$obs_reply_dispatch_refs";reply_dispatch_digest="$obs_reply_dispatch_digest"
             done
+            deferred_refs=none;deferred_digest=none
+            for deferred_phase in seed claim read; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/deferred-foundation-$deferred_phase.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryDeferredReplyTest run_case ordinaryNativeDeferredReplyFoundation "$log" -e p7PriorFixturePid "$previous_pid" -e p7DeferredBeforeDb "$group_db" -e p7DeferredPhase "$deferred_phase" -e p7DeferredRefs "$deferred_refs" -e p7DeferredDigest "$deferred_digest"
+                deferred_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDeferredPid=\([0-9]*\)$/\1/p' "$log")"
+                deferred_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDeferredDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                obs_deferred_refs="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDeferredRefs=\([a-z0-9,-]*\)$/\1/p' "$log")"
+                obs_deferred_digest="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDeferredDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+                [[ "$deferred_pid" =~ ^[1-9][0-9]*$ && "$deferred_pid" != "$previous_pid" && "$deferred_db" =~ ^[0-9a-f]{64}$ && "$obs_deferred_refs" =~ ^([0-9a-f-]{36},){3}deferred-[0-9a-f-]{36},([0-9a-f-]{36},){2}deferred-[0-9a-f-]{36}$ && "$obs_deferred_digest" =~ ^[0-9a-f]{64}$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryDeferredPhase=$deferred_phase" "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryDeferredExact=true' "$log"
+                if [[ "$deferred_phase" == read ]]; then
+                    [[ "$deferred_db" == "$group_db" && "$obs_deferred_refs" == "$deferred_refs" && "$obs_deferred_digest" == "$deferred_digest" ]]
+                else
+                    [[ "$deferred_db" != "$group_db" ]]
+                    if [[ "$deferred_phase" == claim ]]; then [[ "$obs_deferred_refs" == "$deferred_refs" ]]; fi
+                fi
+                previous_pid="$deferred_pid";group_db="$deferred_db";deferred_refs="$obs_deferred_refs";deferred_digest="$obs_deferred_digest"
+            done
             activity_usage=none;activity_preserved=none
             for activity_channel in private group; do
             activity_public=none;activity_member=none;activity_hidden=none;activity_scene=none;activity_message=none;activity_conversation=none;activity_unchanged=none

@@ -256,3 +256,8 @@
 
 - f9ec104 全顺序 Node 1033/1033、组件 820/820（72 文件）通过。4675a4a 普通 Android [51836821511](https://github.com/Zhoubin601/ForMyself/actions/runs/51836821511) 六链已齐全 6/6；acb9 [51838905169](https://github.com/Zhoubin601/ForMyself/actions/runs/51838905169) 5/6、legacy 等待。4675a4a 的 Quality Web 两条旧源断言与 2c12b21 一致，当前已明确定向复验，正式新 CI 仍待。保持硬件和生产授权边界。
 - 私聊与群聊新增 exact `verifyFullReplyDispatch` / `verifyGroupReplyDispatch`。原生每次真正发送之前（包括截断等物理重试）必须独立读取同 scope 的实际 pending SQLite 行，重做完整私聊/群聊上下文并核对原生 plan、完整提示、角色、源 revision、授权、指纹及群限额/已完成前缀；一条 attempt 仅一次 dispatch 证明。失败拒绝发送且结算失败零测量用量；已发终态发生后撤权仍只可精确结算原 pending 账目，不能新增或读取新的上下文/写回复。私聊新增仅 terminal、持有同一 native private plan 对象且已有行精确匹配的封闭写类型，旧 plan 不允许其他绕行。原生 commit 仍有原上下文重核，不把 terminal receipt 当写授权。实际离线详细 transport 主机测试撤权、截断第二请求撤权、伪造回执、群第二角色撤权与未审批成功拒绝。独立签名 Android SQLite warm/cold 新专项真实准备私聊/群聊后 pending，第二个独立认证的隔离测试 worker 改源消息/群限额，原 worker dispatch=false，原 pending 精确失败终态、零供应商计量、无 assistant 写入，下一进程核对同 DB HEAD、源、用量与摘要；不调用真实 provider。旧群中断专项仅首个 attempt 补一次正向认证，第二 pending 仍不重放。主机定向 41/41、组件 42/42、Java21 命令及闭合类型替身13/13、9 Java 语法与 Bash、typecheck/Vite/ESLint 0 错误；实际 Android 编译/执行仍待 CI。P7 正式 NO-GO 不变。
+
+### 12-26 原生延迟回复持久任务与认领生命周期基础
+
+- 868024d 全顺序主机 Node 1036/1036、组件 820/820（72 文件）均通过；签名 Android 增量实际编译执行仍待 CI。
+- 延迟消息来源与 pending 任务使用既有冻结 SQL catalog，在同一 native scoped 事务持久化。原生自行生成 source/task ID、时钟与期限，仅签名普通隔离测试入口，尚无 renderer 注册或后台调度权限。认领须校验当前世界/对话、本次最新用户源消息/版本，due 前不认领、撤销或失效源取消；超期 lease 失败，旧 attempt 和 lease 不能终结新版任务。成功结算须实际已提交同世界对话、同源版本及 turn 的 assistant 行；拒绝预测 ID。三个独立 Android 进程专项检查 source/task/cancel、到期认领及重复拒绝、伪造成功拒绝且 DB 不变、原任务失败结算、同 DB HEAD 与冷读；尚待实际 CI。主机实际 SQLite repository 18/18（包含精确 SQL SHA、lease/attempt、重领），Java 21 typed synthetic transaction 3/3 和 6 Java 语法/Bash 通过。尚未实现产品 UI、实际延迟发送调度或后台运行；P7 NO-GO 不变。

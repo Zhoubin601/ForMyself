@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
+import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { deferredReplyQueries, deferredReplyWrites } from '../src/features/chat/storage/sqlite/kanataDeferredReplySql.js'
+import { taskReadQueries } from '../src/features/chat/storage/sqlite/kanataTaskRead.js'
 import { migrateKanataSchema } from '../src/features/chat/storage/sqlite/kanataSchemaMigrator.js'
 import { kanataSchemaAdapter } from '../src/features/chat/storage/sqlite/kanataSchemaAdapter.js'
 import { createKanataMessageRepository } from '../src/features/chat/storage/sqlite/kanataMessageRepository.js'
@@ -383,6 +387,38 @@ test('M2 scoped deferred reply recovers due work and refuses a stale or cancelle
   assert.equal(await deferred.claim(scope, 1800), null)
   assert.deepEqual({ ...db.prepare('SELECT state,error_code FROM background_tasks WHERE id=?').get(task.id) },
     { state: 'cancelled', error_code: 'SOURCE_REVISED' })
+})
+
+test('native deferred lifecycle uses exact catalog IDs and SQLite attempt/lease identity changes after reclaim',async t=>{
+  const {fixture,scope,deferred,db}=await setup(t)
+  const java=readFileSync(new URL('../android/app/src/main/java/com/yubin/formyself/KanataP7NativeTurnWrite.java',import.meta.url),'utf8')
+  const exact={DEFERRED_ABANDON:deferredReplyWrites.abandon,DEFERRED_EXPIRE_LEASE:deferredReplyWrites.expireLease,
+    DEFERRED_CLAIM:deferredReplyWrites.claim,DEFERRED_FINISH:deferredReplyWrites.finish,DEFERRED_HEADER:taskReadQueries[0],
+    DEFERRED_LINK:taskReadQueries.find(sql=>sql.includes('FROM task_sources')&&sql.includes('message_id>? ORDER BY message_id LIMIT ?'))}
+  for(const [name,sql] of Object.entries(exact)){
+    const match=new RegExp(name+'\\("([0-9a-f]{64})", (true|false), ([0-9]+)\\)').exec(java)
+    assert.ok(match,name);assert.equal(match[1],createHash('sha256').update(sql).digest('hex'))
+    assert.equal(Number(match[3]),(sql.match(/\?/g)||[]).length)
+  }
+  const source=fixture.messages[0],task={id:'deferred-native-lease',sourceId:source.id,sourceRevision:source.revision,notBefore:4000,expiresAt:200000,activityDelay:false}
+  const args=[scope.worldId,scope.conversationId]
+  await deferred.schedule(scope,task,false)
+  const pending=db.prepare(deferredReplyQueries.pending).get(...args)
+  assert.equal(pending.id,task.id);assert.equal(pending.not_before,4000)
+  const header=()=>db.prepare(exact.DEFERRED_HEADER).get(scope.worldId,task.id)
+  const link=db.prepare(exact.DEFERRED_LINK).all(scope.worldId,task.id,'',2)
+  assert.equal(link.length,1);assert.equal(link[0].id,source.id);assert.equal(link[0].revision,source.revision)
+  assert.equal(Number(db.prepare(exact.DEFERRED_CLAIM).run(124000,...args,task.id).changes),1)
+  const one=header();assert.equal(one.attempt,1);assert.equal(one.lease_until,124000);assert.equal(one.state,'running')
+  assert.equal(Number(db.prepare(exact.DEFERRED_CLAIM).run(124001,...args,task.id).changes),0)
+  assert.equal(Number(db.prepare(exact.DEFERRED_EXPIRE_LEASE).run(...args,124000).changes),1)
+  assert.equal(header().state,'failed');assert.equal(header().lease_until,0)
+  await deferred.schedule(scope,{...task,id:'unused',notBefore:124001},true)
+  assert.equal(Number(db.prepare(exact.DEFERRED_CLAIM).run(244001,...args,task.id).changes),1)
+  const two=header();assert.equal(two.attempt,2);assert.equal(two.lease_until,244001)
+  assert.notEqual(two.attempt,one.attempt);assert.notEqual(two.lease_until,one.lease_until)
+  assert.equal(Number(db.prepare(exact.DEFERRED_FINISH).run('failed','DEFERRED_REPLY_FAILED',...args,task.id).changes),1)
+  assert.equal(header().state,'failed');assert.equal(header().lease_until,0)
 })
 
 test('G2 display text previews are explicit and raw chunks preserve Unicode, NUL and exact names without DTO gather',async t=>{

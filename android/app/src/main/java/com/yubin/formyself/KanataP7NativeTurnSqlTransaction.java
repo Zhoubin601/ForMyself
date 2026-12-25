@@ -71,7 +71,9 @@ final class KanataP7NativeTurnSqlTransaction {
                     case WORLD -> new String[]{"id", "identity_id", "archived"};
                     case WORLD_IDENTITY -> new String[]{"world_id", "id", "display_name"};
                     case PRIOR -> new String[]{"id", "state"};
-                    case PENDING -> new String[]{"id", "deferred_message_id", "deferred_revision"};
+                    case PENDING -> new String[]{"id", "deferred_message_id", "deferred_revision", "not_before", "deferred_expires_at"};
+                    case DEFERRED_HEADER -> new String[]{"world_id","id","kind","state","source_revision","attempt","not_before","lease_until","conversation_id","idempotency_key","has_reply","source_count"};
+                    case DEFERRED_LINK -> new String[]{"id","revision"};
                     default -> throw new IllegalStateException("STATEMENT_DENIED");
                 };
                 try (Cursor row = database.rawQuery(item.getString("sql"), args)) {
