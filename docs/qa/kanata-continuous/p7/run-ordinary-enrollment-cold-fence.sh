@@ -596,21 +596,24 @@ for scenario in "${fresh_scenarios[@]}"; do
                 if [[ "$partial_cold" == true ]]; then [[ "$partial_db" == "$group_db" ]]; fi
                 group_db="$partial_db"; previous_pid="$partial_pid"
             done
+            for card_large in false true; do
             card_id=none; card_version=none
             for card_cold in false true; do
                 adb shell am force-stop "$app.test"
                 adb shell am force-stop "$app"
-                log="$results/card-import-$card_cold.txt"
-                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeCardImportCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7CardBeforeDb "$group_db" -e p7CardCold "$card_cold" -e p7CardId "$card_id" -e p7CardVersion "$card_version"
+                log="$results/card-import-$card_large-$card_cold.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeCardImportCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7CardBeforeDb "$group_db" -e p7CardCold "$card_cold" -e p7CardLarge "$card_large" -e p7CardId "$card_id" -e p7CardVersion "$card_version"
                 card_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryCardPid=\([0-9]*\)$/\1/p' "$log")"
                 card_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryCardDb=\([0-9a-f]*\)$/\1/p' "$log")"
                 obs_card="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryCardId=\([A-Za-z0-9-]*\)$/\1/p' "$log")"
                 obs_version="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryCardVersion=\([A-Za-z0-9-]*\)$/\1/p' "$log")"
                 [[ "$card_pid" =~ ^[1-9][0-9]*$ && "$card_pid" != "$previous_pid" && "$card_db" =~ ^[0-9a-f]{64}$ && "$obs_card" != none && -n "$obs_card" && "$obs_version" != none && -n "$obs_version" ]]
                 grep -Fxq "INSTRUMENTATION_STATUS: ordinaryCardCold=$card_cold" "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryCardLarge=$card_large" "$log"
                 grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryCardExactSource=true' "$log"
                 if [[ "$card_cold" == true ]]; then [[ "$card_db" == "$group_db" && "$obs_card" == "$card_id" && "$obs_version" == "$card_version" ]]; fi
                 card_id="$obs_card";card_version="$obs_version";group_db="$card_db";previous_pid="$card_pid"
+            done
             done
             echo "P7 fresh native directory creation and independent cold reopen verified"
             exit 0

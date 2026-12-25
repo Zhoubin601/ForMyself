@@ -1607,6 +1607,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
         assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
         boolean cold="true".equals(args.getString("p7CardCold"));
+        boolean large="true".equals(args.getString("p7CardLarge"));
         var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
         assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
         var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
@@ -1615,7 +1616,10 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 .put("data",new JSONObject().put("name","合成角色卡专项").put("description","合成描述")
                         .put("personality","沉稳").put("mes_example","").put("first_mes","测试问候")
                         .put("extensions",new JSONObject().put("vendor.unknown",new JSONObject().put("keep","扩展"))));
+        if(large)source.getJSONObject("data").getJSONObject("extensions").getJSONObject("vendor.unknown")
+                .put("blob","x".repeat(220000));
         byte[] bytes=source.toString().getBytes(StandardCharsets.UTF_8);
+        if(large)assertTrue(bytes.length>220000&&bytes.length<256*1024);
         var request=new KanataP7NativeCardImportRehearsal.Request(bytes,"synthetic-card.json","application/json");
         String encoded=android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP);
         String digest=KanataDurableTxControl.sha256Hex(encoded.getBytes(StandardCharsets.US_ASCII));
@@ -1639,6 +1643,8 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                     assertTrue(rows.moveToFirst());assertEquals(versionId,rows.getString(0));assertEquals(versionId,rows.getString(1));
                     assertEquals(1L,rows.getLong(2));assertEquals(encoded,rows.getString(3));
                     assertEquals("扩展",new JSONObject(rows.getString(4)).getJSONObject("data").getJSONObject("extensions").getJSONObject("vendor.unknown").getString("keep"));
+                    if(large)assertEquals("x".repeat(220000),new JSONObject(rows.getString(4)).getJSONObject("data")
+                            .getJSONObject("extensions").getJSONObject("vendor.unknown").getString("blob"));
                     assertFalse(rows.moveToNext());
                 }
                 try(var rows=db.rawQuery("SELECT id FROM character_cards WHERE current_version_id=?",new Object[]{versionId})){
@@ -1646,13 +1652,22 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 }
                 guard.check();return true;
             });
+            if(!cold){
+                String prior=KanataDurableTxControl.sha256FileHex(file);
+                try{
+                    session.importCardRehearsal(new KanataP7NativeCardImportRehearsal.Request(
+                            "{".getBytes(StandardCharsets.UTF_8),"invalid.json","application/json"));
+                    fail("Malformed card must not be committed");
+                }catch(IllegalStateException expected){assertEquals("P7_CARD_IMPORT_NATIVE_REFUSED",expected.getMessage());}
+                assertEquals(prior,KanataDurableTxControl.sha256FileHex(file));
+            }
         }finally{java.util.Arrays.fill(password,'\0');}
         String after=KanataDurableTxControl.sha256FileHex(file);
         if(cold)assertEquals(hash,after);else assertNotEquals(hash,after);
         assertEquals(before.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
         var result=new android.os.Bundle();result.putString("ordinaryCardPid",String.valueOf(Process.myPid()));
         result.putString("ordinaryCardDb",after);result.putString("ordinaryCardId",card);result.putString("ordinaryCardVersion",version);
-        result.putString("ordinaryCardCold",String.valueOf(cold));result.putString("ordinaryCardExactSource","true");instr.sendStatus(0,result);
+        result.putString("ordinaryCardCold",String.valueOf(cold));result.putString("ordinaryCardLarge",String.valueOf(large));result.putString("ordinaryCardExactSource","true");instr.sendStatus(0,result);
     }
 
     @Test public void ordinaryRepeatGroupProviderAndCold()throws Exception{

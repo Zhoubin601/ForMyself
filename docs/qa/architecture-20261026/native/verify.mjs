@@ -506,8 +506,10 @@ try {
   await evaluate(page,"stores.get('settings').switchView('chat');return true;")
   await verifyProtectedIdentity(page)
   await waitState(page,"return stores.get('protectedAccess').status.chat==='ready'")
-  await page.locator('.chat-composer textarea, .kanata-manager, .kanata-chat').first().waitFor({ state: 'visible' })
+  const postRotationEntry = await waitChatEntry(page, 'after-password-rotation-cold')
   if (kanataExpectedData) {
+    if (postRotationEntry !== 'world') throw Error('Expected initialized Kanata after password rotation')
+    await waitState(page,"const k=stores.get('kanata');return Boolean(k?.isDataLoaded&&!k.hasPendingSave&&!k.saveError)")
     const identityCheck = await evaluate(page, `
       const verifyIdentity = ${verifyKanataPreservedData.toString()};
       return {
@@ -515,12 +517,40 @@ try {
         isDataLoaded: Boolean(stores.get('kanata')?.isDataLoaded),
         identity: verifyIdentity(stores.get('kanata')?.snapshot, ${JSON.stringify(kanataExpectedData)})
       };`)
+    // Persist identity evidence before attempting the native touch. A missing
+    // message is a storage failure, not a UI timeout, and must never be retried.
+    results.kanataDataIdentityCheck = identityCheck.identity
+    results.kanataPostRotationStore = { ready: identityCheck.ready, isDataLoaded: identityCheck.isDataLoaded }
+    await checkpoint('Post-rotation snapshot observed')
+    if (!identityCheck.ready || !identityCheck.isDataLoaded || !identityCheck.identity.ok)
+      throw Error('Post-rotation persisted Kanata identity mismatch')
+    const button = page.locator('.kanata-conversation-list').getByRole('button',{name:kanataExpectedData.conversationTitle,exact:true})
+    await button.waitFor({state:'visible'})
+    await button.scrollIntoViewIfNeeded()
+    // Wait for layout to settle before mapping a coordinate to real Android
+    // touch. No synthetic DOM click or action retry is allowed.
+    await bounded(page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))), 'Post-rotation chat layout',10000)
+    const hit = await button.evaluate(el=>{
+      const b=el.getBoundingClientRect(), target=document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)
+      return {hit:target===el||el.contains(target),tag:target?.tagName||null}
+    })
+    results.kanataPostRotationTouch = hit
+    if(!hit.hit)throw Error('Post-rotation conversation touch target obstructed')
     await tapButton(page, kanataExpectedData.conversationTitle, page.locator('.kanata-conversation-list'))
+    await page.locator('.kanata-chat').waitFor({state:'visible'})
+    results.kanataPostRotationView = await page.evaluate(expected=>{
+      const chat=document.querySelector('.kanata-chat')
+      const ids=Array.from(chat?.querySelectorAll('[data-message-id]')||[]).map(el=>el.dataset.messageId)
+      return {conversationOpen:Boolean(chat),expectedTitle:chat?.querySelector('h3')?.textContent?.trim()===expected.conversationTitle,
+        userRendered:ids.includes(expected.userMessageId),assistantRendered:ids.includes(expected.assistantMessageId),renderedCount:ids.length}
+    },{conversationTitle:kanataExpectedData.conversationTitle,userMessageId:kanataExpectedData.userMessageId,assistantMessageId:kanataExpectedData.assistantMessageId})
+    await checkpoint('Post-rotation native conversation opened')
     await page.locator(`.kanata-chat-timeline [data-message-id="${kanataExpectedData.userMessageId}"] .kanata-text`, { hasText: kanataExpectedData.userMessageContent }).waitFor({ state: 'visible' })
     await page.locator(`.kanata-chat-timeline [data-message-id="${kanataExpectedData.assistantMessageId}"] .kanata-text`, { hasText: kanataExpectedData.assistantMessageContent }).waitFor({ state: 'visible' })
     results.kanataDataIdentityCheck = identityCheck.identity
     results.passwordChangeColdStartPreservesChat = Boolean(identityCheck.ready && identityCheck.isDataLoaded && identityCheck.identity.ok)
   } else {
+    if (postRotationEntry !== 'legacy') throw Error('Expected legacy chat after password rotation')
     results.passwordChangeColdStartPreservesChat = await evaluate(page, `
       return !stores.get('kanata') && (stores.get('chat')?.messages || []).some(m=>m.role==='user'&&m.content==='合成原生测试消息');
     `)
