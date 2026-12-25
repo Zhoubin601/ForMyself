@@ -355,11 +355,11 @@ it('native usage UI shows combined recorded scopes only when local ledger is ver
 
 describe('native role reminder ceremony',()=>{
   const moduleId='weight',ticket='12345678-1234-4234-8234-123456789abc'
-  it('shows a fixed offline model choice only after pending and terminal usage; an unselected module does not call the provider',async()=>{
+  it.each(['REHEARSAL_READY','REHEARSAL_FRESH_RESTORED_READY','REHEARSAL_FRESH_ROTATED_READY','REHEARSAL_REPEAT_RESTORED_READY'] .concat('REHEARSAL_FRESH_READY'))('route %s: fixed offline choice only after pending and terminal usage; unselected never calls provider',async(state)=>{
     const {ROLE_REMINDER_TEMPLATES}=await import('../src/services/kanataRoleReminderTemplates.js')
     const messages=[{role:'system',content:'根据角色语言风格选择最合适的普通提醒。仅输出一个选项数字 1、2 或 3，不生成额外文案。'},
       {role:'user',content:JSON.stringify({style:'合成角色',choices:ROLE_REMINDER_TEMPLATES.weight.map((text,i)=>({number:i+1,text}))})}]
-    mocked.chat.probe.mockResolvedValue({state:'REHEARSAL_FRESH_READY'})
+    mocked.chat.probe.mockResolvedValue({state})
     const attempts=[]
     mocked.chat.execute.mockImplementation(async({command})=>{
       if(command.type==='listWorlds')return {state:'OK',data:{entries:[]}}
@@ -395,13 +395,14 @@ describe('native role reminder ceremony',()=>{
       expect(view.find(button('life-reminder-result')).exists()).toBe(false)
     }finally{view.unmount()}
   })
-  it('does not offer the rehearsal writer on migrated or recovered routes',async()=>{
-    mocked.chat.probe.mockResolvedValue({state:'REHEARSAL_FRESH_RESTORED_READY'})
+  it('does not offer the rehearsal writer on blocked routes',async()=>{
+    mocked.chat.probe.mockResolvedValue({state:'BLOCKED'})
     mocked.chat.execute.mockResolvedValue({state:'OK',data:{entries:[]}})
     const view=mount(NativeView)
     try{
-      await flushPromises();await view.get(button('chat-unlock')).trigger('click');await flushPromises()
+      await flushPromises()
       expect(view.find(button('life-reminder')).exists()).toBe(false)
+      expect(calls('prepareLifeReminder')).toHaveLength(0)
     }finally{view.unmount()}
   })
 })
@@ -484,15 +485,16 @@ describe('explicit foreground native weight insight',()=>{
       expect(calls('recordWeightInsightAttempt')).toHaveLength(1)
     }finally{view.unmount()}
   })
-  it('does not expose weight source action in migrated or restored routes',async()=>{
-    for(const state of ['REHEARSAL_READY','REHEARSAL_FRESH_RESTORED_READY']){
+  it('allows explicit weight source action in authenticated migrated or restored routes',async()=>{
+    for(const state of ['REHEARSAL_READY','REHEARSAL_FRESH_RESTORED_READY','REHEARSAL_FRESH_ROTATED_READY','REHEARSAL_REPEAT_RESTORED_READY']){
       mocked.chat.probe.mockResolvedValue({state})
       mocked.chat.execute.mockResolvedValue(ok({entries:[]}))
       const view=mount(NativeView)
       try{
         await flushPromises();await view.get(button('chat-unlock')).trigger('click');await flushPromises()
         await view.get(button('life-module')+'[data-id='+'weight'+']').trigger('click')
-        expect(view.find(button('weight-insight')).exists()).toBe(false)
+        expect(view.find(button('weight-insight')).exists()).toBe(true)
+        expect(calls('prepareWeightInsight')).toHaveLength(0)
       }finally{view.unmount()}
     }
   })
@@ -684,8 +686,8 @@ describe('explicit home/report aggregate native role analysis',()=>{
 })
 
 describe('native explicit role-control form',()=>{
-  it('chooses a role via verified directory, saves grant with exact inspected revisions, then clears state on lock',async()=>{
-    mocked.chat.probe.mockResolvedValue({state:'REHEARSAL_FRESH_READY'})
+  it.each(['REHEARSAL_READY','REHEARSAL_FRESH_RESTORED_READY','REHEARSAL_FRESH_ROTATED_READY','REHEARSAL_REPEAT_RESTORED_READY'].concat('REHEARSAL_FRESH_READY'))('route %s: exact inspected revisions for explicit role and grant, clears on lock',async(state)=>{
+    mocked.chat.probe.mockResolvedValue({state})
     const ok=data=>({state:'OK',data})
     const initial={moduleId:'mood',source:'none',bindingRevision:0,status:'unselected'}
     const role={worldId:'w',instanceId:'actor-1',name:'合成角色'}

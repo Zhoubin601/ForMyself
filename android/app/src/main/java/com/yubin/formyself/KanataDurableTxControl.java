@@ -2242,7 +2242,7 @@ public final class KanataDurableTxControl {
         if (candidate == null || !KanataP7PersistedAuthProbe.verifyValue(verifier, password))
             throw new IOException("P7_LEGACY_MIGRATION_AUTH_REFUSED");
         return runMigratedConversationAuthorized(context, lock, sqliteEpoch, writerEpoch, candidate, verifier,
-                kek, current, activate, read, turn, null, null, null, null, null);
+                kek, current, activate, read, turn, null, null, null, null, null, null);
     }
 
     // Only native credential-verified callers above or a worker-owned admitted session
@@ -2253,14 +2253,15 @@ public final class KanataDurableTxControl {
             KanataP7NativeChatCommand.Request read, KanataP7NativeTurnWrite.Turn turn,
             RotatedConversationSession.BackupRead exporter, KanataP7NativePrivateReply.Plan replyPlan,
             RotatedConversationSession.FullReplyWrite fullWriter, Context assets,
-            KanataP7NativeReplyContextRehearsal.GroupRoleWrite role) throws Exception {
+            KanataP7NativeReplyContextRehearsal.GroupRoleWrite role, KanataP7NativeRoleReminder.ScopedWrite life) throws Exception {
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
                 || (fullWriter != null && replyPlan == null)
-                || (read == null ? 0 : 1) + (turn == null ? 0 : 1) + (exporter == null ? 0 : 1) + (replyPlan == null ? 0 : 1) + (role == null ? 0 : 1) != 1
+                || (read == null ? 0 : 1) + (turn == null ? 0 : 1) + (exporter == null ? 0 : 1) + (replyPlan == null ? 0 : 1) + (role == null ? 0 : 1) + (life == null ? 0 : 1) != 1
                 || (activate && (read == null || read.kind() != KanataP7NativeChatCommand.Kind.READ_CONVERSATION))
                 || candidate == null)
             throw new IOException("P7_LEGACY_MIGRATION_AUTH_REFUSED");
-        if (role != null) KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, assets);
+        if (role != null || life != null) KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, assets);
+        if (life != null && !life.current().getAsBoolean()) throw new IOException("P7_ROLE_LIFECYCLE_REVOKED");
         if (turn != null) KanataP7NativeTurnWrite.validate(turn);
         File root = defaultControlRoot(context).getCanonicalFile();
         if (lstatMode(new File(root, MIGRATED_ROTATION_INTENT)) != 0)
@@ -2331,7 +2332,7 @@ public final class KanataDurableTxControl {
         try {
             dek = KanataKeyEnvelope.unwrap(kek, KanataKeyEnvelope.readHeader(new android.util.AtomicFile(envFile)));
             raw = KanataKeyEnvelope.rawSqlCipherKey(dek);
-            boolean writing = role != null || replyPlan != null || turn != null || KanataP7NativeChatCommand.isWriting(read);
+            boolean writing = life != null || role != null || replyPlan != null || turn != null || KanataP7NativeChatCommand.isWriting(read);
             int flags = (writing ? net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READWRITE
                     : net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY)
                     | net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
@@ -2344,6 +2345,7 @@ public final class KanataDurableTxControl {
                 KanataP7NativeTurnWrite.Guard guard = () -> {
                     requireMigrationFence(context, root, lock, sqliteEpoch, writerEpoch, verifier, current);
                     if (Thread.currentThread() != worker || !db.isOpen()
+                            || (life != null && !life.current().getAsBoolean())
                             || !activeDigest.equals(sha256Hex(readBoundedFile(marker, 4096)))
                             || !headDigest.equals(sha256Hex(readBoundedFile(new File(root, HEAD_FILE_NAME), MAX_CONTROL_FILE_BYTES)))
                             || !installDigest.equals(sha256Hex(readBoundedFile(new File(root, INSTALLATION_FILE_NAME), MAX_CONTROL_FILE_BYTES)))
@@ -2373,7 +2375,8 @@ public final class KanataDurableTxControl {
                     db.beginTransactionNonExclusive();
                     try {
                         var tx = KanataP7NativeTurnSqlTransaction.bind(db, catalog);
-                        if (role != null) result = role.attempt() != null ?
+                        if (life != null) result = recordLifeCallPinned(context,db,catalog,guard,life);
+                        else if (role != null) result = role.attempt() != null ?
                                 KanataP7NativeReplyContextRehearsal.recordGroupRoleUsagePinned(context,assets,db,catalog,guard,role) :
                                 KanataP7NativeReplyContextRehearsal.commitGroupRolePinned(context,assets,db,catalog,guard,role);
                         else if (fullWriter != null) {
@@ -2396,6 +2399,7 @@ public final class KanataDurableTxControl {
                 || verifyLegacyMigrationActiveLocked(context, root, install, head, keys) != version)
             throw new IOException("P7_LEGACY_MIGRATION_POST_OPERATION");
         candidate.recheck(context, lock, current);
+        if (life != null && !life.current().getAsBoolean()) throw new IOException("P7_ROLE_LIFECYCLE_REVOKED");
         return result;
     }
 
@@ -2410,6 +2414,23 @@ public final class KanataDurableTxControl {
         Object commitFullReplyRehearsal(KanataP7NativePrivateReply.Plan plan, RotatedConversationSession.FullReplyWrite writer) throws Exception;
         Object writeFullReplyUsageRehearsal(KanataP7NativePrivateReply.Plan plan, RotatedConversationSession.FullReplyWrite writer) throws Exception;
         Object executeGroupRoleRehearsal(Context assets, KanataP7NativeReplyContextRehearsal.GroupRoleWrite role) throws Exception;
+        void recordLifeCallRehearsal(Context assets, KanataP7NativeRoleReminder.ScopedWrite life) throws Exception;
+    }
+
+    private static Object recordLifeCallPinned(Context context,
+            net.zetetic.database.sqlcipher.SQLiteDatabase db, JSONObject catalog, KanataP7NativeTurnWrite.Guard guard,
+            KanataP7NativeRoleReminder.ScopedWrite life) throws Exception {
+        if (!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL || context == null
+                || !"com.yubin.formyself".equals(context.getPackageName()) || life == null
+                || db.isReadOnly() || !db.inTransaction()) throw new IOException("P7_ROLE_LIFECYCLE_REFUSED");
+        KanataP7NativeTurnWrite.Guard lifeGuard = () -> {
+            guard.check();
+            if (!life.current().getAsBoolean()) throw new IOException("P7_ROLE_LIFECYCLE_REVOKED");
+        };
+        lifeGuard.check();
+        life.record(context, db, catalog, lifeGuard);
+        lifeGuard.check();
+        return Boolean.TRUE;
     }
 
     private static RotatedConversationSession.BackupRead pinBackup(String actualHead, File file,
@@ -2520,6 +2541,20 @@ public final class KanataDurableTxControl {
                                      RotatedConversationSession.BackupRead exporter, KanataP7NativePrivateReply.Plan replyPlan,
                                      RotatedConversationSession.FullReplyWrite fullWriter, Context assets,
                                      KanataP7NativeReplyContextRehearsal.GroupRoleWrite role) throws Exception {
+            return executePinned(read,turn,exporter,replyPlan,fullWriter,assets,role,null);
+        }
+
+        @Override public void recordLifeCallRehearsal(Context assets,KanataP7NativeRoleReminder.ScopedWrite life)throws Exception{
+            KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+            if(life==null||!life.current().getAsBoolean()||privateReplyPlan!=null)throw new IOException("P7_ROLE_LIFECYCLE_REFUSED");
+            if(!Boolean.TRUE.equals(executePinned(null,null,null,null,null,assets,null,life)))
+                throw new IOException("P7_ROLE_LIFECYCLE_REFUSED");
+        }
+
+        private Object executePinned(KanataP7NativeChatCommand.Request read, KanataP7NativeTurnWrite.Turn turn,
+                                     RotatedConversationSession.BackupRead exporter, KanataP7NativePrivateReply.Plan replyPlan,
+                                     RotatedConversationSession.FullReplyWrite fullWriter, Context assets,
+                                     KanataP7NativeReplyContextRehearsal.GroupRoleWrite role, KanataP7NativeRoleReminder.ScopedWrite life) throws Exception {
             if (closed || Thread.currentThread() != worker) throw new IOException("P7_MIGRATED_SESSION_REVOKED");
             try (var lock = acquireExistingControlLock(root)) {
                 if (!activeLock.compareAndSet(null, lock)) throw new IOException("P7_MIGRATED_SESSION_REENTRANT");
@@ -2533,7 +2568,7 @@ public final class KanataDurableTxControl {
                             || !activeDigest.equals(sha256Hex(readBoundedFile(new File(root, LEGACY_MIGRATION_ACTIVE), 4096))))
                         throw new IOException("P7_MIGRATED_SESSION_REVOKED");
                     return runMigratedConversationAuthorized(context, lock, sqliteEpoch, writerEpoch, candidate,
-                            verifier, kek, current, false, read, turn, exporter, replyPlan, fullWriter, assets, role);
+                            verifier, kek, current, false, read, turn, exporter, replyPlan, fullWriter, assets, role,life);
                 } finally { activeLock.set(null); }
             } catch (Exception | LinkageError refused) {
                 close(); throw refused;
@@ -3526,8 +3561,22 @@ public final class KanataDurableTxControl {
                                      BackupRead exporter, KanataP7NativePrivateReply.Plan replyPlan,
                                      FullReplyWrite fullWriter, Context assets,
                                      KanataP7NativeReplyContextRehearsal.GroupRoleWrite role) throws Exception {
+            return executePinned(read,turn,exporter,replyPlan,fullWriter,assets,role,null);
+        }
+
+        @Override public void recordLifeCallRehearsal(Context assets,KanataP7NativeRoleReminder.ScopedWrite life)throws Exception{
+            KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+            if(life==null||!life.current().getAsBoolean()||privateReplyPlan!=null)throw new IOException("P7_ROLE_LIFECYCLE_REFUSED");
+            if(!Boolean.TRUE.equals(executePinned(null,null,null,null,null,assets,null,life)))
+                throw new IOException("P7_ROLE_LIFECYCLE_REFUSED");
+        }
+
+        private Object executePinned(KanataP7NativeChatCommand.Request read, KanataP7NativeTurnWrite.Turn turn,
+                                     BackupRead exporter, KanataP7NativePrivateReply.Plan replyPlan,
+                                     FullReplyWrite fullWriter, Context assets,
+                                     KanataP7NativeReplyContextRehearsal.GroupRoleWrite role, KanataP7NativeRoleReminder.ScopedWrite life) throws Exception {
             if (closed || Thread.currentThread() != worker || (fullWriter != null && replyPlan == null)
-                    || (read == null ? 0 : 1) + (turn == null ? 0 : 1) + (exporter == null ? 0 : 1) + (replyPlan == null ? 0 : 1) + (role == null ? 0 : 1) != 1)
+                    || (read == null ? 0 : 1) + (turn == null ? 0 : 1) + (exporter == null ? 0 : 1) + (replyPlan == null ? 0 : 1) + (role == null ? 0 : 1) + (life == null ? 0 : 1) != 1)
                 throw new IOException("P7_ROTATED_SESSION_REVOKED");
             try (var lock = acquireExistingControlLock(root)) {
                 current(lock);
@@ -3561,7 +3610,7 @@ public final class KanataDurableTxControl {
                 File file = generationDbFile(root, reg.generationId), env = generationEnvelopeFile(root, reg.generationId);
                 var dbPin = P7CredentialFilePin.capture(file);
                 var envPin = P7CredentialFilePin.capture(env);
-                boolean writing = role != null || replyPlan != null || turn != null || KanataP7NativeChatCommand.isWriting(read);
+                boolean writing = life != null || role != null || replyPlan != null || turn != null || KanataP7NativeChatCommand.isWriting(read);
                 if (turn != null) KanataP7NativeTurnWrite.validate(turn);
                 int flags = (writing ? net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READWRITE
                         : net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY)
@@ -3574,7 +3623,7 @@ public final class KanataDurableTxControl {
                     verifyMigratedLiveDataset(db, reg.datasetIdentity, version);
                     KanataP7NativeTurnWrite.Guard guard = () -> {
                         current(lock);
-                        if (!db.isOpen() || !sameOrdinaryFileIdentity(dbPin, P7CredentialFilePin.capture(file))
+                        if (!db.isOpen() || (life != null && !life.current().getAsBoolean()) || !sameOrdinaryFileIdentity(dbPin, P7CredentialFilePin.capture(file))
                                 || !envPin.equals(P7CredentialFilePin.capture(env))
                                 || !reg.envelopeSha256Hex.equals(sha256FileHex(env))
                                 || !headBytes.equals(sha256Hex(readBoundedFile(new File(root, HEAD_FILE_NAME), MAX_CONTROL_FILE_BYTES)))
@@ -3612,7 +3661,8 @@ public final class KanataDurableTxControl {
                         db.beginTransactionNonExclusive();
                         try {
                             var tx = KanataP7NativeTurnSqlTransaction.bind(db, catalog);
-                            if (role != null) result = role.attempt() != null ?
+                            if (life != null) result = recordLifeCallPinned(context,db,catalog,guard,life);
+                            else if (role != null) result = role.attempt() != null ?
                                     KanataP7NativeReplyContextRehearsal.recordGroupRoleUsagePinned(context,assets,db,catalog,guard,role) :
                                     KanataP7NativeReplyContextRehearsal.commitGroupRolePinned(context,assets,db,catalog,guard,role);
                             else if (fullWriter != null) {
@@ -3630,6 +3680,7 @@ public final class KanataDurableTxControl {
                     }
                 }
                 current(lock);
+                if (life != null && !life.current().getAsBoolean()) throw new IOException("P7_ROLE_LIFECYCLE_REVOKED");
                 var after = probeLocked(context, root, keys, FaultInjector.NONE);
                 if (!activeReason().equals(after.reasonCode) || after.headRecord == null
                         || !headDigest.equals(after.headRecord.recordDigest)) throw new IOException("P7_ROTATED_SESSION_POST_OPERATION");
@@ -6139,15 +6190,27 @@ public final class KanataDurableTxControl {
         private Object executePinned(KanataP7NativeChatCommand.Request command,RotatedConversationSession.BackupRead exporter,
                 KanataP7NativePrivateReply.Plan plan,RotatedConversationSession.FullReplyWrite writer,Context assets,
                 KanataP7NativeReplyContextRehearsal.GroupRoleWrite role)throws Exception{
+            return executePinned(command,exporter,plan,writer,assets,role,null);
+        }
+
+        @Override public void recordLifeCallRehearsal(Context assets,KanataP7NativeRoleReminder.ScopedWrite life)throws Exception{
+            KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+            if(life==null||!life.current().getAsBoolean()||privateReplyPlan!=null)throw new IOException("P7_ROLE_LIFECYCLE_REFUSED");
+            if(!Boolean.TRUE.equals(executePinned(null,null,null,null,assets,null,life)))
+                throw new IOException("P7_ROLE_LIFECYCLE_REFUSED");
+        }
+        private Object executePinned(KanataP7NativeChatCommand.Request command,RotatedConversationSession.BackupRead exporter,
+                KanataP7NativePrivateReply.Plan plan,RotatedConversationSession.FullReplyWrite writer,Context assets,
+                KanataP7NativeReplyContextRehearsal.GroupRoleWrite role,KanataP7NativeRoleReminder.ScopedWrite life)throws Exception{
             if(Thread.currentThread()!=worker||closed||inOperation||
-                    (command==null?0:1)+(exporter==null?0:1)+(plan==null?0:1)+(role==null?0:1)!=1||(writer!=null&&plan==null))
+                    (command==null?0:1)+(exporter==null?0:1)+(plan==null?0:1)+(role==null?0:1)+(life==null?0:1)!=1||(writer!=null&&plan==null))
                 throw new IOException("P7_FRESH_RESTORE_SESSION_REVOKED");
             inOperation=true;
             File file=generationDbFile(root,reg.generationId);
             try(var lock=acquireExistingControlLock(root)){
                 fence(lock,file);requireFinalized();
                 int flags=net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
-                boolean writing=plan!=null||role!=null||KanataP7NativeChatCommand.isWriting(command);
+                boolean writing=life!=null||plan!=null||role!=null||KanataP7NativeChatCommand.isWriting(command);
                 Object result;
                 try(var db=net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(file.getPath(),raw,null,flags|
                         (writing?net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READWRITE:net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY),
@@ -6157,7 +6220,7 @@ public final class KanataDurableTxControl {
                     verifyMigratedLiveDataset(db,reg.datasetIdentity,1);
                     KanataP7NativeTurnWrite.Guard guard=()->{
                         fence(lock,file);
-                        if(!db.isOpen())throw new IOException("P7_FRESH_RESTORE_COMMAND_REVOKED");
+                        if(!db.isOpen()||(life!=null&&!life.current().getAsBoolean()))throw new IOException("P7_FRESH_RESTORE_COMMAND_REVOKED");
                     };
                     guard.check();
                     if(exporter!=null){
@@ -6176,7 +6239,8 @@ public final class KanataDurableTxControl {
                         db.beginTransactionNonExclusive();
                         try{
                             var tx=KanataP7NativeTurnSqlTransaction.bind(db,catalog);
-                            if(role!=null)result=role.attempt()!=null?
+                            if(life!=null)result=recordLifeCallPinned(context,db,catalog,guard,life);
+                            else if(role!=null)result=role.attempt()!=null?
                                     KanataP7NativeReplyContextRehearsal.recordGroupRoleUsagePinned(context,assets,db,catalog,guard,role):
                                     KanataP7NativeReplyContextRehearsal.commitGroupRolePinned(context,assets,db,catalog,guard,role);
                             else if(writer!=null){
@@ -6190,6 +6254,7 @@ public final class KanataDurableTxControl {
                     }
                 }
                 fence(lock,file);requireFinalized();
+                if(life!=null&&!life.current().getAsBoolean())throw new IOException("P7_ROLE_LIFECYCLE_REVOKED");
                 return result;
             }catch(Exception|LinkageError refused){close();throw refused;}
             finally{inOperation=false;}
@@ -7814,6 +7879,10 @@ public final class KanataDurableTxControl {
         }
         void recordRoleReminderRehearsal(KanataP7NativeRoleReminder.Write reminder)throws Exception{
             recordLifeCallRehearsal(reminder);
+        }
+        @Override public void recordLifeCallRehearsal(Context testAssets,KanataP7NativeRoleReminder.ScopedWrite life)throws Exception{
+            KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,testAssets);
+            recordLifeCallRehearsal(life);
         }
         void recordLifeCallRehearsal(KanataP7NativeRoleReminder.ScopedWrite reminder)throws Exception{
             if(reminder==null||!reminder.current().getAsBoolean()||privateReplyPlan!=null||!Boolean.TRUE.equals(executePinned(null,null,null,null,null,null,null,null,null,null,null,null,null,null,reminder)))

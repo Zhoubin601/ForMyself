@@ -403,11 +403,12 @@ run_fresh_rotated_ui_and_backup() {
         directory_wr="$obs_wr"; directory_cr="$obs_cr"; directory_message="$obs_message"; directory_db="$obs_db"; previous_pid="$directory_pid"
     done
     restored_group_world=none; restored_group_conv=none; restored_group_source=none; restored_group_r1=none; restored_group_r2=none
+    restored_life_actor=none restored_life_binding_rev=none restored_life_grant_rev=none restored_life_attempt=none restored_life_turn=none restored_life_digest=none
     for restored_group_cold in false true; do
         adb shell am force-stop "$app.test"
         adb shell am force-stop "$app"
         log="$results/publish-$scenario-repeat-group-$restored_group_cold.txt"
-        klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryRepeatGroupProviderAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7RepeatRestoreHead "$repeat_head" -e p7FreshRotationDirection "$rotation_direction" -e p7DirectoryPriorDb "$directory_db" -e p7RestoredGroupCold "$restored_group_cold" -e p7RestoredGroupWorld "$restored_group_world" -e p7RestoredGroupConversation "$restored_group_conv" -e p7RestoredGroupSource "$restored_group_source" -e p7RestoredGroupReply1 "$restored_group_r1" -e p7RestoredGroupReply2 "$restored_group_r2"
+        klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryRepeatGroupProviderAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7RepeatRestoreHead "$repeat_head" -e p7FreshRotationDirection "$rotation_direction" -e p7DirectoryPriorDb "$directory_db" -e p7RestoredGroupCold "$restored_group_cold" -e p7RestoredGroupWorld "$restored_group_world" -e p7RestoredGroupConversation "$restored_group_conv" -e p7RestoredGroupSource "$restored_group_source" -e p7RestoredGroupReply1 "$restored_group_r1" -e p7RestoredGroupReply2 "$restored_group_r2" -e p7RestoredLifeActor "$restored_life_actor" -e p7RestoredLifeBindingRevision "$restored_life_binding_rev" -e p7RestoredLifeGrantRevision "$restored_life_grant_rev" -e p7RestoredLifeAttempt "$restored_life_attempt" -e p7RestoredLifeTurn "$restored_life_turn" -e p7RestoredLifeDigest "$restored_life_digest"
         obs_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredGroupPid=\([0-9]*\)$/\1/p' "$log")"
         obs_world="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredGroupWorld=\([0-9a-f-]*\)$/\1/p' "$log")"
         obs_conv="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredGroupConversation=\([0-9a-f-]*\)$/\1/p' "$log")"
@@ -416,7 +417,17 @@ run_fresh_rotated_ui_and_backup() {
         obs_r2="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredGroupReply2=\(message-batch-[0-9a-f-]*\)$/\1/p' "$log")"
         obs_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredGroupDb=\([0-9a-f]*\)$/\1/p' "$log")"
         [[ "$obs_pid" =~ ^[1-9][0-9]*$ && "$obs_pid" != "$previous_pid" && "$obs_world" =~ ^[0-9a-f-]{36}$ && "$obs_conv" =~ ^[0-9a-f-]{36}$ && "$obs_source" =~ ^[0-9a-f-]{36}$ && "$obs_r1" =~ ^message-batch-[0-9a-f-]+-0$ && "$obs_r2" =~ ^message-batch-[0-9a-f-]+-0$ && "$obs_r1" != "$obs_r2" && "$obs_db" =~ ^[0-9a-f]{64}$ ]]
-        if [[ "$restored_group_cold" == true ]]; then [[ "$restored_group_world" == "$obs_world" && "$restored_group_conv" == "$obs_conv" && "$restored_group_source" == "$obs_source" && "$restored_group_r1" == "$obs_r1" && "$restored_group_r2" == "$obs_r2" && "$directory_db" == "$obs_db" ]]; fi
+        obs_life_actor="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredLifeActor=\(.*\)$/\1/p' "$log")"
+        obs_life_binding_rev="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredLifeBindingRevision=\(.*\)$/\1/p' "$log")"
+        obs_life_grant_rev="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredLifeGrantRevision=\(.*\)$/\1/p' "$log")"
+        obs_life_attempt="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredLifeAttempt=\(.*\)$/\1/p' "$log")"
+        obs_life_turn="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredLifeTurn=\(.*\)$/\1/p' "$log")"
+        obs_life_digest="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredLifeDigest=\(.*\)$/\1/p' "$log")"
+        [[ "$obs_life_actor" =~ ^[0-9a-f-]{36}$ && "$obs_life_binding_rev" =~ ^[1-9][0-9]*$ && "$obs_life_grant_rev" =~ ^1$ && "$obs_life_attempt" =~ ^attempt-[0-9a-f-]{36}$ && "$obs_life_turn" =~ ^reminder-[0-9a-f-]{36}$ && "$obs_life_digest" =~ ^[0-9a-f]{64}$ ]]
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryRestoredLifeExact=true" "$log"
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryRestoredLifeCold=$restored_group_cold" "$log"
+        if [[ "$restored_group_cold" == true ]]; then [[ "$restored_group_world" == "$obs_world" && "$restored_group_conv" == "$obs_conv" && "$restored_group_source" == "$obs_source" && "$restored_group_r1" == "$obs_r1" && "$restored_group_r2" == "$obs_r2" && "$directory_db" == "$obs_db" && "$restored_life_actor" == "$obs_life_actor" && "$restored_life_binding_rev" == "$obs_life_binding_rev" && "$restored_life_grant_rev" == "$obs_life_grant_rev" && "$restored_life_attempt" == "$obs_life_attempt" && "$restored_life_turn" == "$obs_life_turn" && "$restored_life_digest" == "$obs_life_digest" ]]; fi
+        restored_life_actor="$obs_life_actor"; restored_life_binding_rev="$obs_life_binding_rev"; restored_life_grant_rev="$obs_life_grant_rev"; restored_life_attempt="$obs_life_attempt"; restored_life_turn="$obs_life_turn"; restored_life_digest="$obs_life_digest"
         previous_pid="$obs_pid"; restored_group_world="$obs_world"; restored_group_conv="$obs_conv"; restored_group_source="$obs_source"; restored_group_r1="$obs_r1"; restored_group_r2="$obs_r2"; directory_db="$obs_db"
     done
 
@@ -1358,12 +1369,14 @@ fi
 run_legacy_group_provider() {
     local prior="$1" route="$2" rollback="$3" label="$4" repeat_head=none directory_db=none
     local restored_group_world=none restored_group_conv=none restored_group_source=none restored_group_r1=none restored_group_r2=none
+    local restored_life_actor=none restored_life_binding_rev=none restored_life_grant_rev=none restored_life_attempt=none restored_life_turn=none restored_life_digest=none
+    local obs_life_actor obs_life_binding_rev obs_life_grant_rev obs_life_attempt obs_life_turn obs_life_digest
     local restored_group_cold log obs_pid obs_world obs_conv obs_source obs_r1 obs_r2 obs_db obs_head
     for restored_group_cold in false true; do
         adb shell am force-stop "$app.test"
         adb shell am force-stop "$app"
         log="$results/legacy-group-$label-$route-$restored_group_cold.txt"
-        klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryRepeatGroupProviderAndCold "$log" -e p7PriorFixturePid "$prior" -e p7RepeatRestoreHead "$repeat_head" -e p7LegacyGroupRoute "$route" -e p7MigratedRotationRollback "$rollback" -e p7DirectoryPriorDb "$directory_db" -e p7RestoredGroupCold "$restored_group_cold" -e p7RestoredGroupWorld "$restored_group_world" -e p7RestoredGroupConversation "$restored_group_conv" -e p7RestoredGroupSource "$restored_group_source" -e p7RestoredGroupReply1 "$restored_group_r1" -e p7RestoredGroupReply2 "$restored_group_r2"
+        klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryRepeatGroupProviderAndCold "$log" -e p7PriorFixturePid "$prior" -e p7RepeatRestoreHead "$repeat_head" -e p7LegacyGroupRoute "$route" -e p7MigratedRotationRollback "$rollback" -e p7DirectoryPriorDb "$directory_db" -e p7RestoredGroupCold "$restored_group_cold" -e p7RestoredGroupWorld "$restored_group_world" -e p7RestoredGroupConversation "$restored_group_conv" -e p7RestoredGroupSource "$restored_group_source" -e p7RestoredGroupReply1 "$restored_group_r1" -e p7RestoredGroupReply2 "$restored_group_r2" -e p7RestoredLifeActor "$restored_life_actor" -e p7RestoredLifeBindingRevision "$restored_life_binding_rev" -e p7RestoredLifeGrantRevision "$restored_life_grant_rev" -e p7RestoredLifeAttempt "$restored_life_attempt" -e p7RestoredLifeTurn "$restored_life_turn" -e p7RestoredLifeDigest "$restored_life_digest"
         obs_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredGroupPid=\([0-9]*\)$/\1/p' "$log")"
         obs_world="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredGroupWorld=\([0-9a-f-]*\)$/\1/p' "$log")"
         obs_conv="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredGroupConversation=\([0-9a-f-]*\)$/\1/p' "$log")"
@@ -1374,7 +1387,17 @@ run_legacy_group_provider() {
         [[ "$obs_head" =~ ^[0-9a-f]{64}$ ]]
         obs_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredGroupDb=\([0-9a-f]*\)$/\1/p' "$log")"
         [[ "$obs_pid" =~ ^[1-9][0-9]*$ && "$obs_pid" != "$prior" && "$obs_world" =~ ^[0-9a-f-]{36}$ && "$obs_conv" =~ ^[0-9a-f-]{36}$ && "$obs_source" =~ ^[0-9a-f-]{36}$ && "$obs_r1" =~ ^message-batch-[0-9a-f-]+-0$ && "$obs_r2" =~ ^message-batch-[0-9a-f-]+-0$ && "$obs_r1" != "$obs_r2" && "$obs_db" =~ ^[0-9a-f]{64}$ ]]
-        if [[ "$restored_group_cold" == true ]]; then [[ "$repeat_head" == "$obs_head" && "$restored_group_world" == "$obs_world" && "$restored_group_conv" == "$obs_conv" && "$restored_group_source" == "$obs_source" && "$restored_group_r1" == "$obs_r1" && "$restored_group_r2" == "$obs_r2" && "$directory_db" == "$obs_db" ]]; fi
+        obs_life_actor="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredLifeActor=\(.*\)$/\1/p' "$log")"
+        obs_life_binding_rev="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredLifeBindingRevision=\(.*\)$/\1/p' "$log")"
+        obs_life_grant_rev="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredLifeGrantRevision=\(.*\)$/\1/p' "$log")"
+        obs_life_attempt="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredLifeAttempt=\(.*\)$/\1/p' "$log")"
+        obs_life_turn="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredLifeTurn=\(.*\)$/\1/p' "$log")"
+        obs_life_digest="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryRestoredLifeDigest=\(.*\)$/\1/p' "$log")"
+        [[ "$obs_life_actor" =~ ^[0-9a-f-]{36}$ && "$obs_life_binding_rev" =~ ^[1-9][0-9]*$ && "$obs_life_grant_rev" =~ ^1$ && "$obs_life_attempt" =~ ^attempt-[0-9a-f-]{36}$ && "$obs_life_turn" =~ ^reminder-[0-9a-f-]{36}$ && "$obs_life_digest" =~ ^[0-9a-f]{64}$ ]]
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryRestoredLifeExact=true" "$log"
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryRestoredLifeCold=$restored_group_cold" "$log"
+        if [[ "$restored_group_cold" == true ]]; then [[ "$repeat_head" == "$obs_head" && "$restored_group_world" == "$obs_world" && "$restored_group_conv" == "$obs_conv" && "$restored_group_source" == "$obs_source" && "$restored_group_r1" == "$obs_r1" && "$restored_group_r2" == "$obs_r2" && "$directory_db" == "$obs_db" && "$restored_life_actor" == "$obs_life_actor" && "$restored_life_binding_rev" == "$obs_life_binding_rev" && "$restored_life_grant_rev" == "$obs_life_grant_rev" && "$restored_life_attempt" == "$obs_life_attempt" && "$restored_life_turn" == "$obs_life_turn" && "$restored_life_digest" == "$obs_life_digest" ]]; fi
+        restored_life_actor="$obs_life_actor"; restored_life_binding_rev="$obs_life_binding_rev"; restored_life_grant_rev="$obs_life_grant_rev"; restored_life_attempt="$obs_life_attempt"; restored_life_turn="$obs_life_turn"; restored_life_digest="$obs_life_digest"
         prior="$obs_pid"; repeat_head="$obs_head"; restored_group_world="$obs_world"; restored_group_conv="$obs_conv"; restored_group_source="$obs_source"; restored_group_r1="$obs_r1"; restored_group_r2="$obs_r2"; directory_db="$obs_db"
     done
     legacy_group_final_pid="$prior"

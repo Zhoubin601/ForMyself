@@ -2886,9 +2886,9 @@ public final class KanataP7OrdinaryCapacitorChatTest {
     }
     private static void clickLifeRoleSelection(ActivityScenario<MainActivity> ui,String world,String actor)throws Exception{
         clickControl(ui,"p7-native-role-picker");
-        String w="document.querySelector("+JSONObject.quote("[data-test=p7-native-life-role-world][data-id="+world+"]")+")";
+        String w="document.querySelector("+JSONObject.quote("[data-test=p7-native-life-role-world][data-id=\""+world+"\"]")+")";
         waitDom(ui,w+"&&!"+w+".disabled");eval(ui,w+".click()");
-        String a="document.querySelector("+JSONObject.quote("[data-test=p7-native-life-role-actor][data-id="+actor+"]")+")";
+        String a="document.querySelector("+JSONObject.quote("[data-test=p7-native-life-role-actor][data-id=\""+actor+"\"]")+")";
         waitDom(ui,a+"&&!"+a+".disabled");eval(ui,a+".click()");
     }
     @Test public void ordinaryNativeRoleControlsUiAndCold()throws Exception{
@@ -3486,6 +3486,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinarySummaryOriginalAndPrior","true");instr.sendStatus(0,marker);
     }
 
+    private record RestoredLifeProof(String actor,long bindingRevision,long grantRevision,String attempt,String turn,String digest){}
     @Test public void ordinaryRepeatGroupProviderAndCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();
@@ -3510,6 +3511,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         String oldHash=KanataDurableTxControl.sha256FileHex(file);
         if(!legacy||cold)assertEquals(args.getString("p7DirectoryPriorDb"),oldHash);
         String world=args.getString("p7RestoredGroupWorld"),group=args.getString("p7RestoredGroupConversation");
+        String lifeActor=args.getString("p7RestoredLifeActor");
         String source=args.getString("p7RestoredGroupSource");java.util.List<String> replies=java.util.List.of(args.getString("p7RestoredGroupReply1"),args.getString("p7RestoredGroupReply2"));
         try(var ui=ActivityScenario.launch(MainActivity.class)){
             waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
@@ -3527,6 +3529,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 }
                 var actors=command(ui,lease,new JSONObject().put("type","listActors").put("worldId",world)).getJSONObject("value").getJSONObject("data").getJSONArray("entries");
                 assertEquals(2,actors.length());
+                lifeActor=actors.getJSONObject(0).getString("id");
                 var groupReceipt=command(ui,lease,new JSONObject().put("type","createGroup").put("worldId",world).put("title","恢复组会话")
                         .put("actorIds",actors.getJSONObject(0).getString("id")+","+actors.getJSONObject(1).getString("id"))).getJSONObject("value").getJSONObject("data");
                 group=groupReceipt.getString("conversationId");
@@ -3546,15 +3549,35 @@ public final class KanataP7OrdinaryCapacitorChatTest {
             }else{
                 waitDom(ui,replyRows+".length===2");assertEquals(replies.get(0),uiRowId(ui,replyRows+"[0]"));assertEquals(replies.get(1),uiRowId(ui,replyRows+"[1]"));
             }
-            clickControl(ui,"p7-native-chat-lock");waitDom(ui,"!"+control("p7-native-messages"));
+            // The same native session routes exercised by the group reply now
+            // perform the explicit role/grant UI and a safe offline LIFE call.
+            // The new recipient was created in this fixture's own world, never
+            // taken from another world or from a stale renderer owner.
+            assertNotNull(lifeActor);assertTrue(lifeActor.matches("[A-Za-z0-9._:-]{1,120}"));
+            selectReminderModule(ui,"weight");clickControl(ui,"p7-native-life-inspect");
+            String binding=control("p7-native-life-binding"),read=control("p7-native-life-grant-read"),reminder=control("p7-native-life-reminder-result");
+            waitDom(ui,binding);assertEquals("false",eval(ui,"Boolean("+reminder+")"));
+            if(!cold){
+                clickLifeRoleSelection(ui,world,lifeActor);
+                waitDom(ui,binding+"&&"+binding+".dataset.status==='permission-required'&&"+binding+".dataset.instance==="+JSONObject.quote(lifeActor));
+                waitDom(ui,read+"&&!"+read+".checked");clickControl(ui,"p7-native-life-grant-read");
+                clickControl(ui,"p7-native-life-grant-save");
+                waitDom(ui,binding+"&&"+binding+".dataset.status==='ready'&&"+binding+".dataset.instance==="+JSONObject.quote(lifeActor));
+                clickControl(ui,"p7-native-life-reminder");
+                waitDom(ui,reminder+"&&"+reminder+".dataset.status==='succeeded'&&"+reminder+".dataset.recorded==='true'");
+            }else{
+                waitDom(ui,binding+"&&"+binding+".dataset.status==='ready'&&"+binding+".dataset.instance==="+JSONObject.quote(lifeActor));
+                assertEquals("false",eval(ui,"Boolean("+reminder+")"));
+            }
+            clickControl(ui,"p7-native-chat-lock");waitDom(ui,"!"+control("p7-native-messages")+"&&!"+binding+"&&!"+reminder);
         }
         KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
         KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
         KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
-        char[] password=master.toCharArray();final String w=world,g=group,src=source;final var ids=replies;
+        char[] password=master.toCharArray();final String w=world,g=group,src=source,actor=lifeActor;final var ids=replies;RestoredLifeProof proof;
         try(var session=KanataDurableTxControl.openPortableBackupRehearsal(context,assets,before,password,se,we,()->true)){
             assertNotNull(session);
-            session.backup((db,guard)->{
+            proof=(RestoredLifeProof)session.backup((db,guard)->{
                 var catalog=new JSONObject(new String(context.getAssets().open("kanata-sqlite-catalog.json").readAllBytes(),StandardCharsets.UTF_8));
                 var tx=KanataP7NativeTurnSqlTransaction.observe(db,catalog);var origin=tx.one(KanataP7NativeTurnWrite.Statement.REPLY_SOURCE,w,g,src);
                 assertNotNull(origin);var actors=new java.util.HashSet<String>();
@@ -3566,14 +3589,42 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                             new Object[]{w,g,origin.get("turn_id"),row.get("sender_id")})){
                         assertTrue(usage.moveToFirst());assertEquals("succeeded",usage.getString(0));assertEquals(12,usage.getLong(1));assertEquals(4,usage.getLong(2));assertFalse(usage.moveToNext());
                     }guard.check();
-                }return Boolean.TRUE;
+                }
+                assertTrue(actors.contains(actor));
+                var scope=KanataP7NativeLifeBindingQuery.readScope(db,catalog,"weight");
+                assertEquals("ready",scope.status());assertEquals("module",scope.source());
+                assertEquals(w,scope.role().worldId());assertEquals(actor,scope.role().instanceId());assertTrue(scope.read());
+                assertFalse(scope.remember());assertFalse(scope.share());assertEquals(1L,scope.grantRevision());
+                String attempt,turn,digest;
+                try(var usage=db.rawQuery("SELECT id,turn_id,status,model,official_provider,prompt_tokens,completion_tokens,cache_hit_tokens,purpose FROM usage_events WHERE world_id=? AND instance_id=? AND conversation_id=? AND turn_id LIKE 'reminder-%'",
+                        new Object[]{w,actor,scope.conversationId()})){
+                    assertTrue(usage.moveToFirst());attempt=usage.getString(0);turn=usage.getString(1);
+                    assertTrue(attempt.matches("attempt-[0-9a-f-]{36}"));assertTrue(turn.matches("reminder-[0-9a-f-]{36}"));
+                    assertEquals("succeeded",usage.getString(2));assertEquals("p7-offline-rehearsal",usage.getString(3));assertEquals(0,usage.getInt(4));
+                    assertEquals(9L,usage.getLong(5));assertEquals(1L,usage.getLong(6));assertTrue(usage.isNull(7));assertEquals("life",usage.getString(8));
+                    var values=new org.json.JSONArray();for(int col=0;col<usage.getColumnCount();col++)values.put(usage.isNull(col)?JSONObject.NULL:usage.getString(col));
+                    digest=KanataDurableTxControl.sha256Hex(values.toString().getBytes(StandardCharsets.UTF_8));assertFalse(usage.moveToNext());
+                }
+                guard.check();return new RestoredLifeProof(actor,scope.bindingRevision(),scope.grantRevision(),attempt,turn,digest);
             });
         }finally{java.util.Arrays.fill(password,'\0');}
+        if(cold){
+            assertEquals(args.getString("p7RestoredLifeActor"),proof.actor());
+            assertEquals(Long.parseLong(args.getString("p7RestoredLifeBindingRevision")),proof.bindingRevision());
+            assertEquals(Long.parseLong(args.getString("p7RestoredLifeGrantRevision")),proof.grantRevision());
+            assertEquals(args.getString("p7RestoredLifeAttempt"),proof.attempt());assertEquals(args.getString("p7RestoredLifeTurn"),proof.turn());
+            assertEquals(args.getString("p7RestoredLifeDigest"),proof.digest());
+        }
         String hash=KanataDurableTxControl.sha256FileHex(file);if(cold)assertEquals(oldHash,hash);else assertNotEquals(oldHash,hash);
         assertEquals(before.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
         var marker=new android.os.Bundle();marker.putString("ordinaryRestoredGroupPid",String.valueOf(Process.myPid()));
         marker.putString("ordinaryRestoredGroupHead",before.headRecord.recordDigest);marker.putString("ordinaryRestoredGroupWorld",world);marker.putString("ordinaryRestoredGroupConversation",group);
-        marker.putString("ordinaryRestoredGroupSource",source);marker.putString("ordinaryRestoredGroupReply1",replies.get(0));marker.putString("ordinaryRestoredGroupReply2",replies.get(1));marker.putString("ordinaryRestoredGroupDb",hash);instr.sendStatus(0,marker);
+        marker.putString("ordinaryRestoredGroupSource",source);marker.putString("ordinaryRestoredGroupReply1",replies.get(0));marker.putString("ordinaryRestoredGroupReply2",replies.get(1));marker.putString("ordinaryRestoredGroupDb",hash);
+        marker.putString("ordinaryRestoredLifeActor",proof.actor());marker.putString("ordinaryRestoredLifeBindingRevision",String.valueOf(proof.bindingRevision()));
+        marker.putString("ordinaryRestoredLifeGrantRevision",String.valueOf(proof.grantRevision()));marker.putString("ordinaryRestoredLifeAttempt",proof.attempt());
+        marker.putString("ordinaryRestoredLifeTurn",proof.turn());marker.putString("ordinaryRestoredLifeDigest",proof.digest());
+        marker.putString("ordinaryRestoredLifeExact","true");marker.putString("ordinaryRestoredLifeCold",String.valueOf(cold));
+        instr.sendStatus(0,marker);
     }
 
     private static final String UI_REPLY_SOURCE = "应用界面合成回复专项来源";

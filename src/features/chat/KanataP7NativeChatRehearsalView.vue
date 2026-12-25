@@ -415,7 +415,7 @@ async function inspectLifeBinding(){
 // Role edits are explicit, one-shot, signed native transactions. They use
 // the exact revision of the last verified binding, not a cached actor ID.
 function startLifeRolePicker(){
-  if(!freshLimited.value||!unlocked.value||busy.value||!lifeBinding.value)return
+  if(!ready.value||!unlocked.value||busy.value||!lifeBinding.value)return
   clearLifeRolePicker();lifeRolePicker.value=true
 }
 async function chooseLifeRoleWorld(worldId){
@@ -440,7 +440,7 @@ async function moreLifeRoleActors(){
 }
 async function setLifeBinding(selection,instanceId){
   const proof=lifeBinding.value,moduleId=lifeModule.value
-  if(!freshLimited.value||!unlocked.value||busy.value||!proof||proof.moduleId!==moduleId)return
+  if(!ready.value||!unlocked.value||busy.value||!proof||proof.moduleId!==moduleId)return
   const worldId=lifeRoleWorld.value
   if(selection==='actor'&&(!lifeRolePicker.value||!worldId||!lifeRoleActors.value.some(row=>row.id===instanceId)))return
   if(!['actor','none','inherit'].includes(selection))return
@@ -452,7 +452,7 @@ async function setLifeBinding(selection,instanceId){
 }
 async function saveLifeGrant(){
   const proof=lifeBinding.value,moduleId=lifeModule.value,draft=lifeGrantDraft.value
-  if(!freshLimited.value||!unlocked.value||busy.value||!proof?.role||proof.moduleId!==moduleId||!draft)return
+  if(!ready.value||!unlocked.value||busy.value||!proof?.role||proof.moduleId!==moduleId||!draft)return
   await perform(async current=>{
     const receipt=await nativeSession.execute('chat',{type:'setLifeGrant',moduleId,bindingRevision:proof.bindingRevision,grantRevision:proof.grantRevision,
       read:draft.read,remember:draft.remember,share:draft.share})
@@ -829,7 +829,7 @@ const offlineReminderCompletion=createDetailedCompletion(
   }
 )
 async function generateLifeReminder(){
-  if(!freshLimited.value||!isRoleReminderModule(lifeModule.value)||!unlocked.value||busy.value)return
+  if(!ready.value||!isRoleReminderModule(lifeModule.value)||!unlocked.value||busy.value)return
   const moduleId=lifeModule.value
   lifeReminder.value=null;usageRecorded.value=null
   await perform(async current=>{
@@ -864,7 +864,7 @@ const offlineWeightInsightCompletion=createDetailedCompletion(
   }
 )
 async function generateWeightInsight(){
-  if(!freshLimited.value||lifeModule.value!=='weight'||!unlocked.value||busy.value)return
+  if(!ready.value||lifeModule.value!=='weight'||!unlocked.value||busy.value)return
   weightInsight.value=null;usageRecorded.value=null
   await perform(async current=>{
     const controller=new AbortController()
@@ -902,7 +902,7 @@ const offlineAdditionalInsightCompletion=createDetailedCompletion(
 )
 async function generateAdditionalLifeInsight(){
   const moduleId=lifeModule.value
-  if(!freshLimited.value||(moduleId!=='mood'&&moduleId!=='savings')||!unlocked.value||busy.value)return
+  if(!ready.value||(moduleId!=='mood'&&moduleId!=='savings')||!unlocked.value||busy.value)return
   weightInsight.value=null;usageRecorded.value=null
   await perform(async current=>{
     const controller=new AbortController()
@@ -939,7 +939,7 @@ const offlineRecurringInsightCompletion=createDetailedCompletion(
 )
 async function generateRecurringLifeInsight(){
   const moduleId=lifeModule.value
-  if(!freshLimited.value||(moduleId!=='schedule'&&moduleId!=='todo')||!unlocked.value||busy.value)return
+  if(!ready.value||(moduleId!=='schedule'&&moduleId!=='todo')||!unlocked.value||busy.value)return
   weightInsight.value=null;usageRecorded.value=null
   await perform(async current=>{
     const controller=new AbortController()
@@ -972,7 +972,7 @@ const offlineAggregateInsightCompletion=createDetailedCompletion(
 )
 async function generateAggregateLifeInsight(){
   const moduleId=lifeModule.value
-  if(!freshLimited.value||(moduleId!=='home'&&moduleId!=='reports')||!unlocked.value||busy.value)return
+  if(!ready.value||(moduleId!=='home'&&moduleId!=='reports')||!unlocked.value||busy.value)return
   weightInsight.value=null;usageRecorded.value=null
   await perform(async current=>{
     const controller=new AbortController()
@@ -1093,15 +1093,15 @@ onBeforeUnmount(() => {
             :aria-pressed="lifeModule===id" :disabled="busy" @click="chooseLifeModule(id)">{{ label }}</button>
         </div>
         <button data-test="p7-native-life-inspect" :disabled="busy" @click="inspectLifeBinding">核对角色与权限（只读）</button>
-        <button v-if="freshLimited&&isRoleReminderModule(lifeModule)" data-test="p7-native-life-reminder" :disabled="busy" @click="generateLifeReminder">生成角色安全提醒（离线验收）</button>
+        <button v-if="ready&&isRoleReminderModule(lifeModule)" data-test="p7-native-life-reminder" :disabled="busy" @click="generateLifeReminder">生成角色安全提醒（离线验收）</button>
         <div v-if="lifeReminder" data-test="p7-native-life-reminder-result" :data-status="lifeReminder.status" :data-recorded="String(lifeReminder.recorded)">
           <p>{{ lifeReminder.body }}</p>
           <p>{{ lifeReminder.recorded?'角色离线模型及用量已核验，未发送实际通知。':'没有获得角色读取授权，保留普通默认提醒，未调用模型。' }}</p>
         </div>
-        <button v-if="freshLimited&&lifeModule==='weight'" data-test="p7-native-weight-insight" :disabled="busy" @click="generateWeightInsight">体重角色分析（离线验收）</button>
-        <button v-if="freshLimited&&(lifeModule==='mood'||lifeModule==='savings')" data-test="p7-native-additional-insight" :disabled="busy" @click="generateAdditionalLifeInsight">{{ lifeModule==='mood'?'心情':'储蓄' }}角色分析（离线验收）</button>
-        <button v-if="freshLimited&&(lifeModule==='schedule'||lifeModule==='todo')" data-test="p7-native-recurring-insight" :disabled="busy" @click="generateRecurringLifeInsight">{{ lifeModule==='schedule'?'日程':'待办' }}角色分析（离线验收）</button>
-        <button v-if="freshLimited&&(lifeModule==='home'||lifeModule==='reports')" data-test="p7-native-aggregate-insight" :disabled="busy" @click="generateAggregateLifeInsight">{{ lifeModule==='home'?'首页':'报告' }}角色综合分析（离线验收）</button>
+        <button v-if="ready&&lifeModule==='weight'" data-test="p7-native-weight-insight" :disabled="busy" @click="generateWeightInsight">体重角色分析（离线验收）</button>
+        <button v-if="ready&&(lifeModule==='mood'||lifeModule==='savings')" data-test="p7-native-additional-insight" :disabled="busy" @click="generateAdditionalLifeInsight">{{ lifeModule==='mood'?'心情':'储蓄' }}角色分析（离线验收）</button>
+        <button v-if="ready&&(lifeModule==='schedule'||lifeModule==='todo')" data-test="p7-native-recurring-insight" :disabled="busy" @click="generateRecurringLifeInsight">{{ lifeModule==='schedule'?'日程':'待办' }}角色分析（离线验收）</button>
+        <button v-if="ready&&(lifeModule==='home'||lifeModule==='reports')" data-test="p7-native-aggregate-insight" :disabled="busy" @click="generateAggregateLifeInsight">{{ lifeModule==='home'?'首页':'报告' }}角色综合分析（离线验收）</button>
         <div v-if="weightInsight" :data-test="lifeModule==='weight'?'p7-native-weight-insight-result':(lifeModule==='schedule'||lifeModule==='todo')?'p7-native-recurring-insight-result':(lifeModule==='home'||lifeModule==='reports')?'p7-native-aggregate-insight-result':'p7-native-additional-insight-result'" :data-status="weightInsight.status" :data-recorded="String(weightInsight.recorded)">
           <p>{{ weightInsight.body }}</p>
           <p>{{ weightInsight.recorded?'角色离线分析及用量已核验，未写入记忆或发送通知。':'没有获得所选生活模块角色读取授权，未调用模型。' }}</p>
@@ -1111,7 +1111,7 @@ onBeforeUnmount(() => {
           :data-source="lifeBinding.source" :data-revision="lifeBinding.bindingRevision">
           <p>{{ lifeBindingLabel }} · {{ lifeBinding.source==='module'?'模块设置':lifeBinding.source==='global'?'继承全局':'无绑定' }}</p>
           <p v-if="lifeBinding.role">{{ lifeBinding.role.name }} · 读取{{ lifeBinding.read?'允许':'拒绝' }} · 记忆{{ lifeBinding.remember?'允许':'拒绝' }} · 分享{{ lifeBinding.share?'允许':'拒绝' }}</p>
-          <div v-if="freshLimited" aria-label="原生角色设置">
+          <div v-if="ready" aria-label="原生角色设置">
             <button data-test="p7-native-role-inherit" :disabled="busy" @click="setLifeBinding('inherit')">继承全局</button>
             <button data-test="p7-native-role-none" :disabled="busy" @click="setLifeBinding('none')">不选择角色</button>
             <button data-test="p7-native-role-picker" :disabled="busy" @click="startLifeRolePicker">选择角色</button>
