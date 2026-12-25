@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { waitForStoreState } from './waitForStoreState.mjs'
+import { observeNativeChatEntry } from './chatEntryObservation.mjs'
 import {
   resolveFullBackupRuntimeFactory,
   resolveRestoreState,
@@ -91,6 +92,16 @@ const recordChatRoute = async (page, phase) => {
 }
 const waitState = (page, body, options) => waitForStoreState(page,storeExpression,body,options)
 const waitReady = page => waitState(page,"return ['settings','weight','debt','mood','schedule','todo'].every(k=>stores.get(k)?.isDataLoaded)")
+// Await an actual actionable setup or initialized view, not the generic
+// route-check skeleton. Never retry a failed/unverified route or downgrade it.
+const waitChatEntry = async (page, phase) => {
+  const handle = await page.waitForFunction(observeNativeChatEntry, undefined, { timeout: 120000 })
+  let state
+  try { state = await handle.jsonValue() } finally { await handle.dispose() }
+  ;(results.chatEntryObservations ||= []).push({ phase, state })
+  if (state === 'blocked') throw Error('Native chat entry refused at '+phase)
+  return state
+}
 const waitRestoreIdle = async page => {
   await bounded(page.evaluate(`(async () => {
     const resolveState = ${resolveRestoreState.toString()};
@@ -324,8 +335,9 @@ try {
   const chatComposer = page.locator('.chat-composer textarea')
   const kanataFrame = page.locator('.kanata-frame')
   await chatComposer.or(kanataFrame).first().waitFor({ state: 'visible' })
+  const initialEntry = await waitChatEntry(page, 'initial')
   results.chatViewReady = true
-  const hasLegacyComposer = await chatComposer.isVisible()
+  const hasLegacyComposer = initialEntry === 'legacy'
   const hasKanataStore = await evaluate(page,"return Boolean(stores.get('kanata'));")
   if (hasLegacyComposer) {
     results.chatArchitecture = 'legacy-chat'
@@ -346,13 +358,13 @@ try {
     results.chatUserMessageSent = false
     results.chatAssistantReplied = false
     results.chatSendReply = false
-    const setupButton = page.getByRole('button', { name: '开始准备彼方', exact: true })
-    if (await setupButton.isVisible()) {
+    if (initialEntry === 'setup') {
       await tapButton(page, '开始准备彼方')
       await tapButton(page, '确认清理并准备')
-      await page.locator('.kanata-manager').waitFor({ state: 'visible' })
-    } else {
-      await page.locator('.kanata-manager, .kanata-chat').first().waitFor({ state: 'visible' })
+      await page.waitForFunction(() => Boolean(document.querySelector('.kanata-manager .kanata-sections, .kanata-chat')))
+      if (await waitChatEntry(page, 'after-setup') !== 'world') throw Error('Native Kanata world not initialized')
+    } else if (initialEntry !== 'world') {
+      throw Error('Native Kanata entry not initialized')
     }
     await waitState(page,"const k=stores.get('kanata');return Boolean(k?.isDataLoaded&&k.snapshot?.worlds?.length>0&&!k.hasPendingSave&&!k.saveError)")
     results.kanataWorldInitialized = true
@@ -437,7 +449,8 @@ try {
   await evaluate(page,"stores.get('settings').switchView('chat');return true;")
   await verifyProtectedIdentity(page)
   await waitState(page,"return stores.get('protectedAccess').status.chat==='ready'")
-  await page.locator('.chat-composer textarea, .kanata-manager, .kanata-chat').first().waitFor({ state: 'visible' })
+  const warmEntry = await waitChatEntry(page, 'after-reauthentication')
+  if (warmEntry !== 'legacy' && warmEntry !== 'world') throw Error('Native chat entry unexpectedly lost initialized state')
   await checkpoint('Background release and reauthentication checked')
   await loadRuntime(page)
   await evaluate(page,`await stores.get('protectedAccess').ensureModules(); const target=window.__qaRuntime.createFullBackupSnapshot();target.data.weight=[{id:'native-partial',date:'2026-10-26',weight:60}];
