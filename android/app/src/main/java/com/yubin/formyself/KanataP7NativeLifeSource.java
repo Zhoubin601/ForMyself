@@ -76,7 +76,7 @@ final class KanataP7NativeLifeSource {
             throw refused();
         }
     }
-    private static String digest(String raw)throws Exception{
+    static String digest(String raw)throws Exception{
         // Domain-separate an absent key from an actual empty JSON array.
         var hash=MessageDigest.getInstance("SHA-256");
         hash.update((byte)(raw==null?0:1));
@@ -84,7 +84,7 @@ final class KanataP7NativeLifeSource {
         var hex=new StringBuilder();for(byte b:hash.digest())hex.append(Character.forDigit((b>>>4)&15,16)).append(Character.forDigit(b&15,16));
         return hex.toString();
     }
-    private static String checkedText(JsonReader reader,int limit,boolean trim)throws Exception{
+    static String checkedText(JsonReader reader,int limit,boolean trim)throws Exception{
         if(reader.peek()!=JsonToken.STRING)throw refused();
         String value=reader.nextString();
         if(value.indexOf(0)>=0||value.codePoints().anyMatch(cp->cp>=0xd800&&cp<=0xdfff))throw refused();
@@ -93,7 +93,7 @@ final class KanataP7NativeLifeSource {
         int end=limit;if(Character.isHighSurrogate(value.charAt(end-1)))end--;
         return value.substring(0,end);
     }
-    private static boolean validDate(String date){
+    static boolean validDate(String date){
         if(date==null||!date.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}"))return false;
         int y=Integer.parseInt(date.substring(0,4)),m=Integer.parseInt(date.substring(5,7)),d=Integer.parseInt(date.substring(8,10));
         if(y<1||m<1||m>12||d<1)return false;

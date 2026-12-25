@@ -118,7 +118,27 @@ for(const assetMode of [false,true])for(const existing of [true,false])test('lif
   }
   assert.equal(tag(request.secondMemoryId)[0].grant_revision,admitted.grantRevision+1)
   assert.equal(tag(revoked.copyId).length,2)
-  const final=snap();db.close();db=new DatabaseSync(file);assert.equal(snap(),final)
+  const revokedState=snap();db.close();db=new DatabaseSync(file);db.exec('PRAGMA foreign_keys=ON');assert.equal(snap(),revokedState)
+  const oldMemories=JSON.stringify(rows('memories')),oldSources=JSON.stringify(rows('memory_life_sources')),oldLinks=JSON.stringify(rows('memory_links'))
+  const additionalRequest={...request,stage:'additional',copyId:revoked.copyId}
+  revoke=true;await assert.rejects(call(additionalRequest),/expired-owner|P7_LIFE_GRANT_NATIVE_REFUSED/);revoke=false;live=true;assert.equal(snap(),revokedState)
+  failCommit=true;await assert.rejects(call(additionalRequest),/injected commit failure/);failCommit=false;assert.equal(snap(),revokedState)
+  const additional=await call(additionalRequest)
+  assert.equal(additional.roleRevision,revoked.roleRevision+2)
+  assert.equal(additional.grantId,revoked.grantId);assert.equal(additional.grantRevision,revoked.grantRevision)
+  assert.equal(additional.copyId,revoked.copyId)
+  for(const module of ['mood','savings']){
+    const binding=db.prepare('SELECT world_id,instance_id FROM role_bindings WHERE scope=?').get(module)
+    assert.deepEqual({...binding},{world_id:worldId,instance_id:actorA})
+    const grant=rows('life_grants','WHERE world_id=? AND instance_id=? AND module_id=?',[worldId,actorA,module])
+    assert.equal(grant.length,1);assert.deepEqual([grant[0].can_read,grant[0].can_remember,grant[0].can_share],[1,0,0])
+  }
+  assert.equal(JSON.stringify(rows('memories')),oldMemories)
+  assert.equal(JSON.stringify(rows('memory_life_sources')),oldSources)
+  assert.equal(JSON.stringify(rows('memory_links')),oldLinks)
+  assert.equal(unchanged(),original);assert.equal(other(),otherBefore)
+  const final=snap();await assert.rejects(call(additionalRequest),/P7_LIFE_GRANT_REFUSED|P7_LIFE_GRANT_NATIVE_REFUSED/);assert.equal(snap(),final)
+  db.close();db=new DatabaseSync(file);assert.equal(snap(),final)
 })
 test('both asset and direct traversals match the fixed SQL modes',()=>{
   for(const observed of Object.values(observations))assert.deepEqual(Object.fromEntries([...observed].sort()),LIFE_GRANT_STATEMENTS)

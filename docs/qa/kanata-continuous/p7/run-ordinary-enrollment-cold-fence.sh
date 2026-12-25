@@ -845,6 +845,31 @@ for scenario in "${fresh_scenarios[@]}"; do
                 else [[ "$reminder_db" != "$group_db" ]]; fi
                 reminder_attempt="$obs_attempt";reminder_turn="$obs_turn";reminder_digest="$obs_digest";reminder_count="$obs_count";weight_insight_digest="$obs_weight_digest";group_db="$reminder_db";previous_pid="$reminder_pid"
             done
+            additional_usage=none;additional_protected=none
+            for additional_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/additional-life-insight-$additional_cold.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeAdditionalLifeInsightAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7AdditionalBeforeDb "$group_db" -e p7AdditionalCold "$additional_cold" -e p7LifeWorld "$new_world" -e p7LifeGroup "$group_conv" -e p7LifeOtherSource "$fresh_ui_id" -e p7LifeFirstMemory "$life_first" -e p7LifeSecondMemory "$life_second" -e p7LifeCopy "$life_copy" -e p7LifeRoleRevision "$life_role_rev" -e p7AdditionalUsageDigest "$additional_usage" -e p7AdditionalProtectedDigest "$additional_protected"
+                additional_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAdditionalPid=\([0-9]*\)$/\1/p' "$log")"
+                additional_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAdditionalDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                obs_add_usage="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAdditionalUsageDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+                obs_add_protected="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAdditionalProtectedDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+                [[ "$additional_pid" =~ ^[1-9][0-9]*$ && "$additional_pid" != "$previous_pid" && "$additional_db" =~ ^[0-9a-f]{64}$ && "$obs_add_usage" =~ ^[0-9a-f]{64}$ && "$obs_add_protected" =~ ^[0-9a-f]{64}$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryAdditionalCold=$additional_cold" "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryAdditionalCount=3' "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryAdditionalExact=true' "$log"
+                if [[ "$additional_cold" == false ]]; then
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryAdditionalDispatchRefused=true' "$log"
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryAdditionalActualUi=true' "$log"
+                    [[ "$additional_db" != "$group_db" ]]
+                else
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryAdditionalDispatchRefused=false' "$log"
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryAdditionalActualUi=false' "$log"
+                    [[ "$additional_db" == "$group_db" && "$obs_add_usage" == "$additional_usage" && "$obs_add_protected" == "$additional_protected" ]]
+                fi
+                additional_usage="$obs_add_usage";additional_protected="$obs_add_protected";group_db="$additional_db";previous_pid="$additional_pid"
+            done
             activity_usage=none;activity_preserved=none
             for activity_channel in private group; do
             activity_public=none;activity_member=none;activity_hidden=none;activity_scene=none;activity_message=none;activity_conversation=none;activity_unchanged=none

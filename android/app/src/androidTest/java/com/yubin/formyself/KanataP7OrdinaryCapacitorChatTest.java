@@ -2129,8 +2129,9 @@ public final class KanataP7OrdinaryCapacitorChatTest {
     }
 
     private static void selectReminderModule(ActivityScenario<MainActivity> ui,String module)throws Exception{
-        String field=control("p7-native-life-module");waitDom(ui,field+"&&!"+field+".disabled");
-        eval(ui,"(function(){let e="+field+";e.value="+JSONObject.quote(module)+";e.dispatchEvent(new Event('change',{bubbles:true}));})()");
+        String field="document.querySelector("+JSONObject.quote("[data-test=p7-native-life-module][data-id="+module+"]")+")";
+        waitDom(ui,field+"&&!"+field+".disabled");
+        eval(ui,field+".click()");waitDom(ui,field+".getAttribute('aria-pressed')==='true'");
     }
 
     @Test public void ordinaryNativeRoleReminderAndCold()throws Exception{
@@ -2216,6 +2217,236 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryWeightInsightDispatchRefused",String.valueOf(!cold));
         marker.putString("ordinaryWeightInsightActualUi",String.valueOf(!cold));
         instr.sendStatus(0,marker);
+    }
+
+    private static String supplementalLifeSource(String module)throws Exception{
+        var rows=new org.json.JSONArray();
+        for(int n=1;n<=24;n++){
+            var row=new JSONObject().put("id",module+"-"+n);
+            String date=String.format(java.util.Locale.ROOT,"2026-12-%02d",n);
+            if("mood".equals(module)){
+                row.put("date",date).put("mood","good").put("note","synthetic note").put("createdAt",n)
+                    .put("autoFilled",n>=21).put("ignored",new JSONObject().put("private","never-project"));
+            }else{
+                row.put("startDate",date).put("name","synthetic "+n).put("totalAmount",100)
+                    .put("remainingAmount",n<=16?50:0).put("isCleared",n>16)
+                    .put("records",new org.json.JSONArray().put(new JSONObject().put("private","never-project")));
+            }
+            rows.put(row);
+        }
+        if("mood".equals(module))rows.put(new JSONObject().put("id","mood-same-day-later").put("date","2026-12-20").put("mood","good").put("note","synthetic tie").put("createdAt",99).put("autoFilled",false));
+        if("savings".equals(module))rows.put(new JSONObject().put("id","savings-00").put("startDate","2026-12-16").put("name","synthetic tie").put("totalAmount",100).put("remainingAmount",50).put("isCleared",false));
+        return rows.toString();
+    }
+    private record AdditionalInsightProof(String protectedDigest,String usageDigest,long usageCount,int insightCount){}
+    private static AdditionalInsightProof additionalInsightProof(android.content.Context context,android.content.Context assets,
+            KanataP7NativeLifeGrantRehearsal.Request request,boolean sourceCheck)throws Exception{
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] password="Synthetic-P7-ordinary-stage-4681".toCharArray();
+        try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+            assertNotNull(session);
+            return (AdditionalInsightProof)session.backup((db,guard)->{
+                guard.check();
+                var participants=KanataP7NativeLifeGrantRehearsal.participants(db,request);
+                KanataP7NativeLifeGrantRehearsal.verifyProof(db,request,participants,request.copyId());
+                JSONObject catalog;
+                try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                    catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+                }
+                var scopes=new java.util.LinkedHashMap<String,KanataP7NativeLifeBindingQuery.Scope>();
+                for(String module:java.util.List.of("mood","savings")){
+                    var scope=KanataP7NativeLifeBindingQuery.readScope(db,catalog,module);
+                    assertEquals("ready",scope.status());assertEquals(request.worldId(),scope.role().worldId());
+                    assertEquals(participants.a(),scope.role().instanceId());assertTrue(scope.read());assertFalse(scope.remember());assertFalse(scope.share());
+                    scopes.put(module,scope);
+                    if(sourceCheck){
+                        var source=KanataP7NativeAdditionalLifeSource.read(context,KanataP7NativeAdditionalLifeInsight.module(module),db,catalog,guard);
+                        assertEquals(scope,source.scope());
+                        assertEquals(KanataP7NativeAdditionalLifeSource.project(KanataP7NativeAdditionalLifeInsight.module(module),supplementalLifeSource(module)),source.projection());
+                        assertEquals(14,source.projection().rows().size());
+                        assertEquals("mood".equals(module)?"mood-same-day-later":"savings-00",source.projection().rows().get(0).id());
+                        assertFalse(source.projection().projected().toString().contains("never-project"));
+                        if("mood".equals(module))assertFalse(source.projection().projected().toString().contains("autoFilled"));
+                    }
+                }
+                var digest=java.security.MessageDigest.getInstance("SHA-256");int rows=0,bytes=0;
+                for(String sql:java.util.List.of(
+                    "SELECT * FROM messages ORDER BY world_id,id","SELECT * FROM memories ORDER BY world_id,id",
+                    "SELECT * FROM memory_life_sources ORDER BY world_id,memory_id,grant_id","SELECT * FROM memory_links ORDER BY world_id,memory_id,target_memory_id",
+                    "SELECT * FROM life_grants ORDER BY world_id,id","SELECT * FROM role_bindings ORDER BY scope",
+                    "SELECT * FROM role_binding_state ORDER BY singleton","SELECT * FROM background_tasks ORDER BY world_id,id",
+                    "SELECT * FROM worlds ORDER BY id","SELECT * FROM character_instances ORDER BY world_id,id",
+                    "SELECT * FROM usage_events WHERE turn_id NOT LIKE 'life-mood-%' AND turn_id NOT LIKE 'life-savings-%' ORDER BY world_id,id")){
+                    digest.update(sql.getBytes(StandardCharsets.UTF_8));
+                    try(var c=db.rawQuery(sql,new Object[0])){
+                        while(c.moveToNext()){
+                            assertTrue(++rows<=10000);
+                            var values=new org.json.JSONArray();for(int col=0;col<c.getColumnCount();col++)values.put(c.isNull(col)?JSONObject.NULL:c.getString(col));
+                            byte[] value=values.toString().getBytes(StandardCharsets.UTF_8);bytes+=value.length;assertTrue(bytes<=4*1024*1024);
+                            digest.update(java.nio.ByteBuffer.allocate(4).putInt(value.length).array());digest.update(value);
+                        }
+                    }
+                }
+                long total;try(var count=db.rawQuery("SELECT count(*) FROM usage_events",new Object[0])){
+                    assertTrue(count.moveToFirst());total=count.getLong(0);assertFalse(count.moveToNext());
+                }
+                var attempts=new org.json.JSONArray();boolean moodOk=false,savingsOk=false,staleMood=false;
+                try(var c=db.rawQuery("SELECT id,turn_id,world_id,instance_id,conversation_id,status,model,official_provider,prompt_tokens,completion_tokens,cache_hit_tokens,purpose,error_code,estimated_output_tokens FROM usage_events WHERE turn_id LIKE 'life-mood-%' OR turn_id LIKE 'life-savings-%' ORDER BY id",new Object[0])){
+                    while(c.moveToNext()){
+                        assertTrue(attempts.length()<3);
+                        String turn=c.getString(1);String module=turn.startsWith("life-mood-")?"mood":"savings";var scope=scopes.get(module);
+                        assertTrue(turn.matches("life-"+module+"-[0-9a-f-]{36}"));assertTrue(c.getString(0).matches("attempt-[0-9a-f-]{36}"));
+                        assertEquals(scope.role().worldId(),c.getString(2));assertEquals(scope.role().instanceId(),c.getString(3));assertEquals(scope.conversationId(),c.getString(4));
+                        assertEquals("p7-offline-rehearsal",c.getString(6));assertEquals(0,c.getInt(7));assertTrue(c.isNull(10));assertEquals("life",c.getString(11));
+                        if("failed".equals(c.getString(5))){
+                            assertEquals("mood",module);assertFalse(staleMood);staleMood=true;
+                            assertEquals("LIFE_PERMISSION_REVISED",c.getString(12));assertTrue(c.isNull(8));assertTrue(c.isNull(9));assertEquals(0L,c.getLong(13));
+                        }else{
+                            assertEquals("succeeded",c.getString(5));assertEquals("",c.getString(12));assertEquals(23L,c.getLong(8));assertEquals(6L,c.getLong(9));
+                            if("mood".equals(module)){assertFalse(moodOk);moodOk=true;}else{assertFalse(savingsOk);savingsOk=true;}
+                        }
+                        var values=new org.json.JSONArray();for(int col=0;col<c.getColumnCount();col++)values.put(c.isNull(col)?JSONObject.NULL:c.getString(col));attempts.put(values);
+                    }
+                }
+                assertTrue(attempts.length()==0||attempts.length()==3&&moodOk&&savingsOk&&staleMood);
+                guard.check();return new AdditionalInsightProof(KanataDurableTxControl.sha256Hex(digest.digest()),
+                    KanataDurableTxControl.sha256Hex(attempts.toString().getBytes(StandardCharsets.UTF_8)),total,attempts.length());
+            });
+        }finally{java.util.Arrays.fill(password,'\0');}
+    }
+    private static void assertStaleMoodDispatchRefused(android.content.Context context,android.content.Context assets,String synthetic)throws Exception{
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        var prefs=context.getSharedPreferences("CapacitorStorage",android.content.Context.MODE_PRIVATE);
+        String key="my_mood_records_data";assertTrue(synthetic.equals(prefs.getString(key,null)));
+        char[] password="Synthetic-P7-ordinary-stage-4681".toCharArray();
+        try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+            assertNotNull(session);
+            var admitted=(KanataP7NativeAdditionalLifeInsight.Admission)session.backup((db,guard)->{
+                try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                    var catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+                    return KanataP7NativeAdditionalLifeInsight.prepare(context,db,catalog,guard,KanataP7NativeAdditionalLifeSource.Module.MOOD);
+                }
+            });
+            assertEquals("ready",admitted.status());assertNotNull(admitted.plan());var plan=admitted.plan();
+            var pending=new KanataP7NativeProviderAttempt.Attempt("attempt-"+java.util.UUID.randomUUID(),"p7-offline-rehearsal",false,1L,null,
+                    "json","pending","","",null,12L,0L);
+            session.recordLifeCallRehearsal(new KanataP7NativeAdditionalLifeInsight.Write(plan,null,pending,()->true));
+            assertTrue(prefs.edit().putString(key,"[]").commit());
+            try{
+                assertEquals(Boolean.FALSE,session.backup((db,guard)->{
+                    try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                        var catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+                        return KanataP7NativeAdditionalLifeInsight.verifyDispatch(context,db,catalog,guard,plan);
+                    }
+                }));
+                var terminal=new KanataP7NativeProviderAttempt.Attempt(pending.id(),pending.model(),false,1L,2L,
+                    "json","failed","LIFE_PERMISSION_REVISED","",null,12L,0L);
+                session.recordLifeCallRehearsal(new KanataP7NativeAdditionalLifeInsight.Write(plan,pending,terminal,()->true));
+            }finally{assertTrue(prefs.edit().putString(key,synthetic).commit());}
+        }finally{java.util.Arrays.fill(password,'\0');}
+    }
+    @Test public void ordinaryNativeAdditionalLifeInsightAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean cold="true".equals(args.getString("p7AdditionalCold"));
+        String world=args.getString("p7LifeWorld");
+        var request=new KanataP7NativeLifeGrantRehearsal.Request(KanataP7NativeLifeGrantRehearsal.Stage.ADDITIONAL,
+            world,args.getString("p7LifeGroup"),args.getString("p7LifeOtherSource"),args.getString("p7LifeFirstMemory"),
+            args.getString("p7LifeSecondMemory"),args.getString("p7LifeCopy"));
+        var root=KanataDurableTxControl.defaultControlRoot(context);var head=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",head.reasonCode);
+        var file=KanataDurableTxControl.generationDbFile(root,head.headRecord.activeGenerationId);
+        String beforeHash=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7AdditionalBeforeDb"),beforeHash);
+        var prefs=context.getSharedPreferences("CapacitorStorage",android.content.Context.MODE_PRIVATE);
+        String moodKey="my_mood_records_data",savingsKey="my_debt_manager_data";
+        String mood= supplementalLifeSource("mood"),savings=supplementalLifeSource("savings");
+        if(!cold){
+            assertFalse(prefs.contains(moodKey));assertFalse(prefs.contains(savingsKey));
+            KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+            KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+            KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+            char[] password="Synthetic-P7-ordinary-stage-4681".toCharArray();
+            try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+                assertNotNull(session);
+                session.backup((db,guard)->{
+                    var participants=KanataP7NativeLifeGrantRehearsal.participants(db,request);
+                    var previous=new KanataP7NativeLifeGrantRehearsal.Request(KanataP7NativeLifeGrantRehearsal.Stage.REVOKE,world,request.groupId(),
+                        request.otherSource(),request.firstMemoryId(),request.secondMemoryId());
+                    KanataP7NativeLifeGrantRehearsal.verifyProof(db,previous,participants,request.copyId());
+                    try(var input=context.getAssets().open("kanata-sqlite-catalog.json")){
+                        var catalog=new JSONObject(new String(input.readAllBytes(),StandardCharsets.UTF_8));
+                        var denied=KanataP7NativeAdditionalLifeSource.read(null,KanataP7NativeAdditionalLifeSource.Module.SAVINGS,db,catalog,guard);
+                        assertEquals("unselected",denied.status());assertNull(denied.projection());
+                        var moodScope=KanataP7NativeLifeBindingQuery.readScope(db,catalog,"mood");
+                        assertEquals(participants.otherWorld(),moodScope.role().worldId());
+                        // The previous role is from another world and is not the
+                        // subsequently elected actor. No source is opened here.
+                    }
+                    return true;
+                });
+                assertEquals(beforeHash,KanataDurableTxControl.sha256FileHex(file));
+                var result=session.lifeGrantRehearsal(request);
+                assertEquals(Long.parseLong(args.getString("p7LifeRoleRevision"))+2,result.roleRevision());
+                assertEquals(request.copyId(),result.copyId());
+            }finally{java.util.Arrays.fill(password,'\0');}
+            assertTrue(prefs.edit().putString(moodKey,mood).putString(savingsKey,savings).commit());
+        }else{
+            assertTrue(mood.equals(prefs.getString(moodKey,null)));assertTrue(savings.equals(prefs.getString(savingsKey,null)));
+        }
+        var proof=additionalInsightProof(context,assets,request,true);
+        if(cold){
+            assertEquals(3,proof.insightCount());assertEquals(args.getString("p7AdditionalUsageDigest"),proof.usageDigest());
+            assertEquals(args.getString("p7AdditionalProtectedDigest"),proof.protectedDigest());
+        }else{
+            assertEquals(0,proof.insightCount());assertStaleMoodDispatchRefused(context,assets,mood);
+        }
+        var prefsFile=new java.io.File(new java.io.File(context.getDataDir(),"shared_prefs"),"CapacitorStorage.xml");
+        String prefsHash=KanataDurableTxControl.sha256FileHex(prefsFile);
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            clickControl(ui,"p7-native-chat-unlock");enterDialog("Synthetic-P7-ordinary-stage-4681");
+            String insight=control("p7-native-additional-insight-result"),usage=control("p7-native-usage-summary");
+            waitDom(ui,control("p7-native-life-inspect")+"&&!"+control("p7-native-life-inspect")+".disabled");
+            assertEquals("false",eval(ui,"Boolean("+insight+")"));
+            for(String module:java.util.List.of("mood","savings")){
+                selectReminderModule(ui,module);
+                if(!cold){
+                    clickControl(ui,"p7-native-additional-insight");
+                    waitDom(ui,insight+"&&"+insight+".dataset.status==='succeeded'&&"+insight+".dataset.recorded==='true'");
+                    String body="mood".equals(module)?"离线心情分析：14 条授权记录。仅回顾主动记录。":"离线储蓄分析：14 条授权记录。14 项仍在进行。";
+                    assertEquals("true",eval(ui,insight+".textContent.includes("+JSONObject.quote(body)+")"));
+                    assertEquals("false",eval(ui,insight+".textContent.includes('never-project')"));
+                }else{
+                    clickControl(ui,"p7-native-life-inspect");
+                    waitDom(ui,control("p7-native-life-binding")+"&&"+control("p7-native-life-binding")+".dataset.status==='ready'");
+                    assertEquals("false",eval(ui,"Boolean("+insight+")"));
+                }
+            }
+            clickControl(ui,"p7-native-usage-inspect");
+            waitDom(ui,usage+"&&"+usage+".dataset.count==="+JSONObject.quote(String.valueOf(proof.usageCount()+(cold?0:3))));
+            clickControl(ui,"p7-native-chat-lock");waitDom(ui,"!"+insight+"&&!"+usage);
+        }
+        assertEquals(prefsHash,KanataDurableTxControl.sha256FileHex(prefsFile));
+        if(cold)assertTrue(prefs.edit().remove(moodKey).remove(savingsKey).commit());
+        var after=additionalInsightProof(context,assets,request,!cold);
+        assertEquals(3,after.insightCount());assertEquals(proof.protectedDigest(),after.protectedDigest());
+        assertEquals(proof.usageCount()+(cold?0:3),after.usageCount());
+        String afterHash=KanataDurableTxControl.sha256FileHex(file);
+        if(cold){assertEquals(proof,after);assertEquals(beforeHash,afterHash);}else assertNotEquals(beforeHash,afterHash);
+        assertEquals(head.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
+        var marker=new android.os.Bundle();marker.putString("ordinaryAdditionalPid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryAdditionalDb",afterHash);marker.putString("ordinaryAdditionalCold",String.valueOf(cold));
+        marker.putString("ordinaryAdditionalProtectedDigest",after.protectedDigest());marker.putString("ordinaryAdditionalUsageDigest",after.usageDigest());
+        marker.putString("ordinaryAdditionalCount",String.valueOf(after.insightCount()));
+        marker.putString("ordinaryAdditionalExact","true");marker.putString("ordinaryAdditionalDispatchRefused",String.valueOf(!cold));
+        marker.putString("ordinaryAdditionalActualUi",String.valueOf(!cold));instr.sendStatus(0,marker);
     }
 
     @Test public void ordinaryNativeActivityProjectionAndCold()throws Exception{
@@ -2557,9 +2788,8 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 clickControl(ui,"p7-native-chat-unlock");enterDialog("Synthetic-P7-ordinary-stage-4681");
                 waitDom(ui,control("p7-native-life-inspect")+"&&!"+control("p7-native-life-inspect")+".disabled");
                 for(var expected:inspected.entrySet()){
-                    String field=control("p7-native-life-module"),proof=control("p7-native-life-binding");
-                    eval(ui,"(function(){let e="+field+";e.value="+JSONObject.quote(expected.getKey())+
-                        ";e.dispatchEvent(new Event('change',{bubbles:true}));})()");
+                    String proof=control("p7-native-life-binding");
+                    selectReminderModule(ui,expected.getKey());
                     clickControl(ui,"p7-native-life-inspect");
                     var data=expected.getValue();
                     waitDom(ui,proof+"&&"+proof+".dataset.status==="+JSONObject.quote((String)data.get("status"))+

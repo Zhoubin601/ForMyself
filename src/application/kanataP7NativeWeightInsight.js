@@ -3,15 +3,25 @@
 // bounded authorized weight data is included. Caller supplies the transport
 // and must revoke on lock/background. No external provider default.
 const fail=()=>Error('P7_WEIGHT_INSIGHT_REFUSED')
-/** @param {{execute:(module:string,command:unknown)=>Promise<any>,complete:(options:import('../platform/ai/completionTypes').CompletionOptions)=>Promise<{content:string,attemptId:string}>,signal:AbortSignal,current:()=>boolean}} options */
-export async function runKanataP7NativeWeightInsight({execute,complete,signal,current}){
+/** @typedef {{execute:(module:string,command:unknown)=>Promise<any>,complete:(options:import('../platform/ai/completionTypes').CompletionOptions)=>Promise<{content:string,attemptId:string}>,signal:AbortSignal,current:()=>boolean}} InsightOptions */
+/** @param {InsightOptions} options */
+export async function runKanataP7NativeWeightInsight(options){return runInsight(options,'weight')}
+/** @param {InsightOptions&{moduleId:'mood'|'savings'}} options */
+export async function runKanataP7NativeAdditionalLifeInsight(options){
+  if(options.moduleId!=='mood'&&options.moduleId!=='savings')throw fail()
+  return runInsight(options,options.moduleId)
+}
+/** @param {InsightOptions} options @param {'weight'|'mood'|'savings'} moduleId */
+async function runInsight({execute,complete,signal,current},moduleId){
+  const types=moduleId==='weight'?{prepare:'prepareWeightInsight',verify:'verifyWeightInsightDispatch',record:'recordWeightInsightAttempt',finish:'finishWeightInsight'}:
+    {prepare:'prepareAdditionalLifeInsight',verify:'verifyAdditionalLifeInsightDispatch',record:'recordAdditionalLifeInsightAttempt',finish:'finishAdditionalLifeInsight'}
   const check=()=>{if(signal.aborted||!current())throw Error('ABORTED')}
   const call=async (/** @type {Record<string,unknown>} */ command)=>{
-    check();const result=await execute('chat',{...command,moduleId:'weight'});check()
-    if(result?.moduleId!=='weight')throw fail()
+    check();const result=await execute('chat',{...command,moduleId});check()
+    if(result?.moduleId!==moduleId)throw fail()
     return result
   }
-  const prepared=await call({type:'prepareWeightInsight'})
+  const prepared=await call({type:types.prepare})
   if(prepared.status!=='ready'){
     if(!['unselected','unavailable','permission-required'].includes(prepared.status))throw fail()
     return {status:prepared.status,body:'',recorded:false}
@@ -23,7 +33,7 @@ export async function runKanataP7NativeWeightInsight({execute,complete,signal,cu
     beforeTransport:async()=>{
       check()
       if(refused||recording||!pending||succeeded)throw fail()
-      const admission=await call({type:'verifyWeightInsightDispatch',ticket:prepared.ticket,attemptId:pending})
+      const admission=await call({type:types.verify,ticket:prepared.ticket,attemptId:pending})
       if(admission.attemptId!==pending||admission.status!=='ready')throw Object.assign(Error('LIFE_PERMISSION_REVISED'),{code:'LIFE_PERMISSION_REVISED'})
     },
     onAttempt:async attempt=>{
@@ -36,7 +46,7 @@ export async function runKanataP7NativeWeightInsight({execute,complete,signal,cu
         if(status==='pending'){
           if(pending||seen.has(id)||++count>2)throw fail()
         }else if(!pending||pending!==id||!['succeeded','failed'].includes(status))throw fail()
-        const receipt=await call({type:'recordWeightInsightAttempt',ticket:prepared.ticket,attemptJson:JSON.stringify(attempt)})
+        const receipt=await call({type:types.record,ticket:prepared.ticket,attemptJson:JSON.stringify(attempt)})
         if(refused||receipt.attemptId!==id||receipt.status!==status)throw fail()
         if(status==='pending'){pending=id;seen.add(id)}
         else{pending=null;if(status==='succeeded')succeeded=id}
@@ -47,7 +57,7 @@ export async function runKanataP7NativeWeightInsight({execute,complete,signal,cu
   if(refused||recording||pending||!succeeded||result.attemptId!==succeeded)throw fail()
   const body=typeof result.content==='string'?result.content.trim():''
   if(!body||body.length>4000||/[\u0000\ud800-\udfff]/u.test(body))throw fail()
-  const finished=await call({type:'finishWeightInsight',ticket:prepared.ticket,responseContent:body})
+  const finished=await call({type:types.finish,ticket:prepared.ticket,responseContent:body})
   if(finished.status!=='succeeded'||finished.body!==body)throw fail()
   return {status:'succeeded',body,recorded:true}
 }

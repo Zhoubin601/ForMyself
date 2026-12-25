@@ -61,16 +61,20 @@ final class KanataP7NativeLifeGrantRehearsal {
         "eb0ad0955753ec6e8cf4b9d10a4161c5114711ad122582a8974f0c73e6402355",
         "f0ac9119b769561de77fa85b3ba2393f0ed4310a74f649fb1563e9d68216683c",
         "fe2f04b44650c2bf3f92e1045696a2ef12575f8d0910bacf4117a69cb4fb6fb3");
-    enum Stage{GRANT,REVOKE}
+    enum Stage{GRANT,REVOKE,ADDITIONAL}
     private record Call(String json,CompletableFuture<String> answer){}
     record Participants(String a,String b,String otherWorld,String otherActor){}
     record Receipt(String grantId,long grantRevision,long roleRevision,String copyId){}
-    record Request(Stage stage,String worldId,String groupId,String otherSource,String firstMemoryId,String secondMemoryId){
+    record Request(Stage stage,String worldId,String groupId,String otherSource,String firstMemoryId,String secondMemoryId,String copyId){
+        Request(Stage stage,String worldId,String groupId,String otherSource,String firstMemoryId,String secondMemoryId){
+            this(stage,worldId,groupId,otherSource,firstMemoryId,secondMemoryId,null);
+        }
         Request{
             for(String id:new String[]{worldId,groupId,otherSource,firstMemoryId,secondMemoryId})
                 if(id==null||!id.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,119}"))throw refused();
             if(stage==null||!firstMemoryId.matches("p7-life-first-[0-9a-f-]{36}")
-                    ||!secondMemoryId.matches("p7-life-second-[0-9a-f-]{36}"))throw refused();
+                    ||!secondMemoryId.matches("p7-life-second-[0-9a-f-]{36}")
+                    ||(stage==Stage.ADDITIONAL?(copyId==null||!copyId.matches("life-grant-[0-9a-f-]{36}-[0-9]+")):copyId!=null))throw refused();
         }
         @Override public String toString(){return "P7LifeGrantRequest[redacted]";}
     }
@@ -109,15 +113,18 @@ final class KanataP7NativeLifeGrantRehearsal {
     static String unchangedDigest(SQLiteDatabase db,Request request,Participants p)throws Exception{
         var md=java.security.MessageDigest.getInstance("SHA-256");int units=0,rows=0;
         String memoryPredicate=" WHERE (world_id<>? OR memory_key NOT LIKE 'p7-life-proof:%')";
+        boolean additional=request.stage()==Stage.ADDITIONAL;
+        String lifeGrants="SELECT * FROM life_grants WHERE NOT(world_id=? AND "+(additional?
+            "(module_id IN ('mood','savings') AND instance_id=?)":"((module_id='todo' AND instance_id IN (?,?)) OR (module_id='weight' AND instance_id=?))")+") ORDER BY world_id,id";
         for(String sql:new String[]{"SELECT * FROM messages ORDER BY world_id,id",
                 "SELECT * FROM usage_events ORDER BY world_id,id","SELECT * FROM worlds ORDER BY id",
                 "SELECT * FROM character_instances ORDER BY world_id,id","SELECT * FROM world_events ORDER BY world_id,id",
                 "SELECT * FROM world_effects ORDER BY world_id,id","SELECT * FROM background_tasks ORDER BY world_id,id",
-                "SELECT * FROM life_grants WHERE NOT(world_id=? AND ((module_id='todo' AND instance_id IN (?,?)) OR (module_id='weight' AND instance_id=?))) ORDER BY world_id,id",
-                "SELECT * FROM memories"+memoryPredicate+" ORDER BY world_id,id",
-                "SELECT * FROM role_bindings WHERE scope NOT IN ('global','todo','mood','reports','home','weight','savings') ORDER BY scope"}){
+                lifeGrants,
+                "SELECT * FROM memories"+(additional?"":memoryPredicate)+" ORDER BY world_id,id",
+                "SELECT * FROM role_bindings WHERE scope NOT IN ("+(additional?"'mood','savings'":"'global','todo','mood','reports','home','weight','savings'")+") ORDER BY scope"}){
             md.update(sql.getBytes(StandardCharsets.UTF_8));
-            Object[] args=sql.startsWith("SELECT * FROM life_grants")?new Object[]{request.worldId(),p.a(),p.b(),p.a()}:
+            Object[] args=sql.startsWith("SELECT * FROM life_grants")?(additional?new Object[]{request.worldId(),p.a()}:new Object[]{request.worldId(),p.a(),p.b(),p.a()}):
                     sql.contains("?")?new Object[]{request.worldId()}:new Object[0];
             try(var c=db.rawQuery(sql,args)){
                 while(c.moveToNext()){
@@ -176,14 +183,24 @@ final class KanataP7NativeLifeGrantRehearsal {
         if(origins!=1||receivers!=(peer==null?0:1)||seen!=(peer==null?1:2))throw refused();
     }
     static Receipt verifyProof(SQLiteDatabase db,Request input,Participants p,String copyId)throws Exception{
-        boolean revoked=input.stage()==Stage.REVOKE;
+        boolean additional=input.stage()==Stage.ADDITIONAL;
+        boolean revoked=input.stage()!=Stage.GRANT;
         var origin=grant(db,input.worldId(),p.a());var peer=grant(db,input.worldId(),p.b());
         if(origin.read()==revoked||!origin.remember()||origin.share()!=revoked||!peer.read()||!peer.remember()||!peer.share())throw refused();
         long role=roleRevision(db);
         if(role<5||origin.revision()<3)throw refused();
         assertBinding(db,"global",input.worldId(),p.a(),true);assertBinding(db,"todo",input.worldId(),p.b(),true);
-        assertBinding(db,"mood",p.otherWorld(),p.otherActor(),true);assertBinding(db,"reports",null,null,true);assertBinding(db,"home",null,null,false);
-        assertBinding(db,"weight",input.worldId(),p.a(),true);assertBinding(db,"savings",null,null,true);
+        assertBinding(db,"mood",additional?input.worldId():p.otherWorld(),additional?p.a():p.otherActor(),true);assertBinding(db,"reports",null,null,true);assertBinding(db,"home",null,null,false);
+        assertBinding(db,"weight",input.worldId(),p.a(),true);assertBinding(db,"savings",additional?input.worldId():null,additional?p.a():null,true);
+        if(additional){
+            if(!java.util.Objects.equals(input.copyId(),copyId))throw refused();
+            for(String module:java.util.List.of("mood","savings")){
+                try(var c=db.rawQuery("SELECT can_read,can_remember,can_share FROM life_grants WHERE world_id=? AND instance_id=? AND module_id=?",
+                        new Object[]{input.worldId(),p.a(),module})){
+                    if(!c.moveToFirst()||c.getInt(0)!=1||c.getInt(1)!=0||c.getInt(2)!=0||c.moveToNext())throw refused();
+                }
+            }
+        }
         try(var c=db.rawQuery("SELECT can_read,can_remember,can_share FROM life_grants WHERE world_id=? AND instance_id=? AND module_id='weight'",
                 new Object[]{input.worldId(),p.a()})){
             if(!c.moveToFirst()||c.getInt(0)!=1||c.getInt(1)!=0||c.getInt(2)!=0||c.moveToNext())throw refused();
@@ -220,7 +237,8 @@ final class KanataP7NativeLifeGrantRehearsal {
                 if(!c.moveToFirst()||c.getLong(0)!=0||c.moveToNext())throw refused();
             }
         }else{
-            prior=verifyProof(db,new Request(Stage.GRANT,input.worldId(),input.groupId(),input.otherSource(),input.firstMemoryId(),input.secondMemoryId()),participants,null);
+            boolean additional=input.stage()==Stage.ADDITIONAL;
+            prior=verifyProof(db,new Request(additional?Stage.REVOKE:Stage.GRANT,input.worldId(),input.groupId(),input.otherSource(),input.firstMemoryId(),input.secondMemoryId()),participants,additional?input.copyId():null);
         }
         String script;
         try(var in=host.getAssets().open("kanata-sqlite-native-life-grant.js")){
@@ -241,7 +259,8 @@ final class KanataP7NativeLifeGrantRehearsal {
         if(script.length()>MAX_CHARS)throw refused();
         var request=new JSONObject().put("worldId",input.worldId()).put("actorA",participants.a()).put("actorB",participants.b())
                 .put("otherWorldId",participants.otherWorld()).put("otherActor",participants.otherActor())
-                .put("stage",start?"grant":"revoke").put("firstMemoryId",input.firstMemoryId()).put("secondMemoryId",input.secondMemoryId());
+                .put("stage",input.stage().name().toLowerCase(java.util.Locale.ROOT)).put("firstMemoryId",input.firstMemoryId()).put("secondMemoryId",input.secondMemoryId());
+        if(input.stage()==Stage.ADDITIONAL)request.put("copyId",input.copyId());
         var scope=new JSONObject().put("mode","life-grant-fixture")
                 .put("operationKey",java.util.UUID.randomUUID().toString()).put("request",request);
         var bridge=new Bridge();
@@ -301,16 +320,17 @@ final class KanataP7NativeLifeGrantRehearsal {
     }
     private static Receipt verifyReceipt(SQLiteDatabase db,Request input,Participants p,
             JSONObject receipt,String original,long priorRole,Receipt prior)throws Exception{
-        boolean revoke=input.stage()==Stage.REVOKE;
+        boolean additional=input.stage()==Stage.ADDITIONAL;
+        boolean revoke=input.stage()!=Stage.GRANT;
         if(receipt.length()!=12||!input.worldId().equals(receipt.getString("worldId"))
-                ||!(revoke?"revoke":"grant").equals(receipt.getString("stage"))||!input.firstMemoryId().equals(receipt.getString("firstMemoryId"))
+                ||!input.stage().name().toLowerCase(java.util.Locale.ROOT).equals(receipt.getString("stage"))||!input.firstMemoryId().equals(receipt.getString("firstMemoryId"))
                 ||!input.secondMemoryId().equals(receipt.getString("secondMemoryId"))||receipt.getBoolean("read")==revoke
                 ||!receipt.getBoolean("remember")||receipt.getBoolean("share")!=revoke||!receipt.getBoolean("permissionChecks"))throw refused();
         String copy=receipt.isNull("copyId")?null:receipt.getString("copyId");
         var actual=verifyProof(db,input,p,copy);
         if(!actual.grantId().equals(receipt.getString("grantId"))||actual.grantRevision()!=receipt.getLong("grantRevision")
-                ||actual.roleRevision()!=receipt.getLong("roleRevision")||actual.roleRevision()!=priorRole+(revoke?0:7)
-                ||(revoke&&(prior==null||!prior.grantId().equals(actual.grantId())||actual.grantRevision()!=prior.grantRevision()+2))
+                ||actual.roleRevision()!=receipt.getLong("roleRevision")||actual.roleRevision()!=priorRole+(additional?2:revoke?0:7)
+                ||(revoke&&(prior==null||!prior.grantId().equals(actual.grantId())||actual.grantRevision()!=prior.grantRevision()+(additional?0:2)))
                 ||!original.equals(unchangedDigest(db,input,p)))throw refused();
         return actual;
     }

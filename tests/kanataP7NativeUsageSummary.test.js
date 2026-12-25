@@ -60,11 +60,23 @@ test('anonymous installation groups keep separate source totals and combine only
   }
 })
 
-test('installation native reader has only the fixed ledger key and matching frozen model groups',async()=>{
+test('native CE reader admits only four fixed keys via typed entrypoints; installation totals remain ledger-only and frozen-price',async()=>{
   const {STORAGE_KEYS}=await import('../src/platform/storage/keys.js')
   const {KANATA_PRICE_GROUPS}=await import('../src/features/chat/domain/kanataUsage.js')
   const source=readFileSync(new URL('../android/app/src/main/java/com/yubin/formyself/KanataP7NativeInstallationUsage.java',import.meta.url),'utf8')
-  assert.equal(JSON.parse(/private static final String KEY=("[^"]+");/.exec(source)[1]),STORAGE_KEYS.installationAiUsage)
+  const enumBody=/private enum Source\{([\s\S]+?)final String key;/.exec(source)[1]
+  const entries=[...enumBody.matchAll(/([A-Z]+)\(("[^"]+"),[^)]+\)/g)].map(match=>[match[1],JSON.parse(match[2])])
+  assert.deepEqual(entries,[['LEDGER',STORAGE_KEYS.installationAiUsage],['WEIGHT',STORAGE_KEYS.weightRecords],
+    ['MOOD',STORAGE_KEYS.moodRecords],['SAVINGS',STORAGE_KEYS.debtRecords]])
+  assert.match(source,/String raw=readPinnedXml\(new File\(data.getCanonicalFile\(\),"shared_prefs"\)\);/)
+  assert.match(source,/private static String readPinnedXml\(File dir,Source source\)/)
+  assert.match(source,/private static String extract\(InputStream stream,Source source\)/)
+  for(const [entry,kind] of [['readPinnedXml','LEDGER'],['readPinnedWeightXml','WEIGHT'],['readPinnedMoodXml','MOOD'],['readPinnedSavingsXml','SAVINGS']]){
+    assert.match(source,new RegExp('static String '+entry+'\\(File dir\\)throws Exception\\{return readPinnedXml\\(dir,Source\\.'+kind+'\\);\\}'))
+  }
+  // No public/arbitrary key path can select protected records.
+  assert.doesNotMatch(source,/public static String (?:readPinned|extract)/)
+  assert.doesNotMatch(source,/static String (?:readPinned|extract)\w*\([^)]*String key/)
   for(const [java,js] of [['FLASH','flash'],['PRO','pro']]){
     const models=new RegExp('Set<String> '+java+'=Set\\.of\\(([^)]+)\\);').exec(source)[1]
     assert.deepEqual(JSON.parse('['+models+']'),KANATA_PRICE_GROUPS[js].models)

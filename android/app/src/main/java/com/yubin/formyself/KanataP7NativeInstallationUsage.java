@@ -32,7 +32,9 @@ final class KanataP7NativeInstallationUsage {
     // the renderer. Weight projection has its own bounded JSON decoder.
     private enum Source{
         LEDGER("my_ai_installation_usage_v1",MAX_LEDGER),
-        WEIGHT("my_weight_records_data",12*1024*1024);
+        WEIGHT("my_weight_records_data",12*1024*1024),
+        MOOD("my_mood_records_data",12*1024*1024),
+        SAVINGS("my_debt_manager_data",12*1024*1024);
         final String key;final int max;
         Source(String key,int max){this.key=key;this.max=max;}
     }
@@ -75,6 +77,8 @@ final class KanataP7NativeInstallationUsage {
     // Java-internal reader; production supplies only the canonical CE path.
     static String readPinnedXml(File dir)throws Exception{return readPinnedXml(dir,Source.LEDGER);}
     static String readPinnedWeightXml(File dir)throws Exception{return readPinnedXml(dir,Source.WEIGHT);}
+    static String readPinnedMoodXml(File dir)throws Exception{return readPinnedXml(dir,Source.MOOD);}
+    static String readPinnedSavingsXml(File dir)throws Exception{return readPinnedXml(dir,Source.SAVINGS);}
     private static String readPinnedXml(File dir,Source source)throws Exception{
         var directory=stat(dir);
         if(directory==null){if(stat(dir)!=null)throw refused();return null;}
@@ -143,6 +147,8 @@ final class KanataP7NativeInstallationUsage {
     /** Parser only, also used for bounded synthetic Android fixture tests. */
     static String extractLedger(InputStream stream)throws Exception{return extract(stream,Source.LEDGER);}
     static String extractWeight(InputStream stream)throws Exception{return extract(stream,Source.WEIGHT);}
+    static String extractMood(InputStream stream)throws Exception{return extract(stream,Source.MOOD);}
+    static String extractSavings(InputStream stream)throws Exception{return extract(stream,Source.SAVINGS);}
     private static String extract(InputStream stream,Source source)throws Exception{
         var parser=Xml.newPullParser();parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL,false);parser.setInput(stream,"UTF-8");
         boolean root=false,closed=false,seen=false;String found=null;
