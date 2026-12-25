@@ -65,9 +65,10 @@ const directoryUncertain = ref(false)
 const timingUncertainScope=shallowRef(null),timingReviewed=ref(false)
 const activityUncertainScope=shallowRef(null),activityReviewed=ref(false)
 const scheduleUncertainScope=shallowRef(null),scheduleReviewed=ref(false)
+const policyUncertainScope=shallowRef(null),policyReviewed=ref(false)
 function acknowledgeDirectory(){
-  if(busy.value||(groupPolicyUncertainScope.value&&!groupPolicyReviewed.value)||(timingUncertainScope.value&&!timingReviewed.value)||(activityUncertainScope.value&&!activityReviewed.value)||(scheduleUncertainScope.value&&!scheduleReviewed.value))return
-  directoryUncertain.value=false;groupPolicyUncertainScope.value=null;groupPolicyReviewed.value=false;timingUncertainScope.value=null;timingReviewed.value=false;activityUncertainScope.value=null;activityReviewed.value=false;scheduleUncertainScope.value=null;scheduleReviewed.value=false;armDeferredTimer()
+  if(busy.value||(groupPolicyUncertainScope.value&&!groupPolicyReviewed.value)||(timingUncertainScope.value&&!timingReviewed.value)||(activityUncertainScope.value&&!activityReviewed.value)||(scheduleUncertainScope.value&&!scheduleReviewed.value)||(policyUncertainScope.value&&!policyReviewed.value))return
+  directoryUncertain.value=false;groupPolicyUncertainScope.value=null;groupPolicyReviewed.value=false;timingUncertainScope.value=null;timingReviewed.value=false;activityUncertainScope.value=null;activityReviewed.value=false;scheduleUncertainScope.value=null;scheduleReviewed.value=false;policyUncertainScope.value=null;policyReviewed.value=false;armDeferredTimer()
 }
 function clearTitleEdit(){titleEdit.value=null;titleDraft.value=''}
 const cardPicker=ref(false)
@@ -131,7 +132,7 @@ const deferredDelay=ref(5000)
 const replyTiming=shallowRef(null),timingEnabled=ref(false),timingWait=ref(5000),timingError=ref('')
 function clearReplyTiming(){replyTiming.value=null;timingEnabled.value=false;timingWait.value=5000;timingError.value='';timingReviewed.value=false}
 const activityProjection=shallowRef(null),activityDraft=ref(null),activityActors=shallowRef([]),activityCursor=ref(null)
-function clearActivityEditor(){clearScheduleEditor();activityProjection.value=null;activityDraft.value=null;activityActors.value=[];activityCursor.value=null;activityReviewed.value=false}
+function clearActivityEditor(){clearScheduleEditor();clearWorldPolicy();activityProjection.value=null;activityDraft.value=null;activityActors.value=[];activityCursor.value=null;activityReviewed.value=false}
 function acceptActivityProjection(receipt){
   const value=receipt.projection
   activityProjection.value=value
@@ -144,6 +145,20 @@ const activityDraftChanged=computed(()=>{
   return Boolean(prior&&d&&(d.autonomyEnabled!==prior.autonomyEnabled||d.proactiveEnabled!==prior.proactiveEnabled
     ||(!activityProjection.value.actor&&d.notificationsEnabled!==prior.notificationsEnabled)))
 })
+const worldPolicy=shallowRef(null),policyDraft=ref(null)
+function clearWorldPolicy(){worldPolicy.value=null;policyDraft.value=null;policyReviewed.value=false}
+function acceptWorldPolicy(receipt){worldPolicy.value=receipt.projection;policyDraft.value={...receipt.projection.fields}}
+function samePolicyFields(a,b){return a&&b&&a.dailyDialogueLimit===b.dailyDialogueLimit&&a.maxCatchUpHours===b.maxCatchUpHours
+  &&a.freedom===b.freedom&&a.quietStartMinute===b.quietStartMinute&&a.quietEndMinute===b.quietEndMinute&&a.socialChannel===b.socialChannel}
+const validPolicyDraft=computed(()=>{
+  const p=policyDraft.value
+  return Boolean(p&&Number.isSafeInteger(p.dailyDialogueLimit)&&p.dailyDialogueLimit>=0&&p.dailyDialogueLimit<=4
+    &&Number.isSafeInteger(p.maxCatchUpHours)&&p.maxCatchUpHours>=1&&p.maxCatchUpHours<=24
+    &&Number.isSafeInteger(p.quietStartMinute)&&p.quietStartMinute>=0&&p.quietStartMinute<1440
+    &&Number.isSafeInteger(p.quietEndMinute)&&p.quietEndMinute>=0&&p.quietEndMinute<1440
+    &&['strict','standard','free','unrestricted'].includes(p.freedom)&&['private','group'].includes(p.socialChannel))
+})
+const policyChanged=computed(()=>Boolean(worldPolicy.value&&policyDraft.value&&!samePolicyFields(worldPolicy.value.fields,policyDraft.value)))
 const schedulePage=shallowRef(null),scheduleDraft=ref(null),scheduleDelete=shallowRef(null),scheduleReviewItem=shallowRef(null)
 function clearScheduleEditor(){schedulePage.value=null;scheduleDraft.value=null;scheduleDelete.value=null;scheduleReviewItem.value=null;scheduleReviewed.value=false}
 const scheduleDays=['一','二','三','四','五','六','日']
@@ -963,7 +978,7 @@ async function openActivityControls(actorId=null){
   // A missing receipt may only be reconciled against the exact original target.
   if(pending)actorId=pending.command.actorId||null
   return perform(async current=>{
-    clearTitleEdit();clearCardPicker();clearGroupPicker();clearMessageEdit();clearGroupLimits();clearScheduleEditor()
+    clearTitleEdit();clearCardPicker();clearGroupPicker();clearMessageEdit();clearGroupLimits();clearScheduleEditor();clearWorldPolicy()
     const receipt=await nativeSession.execute('chat',inspectActivityCommand(worldId,actorId))
     if(!current())return
     acceptActivityProjection(receipt)
@@ -1006,10 +1021,52 @@ async function saveActivityControls(){
     if(!current())return
     if(!receipt.changed||!matchingActivity(checked,command,prior)||JSON.stringify(receipt.projection)!==JSON.stringify(checked.projection))
       throw Error('P7_ACTIVITY_CONTROL_READBACK_REQUIRED')
-    acceptActivityProjection(checked);clearScheduleEditor()
+    acceptActivityProjection(checked);clearScheduleEditor();clearWorldPolicy()
     // No provider/notification/autonomous dispatch from a flag mutation.
     directoryUncertain.value=false;activityUncertainScope.value=null;activityReviewed.value=false
     status.value='自主活动开关已保存并读回。'
+  })
+}
+async function openWorldPolicy(){
+  const pending=policyUncertainScope.value,worldId=world.value
+  if(!worldId||busy.value||uncertain.value||directoryUncertain.value&&pending?.worldId!==worldId)return
+  if(!pending&&(!activityProjection.value||activityProjection.value.actor))return
+  return perform(async current=>{
+    const receipt=await nativeSession.execute('chat',{type:'inspectWorldPolicy',worldId})
+    if(!current())return
+    acceptWorldPolicy(receipt)
+    if(pending){
+      const activity=await nativeSession.execute('chat',{type:'inspectWorldActivity',worldId})
+      if(!current())return
+      if(activity.projection.world.worldRevision!==receipt.projection.world.worldRevision)throw Error('P7_WORLD_POLICY_CHANGED')
+      acceptActivityProjection(activity);policyReviewed.value=true
+      if(receipt.projection.world.worldRevision===pending.worldRevision+1&&receipt.projection.policyRevision===pending.policyRevision+1
+        &&samePolicyFields(receipt.projection.fields,pending)){
+        directoryUncertain.value=false;policyUncertainScope.value=null;policyReviewed.value=false
+        status.value='已核实上次世界活动策略保存成功。'
+      }else status.value='已读取当前世界活动策略，请核对，不会自动重试。'
+    }else if(activityProjection.value.world.worldRevision!==receipt.projection.world.worldRevision)throw Error('P7_WORLD_POLICY_CHANGED')
+  })
+}
+async function saveWorldPolicy(){
+  const p=worldPolicy.value,d=policyDraft.value
+  if(!p||!d||p.world.worldId!==world.value||busy.value||uncertain.value||directoryUncertain.value||!validPolicyDraft.value||!policyChanged.value)return
+  const worldId=p.world.worldId
+  const command={type:'setWorldPolicy',worldId,worldRevision:p.world.worldRevision,policyRevision:p.policyRevision,...d}
+  directoryUncertain.value=true;policyUncertainScope.value=command;policyReviewed.value=false
+  await perform(async current=>{
+    const receipt=await nativeSession.execute('chat',command)
+    if(!current())return
+    const checked=await nativeSession.execute('chat',{type:'inspectWorldPolicy',worldId})
+    if(!current())return
+    if(!receipt.changed||JSON.stringify(receipt.projection)!==JSON.stringify(checked.projection)
+      ||!samePolicyFields(checked.projection.fields,command))throw Error('P7_WORLD_POLICY_READBACK_REQUIRED')
+    const activity=await nativeSession.execute('chat',{type:'inspectWorldActivity',worldId})
+    if(!current())return
+    if(activity.projection.world.worldRevision!==checked.projection.world.worldRevision)throw Error('P7_WORLD_POLICY_CHANGED')
+    acceptActivityProjection(activity);acceptWorldPolicy(checked)
+    directoryUncertain.value=false;policyUncertainScope.value=null;policyReviewed.value=false
+    status.value='世界活动策略已保存并读回。'
   })
 }
 async function readActorSchedules(){
@@ -1509,7 +1566,7 @@ onBeforeUnmount(() => {
     <p v-if="vaultStatus" data-test="p7-native-vault-status" role="status">{{ vaultStatus }}</p>
     <p v-if="cardImportStatus" data-test="p7-native-card-import-status" role="status">{{ cardImportStatus }}</p>
     <p v-if="portableStatus" data-test="p7-native-backup-status" role="status">{{ portableStatus }}</p>
-    <p v-if="directoryUncertain" role="alert">上次目录写入结果未确认，重新解锁并核对实际世界、会话或配置，不会自动重试。 <button v-if="unlocked" data-test="p7-native-directory-review" :disabled="busy || (Boolean(groupPolicyUncertainScope) && !groupPolicyReviewed) || (Boolean(timingUncertainScope) && !timingReviewed) || (Boolean(activityUncertainScope) && !activityReviewed) || (Boolean(scheduleUncertainScope) && !scheduleReviewed)" @click="acknowledgeDirectory">已核对目录和配置</button></p>
+    <p v-if="directoryUncertain" role="alert">上次目录写入结果未确认，重新解锁并核对实际世界、会话或配置，不会自动重试。 <button v-if="unlocked" data-test="p7-native-directory-review" :disabled="busy || (Boolean(groupPolicyUncertainScope) && !groupPolicyReviewed) || (Boolean(timingUncertainScope) && !timingReviewed) || (Boolean(activityUncertainScope) && !activityReviewed) || (Boolean(scheduleUncertainScope) && !scheduleReviewed) || (Boolean(policyUncertainScope) && !policyReviewed)" @click="acknowledgeDirectory">已核对目录和配置</button></p>
     <p v-if="uncertain" role="alert">上次保存结果未确认，请先核对会话记录，勿重复提交。</p>
     <template v-if="!unlocked">
       <button v-if="recoveryState" data-test="p7-native-restore-recover" :disabled="busy || portableBusy || !foreground" @click="resolveRestore">恢复处理</button>
@@ -1636,6 +1693,26 @@ onBeforeUnmount(() => {
         <label v-if="!activityProjection.actor"><input v-model="activityDraft.notificationsEnabled" data-test="p7-native-activity-notifications" type="checkbox" :disabled="busy || directoryUncertain" /> 本地通知</label>
         <button data-test="p7-native-activity-save" :disabled="busy || uncertain || directoryUncertain || !activityDraftChanged" @click="saveActivityControls">确认保存开关</button>
         <button data-test="p7-native-activity-close" :disabled="busy || directoryUncertain" @click="clearActivityEditor">取消或关闭</button>
+      </section>
+      <button v-if="world && policyUncertainScope?.worldId===world" data-test="p7-native-policy-review" :disabled="busy || uncertain" @click="openWorldPolicy">核对上次世界活动策略</button>
+      <section v-if="activityProjection && !activityProjection.actor" aria-label="世界自主活动策略">
+        <button data-test="p7-native-policy-open" :disabled="busy || uncertain || directoryUncertain" @click="openWorldPolicy">读取世界活动策略</button>
+        <div v-if="worldPolicy && policyDraft" data-test="p7-native-policy-editor" :data-world-revision="worldPolicy.world.worldRevision" :data-policy-revision="worldPolicy.policyRevision">
+          <p>世界策略独立保存，不重写角色开关与虚拟日程。本入口不执行自主对话或发送通知。</p>
+          <label>每日自主交流上限（0–4） <input v-model.number="policyDraft.dailyDialogueLimit" data-test="p7-native-policy-daily" type="number" min="0" max="4" step="1" :disabled="busy || directoryUncertain" /></label>
+          <label>离线补算上限小时（1–24） <input v-model.number="policyDraft.maxCatchUpHours" data-test="p7-native-policy-catchup" type="number" min="1" max="24" step="1" :disabled="busy || directoryUncertain" /></label>
+          <label>自主活动自由度
+            <button v-for="opt in [['strict','严格'],['standard','标准'],['free','自由'],['unrestricted','充分自由']]" :key="opt[0]" data-test="p7-native-policy-freedom" :data-value="opt[0]" :aria-pressed="policyDraft.freedom===opt[0]" :disabled="busy || directoryUncertain" @click="policyDraft.freedom=opt[0]">{{ opt[1] }}</button>
+          </label>
+          <label>安静时段开始分钟 <input v-model.number="policyDraft.quietStartMinute" data-test="p7-native-policy-quiet-start" type="number" min="0" max="1439" step="1" :disabled="busy || directoryUncertain" /></label>
+          <label>安静时段结束分钟 <input v-model.number="policyDraft.quietEndMinute" data-test="p7-native-policy-quiet-end" type="number" min="0" max="1439" step="1" :disabled="busy || directoryUncertain" /></label>
+          <p>0 为 00:00，1320 为 22:00，允许跨午夜的安静时段。</p>
+          <label>自主角色交流渠道
+            <button v-for="opt in [['private','独立角色会话'],['group','现有群聊']]" :key="opt[0]" data-test="p7-native-policy-channel" :data-value="opt[0]" :aria-pressed="policyDraft.socialChannel===opt[0]" :disabled="busy || directoryUncertain" @click="policyDraft.socialChannel=opt[0]">{{ opt[1] }}</button>
+          </label>
+          <button data-test="p7-native-policy-save" :disabled="busy || uncertain || directoryUncertain || !validPolicyDraft || !policyChanged" @click="saveWorldPolicy">确认保存策略</button>
+          <button data-test="p7-native-policy-cancel" :disabled="busy || directoryUncertain" @click="clearWorldPolicy">取消或关闭</button>
+        </div>
       </section>
       <button v-if="world && scheduleUncertainScope?.command.worldId===world" data-test="p7-native-schedule-review" :disabled="busy || uncertain" @click="reviewActorSchedule">核对上次虚拟日程操作</button>
       <section v-if="activityProjection?.actor" aria-label="当前角色虚拟日程">

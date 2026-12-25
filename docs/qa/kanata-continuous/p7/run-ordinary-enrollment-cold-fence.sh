@@ -594,6 +594,23 @@ for scenario in "${fresh_scenarios[@]}"; do
                 previous_schedule_pid="$next_schedule_pid";schedule_db="$next_schedule_db";schedule_id="$next_schedule_id"
             done
             echo "P7_SIGNED_PRESET_VIRTUAL_SCHEDULE_COLD_VERIFIED"
+            previous_policy_pid="$previous_schedule_pid"
+            policy_db="$schedule_db"
+            for policy_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/preset-policy-$policy_cold.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryPresetWorldPolicyUiAndCold "$log" -e p7PriorFixturePid "$previous_policy_pid" -e p7PresetSeedWorld "$seed_world" -e p7ActivityControlActor "$activity_actor" -e p7VirtualScheduleId "$schedule_id" -e p7WorldPolicyCold "$policy_cold" -e p7WorldPolicyDb "$policy_db"
+                next_policy_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryWorldPolicyPid=\([0-9]*\)$/\1/p' "$log")"
+                next_policy_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryWorldPolicyDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                [[ "$next_policy_pid" =~ ^[1-9][0-9]*$ && "$next_policy_pid" != "$previous_policy_pid" && "$next_policy_db" =~ ^[0-9a-f]{64}$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryWorldPolicyCold=$policy_cold" "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryWorldPolicyVerified=true" "$log"
+                if [[ "$policy_cold" == true ]]; then [[ "$next_policy_db" == "$policy_db" ]]; else [[ "$next_policy_db" != "$policy_db" ]]; fi
+                previous_policy_pid="$next_policy_pid";policy_db="$next_policy_db"
+            done
+            echo "P7_SIGNED_PRESET_WORLD_POLICY_COLD_VERIFIED"
+
 
 
             if [[ "$suite" == preset-seed ]]; then exit 0; fi

@@ -793,3 +793,19 @@ test('P7 actor schedule DTO bounds fields, pagination, exact scope and unconfirm
   await assert.rejects(a.execute('chat',list),/UNAVAILABLE/)
   assert.deepEqual(seen,[list,create,inspect,deleteCmd])
 })
+
+test('P7 policy DTO validates exact bounds and native current world/policy revisions',async()=>{
+  const worldId='world-one',fields={dailyDialogueLimit:2,maxCatchUpHours:3,freedom:'strict',quietStartMinute:1320,quietEndMinute:480,socialChannel:'private'}
+  const write={type:'setWorldPolicy',worldId,worldRevision:1,policyRevision:1,...fields},inspect={type:'inspectWorldPolicy',worldId}
+  const world={worldId,worldRevision:1,lastSimulatedAt:1000,timeZone:'Asia/Shanghai',autonomyEnabled:false,proactiveEnabled:false,notificationsEnabled:false}
+  let seen=[],response=ok({changed:false,projection:{world,policyRevision:1,persisted:false,fields:{...fields,dailyDialogueLimit:0}}})
+  const a=createKanataP7NativeChatSession({adopt:async()=>live(),execute:async scope=>{seen.push(scope.command);return response}})
+  a.resume();await a.adopt('chat');assert.deepEqual(await a.execute('chat',inspect),response.data)
+  for(const cmd of [{...write,now:100},{...write,dailyDialogueLimit:5},{...write,maxCatchUpHours:0},{...write,freedom:'anything'},{...write,quietStartMinute:1440},{...write,socialChannel:'public'},{...write,policyRevision:0}])
+    await assert.rejects(a.execute('chat',cmd),/UNAVAILABLE/)
+  assert.deepEqual(seen,[inspect])
+  response=ok({changed:true,projection:{world:{...world,worldRevision:2},policyRevision:2,persisted:true,fields}})
+  assert.deepEqual(await a.execute('chat',write),response.data)
+  response=ok({changed:true,projection:{world:{...world,worldRevision:3},policyRevision:2,persisted:true,fields}})
+  await assert.rejects(a.execute('chat',write),/SEND_UNCONFIRMED/)
+})

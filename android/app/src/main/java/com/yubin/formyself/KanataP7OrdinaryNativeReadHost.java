@@ -218,6 +218,24 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                             KanataP7NativeChatCommand.isAdditionalLifeInsight(request)?executeAdditionalLifeInsight(request):
                             KanataP7NativeChatCommand.isRecurringLifeInsight(request)?executeRecurringLifeInsight(request):
                             KanataP7NativeChatCommand.isAggregateLifeInsight(request)?executeAggregateLifeInsight(request):executeLifeReminder(request);
+                    }else if(KanataP7NativeChatCommand.isWorldPolicyControl(request)){
+                        if(!commandMode||!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null)
+                            throw new IllegalStateException("P7_WORLD_POLICY_CONTROL_REFUSED");
+                        var policySession=replySession();final long deadline=commandDeadline;
+                        KanataP7NativeWorldPolicy.Receipt receipt;
+                        if(request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_WORLD_POLICY){
+                            receipt=(KanataP7NativeWorldPolicy.Receipt)policySession.backup((db,guard)->{
+                                try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                                    var catalog=new org.json.JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+                                    return KanataP7NativeWorldPolicySql.inspect(db,catalog,guard,request);
+                                }
+                            });
+                        }else{
+                            var write=new KanataP7NativeWorldPolicySql.Write(request,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline);
+                            policySession.executeScopedWriteRehearsal(testAssets,write);receipt=write.receipt();
+                        }
+                        if(receipt==null||!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_WORLD_POLICY_CONTROL_REFUSED");
+                        value=Map.of("state","OK","data",receipt.wire());
                     }else if(KanataP7NativeChatCommand.isScheduleControl(request)){
                         if(!commandMode||!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null)
                             throw new IllegalStateException("P7_VIRTUAL_SCHEDULE_CONTROL_REFUSED");

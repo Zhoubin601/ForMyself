@@ -23,6 +23,9 @@ export type KanataChatViewModel = ReturnType<typeof import('../features/chat/kan
 export type KanataSqliteChatRuntime = ReturnType<typeof import('./kanataSqliteChatRuntime.js').createKanataSqliteChatRuntime>
 /** Signed disposable native first-generation rehearsal, not production authorization. */
 export type KanataP7DefaultPresetCommand = { type: 'inspectDefaultPreset' } | { type: 'initializeDefaultPreset' }
+export interface KanataP7WorldPolicyFields {dailyDialogueLimit:number;maxCatchUpHours:number;freedom:'strict'|'standard'|'free'|'unrestricted';quietStartMinute:number;quietEndMinute:number;socialChannel:'private'|'group'}
+export type KanataP7WorldPolicyCommand = {type:'inspectWorldPolicy',worldId:string}
+  | ({type:'setWorldPolicy',worldId:string,worldRevision:number,policyRevision:number} & KanataP7WorldPolicyFields)
 export interface KanataP7VirtualScheduleFields { daysMask:number;startMinute:number;endMinute:number;location:string;activity:string;resting:boolean }
 export type KanataP7VirtualScheduleCommand =
   | {type:'listActorSchedules',worldId:string,actorId:string,cursor?:string}
