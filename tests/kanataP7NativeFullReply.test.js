@@ -202,3 +202,19 @@ test('deferred full reply performs the actual detailed provider flow only after 
     assert.ok(f.log.filter(x=>x==='commit').length<=1)
   }
 })
+
+test('explicit immediate override asks only its native authorizer, retaining cancelled task on failure',async()=>{
+  for(const stale of [false,true]){
+    const f=fixture({staleAt:stale?1:0}),original=f.options.execute
+    let claimed=0,finished=0
+    const execute=async(module,command)=>{
+      if(command.type==='prepareImmediateDeferredReply'){claimed++;return original(module,{...command,type:'prepareFullReply'})}
+      if(command.type==='finishDeferredFailure'){finished++;return {...bound,sourceId:'s',status:'cancelled'}}
+      assert.notEqual(command.type,'prepareDeferredFullReply')
+      return original(module,command)
+    }
+    const result=await runKanataP7NativeDeferredReply({...f.options,execute},true)
+    assert.equal(result.state,stale?'failed':'complete');assert.equal(claimed,1);assert.equal(finished,stale?1:0)
+    assert.equal(f.requests,stale?0:1)
+  }
+})

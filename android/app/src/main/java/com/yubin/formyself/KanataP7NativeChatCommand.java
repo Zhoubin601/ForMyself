@@ -9,7 +9,7 @@ import java.util.Map;
  * This class does not register an entry point or execute SQL.
  */
 final class KanataP7NativeChatCommand {
-    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, VERIFY_FULL_REPLY_DISPATCH, COMMIT_FULL_REPLY, PREPARE_GROUP_REPLY, RECORD_GROUP_REPLY_ATTEMPT, VERIFY_GROUP_REPLY_DISPATCH, COMMIT_GROUP_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD, LIST_CARDS, ATTACH_CARD, LIST_ACTORS, CREATE_GROUP, INSPECT_CONVERSATION_KIND, INSPECT_MESSAGE_REVISION, REVISE_MESSAGE, DELETE_MESSAGE, INSPECT_LIFE_BINDING, INSPECT_USAGE_TOTALS, PREPARE_LIFE_REMINDER, RECORD_LIFE_REMINDER_ATTEMPT, VERIFY_LIFE_REMINDER_DISPATCH, FINISH_LIFE_REMINDER, PREPARE_WEIGHT_INSIGHT, RECORD_WEIGHT_INSIGHT_ATTEMPT, VERIFY_WEIGHT_INSIGHT_DISPATCH, FINISH_WEIGHT_INSIGHT, PREPARE_ADDITIONAL_LIFE_INSIGHT, RECORD_ADDITIONAL_LIFE_INSIGHT_ATTEMPT, VERIFY_ADDITIONAL_LIFE_INSIGHT_DISPATCH, FINISH_ADDITIONAL_LIFE_INSIGHT, PREPARE_RECURRING_LIFE_INSIGHT, RECORD_RECURRING_LIFE_INSIGHT_ATTEMPT, VERIFY_RECURRING_LIFE_INSIGHT_DISPATCH, FINISH_RECURRING_LIFE_INSIGHT, PREPARE_AGGREGATE_LIFE_INSIGHT, RECORD_AGGREGATE_LIFE_INSIGHT_ATTEMPT, VERIFY_AGGREGATE_LIFE_INSIGHT_DISPATCH, FINISH_AGGREGATE_LIFE_INSIGHT, SET_LIFE_BINDING, SET_LIFE_GRANT, INSPECT_GROUP_LIMITS, SET_GROUP_LIMITS, SEND_DEFERRED_MESSAGE, INSPECT_DEFERRED_REPLY, CANCEL_DEFERRED_REPLY, PREPARE_DEFERRED_FULL_REPLY, FINISH_DEFERRED_FAILURE, INSPECT_REPLY_TIMING, SET_REPLY_TIMING, SEND_CONFIGURED_MESSAGE }
+    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, VERIFY_FULL_REPLY_DISPATCH, COMMIT_FULL_REPLY, PREPARE_GROUP_REPLY, RECORD_GROUP_REPLY_ATTEMPT, VERIFY_GROUP_REPLY_DISPATCH, COMMIT_GROUP_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD, LIST_CARDS, ATTACH_CARD, LIST_ACTORS, CREATE_GROUP, INSPECT_CONVERSATION_KIND, INSPECT_MESSAGE_REVISION, REVISE_MESSAGE, DELETE_MESSAGE, INSPECT_LIFE_BINDING, INSPECT_USAGE_TOTALS, PREPARE_LIFE_REMINDER, RECORD_LIFE_REMINDER_ATTEMPT, VERIFY_LIFE_REMINDER_DISPATCH, FINISH_LIFE_REMINDER, PREPARE_WEIGHT_INSIGHT, RECORD_WEIGHT_INSIGHT_ATTEMPT, VERIFY_WEIGHT_INSIGHT_DISPATCH, FINISH_WEIGHT_INSIGHT, PREPARE_ADDITIONAL_LIFE_INSIGHT, RECORD_ADDITIONAL_LIFE_INSIGHT_ATTEMPT, VERIFY_ADDITIONAL_LIFE_INSIGHT_DISPATCH, FINISH_ADDITIONAL_LIFE_INSIGHT, PREPARE_RECURRING_LIFE_INSIGHT, RECORD_RECURRING_LIFE_INSIGHT_ATTEMPT, VERIFY_RECURRING_LIFE_INSIGHT_DISPATCH, FINISH_RECURRING_LIFE_INSIGHT, PREPARE_AGGREGATE_LIFE_INSIGHT, RECORD_AGGREGATE_LIFE_INSIGHT_ATTEMPT, VERIFY_AGGREGATE_LIFE_INSIGHT_DISPATCH, FINISH_AGGREGATE_LIFE_INSIGHT, SET_LIFE_BINDING, SET_LIFE_GRANT, INSPECT_GROUP_LIMITS, SET_GROUP_LIMITS, SEND_DEFERRED_MESSAGE, INSPECT_DEFERRED_REPLY, CANCEL_DEFERRED_REPLY, PREPARE_DEFERRED_FULL_REPLY, PREPARE_IMMEDIATE_DEFERRED_REPLY, FINISH_DEFERRED_FAILURE, INSPECT_REPLY_TIMING, SET_REPLY_TIMING, SEND_CONFIGURED_MESSAGE }
 
     record Request(Kind kind, String worldId, String conversationId, String text, String cursor, String payload, long expectedRevision) {
         Request(Kind kind,String worldId,String conversationId,String text,String cursor,String payload){
@@ -253,7 +253,7 @@ final class KanataP7NativeChatCommand {
             if(revision<1||!(flag instanceof Boolean enabled)||!(raw instanceof Number n)||n.doubleValue()!=n.longValue()||n.longValue()<1000||n.longValue()>30000)throw invalid();
             return new Request(Kind.SET_REPLY_TIMING,world,conversation,enabled?"1":"0",null,Long.toString(n.longValue()),revision);
         }
-        if(type instanceof String&&java.util.Set.of("sendDeferredMessage","inspectDeferredReply","cancelDeferredReply","prepareDeferredFullReply","finishDeferredFailure").contains(type)){
+        if(type instanceof String&&java.util.Set.of("sendDeferredMessage","inspectDeferredReply","cancelDeferredReply","prepareDeferredFullReply","prepareImmediateDeferredReply","finishDeferredFailure").contains(type)){
             boolean send="sendDeferredMessage".equals(type), inspect="inspectDeferredReply".equals(type),
                     fail="finishDeferredFailure".equals(type);
             var keys=send?java.util.Set.of("type","worldId","conversationId","text","delayMs"):
@@ -268,7 +268,7 @@ final class KanataP7NativeChatCommand {
             if(inspect)return new Request(Kind.INSPECT_DEFERRED_REPLY,world,conversation,null);
             String value=requireText(input.get(fail?"ticket":"sourceId"),fail?36:128);
             if(fail&&!value.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))throw invalid();
-            return new Request(fail?Kind.FINISH_DEFERRED_FAILURE:"cancelDeferredReply".equals(type)?Kind.CANCEL_DEFERRED_REPLY:Kind.PREPARE_DEFERRED_FULL_REPLY,world,conversation,value);
+            return new Request(fail?Kind.FINISH_DEFERRED_FAILURE:"cancelDeferredReply".equals(type)?Kind.CANCEL_DEFERRED_REPLY:"prepareImmediateDeferredReply".equals(type)?Kind.PREPARE_IMMEDIATE_DEFERRED_REPLY:Kind.PREPARE_DEFERRED_FULL_REPLY,world,conversation,value);
         }
         if("verifyFullReplyDispatch".equals(type)||"verifyGroupReplyDispatch".equals(type)){
             if(!input.keySet().equals(java.util.Set.of("type","worldId","conversationId","ticket","attemptId")))throw invalid();
@@ -316,7 +316,7 @@ final class KanataP7NativeChatCommand {
     // generic isWriting command in migrated, restored, rotated or M2 sessions.
     static boolean isReplyTiming(Request r){return r!=null&&(r.kind==Kind.INSPECT_REPLY_TIMING||r.kind==Kind.SET_REPLY_TIMING||r.kind==Kind.SEND_CONFIGURED_MESSAGE);}
     static boolean isDeferredCommand(Request r){return r!=null&&java.util.Set.of(Kind.SEND_DEFERRED_MESSAGE,Kind.INSPECT_DEFERRED_REPLY,
-            Kind.CANCEL_DEFERRED_REPLY,Kind.PREPARE_DEFERRED_FULL_REPLY,Kind.FINISH_DEFERRED_FAILURE).contains(r.kind);}
+            Kind.CANCEL_DEFERRED_REPLY,Kind.PREPARE_DEFERRED_FULL_REPLY,Kind.PREPARE_IMMEDIATE_DEFERRED_REPLY,Kind.FINISH_DEFERRED_FAILURE).contains(r.kind);}
     static boolean isGroupLimits(Request r){return r!=null&&(r.kind==Kind.INSPECT_GROUP_LIMITS||r.kind==Kind.SET_GROUP_LIMITS);}
     static boolean isMessageRevision(Request r){return r!=null&&(r.kind==Kind.INSPECT_MESSAGE_REVISION
             ||r.kind==Kind.REVISE_MESSAGE||r.kind==Kind.DELETE_MESSAGE);}

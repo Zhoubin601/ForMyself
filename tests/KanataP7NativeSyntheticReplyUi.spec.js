@@ -854,7 +854,7 @@ describe('signed native foreground deferred reply',()=>{
     const rows=initial==='running'?[{id:'interrupted',role:'user',text:'interrupted source'}]:[]
     let task=initial==='running'?{...scope,sourceId:'interrupted',status:'running',checkAt:Date.now()+1500}:{...scope,sourceId:'',status:'none',checkAt:0}
     let sourceCount=0,replyCount=0,pendingAttempt=null
-    let policy={...scope,revision:1,enabled:false,waitMs:5000},activityTask=false,immediateSource=null
+    let policy={...scope,revision:1,enabled:false,waitMs:5000},activityTask=false,immediateSource=null,immediateOverride=false
     const ok=data=>({state:'OK',data})
     mocked.chat.execute.mockImplementation(async({command})=>{
       const type=command.type
@@ -893,6 +893,11 @@ describe('signed native foreground deferred reply',()=>{
         if(task.status==='pending')task={...task,status:'cancelled',checkAt:0}
         return ok({...task})
       }
+      if(type==='prepareImmediateDeferredReply'){
+        expect(command.sourceId).toBe(task.sourceId);expect(task.status).toBe('pending')
+        task={...task,status:'cancelled',checkAt:0};immediateOverride=true
+        return ok({...scope,sourceId:task.sourceId,ticket,messages:[{role:'system',content:'fixture context'},{role:'user',content:rows[0].text}]})
+      }
       if(type==='prepareDeferredFullReply'){
         expect(command.sourceId).toBe(task.sourceId)
         if(task.status!=='pending'||task.checkAt>Date.now())return ok({...scope,sourceId:task.sourceId,status:'not-ready'})
@@ -906,15 +911,15 @@ describe('signed native foreground deferred reply',()=>{
         return ok({...scope,attemptId:attempt.id,status:attempt.status})
       }
       if(type==='verifyFullReplyDispatch'){
-        expect(command.attemptId).toBe(pendingAttempt);expect(immediateSource?'none':task.status).toBe(immediateSource?'none':'running')
+        expect(command.attemptId).toBe(pendingAttempt);expect(task.status).toBe(immediateSource?'none':immediateOverride?'cancelled':'running')
         return ok({...scope,attemptId:command.attemptId,status:'ready'})
       }
       if(type==='commitFullReply'){
-        expect(immediateSource?'none':task.status).toBe(immediateSource?'none':'running');expect(pendingAttempt).toBeNull();expect(command.ticket).toBe(ticket)
+        expect(task.status).toBe(immediateSource?'none':immediateOverride?'cancelled':'running');expect(pendingAttempt).toBeNull();expect(command.ticket).toBe(ticket)
         const messageId='deferred-reply-'+(++replyCount)
         rows.unshift({id:messageId,role:'assistant',text:command.responseContent})
         const sourceId=immediateSource||task.sourceId
-        if(!immediateSource)task={...task,status:'succeeded',checkAt:0};immediateSource=null
+        if(!immediateSource&&!immediateOverride)task={...task,status:'succeeded',checkAt:0};immediateSource=null;immediateOverride=false
         if(loseCommit)throw Error('lost committed receipt')
         return ok({...scope,sourceId,messageId})
       }
@@ -1040,6 +1045,19 @@ describe('signed native foreground deferred reply',()=>{
       expect(view.get(button('reply-timing-editor')).attributes('data-revision')).toBe('2')
       expect(view.find(button('directory-review')).exists()).toBe(false)
       expect(calls('setReplyTiming')).toHaveLength(1)
+    })
+  })
+
+  it('explicit reply now before due cancels old task and sends exactly once without a duplicate user source',async()=>{
+    await withClock({},async(view,state)=>{
+      await sendWithDelay(view,'explicit wait override')
+      await advance(500);expect(calls('prepareDeferredFullReply')).toHaveLength(0)
+      await view.get(button('deferred-now')).trigger('click');await flushPromises();await advance(100)
+      expect(state.replyCount).toBe(1);expect(state.task.status).toBe('cancelled')
+      expect(view.get(button('messages')).text()).toContain('完整上下文离线模型回复')
+      expect(calls('sendDeferredMessage')).toHaveLength(1)
+      expect(calls('prepareImmediateDeferredReply')).toHaveLength(1)
+      await advance(30000);expect(calls('prepareDeferredFullReply')).toHaveLength(0);expect(calls('commitFullReply')).toHaveLength(1)
     })
   })
 

@@ -12,9 +12,9 @@ export async function runKanataP7NativeFullReply(options) {
 // Native claim is acquired only by prepareDeferredFullReply and never
 // exported to the WebView. A non-due/cancelled task does not call a provider.
 /** @param {Parameters<typeof runKanataP7NativeFullReply>[0]} options */
-export async function runKanataP7NativeDeferredReply(options){
+export async function runKanataP7NativeDeferredReply(options,immediate=false){
   try{
-    const result=await runOne(options,false,undefined,true)
+    const result=await runOne(options,false,undefined,true,immediate)
     return {state:'complete',page:result.page,verified:result.verified}
   }catch(error){
     if(error?.code==='P7_DEFERRED_NOT_READY')return {state:'not-ready'}
@@ -44,7 +44,7 @@ export async function runKanataP7NativeGroupReply(options){
   throw Error('P7_NATIVE_GROUP_ORDER')
 }
 
-async function runOne({ execute, complete, scope, signal, current, beforeCommit, onReceipt }, group, checkPrepared=()=>{}, deferred=false) {
+async function runOne({ execute, complete, scope, signal, current, beforeCommit, onReceipt }, group, checkPrepared=()=>{}, deferred=false,immediate=false) {
   const { worldId, conversationId, sourceId } = scope
   const bound = { worldId, conversationId }
   const check = () => {
@@ -58,7 +58,7 @@ async function runOne({ execute, complete, scope, signal, current, beforeCommit,
     return result
   }
   check()
-  const prepared = await call({ type: group?'prepareGroupReply':deferred?'prepareDeferredFullReply':'prepareFullReply', ...bound, sourceId })
+  const prepared = await call({ type: group?'prepareGroupReply':deferred?immediate?'prepareImmediateDeferredReply':'prepareDeferredFullReply':'prepareFullReply', ...bound, sourceId })
   if(deferred&&prepared.status==='not-ready'&&prepared.sourceId===sourceId)throw Object.assign(Error('P7_DEFERRED_NOT_READY'),{code:'P7_DEFERRED_NOT_READY'})
   if (prepared.sourceId !== sourceId || !prepared.ticket || !Array.isArray(prepared.messages)) throw new Error('P7_NATIVE_REPLY_SCOPE')
   checkPrepared(prepared)
@@ -122,7 +122,7 @@ async function runOne({ execute, complete, scope, signal, current, beforeCommit,
     // record failure; a revoked/closed process lets the lease expire.
     if(deferred&&!commitDispatched&&!pending&&!recording&&!refused&&!signal.aborted&&current()){
       const settled=await call({type:'finishDeferredFailure',...bound,ticket:prepared.ticket})
-      if(settled.sourceId!==sourceId||settled.status!=='failed')throw Error('P7_NATIVE_REPLY_SCOPE')
+      if(settled.sourceId!==sourceId||settled.status!==(immediate?'cancelled':'failed'))throw Error('P7_NATIVE_REPLY_SCOPE')
       throw Object.assign(Error('P7_DEFERRED_FAILED'),{code:'P7_DEFERRED_FAILED'})
     }
     throw error

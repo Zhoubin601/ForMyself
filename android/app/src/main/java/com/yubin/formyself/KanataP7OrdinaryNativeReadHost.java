@@ -776,7 +776,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
             session.executeScopedWriteRehearsal(testAssets,new KanataP7NativeDeferredReply.FailureWrite(plan,current));
             fullReply=null;replyTicket=null;replyDeadline=0;lastProvider=null;pendingProvider=null;replyDispatchChecked=null;replyDispatchedAttempt=null;providerAttempts=0;
             if(!current.getAsBoolean())throw new IllegalStateException("P7_DEFERRED_REPLY_REFUSED");
-            return Map.of("state","OK","data",Map.of("worldId",world,"conversationId",conversation,"sourceId",plan.source(),"status","failed"));
+            return Map.of("state","OK","data",Map.of("worldId",world,"conversationId",conversation,"sourceId",plan.source(),"status",plan.deferredClaim().immediate()?"cancelled":"failed"));
         }
         if(fullReply!=null||replyTicket!=null||pendingProvider!=null)throw new IllegalStateException("P7_DEFERRED_REPLY_REFUSED");
         JSONObject catalog=deferredCatalog();
@@ -809,9 +809,10 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
             if(!current.getAsBoolean())throw new IllegalStateException("P7_DEFERRED_REPLY_REFUSED");
             return Map.of("state","OK","data",view.wire());
         }
-        if(request.kind()!=KanataP7NativeChatCommand.Kind.PREPARE_DEFERRED_FULL_REPLY)throw new IllegalStateException("P7_DEFERRED_REPLY_REFUSED");
-        if(matches&&pending.notBefore()<=System.currentTimeMillis()){
-            var write=new KanataP7NativeDeferredReply.ActionWrite(KanataP7NativeDeferredReply.Action.CLAIM,pending,null,null,current);
+        boolean immediate=request.kind()==KanataP7NativeChatCommand.Kind.PREPARE_IMMEDIATE_DEFERRED_REPLY;
+        if(!immediate&&request.kind()!=KanataP7NativeChatCommand.Kind.PREPARE_DEFERRED_FULL_REPLY)throw new IllegalStateException("P7_DEFERRED_REPLY_REFUSED");
+        if(matches&&(immediate||pending.notBefore()<=System.currentTimeMillis())){
+            var write=new KanataP7NativeDeferredReply.ActionWrite(immediate?KanataP7NativeDeferredReply.Action.CLAIM_IMMEDIATE:KanataP7NativeDeferredReply.Action.CLAIM,pending,null,null,current);
             session.executeScopedWriteRehearsal(testAssets,write);
             var claim=write.claimed();
             if(claim!=null){

@@ -11,11 +11,12 @@ import java.util.Map;
 final class KanataP7NativeDeferredReply {
     private static final long MAX=9007199254740991L,LEASE=120000L;
     private KanataP7NativeDeferredReply(){}
-    enum Action { CLAIM,CANCEL,FINISH_FAILED,FINISH_SUCCEEDED }
+    enum Action { CLAIM,CLAIM_IMMEDIATE,CANCEL,FINISH_FAILED,FINISH_SUCCEEDED }
     record Pending(String world,String conversation,String id,String source,long sourceRevision,long notBefore,long expiresAt){
         @Override public String toString(){return "P7Deferred[redacted]";}
     }
-    record Claim(Pending pending,long leaseUntil,long attempt){
+    record Claim(Pending pending,long leaseUntil,long attempt,boolean immediate){
+        Claim(Pending pending,long leaseUntil,long attempt){this(pending,leaseUntil,attempt,false);}
         @Override public String toString(){return "P7DeferredClaim[redacted]";}
     }
     private static IllegalStateException refused(){return new IllegalStateException("P7_DEFERRED_REPLY_REFUSED");}
@@ -127,6 +128,36 @@ final class KanataP7NativeDeferredReply {
         need("running".equals(after.get("state"))&&integer(after,"lease_until")==until&&integer(after,"attempt")==attempt+1);
         guard.check();return new Claim(current,until,attempt+1);
     }
+    // Explicit "reply now" is not an accelerated automatic job: the
+    // original pending task is cancelled by exact CAS and only this native
+    // foreground worker retains the one-use new reply authority. A fresh
+    // process sees cancelled, never independently replays it.
+    static Claim claimImmediate(KanataP7NativeTurnWrite.Transaction tx,KanataP7NativeTurnWrite.Guard guard,
+                                Pending expected,long now)throws Exception{
+        validate(expected);need(now>=0&&now<=MAX-LEASE);
+        privateScope(tx,guard,expected.world(),expected.conversation());
+        var current=pending(tx,guard,expected.world(),expected.conversation());
+        if(!expected.equals(current))return null;
+        if(current.expiresAt()<now||!liveSource(tx,guard,current)){abandon(tx,guard,current);return null;}
+        var before=header(tx,current);long attempt=integer(before,"attempt");
+        need("pending".equals(before.get("state"))&&attempt<MAX);
+        // Count this exact explicit claim even though the prior waiting task
+        // ends cancelled. The two writes share one transaction, so a later
+        // reschedule/cancellation cannot resurrect the old claim identity.
+        guard.check();long until=now+LEASE;
+        need(tx.execute(KanataP7NativeTurnWrite.Statement.DEFERRED_CLAIM,until,current.world(),current.conversation(),current.id())==1);
+        var running=header(tx,current);need("running".equals(running.get("state"))&&integer(running,"attempt")==attempt+1
+                &&integer(running,"lease_until")==until);
+        guard.check();need(tx.execute(KanataP7NativeTurnWrite.Statement.DEFERRED_FINISH,"cancelled","",current.world(),current.conversation(),current.id())==1);
+        var after=header(tx,current);need("cancelled".equals(after.get("state"))&&integer(after,"attempt")==attempt+1&&integer(after,"lease_until")==0);
+        guard.check();return new Claim(current,until,attempt+1,true);
+    }
+    private static boolean currentClaimRow(Map<String,Object> row,Claim claim){
+        return (claim.immediate()?"cancelled":"running").equals(row.get("state"))
+                &&integer(row,"lease_until")== (claim.immediate()?0:claim.leaseUntil())
+                &&integer(row,"attempt")==claim.attempt();
+    }
+
     // A claimed deferred source cannot be prepared or dispatched by an
     // unrelated native reply. The original attempt/lease, source, scope, due
     // and foreground worker must remain current at each protected boundary.
@@ -135,9 +166,9 @@ final class KanataP7NativeDeferredReply {
         need(claim!=null&&claim.attempt()>0&&claim.attempt()<=MAX&&now>=0&&now<=MAX);
         var p=claim.pending();validate(p);
         need(p.world().equals(world)&&p.conversation().equals(conversation)&&p.source().equals(source)&&p.sourceRevision()==revision
-                &&p.notBefore()<=now&&p.expiresAt()>=now&&claim.leaseUntil()>now&&claim.leaseUntil()<=MAX&&liveSource(tx,guard,p));
+                &&(claim.immediate()||p.notBefore()<=now)&&p.expiresAt()>=now&&claim.leaseUntil()>now&&claim.leaseUntil()<=MAX&&liveSource(tx,guard,p));
         var row=header(tx,p);
-        need("running".equals(row.get("state"))&&integer(row,"lease_until")==claim.leaseUntil()&&integer(row,"attempt")==claim.attempt());
+        need(currentClaimRow(row,claim));
         guard.check();
     }
     // Native-only task terminal. A successful claim MUST have an actual
@@ -150,9 +181,9 @@ final class KanataP7NativeDeferredReply {
         need(claim!=null&&claim.leaseUntil()>=0&&claim.leaseUntil()<=MAX&&claim.attempt()>0&&claim.attempt()<=MAX);
         var p=claim.pending();validate(p);privateScope(tx,guard,p.world(),p.conversation());
         var running=header(tx,p);
-        need("running".equals(running.get("state"))&&integer(running,"lease_until")==claim.leaseUntil()&&integer(running,"attempt")==claim.attempt());
+        need(currentClaimRow(running,claim));
         if(success){
-            need(id(reply)&&now>=p.notBefore()&&now<=p.expiresAt()&&now<claim.leaseUntil());
+            need(id(reply)&&now>=0&&(claim.immediate()||now>=p.notBefore())&&now<=p.expiresAt()&&now<claim.leaseUntil());
             var source=tx.one(KanataP7NativeTurnWrite.Statement.REPLY_SOURCE,p.world(),p.conversation(),p.source());
             var row=tx.one(KanataP7NativeTurnWrite.Statement.REPLY_SOURCE,p.world(),p.conversation(),reply);
             need(source!=null&&p.source().equals(source.get("id"))&&p.world().equals(source.get("world_id"))
@@ -165,6 +196,9 @@ final class KanataP7NativeDeferredReply {
                     &&p.source().equals(row.get("reply_to_message_id"))&&integer(row,"reply_to_revision")==p.sourceRevision()
                     &&(row.get("deleted")==null||integer(row,"deleted")==0));
         }else need(reply==null);
+        // Immediate override's old pending task deliberately remains
+        // cancelled, exactly as the repository's explicit manual reply rule.
+        if(claim.immediate()){guard.check();return;}
         guard.check();String terminal=success?"succeeded":"failed";
         need(tx.execute(KanataP7NativeTurnWrite.Statement.DEFERRED_FINISH,terminal,success?"":"DEFERRED_REPLY_FAILED",p.world(),p.conversation(),p.id())==1);
         var after=header(tx,p);need(terminal.equals(after.get("state"))&&integer(after,"lease_until")==0&&integer(after,"attempt")==claim.attempt());guard.check();
@@ -231,7 +265,7 @@ final class KanataP7NativeDeferredReply {
         private Claim claimed;
         ActionWrite(Action action,Pending expected,Claim ownedClaim,String reply,java.util.function.BooleanSupplier current){
             need(action!=null&&current!=null);
-            if(action==Action.CLAIM||action==Action.CANCEL){validate(expected);need(ownedClaim==null&&reply==null);}
+            if(action==Action.CLAIM||action==Action.CLAIM_IMMEDIATE||action==Action.CANCEL){validate(expected);need(ownedClaim==null&&reply==null);}
             else{need(expected==null&&ownedClaim!=null);validate(ownedClaim.pending());need(action==Action.FINISH_SUCCEEDED?id(reply):reply==null);}
             this.action=action;this.expected=expected;this.ownedClaim=ownedClaim;this.reply=reply;this.current=current;
         }
@@ -241,12 +275,13 @@ final class KanataP7NativeDeferredReply {
             var tx=KanataP7NativeTurnSqlTransaction.bind(db,catalog);
             switch(action){
                 case CLAIM -> claimed=claim(tx,guard,expected,System.currentTimeMillis());
+                case CLAIM_IMMEDIATE -> claimed=claimImmediate(tx,guard,expected,System.currentTimeMillis());
                 case CANCEL -> cancel(tx,guard,expected);
                 case FINISH_FAILED,FINISH_SUCCEEDED -> finish(tx,guard,ownedClaim,action==Action.FINISH_SUCCEEDED,reply);
             }
             applied=true;
         }
-        Claim claimed(){need(applied&&action==Action.CLAIM);return claimed;}
+        Claim claimed(){need(applied&&(action==Action.CLAIM||action==Action.CLAIM_IMMEDIATE));return claimed;}
         boolean applied(){return applied;}
     }
 }

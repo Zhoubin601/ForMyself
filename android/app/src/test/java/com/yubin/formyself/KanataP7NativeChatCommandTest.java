@@ -77,6 +77,9 @@ public final class KanataP7NativeChatCommandTest {
         assertEquals(KanataP7NativeChatCommand.Kind.INSPECT_DEFERRED_REPLY,inspect.kind());
         var prepare=KanataP7NativeChatCommand.parse(Map.of("type","prepareDeferredFullReply","worldId","w","conversationId","c","sourceId","s"));
         assertEquals(KanataP7NativeChatCommand.Kind.PREPARE_DEFERRED_FULL_REPLY,prepare.kind());
+        var immediate=KanataP7NativeChatCommand.parse(Map.of("type","prepareImmediateDeferredReply","worldId","w","conversationId","c","sourceId","s"));
+        assertEquals(KanataP7NativeChatCommand.Kind.PREPARE_IMMEDIATE_DEFERRED_REPLY,immediate.kind());
+        assertInvalid(Map.of("type","prepareImmediateDeferredReply","worldId","w","conversationId","c","sourceId","s","attempt",0));
         var cancel=KanataP7NativeChatCommand.parse(Map.of("type","cancelDeferredReply","worldId","w","conversationId","c","sourceId","s"));
         assertEquals(KanataP7NativeChatCommand.Kind.CANCEL_DEFERRED_REPLY,cancel.kind());
         var fail=KanataP7NativeChatCommand.parse(Map.of("type","finishDeferredFailure","worldId","w","conversationId","c","ticket","12345678-1234-1234-1234-123456789abc"));

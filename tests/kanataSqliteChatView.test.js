@@ -784,3 +784,60 @@ test('native timing uses exact narrow catalog and real SQLite busy actor rules w
   db.prepare('UPDATE character_instances SET autonomy_enabled=0 WHERE world_id=? AND id=?').run(world,actor)
   assert(!busy(world,1,60))
 })
+
+// Explicit reply-now claims the waiting source while keeping the prior task
+// cancelled. A rollback between claim and cancel must never publish half a
+// claim. Same-due re-scheduling changes the attempt, never revives old proof.
+test('native explicit reply-now claim/cancel and actual M5 reply keep one source and cancelled prior task',async t=>{
+  const {db,operation,fixture}=await setup(t)
+  let seq=0
+  const tools={id:()=>`immediate-proof-${++seq}`,clock:()=>91000}
+  const conversation=fixture.conversations[0],scope={worldId:conversation.worldId,conversationId:conversation.id}
+  const identity=fixture.identities.find(row=>row.worldId===scope.worldId)
+  const speaker=fixture.instances.find(row=>row.worldId===scope.worldId&&conversation.participantIds.includes(row.id))
+  const source={...scope,id:'immediate-proof-source',role:'user',senderType:'user',senderId:identity.id,senderNameSnapshot:identity.displayName,
+    content:'立即回复原消息',createdAt:90000,revision:1,status:'complete',turnId:'immediate-proof-turn',batchId:'immediate-proof-turn'}
+  const messages=createKanataMessageRepository(operation,tools),deferred=createKanataDeferredReplyRepository(operation)
+  await messages.insert(source)
+  const task={id:'immediate-proof-task',sourceId:source.id,sourceRevision:1,notBefore:120000,expiresAt:250000,activityDelay:true}
+  await deferred.schedule(scope,task,false)
+  const args=[scope.worldId,scope.conversationId,task.id],now=91000
+  const state=()=>({...db.prepare('SELECT state,attempt,lease_until,not_before FROM background_tasks WHERE world_id=? AND conversation_id=? AND id=?').get(...args)})
+  assert.deepEqual(state(),{state:'pending',attempt:0,lease_until:0,not_before:120000})
+  async function claim(fault=false){
+    return operation.transaction(async tx=>{
+      const before=state()
+      if(before.state!=='pending')throw Error('CLAIM_REFUSED')
+      assert(now<before.not_before)
+      assert.equal((await tx.execute(deferredReplyWrites.claim,[now+120000,...args])).affectedRows,1)
+      assert.deepEqual(state(),{...before,state:'running',attempt:before.attempt+1,lease_until:now+120000})
+      if(fault)throw Error('INJECTED_CANCEL_FAILURE')
+      assert.equal((await tx.execute(deferredReplyWrites.finish,['cancelled','',...args])).affectedRows,1)
+      assert.deepEqual(state(),{...before,state:'cancelled',attempt:before.attempt+1,lease_until:0})
+      return before.attempt+1
+    })
+  }
+  await assert.rejects(claim(true),/INJECTED_CANCEL_FAILURE/)
+  assert.deepEqual(state(),{state:'pending',attempt:0,lease_until:0,not_before:120000})
+  const old=await claim();assert.equal(old,1)
+  await assert.rejects(claim(),/CLAIM_REFUSED/)
+  await deferred.schedule(scope,task,true) // exact same due, still a new attempt
+  const current=await claim();assert.equal(current,2)
+  assert.notEqual(state().attempt,old)
+  const domains=createKanataSqliteDomains(operation,tools)
+  const input={scope,source,conversationRevision:conversation.revision,instanceId:speaker.id,messages,domains,lifeReaders:{},assertOwner(){}}
+  const prepared=await readKanataSqliteReplyContext(input)
+  const saved=await operation.transaction(async tx=>{
+    assert.deepEqual(state(),{state:'cancelled',attempt:current,lease_until:0,not_before:120000})
+    const pinned={transaction:async fn=>fn(tx)}
+    const pinnedMessages=createKanataMessageRepository(pinned,tools),pinnedDomains=createKanataSqliteDomains(pinned,tools)
+    const readCurrent=()=>readKanataSqliteReplyContext({...input,messages:pinnedMessages,domains:pinnedDomains})
+    return commitKanataSqlitePreparedReply({scope,source,conversationRevision:conversation.revision,instanceId:speaker.id,
+      expectedFingerprint:prepared.fingerprint,readCurrent,messages:pinnedMessages,responseContent:'立即离线回复',bubbleLimit:1,...tools,assertOwner(){}})
+  })
+  assert.deepEqual(state(),{state:'cancelled',attempt:2,lease_until:0,not_before:120000})
+  assert.equal(db.prepare("SELECT count(*) AS n FROM messages WHERE world_id=? AND conversation_id=? AND id=? AND role='user'").get(scope.worldId,scope.conversationId,source.id).n,1)
+  const reply=db.prepare('SELECT id,reply_to_message_id,reply_to_revision,turn_id FROM messages WHERE world_id=? AND conversation_id=? AND reply_to_message_id=?').all(scope.worldId,scope.conversationId,source.id)
+  assert.deepEqual(reply.map(r=>({...r})),[{id:saved.messageIds[0],reply_to_message_id:source.id,reply_to_revision:1,turn_id:source.turnId}])
+  await assert.rejects(claim(),/CLAIM_REFUSED/)
+})

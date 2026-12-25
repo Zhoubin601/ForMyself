@@ -944,7 +944,7 @@ async function cancelDeferred(){
     status.value='已核对：原等待任务不再待执行。'
   })
 }
-async function completeDeferred(task){
+async function completeDeferred(task,immediate=false){
   if(task!==scopedDeferred.value||task.status!=='pending'||task.sourceId!==latestUserSource.value||!foreground.value||!unlocked.value||busy.value
       ||uncertain.value||directoryUncertain.value)return
   const {worldId,conversationId,sourceId}=task
@@ -954,21 +954,21 @@ async function completeDeferred(task){
       const outcome=await runKanataP7NativeDeferredReply({execute:nativeSession.execute,complete:offlineCompletion,
         scope:{worldId,conversationId,sourceId},signal:controller.signal,current,
         beforeCommit:()=>{uncertain.value=true;uncertainScope={worldId,conversationId};uncertainMessageId=null;reviewed.value=false},
-        onReceipt:()=>{}})
+        onReceipt:()=>{}},immediate)
       if(!current())return
       if(outcome.state==='complete')messages.value=[...outcome.page.messages].reverse()
       await refreshDeferred(current,worldId,conversationId)
       if(!current())return
       if(outcome.state==='not-ready')return
       if(outcome.state==='failed'){
-        if(scopedDeferred.value?.status!=='failed'||scopedDeferred.value.sourceId!==sourceId)throw Error('P7_DEFERRED_READBACK_REQUIRED')
-        status.value='延迟回复已记录为失败，未自动重试。';return
+        if(scopedDeferred.value?.status!==(immediate?'cancelled':'failed')||scopedDeferred.value.sourceId!==sourceId)throw Error('P7_DEFERRED_READBACK_REQUIRED')
+        status.value=immediate?'立即回复未完成；旧等待任务已取消，未自动重试。':'延迟回复已记录为失败，未自动重试。';return
       }
-      if(!outcome.verified||scopedDeferred.value?.status!=='succeeded'||scopedDeferred.value.sourceId!==sourceId){
+      if(!outcome.verified||scopedDeferred.value?.status!==(immediate?'cancelled':'succeeded')||scopedDeferred.value.sourceId!==sourceId){
         status.value='延迟回复结果未确认，请核对记录。';return
       }
       uncertain.value=false;uncertainScope=null;uncertainMessageId=null;reviewed.value=false
-      status.value='延迟离线回复、用量和任务终态已保存并读回。'
+      status.value=immediate?'立即离线回复及用量已保存，旧等待任务已取消并读回。':'延迟离线回复、用量和任务终态已保存并读回。'
     }finally{if(providerAbort===controller)providerAbort=undefined;controller.abort()}
   })
 }
@@ -1439,6 +1439,9 @@ onBeforeUnmount(() => {
           <p v-if="scopedDeferred && scopedDeferred.status!=='none'" data-test="p7-native-deferred-state" :data-state="scopedDeferred.status">
             {{ {pending:'已保存，正在等待',running:'已有执行记录；不会重复调用',succeeded:'回复任务已完成',failed:'回复任务未完成；不会自动重试',cancelled:'等待任务已取消'}[scopedDeferred.status] }}
           </p>
+          <button v-if="scopedDeferred?.status==='pending'" data-test="p7-native-deferred-now"
+            :disabled="busy || uncertain || directoryUncertain || scopedDeferred.sourceId!==latestUserSource"
+            @click="completeDeferred(scopedDeferred,true)">立即回复最近一轮</button>
           <button v-if="scopedDeferred?.status==='pending'" data-test="p7-native-deferred-cancel" :disabled="busy || uncertain || directoryUncertain" @click="cancelDeferred">取消等待回复</button>
         </div>
         <p v-if="conversationKind==='group'" data-test="p7-native-group-reply-note">群聊多角色回复仅原生会话离线验收可用。</p>

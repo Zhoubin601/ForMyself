@@ -67,6 +67,26 @@ public class KanataP7NativeDeferredReplyTest {
         assertThrows(IllegalStateException.class,()->KanataP7NativeDeferredReply.requireRunning(tx,LIVE,claim,"w","c","s",1,1001));
         assertEquals("running",tx.taskState);assertEquals(1,tx.writes);
     }
+    @Test public void explicitImmediateClaimsOnlyOnceBeforeDueAndRetainsCancelledTask()throws Exception{
+        var tx=new Tx();var task=KanataP7NativeDeferredReply.pending(tx,LIVE,"w","c");
+        var claim=KanataP7NativeDeferredReply.claimImmediate(tx,LIVE,task,999);assertNotNull(claim);assertTrue(claim.immediate());
+        assertEquals(1L,claim.attempt());assertEquals("cancelled",tx.taskState);assertEquals(2,tx.writes);
+        assertNull(KanataP7NativeDeferredReply.claimImmediate(tx,LIVE,task,1000));
+        assertNull(KanataP7NativeDeferredReply.claim(tx,LIVE,task,1000));
+        KanataP7NativeDeferredReply.requireRunning(tx,LIVE,claim,"w","c","s",1,999);
+        assertThrows(IllegalStateException.class,()->KanataP7NativeDeferredReply.finish(tx,LIVE,claim,true,"r",999));
+        tx.hasReply=true;KanataP7NativeDeferredReply.finish(tx,LIVE,claim,true,"r",999);
+        assertEquals("cancelled",tx.taskState);assertEquals(2,tx.writes);
+        tx.taskState="pending";
+        assertThrows(IllegalStateException.class,()->KanataP7NativeDeferredReply.requireRunning(tx,LIVE,claim,"w","c","s",1,1000));
+        // Even if a later retry reconstructs the same not_before and source,
+        // its new immediate claim increments persisted attempt. It must
+        // never validate the prior native receipt.
+        tx.hasReply=false;
+        var again=KanataP7NativeDeferredReply.claimImmediate(tx,LIVE,task,1000);
+        assertNotNull(again);assertEquals(2L,again.attempt());assertEquals("cancelled",tx.taskState);
+        assertThrows(IllegalStateException.class,()->KanataP7NativeDeferredReply.requireRunning(tx,LIVE,claim,"w","c","s",1,1001));
+    }
     @Test public void boundedObservationNeverReturnsClaimOrLeaseAuthority()throws Exception{
         var tx=new Tx();var task=KanataP7NativeDeferredReply.pending(tx,LIVE,"w","c");
         var view=KanataP7NativeDeferredReply.inspect(tx,LIVE,"w","c");

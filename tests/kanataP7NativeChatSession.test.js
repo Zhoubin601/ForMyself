@@ -647,7 +647,7 @@ test('deferred native command DTOs are scoped and cannot grant renderer task or 
       if(mode==='invalid-status')data.status=new String('pending')
       return ok(data)
     }
-    if(command.type==='prepareDeferredFullReply')return ok({...scope,sourceId:'s',status:'not-ready'})
+    if(command.type==='prepareDeferredFullReply'||command.type==='prepareImmediateDeferredReply')return ok({...scope,sourceId:'s',status:'not-ready'})
     if(command.type==='finishDeferredFailure')return ok({...scope,sourceId:'s',status:'failed'})
     throw Error('unexpected')
   }})
@@ -657,11 +657,12 @@ test('deferred native command DTOs are scoped and cannot grant renderer task or 
   const inspect={type:'inspectDeferredReply',...scope},prepare={type:'prepareDeferredFullReply',...scope,sourceId:'s'}
   assert.equal((await adapter.execute('chat',inspect)).status,'pending')
   assert.equal((await adapter.execute('chat',prepare)).status,'not-ready')
+  assert.equal((await adapter.execute('chat',{...prepare,type:'prepareImmediateDeferredReply'})).status,'not-ready')
   assert.equal((await adapter.execute('chat',{type:'cancelDeferredReply',...scope,sourceId:'s'})).sourceId,'s')
   assert.equal((await adapter.execute('chat',{type:'finishDeferredFailure',...scope,ticket})).status,'failed')
   const n=seen.length
   for(const command of [{...send,delayMs:999},{...send,delayMs:30001},{...send,delayMs:1000.5},{...send,delayMs:'1000'},
-    {...send,taskId:'forged'},{...prepare,lease:1234},{...prepare,attempt:1},{...inspect,sql:'forged'},
+    {...send,taskId:'forged'},{...prepare,type:'prepareImmediateDeferredReply',attempt:0},{...prepare,lease:1234},{...prepare,attempt:1},{...inspect,sql:'forged'},
     {type:'finishDeferredFailure',...scope,ticket:'forged'}])await assert.rejects(adapter.execute('chat',command),/UNAVAILABLE/)
   assert.equal(seen.length,n)
   for(mode of ['wrong-scope','forged-lease','invalid-time','invalid-status']){
