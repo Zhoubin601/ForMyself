@@ -40,11 +40,26 @@ export function createKanataExperienceRuntime(adapters={}) {
         const task=/** @type {Data} */(store.snapshot).tasks.find(t=>t.kind===kind&&t.idempotencyKey===current.idempotencyKey)
         if(!task)throw failure('MEMORY_TASK_UNAVAILABLE')
         try{
-          const response=await completion({messages:buildKanataMemoryPrompt(current),stream:false,maxTokens:2048,signal:owned.signal,onAttempt:async attempt=>{
-            assert();await store.update(draft=>{Object.assign(draft,recordKanataAttempt(draft,{...attempt,worldId:task.worldId,conversationId,instanceId,turnId:task.id,purpose:kind}))})
+          const messages=buildKanataMemoryPrompt(current)
+          /** @param {Data} data */
+          const requirePrepared=data=>{
+            assert();if(owned.signal.aborted)throw failure('ABORTED')
+            const running=data.tasks.find(t=>t.id===task.id&&t.worldId===task.worldId)
+            if(!running||running.state!=='running'||running.attempt!==task.attempt||running.leaseUntil!==task.leaseUntil
+              ||running.leaseUntil<=tools.clock())throw failure('MEMORY_TASK_STALE')
+            const fresh=planKanataMemoryTask(data,conversationId,instanceId,kind,options)
+            if(!fresh||fresh.idempotencyKey!==current.idempotencyKey
+              ||JSON.stringify(buildKanataMemoryPrompt(fresh))!==JSON.stringify(messages))throw failure('MEMORY_SOURCE_STALE')
+          }
+          const response=await completion({messages,stream:false,maxTokens:2048,signal:owned.signal,
+            beforeTransport:async()=>requirePrepared(/** @type {Data} */(store.snapshot)),onAttempt:async attempt=>{
+            assert();await store.update(draft=>{
+              if(attempt.status==='pending')requirePrepared(draft)
+              Object.assign(draft,recordKanataAttempt(draft,{...attempt,worldId:task.worldId,conversationId,instanceId,turnId:task.id,purpose:kind}))
+            })
           }})
           assert();if(owned.signal.aborted)throw failure('ABORTED')
-          await store.update(draft=>{Object.assign(draft,completeKanataMemoryTask(draft,task.id,task.attempt,response.content,tools))})
+          await store.update(draft=>{requirePrepared(draft);Object.assign(draft,completeKanataMemoryTask(draft,task.id,task.attempt,response.content,tools))})
           return{status:/** @type {const} */('succeeded'),taskId:task.id}
         }catch(error){
           if(!disposed&&session===auth.sessionRevision&&!restoreState.blocked){const code=error&&typeof error==='object'&&'code'in error&&typeof error.code==='string'?error.code:'MEMORY_GENERATION_FAILED';await store.update(draft=>{Object.assign(draft,failKanataMemoryTask(draft,task.id,task.attempt,code))})}

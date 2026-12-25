@@ -212,6 +212,55 @@ async function readTaskFields(tx, worldId, id) {
   return fields
 }
 
+// The exact running lease and actual current switches are required at every
+// physical provider admission, not merely when storing a generated message.
+/** @param {Tx} tx @param {string} worldId @param {string} taskId @param {Lease} lease @param {number} now */
+async function requireContactAttempt(tx,worldId,taskId,lease,now){
+  const {world}=found(await readWorld(tx,worldId),'WORLD_NOT_FOUND')
+  const currentPolicy=await policy.read(tx,[worldId])
+  const current=await readTaskFields(tx,worldId,taskId)
+  const [metaRow]=await tx.query(taskMetaSql,[worldId,taskId])
+  const meta=metaRow?.metadata_json?JSON.parse(String(metaRow.metadata_json)):{}
+  const [actor]=current.instanceId?await tx.query(actorNameSql,[worldId,current.instanceId]):[]
+  const recent=current.conversationId?(await tx.query(contactRecentMsg,[worldId,current.conversationId,current.notBefore-120000])).length>0:true
+  need(current.kind==='proactive'&&meta.contact&&current.state==='running'&&current.attempt===lease.attempt
+    &&current.leaseUntil===lease.leaseUntil&&current.leaseUntil>now&&Number(meta.contact.expiresAt)>=now
+    &&world.proactiveEnabled&&!world.archived&&actor?.proactive_enabled===1&&!recent
+    &&!kanataQuietTime({worlds:[world],autonomyPolicies:currentPolicy?[currentPolicy]:[]},worldId,now),'CONTACT_EXPIRED')
+  return{current,world,actor}
+}
+/** @param {Tx} tx @param {string} worldId @param {string} taskId @param {Lease} lease @param {number} now */
+async function requireSocialAttempt(tx,worldId,taskId,lease,now){
+  const current=await readTaskFields(tx,worldId,taskId)
+  const [metaRow]=await tx.query(taskMetaSql,[worldId,taskId])
+  const parsedMeta=metaRow?.metadata_json?JSON.parse(String(metaRow.metadata_json)):{}
+  const social=found(/** @type {Task['social']} */(parsedMeta.social),'SOCIAL_RESULT_INVALID')
+  const conversationId=found(current.conversationId,'SOCIAL_CONVERSATION_DENIED')
+  need(current.kind==='world'&&current.state==='running'&&current.attempt===lease.attempt
+    &&current.leaseUntil===lease.leaseUntil&&current.leaseUntil>now&&social.participantIds.length===2,'SOCIAL_RESULT_INVALID')
+  const {world}=found(await readWorld(tx,worldId),'WORLD_NOT_FOUND')
+  const currentPolicy=await policy.read(tx,[worldId])
+  const resolvedPolicy=kanataAutonomyPolicy({autonomyPolicies:currentPolicy?[currentPolicy]:[]},worldId)
+  need(world.autonomyEnabled&&!world.archived&&resolvedPolicy.dailyDialogueLimit>0,'SOCIAL_SCENE_EXPIRED')
+  const {day,minute}=kanataLocalTime(social.effectiveAt-1,world.timeZone)
+  const [conv]=await tx.query(convTypeSql,[worldId,conversationId])
+  need(conv&&(conv.type!=='group'||Number(conv.max_speakers??2)>=2),'SOCIAL_GROUP_LIMIT')
+  const isGroup=conv.type==='group'
+  /** @type {string[]} */
+  const recipients=[]
+  for await(const row of visitRows(tx,convCharMembersSql,[worldId,conversationId],['participant_id']))recipients.push(String(row.participant_id))
+  need(social.participantIds.every(id=>recipients.includes(id))&&(isGroup||recipients.length===2),'SOCIAL_CONVERSATION_DENIED')
+  const actorNames=new Map()
+  for(const actorId of social.participantIds){
+    const [actor]=await tx.query(actorNameSql,[worldId,actorId])
+    const [loc]=await tx.query(actorLocation,[worldId,actorId])
+    const [slot]=await tx.query(activeSchedule,[worldId,actorId,day,minute,minute])
+    need(actor?.autonomy_enabled===1&&loc?.location===social.location&&slot?.location===social.location&&slot?.resting===0,'SOCIAL_LOCATION_CHANGED')
+    actorNames.set(actorId,String(actor.name))
+  }
+  return {current,social,conversationId,world,recipients,isGroup,actorNames}
+}
+
 /** @param {Tx} tx @param {Task} dto */
 async function createTask(tx, dto) {
   validateId(dto.id, 'taskId')
@@ -571,6 +620,11 @@ export function createKanataAutonomyRepository(operation, tools) {
       const header = found(await readTaskHeader(tx, worldId, taskId), 'KANATA_TASK_UNAVAILABLE')
       return { task: header, contact: /** @type {NonNullable<Task['contact']>} */ (meta.contact), lease: { attempt: header.attempt, leaseUntil: header.leaseUntil } }
     }),
+    /** @param {string} worldId @param {string} taskId @param {Lease} lease @param {number} now */
+    verifyContactAttempt: (worldId,taskId,lease,now)=>operation.transaction(async tx=>{
+      await requireContactAttempt(tx,worldId,taskId,lease,now)
+      return true
+    }),
     /** @param {string} worldId @param {string} taskId
      * @param {'dispatching'|'sent'|'denied'|'failed'} notificationState @param {number} [now] */
     setContactNotificationState: (worldId, taskId, notificationState, now) => operation.transaction(async tx => {
@@ -598,19 +652,7 @@ export function createKanataAutonomyRepository(operation, tools) {
     completeContact: (worldId, taskId, lease, content, lifeSources, now, lineage) => operation.transaction(async tx => {
       await assertWritableWorld(tx, worldId)
       need(typeof content === 'string' && content.trim().length > 0 && content.length <= 4000, 'INVALID_CONTACT_REPLY')
-      const { world } = found(await readWorld(tx, worldId), 'WORLD_NOT_FOUND')
-      const currentPolicy = await policy.read(tx, [worldId])
-      const snapshot = /** @type {import('../../domain/kanataTypes').KanataData} */ ({
-        ...createEmptyKanataData('contact'), worlds: [world], autonomyPolicies: currentPolicy ? [currentPolicy] : [],
-      })
-      const current = await readTaskFields(tx, worldId, taskId)
-      const [metaRow] = await tx.query(taskMetaSql, [worldId, taskId])
-      const meta = metaRow?.metadata_json ? JSON.parse(String(metaRow.metadata_json)) : {}
-      const [actor] = current.instanceId ? await tx.query(actorNameSql, [worldId, current.instanceId]) : []
-      need(meta.contact && current.state === 'running' && current.attempt === lease.attempt
-        && current.leaseUntil === lease.leaseUntil && current.leaseUntil > now && Number(meta.contact.expiresAt) >= now
-        && world.proactiveEnabled && !world.archived && actor?.proactive_enabled === 1
-        && !kanataQuietTime(snapshot, worldId, now), 'CONTACT_EXPIRED')
+      const {current,actor}=await requireContactAttempt(tx,worldId,taskId,lease,now)
       const verifiedLifeSources = await resolveLineageSources(tx, worldId, [/** @type {string} */ (current.instanceId)], false, lineage, lifeSources)
       const message = /** @type {import('../../domain/kanataTypes').Message} */ ({
         id: tools.id(), worldId, conversationId: /** @type {string} */ (current.conversationId),
@@ -651,10 +693,25 @@ export function createKanataAutonomyRepository(operation, tools) {
       const header = found(await readTaskHeader(tx, plan.worldId, taskId), 'KANATA_TASK_UNAVAILABLE')
       return { task: header, lease: { attempt: header.attempt, leaseUntil: header.leaseUntil } }
     }),
+    /** @param {string} worldId @param {string} taskId @param {Lease} lease @param {number} now
+     * @param {{lifeSources:import('../../domain/kanataTypes').LifeSource[],lineage?:{memoryIds?:readonly string[],messageIds?:readonly string[],eventIds?:readonly string[]}}[]} prior */
+    verifySocialAttempt: (worldId,taskId,lease,now,prior)=>operation.transaction(async tx=>{
+      const admission=await requireSocialAttempt(tx,worldId,taskId,lease,now)
+      for(const reply of prior)await resolveLineageSources(tx,worldId,admission.recipients,admission.isGroup,reply.lineage,reply.lifeSources)
+      return admission.recipients
+    }),
     /** @param {string} worldId @param {string} taskId @param {Lease} lease
-     * @param {{speakerId:string,content:string,lifeSources:import('../../domain/kanataTypes').LifeSource[],lineage?:{memoryIds?:readonly string[],messageIds?:readonly string[],eventIds?:readonly string[]}}[]} replies @param {number} now */
-    completeSocial: (worldId, taskId, lease, replies, now) => operation.transaction(async tx => {
+     * @param {{speakerId:string,content:string,lifeSources:import('../../domain/kanataTypes').LifeSource[],lineage?:{memoryIds?:readonly string[],messageIds?:readonly string[],eventIds?:readonly string[]}}[]} replies @param {number} now
+     * @param {{recipients:readonly string[],worldRevision:number,policyRevision:number}} [expected] */
+    completeSocial: (worldId, taskId, lease, replies, now, expected) => operation.transaction(async tx => {
       await assertWritableWorld(tx, worldId)
+      if(expected){
+        const admitted=await requireSocialAttempt(tx,worldId,taskId,lease,now)
+        const policyRow=await policy.read(tx,[worldId])
+        const currentPolicy=kanataAutonomyPolicy({autonomyPolicies:policyRow?[policyRow]:[]},worldId)
+        need(admitted.world.revision===expected.worldRevision&&currentPolicy.revision===expected.policyRevision
+          &&JSON.stringify([...admitted.recipients].sort())===JSON.stringify([...expected.recipients].sort()),'SOCIAL_SCENE_EXPIRED')
+      }
       const current = await readTaskFields(tx, worldId, taskId)
       const [metaRow] = await tx.query(taskMetaSql, [worldId, taskId])
       const parsedMeta = metaRow?.metadata_json ? JSON.parse(String(metaRow.metadata_json)) : {}

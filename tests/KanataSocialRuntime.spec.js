@@ -1,4 +1,4 @@
-import {beforeEach,afterEach,describe,it,expect} from 'vitest'
+import {beforeEach,afterEach,describe,it,expect,vi} from 'vitest'
 import {createPinia,setActivePinia} from 'pinia'
 import {experienceFixture} from './helpers/kanataExperienceFixture.js'
 import {createKanataWorldRuntime} from '../src/application/kanataWorldRuntime.js'
@@ -123,4 +123,20 @@ describe('P6 private NPC social generation uses production persistence and knowl
     const message=await f.addUser('当前正在交流的合成发言');await f.store.update(d=>{d.messages.find(m=>m.id===message.id).createdAt=now-1000})
     expect((await runtime.run(f.binding.worldId)).status).toBe('not-needed');expect(f.completion).not.toHaveBeenCalled()
   })
+  it.each([false,true])('P7 switching autonomy off before a prepared provider request prevents both role calls (after pending: %s)',async afterPending=>{
+    const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+    const fetch=vi.fn(async()=>new Response(JSON.stringify({choices:[{message:{content:'合成对话'},finish_reason:'stop'}],usage:{prompt_tokens:10,completion_tokens:2}}),{headers:{'content-type':'application/json'}}))
+    const complete=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid',model:'fixture',apiKey:'synthetic'}),fetch)
+    const disable=()=>f.store.update(d=>{d.worlds[0].autonomyEnabled=false})
+    f.completion.mockImplementation(async options=>{
+      if(!afterPending){await disable();return complete(options)}
+      return complete({...options,onAttempt:async attempt=>{await options.onAttempt(attempt);if(attempt.status==='pending')await disable()}})
+    })
+    await expect(runtime.run(f.binding.worldId)).rejects.toThrow(/SOCIAL_SCENE_CHANGED|SOCIAL_WORLD_DISABLED/)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(f.store.snapshot.messages).toHaveLength(0);expect(f.store.snapshot.events.filter(e=>e.sourceRefs.length>0)).toHaveLength(0)
+    expect(f.disk().usageEvents??[]).toHaveLength(afterPending?1:0)
+    if(afterPending)expect(f.disk().usageEvents[0].status).toBe('failed')
+  })
+
 })

@@ -1,4 +1,4 @@
-import {beforeEach,describe,it,expect,vi} from 'vitest'
+import {beforeEach,describe,it,expect,vi,test} from 'vitest'
 import {createPinia,setActivePinia} from 'pinia'
 import {experienceFixture} from './helpers/kanataExperienceFixture.js'
 import {restoreState} from '../src/platform/storage/restoreState.js'
@@ -83,4 +83,29 @@ describe('P5 actual Store/runtime knowledge and life permission chain',()=>{
     const backup=buildKanataChatBackupSnapshot(h.store.snapshot),read=readKanataChatBackupSnapshot(backup)
     expect(read.data).toEqual(JSON.parse(JSON.stringify(h.store.snapshot)));h.dispose()
   })
+})
+
+test.each([false,true])('P7 memory organization refuses actual HTTP when remember permission is revoked after task preparation (after pending: %s)',async afterPending=>{
+  const h=await experienceFixture()
+  try{
+    await h.grant('mood',{read:true,remember:true,share:false})
+    const source=await h.addUser('记住合成受保护资料')
+    await h.store.update(d=>{
+      const grant=d.lifeGrants.find(g=>g.moduleId==='mood'&&g.instanceId===h.binding.instanceId)
+      d.messages.find(m=>m.id===source.id).lifeSources=[{grantId:grant.id,revision:grant.revision,moduleId:'mood',instanceId:grant.instanceId,fingerprint:'a'.repeat(64)}]
+    })
+    const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+    const fetch=vi.fn(async()=>new Response(JSON.stringify({choices:[{message:{content:'{"memories":[]}'},finish_reason:'stop'}],usage:{prompt_tokens:10,completion_tokens:2}}),{headers:{'content-type':'application/json'}}))
+    const complete=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid',model:'fixture',apiKey:'synthetic'}),fetch)
+    const revoke=()=>h.grant('mood',{read:true,remember:false,share:false})
+    h.completion.mockImplementation(async options=>{
+      if(!afterPending){await revoke();return complete(options)}
+      return complete({...options,onAttempt:async attempt=>{await options.onAttempt(attempt);if(attempt.status==='pending')await revoke()}})
+    })
+    await expect(h.runtime.organize(h.data.conversations[0].id,h.binding.instanceId,'memory')).rejects.toThrow(/MEMORY_SOURCE_STALE|MEMORY_TASK_STALE|MEMORY_LIFE_PERMISSION_DENIED/)
+    expect(fetch).not.toHaveBeenCalled();expect(h.store.snapshot.messages).toHaveLength(1)
+    expect(h.store.snapshot.memories).toHaveLength(0);expect(h.store.snapshot.tasks[0].state).toBe('failed')
+    expect(h.disk().usageEvents??[]).toHaveLength(afterPending?1:0)
+    if(afterPending)expect(h.disk().usageEvents[0].status).toBe('failed')
+  }finally{h.dispose()}
 })

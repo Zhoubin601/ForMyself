@@ -30,13 +30,29 @@ export function createKanataContactRuntime(adapters={}) {
         if(!settings.aiApiKey?.trim())return{status:'missing-key'}
         assert();await store.update(draft=>{Object.assign(draft,beginKanataContact(draft,task.id,tools.clock()))})
         try{
-          const context=buildKanataContactContext(/** @type {Data} */(store.snapshot),task.id)
-          const response=await completion({messages:context.messages,stream:false,maxTokens:512,signal:controller?.signal,onAttempt:async attempt=>{
-            assert();await store.update(draft=>{Object.assign(draft,recordKanataAttempt(draft,{...attempt,worldId,conversationId:/** @type {string} */(task.conversationId),instanceId:/** @type {string} */(task.instanceId),turnId:task.id,purpose:'proactive'}))})
+          const admitted=/** @type {Data} */(store.snapshot)
+          const running=admitted.tasks.find(t=>t.id===task.id)
+          if(!running)throw Error('CONTACT_TASK_UNAVAILABLE')
+          const context=buildKanataContactContext(admitted,task.id)
+          /** @param {Data} data */
+          const requirePrepared=data=>{
+            assert()
+            const now=tools.clock(),active=expireKanataContacts(data,now).tasks.find(t=>t.id===task.id)
+            if(!active||active.state!=='running'||active.attempt!==running.attempt||active.leaseUntil!==running.leaseUntil
+              ||kanataQuietTime(data,worldId,now))throw Object.assign(Error('CONTACT_EXPIRED'),{code:'CONTACT_EXPIRED'})
+            const fresh=buildKanataContactContext(data,task.id)
+            if(JSON.stringify(fresh.messages)!==JSON.stringify(context.messages)||fresh.knowledgeSignature!==context.knowledgeSignature
+              ||JSON.stringify(fresh.lifeSources)!==JSON.stringify(context.lifeSources))throw Object.assign(Error('CONTACT_CONTEXT_CHANGED'),{code:'CONTACT_CONTEXT_CHANGED'})
+          }
+          const response=await completion({messages:context.messages,stream:false,maxTokens:512,signal:controller?.signal,
+            beforeTransport:async()=>requirePrepared(/** @type {Data} */(store.snapshot)),onAttempt:async attempt=>{
+            assert();await store.update(draft=>{
+              if(attempt.status==='pending')requirePrepared(draft)
+              Object.assign(draft,recordKanataAttempt(draft,{...attempt,worldId,conversationId:/** @type {string} */(task.conversationId),instanceId:/** @type {string} */(task.instanceId),turnId:task.id,purpose:'proactive'}))
+            })
           }})
-          assert();const fresh=buildKanataContactContext(/** @type {Data} */(store.snapshot),task.id)
-          if(JSON.stringify(fresh.messages)!==JSON.stringify(context.messages))throw Error('CONTACT_CONTEXT_CHANGED')
-          await store.update(draft=>{assert();Object.assign(draft,completeKanataContact(draft,task.id,response.content,context.lifeSources,tools))})
+          assert()
+          await store.update(draft=>{requirePrepared(draft);Object.assign(draft,completeKanataContact(draft,task.id,response.content,context.lifeSources,tools))})
           const latest=/** @type {Data} */(store.snapshot),world=latest.worlds.find(w=>w.id===worldId)
           if(world?.notificationsEnabled&&!kanataQuietTime(latest,worldId,tools.clock())){
             // At-most-once dispatch. If interrupted after this persisted claim, do not replay

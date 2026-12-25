@@ -141,10 +141,12 @@ export function createKanataSqliteAutonomyRuntime({
         const worldRecord = await candidate.withDomains({ assertOwner: assertActive }, domains => domains.worlds.get(worldId))
         need(worldRecord && !worldRecord.world.archived && worldRecord.world.autonomyEnabled, 'SOCIAL_WORLD_DISABLED')
         const config = await candidate.withDomains({ assertOwner: assertActive }, domains => domains.autonomy.readConfig(worldId))
+        need(worldRecord.world.revision===task.sourceRevision&&config.world.revision===worldRecord.world.revision
+          &&JSON.stringify(config.world)===JSON.stringify(worldRecord.world),'SOCIAL_SCENE_EXPIRED')
         const recipients = await candidate.withDomains({ assertOwner: assertActive }, domains =>
           domains.autonomy.conversationCharMembers(worldId, conversationId))
         const allRecipients = recipients.length ? recipients : [...plan.social.participantIds]
-        const readSpeakerSocialContext = async (/** @type {string} */ speakerId) => {
+        const readSpeakerSocialContext = async (/** @type {string} */ speakerId,prefix=replies) => {
           const promptData = await candidate.withDomains({ assertOwner: assertActive }, async domains => {
             const actors = await domains.characters.promptActor(worldId, speakerId, false)
             const verified = await domains.events.context(worldId, { instanceId: speakerId, group: true }, [speakerId])
@@ -247,10 +249,10 @@ export function createKanataSqliteAutonomyRuntime({
           ].join('\n')
           /** @type {import('../platform/ai/completionTypes').CompletionOptions['messages']} */
           const messages = [{ role: 'system', content: system }]
-          for (const prev of [...history.map(m => ({ speakerId: m.senderId, content: m.content })), ...replies]) {
+          for (const prev of [...history.map(m => ({ speakerId: m.senderId, content: m.content })), ...prefix]) {
             messages.push({ role: prev.speakerId === speakerId ? 'assistant' : 'user', content: `角色 ${prev.speakerId}：${prev.content}` })
           }
-          if (!history.length && !replies.length) messages.push({ role: 'user', content: '请根据自己的设定和共同地点，主动向同伴开启一段自然交流。' })
+          if (!history.length && !prefix.length) messages.push({ role: 'user', content: '请根据自己的设定和共同地点，主动向同伴开启一段自然交流。' })
           const signature = JSON.stringify({
             actorRev: promptData.actors.instances[0]?.revision ?? 0,
             system,
@@ -260,19 +262,44 @@ export function createKanataSqliteAutonomyRuntime({
           })
           return { promptData, history, messages, signature }
         }
+        /** @type {{speakerId:string,prefix:typeof replies,signature:string}[]} */
+        const proofs=[]
+        const verifyAuthority=async()=>{
+          assertActive()
+          const live=await candidate.withDomains({assertOwner:assertActive},async domains=>{
+            const recipients=await domains.autonomy.verifySocialAttempt(worldId,task.id,lease,clock(),replies)
+            const latest=await domains.autonomy.readConfig(worldId)
+            need(JSON.stringify(latest)===JSON.stringify(config),'SOCIAL_SCENE_EXPIRED')
+            return recipients
+          })
+          need(JSON.stringify([...live].sort())===JSON.stringify([...allRecipients].sort()),'SOCIAL_CONVERSATION_DENIED')
+          assertActive()
+        }
+        const verifyPrepared=async()=>{
+          await verifyAuthority()
+          for(const proof of proofs){
+            const current=await readSpeakerSocialContext(proof.speakerId,proof.prefix)
+            need(current.signature===proof.signature,'STALE_CONTEXT')
+          }
+          await verifyAuthority()
+        }
         for (const speakerId of plan.social.participantIds) {
+          await verifyAuthority()
           const ctx = await readSpeakerSocialContext(speakerId)
+          proofs.push({speakerId,prefix:[...replies],signature:ctx.signature})
           const response = await completion({
             messages: ctx.messages, signal: abort.signal, stream: false, maxTokens: 400,
+            beforeTransport:verifyPrepared,
             async onAttempt(attempt) {
               assertActive()
+              if(attempt.status==='pending')await verifyPrepared()
               await candidate.withDomains({ assertOwner: assertActive }, domains => domains.usage.record({
                 ...attempt, worldId, conversationId, instanceId: speakerId, turnId: task.id, purpose: 'world',
               }))
               assertActive()
             },
           })
-          assertActive()
+          await verifyPrepared()
           const afterCtx = await readSpeakerSocialContext(speakerId)
           need(afterCtx.signature === ctx.signature, 'STALE_CONTEXT')
           const uniqueSources = [...new Map(afterCtx.promptData.eventSources.map(
@@ -288,9 +315,9 @@ export function createKanataSqliteAutonomyRuntime({
             },
           })
         }
-        assertActive()
+        await verifyPrepared()
         const saved = await candidate.withDomains({ assertOwner: assertActive }, domains =>
-          domains.autonomy.completeSocial(worldId, task.id, lease, replies, clock()))
+          domains.autonomy.completeSocial(worldId, task.id, lease, replies, clock(),{recipients:allRecipients,worldRevision:config.world.revision,policyRevision:config.policy.revision}))
         assertActive()
         return { status: /** @type {const} */ ('succeeded'), eventId: saved.eventId, task: saved.task }
       } catch (error) {
@@ -335,8 +362,10 @@ export function createKanataSqliteAutonomyRuntime({
           createdAt: activeBegun.task.notBefore, revision: 1, status: /** @type {const} */ ('complete'),
           turnId: task.id, batchId: task.id,
         }
+        const verifyContact=()=>candidate.withDomains({assertOwner:assertActive},domains=>domains.autonomy.verifyContactAttempt(worldId,task.id,lease,clock()))
         const readContactContext = async () => {
           const promptInput = await candidate.withDomains({ assertOwner: assertActive }, async domains => {
+            await domains.autonomy.verifyContactAttempt(worldId,task.id,lease,clock())
             const worldRecord = await domains.worlds.get(worldId)
             need(worldRecord && !worldRecord.world.archived && worldRecord.world.proactiveEnabled, 'CONTACT_EXPIRED')
             const actors = await domains.characters.promptActor(worldId, instanceId, false)
@@ -375,17 +404,27 @@ export function createKanataSqliteAutonomyRuntime({
           return { promptInput, history, built }
         }
         const initialCtx = await readContactContext()
+        const verifyPrepared=async()=>{
+          const current=await readContactContext()
+          need(current.built.knowledgeSignature===initialCtx.built.knowledgeSignature
+            &&current.built.instanceRevision===initialCtx.built.instanceRevision
+            &&JSON.stringify(current.built.messages)===JSON.stringify(initialCtx.built.messages)
+            &&JSON.stringify(current.built.lifeSources)===JSON.stringify(initialCtx.built.lifeSources),'STALE_CONTEXT')
+          await verifyContact();assertActive()
+        }
         const response = await completion({
           messages: initialCtx.built.messages, signal: abort.signal, stream: false, maxTokens: 400,
+          beforeTransport:verifyPrepared,
           async onAttempt(attempt) {
             assertActive()
+            if(attempt.status==='pending')await verifyPrepared()
             await candidate.withDomains({ assertOwner: assertActive }, domains => domains.usage.record({
               ...attempt, worldId, conversationId, instanceId, turnId: task.id, purpose: 'proactive',
             }))
             assertActive()
           },
         })
-        assertActive()
+        await verifyPrepared()
         const freshCtx = await readContactContext()
         need(freshCtx.built.knowledgeSignature === initialCtx.built.knowledgeSignature
           && freshCtx.built.instanceRevision === initialCtx.built.instanceRevision

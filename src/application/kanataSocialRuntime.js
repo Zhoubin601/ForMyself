@@ -31,19 +31,36 @@ export function createKanataSocialRuntime(adapters={}) {
         if(!task?.social||!task.conversationId)throw Error('SOCIAL_TASK_MISSING')
         /** @type {{speakerId:string,content:string,lifeSources:import('../features/chat/domain/kanataTypes').LifeSource[]}[]} */
         const replies=[]
+        /** @type {{instanceId:string,pending:typeof replies,signature:string}[]} */
         const proofs=[]
-        const assertScene=()=>{assert();if(kanataSocialStateSignature(/** @type {Data} */(store.snapshot),worldId)!==plan.signature||task.leaseUntil<=tools.clock())throw Error('SOCIAL_SCENE_CHANGED')}
+        /** @param {Data} [data] */
+        const assertScene=(data=/** @type {Data} */(store.snapshot))=>{
+          assert();const current=data.tasks.find(t=>t.id===task.id&&t.worldId===worldId)
+          if(kanataSocialStateSignature(data,worldId)!==plan.signature||!current||current.state!=='running'
+            ||current.attempt!==task.attempt||current.leaseUntil!==task.leaseUntil||current.leaseUntil<=tools.clock())
+            throw Object.assign(Error('SOCIAL_SCENE_CHANGED'),{code:'SOCIAL_SCENE_CHANGED'})
+        }
+        /** @param {Data} data */
+        const checkProofs=data=>{
+          assertScene(data)
+          for(const proof of proofs)if(buildKanataSocialContext(data,task.id,proof.instanceId,proof.pending).signature!==proof.signature)
+            throw Object.assign(Error('SOCIAL_CONTEXT_CHANGED'),{code:'SOCIAL_CONTEXT_CHANGED'})
+        }
         try{
           for(const instanceId of task.social.participantIds){
             assertScene();const context=buildKanataSocialContext(/** @type {Data} */(store.snapshot),task.id,instanceId,replies)
             proofs.push({instanceId,pending:[...replies],signature:context.signature})
-            const response=await completion({messages:context.messages,stream:false,maxTokens:512,signal:controller?.signal,onAttempt:async attempt=>{
-              assert();await store.update(draft=>{Object.assign(draft,recordKanataAttempt(draft,{...attempt,worldId,instanceId,conversationId:/** @type {string} */(task.conversationId),turnId:task.id,purpose:'world'}))})
+            const response=await completion({messages:context.messages,stream:false,maxTokens:512,signal:controller?.signal,
+              beforeTransport:async()=>checkProofs(/** @type {Data} */(store.snapshot)),onAttempt:async attempt=>{
+                assert();await store.update(draft=>{
+                  if(attempt.status==='pending')checkProofs(draft)
+                  Object.assign(draft,recordKanataAttempt(draft,{...attempt,worldId,instanceId,conversationId:/** @type {string} */(task.conversationId),turnId:task.id,purpose:'world'}))
+                })
             }})
-            assertScene();for(const proof of proofs)if(buildKanataSocialContext(/** @type {Data} */(store.snapshot),task.id,proof.instanceId,proof.pending).signature!==proof.signature)throw Error('SOCIAL_CONTEXT_CHANGED')
+            checkProofs(/** @type {Data} */(store.snapshot))
             replies.push({speakerId:instanceId,content:response.content,lifeSources:context.lifeSources})
           }
-          await store.update(draft=>{assert();Object.assign(draft,completeKanataSocial(draft,task.id,replies,tools))})
+          await store.update(draft=>{checkProofs(draft);Object.assign(draft,completeKanataSocial(draft,task.id,replies,tools))})
           return{status:'succeeded',taskId:task.id}
         }catch(error){
           if(!disposed&&session===auth.sessionRevision&&!restoreState.blocked&&!store.saveError&&!store.hasPendingSave)await store.update(draft=>{const failed=draft.tasks.find(t=>t.id===task.id);if(failed){failed.state='failed';failed.errorCode='SOCIAL_GENERATION_FAILED';failed.leaseUntil=0}})

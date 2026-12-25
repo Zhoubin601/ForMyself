@@ -58,4 +58,20 @@ describe('P6 protected proactive messages',()=>{
     now+=120001;await runtime.run(f.binding.worldId)
     expect(f.store.snapshot.tasks[0].state).toBe('cancelled');expect(f.completion).not.toHaveBeenCalled()
   })
+  it.each([false,true])('P7 disabling contact after prompt preparation never reaches actual provider transport (after pending: %s)',async afterPending=>{
+    await runtime.run(f.binding.worldId);now+=120001
+    const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+    const fetch=vi.fn(async()=>new Response(JSON.stringify({choices:[{message:{content:'合成问候'},finish_reason:'stop'}],usage:{prompt_tokens:10,completion_tokens:2}}),{headers:{'content-type':'application/json'}}))
+    const complete=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid',model:'fixture',apiKey:'synthetic'}),fetch)
+    const disable=()=>f.store.update(d=>{d.worlds[0].proactiveEnabled=false})
+    f.completion.mockImplementation(async options=>{
+      if(!afterPending){await disable();return complete(options)}
+      return complete({...options,onAttempt:async attempt=>{await options.onAttempt(attempt);if(attempt.status==='pending')await disable()}})
+    })
+    await expect(runtime.run(f.binding.worldId)).rejects.toThrow(/CONTACT_EXPIRED|CONTACT_CONTEXT_CHANGED/)
+    expect(fetch).not.toHaveBeenCalled();expect(f.store.snapshot.messages).toHaveLength(0);expect(notify).not.toHaveBeenCalled()
+    expect(f.disk().usageEvents??[]).toHaveLength(afterPending?1:0)
+    if(afterPending)expect(f.disk().usageEvents[0].status).toBe('failed')
+  })
+
 })

@@ -2350,3 +2350,75 @@ test('P7 SQLite role life source changed after durable pending is never transpor
   const row=db.prepare("SELECT status,error_code FROM usage_events WHERE purpose='life' ORDER BY started_at DESC LIMIT 1").get()
   assert.deepEqual([row.status,row.error_code],['failed','LIFE_PERMISSION_REVISED'])
 })
+
+for(const afterPending of [false,true])test('P7 SQLite proactive transport refuses after actual contact setting turns off (after pending: '+afterPending+')',async t=>{
+  const {createKanataSqliteAutonomyRuntime}=await import('../src/application/kanataSqliteAutonomyRuntime.js')
+  const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+  const {db,domains,scope,state}=await setup(t)
+  const {worldId,instanceId}=scope
+  state.now=Date.UTC(2026,10,25,4)
+  const cfg=await domains.autonomy.readConfig(worldId)
+  await domains.autonomy.setActivity(worldId,cfg.world.revision,{autonomyEnabled:false,proactiveEnabled:true,notificationsEnabled:false},state.now)
+  const cfg2=await domains.autonomy.readConfig(worldId)
+  await domains.autonomy.configure(worldId,cfg2.world.revision,{policy:{...cfg2.policy,quietStartMinute:0,quietEndMinute:0,dailyDialogueLimit:0},
+    instanceFlags:[{id:instanceId,autonomyEnabled:false,proactiveEnabled:true}],schedules:[]},state.now)
+  const planned=await domains.autonomy.planContact(worldId,state.now);assert.ok(planned?.hasContact);state.now+=125000
+  let fetches=0
+  const complete=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid',model:'fixture',apiKey:'synthetic'}),async()=>{
+    fetches++;return new Response(JSON.stringify({choices:[{message:{content:'合成问候'},finish_reason:'stop'}],usage:{prompt_tokens:10,completion_tokens:2}}),{headers:{'content-type':'application/json'}})
+  })
+  const candidate={withDomains:async(opts,fn)=>{opts.assertOwner?.();return fn(domains)},isAvailable:()=>true}
+  const before=db.prepare("SELECT count(*) AS n FROM usage_events WHERE purpose='proactive'").get().n
+  const runtime=createKanataSqliteAutonomyRuntime({candidate,auth:{sessionRevision:1},clock:()=>state.now,
+    completion:async options=>{
+      const disable=async()=>{
+        const fresh=await domains.autonomy.readConfig(worldId)
+        await domains.autonomy.setActivity(worldId,fresh.world.revision,{autonomyEnabled:false,proactiveEnabled:false,notificationsEnabled:false},state.now)
+      }
+      if(!afterPending){await disable();return complete(options)}
+      return complete({...options,onAttempt:async attempt=>{await options.onAttempt(attempt);if(attempt.status==='pending')await disable()}})
+    }})
+  t.after(()=>runtime.dispose())
+  await assert.rejects(runtime.select(worldId).runContact(),/CONTACT_EXPIRED|STALE_CONTEXT/)
+  assert.equal(fetches,0);assert.equal(db.prepare("SELECT count(*) AS n FROM usage_events WHERE purpose='proactive'").get().n,before+(afterPending?1:0))
+  if(afterPending)assert.equal(db.prepare("SELECT status FROM usage_events WHERE purpose='proactive' ORDER BY started_at DESC LIMIT 1").get().status,'failed')
+  assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE world_id=? AND turn_id=?').get(worldId,planned.id).n,0)
+})
+
+for(const afterPending of [false,true])test('P7 SQLite autonomous scene checks actual world/lease (after pending: '+afterPending+')',async t=>{
+  const {createKanataSqliteAutonomyRuntime}=await import('../src/application/kanataSqliteAutonomyRuntime.js')
+  const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+  const {db,domains,scope,state}=await setup(t)
+  const {worldId,instanceId}=scope
+  const actorB=db.prepare("SELECT id FROM character_instances WHERE world_id=? AND id<>? ORDER BY id LIMIT 1").get(worldId,instanceId).id
+  state.now=Date.UTC(2026,10,16,2,0,0)
+  const cfg=await domains.autonomy.readConfig(worldId)
+  await domains.autonomy.setActivity(worldId,cfg.world.revision,{autonomyEnabled:true,proactiveEnabled:false,notificationsEnabled:false},state.now)
+  const cfg2=await domains.autonomy.readConfig(worldId)
+  await domains.autonomy.configure(worldId,cfg2.world.revision,{
+    policy:{...cfg2.policy,dailyDialogueLimit:2,maxCatchUpHours:6,freedom:'standard',quietStartMinute:0,quietEndMinute:0,socialChannel:'private'},
+    instanceFlags:[{id:instanceId,autonomyEnabled:true,proactiveEnabled:false},{id:actorB,autonomyEnabled:true,proactiveEnabled:false}],
+    schedules:[{id:'transport-sched-a',worldId,instanceId,days:[1],startMinute:0,endMinute:1439,location:'合成资料室',activity:'阅读',resting:false,revision:1},
+      {id:'transport-sched-b',worldId,instanceId:actorB,days:[1],startMinute:0,endMinute:1439,location:'合成资料室',activity:'整理',resting:false,revision:1}]
+  },state.now)
+  let fetches=0
+  const complete=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid',model:'fixture',apiKey:'synthetic'}),async()=>{
+    fetches++;return new Response(JSON.stringify({choices:[{message:{content:'合成对话'},finish_reason:'stop'}],usage:{prompt_tokens:10,completion_tokens:2}}),{headers:{'content-type':'application/json'}})
+  })
+  const candidate={withDomains:async(opts,fn)=>{opts.assertOwner?.();return fn(domains)},isAvailable:()=>true}
+  const before=db.prepare("SELECT count(*) AS n FROM usage_events WHERE purpose='world'").get().n
+  const runtime=createKanataSqliteAutonomyRuntime({candidate,auth:{sessionRevision:1},clock:()=>state.now,completion:async options=>{
+    const disable=async()=>{
+      const fresh=await domains.autonomy.readConfig(worldId)
+      await domains.autonomy.setActivity(worldId,fresh.world.revision,{autonomyEnabled:false,proactiveEnabled:false,notificationsEnabled:false},state.now)
+    }
+    if(!afterPending){await disable();return complete(options)}
+    return complete({...options,onAttempt:async attempt=>{await options.onAttempt(attempt);if(attempt.status==='pending')await disable()}})
+  }})
+  t.after(()=>runtime.dispose())
+  const ctl=runtime.select(worldId);state.now+=35*60000
+  await ctl.advance()
+  await assert.rejects(ctl.runSocial(),/SOCIAL_SCENE_EXPIRED|SOCIAL_WORLD_DISABLED|STALE_CONTEXT/)
+  assert.equal(fetches,0);assert.equal(db.prepare("SELECT count(*) AS n FROM usage_events WHERE purpose='world'").get().n,before+(afterPending?1:0))
+  if(afterPending)assert.equal(db.prepare("SELECT status FROM usage_events WHERE purpose='world' ORDER BY started_at DESC LIMIT 1").get().status,'failed')
+})
