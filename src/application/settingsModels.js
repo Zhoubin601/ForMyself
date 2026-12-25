@@ -64,6 +64,7 @@ export const SETTINGS_SECTION_FIELDS = {
     "portableBackupPassword",
     "portableFileInputRef",
     "portableRestoreState",
+    "portableSelectionPhase",
     "refreshBackupCapability",
     "retryPortableRestoreCleanup",
     "retryPortableRestoreSync",

@@ -119,6 +119,8 @@ export function useBackupSettings() {
     })
   }
   const portableRestoreState = portableRestore.state
+  // Fixed stage labels only; no URI, password, filename, or owner data.
+  const portableSelectionPhase = ref("IDLE")
   const portableEntryScope = createPortableSettingsEntryScope()
   const stopPortableEntryScope = watch(
     () => settingsStore.settingsSection,
@@ -195,23 +197,39 @@ export function useBackupSettings() {
     if (!isCurrent() || portableRestoreState.busy || checkingPortableEntry) return
     if (isAndroidPortableEntry()) {
       checkingPortableEntry = true
+      portableSelectionPhase.value = 'IDENTITY_PENDING'
+      let identityReturned = false
       try {
         const selection = await runPortableSettingsSelection({
           ...androidPortableDependencies,
+          readIdentity: async () => {
+            const identity = await androidPortableDependencies.readIdentity()
+            identityReturned = true
+            if (checkingPortableEntry && isCurrent()) portableSelectionPhase.value = 'IDENTITY_RETURNED'
+            return identity
+          },
           checkSystemPicker: () => P7RestorePreview.checkSystemPicker(),
           isCurrent,
         })
-        if (!isCurrent()) return
+        if (!isCurrent()) { portableSelectionPhase.value = 'ENTRY_REVOKED'; return }
         if (selection === PORTABLE_SETTINGS_SELECTION.LEGACY_SYNTHETIC) {
+          portableSelectionPhase.value = 'NATIVE_PICKING'
           beginNativeActivityGuard()
           const picked = await pickNativeBackupDocument()
-          if (picked?.uri && isCurrent()
-              && await readLegacyPortableRoute() === PORTABLE_SETTINGS_ROUTE.LEGACY_SYNTHETIC && isCurrent()) {
-            portableRestore.selectBackupFile({ name: picked.name || 'backup.kpb1', uri: picked.uri })
-          }
+          if (!isCurrent()) { portableSelectionPhase.value = 'PICKER_ENTRY_REVOKED'; return }
+          if (picked?.uri) {
+            portableSelectionPhase.value = 'NATIVE_ROUTE_RECHECK'
+            if (await readLegacyPortableRoute() === PORTABLE_SETTINGS_ROUTE.LEGACY_SYNTHETIC && isCurrent()) {
+              portableRestore.selectBackupFile({ name: picked.name || 'backup.kpb1', uri: picked.uri })
+              portableSelectionPhase.value = 'NATIVE_SELECTED'
+            } else portableSelectionPhase.value = 'NATIVE_RECHECK_REFUSED'
+          } else portableSelectionPhase.value = 'NATIVE_NO_DOCUMENT'
           return
         }
         if (selection !== PORTABLE_SETTINGS_SELECTION.LEGACY) {
+          portableSelectionPhase.value = selection === PORTABLE_SETTINGS_SELECTION.BLOCKED
+            ? (identityReturned ? 'ROUTE_BLOCKED_AFTER_IDENTITY' : 'IDENTITY_UNCONFIRMED')
+            : 'READ_ONLY_PICKER_FINISHED'
           if (selection === PORTABLE_SETTINGS_SELECTION.PICKER_SELECTION_DISCARDED) {
             void appAlert('原生选档已结束。此预检未读取所选文件，也未更改活动库。')
           } else if (selection === PORTABLE_SETTINGS_SELECTION.BLOCKED) {
@@ -220,13 +238,15 @@ export function useBackupSettings() {
           return
         }
       } catch {
+        portableSelectionPhase.value = 'NATIVE_SELECTION_FAILED'
         // A failed native operation owns this attempt; never fall back to a file input.
         return
       } finally {
         checkingPortableEntry = false
       }
     }
-    if (!portableFileInputRef.value) return
+    if (!portableFileInputRef.value) { portableSelectionPhase.value = 'FILE_INPUT_UNAVAILABLE'; return }
+    portableSelectionPhase.value = 'LEGACY_FILE_INPUT'
     beginNativeActivityGuard()
     portableFileInputRef.value.click()
   }
@@ -577,6 +597,7 @@ export function useBackupSettings() {
     portableFileInputRef,
     portableBackupPassword,
     portableRestoreState,
+    portableSelectionPhase,
     refreshBackupCapability,
     triggerPortableFileSelect,
     handlePortableFileChange,

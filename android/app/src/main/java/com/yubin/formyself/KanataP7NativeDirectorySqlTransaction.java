@@ -35,6 +35,7 @@ final class KanataP7NativeDirectorySqlTransaction {
                     var entry=switch(s){
                         case OWNER_READ -> Map.<String,Object>of("user_id",rows.getString(0));
                         case ATTACH_WORLD_READ -> Map.<String,Object>of("identity_id",rows.getString(0));
+                        case GROUP_ACTOR_READ,GROUP_MEMBER_READ -> Map.<String,Object>of("id",rows.getString(0));
                         case ATTACH_CARD_READ -> Map.<String,Object>of("id",rows.getString(0),"version_id",rows.getString(1),"title",rows.getString(2));
                         default -> Map.<String,Object>of("id",rows.getString(0),"title",rows.getString(1),"revision",rows.getLong(2));
                     };
@@ -71,6 +72,13 @@ final class KanataP7NativeDirectorySqlTransaction {
         String instance=java.util.UUID.randomUUID().toString(),conversation=java.util.UUID.randomUUID().toString();
         var entry=KanataP7NativeDirectoryEdit.attachCard(bind(db,catalog),guard::check,world,card,version,instance,conversation);
         return Map.of("state","OK","data",Map.of("worldId",world,"instanceId",instance,"conversationId",entry.id(),"title",entry.title(),"revision",entry.revision()));
+    }
+    // Prepared for a same-world actor picker. No command exposed yet.
+    static Map<String,Object> createGroup(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,
+            String world,String title,java.util.List<String> actors)throws Exception{
+        var entry=KanataP7NativeDirectoryEdit.createGroup(bind(db,catalog),guard::check,world,title,
+                actors,java.util.UUID.randomUUID().toString());
+        return Map.of("state","OK","data",Map.of("worldId",world,"conversationId",entry.id(),"title",entry.title(),"revision",entry.revision()));
     }
     static Map<String,Object> execute(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,
             KanataP7NativeChatCommand.Request command)throws Exception{

@@ -95,6 +95,14 @@ add('query', 'business', [
 ])
 // Only bounded active card/version labels reach the native picker.
 add('query', 'business', ["SELECT c.id,v.id AS version_id,substr(json_extract(v.definition_json,'$.name'),1,513) AS title,json_type(v.definition_json,'$.name') AS name_type FROM character_cards c JOIN card_versions v ON v.card_id=c.id AND v.id=c.current_version_id WHERE c.archived=0 AND c.id>? ORDER BY c.id LIMIT ?"])
+// Native group checks only selected same-world members and exact private-free group readback.
+add('query', 'business', [
+  "SELECT i.id FROM character_instances i JOIN participants p ON p.world_id=i.world_id AND p.id=i.id AND p.kind='character' AND p.instance_id=i.id WHERE i.world_id=? AND i.id=?",
+  "SELECT c.id,c.title,c.revision FROM conversations c JOIN worlds w ON w.id=c.world_id JOIN entity_ids e ON e.id=c.id AND e.table_name='conversations' JOIN conversation_participants u ON u.world_id=w.id AND u.conversation_id=c.id AND u.participant_id=w.identity_id AND u.kind='user' AND u.ordinal=0 WHERE w.id=? AND c.id=? AND c.title=? AND coalesce(w.archived,0)=0 AND c.type='group' AND c.mode='inherit' AND c.revision=1 AND c.last_read_at=0 AND c.max_speakers IS NULL AND c.max_messages IS NULL AND c.reply_timing_enabled IS NULL AND c.reply_wait_ms IS NULL AND c.extensions_json='{}' AND (SELECT count(*) FROM conversation_participants p WHERE p.world_id=w.id AND p.conversation_id=c.id)=? AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.world_id=w.id AND m.conversation_id=c.id)",
+  "SELECT participant_id AS id FROM conversation_participants WHERE world_id=? AND conversation_id=? AND participant_id=? AND kind='character' AND ordinal=?"
+])
+// Native group picker: bounded labels of actors from the selected world only.
+add('query', 'business', ["SELECT i.id,substr(coalesce(json_extract(i.overrides_json,'$.name'),json_extract(v.definition_json,'$.name')),1,513) AS title FROM character_instances i JOIN worlds w ON w.id=i.world_id JOIN card_versions v ON v.card_id=i.card_id AND v.id=i.card_version_id JOIN participants p ON p.world_id=i.world_id AND p.id=i.id AND p.kind='character' AND p.instance_id=i.id WHERE i.world_id=? AND coalesce(w.archived,0)=0 AND i.id>? ORDER BY i.id LIMIT ?"])
 add('write', 'business', [...replyProofWrites,...messageSnapshotWrites])
 add('query', 'business', [...Object.values(messageQueries), ...Object.values(conversationQueries), ...Object.values(dependentQueries),
   ...Object.values(deferredReplyQueries), ...historyArchiveQueries])

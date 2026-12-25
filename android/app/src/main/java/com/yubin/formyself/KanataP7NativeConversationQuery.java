@@ -10,6 +10,7 @@ final class KanataP7NativeConversationQuery {
     private static final String WORLDS = "SELECT id,substr(name,1,256) AS title FROM worlds WHERE coalesce(archived,0)=0 AND id>? ORDER BY id LIMIT ?";
     private static final String CONVERSATIONS = "SELECT c.id,c.world_id,substr(c.title,1,256) AS title FROM conversations c JOIN worlds w ON w.id=c.world_id WHERE c.world_id=? AND c.id>? AND coalesce(w.archived,0)=0 AND c.type IN ('private','group') ORDER BY c.id LIMIT ?";
     private static final String ACTIVE_CARDS = "SELECT c.id,v.id AS version_id,substr(json_extract(v.definition_json,'$.name'),1,513) AS title,json_type(v.definition_json,'$.name') AS name_type FROM character_cards c JOIN card_versions v ON v.card_id=c.id AND v.id=c.current_version_id WHERE c.archived=0 AND c.id>? ORDER BY c.id LIMIT ?";
+    private static final String WORLD_ACTORS = "SELECT i.id,substr(coalesce(json_extract(i.overrides_json,'$.name'),json_extract(v.definition_json,'$.name')),1,513) AS title FROM character_instances i JOIN worlds w ON w.id=i.world_id JOIN card_versions v ON v.card_id=i.card_id AND v.id=i.card_version_id JOIN participants p ON p.world_id=i.world_id AND p.id=i.id AND p.kind='character' AND p.instance_id=i.id WHERE i.world_id=? AND coalesce(w.archived,0)=0 AND i.id>? ORDER BY i.id LIMIT ?";
     private KanataP7NativeConversationQuery() {}
 
     private static String fingerprint(String sql) throws Exception {
@@ -80,6 +81,28 @@ final class KanataP7NativeConversationQuery {
             }
         }
         var data=new java.util.LinkedHashMap<String,Object>();data.put("entries",java.util.List.copyOf(entries));
+        if(more)data.put("cursor",entries.get(entries.size()-1).get("id"));
+        return Map.of("state","OK","data",Map.copyOf(data));
+    }
+    static Map<String,Object> worldActors(SQLiteDatabase db,JSONObject catalog,String world,String cursor)throws Exception{
+        if(db==null||!db.isOpen()||!db.isReadOnly())throw new IllegalStateException("P7_ACTOR_LIST_REFUSED");
+        String scope=KanataP7NativeChatCommand.requireText(world,128),after=cursor==null?"":cardId(cursor);
+        var entry=catalog.getJSONObject("statements").getJSONObject(fingerprint(WORLD_ACTORS));
+        if(!"business".equals(entry.getString("phase"))||!"query".equals(entry.getString("mode"))
+                ||!WORLD_ACTORS.equals(entry.getString("sql"))||entry.getInt("arity")!=3)
+            throw new IllegalStateException("P7_ACTOR_LIST_REFUSED");
+        var entries=new ArrayList<Map<String,Object>>();var seen=new java.util.HashSet<String>();boolean more=false;
+        try(var rows=db.rawQuery(WORLD_ACTORS,new Object[]{scope,after,51})){
+            while(rows.moveToNext()){
+                String id=cardId(rows.getString(0));
+                String title=KanataP7NativeChatCommand.requireText(rows.getString(1),512);
+                if(id.equals(after)||!seen.add(id)||title.indexOf(0)>=0||title.codePoints().anyMatch(c->c>=0xd800&&c<=0xdfff))
+                    throw new IllegalStateException("P7_ACTOR_LIST_REFUSED");
+                if(entries.size()==50){if(rows.moveToNext())throw new IllegalStateException("P7_ACTOR_LIST_REFUSED");more=true;break;}
+                entries.add(Map.of("id",id,"title",title));
+            }
+        }
+        var data=new java.util.LinkedHashMap<String,Object>();data.put("worldId",scope);data.put("entries",java.util.List.copyOf(entries));
         if(more)data.put("cursor",entries.get(entries.size()-1).get("id"));
         return Map.of("state","OK","data",Map.copyOf(data));
     }

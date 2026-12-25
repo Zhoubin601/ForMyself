@@ -17,6 +17,7 @@ const {
   portableBackupPassword,
   portableFileInputRef,
   portableRestoreState,
+  portableSelectionPhase,
   refreshBackupCapability,
   retryPortableRestoreCleanup,
   retryPortableRestoreSync,
@@ -101,6 +102,7 @@ const canStartPortableRestore = computed(() =>
           type="button"
           :disabled="portableRestoreState.busy"
           data-testid="select-portable-file-btn"
+          :data-selection-phase="portableSelectionPhase"
           @click="triggerPortableFileSelect"
         >
           <span>{{ portableRestoreState.selectedFileName || '选择加密备份文件 (.kpb1)' }}</span>

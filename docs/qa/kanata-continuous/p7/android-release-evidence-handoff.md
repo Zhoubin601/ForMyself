@@ -251,3 +251,10 @@
 
 - 固定 `3cc9e7acdc29a7f853b31ce09ef18425604a2017` [普通 Android 复验](https://github.com/Zhoubin601/ForMyself/actions/runs/51688924238) 五个完整分片 440/440、独立新建世界短分片 13/13；[Quality](https://github.com/Zhoubin601/ForMyself/actions/runs/51688924279) 适用六项全部通过。固定 `40705f808132d70d51c71814a7d2ee1d2a35bc90` [Quality Android](https://github.com/Zhoubin601/ForMyself/actions/runs/51692782799/job/159795033678) 新增角色加入事务及全局卡有界查询 host 通过，普通界面回归通过；[短分片](https://github.com/Zhoubin601/ForMyself/actions/runs/51692782801/job/159795033603) 通过，其余完整分片与 M6 现代平台复验未完成。
 - 全局卡只投影当前非归档卡的名称、ID、版本，原生会话明确选择世界及精确版本。实际 Vue 验收页选择并确认，原生事务生成角色和私聊、验证空历史，回执绑定世界/角色/会话；失败须重新认证核对，不重放。扩展 `directory-create` 短分片，在此前空白世界冷启动后实际加入角色、写入首条消息并生成合成回复，独立冷进程核对聊天与原世界隔离。JS 桥接新增用例通过；新的 Android 运行尚待执行，不是正式 release/真实模型/ARM 证据。
+
+
+## 2026-12-25 09:15 CST：角色加入、隔离私聊实际闭环及群聊事务
+
+- 固定 `92684f39e14d4696a8e6bf600bf1ff8d6fa17df0` [短业务分片](https://github.com/Zhoubin601/ForMyself/actions/runs/51696600847/job/159807676938) **15/15**：实际从卡库加入角色、生成新私聊、保存首条消息及合成回复，两个独立 PID 7588 / 7763 核对同一新世界、会话、用户消息、回复和数据库摘要，原世界消息保持一致。此为离线合成回复，不等同真实模型。完整分片尚在运行。
+- `40705f808132d70d51c71814a7d2ee1d2a35bc90` [完整验收](https://github.com/Zhoubin601/ForMyself/actions/runs/51692782801) 440/440 + 短分片13/13，Quality [API34 M6 原有设置恢复专项](https://github.com/Zhoubin601/ForMyself/actions/runs/51692782799/job/159795033910) 在等待系统选档结果时超时，原生 trace 只有 probeState。此前 API33 偶发同表现；尚未确定实际原因。为选档入口增加固定阶段标签及失败诊断（身份返回、路由拒绝、选档、重校验、视图撤销等），不记录密码、URI、文件名或用户 ID，不改变门槛、路由和等待时间。既有 UI 三组 29 项 host 回归通过。下轮如再失败可分清失败发生在何阶段，不能把超时直接标为环境问题或已修复。
+- 群聊事务复用既有 M6 会话/membership SQL，在已认证活动世界内验证至少两名互异的角色及实际用户身份，按选择顺序加入，固定 SQL 读回每位成员/空历史，逐阶段守卫。完整实际 SQLite schema 主机通过（异世界/用户 ID/重复或不足成员、第三次成员写失败与最终守卫回滚，历史不变、外键完整）和世界内有界角色标签查询通过。尚未注册群聊实际界面入口；正式 P7 NO-GO。

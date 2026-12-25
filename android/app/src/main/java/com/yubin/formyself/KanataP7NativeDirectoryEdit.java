@@ -20,7 +20,10 @@ final class KanataP7NativeDirectoryEdit {
         INSTANCE_INSERT("INSERT INTO character_instances(world_id,id,card_id,card_version_id,revision,overrides_json,mood,energy,location,autonomy_enabled,proactive_enabled,extensions_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", true, 12),
         PRIVATE_INSERT("INSERT INTO conversations(id,world_id,type,title,mode,revision,last_read_at,max_speakers,max_messages,reply_timing_enabled,reply_wait_ms,extensions_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", true, 12),
         MEMBER_INSERT("INSERT INTO conversation_participants(world_id,conversation_id,participant_id,kind,ordinal) VALUES(?,?,?,?,?)", true, 5),
-        ATTACHED_READ("SELECT c.id,c.title,c.revision FROM conversations c JOIN worlds w ON w.id=c.world_id JOIN character_instances i ON i.world_id=w.id JOIN participants p ON p.world_id=w.id AND p.id=i.id AND p.kind='character' AND p.instance_id=i.id JOIN conversation_participants u ON u.world_id=w.id AND u.conversation_id=c.id AND u.participant_id=w.identity_id AND u.kind='user' AND u.ordinal=0 JOIN conversation_participants a ON a.world_id=w.id AND a.conversation_id=c.id AND a.participant_id=i.id AND a.kind='character' AND a.ordinal=1 JOIN entity_ids ei ON ei.id=i.id AND ei.table_name='character_instances' JOIN entity_ids ec ON ec.id=c.id AND ec.table_name='conversations' WHERE w.id=? AND i.id=? AND c.id=? AND i.card_id=? AND i.card_version_id=? AND c.title=? AND coalesce(w.archived,0)=0 AND i.revision=1 AND i.overrides_json='{}' AND i.mood='平静' AND i.energy=1 AND i.location='' AND i.autonomy_enabled=0 AND i.proactive_enabled=0 AND i.extensions_json='{}' AND c.type='private' AND c.mode='inherit' AND c.revision=1 AND c.last_read_at=0 AND c.max_speakers IS NULL AND c.max_messages IS NULL AND c.reply_timing_enabled IS NULL AND c.reply_wait_ms IS NULL AND c.extensions_json='{}' AND (SELECT count(*) FROM conversation_participants cp WHERE cp.world_id=w.id AND cp.conversation_id=c.id)=2 AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.world_id=w.id AND m.conversation_id=c.id)", false, 6);
+        ATTACHED_READ("SELECT c.id,c.title,c.revision FROM conversations c JOIN worlds w ON w.id=c.world_id JOIN character_instances i ON i.world_id=w.id JOIN participants p ON p.world_id=w.id AND p.id=i.id AND p.kind='character' AND p.instance_id=i.id JOIN conversation_participants u ON u.world_id=w.id AND u.conversation_id=c.id AND u.participant_id=w.identity_id AND u.kind='user' AND u.ordinal=0 JOIN conversation_participants a ON a.world_id=w.id AND a.conversation_id=c.id AND a.participant_id=i.id AND a.kind='character' AND a.ordinal=1 JOIN entity_ids ei ON ei.id=i.id AND ei.table_name='character_instances' JOIN entity_ids ec ON ec.id=c.id AND ec.table_name='conversations' WHERE w.id=? AND i.id=? AND c.id=? AND i.card_id=? AND i.card_version_id=? AND c.title=? AND coalesce(w.archived,0)=0 AND i.revision=1 AND i.overrides_json='{}' AND i.mood='平静' AND i.energy=1 AND i.location='' AND i.autonomy_enabled=0 AND i.proactive_enabled=0 AND i.extensions_json='{}' AND c.type='private' AND c.mode='inherit' AND c.revision=1 AND c.last_read_at=0 AND c.max_speakers IS NULL AND c.max_messages IS NULL AND c.reply_timing_enabled IS NULL AND c.reply_wait_ms IS NULL AND c.extensions_json='{}' AND (SELECT count(*) FROM conversation_participants cp WHERE cp.world_id=w.id AND cp.conversation_id=c.id)=2 AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.world_id=w.id AND m.conversation_id=c.id)", false, 6),
+        GROUP_ACTOR_READ("SELECT i.id FROM character_instances i JOIN participants p ON p.world_id=i.world_id AND p.id=i.id AND p.kind='character' AND p.instance_id=i.id WHERE i.world_id=? AND i.id=?", false, 2),
+        GROUP_CREATED_READ("SELECT c.id,c.title,c.revision FROM conversations c JOIN worlds w ON w.id=c.world_id JOIN entity_ids e ON e.id=c.id AND e.table_name='conversations' JOIN conversation_participants u ON u.world_id=w.id AND u.conversation_id=c.id AND u.participant_id=w.identity_id AND u.kind='user' AND u.ordinal=0 WHERE w.id=? AND c.id=? AND c.title=? AND coalesce(w.archived,0)=0 AND c.type='group' AND c.mode='inherit' AND c.revision=1 AND c.last_read_at=0 AND c.max_speakers IS NULL AND c.max_messages IS NULL AND c.reply_timing_enabled IS NULL AND c.reply_wait_ms IS NULL AND c.extensions_json='{}' AND (SELECT count(*) FROM conversation_participants p WHERE p.world_id=w.id AND p.conversation_id=c.id)=? AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.world_id=w.id AND m.conversation_id=c.id)", false, 4),
+        GROUP_MEMBER_READ("SELECT participant_id AS id FROM conversation_participants WHERE world_id=? AND conversation_id=? AND participant_id=? AND kind='character' AND ordinal=?", false, 4);
         final String sql; final boolean write; final int arity;
         Statement(String sql, boolean write, int arity) { this.sql=sql; this.write=write; this.arity=arity; }
     }
@@ -114,6 +117,46 @@ final class KanataP7NativeDirectoryEdit {
         require(result!=null&&conversation.equals(result.get("id"))&&title.equals(result.get("title"))&&Long.valueOf(1).equals(result.get("revision")));
         guard.check();
         return new Entry(conversation,title,1);
+    }
+    // Same M6 group defaults, identity + chosen same-world actors only.
+    // All membership writes are inside the caller's pinned transaction. No
+    // historical conversation is edited or copied. The bounded rehearsal
+    // request allows at most 50 actors; release policy is unchanged.
+    static Entry createGroup(Transaction tx,Guard guard,String world,String title,
+            java.util.List<String> actors,String conversation)throws Exception{
+        require(tx!=null&&guard!=null&&actors!=null&&actors.size()>=2&&actors.size()<=50
+                &&conversation!=null&&conversation.matches("[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}"));
+        require(token(world,128).matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"));
+        title=token(title,200);
+        require(!edgeSpace(title.codePointAt(0))&&!edgeSpace(title.codePointBefore(title.length()))
+                &&title.codePoints().noneMatch(Character::isISOControl));
+        var selected=java.util.List.copyOf(actors);
+        require(new java.util.HashSet<>(selected).size()==selected.size());
+        guard.check();
+        var owner=tx.one(Statement.ATTACH_WORLD_READ,world);
+        require(owner!=null&&owner.get("identity_id") instanceof String);
+        String identity=(String)owner.get("identity_id");
+        require(identity.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,199}")&&!selected.contains(identity));
+        for(String id:selected){
+            require(token(id,200).matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,199}"));
+            guard.check();var row=tx.one(Statement.GROUP_ACTOR_READ,world,id);
+            require(row!=null&&id.equals(row.get("id")));
+        }
+        guard.check();
+        require(tx.execute(Statement.PRIVATE_INSERT,conversation,world,"group",title,"inherit",1L,0L,null,null,null,null,"{}")==1);
+        guard.check();
+        require(tx.execute(Statement.MEMBER_INSERT,world,conversation,identity,"user",0L)==1);
+        for(int i=0;i<selected.size();i++){
+            guard.check();require(tx.execute(Statement.MEMBER_INSERT,world,conversation,selected.get(i),"character",(long)i+1)==1);
+        }
+        guard.check();var result=tx.one(Statement.GROUP_CREATED_READ,world,conversation,title,(long)selected.size()+1);
+        require(result!=null&&conversation.equals(result.get("id"))&&title.equals(result.get("title"))
+                &&Long.valueOf(1).equals(result.get("revision")));
+        for(int i=0;i<selected.size();i++){
+            guard.check();var member=tx.one(Statement.GROUP_MEMBER_READ,world,conversation,selected.get(i),(long)i+1);
+            require(member!=null&&selected.get(i).equals(member.get("id")));
+        }
+        guard.check();return new Entry(conversation,title,1);
     }
     static Entry rename(Transaction tx,Guard guard,Request request)throws Exception{
         require(tx!=null&&guard!=null&&request!=null&&request.kind!=null);
