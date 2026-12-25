@@ -1816,6 +1816,84 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryRevisionReplyAudit","true");marker.putString("ordinaryRevisionUi","true");instr.sendStatus(0,marker);
     }
 
+    @Test public void ordinaryNativeAutonomyRuleWindowsAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        String world=args.getString("p7AutonomyWorld"),group=args.getString("p7AutonomyGroup");
+        boolean cold="true".equals(args.getString("p7AutonomyCold")),resume="true".equals(args.getString("p7AutonomyResume"));
+        final long window=1800000L;
+        var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String hash=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7AutonomyBeforeDb"),hash);
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] password="Synthetic-P7-ordinary-stage-4681".toCharArray();
+        long firstStart,watermark;String unchanged;
+        try{
+            if(!cold&&!resume){
+                try(var denied=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+                    assertNotNull(denied);
+                    var state=(KanataP7NativeAutonomyRehearsal.State)denied.backup((db,guard)->{
+                        guard.check();return KanataP7NativeAutonomyRehearsal.observe(db,world);
+                    });
+                    try{
+                        denied.autonomyRehearsal(new KanataP7NativeAutonomyRehearsal.Request(
+                                KanataP7NativeAutonomyRehearsal.Stage.START,world,"wrong-group",state.watermark()));
+                        fail("Foreign group was admitted");
+                    }catch(IllegalStateException expected){assertEquals("P7_AUTONOMY_NATIVE_REFUSED",expected.getMessage());}
+                }
+                assertEquals(hash,KanataDurableTxControl.sha256FileHex(file));
+            }
+            try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+                assertNotNull(session);
+                var current=(KanataP7NativeAutonomyRehearsal.State)session.backup((db,guard)->{
+                    guard.check();return KanataP7NativeAutonomyRehearsal.observe(db,world);
+                });
+                unchanged=(String)session.backup((db,guard)->{guard.check();return KanataP7NativeAutonomyRehearsal.nonRuleDigest(db,world);});
+                if(!cold&&!resume)firstStart=((current.watermark()+window-1)/window)*window+18*window;
+                else{
+                    firstStart=Long.parseLong(args.getString("p7AutonomyFirstStart"));
+                    assertEquals(args.getString("p7AutonomyNonRule"),unchanged);
+                    assertEquals(Long.parseLong(args.getString("p7AutonomyWatermark")),current.watermark());
+                }
+                if(!cold){
+                    var receipt=session.autonomyRehearsal(new KanataP7NativeAutonomyRehearsal.Request(resume?
+                            KanataP7NativeAutonomyRehearsal.Stage.RESUME:KanataP7NativeAutonomyRehearsal.Stage.START,
+                            world,group,current.watermark()));
+                    assertEquals(resume?1:6,receipt.windows());assertEquals(resume?0:18*window,receipt.skippedMs());
+                    assertEquals(resume?current.watermark()+8*window:firstStart,receipt.firstStart());
+                    assertEquals(resume?0:2,receipt.events());watermark=receipt.watermark();
+                }else watermark=current.watermark();
+                final long expectedWatermark=watermark,expectedFirst=firstStart;final String expectedDigest=unchanged;
+                session.backup((db,guard)->{
+                    var state=KanataP7NativeAutonomyRehearsal.observe(db,world);
+                    assertEquals(expectedWatermark,state.watermark());assertEquals(resume,state.autonomy());
+                    assertEquals(!resume,state.proactive());assertEquals(resume,state.notifications());
+                    assertEquals(expectedDigest,KanataP7NativeAutonomyRehearsal.nonRuleDigest(db,world));
+                    assertEquals(2L,KanataP7NativeAutonomyRehearsal.verifyWindows(db,world,expectedFirst,expectedWatermark,resume?7:6));
+                    try(var row=db.rawQuery("SELECT daily_dialogue_limit FROM autonomy_policies WHERE world_id=?",new Object[]{world})){
+                        assertTrue(row.moveToFirst());assertEquals(0,row.getInt(0));assertFalse(row.moveToNext());
+                    }
+                    guard.check();return true;
+                });
+            }
+        }finally{java.util.Arrays.fill(password,'\0');}
+        String after=KanataDurableTxControl.sha256FileHex(file);
+        if(cold)assertEquals(hash,after);else assertNotEquals(hash,after);
+        assertEquals(before.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
+        var marker=new android.os.Bundle();
+        marker.putString("ordinaryAutonomyPid",String.valueOf(Process.myPid()));marker.putString("ordinaryAutonomyDb",after);
+        marker.putString("ordinaryAutonomyCold",String.valueOf(cold));marker.putString("ordinaryAutonomyResume",String.valueOf(resume));
+        marker.putString("ordinaryAutonomyWatermark",String.valueOf(watermark));marker.putString("ordinaryAutonomyFirstStart",String.valueOf(firstStart));
+        marker.putString("ordinaryAutonomyNonRule",unchanged);marker.putString("ordinaryAutonomyWindows",resume?"7":"6");
+        marker.putString("ordinaryAutonomyNoAiNoDisabledReplay","true");instr.sendStatus(0,marker);
+    }
+
     @Test public void ordinaryNativeSummaryFailureAndCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { CARD_IMPORT_STATEMENT_IDS } from './kanata-native-card-statements.mjs'
 import { REVISION_STATEMENTS } from './kanata-native-revision-statements.mjs'
 import { SUMMARY_STATEMENTS } from './kanata-native-summary-statements.mjs'
+import { AUTONOMY_STATEMENTS } from './kanata-native-autonomy-statements.mjs'
 
 const output = process.argv[2]
 if (!output) throw new Error('Native reply asset output directory required')
@@ -42,3 +43,12 @@ const summary = await build({
 if (summary.outputFiles.length !== 1) throw new Error('Expected one detached native summary asset')
 await writeFile(join(output, 'kanata-sqlite-native-summary.js'), summary.outputFiles[0].contents)
 await writeFile(join(output, 'kanata-sqlite-native-summary-statements.json'), JSON.stringify(SUMMARY_STATEMENTS))
+
+// Separate signed rule-window asset: no provider or production scheduler.
+const autonomy = await build({
+  entryPoints: ['src/application/kanataP7NativeAutonomyAsset.js'],
+  bundle: true, platform: 'browser', format: 'iife', write: false, target: 'chrome100',
+})
+if (autonomy.outputFiles.length !== 1) throw new Error('Expected one detached native autonomy asset')
+await writeFile(join(output, 'kanata-sqlite-native-autonomy.js'), autonomy.outputFiles[0].contents)
+await writeFile(join(output, 'kanata-sqlite-native-autonomy-statements.json'), JSON.stringify(AUTONOMY_STATEMENTS))

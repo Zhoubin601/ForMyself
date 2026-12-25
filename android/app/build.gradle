@@ -105,6 +105,9 @@ def generateKanataNativeReply = tasks.register('generateKanataNativeReply', Exec
     workingDir kanataRepository
     inputs.file new File(kanataRepository, 'scripts/build-kanata-native-reply-asset.mjs')
     inputs.file new File(kanataRepository, 'scripts/kanata-native-card-statements.mjs')
+    inputs.file new File(kanataRepository, 'scripts/kanata-native-revision-statements.mjs')
+    inputs.file new File(kanataRepository, 'scripts/kanata-native-summary-statements.mjs')
+    inputs.file new File(kanataRepository, 'scripts/kanata-native-autonomy-statements.mjs')
     inputs.file new File(kanataRepository, 'package-lock.json')
     inputs.dir new File(kanataRepository, 'src')
     outputs.dir kanataNativeReplyAssets

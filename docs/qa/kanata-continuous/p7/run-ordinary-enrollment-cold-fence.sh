@@ -679,6 +679,34 @@ for scenario in "${fresh_scenarios[@]}"; do
                 summary_task="$obs_task";summary_prior="$obs_prior";group_db="$summary_db";previous_pid="$summary_pid"
             done
             done
+            autonomy_first=none;autonomy_watermark=none;autonomy_nonrule=none
+            for autonomy_resume in false true; do
+            for autonomy_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/autonomy-$autonomy_resume-$autonomy_cold.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeAutonomyRuleWindowsAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7AutonomyBeforeDb "$group_db" -e p7AutonomyCold "$autonomy_cold" -e p7AutonomyResume "$autonomy_resume" -e p7AutonomyWorld "$new_world" -e p7AutonomyGroup "$group_conv" -e p7AutonomyFirstStart "$autonomy_first" -e p7AutonomyWatermark "$autonomy_watermark" -e p7AutonomyNonRule "$autonomy_nonrule"
+                autonomy_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAutonomyPid=\([0-9]*\)$/\1/p' "$log")"
+                autonomy_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAutonomyDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                obs_first="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAutonomyFirstStart=\([0-9]*\)$/\1/p' "$log")"
+                obs_watermark="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAutonomyWatermark=\([0-9]*\)$/\1/p' "$log")"
+                obs_nonrule="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAutonomyNonRule=\([0-9a-f]*\)$/\1/p' "$log")"
+                [[ "$autonomy_pid" =~ ^[1-9][0-9]*$ && "$autonomy_pid" != "$previous_pid" && "$autonomy_db" =~ ^[0-9a-f]{64}$ && "$obs_first" =~ ^[0-9]+$ && "$obs_watermark" =~ ^[0-9]+$ && "$obs_nonrule" =~ ^[0-9a-f]{64}$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryAutonomyCold=$autonomy_cold" "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryAutonomyResume=$autonomy_resume" "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryAutonomyNoAiNoDisabledReplay=true' "$log"
+                if [[ "$autonomy_resume" == true ]]; then
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryAutonomyWindows=7' "$log"
+                    if [[ "$autonomy_cold" == false ]]; then [[ "$obs_watermark" -eq $((autonomy_watermark+9*1800000)) ]]; fi
+                else
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryAutonomyWindows=6' "$log"
+                    [[ "$obs_watermark" -eq $((obs_first+6*1800000)) ]]
+                fi
+                if [[ "$autonomy_first" != none ]]; then [[ "$obs_first" == "$autonomy_first" && "$obs_nonrule" == "$autonomy_nonrule" ]]; fi
+                if [[ "$autonomy_cold" == true ]]; then [[ "$autonomy_db" == "$group_db" && "$obs_watermark" == "$autonomy_watermark" ]]; else [[ "$autonomy_db" != "$group_db" ]]; fi
+                autonomy_first="$obs_first";autonomy_watermark="$obs_watermark";autonomy_nonrule="$obs_nonrule";group_db="$autonomy_db";previous_pid="$autonomy_pid"
+            done
+            done
             echo "P7 fresh native directory creation and independent cold reopen verified"
             exit 0
         fi
