@@ -114,9 +114,13 @@ final class KanataP7OrdinaryCardCeremonyHost implements DefaultLifecycleObserver
     }
     private void commit(KanataP7OrdinarySafCardSelection selected,char[] password){
         KanataP7NativeCardImportRehearsal.Receipt receipt=null;
+        long started=android.os.SystemClock.elapsedRealtime();
+        android.util.Log.i("P7CardStage","stage=CEREMONY_COMMIT_START");
         try{if(current()&&selected!=null)receipt=selected.complete(password,se,we);}
-        catch(Exception|LinkageError e){}
+        catch(Exception|LinkageError e){android.util.Log.i("P7CardStage","stage=CEREMONY_COMMIT_REFUSED");}
         finally{Arrays.fill(password,'\0');}
+        android.util.Log.i("P7CardStage","stage="+(receipt==null?"CEREMONY_NO_RECEIPT":"CEREMONY_COMMIT_DONE")
+                +" elapsedMs="+(android.os.SystemClock.elapsedRealtime()-started));
         var exact=receipt;
         main.post(()->finish(currentMain()&&phase==Phase.COMMITTING?exact:null));
     }

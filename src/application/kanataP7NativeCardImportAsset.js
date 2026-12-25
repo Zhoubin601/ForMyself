@@ -6,7 +6,7 @@ import { decodeCardBase64 } from '../features/chat/cards/characterCardImport.js'
 import { importKanataP7NativeCard } from './kanataP7NativeCardImport.js'
 import { sha256Text } from '../shared/crypto/sha256Text.js'
 
-const CHUNK=65536, MAX_REHEARSAL_BYTES=8*1024*1024
+const CHUNK=196608, MAX_REHEARSAL_BYTES=8*1024*1024
 const LARGE_VERSION='accb231ee0d1bdd5b63045696be79007922891e27b39880a9953fad68a916ffb'
 const EXTENDED_VERSION='776261b5b8702878ca9cfb4aff275644de36f6b66a3bf82acac191a4b47bb212'
 function requireInput(ok){if(!ok)throw Object.assign(Error('P7_CARD_IMPORT_SCOPE_REFUSED'),{code:'P7_CARD_IMPORT_SCOPE_REFUSED'})}
@@ -28,14 +28,17 @@ async function run(){
     &&typeof scope.sourceDigest==='string'&&/^[0-9a-f]{64}$/.test(scope.sourceDigest))
   const current=()=>call('current')
   const length=Math.ceil(scope.byteLength/3)*4,parts=[]
+  // Every sourceChunk is checked before and after on the pinned native
+  // worker. Avoid a second round-trip per chunk; keep explicit boundary checks.
+  current()
   for(let offset=0;offset<length;offset+=CHUNK){
-    current()
     const count=Math.min(CHUNK,length-offset)
     const part=call('sourceChunk',{offset,count})
     requireInput(typeof part==='string'&&part.length===count&&/^[A-Za-z0-9+/]*={0,2}$/.test(part)
       &&(offset+count===length||!part.includes('=')))
     parts.push(part)
   }
+  current()
   const bytes=decodeCardBase64(parts.join(''))
   requireInput(bytes.length===scope.byteLength)
   let seq=0,inTransaction=false

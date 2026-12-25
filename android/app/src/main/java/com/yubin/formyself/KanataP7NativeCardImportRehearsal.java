@@ -23,7 +23,7 @@ import net.zetetic.database.sqlcipher.SQLiteDatabase;
 /** Offline, signed ordinary-package card import rehearsal. No renderer registration,
  * no authority to select a file or open a database. Caller owns the transaction. */
 public final class KanataP7NativeCardImportRehearsal {
-    private static final int MAX_BYTES=8*1024*1024, CHUNK=65536, MAX_CHARS=2*1024*1024;
+    private static final int MAX_BYTES=8*1024*1024, CHUNK=196608, MAX_CHARS=2*1024*1024;
     private static final String LARGE_VERSION="accb231ee0d1bdd5b63045696be79007922891e27b39880a9953fad68a916ffb";
     private static final String EXTENDED_VERSION="776261b5b8702878ca9cfb4aff275644de36f6b66a3bf82acac191a4b47bb212";
     private static final int LARGE_ARGS=82, LARGE_CHARS=20_000_000, EXTENDED_ARGS=124, EXTENDED_CHARS=30_001_000;
@@ -59,6 +59,7 @@ public final class KanataP7NativeCardImportRehearsal {
             bytes=bytes.clone();
         }
         @Override public byte[] bytes(){return bytes.clone();}
+        int byteLength(){return bytes.length;}
         @Override public String toString(){return "P7CardImportRequest[redacted]";}
     }
     private KanataP7NativeCardImportRehearsal(){}
@@ -75,6 +76,9 @@ public final class KanataP7NativeCardImportRehearsal {
         if(!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||input==null||db.isReadOnly()||!db.inTransaction())throw refused();
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host,assets);
         guard.check();
+        final long started=SystemClock.elapsedRealtime();
+        String progress="START";
+        stage(progress,started,input.byteLength(),0,0);
         String script;
         try(var in=host.getAssets().open("kanata-sqlite-native-card.js")){
             script=new String(in.readAllBytes(),StandardCharsets.UTF_8);
@@ -88,7 +92,8 @@ public final class KanataP7NativeCardImportRehearsal {
         if(script.length()>MAX_CHARS)throw refused();
         String encoded=android.util.Base64.encodeToString(input.bytes(),android.util.Base64.NO_WRAP);
         String digest=KanataDurableTxControl.sha256Hex(encoded.getBytes(StandardCharsets.US_ASCII));
-        var scope=new JSONObject().put("mode","card-import-rehearsal").put("byteLength",input.bytes().length)
+        progress="SOURCE_ENCODED";stage(progress,started,input.byteLength(),0,0);
+        var scope=new JSONObject().put("mode","card-import-rehearsal").put("byteLength",input.byteLength())
                 .put("fileName",input.fileName()).put("mimeType",input.mimeType())
                 .put("sourceDigest",digest).put("operationKey",java.util.UUID.randomUUID().toString())
                 .put("now",System.currentTimeMillis());
@@ -122,7 +127,8 @@ public final class KanataP7NativeCardImportRehearsal {
                     if(++calls>10000)throw refused();
                     var request=new JSONObject(call.json()); String op=request.getString("op");
                     if("scope".equals(op)&&!issued&&request.length()==1){
-                        issued=true;call.answer().complete(ok(scope));continue;
+                        issued=true;progress="BRIDGE_READY";stage(progress,started,input.byteLength(),calls,queries);
+                        call.answer().complete(ok(scope));continue;
                     }
                     if(!issued)throw refused();
                     if(pendingLarge!=null&&!("largeArg".equals(op)||"finishLarge".equals(op)))throw refused();
@@ -133,6 +139,7 @@ public final class KanataP7NativeCardImportRehearsal {
                         if(request.getInt("offset")!=offset||request.getInt("count")!=count)throw refused();
                         var part=encoded.substring(offset,offset+count);offset+=count;
                         guard.check();call.answer().complete(ok(part));
+                        if(offset==encoded.length()){progress="SOURCE_TRANSFERRED";stage(progress,started,input.byteLength(),calls,queries);}
                     }else if("beginLarge".equals(op)&&request.length()==2&&offset==encoded.length()&&pendingLarge==null){
                         String id=request.getString("id");
                         var entry=catalog.getJSONObject("statements").getJSONObject(id);
@@ -140,7 +147,8 @@ public final class KanataP7NativeCardImportRehearsal {
                         int arity=EXTENDED_VERSION.equals(id)?EXTENDED_ARGS:LARGE_ARGS;
                         if(!"business".equals(entry.getString("phase"))||!"write".equals(entry.getString("mode"))||entry.getInt("arity")!=arity)throw refused();
                         pendingId=id;pendingArgs=arity;pendingLimit=EXTENDED_VERSION.equals(id)?EXTENDED_CHARS:LARGE_CHARS;
-                        pendingLarge=new JSONArray();pendingChars=0;guard.check();call.answer().complete(ok(JSONObject.NULL));
+                        pendingLarge=new JSONArray();pendingChars=0;
+                        progress="VERSION_BIND_START";stage(progress,started,input.byteLength(),calls,queries);guard.check();call.answer().complete(ok(JSONObject.NULL));
                     }else if("largeArg".equals(op)&&request.length()==3&&pendingLarge!=null){
                         int index=pendingLarge.length();Object value=request.get("value");
                         if(index>=pendingArgs||request.getInt("index")!=index)throw refused();
@@ -156,7 +164,9 @@ public final class KanataP7NativeCardImportRehearsal {
                         pendingLarge.put(value);guard.check();call.answer().complete(ok(JSONObject.NULL));
                     }else if("finishLarge".equals(op)&&request.length()==1&&pendingLarge!=null&&pendingLarge.length()==pendingArgs){
                         guard.check();
+                        progress="VERSION_WRITE_START";stage(progress,started,input.byteLength(),calls,queries);
                         int affected=execute(db,catalog,pendingId,pendingLarge);
+                        progress="VERSION_WRITE_DONE";stage(progress,started,input.byteLength(),calls,queries);
                         pendingLarge=null;pendingId=null;pendingArgs=0;pendingLimit=0;pendingChars=0;
                         guard.check();call.answer().complete(ok(new JSONObject().put("affectedRows",affected)));
                     }else if(("query".equals(op)||"execute".equals(op))&&request.length()==3&&offset==encoded.length()){
@@ -164,15 +174,19 @@ public final class KanataP7NativeCardImportRehearsal {
                         if(!IDS.contains(id)||LARGE_VERSION.equals(id)||EXTENDED_VERSION.equals(id))throw refused();
                         guard.check();
                         Object result;
-                        if("query".equals(op)){queries++;result=query(db,catalog,id,request.getJSONArray("args"));}
+                        if("query".equals(op)){queries++;result=query(db,catalog,id,request.getJSONArray("args"));
+                            if(queries==1||queries%32==0){progress="QUERY_PROGRESS";stage(progress,started,input.byteLength(),calls,queries);}}
                         else result=new JSONObject().put("affectedRows",execute(db,catalog,id,request.getJSONArray("args")));
                         guard.check();call.answer().complete(ok(result));
                     }else if("finish".equals(op)&&request.length()==2&&offset==encoded.length()&&queries>0){
+                        progress="RECEIPT_VERIFY_START";stage(progress,started,input.byteLength(),calls,queries);
                         var receipt=verifyReceipt(db,request.getJSONObject("receipt"),encoded,digest);
+                        progress="RECEIPT_VERIFIED";stage(progress,started,input.byteLength(),calls,queries);
                         guard.check();call.answer().complete(ok(JSONObject.NULL));return receipt;
                     }else throw refused();
-                }catch(Exception e){call.answer().complete(REFUSED);throw refused();}
+                }catch(Exception e){stage("REFUSED_AFTER_"+progress,started,input.byteLength(),calls,queries);call.answer().complete(REFUSED);throw refused();}
             }
+            stage("TIMEOUT_AFTER_"+progress,started,input.byteLength(),calls,queries);
             throw new IllegalStateException("P7_CARD_IMPORT_NATIVE_TIMEOUT");
         }finally{
             bridge.open.set(false);
@@ -181,6 +195,13 @@ public final class KanataP7NativeCardImportRehearsal {
                 web.removeJavascriptInterface("P7CardImportFixture");web.stopLoading();web.destroy();
             }});
         }
+    }
+    // Fixed signed rehearsal stages only; do not log card IDs, content,
+    // passwords, paths, provider errors or keys. PSS is an app-process sample
+    // (not a peak or a sum of WebView renderer processes).
+    private static void stage(String stage,long started,int bytes,int calls,int queries){
+        android.util.Log.i("P7CardStage","stage="+stage+" elapsedMs="+(SystemClock.elapsedRealtime()-started)
+            +" bytes="+bytes+" calls="+calls+" queries="+queries+" appPssKiB="+android.os.Debug.getPss());
     }
     // Independent native readback of both current and original source identity.
     private static Receipt verifyReceipt(SQLiteDatabase db,JSONObject value,String encoded,String digest)throws Exception{

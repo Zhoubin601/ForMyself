@@ -41,8 +41,11 @@ export async function importKanataP7NativeCard({bytes,fileName,mimeType,sourceDi
     const {card,version}=await repo.importCard(parsed,options)
     requireImport(card.id===version.cardId&&card.currentVersionId===version.id)
     requireImport(version.imported?.sourceBase64===parsed.asset.sourceBase64)
-    const first=await repo.versions(card.id,0,1)
-    const original=first.versions[0]
+    // importCard already returned a DB readback of the current row, not
+    // the input DTO. On an unedited v1 this is also the original; don't
+    // re-transfer its entire 8 MiB image and metadata a second time.
+    // For edited cards preserve independent original lookup.
+    const original=version.revision===1?version:(await repo.versions(card.id,0,1)).versions[0]
     requireImport(original&&original.cardId===card.id&&original.revision===1
       &&original.imported?.sourceBase64===parsed.asset.sourceBase64
       &&original.imported?.format===parsed.asset.format

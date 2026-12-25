@@ -138,7 +138,7 @@ test('exact separate card bundle uses native scope, chunks and catalog statement
               pendingLarge=null;if(revoke)live=false;return ok({affectedRows})
             }
             if(req.op==='sourceChunk'){
-              assert.equal(req.count,Math.min(65536,wire.length-req.offset))
+              assert.equal(req.count,Math.min(196608,wire.length-req.offset))
               return ok(wire.slice(req.offset,req.offset+req.count))
             }
             if(req.op==='query'||req.op==='execute'){
@@ -168,6 +168,12 @@ test('exact separate card bundle uses native scope, chunks and catalog statement
   const duplicate=await invoke({...scope,operationKey:'c0e333f2-1c0e-4a24-9294-e456c553b71f'})
   assert.equal(duplicate.result.receipt.cardId,completed.result.receipt.cardId)
   assert.equal(db.prepare('SELECT count(*) AS n FROM character_cards').get().n,1)
+  const existingRepo=createKanataCharacterRepository(operation(db))
+  const original=(await existingRepo.versions(completed.result.receipt.cardId,0,1)).versions[0]
+  const published=await existingRepo.publish(completed.result.receipt.cardId,{...original.definition,summary:'编辑后的卡片'},original.id,options('asset-edit'))
+  const editedDuplicate=await invoke({...scope,operationKey:'c0e333f2-1c0e-4a24-9294-e456c553b724'})
+  assert.equal(editedDuplicate.result.op,'finish');assert.equal(editedDuplicate.result.receipt.versionId,published.id)
+  assert.equal(editedDuplicate.result.receipt.originalVersionId,original.id)
   const largeRaw=structuredClone(raw);largeRaw.data.extensions['vendor.unknown'].blob='x'.repeat(1400000)
   const largeBytes=new TextEncoder().encode(JSON.stringify(largeRaw)),largeWire=Buffer.from(largeBytes).toString('base64')
   const largeScope={...scope,byteLength:largeBytes.length,sourceDigest:sha256Text(largeWire),operationKey:'c0e333f2-1c0e-4a24-9294-e456c553b720'}
@@ -194,7 +200,9 @@ test('exact separate card bundle uses native scope, chunks and catalog statement
   const start=performance.now()
   const full=await invoke(pngScope,false,pngWire)
   assert.equal(full.result.op,'finish');assert.equal(full.used.filter(op=>op==='largeArg').length,124)
-  assert.equal(full.used.filter(op=>op==='sourceChunk').length,Math.ceil(pngWire.length/65536))
+  const fullColumnReads=full.statements.filter(e=>e.mode==='query'&&/SELECT substr\((definition_json|raw_data_json|imported_json),/.test(e.sql))
+  assert(fullColumnReads.length>100&&fullColumnReads.length<170,'initial 8 MiB row must not be read in full twice')
+  assert.equal(full.used.filter(op=>op==='sourceChunk').length,Math.ceil(pngWire.length/196608))
   const card=(await createKanataCharacterRepository(operation(db)).versions(full.result.receipt.cardId,0,1)).versions[0]
   assert.deepEqual(card.rawData,pngRaw);assert.equal(card.imported.sourceBase64,pngWire)
   assert.equal(card.definition.avatarDataUrl,'data:image/png;base64,'+pngWire)
@@ -206,6 +214,6 @@ test('exact separate card bundle uses native scope, chunks and catalog statement
   assert.equal(db.prepare('SELECT count(*) AS n FROM character_cards').get().n,3)
   // Fixed initial card SQL subset; native will use these exact hashes,
   // rather than allowing any business-catalog statement for card import.
-  const ids=[...new Set([...completed.statements,...duplicate.statements,...large.statements,...largeDuplicate.statements,...full.statements,...pngDuplicate.statements].map(x=>x.id))].sort()
+  const ids=[...new Set([...completed.statements,...duplicate.statements,...editedDuplicate.statements,...large.statements,...largeDuplicate.statements,...full.statements,...pngDuplicate.statements].map(x=>x.id))].sort()
   assert.deepEqual(ids,allowed)
 })

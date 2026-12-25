@@ -4,6 +4,13 @@
 
 ## 最新可核查证据
 
+### 2026-12-26 00:45 续接增量
+
+- [`1bcbb394` 完整普通签名六条链](https://github.com/Zhoubin601/ForMyself/actions/runs/51809491883) 507/507；[候选 `888e724` Quality](https://github.com/Zhoubin601/ForMyself/actions/runs/51809851639) 六个适用 job 全通过。
+- [`85371a9` 原生群聊目录](https://github.com/Zhoubin601/ForMyself/actions/runs/51813357469/job/160183260704) **57/57**，实际群聊关联在 seed/read PID 12872→12981、delete/deleted-read PID 13092→13195 各自 DB 摘要一致，关联同一个既有群，原生用量四条不变，普通/外世界/私密及删除后拒绝。仍是签名一次性候选，不代表正式生产界面。
+- [`7d988ee` 大卡复验](https://github.com/Zhoubin601/ForMyself/actions/runs/51814001996/job/160185308744) 已通过 33 个用例（小 JSON/PNG 两对冷读），8 MiB 系统选择及第二次密码后等待导入状态时 WebView evaluateJavascript 的 30 秒 future 超时；没有完整 8 MiB 导入/冷读证据，不能判定纯性能或数据缺陷。保留失败。最新主机 SQLite 全域 57/57。
+- 优化 8 MiB 候选导入：初次 v1 已由实际 SQLite 读回，复用这份原始行，避免完整重复读回；编辑过的卡继续单独核对最初版本。固定 196608 字符源传输分段仍逐块受原生守卫，省去每段重复的 current 往返。实际 8 MiB 编译资产主机约 7.96 秒，3/3，包含重复导入保留编辑后当前版本、未知扩展及原图；整行读取次数限制防止回归，类型与 Java/Bash 语法检查通过。新固定阶段标记分别记录文件传输、版本绑定/写入、查询、独立验收、实际 ceremony 提交及 PSS 样本（非峰值）；无卡内容、密码、路径。保留现有 40 秒 UI、30 秒 WebView 回调、180 秒原生期限。Android 复验待 CI。
+
 ### 2026-12-26 00:15 续接增量
 
 - [`3ddb98f` 普通包六链](https://github.com/Zhoubin601/ForMyself/actions/runs/51802582432) 全部成功 507/507（53+69+69+86+82+148）；[候选 Quality](https://github.com/Zhoubin601/ForMyself/actions/runs/51806104685) 六个适用 job 全通过。此前 API25 安装失败原记录保留。
