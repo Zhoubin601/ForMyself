@@ -620,7 +620,7 @@ for scenario in "${fresh_scenarios[@]}"; do
                 adb shell am force-stop "$app.test"
                 adb shell am force-stop "$app"
                 log="$results/card-saf-$saf_card_cold.txt"
-                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeSafCardCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7SafCardBeforeDb "$group_db" -e p7SafCardCold "$saf_card_cold" -e p7SafCardId "$saf_card_id" -e p7SafCardVersion "$saf_card_version"
+                klass=com.yubin.formyself.KanataP7OrdinarySafCardTest run_case ordinaryNativeSafCardCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7SafCardBeforeDb "$group_db" -e p7SafCardCold "$saf_card_cold" -e p7SafCardId "$saf_card_id" -e p7SafCardVersion "$saf_card_version"
                 card_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySafCardPid=\([0-9]*\)$/\1/p' "$log")"
                 card_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySafCardDb=\([0-9a-f]*\)$/\1/p' "$log")"
                 obs_card="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySafCardId=\([A-Za-z0-9-]*\)$/\1/p' "$log")"
