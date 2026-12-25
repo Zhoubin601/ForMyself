@@ -295,3 +295,8 @@
 - 33ec0a6 固定群聊延迟完整主机 1047/1047，组件 832/832；对应普通 Android 流水线 51857467818、Quality 51857467838 尚排队。更早普通 Android 8ced2b9 六条链 6/6 含 86 项目录实际通过；不代替新增调度专项。
 - 新增签名普通原生群聊活动等待：同一认证 SQLite 写事务先持有唯一新用户消息，再仅通过原有 detached query-only plan 选择确切当前群成员，而非 renderer 提供演员或忙碌标志；按原生世界自治开关、时区和实际选中角色的活动/能量判断。忙碌则对同一最新新消息插入唯一 task，无消息重插，整个事务一体回滚；空闲时按已有 exact 群回复路径立即执行。群 settings CAS 保留发言人数/气泡限制；关闭活动等待只提前活动类 pending，手动固定等待不变。新增负例拒绝陈旧 source、非群、既有任务，不新增生产权限、外部调用或 portable profile。
 - 主机真实 SQLite 新增 group source + pinned plan + busyActor 查询 + schedule 故障回滚，3/3；UI 专项 56/56（忙碌等待至禁用后执行两个角色、空闲立即两角色且无 task）；全量 Node 1048/1048、组件 834/834；Java21 typed synthetic 26/26、6 Java syntax-only、Bash、typecheck、Vite、lint 0 errors（原有 warnings）。签名普通 Android 两 PID 活动专项增加群真实配置、保存任务、提前、取消及 cold readback 两个 ID；实际编译运行待 CI。未签核正式 Android P7，真实 provider/物理 ARM N-03 等边界不变。
+
+### 2026-12-26 06:40 续接：外部恢复暂停旧等待与中断任务
+
+- 不改产品逻辑、Schema 005、既定 pause-sending-v1、合成 profile 或验收门槛。增强实际 portable Codec SQLite round-trip：pending 活动任务与已认领 running 固定任务含真实 source link 和 attempt；导出只投影 canceled/lease=0，原库状态不变，目标引用/attempt 保持，不产生助手/用量；实际目标 deferred repository pending/claim 均 null，状态保持，不自动重发。Codec/Logical 专项 17/17，全量最近组 1048/1048 + 834/834 已通过，本次仅测试变化，全量复查运行中；最终新增 claim 断言实测 1/1，lint 0 errors。
+- 新增仅签名 disposable Android 的首次建库双独立世界/会话 fixture，真实原生 SourceWrite 保存两条已授权消息，第二条等待与第一条已认领 running（未调用模型）。原有实际 Settings 导出前持久化，通过原生实际同一备份导出、独立冷解码核查 target canceled 与源 pending/running、精确 hash/消息/turn/task/source/lease/attempt/due/expiry/幂等和无用量。原有实际 restore stage 双库独立验证、最终选择 target/previous、恢复后再写入且冷读的签名链继续核查相同 task 关联。在 target 实际原生只读 session 复核 canceled/checkAt=0、pending null；previous 原样保留，不误用外部投影。3 Java syntax-only、Bash passed；Android 实际编译和执行由 CI 待验。未对正式生产/真机/P7 签核作任何扩大结论。

@@ -382,6 +382,7 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
                     (unused, error) -> {}, null)) {
                 assertTrue(db.isReadOnly());
                 decodedRows = KanataP7NativeConversationQuery.read(db, queryCatalog, live);
+                if(!restored)assertEquals(args.getString("p7DeferredBackupDigest"),KanataP7OrdinaryDeferredBackupTest.verify(db,true));
                 if(restored){
                     String fullSource=args.getString("p7FreshRestoredFullSource"),fullReply=args.getString("p7FreshRestoredFullReply");
                     String turn;
@@ -438,7 +439,11 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
                     KanataDurableTxControl.openOrdinaryActiveConversationSession(context, assets, master, se, we, () -> true)) {
                 assertNotNull(session);
                 Object sourceRows = session.backupPinned(before.headRecord.recordDigest, sourceHash,
-                        (db, guard) -> { guard.check(); return KanataP7NativeConversationQuery.read(db, queryCatalog, live); });
+                        (db, guard) -> {
+                            guard.check();
+                            if(!restored)assertEquals(args.getString("p7DeferredBackupDigest"),KanataP7OrdinaryDeferredBackupTest.verify(db,false));
+                            return KanataP7NativeConversationQuery.read(db, queryCatalog, live);
+                        });
                 assertEquals(sourceRows, decodedRows);
             }
         } finally {

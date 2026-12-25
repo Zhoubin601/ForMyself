@@ -306,6 +306,8 @@ test('C01-02 full SQLite Schema 005 round-trip preserves 45+5 tables, two-pass F
     .prepare('INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
     .run('m1', 'w1', 'conv1', 'assistant', 'character', 'inst1', '小暖', '第一句回复', 100, 1, 'complete', 't1', 'b1', null, 'm2', 1, '{}')
   sourceDb.prepare('INSERT INTO archived_message_marks VALUES(?,?,?)').run('w1', 'conv1', 'm1')
+  sourceDb.prepare('INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    .run('m3', 'w1', 'conv1', 'user', 'user', 'id1', '哥哥', '备份前最后一条等待', 300, 1, 'complete', 't3', 'b3', null, null, null, '{}')
 
   // Two-node replaces_event_id cycle in world_events (DEFERRABLE FK + 005 ordinal!)
   sourceDb
@@ -333,6 +335,17 @@ test('C01-02 full SQLite Schema 005 round-trip preserves 45+5 tables, two-pass F
     .prepare('INSERT INTO background_tasks VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
     .run('pt1', 'w1', 'proactive', 'running', 'pkey1', 1, 1, 600, 7777, 'conv1', 'inst1', null, '{}', null, null, null, null, 910000001, '{}')
 
+  // Actual deferred-reply rows, including source links and a persisted
+  // interrupted running lease, must export as cancelled without mutating
+  // the live source or inventing assistant/usage rows.
+  const defer=sourceDb.prepare(`INSERT INTO background_tasks(id,world_id,conversation_id,kind,state,idempotency_key,
+    source_revision,attempt,not_before,lease_until,deferred_message_id,deferred_revision,deferred_expires_at,metadata_json)
+    VALUES(?,'w1','conv1','reply',?,?,1,?,?,?,?,1,99999,?)`)
+  defer.run('dt-running','running','deferred-reply-v1:m2:1',1,501,9001,'m2','{"deferredReply":{"activityDelay":false}}')
+  defer.run('dt-pending','pending','deferred-reply-v1:m3:1',0,601,0,'m3','{"deferredReply":{"activityDelay":true}}')
+  sourceDb.prepare('INSERT INTO task_sources(world_id,task_id,message_id,message_revision) VALUES(?,?,?,?)').run('w1','dt-running','m2',1)
+  sourceDb.prepare('INSERT INTO task_sources(world_id,task_id,message_id,message_revision) VALUES(?,?,?,?)').run('w1','dt-pending','m3',1)
+
   sourceDb
     .prepare('INSERT INTO domain_command_receipts VALUES(?,?,?)')
     .run('["createWorld","w1"]', 'a'.repeat(64), 'w1')
@@ -343,6 +356,9 @@ test('C01-02 full SQLite Schema 005 round-trip preserves 45+5 tables, two-pass F
   assert.equal(sourceDb.prepare("SELECT state FROM background_tasks WHERE id='pt1'").get().state, 'running')
   assert.equal(sourceDb.prepare("SELECT lease_until FROM background_tasks WHERE id='pt1'").get().lease_until, 7777)
 
+  const readDeferred=db=>db.prepare("SELECT id,state,lease_until,attempt,deferred_message_id,deferred_revision FROM background_tasks WHERE kind='reply' ORDER BY id").all().map(row=>({...row}))
+  const beforeDeferred=readDeferred(sourceDb)
+  assert.deepEqual(beforeDeferred.map(row=>[row.state,row.lease_until]),[['pending',0],['running',9001]])
   const exported = await exportSyntheticPortableBackup({
     password: 'synth-sqlite-roundtrip',
     getTableSource: snapshot.getTableSource,
@@ -371,6 +387,27 @@ test('C01-02 full SQLite Schema 005 round-trip preserves 45+5 tables, two-pass F
   assert.deepEqual(targetSnapshot.derivedRows, snapshot.derivedRows)
   assert.equal(targetSink.database.prepare("SELECT state, lease_until FROM background_tasks WHERE id='pt1'").get().state, 'cancelled')
   assert.equal(targetSink.database.prepare("SELECT state, lease_until FROM background_tasks WHERE id='wt2'").get().state, 'pending')
+
+  assert.deepEqual(readDeferred(sourceDb),beforeDeferred)
+  assert.deepEqual(readDeferred(targetSink.database),beforeDeferred.map(row=>({...row,state:'cancelled',lease_until:0})))
+  assert.equal(targetSink.database.prepare("SELECT count(*) AS n FROM task_sources WHERE task_id IN ('dt-pending','dt-running')").get().n,2)
+  assert.equal(targetSink.database.prepare("SELECT count(*) AS n FROM usage_events").get().n,0)
+  assert.equal(targetSink.database.prepare("SELECT count(*) AS n FROM messages WHERE role='assistant' AND reply_to_message_id='m3'").get().n,0)
+  assert.equal(targetSink.database.prepare("SELECT count(*) AS n FROM background_tasks WHERE kind='reply' AND state IN ('pending','running')").get().n,0)
+  const {createKanataDeferredReplyRepository}=await import('../src/features/chat/storage/sqlite/kanataDeferredReplyRepository.js')
+  const restored=targetSink.database
+  const deferredRepo=createKanataDeferredReplyRepository({async transaction(work){
+    restored.exec('BEGIN IMMEDIATE')
+    try{
+      const result=await work({async query(sql,args=[]){return restored.prepare(sql).all(...args)},
+        async execute(sql,args=[]){return {affectedRows:Number(restored.prepare(sql).run(...args).changes)}}})
+      restored.exec('COMMIT');return result
+    }catch(error){restored.exec('ROLLBACK');throw error}
+  }})
+  const scope={worldId:'w1',conversationId:'conv1'}
+  assert.equal(await deferredRepo.pending(scope),null)
+  assert.equal(await deferredRepo.claim(scope,10000),null)
+  assert.deepEqual(readDeferred(restored),beforeDeferred.map(row=>({...row,state:'cancelled',lease_until:0})))
 
   targetSink.database.close()
   sourceDb.close()

@@ -1254,6 +1254,16 @@ for scenario in "${fresh_scenarios[@]}"; do
         done
         adb shell am force-stop "$app.test"
         adb shell am force-stop "$app"
+        # Seed disjoint ordinary conversations with pending and interrupted
+        # running task receipts, not the conversation used by the provider tests.
+        log="$results/publish-$scenario-fresh-deferred-backup-fixture.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryDeferredBackupTest run_case createIndependentDeferredBackupFixture "$log" -e p7PriorFixturePid "$previous_pid"
+        deferred_backup_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDeferredBackupFixturePid=\([0-9][0-9]*\)$/\1/p' "$log")"
+        deferred_backup_digest="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDeferredBackupFixtureDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+        [[ "$deferred_backup_pid" =~ ^[1-9][0-9]*$ && "$deferred_backup_pid" != "$previous_pid" && "$deferred_backup_digest" =~ ^[0-9a-f]{64}$ ]]
+        previous_pid="$deferred_backup_pid"
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
         log="$results/publish-$scenario-fresh-backup-ui.txt"
         klass=com.yubin.formyself.KanataP7OrdinaryPortableSettingsUiTest run_case exportsFirstGenerationFromActualSettingsUi "$log" -e p7PriorFixturePid "$previous_pid"
         fresh_backup_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshBackupPid=\([0-9][0-9]*\)$/\1/p' "$log")"
@@ -1273,7 +1283,7 @@ for scenario in "${fresh_scenarios[@]}"; do
         rm -f "$exported"
         trap - EXIT
         log="$results/publish-$scenario-fresh-backup-cold.txt"
-        klass=com.yubin.formyself.KanataP7OrdinaryPortableSettingsUiTest run_case firstGenerationSettingsExportColdSemanticReadback "$log" -e p7PriorFixturePid "$fresh_backup_pid" -e p7ExportedSha "$export_hash" -e p7FreshSyntheticUiSourceId "$fresh_synthetic_source" -e p7FreshSyntheticUiReplyId "$fresh_synthetic_reply"
+        klass=com.yubin.formyself.KanataP7OrdinaryPortableSettingsUiTest run_case firstGenerationSettingsExportColdSemanticReadback "$log" -e p7PriorFixturePid "$fresh_backup_pid" -e p7ExportedSha "$export_hash" -e p7FreshSyntheticUiSourceId "$fresh_synthetic_source" -e p7FreshSyntheticUiReplyId "$fresh_synthetic_reply" -e p7DeferredBackupDigest "$deferred_backup_digest"
         cold_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshBackupColdPid=\([0-9][0-9]*\)$/\1/p' "$log")"
         [[ "$cold_pid" =~ ^[1-9][0-9]*$ && "$cold_pid" != "$fresh_backup_pid" ]]
         grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryFreshBackupSemanticVerified=true' "$log"
@@ -1384,7 +1394,7 @@ for scenario in "${fresh_scenarios[@]}"; do
             adb shell am force-stop "$app.test"
             adb shell am force-stop "$app"
             log="$results/publish-$scenario-fresh-restore-stage-$fresh_stage_cold.txt"
-            klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoreStageAndColdVerification "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRestoreStageCold "$fresh_stage_cold" -e p7FreshRestoreStageDigest "$fresh_stage_digest" -e p7ExportedSha "$export_hash" -e p7FreshFullSourceId "$fresh_full_source" -e p7FreshFullReplyId "$fresh_full_reply" -e p7FreshSyntheticUiSourceId "$fresh_synthetic_source" -e p7FreshSyntheticUiReplyId "$fresh_synthetic_reply"
+            klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoreStageAndColdVerification "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRestoreStageCold "$fresh_stage_cold" -e p7FreshRestoreStageDigest "$fresh_stage_digest" -e p7ExportedSha "$export_hash" -e p7FreshFullSourceId "$fresh_full_source" -e p7FreshFullReplyId "$fresh_full_reply" -e p7FreshSyntheticUiSourceId "$fresh_synthetic_source" -e p7FreshSyntheticUiReplyId "$fresh_synthetic_reply" -e p7DeferredBackupDigest "$deferred_backup_digest"
             stage_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreStagePid=\([0-9][0-9]*\)$/\1/p' "$log")"
             observed_stage="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreStageDigest=\([0-9a-f]*\)$/\1/p' "$log")"
             observed_head="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreStageHead=\([0-9a-f]*\)$/\1/p' "$log")"
@@ -1426,7 +1436,7 @@ for scenario in "${fresh_scenarios[@]}"; do
             adb shell am force-stop "$app.test"
             adb shell am force-stop "$app"
             log="$results/publish-$scenario-fresh-restore-$fresh_phase.txt"
-            klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoreDecisionAndColdReadback "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRestorePhase "$fresh_phase" -e p7FreshRestoreActualRecoveryUi "$fresh_actual_recovery" -e p7FreshRestoreDirection "$fresh_direction" -e p7FreshRestoreExpectedHead "$fresh_decision_head" -e p7FreshRestoreStageDigest "$fresh_stage_digest" -e p7FreshRestoreOriginalGen "$fresh_original" -e p7FreshRestoreOriginalHash "$fresh_original_hash" -e p7FreshFullSourceId "$fresh_full_source" -e p7FreshFullReplyId "$fresh_full_reply" -e p7FreshSyntheticUiSourceId "$fresh_synthetic_source" -e p7FreshSyntheticUiReplyId "$fresh_synthetic_reply"
+            klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoreDecisionAndColdReadback "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRestorePhase "$fresh_phase" -e p7FreshRestoreActualRecoveryUi "$fresh_actual_recovery" -e p7FreshRestoreDirection "$fresh_direction" -e p7FreshRestoreExpectedHead "$fresh_decision_head" -e p7FreshRestoreStageDigest "$fresh_stage_digest" -e p7FreshRestoreOriginalGen "$fresh_original" -e p7FreshRestoreOriginalHash "$fresh_original_hash" -e p7FreshFullSourceId "$fresh_full_source" -e p7FreshFullReplyId "$fresh_full_reply" -e p7FreshSyntheticUiSourceId "$fresh_synthetic_source" -e p7FreshSyntheticUiReplyId "$fresh_synthetic_reply" -e p7DeferredBackupDigest "$deferred_backup_digest"
             decision_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreDecisionPid=\([0-9][0-9]*\)$/\1/p' "$log")"
             decision_head="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreDecisionHead=\([0-9a-f]*\)$/\1/p' "$log")"
             selected="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreDecisionActive=\(gen-[0-9a-f-]*\)$/\1/p' "$log")"
@@ -1452,7 +1462,7 @@ for scenario in "${fresh_scenarios[@]}"; do
             adb shell am force-stop "$app.test"
             adb shell am force-stop "$app"
             log="$results/publish-$scenario-fresh-restore-resume-$cold.txt"
-            klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoreWriteAndIndependentReadback "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRestoreCold "$cold" -e p7FreshRestoreDirection "$fresh_direction" -e p7FreshRestoreExpectedHead "$fresh_decision_head" -e p7FreshRestoreStageDigest "$fresh_stage_digest" -e p7FreshRestoreSelected "$fresh_selected" -e p7FreshRestoreOriginalGen "$fresh_original" -e p7FreshRestoreOriginalHash "$fresh_original_hash" -e p7FreshFullSourceId "$fresh_full_source" -e p7FreshFullReplyId "$fresh_full_reply" -e p7FreshSyntheticUiSourceId "$fresh_synthetic_source" -e p7FreshSyntheticUiReplyId "$fresh_synthetic_reply" -e p7FreshRestoreMessageId "${fresh_resumed_message:-none}"
+            klass=com.yubin.formyself.KanataP7OrdinaryFreshRestoreStageTest run_case freshRestoreWriteAndIndependentReadback "$log" -e p7PriorFixturePid "$previous_pid" -e p7FreshRestoreCold "$cold" -e p7FreshRestoreDirection "$fresh_direction" -e p7FreshRestoreExpectedHead "$fresh_decision_head" -e p7FreshRestoreStageDigest "$fresh_stage_digest" -e p7FreshRestoreSelected "$fresh_selected" -e p7FreshRestoreOriginalGen "$fresh_original" -e p7FreshRestoreOriginalHash "$fresh_original_hash" -e p7FreshFullSourceId "$fresh_full_source" -e p7FreshFullReplyId "$fresh_full_reply" -e p7FreshSyntheticUiSourceId "$fresh_synthetic_source" -e p7FreshSyntheticUiReplyId "$fresh_synthetic_reply" -e p7FreshRestoreMessageId "${fresh_resumed_message:-none}" -e p7DeferredBackupDigest "$deferred_backup_digest"
             resume_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreResumePid=\([0-9][0-9]*\)$/\1/p' "$log")"
             resume_msg="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFreshRestoreResumeMessage=\([0-9a-f-]*\)$/\1/p' "$log")"
             [[ "$resume_pid" =~ ^[1-9][0-9]*$ && "$resume_pid" != "$previous_pid" && "$resume_msg" =~ ^[0-9a-f-]{36}$ ]]

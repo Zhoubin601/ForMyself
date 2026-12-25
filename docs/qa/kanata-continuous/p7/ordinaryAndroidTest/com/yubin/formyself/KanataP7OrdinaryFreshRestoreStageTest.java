@@ -91,6 +91,7 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
                         assertRow(db,world,conversation,priorReply,priorSource,1);
                         assertRow(db,world,conversation,postSource,null,target?0:1);
                         assertRow(db,world,conversation,postReply,postSource,target?0:1);
+                        assertEquals(args.getString("p7DeferredBackupDigest"),KanataP7OrdinaryDeferredBackupTest.verify(db,target));
                     }));
             assertEquals(java.util.Set.of(false,true),verified);
             // No stage path permits active native or general writers.
@@ -153,6 +154,7 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
                     assertRow(db,world,conversation,priorReply,priorSource,1);
                     assertRow(db,world,conversation,postSource,null,target?0:1);
                     assertRow(db,world,conversation,postReply,postSource,target?0:1);
+                        assertEquals(args.getString("p7DeferredBackupDigest"),KanataP7OrdinaryDeferredBackupTest.verify(db,target));
                 }:null;
         KanataDurableTxControl.ControlRecord result;
         try{
@@ -284,6 +286,15 @@ public class KanataP7OrdinaryFreshRestoreStageTest {
             assertEquals(!target, rows.stream().anyMatch(r->args.getString("p7FreshFullSourceId").equals(r.get("id"))));
             assertEquals(!target, rows.stream().anyMatch(r->args.getString("p7FreshFullReplyId").equals(r.get("id"))));
             assertNull(KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,master,se,we,()->true));
+            try(var session=KanataDurableTxControl.openFreshRestoredConversationSession(context,assets,master,se,we,()->true)){
+                assertNotNull(session);JSONObject catalog;
+                try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));}
+                assertEquals(args.getString("p7DeferredBackupDigest"),session.backup((db,guard)->{
+                    guard.check();String digest=KanataP7OrdinaryDeferredBackupTest.verify(db,target);
+                    if(target)KanataP7OrdinaryDeferredBackupTest.verifyNativeTargetCannotClaim(db,catalog,guard);
+                    return digest;
+                }));
+            }
         }finally{java.util.Arrays.fill(master,'\0');java.util.Arrays.fill(wrong,'\0');}
         var after=KanataDurableTxControl.probe(context,root,null,null);
         assertEquals("P7_ORDINARY_FIRSTGEN_RESTORE_FINALIZED_VETO",after.reasonCode);
