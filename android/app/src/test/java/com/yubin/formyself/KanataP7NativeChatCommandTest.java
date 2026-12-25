@@ -92,6 +92,16 @@ public final class KanataP7NativeChatCommandTest {
         assertInvalid(Map.of("type","inspectLifeBinding","moduleId",42));
     }
 
+    @Test public void usageAggregateOnlyAdmitsFixedReadOnlyCommand(){
+        var command=KanataP7NativeChatCommand.parse(Map.of("type","inspectUsageTotals"));
+        assertEquals(KanataP7NativeChatCommand.Kind.INSPECT_USAGE_TOTALS,command.kind());
+        assertNull(command.worldId());assertNull(command.conversationId());assertNull(command.text());
+        assertFalse(KanataP7NativeChatCommand.isWriting(command));
+        assertInvalid(Map.of("type","inspectUsageTotals","worldId","forged"));
+        assertInvalid(Map.of("type","inspectUsageTotals","limit",1));
+        assertInvalid(Map.of("type","inspectUsageTotals","ownerId","forged"));
+    }
+
     private static void assertInvalid(Map<?, ?> input) {
         assertEquals("P7_NATIVE_CHAT_COMMAND_INVALID", assertThrows(IllegalArgumentException.class,
                 () -> KanataP7NativeChatCommand.parse(input)).getMessage());

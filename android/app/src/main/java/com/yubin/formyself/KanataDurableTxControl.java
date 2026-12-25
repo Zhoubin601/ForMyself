@@ -6091,7 +6091,7 @@ public final class KanataDurableTxControl {
             if(Thread.currentThread()!=worker||closed||inOperation)throw new IOException("P7_FRESH_RESTORE_SESSION_REVOKED");
             if(command==null||!java.util.List.of(KanataP7NativeChatCommand.Kind.READ_CONVERSATION,
                     KanataP7NativeChatCommand.Kind.SEND_MESSAGE,KanataP7NativeChatCommand.Kind.LIST_WORLDS,
-                    KanataP7NativeChatCommand.Kind.LIST_CONVERSATIONS,KanataP7NativeChatCommand.Kind.LIST_CARDS,KanataP7NativeChatCommand.Kind.LIST_ACTORS,KanataP7NativeChatCommand.Kind.INSPECT_CONVERSATION_KIND,KanataP7NativeChatCommand.Kind.INSPECT_LIFE_BINDING).contains(command.kind())
+                    KanataP7NativeChatCommand.Kind.LIST_CONVERSATIONS,KanataP7NativeChatCommand.Kind.LIST_CARDS,KanataP7NativeChatCommand.Kind.LIST_ACTORS,KanataP7NativeChatCommand.Kind.INSPECT_CONVERSATION_KIND,KanataP7NativeChatCommand.Kind.INSPECT_LIFE_BINDING,KanataP7NativeChatCommand.Kind.INSPECT_USAGE_TOTALS).contains(command.kind())
                     && !KanataP7NativeChatCommand.isDirectoryMutation(command)&&!KanataP7NativeChatCommand.isDirectoryInspect(command))
                 throw new IOException("P7_FRESH_RESTORE_COMMAND");
             return executePinned(command,null,null,null);
@@ -7666,6 +7666,7 @@ public final class KanataDurableTxControl {
                     && command.kind()!=KanataP7NativeChatCommand.Kind.LIST_ACTORS
                     && command.kind()!=KanataP7NativeChatCommand.Kind.INSPECT_CONVERSATION_KIND
                     && command.kind()!=KanataP7NativeChatCommand.Kind.INSPECT_LIFE_BINDING
+                    && command.kind()!=KanataP7NativeChatCommand.Kind.INSPECT_USAGE_TOTALS
                     && !KanataP7NativeChatCommand.isDirectoryMutation(command)&&!KanataP7NativeChatCommand.isDirectoryInspect(command)))
                 throw new IOException("P7_ORDINARY_COMMAND_REFUSED");
             return executePinned(command, null, null, null);

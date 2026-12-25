@@ -126,6 +126,8 @@ final class KanataP7NativeConversationQuery {
     }
     static Map<String, Object> read(SQLiteDatabase readDb, JSONObject catalog,
             KanataP7NativeChatCommand.Request checked) throws Exception {
+        if(checked!=null&&checked.kind()==KanataP7NativeChatCommand.Kind.INSPECT_USAGE_TOTALS)
+            return KanataP7NativeUsageQuery.read(readDb,catalog,checked);
         if(checked!=null&&checked.kind()==KanataP7NativeChatCommand.Kind.INSPECT_LIFE_BINDING)
             return KanataP7NativeLifeBindingQuery.inspect(readDb,catalog,checked);
         if(checked!=null&&checked.kind()==KanataP7NativeChatCommand.Kind.LIST_ACTORS)

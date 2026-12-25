@@ -55,6 +55,9 @@ const cards=shallowRef([])
 const cardCursor=ref(null)
 const selectedCard=shallowRef(null)
 function clearCardPicker(){cardPicker.value=false;cards.value=[];cardCursor.value=null;selectedCard.value=null}
+const usageRecorded=shallowRef(null)
+const usageLabels=Object.freeze({chat:'对话',memory:'记忆',summary:'摘要',world:'世界',proactive:'主动联系',life:'生活联动',legacy:'历史分类'})
+const moneyRange=cost=>cost&&cost.count?('¥'+cost.minimumCny.toFixed(6)+' ~ ¥'+cost.maximumCny.toFixed(6)):'无已结束可估算请求'
 const lifeModule=ref('mood')
 const lifeBinding=shallowRef(null)
 const lifeModules=Object.freeze([
@@ -123,6 +126,7 @@ function clearData() {
   clearCardPicker()
   clearGroupPicker()
   lifeBinding.value=null
+  usageRecorded.value=null
   lifeModule.value='mood'
   reviewed.value = false
 }
@@ -366,6 +370,14 @@ async function perform(work) {
   catch {
     if (current()) { lock(); status.value = '会话已失效，请重新认证，不会转用旧存储。' }
   } finally { if (current()) busy.value = false }
+}
+
+async function inspectUsageTotals(){
+  usageRecorded.value=null
+  return perform(async current=>{
+    const proof=await nativeSession.execute('chat',{type:'inspectUsageTotals'})
+    if(current())usageRecorded.value=proof
+  })
 }
 
 async function inspectLifeBinding(){
@@ -809,6 +821,19 @@ onBeforeUnmount(() => {
     </template>
     <template v-else>
       <button data-test="p7-native-chat-lock" @click="lock">锁定</button>
+      <section aria-label="原生 SQLite 已记录 AI 用量">
+        <button data-test="p7-native-usage-inspect" :disabled="busy" @click="inspectUsageTotals">核对已记录 AI 用量（只读）</button>
+        <div v-if="usageRecorded" data-test="p7-native-usage-summary" :data-count="usageRecorded.total.count"
+          :data-measured="usageRecorded.total.actualCount" :data-estimated="usageRecorded.total.estimatedCount"
+          :data-pending="usageRecorded.total.pending">
+          <p>当前角色数据库：{{ usageRecorded.total.count }} 次，成功 {{ usageRecorded.total.succeeded }}，失败 {{ usageRecorded.total.failed }}，未决 {{ usageRecorded.total.pending }}</p>
+          <p>服务端 Token：{{ usageRecorded.total.actualInput }} / {{ usageRecorded.total.actualOutput }}；缺失估算：{{ usageRecorded.total.estimatedInput }} / {{ usageRecorded.total.estimatedOutput }}</p>
+          <p>实际 Token 费用估算 {{ moneyRange(usageRecorded.total.actualCost) }}；缺失估算 {{ moneyRange(usageRecorded.total.estimatedCost) }}；未定价 {{ usageRecorded.total.unpriced }} 次，未决费用未知。</p>
+          <p>价格快照：{{ usageRecorded.priceVersion }}，非供应商账单。</p>
+          <ul><li v-for="row in usageRecorded.purposes" :key="row.purpose">{{ usageLabels[row.purpose] }}：{{ row.totals.count }} 次</li></ul>
+          <p role="status">本安装非角色用量尚未通过当前原生会话核验，不显示全应用合计。</p>
+        </div>
+      </section>
       <section aria-label="生活模块角色绑定验收">
         <label>生活模块
           <select v-model="lifeModule" data-test="p7-native-life-module" :disabled="busy" @change="lifeBinding=null">

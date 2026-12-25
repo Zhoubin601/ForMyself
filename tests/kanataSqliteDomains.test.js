@@ -2064,6 +2064,14 @@ test('P7 recorded usage aggregation never transfers 100k per-attempt rows across
   assert.equal(actual.estimatedCount,before.estimatedCount+33333)
   assert.equal(actual.actualCount,before.actualCount+66667)
   assert(rowCounts.length>0&&rowCounts.every(n=>n<=50)&&rowCounts.reduce((a,b)=>a+b,0)<40)
+  const {recordedUsageSql}=await import('../src/features/chat/storage/sqlite/kanataUsageRepository.js')
+  const {summarizeNativeRecordedUsage}=await import('../src/application/kanataP7NativeUsageSummary.js')
+  const {KANATA_PRICE_VERSION}=await import('../src/features/chat/domain/kanataUsage.js')
+  const nativeRows=db.prepare(recordedUsageSql.ownerAggregate).all(253,0)
+  const groups=nativeRows.map(r=>({purpose:r.purpose,status:r.status,tier:r.tier,measured:r.measured===1,
+    count:r.count,input:r.input_count,output:r.output_count,cacheHits:r.cache_hits}))
+  assert(groups.length<40)
+  assert.deepEqual(summarizeNativeRecordedUsage({groups,priceVersion:KANATA_PRICE_VERSION}).total,actual)
 })
 
 test('P7 god activity resolves only an actual current same-world social group and never a private or deleted scene',async t=>{

@@ -1,4 +1,5 @@
 // @ts-check
+import {summarizeNativeRecordedUsage} from './kanataP7NativeUsageSummary.js'
 
 // This is an unregistered UI adapter, not a native authorization check. Production
 // must bind the private native transport to the exact Android host/package, real
@@ -12,7 +13,7 @@ const CHAT = 'chat'
 const LIFE_MODULES = new Set(['home','mood','weight','savings','schedule','todo','reports'])
 
 /** @typedef {{state: 'READY', lease: string, revision: number}} LiveSession */
-/** @typedef {{type: 'readConversation', worldId: string, conversationId: string} | {type: 'sendMessage', worldId: string, conversationId: string, text: string} | {type: 'prepareSyntheticReply', worldId: string, conversationId: string, sourceId: string} | {type: 'commitSyntheticReply', worldId: string, conversationId: string, ticket: string} | {type: 'prepareFullReply'|'prepareGroupReply', worldId:string, conversationId:string, sourceId:string} | {type: 'recordFullReplyAttempt'|'recordGroupReplyAttempt', worldId:string, conversationId:string, ticket:string, attemptJson:string} | {type: 'commitFullReply'|'commitGroupReply', worldId:string, conversationId:string, ticket:string, responseContent:string} | {type:'createWorld',title:string} | {type:'inspectLifeBinding',moduleId:string} | {type:'listCards',cursor?:string} | {type:'listActors',worldId:string,cursor?:string} | {type:'createGroup',worldId:string,title:string,actorIds:string} | {type:'inspectConversationKind',worldId:string,conversationId:string} | {type:'attachCard',worldId:string,cardId:string,versionId:string} | {type:'inspectWorldTitle', worldId:string} | {type:'inspectConversationTitle', worldId:string, conversationId:string} | {type:'renameWorld', worldId:string, expectedRevision:number, title:string} | {type:'renameConversation', worldId:string, conversationId:string, expectedRevision:number, title:string} | {type:'inspectMessageRevision',worldId:string,conversationId:string,messageId:string} | {type:'reviseMessage',worldId:string,conversationId:string,messageId:string,expectedRevision:number,content:string} | {type:'deleteMessage',worldId:string,conversationId:string,messageId:string,expectedRevision:number} | {type: 'listWorlds', cursor?: string} | {type: 'listConversations', worldId: string, cursor?: string}} ChatCommand */
+/** @typedef {{type: 'readConversation', worldId: string, conversationId: string} | {type: 'sendMessage', worldId: string, conversationId: string, text: string} | {type: 'prepareSyntheticReply', worldId: string, conversationId: string, sourceId: string} | {type: 'commitSyntheticReply', worldId: string, conversationId: string, ticket: string} | {type: 'prepareFullReply'|'prepareGroupReply', worldId:string, conversationId:string, sourceId:string} | {type: 'recordFullReplyAttempt'|'recordGroupReplyAttempt', worldId:string, conversationId:string, ticket:string, attemptJson:string} | {type: 'commitFullReply'|'commitGroupReply', worldId:string, conversationId:string, ticket:string, responseContent:string} | {type:'createWorld',title:string} | {type:'inspectUsageTotals'} | {type:'inspectLifeBinding',moduleId:string} | {type:'listCards',cursor?:string} | {type:'listActors',worldId:string,cursor?:string} | {type:'createGroup',worldId:string,title:string,actorIds:string} | {type:'inspectConversationKind',worldId:string,conversationId:string} | {type:'attachCard',worldId:string,cardId:string,versionId:string} | {type:'inspectWorldTitle', worldId:string} | {type:'inspectConversationTitle', worldId:string, conversationId:string} | {type:'renameWorld', worldId:string, expectedRevision:number, title:string} | {type:'renameConversation', worldId:string, conversationId:string, expectedRevision:number, title:string} | {type:'inspectMessageRevision',worldId:string,conversationId:string,messageId:string} | {type:'reviseMessage',worldId:string,conversationId:string,messageId:string,expectedRevision:number,content:string} | {type:'deleteMessage',worldId:string,conversationId:string,messageId:string,expectedRevision:number} | {type: 'listWorlds', cursor?: string} | {type: 'listConversations', worldId: string, cursor?: string}} ChatCommand */
 /** @typedef {{adopt(): Promise<unknown>, execute(input: {session: LiveSession, command: ChatCommand}): Promise<unknown>}} NativeChatTransport */
 
 /** @param {unknown} data @param {string} keys @returns {data is Record<string, unknown>} */
@@ -43,6 +44,7 @@ const isReady = data => exact(data, 'lease,revision,state') && data.state === 'R
 
 /** @param {unknown} request @returns {ChatCommand} */
 function toCommand(request) {
+  if(exact(request,'type')&&request.type==='inspectUsageTotals')return {type:'inspectUsageTotals'}
   if(exact(request,'moduleId,type')&&request.type==='inspectLifeBinding'&&typeof request.moduleId==='string'&&LIFE_MODULES.has(request.moduleId))
     return {type:'inspectLifeBinding',moduleId:request.moduleId}
   if(exact(request,'conversationId,messageId,type,worldId')&&request.type==='inspectMessageRevision'
@@ -146,6 +148,7 @@ function toCommand(request) {
 
 /** @param {ChatCommand} command @param {unknown} data */
 function resultForCommand(command, data) {
+  if(command.type==='inspectUsageTotals')return summarizeNativeRecordedUsage(data)
   if(command.type==='inspectLifeBinding'){
     if(!data||typeof data!=='object'||Array.isArray(data))throw unavailable()
     const row=/** @type {Record<string,unknown>} */(data)

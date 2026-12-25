@@ -1999,6 +1999,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         char[] password="Synthetic-P7-ordinary-stage-4681".toCharArray();
         KanataP7NativeLifeGrantRehearsal.Receipt result;String unchanged;
         var inspected=new java.util.LinkedHashMap<String,java.util.Map<?,?>>();
+        var observedUsage=new java.util.LinkedHashMap<String,Long>();
         try{
             if(!cold&&!revoke){
                 try(var denied=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
@@ -2061,6 +2062,35 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                     }
                     inspected.put(module,projection);
                 }
+                // Same fixed native command/UI backing the recorded AI totals.
+                // Compare compact grouped totals to an independent scalar query
+                // over all actual attempt rows; no per-event data crosses the UI.
+                var usageReply=(java.util.Map<?,?>)session.execute(KanataP7NativeChatCommand.parse(java.util.Map.of("type","inspectUsageTotals")));
+                assertEquals("OK",usageReply.get("state"));
+                var usageData=(java.util.Map<?,?>)usageReply.get("data");
+                assertEquals("deepseek-cny-20261028-range-v1",usageData.get("priceVersion"));
+                var groups=(java.util.List<?>)usageData.get("groups");assertTrue(groups.size()<=252);
+                long count=0,measured=0,estimated=0,pending=0,actualIn=0,actualOut=0,estimatedIn=0,estimatedOut=0;
+                for(var item:groups){
+                    var row=(java.util.Map<?,?>)item;
+                    assertEquals(java.util.Set.of("purpose","status","tier","measured","count","input","output","cacheHits"),row.keySet());
+                    long n=((Number)row.get("count")).longValue(),in=((Number)row.get("input")).longValue(),out=((Number)row.get("output")).longValue();
+                    count+=n;if("pending".equals(row.get("status")))pending+=n;
+                    if(Boolean.TRUE.equals(row.get("measured"))){measured+=n;actualIn+=in;actualOut+=out;}
+                    else{estimated+=n;estimatedIn+=in;estimatedOut+=out;}
+                }
+                var actual=java.util.Map.of("count",count,"measured",measured,"estimated",estimated,"pending",pending,
+                    "actualIn",actualIn,"actualOut",actualOut,"estimatedIn",estimatedIn,"estimatedOut",estimatedOut);
+                var oracle=(java.util.Map<?,?>)session.backup((db,guard)->{
+                    guard.check();
+                    try(var row=db.rawQuery("SELECT count(*),count(prompt_tokens),count(*)-count(prompt_tokens),coalesce(sum(status='pending'),0),coalesce(sum(prompt_tokens),0),coalesce(sum(completion_tokens),0),coalesce(sum(CASE WHEN prompt_tokens IS NULL THEN estimated_input_tokens ELSE 0 END),0),coalesce(sum(CASE WHEN prompt_tokens IS NULL THEN estimated_output_tokens ELSE 0 END),0) FROM usage_events",new Object[0])){
+                        assertTrue(row.moveToFirst());
+                        var answer=java.util.Map.of("count",row.getLong(0),"measured",row.getLong(1),"estimated",row.getLong(2),"pending",row.getLong(3),
+                            "actualIn",row.getLong(4),"actualOut",row.getLong(5),"estimatedIn",row.getLong(6),"estimatedOut",row.getLong(7));
+                        assertFalse(row.moveToNext());guard.check();return answer;
+                    }
+                });
+                assertEquals(oracle,actual);assertTrue(count>0);observedUsage.putAll(actual);
                 assertEquals(inspectionHash,KanataDurableTxControl.sha256FileHex(file));
                 if(cold||revoke){
                     assertEquals(args.getString("p7LifeGrantId"),result.grantId());
@@ -2094,7 +2124,13 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                             "&&"+proof+".dataset.instance==="+JSONObject.quote((String)role.get("instanceId"))));
                     }else assertEquals("true",eval(ui,"!"+proof+".hasAttribute('data-world')&&!"+proof+".hasAttribute('data-instance')"));
                 }
-                clickControl(ui,"p7-native-chat-lock");waitDom(ui,"!"+control("p7-native-life-binding"));
+                clickControl(ui,"p7-native-usage-inspect");
+                String usage=control("p7-native-usage-summary");
+                waitDom(ui,usage+"&&"+usage+".dataset.count==="+JSONObject.quote(String.valueOf(observedUsage.get("count")))+
+                    "&&"+usage+".dataset.measured==="+JSONObject.quote(String.valueOf(observedUsage.get("measured")))+
+                    "&&"+usage+".dataset.estimated==="+JSONObject.quote(String.valueOf(observedUsage.get("estimated")))+
+                    "&&"+usage+".dataset.pending==="+JSONObject.quote(String.valueOf(observedUsage.get("pending"))));
+                clickControl(ui,"p7-native-chat-lock");waitDom(ui,"!"+control("p7-native-life-binding")+"&&!"+usage);
             }
         }
         String after=KanataDurableTxControl.sha256FileHex(file);
@@ -2109,6 +2145,9 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryLifeGrantRevision",String.valueOf(result.grantRevision()));
         marker.putString("ordinaryLifeRoleRevision",String.valueOf(result.roleRevision()));marker.putString("ordinaryLifeUnchanged",unchanged);
         marker.putString("ordinaryLifeNativeInspection","true");
+        marker.putString("ordinaryLifeNativeUsageRead","true");
+        marker.putString("ordinaryLifeActualUsageUi",String.valueOf(cold));
+        marker.putString("ordinaryLifeNativeUsageCount",String.valueOf(observedUsage.get("count")));
         marker.putString("ordinaryLifeActualUi",String.valueOf(cold));
         marker.putString("ordinaryLifeExactBindingsAndRevocation","true");instr.sendStatus(0,marker);
     }

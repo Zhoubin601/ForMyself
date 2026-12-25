@@ -42,6 +42,9 @@ SELECT purpose,status,tier,measured,cache_known,count(*) AS count,
   sum(input_count) AS input_count,sum(output_count) AS output_count,sum(cache_hit_tokens) AS cache_hits
 FROM scoped GROUP BY purpose,status,tier,measured,cache_known
 ORDER BY purpose,status,tier,measured,cache_known LIMIT ? OFFSET ?`
+// The signed native read-only worker uses these exact fixed catalog entries.
+// It must verify the owner before returning any compact groups.
+export const recordedUsageSql = Object.freeze({ownerDataset,aggregateOwnerMismatch,ownerAggregate})
 export const usageQueries = [usage.get, list, conversationCount, conversationList,ownerDataset,aggregateOwnerMismatch,ownerAggregate]
 export const usageWrites = [...usage.writeStatements, finalize]
 

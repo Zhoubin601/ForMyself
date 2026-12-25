@@ -167,3 +167,5 @@
 
 - `d6be494` [一次性普通 Android 六链](https://github.com/Zhoubin601/ForMyself/actions/runs/51820658851) 6/6 成功；[对应 Quality](https://github.com/Zhoubin601/ForMyself/actions/runs/51820658857) 6 个适用 job 全部成功。该提交包含最大 8 MiB 卡的功能专项，但不等于严格 40 秒性能通过。`aec6522` [Quality](https://github.com/Zhoubin601/ForMyself/actions/runs/51818049882) 同样 6/6 成功。
 - 新增同一固定 SQLite catalog 查询，经真实签名普通 Android 原生已认证会话，只按模块解析全局继承/模块覆盖/显式未选、跨世界及 read/remember/share 状态，拒绝过期或不可用角色；角色提示仅在精确读取授权和私聊有效时有界投影，原生只读检查对 WebView 不返回提示、生活数据、原始角色卡或凭据。共享 SQLite 提醒改用该投影，避免搬运完整角色卡；组件实际显示检查结果、锁定即清除。主机 SQLite 6/6、会话协议 24/24、组件 11/11、catalog 字节一致性 1/1；Java 21 解析/投影解码替身验证、类型检查及构建通过。普通 Android 四段角色授权链新增实际原生只读命令和两次冷启动 UI 检查；尚待 CI 运行，不能计为正式场景 10/11 PASS，也未接通正式生产提醒/provider 或放开发行权限。
+
+- 同一原生认证入口补角色数据库用量只读汇总。原生验证数据集 owner 后执行现有 catalog 固定 SQL，最多 252 个用途/状态/价格/计量小组（无模型原名、ID、时间或请求内容）；共享 JS 价格快照归集真实/估算 Token、pending 未知、无适用价格，原生 UI 锁定清除。主机协议及归集 28/28、组件 12/12、两项实际 SQLite 用量专项 2/2；合成 100k 次调用以紧凑小组转输，主机聚合一次约 148 ms（不作 Android 性能证据），两条归集路径结果完全相同。Java 21 解析/分组替身验证、目录 catalog、类型检查、构建通过。Android 四段实际角色链追加独立 SQL 标量对照、两次冷启动可见用量和 DB 字节不变检查，CI 尚待；未核验本安装非角色账本时明确不显示全应用合计，不开放旧存储或生产权限。

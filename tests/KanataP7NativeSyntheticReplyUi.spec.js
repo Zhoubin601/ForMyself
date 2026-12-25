@@ -306,3 +306,27 @@ describe('native read-only life binding UI',()=>{
     }finally{view.unmount()}
   })
 })
+
+describe('native recorded usage UI',()=>{
+  it('reads real scoped aggregate shape, labels unverified installation usage, clears on lock',async()=>{
+    const {KANATA_PRICE_VERSION}=await import('../src/features/chat/domain/kanataUsage.js')
+    mocked.chat.execute.mockImplementation(async({command})=>{
+      if(command.type==='listWorlds')return {state:'OK',data:{entries:[]}}
+      if(command.type==='inspectUsageTotals')return {state:'OK',data:{priceVersion:KANATA_PRICE_VERSION,
+        groups:[{purpose:'chat',status:'succeeded',tier:'flash',measured:true,count:2,input:10,output:1,cacheHits:null},
+          {purpose:'life',status:'pending',tier:'unpriced',measured:false,count:1,input:5,output:0,cacheHits:null}]}}
+      throw Error('unexpected command')
+    })
+    const view=mount(NativeView)
+    try{
+      await flushPromises();await view.get(button('chat-unlock')).trigger('click');await flushPromises()
+      await view.get(button('usage-inspect')).trigger('click');await flushPromises()
+      const summary=view.get(button('usage-summary'))
+      expect(summary.attributes('data-count')).toBe('3');expect(summary.attributes('data-measured')).toBe('2')
+      expect(summary.attributes('data-pending')).toBe('1');expect(summary.text()).toContain('本安装非角色用量尚未通过当前原生会话核验')
+      expect(calls('inspectUsageTotals')).toEqual([{type:'inspectUsageTotals'}])
+      await view.get(button('chat-lock')).trigger('click');await flushPromises()
+      expect(view.find(button('usage-summary')).exists()).toBe(false)
+    }finally{view.unmount()}
+  })
+})
