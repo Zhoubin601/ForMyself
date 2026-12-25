@@ -13,7 +13,7 @@ sealed interface KanataP7NativeScopedWrite permits KanataP7NativeRoleReminder.Wr
         KanataP7NativeRoleControls.Write, KanataP7NativeMessageRevisionRehearsal.Write,
         KanataP7NativeCardImportRehearsal.Write, KanataP7NativeGroupLimits.Write, KanataP7NativeTerminalReplyUsage.Write,
         KanataP7NativeDeferredReply.SourceWrite, KanataP7NativeDeferredReply.ActionWrite,
-        KanataP7NativeDeferredReply.FailureWrite, KanataP7NativeDeferredReply.ExpireWrite, KanataP7NativeReplyTiming.Write, KanataP7NativeReplyTiming.ConfiguredWrite {
+        KanataP7NativeDeferredReply.FailureWrite, KanataP7NativeDeferredReply.GroupFailureWrite, KanataP7NativeDeferredReply.ExpireWrite, KanataP7NativeReplyTiming.Write, KanataP7NativeReplyTiming.ConfiguredWrite {
     java.util.function.BooleanSupplier current();
     void record(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception;
 }

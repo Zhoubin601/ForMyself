@@ -14,6 +14,10 @@ import { createKanataMessageRepository } from '../src/features/chat/storage/sqli
 import { createKanataSqliteDomains } from '../src/features/chat/storage/sqlite/kanataSqliteDomains.js'
 import { readKanataSqliteGroupReplyPlan } from '../src/application/kanataSqliteGroupReplyPlan.js'
 import { readKanataSqliteReplyContext } from '../src/application/kanataSqliteReplyContext.js'
+import { readKanataSqliteGroupRoleContext } from '../src/application/kanataSqliteGroupRoleContext.js'
+import { commitKanataSqlitePreparedReply } from '../src/application/kanataSqliteReplyCommit.js'
+import { createKanataDeferredReplyRepository } from '../src/features/chat/storage/sqlite/kanataDeferredReplyRepository.js'
+import { deferredReplyWrites } from '../src/features/chat/storage/sqlite/kanataDeferredReplySql.js'
 import { conversationWrites } from '../src/features/chat/storage/sqlite/kanataRepositorySql.js'
 import { chatViewQueries } from '../src/features/chat/storage/sqlite/kanataChatViewRepository.js'
 import { resolveKanataCharacter } from '../src/features/chat/domain/kanataManagementCore.js'
@@ -184,4 +188,59 @@ test('read-only group turn uses existing speaker selector and per-speaker contex
   assert.equal(limited.req.op,'finishGroupPlan');assert.equal(limited.req.plan.maxSpeakers,1);assert.equal(limited.req.plan.maxMessages,1)
   assert.equal(limited.req.plan.speakers.length,1)
   assert.equal((await runAsset({...changedScope,conversationRevision:overview.revision})).req.op,'fail')
+})
+
+test('group deferred task remains running after first durable role and atomically completes with the final exact role',async t=>{
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec('PRAGMA foreign_keys=ON')
+  const operation={async transaction(work){db.exec('BEGIN IMMEDIATE');try{
+    const result=await work({async query(sql,args=[]){return db.prepare(sql).all(...args)},
+      async execute(sql,args=[]){return {affectedRows:Number(db.prepare(sql).run(...args).changes)}}})
+    db.exec('COMMIT');return result
+  }catch(error){db.exec('ROLLBACK');throw error}}}
+  await migrateKanataSchema(kanataSchemaAdapter(operation))
+  const fixture=m2Fixture();await operation.transaction(async tx=>{for(const {sql,parameters} of m2FixtureCommands(fixture))await tx.execute(sql,parameters)})
+  const group=fixture.conversations.find(c=>c.type==='group'),scope={worldId:group.worldId,conversationId:group.id}
+  const identity=fixture.identities.find(i=>i.worldId===scope.worldId)
+  const actors=fixture.instances.filter(i=>i.worldId===scope.worldId&&group.participantIds.includes(i.id)).slice(0,2)
+  const source={...scope,id:'group-deferred-proof',role:'user',senderType:'user',senderId:identity.id,senderNameSnapshot:identity.displayName,
+    content:actors.map(actor=>'@'+resolveKanataCharacter(fixture,actor.id).name).join(' ')+' 群聊等待',createdAt:900000,
+    revision:1,status:'complete',turnId:'group-deferred-proof-turn',batchId:'group-deferred-proof-turn'}
+  let seq=0
+  const tools={id:()=>`deferred-group-proof-${++seq}`,clock:()=>910001}
+  const messages=createKanataMessageRepository(operation,tools),domains=createKanataSqliteDomains(operation,tools),deferred=createKanataDeferredReplyRepository(operation)
+  await messages.insert(source)
+  const task={id:'group-deferred-task',sourceId:source.id,sourceRevision:1,notBefore:910000,expiresAt:1200000,activityDelay:false}
+  await deferred.schedule(scope,task,false);assert.equal((await deferred.claim(scope,910000)).id,task.id)
+  const plan=await readKanataSqliteGroupReplyPlan({scope,source,conversationRevision:group.revision,messages,domains,assertOwner(){}})
+  assert.equal(plan.speakers.length,2)
+  const state=()=>({...db.prepare('SELECT state,attempt,lease_until FROM background_tasks WHERE world_id=? AND conversation_id=? AND id=?').get(scope.worldId,scope.conversationId,task.id)})
+  const replies=()=>db.prepare("SELECT id,sender_id,reply_to_message_id,reply_to_revision,turn_id,content FROM messages WHERE world_id=? AND conversation_id=? AND reply_to_message_id=? AND role='assistant' ORDER BY created_at,id")
+    .all(scope.worldId,scope.conversationId,source.id).map(row=>({...row}))
+  const running={state:'running',attempt:1,lease_until:1030000}
+  assert.deepEqual(state(),running);assert.equal(replies().length,0)
+  async function role(prefix,wrongTerminal=false){
+    return operation.transaction(async tx=>{
+      const pinned={transaction:async fn=>fn(tx)},pinnedMessages=createKanataMessageRepository(pinned,tools),pinnedDomains=createKanataSqliteDomains(pinned,tools)
+      const readRole=()=>readKanataSqliteGroupRoleContext({scope,source,conversationRevision:group.revision,
+        plan,prefix,messages:pinnedMessages,domains:pinnedDomains,assertOwner(){}})
+      const current=await readRole(),instanceId=current.instanceId
+      assert.equal(instanceId,plan.speakers[prefix.length]);assert.deepEqual(state(),running)
+      const saved=await commitKanataSqlitePreparedReply({scope,source,conversationRevision:group.revision,instanceId,
+        expectedFingerprint:current.context.fingerprint,readCurrent:async()=>(await readRole()).context,messages:pinnedMessages,
+        responseContent:'延迟角色 '+(prefix.length+1),bubbleLimit:1,...tools,assertOwner(){}})
+      if(prefix.length+1===plan.speakers.length){
+        const result=await tx.execute(deferredReplyWrites.finish,['succeeded','',scope.worldId,scope.conversationId,wrongTerminal?'invalid-task':task.id])
+        if(result.affectedRows!==1)throw Error('GROUP_DEFERRED_FINISH_REFUSED')
+      }
+      return {speakerId:instanceId,messageId:saved.messageIds[0]}
+    })
+  }
+  const first=await role([])
+  const one=replies();assert.equal(one.length,1);assert.equal(one[0].id,first.messageId);assert.deepEqual(state(),running)
+  await assert.rejects(role([first],true),/GROUP_DEFERRED_FINISH_REFUSED/)
+  assert.deepEqual(replies(),one);assert.deepEqual(state(),running)
+  const second=await role([first]);assert.equal(second.speakerId,plan.speakers[1])
+  assert.equal(replies().length,2);assert.deepEqual(replies().map(r=>r.id),[first.messageId,second.messageId])
+  for(const row of replies()){assert.equal(row.reply_to_message_id,source.id);assert.equal(row.reply_to_revision,1);assert.equal(row.turn_id,source.turnId)}
+  assert.deepEqual(state(),{state:'succeeded',attempt:1,lease_until:0});assert.equal(await deferred.claim(scope,910001),null)
 })

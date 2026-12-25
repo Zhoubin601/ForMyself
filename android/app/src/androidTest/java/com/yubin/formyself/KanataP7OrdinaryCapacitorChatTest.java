@@ -1892,6 +1892,174 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryDeferredUiExact","true");instr.sendStatus(0,marker);
     }
 
+    private static JSONObject ordinaryDeferredNativeData(KanataDurableTxControl.OrdinaryActiveConversationSession session,
+                                                       java.util.Map<String,?> command)throws Exception{
+        Object value=session.execute(KanataP7NativeChatCommand.parse(command));assertTrue(value instanceof java.util.Map<?,?>);
+        var response=new JSONObject((java.util.Map<?,?>)value);assertEquals("OK",response.getString("state"));return response.getJSONObject("data");
+    }
+    private static void waitGroupDeferredTask(ActivityScenario<MainActivity> ui,String replyRows,int count,String state)throws Exception{
+        String statusEl=control("p7-native-deferred-state");
+        long deadline=android.os.SystemClock.elapsedRealtime()+150000L;
+        while(android.os.SystemClock.elapsedRealtime()<deadline){
+            if("true".equals(eval(ui,"Boolean("+replyRows+".length==="+count+"&&"+statusEl+"?.dataset.state==="+JSONObject.quote(state)
+                    +"&&"+control("p7-native-chat-rehearsal")+".getAttribute('aria-busy')==='false')")))return;
+            if("true".equals(eval(ui,"Boolean("+control("p7-native-chat-unlock")+")")))throw new AssertionError("P7_GROUP_DEFERRED_UI_REVOKED");
+            Thread.sleep(150);
+        }
+        throw new AssertionError("P7_GROUP_DEFERRED_UI_WAIT_EXPIRED");
+    }
+
+    /** Real signed ordinary Vue/native Auth in three independent PIDs:
+     * initial user source+waiting task, cold automatic two-role completion,
+     * explicit immediate two-role override, and cold no-replay/readback. */
+    @Test public void ordinaryNativeGroupDeferredUiAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        String phase=args.getString("p7GroupDeferredPhase");
+        assertTrue(java.util.Set.of("seed","resume","read").contains(phase));
+        var root=KanataDurableTxControl.defaultControlRoot(context);var head=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",head.reasonCode);
+        var file=KanataDurableTxControl.generationDbFile(root,head.headRecord.activeGenerationId);
+        String before=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7GroupDeferredBeforeDb"),before);
+        String master="Synthetic-P7-ordinary-stage-4681",dueSuffix=" 群聊延迟原消息",nowSuffix=" 群聊立即原消息";
+        String[] refs=args.getString("p7GroupDeferredRefs","none").split(",",-1);
+        String dueText;
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] password=master.toCharArray();
+        try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
+            assertNotNull(session);
+            if("seed".equals(phase)){
+                String world=ordinaryDeferredNativeData(session,java.util.Map.of("type","createWorld","title","群聊延迟隔离世界")).getString("worldId");
+                var cards=ordinaryDeferredNativeData(session,java.util.Map.of("type","listCards")).getJSONArray("entries");
+                JSONObject first=null,second=null;
+                for(int n=0;n<cards.length();n++){
+                    var item=cards.getJSONObject(n);String title=item.getString("title");
+                    if(title.isBlank()||title.contains("@"))continue;
+                    if(first==null)first=item;
+                    else if(!first.getString("title").equals(title)){second=item;break;}
+                }
+                assertNotNull(first);assertNotNull(second);
+                var one=ordinaryDeferredNativeData(session,java.util.Map.of("type","attachCard","worldId",world,"cardId",first.getString("id"),"versionId",first.getString("versionId")));
+                var two=ordinaryDeferredNativeData(session,java.util.Map.of("type","attachCard","worldId",world,"cardId",second.getString("id"),"versionId",second.getString("versionId")));
+                String group=ordinaryDeferredNativeData(session,java.util.Map.of("type","createGroup","worldId",world,"title","延迟群聊","actorIds",one.getString("instanceId")+","+two.getString("instanceId"))).getString("conversationId");
+                session.executeScopedWriteRehearsal(assets,new KanataP7NativeGroupLimits.Write(KanataP7NativeChatCommand.parse(java.util.Map.of(
+                        "type","setGroupLimits","worldId",world,"conversationId",group,"expectedRevision",1,"maxSpeakers",2,"maxMessages",2)),()->true));
+                dueText="@"+one.getString("title")+" @"+two.getString("title")+dueSuffix;
+                refs=new String[]{world,group,"none","none","none","none","none","none"};
+            }else{
+                assertEquals(8,refs.length);final String[] fixed=refs;
+                dueText=(String)session.backup((db,guard)->{
+                    try(var row=db.rawQuery("SELECT content FROM messages WHERE world_id=? AND conversation_id=? AND id=? AND role='user' AND revision=1",
+                            new Object[]{fixed[0],fixed[1],fixed[2]})){
+                        assertTrue(row.moveToFirst());String text=row.getString(0);assertFalse(row.moveToNext());guard.check();return text;
+                    }
+                });
+                assertTrue(dueText.endsWith(dueSuffix));
+            }
+        }finally{java.util.Arrays.fill(password,'\0');}
+        String nowText=dueText.substring(0,dueText.length()-dueSuffix.length())+nowSuffix;
+        String world=refs[0],group=refs[1],dueRows=uiRowsWith(dueText),nowRows=uiRowsWith(nowText),replyRows=uiRowsWith(FULL_UI_RESPONSE),statusEl=control("p7-native-deferred-state");
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            ready(ui);clickControl(ui,"p7-native-chat-unlock");enterDialog(master);
+            choose(ui,"p7-native-world",world);choose(ui,"p7-native-conversation",group);
+            if("seed".equals(phase)){
+                choose(ui,"p7-native-deferred-delay","30000");
+                eval(ui,"(function(){let e="+control("p7-native-draft")+";e.value="+JSONObject.quote(dueText)+";e.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                clickControl(ui,"p7-native-deferred-save");
+                waitDom(ui,dueRows+".length===1&&"+statusEl+"?.dataset.state==='pending'");
+                refs[2]=uiRowId(ui,dueRows+"[0]");
+                assertEquals("0",eval(ui,replyRows+".length"));
+                assertEquals("true",eval(ui,control("p7-native-group-full-reply")+".disabled"));
+                clickControl(ui,"p7-native-chat-lock");
+            }else if("resume".equals(phase)){
+                waitDom(ui,dueRows+".length===1");assertEquals(refs[2],uiRowId(ui,dueRows+"[0]"));
+                // Real foreground timer only; no manual triggering of the pending group.
+                waitGroupDeferredTask(ui,replyRows,2,"succeeded");
+                refs[3]=uiRowId(ui,replyRows+"[0]");refs[4]=uiRowId(ui,replyRows+"[1]");
+                choose(ui,"p7-native-deferred-delay","30000");
+                eval(ui,"(function(){let e="+control("p7-native-draft")+";e.value="+JSONObject.quote(nowText)+";e.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                clickControl(ui,"p7-native-deferred-save");
+                waitDom(ui,nowRows+".length===1&&"+statusEl+"?.dataset.state==='pending'");
+                refs[5]=uiRowId(ui,nowRows+"[0]");
+                clickControl(ui,"p7-native-deferred-now");
+                waitGroupDeferredTask(ui,replyRows,4,"cancelled");
+                refs[6]=uiRowId(ui,replyRows+"[2]");refs[7]=uiRowId(ui,replyRows+"[3]");
+                assertEquals("1",eval(ui,dueRows+".length"));assertEquals("1",eval(ui,nowRows+".length"));
+            }else{
+                waitDom(ui,dueRows+".length===1&&"+nowRows+".length===1&&"+statusEl+"?.dataset.state==='cancelled'");
+                assertEquals(refs[2],uiRowId(ui,dueRows+"[0]"));assertEquals(refs[5],uiRowId(ui,nowRows+"[0]"));
+                waitGroupDeferredTask(ui,replyRows,4,"cancelled");
+                for(int n=0;n<4;n++)assertEquals(refs[n<2?n+3:n+4],uiRowId(ui,replyRows+"["+n+"]"));
+            }
+        }
+        boolean seed="seed".equals(phase);
+        assertTrue(refs[2].matches("[0-9a-f-]{36}"));if(!seed){assertTrue(refs[5].matches("[0-9a-f-]{36}"));assertNotEquals(refs[2],refs[5]);
+            var unique=new java.util.HashSet<String>();
+            for(int n:new int[]{3,4,6,7}){assertTrue(refs[n].matches("message-batch-[0-9a-f-]{36}-0"));assertTrue(unique.add(refs[n]));}
+        }
+        final String[] fixed=refs;
+        KanataSqlitePlugin.closeAdmission();long se2=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we2=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] verifyPassword=master.toCharArray();String digest;
+        try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,verifyPassword,se2,we2,()->true)){
+            assertNotNull(session);
+            digest=(String)session.backup((db,guard)->{
+                var proof=new org.json.JSONArray();
+                for(int n=0;n<(seed?1:2);n++){
+                    String source=fixed[n==0?2:5],text=n==0?dueText:nowText,turn;
+                    try(var row=db.rawQuery("SELECT turn_id,revision FROM messages WHERE world_id=? AND conversation_id=? AND id=? AND role='user' AND content=?",new Object[]{world,group,source,text})){
+                        assertTrue(row.moveToFirst());turn=row.getString(0);assertEquals(1L,row.getLong(1));assertFalse(row.moveToNext());
+                    }
+                    try(var row=db.rawQuery("SELECT id,state,attempt,lease_until,deferred_revision FROM background_tasks WHERE world_id=? AND conversation_id=? AND deferred_message_id=?",new Object[]{world,group,source})){
+                        assertTrue(row.moveToFirst());assertEquals(seed?"pending":n==0?"succeeded":"cancelled",row.getString(1));
+                        assertEquals(seed?0L:1L,row.getLong(2));assertEquals(0L,row.getLong(3));assertEquals(1L,row.getLong(4));
+                        var v=new org.json.JSONArray();for(int col=0;col<row.getColumnCount();col++)v.put(row.getString(col));proof.put(v);assertFalse(row.moveToNext());
+                    }
+                    java.util.Set<String> actors=new java.util.HashSet<>(),usageActors=new java.util.HashSet<>();
+                    try(var row=db.rawQuery("SELECT id,sender_id,role,content,turn_id,reply_to_revision FROM messages WHERE world_id=? AND conversation_id=? AND role='assistant' AND reply_to_message_id=? ORDER BY created_at,id",new Object[]{world,group,source})){
+                        if(seed)assertFalse(row.moveToFirst());
+                        else{
+                            for(int m=0;m<2;m++){
+                                assertTrue(m==0?row.moveToFirst():row.moveToNext());assertEquals(fixed[(n==0?3:6)+m],row.getString(0));
+                                assertTrue(actors.add(row.getString(1)));assertEquals("assistant",row.getString(2));assertEquals(FULL_UI_RESPONSE,row.getString(3));
+                                assertEquals(turn,row.getString(4));assertEquals(1L,row.getLong(5));proof.put(row.getString(0));
+                            }
+                            assertFalse(row.moveToNext());
+                        }
+                    }
+                    try(var row=db.rawQuery("SELECT id,instance_id,status,model,prompt_tokens,completion_tokens,official_provider FROM usage_events WHERE world_id=? AND conversation_id=? AND turn_id=? ORDER BY instance_id",new Object[]{world,group,turn})){
+                        if(seed)assertFalse(row.moveToFirst());
+                        else{
+                            for(int m=0;m<2;m++){
+                                assertTrue(m==0?row.moveToFirst():row.moveToNext());assertTrue(usageActors.add(row.getString(1)));assertEquals("succeeded",row.getString(2));assertEquals("p7-offline-rehearsal",row.getString(3));
+                                assertEquals(12L,row.getLong(4));assertEquals(4L,row.getLong(5));assertEquals(0L,row.getLong(6));proof.put(row.getString(0));
+                            }
+                            assertFalse(row.moveToNext());assertEquals(actors,usageActors);
+                        }
+                    }
+                    guard.check();
+                }
+                try(var count=db.rawQuery("SELECT count(*) FROM messages WHERE world_id=? AND conversation_id=?",new Object[]{world,group})){
+                    assertTrue(count.moveToFirst());assertEquals(seed?1L:6L,count.getLong(0));assertFalse(count.moveToNext());
+                }
+                return KanataDurableTxControl.sha256Hex(proof.toString().getBytes(StandardCharsets.UTF_8));
+            });
+        }finally{java.util.Arrays.fill(verifyPassword,'\0');}
+        String after=KanataDurableTxControl.sha256FileHex(file);
+        if("read".equals(phase)){assertEquals(before,after);assertEquals(args.getString("p7GroupDeferredDigest"),digest);}else assertNotEquals(before,after);
+        assertEquals(head.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var marker=new android.os.Bundle();marker.putString("ordinaryGroupDeferredPid",String.valueOf(Process.myPid()));marker.putString("ordinaryGroupDeferredPhase",phase);
+        marker.putString("ordinaryGroupDeferredDb",after);marker.putString("ordinaryGroupDeferredRefs",String.join(",",refs));marker.putString("ordinaryGroupDeferredDigest",digest);
+        marker.putString("ordinaryGroupDeferredExact","true");instr.sendStatus(0,marker);
+    }
+
     @Test public void ordinaryNativeMessageRevisionCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();

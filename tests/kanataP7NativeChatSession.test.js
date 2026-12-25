@@ -698,3 +698,26 @@ test('activity timing native policy and configured-send DTO refuse renderer busy
   bad=true;await assert.rejects(adapter.execute('chat',{...set,expectedRevision:3}),/UNCONFIRMED/)
   assert.equal(seen.length,n+1)
 })
+
+test('deferred group commands accept bounded selected speaker proof but no renderer claim or prefix',async()=>{
+  const scope={worldId:'w',conversationId:'c'},ticket='12345678-1234-1234-1234-123456789abc',seen=[]
+  const prompt=[{role:'system',content:'system'},{role:'user',content:'source'}]
+  let malformed=false
+  const adapter=createKanataP7NativeChatSession({adopt:async()=>live(),execute:async({command})=>{
+    seen.push(command)
+    if(command.type==='prepareDeferredGroupReply')return ok({...scope,sourceId:'s',status:'not-ready'})
+    if(command.type==='prepareImmediateDeferredGroupReply')return ok({...scope,sourceId:'s',ticket,speakerId:'actor',index:malformed?8:0,count:2,messages:prompt})
+    if(command.type==='finishDeferredGroupFailure')return ok({...scope,sourceId:'s',status:'cancelled'})
+    throw Error('unexpected')
+  }})
+  adapter.resume();await adapter.adopt('chat')
+  const due={type:'prepareDeferredGroupReply',...scope,sourceId:'s'},now={...due,type:'prepareImmediateDeferredGroupReply'}
+  assert.equal((await adapter.execute('chat',due)).status,'not-ready')
+  assert.equal((await adapter.execute('chat',now)).speakerId,'actor')
+  assert.equal((await adapter.execute('chat',{type:'finishDeferredGroupFailure',...scope,ticket})).status,'cancelled')
+  const n=seen.length
+  for(const c of [{...due,prefix:['forged']},{...now,claim:'forged'},{...now,attempt:1},{type:'finishDeferredGroupFailure',...scope,ticket:'invalid'}])
+    await assert.rejects(adapter.execute('chat',c),/UNAVAILABLE/)
+  assert.equal(seen.length,n)
+  malformed=true;await assert.rejects(adapter.execute('chat',now),/UNAVAILABLE/)
+})

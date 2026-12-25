@@ -27,6 +27,20 @@ export async function runKanataP7NativeDeferredReply(options,immediate=false){
  * pending provider work, and a missing save receipt never causes replay.
  * @param {Parameters<typeof runKanataP7NativeFullReply>[0]} options */
 export async function runKanataP7NativeGroupReply(options){
+  return runGroup(options)
+}
+/** @param {Parameters<typeof runKanataP7NativeFullReply>[0]} options */
+export async function runKanataP7NativeDeferredGroupReply(options,immediate=false){
+  try{
+    const result=await runGroup(options,true,immediate)
+    return {state:'complete',...result}
+  }catch(error){
+    if(error?.code==='P7_DEFERRED_NOT_READY')return {state:'not-ready'}
+    if(error?.code==='P7_DEFERRED_FAILED')return {state:'failed'}
+    throw error
+  }
+}
+async function runGroup(options,deferred=false,immediate=false){
   let page, count=0
   const speakers=new Set(),receipts=new Set()
   for(let index=0;index<8;index++){
@@ -34,7 +48,7 @@ export async function runKanataP7NativeGroupReply(options){
       if(prepared.index!==index||!Number.isSafeInteger(prepared.count)||prepared.count<1||prepared.count>8
           ||index>=prepared.count||(index>0&&prepared.count!==count)||speakers.has(prepared.speakerId)||!prepared.speakerId)throw Error('P7_NATIVE_GROUP_ORDER')
       count=prepared.count;speakers.add(prepared.speakerId)
-    })
+    },deferred,immediate,index===0)
     page=result.page
     if(receipts.has(result.receipt.messageId)||result.receipt.remaining!==count-index-1)throw Error('P7_NATIVE_GROUP_ORDER')
     receipts.add(result.receipt.messageId)
@@ -44,7 +58,7 @@ export async function runKanataP7NativeGroupReply(options){
   throw Error('P7_NATIVE_GROUP_ORDER')
 }
 
-async function runOne({ execute, complete, scope, signal, current, beforeCommit, onReceipt }, group, checkPrepared=()=>{}, deferred=false,immediate=false) {
+async function runOne({ execute, complete, scope, signal, current, beforeCommit, onReceipt }, group, checkPrepared=()=>{}, deferred=false,immediate=false,first=true) {
   const { worldId, conversationId, sourceId } = scope
   const bound = { worldId, conversationId }
   const check = () => {
@@ -58,7 +72,7 @@ async function runOne({ execute, complete, scope, signal, current, beforeCommit,
     return result
   }
   check()
-  const prepared = await call({ type: group?'prepareGroupReply':deferred?immediate?'prepareImmediateDeferredReply':'prepareDeferredFullReply':'prepareFullReply', ...bound, sourceId })
+  const prepared = await call({ type: group?(deferred&&first?(immediate?'prepareImmediateDeferredGroupReply':'prepareDeferredGroupReply'):'prepareGroupReply'):deferred?immediate?'prepareImmediateDeferredReply':'prepareDeferredFullReply':'prepareFullReply', ...bound, sourceId })
   if(deferred&&prepared.status==='not-ready'&&prepared.sourceId===sourceId)throw Object.assign(Error('P7_DEFERRED_NOT_READY'),{code:'P7_DEFERRED_NOT_READY'})
   if (prepared.sourceId !== sourceId || !prepared.ticket || !Array.isArray(prepared.messages)) throw new Error('P7_NATIVE_REPLY_SCOPE')
   checkPrepared(prepared)
@@ -121,7 +135,7 @@ async function runOne({ execute, complete, scope, signal, current, beforeCommit,
     // attempt. Only an exact native task with no outstanding attempt can
     // record failure; a revoked/closed process lets the lease expire.
     if(deferred&&!commitDispatched&&!pending&&!recording&&!refused&&!signal.aborted&&current()){
-      const settled=await call({type:'finishDeferredFailure',...bound,ticket:prepared.ticket})
+      const settled=await call({type:group?'finishDeferredGroupFailure':'finishDeferredFailure',...bound,ticket:prepared.ticket})
       if(settled.sourceId!==sourceId||settled.status!==(immediate?'cancelled':'failed'))throw Error('P7_NATIVE_REPLY_SCOPE')
       throw Object.assign(Error('P7_DEFERRED_FAILED'),{code:'P7_DEFERRED_FAILED'})
     }

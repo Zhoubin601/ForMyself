@@ -1084,6 +1084,29 @@ for scenario in "${fresh_scenarios[@]}"; do
                 fi
                 previous_pid="$dui_pid";group_db="$dui_db";deferred_ui_cancelled="$dui_cancelled";deferred_ui_source="$dui_source";deferred_ui_reply="$dui_reply";deferred_ui_digest="$dui_digest";deferred_ui_immediate_source="$dui_immediate_source";deferred_ui_immediate_reply="$dui_immediate_reply"
             done
+            group_deferred_refs=none;group_deferred_digest=none
+            for group_deferred_phase in seed resume read; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/group-deferred-$group_deferred_phase.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeGroupDeferredUiAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7GroupDeferredBeforeDb "$group_db" -e p7GroupDeferredPhase "$group_deferred_phase" -e p7GroupDeferredRefs "$group_deferred_refs" -e p7GroupDeferredDigest "$group_deferred_digest"
+                gd_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryGroupDeferredPid=\([0-9]*\)$/\1/p' "$log")"
+                gd_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryGroupDeferredDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                gd_refs="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryGroupDeferredRefs=\([a-z0-9,-]*\)$/\1/p' "$log")"
+                gd_digest="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryGroupDeferredDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+                [[ "$gd_pid" =~ ^[1-9][0-9]*$ && "$gd_pid" != "$previous_pid" && "$gd_db" =~ ^[0-9a-f]{64}$ && "$gd_digest" =~ ^[0-9a-f]{64}$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryGroupDeferredPhase=$group_deferred_phase" "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryGroupDeferredExact=true' "$log"
+                if [[ "$group_deferred_phase" == seed ]]; then
+                    [[ "$gd_db" != "$group_db" && "$gd_refs" =~ ^([0-9a-f-]{36},){3}none,none,none,none,none$ ]]
+                elif [[ "$group_deferred_phase" == resume ]]; then
+                    [[ "$gd_db" != "$group_db" && "$gd_refs" =~ ^([0-9a-f-]{36},){3}(message-batch-[0-9a-f-]{36}-0,){2}[0-9a-f-]{36},message-batch-[0-9a-f-]{36}-0,message-batch-[0-9a-f-]{36}-0$ ]]
+                    [[ "${gd_refs%%,message-batch-*}" == "${group_deferred_refs%%,none*}" ]]
+                else
+                    [[ "$gd_db" == "$group_db" && "$gd_refs" == "$group_deferred_refs" && "$gd_digest" == "$group_deferred_digest" ]]
+                fi
+                previous_pid="$gd_pid";group_db="$gd_db";group_deferred_refs="$gd_refs";group_deferred_digest="$gd_digest"
+            done
             activity_usage=none;activity_preserved=none
             for activity_channel in private group; do
             activity_public=none;activity_member=none;activity_hidden=none;activity_scene=none;activity_message=none;activity_conversation=none;activity_unchanged=none

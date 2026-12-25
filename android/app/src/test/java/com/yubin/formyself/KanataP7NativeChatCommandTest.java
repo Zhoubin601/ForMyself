@@ -86,6 +86,18 @@ public final class KanataP7NativeChatCommandTest {
         assertEquals(KanataP7NativeChatCommand.Kind.FINISH_DEFERRED_FAILURE,fail.kind());
     }
 
+    @Test public void groupDeferredCommandsDoNotAcceptCallerClaimOrPrefix(){
+        var due=KanataP7NativeChatCommand.parse(Map.of("type","prepareDeferredGroupReply","worldId","w","conversationId","c","sourceId","s"));
+        assertEquals(KanataP7NativeChatCommand.Kind.PREPARE_DEFERRED_GROUP_REPLY,due.kind());
+        var immediate=KanataP7NativeChatCommand.parse(Map.of("type","prepareImmediateDeferredGroupReply","worldId","w","conversationId","c","sourceId","s"));
+        assertEquals(KanataP7NativeChatCommand.Kind.PREPARE_IMMEDIATE_DEFERRED_GROUP_REPLY,immediate.kind());
+        var fail=KanataP7NativeChatCommand.parse(Map.of("type","finishDeferredGroupFailure","worldId","w","conversationId","c","ticket","12345678-1234-1234-1234-123456789abc"));
+        assertEquals(KanataP7NativeChatCommand.Kind.FINISH_DEFERRED_GROUP_FAILURE,fail.kind());
+        assertInvalid(Map.of("type","prepareDeferredGroupReply","worldId","w","conversationId","c","sourceId","s","prefix","forged"));
+        assertInvalid(Map.of("type","prepareImmediateDeferredGroupReply","worldId","w","conversationId","c","sourceId","s","attempt",1));
+        assertInvalid(Map.of("type","finishDeferredGroupFailure","worldId","w","conversationId","c","ticket","forged"));
+    }
+
     @Test public void timingPolicyAndConfiguredSendNeverTrustRendererActivityOrClock(){
         var inspect=KanataP7NativeChatCommand.parse(Map.of("type","inspectReplyTiming","worldId","w","conversationId","c"));
         assertEquals(KanataP7NativeChatCommand.Kind.INSPECT_REPLY_TIMING,inspect.kind());

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { runKanataP7NativeFullReply,runKanataP7NativeGroupReply,runKanataP7NativeDeferredReply } from '../src/application/kanataP7NativeFullReply.js'
+import { runKanataP7NativeFullReply,runKanataP7NativeGroupReply,runKanataP7NativeDeferredReply,runKanataP7NativeDeferredGroupReply } from '../src/application/kanataP7NativeFullReply.js'
 import { createDetailedCompletion } from '../src/platform/ai/completion.js'
 
 const scope={worldId:'w',conversationId:'c',sourceId:'s'}
@@ -216,5 +216,61 @@ test('explicit immediate override asks only its native authorizer, retaining can
     const result=await runKanataP7NativeDeferredReply({...f.options,execute},true)
     assert.equal(result.state,stale?'failed':'complete');assert.equal(claimed,1);assert.equal(finished,stale?1:0)
     assert.equal(f.requests,stale?0:1)
+  }
+})
+
+test('deferred group native claim is consumed once; exact role prefix persists, final task completion or known failure',async()=>{
+  for(const mode of ['due','immediate','not-ready','second-stale','second-lost-commit']){
+    const log=[],saved=[],controller=new AbortController();let index=0,terminal=0
+    const complete=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid/v1/chat/completions',apiKey:'synthetic',model:'test'}),async()=>{
+      log.push('provider-'+index);return response('role '+index)
+    })
+    const execute=async(module,c)=>{
+      assert.equal(module,'chat')
+      if(c.type==='prepareDeferredGroupReply'||c.type==='prepareImmediateDeferredGroupReply'){
+        assert.equal(index,0);assert.equal(c.type,mode==='immediate'?'prepareImmediateDeferredGroupReply':'prepareDeferredGroupReply')
+        log.push('claim')
+        if(mode==='not-ready')return {...bound,sourceId:'s',status:'not-ready'}
+        return {...bound,sourceId:'s',ticket,speakerId:'actor0',index:0,count:2,messages:prompt}
+      }
+      if(c.type==='prepareGroupReply'){
+        assert.equal(index,1);log.push('prepare-1')
+        return {...bound,sourceId:'s',ticket,speakerId:'actor1',index:1,count:2,messages:prompt}
+      }
+      if(c.type==='recordGroupReplyAttempt'){
+        const attempt=JSON.parse(c.attemptJson);log.push(attempt.status+'-'+index)
+        return {...bound,attemptId:attempt.id,status:attempt.status}
+      }
+      if(c.type==='verifyGroupReplyDispatch'){
+        log.push('dispatch-'+index)
+        return {...bound,attemptId:c.attemptId,status:mode==='second-stale'&&index===1?'stale':'ready'}
+      }
+      if(c.type==='commitGroupReply'){
+        const id='group-'+index,speakerId='actor'+index,remaining=1-index
+        saved.push({role:'assistant',id,text:c.responseContent});log.push('commit-'+index)
+        if(mode==='second-lost-commit'&&index===1)throw Error('commit receipt lost')
+        index++
+        return {...bound,sourceId:'s',messageId:id,speakerId,remaining}
+      }
+      if(c.type==='finishDeferredGroupFailure'){
+        terminal++;log.push('settle');assert.equal(index,1)
+        return {...bound,sourceId:'s',status:'failed'}
+      }
+      if(c.type==='readConversation')return {...bound,messages:[...saved]}
+      throw Error('unrecognized command '+c.type)
+    }
+    const options={execute,complete,scope,signal:controller.signal,current:()=>true,beforeCommit:()=>{},onReceipt:()=>{}}
+    if(mode==='second-lost-commit'){
+      await assert.rejects(runKanataP7NativeDeferredGroupReply(options),/commit receipt lost/)
+      assert.equal(terminal,0);assert.equal(saved.length,2)
+    }else{
+      const result=await runKanataP7NativeDeferredGroupReply(options,mode==='immediate')
+      assert.equal(result.state,mode==='not-ready'?'not-ready':mode==='second-stale'?'failed':'complete')
+      assert.equal(saved.length,mode==='not-ready'?0:mode==='second-stale'?1:2)
+      assert.equal(terminal,mode==='second-stale'?1:0)
+      if(result.state==='complete')assert.equal(result.verified,true)
+    }
+    assert.equal(log.filter(x=>x==='claim').length,1)
+    assert.equal(log.filter(x=>x==='provider-1').length,mode==='due'||mode==='immediate'||mode==='second-lost-commit'?1:0)
   }
 })

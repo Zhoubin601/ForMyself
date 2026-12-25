@@ -5,7 +5,7 @@ import { App } from '@capacitor/app'
 import { createKanataP7NativeChatSession } from '../../application/kanataP7NativeChatSession.js'
 import { observeKanataP7NativeChatActivity } from '../../application/kanataP7NativeChatHost.js'
 import { createDetailedCompletion } from '../../platform/ai/completion.js'
-import { runKanataP7NativeFullReply, runKanataP7NativeGroupReply, runKanataP7NativeDeferredReply } from '../../application/kanataP7NativeFullReply.js'
+import { runKanataP7NativeFullReply, runKanataP7NativeGroupReply, runKanataP7NativeDeferredReply, runKanataP7NativeDeferredGroupReply } from '../../application/kanataP7NativeFullReply.js'
 import { runKanataP7NativeRoleReminder } from '../../application/kanataP7NativeRoleReminder.js'
 import { runKanataP7NativeWeightInsight, runKanataP7NativeAdditionalLifeInsight, runKanataP7NativeRecurringLifeInsight, runKanataP7NativeAggregateLifeInsight } from '../../application/kanataP7NativeWeightInsight.js'
 import { isRoleReminderModule,ROLE_REMINDER_TEMPLATES } from '../../services/kanataRoleReminderTemplates.js'
@@ -135,7 +135,7 @@ const scopedDeferred=computed(()=>{
   const value=deferredView.value
   return value?.worldId===world.value&&value?.conversationId===conversation.value?value:null
 })
-const canDefer=computed(()=>canSave.value&&conversationKind.value==='private'&&ready.value)
+const canDefer=computed(()=>canSave.value&&['private','group'].includes(conversationKind.value)&&ready.value)
 const deferredBlocksImmediate=computed(()=>scopedDeferred.value?.sourceId===latestUserSource.value
   &&['pending','running','failed','cancelled'].includes(scopedDeferred.value?.status))
 const canSave = computed(() => unlocked.value && !busy.value && !uncertain.value && !directoryUncertain.value
@@ -148,7 +148,7 @@ const latestUserSource = computed(() => {
 const canSyntheticReply = computed(() => unlocked.value && !busy.value && !uncertain.value && !directoryUncertain.value
   && conversationKind.value==='private' && !deferredBlocksImmediate.value && Boolean(world.value && conversation.value && latestUserSource.value))
 const canGroupReply = computed(() => ready.value && unlocked.value && !busy.value && !uncertain.value && !directoryUncertain.value
-  && conversationKind.value==='group' && Boolean(world.value && conversation.value && latestUserSource.value))
+  && conversationKind.value==='group' && !deferredBlocksImmediate.value && Boolean(world.value && conversation.value && latestUserSource.value))
 
 function clearData() {
   clearDeferred()
@@ -711,7 +711,7 @@ function chooseConversation(id) {
     if(!current())return
     conversationKind.value=capability.kind
     messages.value = [...page.messages].reverse()
-    if(capability.kind==='private')await refreshDeferred(current,worldId,id)
+    if(['private','group'].includes(capability.kind))await refreshDeferred(current,worldId,id)
     if(!current())return
     if (uncertain.value && uncertainScope?.worldId === worldId && uncertainScope?.conversationId === id) {
       if (uncertainMessageId && messages.value.some(row => row.id === uncertainMessageId)) {
@@ -796,7 +796,7 @@ function saveMessageRevision(deleted){
     if(!page.messages.some(row=>row.id===messageId&&row.text===shown))throw Error('P7_MESSAGE_READBACK_REQUIRED')
     messages.value=[...page.messages].reverse()
     clearMessageEdit();uncertain.value=false;uncertainScope=null;reviewed.value=false
-    if(conversationKind.value==='private')await refreshDeferred(current,worldId,conversationId)
+    if(['private','group'].includes(conversationKind.value))await refreshDeferred(current,worldId,conversationId)
     if(!current())return
     status.value=deleted?'记录已删除并读回。':'记录已修订并读回。'
   })
@@ -904,7 +904,7 @@ async function saveReplyTiming(){
   })
 }
 async function saveDeferred(configured=false){
-  if(!canDefer.value||!configured&&(!Number.isSafeInteger(deferredDelay.value)||deferredDelay.value<1000||deferredDelay.value>30000))return
+  if(!canDefer.value||configured&&conversationKind.value!=='private'||!configured&&(!Number.isSafeInteger(deferredDelay.value)||deferredDelay.value<1000||deferredDelay.value>30000))return
   const worldId=world.value,conversationId=conversation.value,text=draft.value.trim(),delayMs=deferredDelay.value
   let readySource=''
   uncertain.value=true;uncertainScope={worldId,conversationId};uncertainMessageId=null;reviewed.value=false
@@ -951,17 +951,28 @@ async function completeDeferred(task,immediate=false){
   await perform(async current=>{
     const controller=new AbortController();providerAbort=controller
     try{
-      const outcome=await runKanataP7NativeDeferredReply({execute:nativeSession.execute,complete:offlineCompletion,
+      const group=conversationKind.value==='group'
+      const outcome=await (group?runKanataP7NativeDeferredGroupReply:runKanataP7NativeDeferredReply)({execute:nativeSession.execute,complete:offlineCompletion,
         scope:{worldId,conversationId,sourceId},signal:controller.signal,current,
         beforeCommit:()=>{uncertain.value=true;uncertainScope={worldId,conversationId};uncertainMessageId=null;reviewed.value=false},
         onReceipt:()=>{}},immediate)
       if(!current())return
       if(outcome.state==='complete')messages.value=[...outcome.page.messages].reverse()
+      else if(outcome.state==='failed'&&group){
+        // Earlier speakers may already have durable exact read receipts.
+        // Re-read after a confirmed terminal failure, never replay the prefix.
+        const page=await nativeSession.execute('chat',{type:'readConversation',worldId,conversationId})
+        if(!current())return
+        messages.value=[...page.messages].reverse()
+      }
       await refreshDeferred(current,worldId,conversationId)
       if(!current())return
       if(outcome.state==='not-ready')return
       if(outcome.state==='failed'){
         if(scopedDeferred.value?.status!==(immediate?'cancelled':'failed')||scopedDeferred.value.sourceId!==sourceId)throw Error('P7_DEFERRED_READBACK_REQUIRED')
+        // Native terminal receipt proved no unresolved physical attempt, and
+        // the current conversation was reread for a partial group response.
+        if(group){uncertain.value=false;uncertainScope=null;uncertainMessageId=null;reviewed.value=false}
         status.value=immediate?'立即回复未完成；旧等待任务已取消，未自动重试。':'延迟回复已记录为失败，未自动重试。';return
       }
       if(!outcome.verified||scopedDeferred.value?.status!==(immediate?'cancelled':'succeeded')||scopedDeferred.value.sourceId!==sourceId){
@@ -1418,7 +1429,7 @@ onBeforeUnmount(() => {
         </div>
         <label>消息 <textarea v-model="draft" data-test="p7-native-draft" maxlength="4000" :disabled="busy || uncertain" /></label>
         <button data-test="p7-native-save" :disabled="!canSave" @click="save">保存消息</button>
-        <div v-if="conversationKind==='private' && ready" aria-label="离线延迟回复">
+        <div v-if="['private','group'].includes(conversationKind) && ready" aria-label="离线延迟回复">
           <div role="group" aria-label="等待时间">
             <button v-for="ms in [5000,10000,30000]" :key="ms" type="button" data-test="p7-native-deferred-delay"
               :data-id="String(ms)" :aria-pressed="deferredDelay===ms" :disabled="busy || uncertain"
@@ -1427,8 +1438,8 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <button data-test="p7-native-deferred-save" :disabled="!canDefer" @click="saveDeferred(false)">保存并等待离线回复（验收）</button>
-          <button data-test="p7-native-configured-send" :disabled="!canDefer" @click="saveDeferred(true)">按活动设置发送离线回复（验收）</button>
-          <button data-test="p7-native-reply-timing" :disabled="busy || uncertain || (directoryUncertain && !(timingUncertainScope?.worldId===world && timingUncertainScope?.conversationId===conversation))" @click="inspectReplyTiming">活动等待设置</button>
+          <button v-if="conversationKind==='private'" data-test="p7-native-configured-send" :disabled="!canDefer" @click="saveDeferred(true)">按活动设置发送离线回复（验收）</button>
+          <button v-if="conversationKind==='private'" data-test="p7-native-reply-timing" :disabled="busy || uncertain || (directoryUncertain && !(timingUncertainScope?.worldId===world && timingUncertainScope?.conversationId===conversation))" @click="inspectReplyTiming">活动等待设置</button>
           <div v-if="replyTiming" data-test="p7-native-reply-timing-editor" :data-revision="replyTiming.revision">
             <label><input v-model="timingEnabled" data-test="p7-native-reply-timing-enabled" type="checkbox" :disabled="busy" />根据角色活动等待</label>
             <label>活动等待毫秒 <input v-model.number="timingWait" data-test="p7-native-reply-timing-wait" type="number" min="1000" max="30000" step="1" :aria-invalid="!validTimingWait" :disabled="busy" /></label>

@@ -237,6 +237,7 @@ it.each(['REHEARSAL_REPEAT_RESTORED_READY','REHEARSAL_READY'])('group %s uses or
       case 'listWorlds':return {state:'OK',data:{entries:[{id:'w',title:'world'}]}}
       case 'listConversations':return {state:'OK',data:{worldId:'w',entries:[{id:'c',title:'chat'}]}}
       case 'inspectConversationKind':return {state:'OK',data:{...scope,kind:'group'}}
+      case 'inspectDeferredReply':return {state:'OK',data:{...scope,status:'none',sourceId:'',checkAt:0}}
       case 'readConversation':return {state:'OK',data:{...scope,messages:[...rows].reverse().concat(messages)}}
       case 'prepareGroupReply':
         seen.push('prepare'+index)
@@ -750,6 +751,7 @@ describe('native history revision across authenticated routes',()=>{
             if(command.type==='listWorlds')return ok({entries:[{id:'w',title:'world'}]})
             if(command.type==='listConversations')return ok({worldId:'w',entries:[{id:'c',title:'chat'}]})
             if(command.type==='inspectConversationKind')return ok({...scope,kind:'group'})
+            if(command.type==='inspectDeferredReply')return ok({...scope,status:'none',sourceId:'',checkAt:0})
             if(command.type==='readConversation')return ok({...scope,messages:[{id:'source',role:'user',text:deleted?redacted:content}]})
             if(command.type==='inspectMessageRevision')return ok({...scope,messageId:'source',revision,deleted,content:deleted?'':content})
             if(command.type==='reviseMessage'||command.type==='deleteMessage'){
@@ -850,17 +852,17 @@ describe('native group reply limits',()=>{
 })
 
 describe('signed native foreground deferred reply',()=>{
-  function deferredCommands({loseCommit=false,initial='none',configuredBusy=true,loseTiming=false}={}){
+  function deferredCommands({loseCommit=false,initial='none',configuredBusy=true,loseTiming=false,group=false,staleSecond=false}={}){
     const rows=initial==='running'?[{id:'interrupted',role:'user',text:'interrupted source'}]:[]
     let task=initial==='running'?{...scope,sourceId:'interrupted',status:'running',checkAt:Date.now()+1500}:{...scope,sourceId:'',status:'none',checkAt:0}
     let sourceCount=0,replyCount=0,pendingAttempt=null
-    let policy={...scope,revision:1,enabled:false,waitMs:5000},activityTask=false,immediateSource=null,immediateOverride=false
+    let policy={...scope,revision:1,enabled:false,waitMs:5000},activityTask=false,immediateSource=null,immediateOverride=false,groupIndex=0
     const ok=data=>({state:'OK',data})
     mocked.chat.execute.mockImplementation(async({command})=>{
       const type=command.type
       if(type==='listWorlds')return ok({entries:[{id:'w',title:'world'}]})
       if(type==='listConversations')return ok({worldId:'w',entries:[{id:'c',title:'chat'}]})
-      if(type==='inspectConversationKind')return ok({...scope,kind:'private'})
+      if(type==='inspectConversationKind')return ok({...scope,kind:group?'group':'private'})
       if(type==='readConversation')return ok({...scope,messages:[...rows]})
       if(type==='inspectDeferredReply'){
         if(task.status==='running'&&task.checkAt<=Date.now())task={...task,status:'failed',checkAt:0}
@@ -875,7 +877,7 @@ describe('signed native foreground deferred reply',()=>{
         return ok({...policy})
       }
       if(type==='sendDeferredMessage'||type==='sendConfiguredMessage'){
-        const sourceId='deferred-source-'+(++sourceCount);rows.unshift({id:sourceId,role:'user',text:command.text})
+        const sourceId='deferred-source-'+(++sourceCount);rows.unshift({id:sourceId,role:'user',text:command.text});groupIndex=0
         activityTask=type==='sendConfiguredMessage'&&policy.enabled&&configuredBusy
         if(type==='sendConfiguredMessage'&&!activityTask){
           immediateSource=sourceId;task={...scope,sourceId:'',status:'none',checkAt:0}
@@ -893,6 +895,23 @@ describe('signed native foreground deferred reply',()=>{
         if(task.status==='pending')task={...task,status:'cancelled',checkAt:0}
         return ok({...task})
       }
+      if(type==='prepareDeferredGroupReply'||type==='prepareImmediateDeferredGroupReply'){
+        expect(group).toBe(true);expect(groupIndex).toBe(0);expect(command.sourceId).toBe(task.sourceId)
+        if(task.status!=='pending'||type==='prepareDeferredGroupReply'&&task.checkAt>Date.now())return ok({...scope,sourceId:task.sourceId,status:'not-ready'})
+        immediateOverride=type==='prepareImmediateDeferredGroupReply'
+        task={...task,status:immediateOverride?'cancelled':'running',checkAt:immediateOverride?0:Date.now()+120000}
+        return ok({...scope,sourceId:task.sourceId,ticket,speakerId:'actor0',index:0,count:2,messages:[{role:'system',content:'context'},{role:'user',content:'group source'}]})
+      }
+      if(type==='prepareGroupReply'){
+        expect(groupIndex).toBe(1)
+        return ok({...scope,sourceId:task.sourceId,ticket,speakerId:'actor1',index:1,count:2,messages:[{role:'system',content:'context'},{role:'user',content:'group source'}]})
+      }
+      if(type==='finishDeferredGroupFailure'){
+        expect(groupIndex).toBe(1);expect(pendingAttempt).toBeNull()
+        task={...task,status:immediateOverride?'cancelled':'failed',checkAt:0}
+        immediateOverride=false
+        return ok({...scope,sourceId:task.sourceId,status:task.status})
+      }
       if(type==='prepareImmediateDeferredReply'){
         expect(command.sourceId).toBe(task.sourceId);expect(task.status).toBe('pending')
         task={...task,status:'cancelled',checkAt:0};immediateOverride=true
@@ -904,15 +923,22 @@ describe('signed native foreground deferred reply',()=>{
         task={...task,status:'running',checkAt:Date.now()+120000}
         return ok({...scope,sourceId:task.sourceId,ticket,messages:[{role:'system',content:'fixture context'},{role:'user',content:rows[0].text}]})
       }
-      if(type==='recordFullReplyAttempt'){
+      if(type==='recordFullReplyAttempt'||type==='recordGroupReplyAttempt'){
         const attempt=JSON.parse(command.attemptJson);expect(command.ticket).toBe(ticket)
         if(attempt.status==='pending'){expect(pendingAttempt).toBeNull();pendingAttempt=attempt.id}
         else{expect(pendingAttempt).toBe(attempt.id);pendingAttempt=null}
         return ok({...scope,attemptId:attempt.id,status:attempt.status})
       }
-      if(type==='verifyFullReplyDispatch'){
+      if(type==='verifyFullReplyDispatch'||type==='verifyGroupReplyDispatch'){
         expect(command.attemptId).toBe(pendingAttempt);expect(task.status).toBe(immediateSource?'none':immediateOverride?'cancelled':'running')
-        return ok({...scope,attemptId:command.attemptId,status:'ready'})
+        return ok({...scope,attemptId:command.attemptId,status:group&&staleSecond&&groupIndex===1?'stale':'ready'})
+      }
+      if(type==='commitGroupReply'){
+        expect(task.status).toBe(immediateOverride?'cancelled':'running');expect(pendingAttempt).toBeNull()
+        const speakerId='actor'+groupIndex,messageId='deferred-group-reply-'+(++replyCount),remaining=1-groupIndex
+        rows.unshift({id:messageId,role:'assistant',text:command.responseContent});groupIndex++
+        if(remaining===0){if(!immediateOverride)task={...task,status:'succeeded',checkAt:0};immediateOverride=false}
+        return ok({...scope,sourceId:task.sourceId,messageId,speakerId,remaining})
       }
       if(type==='commitFullReply'){
         expect(task.status).toBe(immediateSource?'none':immediateOverride?'cancelled':'running');expect(pendingAttempt).toBeNull();expect(command.ticket).toBe(ticket)
@@ -1058,6 +1084,38 @@ describe('signed native foreground deferred reply',()=>{
       expect(calls('sendDeferredMessage')).toHaveLength(1)
       expect(calls('prepareImmediateDeferredReply')).toHaveLength(1)
       await advance(30000);expect(calls('prepareDeferredFullReply')).toHaveLength(0);expect(calls('commitFullReply')).toHaveLength(1)
+    })
+  })
+
+  it('group fixed delay auto-runs exact two roles only when due and completes after the final one',async()=>{
+    await withClock({group:true},async(view,state)=>{
+      await sendWithDelay(view,'group waiting')
+      expect(view.get(button('group-full-reply')).attributes('disabled')).toBeDefined()
+      expect(view.find(button('configured-send')).exists()).toBe(false)
+      await advance(4900);expect(calls('prepareDeferredGroupReply')).toHaveLength(0)
+      await advance(200);expect(state.replyCount).toBe(2)
+      expect(view.get(button('deferred-state')).attributes('data-state')).toBe('succeeded')
+      expect(calls('prepareDeferredGroupReply')).toHaveLength(1);expect(calls('prepareGroupReply')).toHaveLength(1)
+      expect(calls('commitGroupReply')).toHaveLength(2)
+      await advance(30000);expect(state.replyCount).toBe(2)
+    })
+  })
+  it('group reply now cancels original waiting task, executes exact prefix, and never resends',async()=>{
+    await withClock({group:true},async(view,state)=>{
+      await sendWithDelay(view,'group immediate')
+      await view.get(button('deferred-now')).trigger('click');await flushPromises();await advance(100)
+      expect(state.replyCount).toBe(2);expect(state.task.status).toBe('cancelled')
+      expect(calls('prepareImmediateDeferredGroupReply')).toHaveLength(1);expect(calls('sendDeferredMessage')).toHaveLength(1)
+      await advance(30000);expect(calls('prepareDeferredGroupReply')).toHaveLength(0)
+    })
+  })
+  it('known second-role rejection retains the first group reply and fails task without replay',async()=>{
+    await withClock({group:true,staleSecond:true},async(view,state)=>{
+      await sendWithDelay(view,'group stale prefix');await advance(5200)
+      expect(state.replyCount).toBe(1);expect(state.task.status).toBe('failed')
+      expect(calls('commitGroupReply')).toHaveLength(1);expect(calls('finishDeferredGroupFailure')).toHaveLength(1)
+      expect(view.get(button('messages')).text()).toContain('完整上下文离线模型回复')
+      await advance(30000);expect(state.replyCount).toBe(1)
     })
   })
 
