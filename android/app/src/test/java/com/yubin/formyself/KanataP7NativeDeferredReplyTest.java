@@ -52,9 +52,30 @@ public class KanataP7NativeDeferredReplyTest {
         var claim=KanataP7NativeDeferredReply.claim(tx,LIVE,task,1000);assertNotNull(claim);
         assertEquals(1L,claim.attempt());assertEquals(121000L,claim.leaseUntil());assertEquals(1,tx.writes);
         assertNull(KanataP7NativeDeferredReply.claim(tx,LIVE,task,1001));assertEquals(1,tx.writes);
-        assertThrows(IllegalStateException.class,()->KanataP7NativeDeferredReply.finish(tx,LIVE,claim,true,"r"));assertEquals("running",tx.taskState);
-        tx.hasReply=true;KanataP7NativeDeferredReply.finish(tx,LIVE,claim,true,"r");assertEquals("succeeded",tx.taskState);
-        assertThrows(IllegalStateException.class,()->KanataP7NativeDeferredReply.finish(tx,LIVE,claim,true,"r"));assertEquals(2,tx.writes);
+        assertThrows(IllegalStateException.class,()->KanataP7NativeDeferredReply.finish(tx,LIVE,claim,true,"r",1002));assertEquals("running",tx.taskState);
+        tx.hasReply=true;KanataP7NativeDeferredReply.finish(tx,LIVE,claim,true,"r",1002);assertEquals("succeeded",tx.taskState);
+        assertThrows(IllegalStateException.class,()->KanataP7NativeDeferredReply.finish(tx,LIVE,claim,true,"r",1002));assertEquals(2,tx.writes);
+    }
+    @Test public void exactRunningClaimCannotAuthorizeForeignOrExpiredDispatch()throws Exception{
+        var tx=new Tx();var task=KanataP7NativeDeferredReply.pending(tx,LIVE,"w","c");
+        var claim=KanataP7NativeDeferredReply.claim(tx,LIVE,task,1000);
+        KanataP7NativeDeferredReply.requireRunning(tx,LIVE,claim,"w","c","s",1,1001);
+        assertThrows(IllegalStateException.class,()->KanataP7NativeDeferredReply.requireRunning(tx,LIVE,claim,"w","other","s",1,1001));
+        assertThrows(IllegalStateException.class,()->KanataP7NativeDeferredReply.requireRunning(tx,LIVE,claim,"w","c","s",2,1001));
+        assertThrows(IllegalStateException.class,()->KanataP7NativeDeferredReply.requireRunning(tx,LIVE,claim,"w","c","s",1,121000));
+        tx.attempt++;
+        assertThrows(IllegalStateException.class,()->KanataP7NativeDeferredReply.requireRunning(tx,LIVE,claim,"w","c","s",1,1001));
+        assertEquals("running",tx.taskState);assertEquals(1,tx.writes);
+    }
+    @Test public void boundedObservationNeverReturnsClaimOrLeaseAuthority()throws Exception{
+        var tx=new Tx();var task=KanataP7NativeDeferredReply.pending(tx,LIVE,"w","c");
+        var view=KanataP7NativeDeferredReply.inspect(tx,LIVE,"w","c");
+        assertEquals(Map.of("worldId","w","conversationId","c","sourceId","s","status","pending","checkAt",1000L),view.wire());
+        var claim=KanataP7NativeDeferredReply.claim(tx,LIVE,task,1000);
+        assertEquals("running",KanataP7NativeDeferredReply.inspect(tx,LIVE,"w","c").status());
+        KanataP7NativeDeferredReply.finish(tx,LIVE,claim,false,null);
+        var end=KanataP7NativeDeferredReply.inspect(tx,LIVE,"w","c");
+        assertEquals("failed",end.status());assertEquals(0L,end.checkAt());
     }
     @Test public void staleAndExpiredOrCancelledNeverClaim()throws Exception{
         for(String mode:new String[]{"stale","expired","cancel"}){

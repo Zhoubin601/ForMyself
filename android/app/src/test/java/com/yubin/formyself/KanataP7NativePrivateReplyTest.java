@@ -18,6 +18,8 @@ public final class KanataP7NativePrivateReplyTest {
         long conversationRevision=1, speakerRevision=1;
         String source="source", name="character";
         boolean life, archived, extra, wrote;
+        String deferredState;
+        long deferredDue,deferredLease,deferredAttempt;
         Map<String,Object> reply;
         @Override public Map<String,Object> one(KanataP7NativeTurnWrite.Statement statement, Object... args) {
             return switch(statement) {
@@ -34,6 +36,11 @@ public final class KanataP7NativePrivateReplyTest {
                 case LIFE_SOURCE -> life ? row("grant_id","grant") : null;
                 case MESSAGE_DETAIL -> row("part",extra ? "{\"extra\":true}" : "{}");
                 case PENDING, IDENTITY -> null;
+                case PRIOR -> deferredState==null?null:row("id","task","state",deferredState);
+                case DEFERRED_HEADER -> deferredState==null?null:row("id","task","world_id","w","conversation_id","c","kind","reply",
+                        "idempotency_key","deferred-reply-v1:source:1","source_revision",1L,"not_before",deferredDue,
+                        "has_reply",1L,"source_count",1L,"state",deferredState,"lease_until",deferredLease,"attempt",deferredAttempt);
+                case DEFERRED_LINK -> row("id","source","revision",1L);
                 case COMPLETED -> reply == null ? null : row("id",reply.get("id"),"revision",1L,"sender_id","s");
                 case SPEAKER -> row("id","s","name",name);
                 case SPEAKER_HISTORY -> archived ? null : row("id",source,"revision",1L);
@@ -42,6 +49,10 @@ public final class KanataP7NativePrivateReplyTest {
             };
         }
         @Override public int execute(KanataP7NativeTurnWrite.Statement statement,Object... args) {
+            if(statement==KanataP7NativeTurnWrite.Statement.DEFERRED_FINISH){
+                assertTrue(wrote);assertEquals("running",deferredState);assertEquals("succeeded",args[0]);
+                deferredState="succeeded";deferredLease=0;return 1;
+            }
             assertEquals(KanataP7NativeTurnWrite.Statement.INSERT,statement);
             assertFalse(wrote);
             wrote=true;
@@ -81,6 +92,29 @@ public final class KanataP7NativePrivateReplyTest {
             assertThrows(IllegalArgumentException.class,()->KanataP7NativePrivateReply.commit(store,()->{},plan));
             assertFalse(store.wrote);
         }
+    }
+
+    @Test public void normalReplyCannotBypassDeferredTaskEvenAfterClaimOrCancellation() {
+        for(String state:new String[]{"pending","running","cancelled","failed","succeeded"}){
+            var store=new Store();store.deferredState=state;
+            assertThrows(IllegalArgumentException.class,()->KanataP7NativePrivateReply.prepare(store,()->{},"w","c","source"));
+            assertFalse(store.wrote);
+        }
+    }
+
+    @Test public void exactOwnedDeferredClaimCompletesReplyAndTaskInSameTransactionDecision()throws Exception{
+        var store=new Store();long now=System.currentTimeMillis();
+        store.deferredState="running";store.deferredDue=now-100;store.deferredLease=now+60000;store.deferredAttempt=1;
+        var pending=new KanataP7NativeDeferredReply.Pending("w","c","task","source",1,store.deferredDue,now+120000);
+        var claim=new KanataP7NativeDeferredReply.Claim(pending,store.deferredLease,1);
+        var plan=KanataP7NativePrivateReply.prepare(store,()->{},"w","c","source",claim);assertEquals(claim,plan.deferredClaim());
+        assertThrows(IllegalArgumentException.class,()->KanataP7NativePrivateReply.prepare(store,()->{},"w","c","source"));
+        store.deferredAttempt=2;
+        assertThrows(IllegalStateException.class,()->KanataP7NativePrivateReply.commit(store,()->{},plan));assertFalse(store.wrote);
+        store.deferredAttempt=1;
+        var receipt=KanataP7NativePrivateReply.commit(store,()->{},plan);assertTrue(store.wrote);
+        assertEquals("succeeded",store.deferredState);assertEquals(0L,store.deferredLease);
+        assertEquals(receipt.messageId(),store.reply.get("id"));
     }
 
     @Test public void noArchiveOrUnverifiedProvenanceIsAccepted() {

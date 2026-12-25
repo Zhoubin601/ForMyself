@@ -5,7 +5,7 @@ import { App } from '@capacitor/app'
 import { createKanataP7NativeChatSession } from '../../application/kanataP7NativeChatSession.js'
 import { observeKanataP7NativeChatActivity } from '../../application/kanataP7NativeChatHost.js'
 import { createDetailedCompletion } from '../../platform/ai/completion.js'
-import { runKanataP7NativeFullReply, runKanataP7NativeGroupReply } from '../../application/kanataP7NativeFullReply.js'
+import { runKanataP7NativeFullReply, runKanataP7NativeGroupReply, runKanataP7NativeDeferredReply } from '../../application/kanataP7NativeFullReply.js'
 import { runKanataP7NativeRoleReminder } from '../../application/kanataP7NativeRoleReminder.js'
 import { runKanataP7NativeWeightInsight, runKanataP7NativeAdditionalLifeInsight, runKanataP7NativeRecurringLifeInsight, runKanataP7NativeAggregateLifeInsight } from '../../application/kanataP7NativeWeightInsight.js'
 import { isRoleReminderModule,ROLE_REMINDER_TEMPLATES } from '../../services/kanataRoleReminderTemplates.js'
@@ -121,6 +121,18 @@ let epoch = 0
 let disposed = false
 let stopActivity
 let providerAbort
+const deferredView=shallowRef(null)
+const deferredDelay=ref(5000)
+let deferredTimer
+function clearDeferredTimer(){if(deferredTimer!==undefined)clearTimeout(deferredTimer);deferredTimer=undefined}
+function clearDeferred(){clearDeferredTimer();deferredView.value=null}
+const scopedDeferred=computed(()=>{
+  const value=deferredView.value
+  return value?.worldId===world.value&&value?.conversationId===conversation.value?value:null
+})
+const canDefer=computed(()=>canSave.value&&conversationKind.value==='private'&&ready.value)
+const deferredBlocksImmediate=computed(()=>scopedDeferred.value?.sourceId===latestUserSource.value
+  &&['pending','running','failed','cancelled'].includes(scopedDeferred.value?.status))
 const canSave = computed(() => unlocked.value && !busy.value && !uncertain.value && !directoryUncertain.value
   && Boolean(world.value && conversation.value && draft.value.trim()) && draft.value.length <= 4000)
 
@@ -129,11 +141,12 @@ const latestUserSource = computed(() => {
   return latest && latest.role === 'user' && !latest.truncated ? latest.id : ''
 })
 const canSyntheticReply = computed(() => unlocked.value && !busy.value && !uncertain.value && !directoryUncertain.value
-  && conversationKind.value==='private' && Boolean(world.value && conversation.value && latestUserSource.value))
+  && conversationKind.value==='private' && !deferredBlocksImmediate.value && Boolean(world.value && conversation.value && latestUserSource.value))
 const canGroupReply = computed(() => ready.value && unlocked.value && !busy.value && !uncertain.value && !directoryUncertain.value
   && conversationKind.value==='group' && Boolean(world.value && conversation.value && latestUserSource.value))
 
 function clearData() {
+  clearDeferred()
   providerAbort?.abort()
   providerAbort = undefined
   epoch++
@@ -406,7 +419,7 @@ async function perform(work) {
   try { await work(current) }
   catch {
     if (current()) { lock(); status.value = '会话已失效，请重新认证，不会转用旧存储。' }
-  } finally { if (current()) busy.value = false }
+  } finally { if (current()) {busy.value = false;armDeferredTimer()} }
 }
 
 async function inspectUsageTotals(){
@@ -495,7 +508,7 @@ async function createWorld(title){
     if(worlds.value.some(row=>row.id===receipt.worldId))throw Error('P7_NEW_WORLD_ID_REUSED')
     worlds.value=[...worlds.value,{id:receipt.worldId,title:receipt.title}]
     world.value=receipt.worldId
-    conversation.value='';conversationKind.value='';conversations.value=[];conversationCursor.value=null
+    clearDeferred();conversation.value='';conversationKind.value='';conversations.value=[];conversationCursor.value=null
     messages.value=[];draft.value='';reviewed.value=false
     directoryUncertain.value=false;clearTitleEdit()
     status.value='空白世界已创建。'
@@ -575,7 +588,7 @@ function attachSelectedCard(){
     if(!current())return
     if(page.messages.length!==0||page.hasMore)throw Error('P7_NEW_PRIVATE_CHAT_NOT_EMPTY')
     conversations.value=[...conversations.value,{id:receipt.conversationId,title:receipt.title}]
-    conversation.value=receipt.conversationId;conversationKind.value='private';messages.value=[];draft.value='';reviewed.value=false
+    clearDeferred();conversation.value=receipt.conversationId;conversationKind.value='private';messages.value=[];draft.value='';reviewed.value=false
     directoryUncertain.value=false;clearCardPicker()
     status.value='角色已加入当前世界，独立私聊已创建。'
   })
@@ -622,7 +635,7 @@ function createSelectedGroup(){
     if(!current())return
     if(kind.kind!=='group')throw Error('P7_GROUP_KIND_MISMATCH')
     conversations.value=[...conversations.value,{id:receipt.conversationId,title:receipt.title}]
-    conversation.value=receipt.conversationId;conversationKind.value='group';messages.value=[];draft.value='';reviewed.value=false
+    clearDeferred();conversation.value=receipt.conversationId;conversationKind.value='group';messages.value=[];draft.value='';reviewed.value=false
     directoryUncertain.value=false;clearGroupPicker()
     status.value='群聊已创建，可以保存消息。'
   })
@@ -646,6 +659,7 @@ function chooseWorld(id) {
     clearGroupLimits()
     clearCardPicker()
     clearGroupPicker()
+    clearDeferred()
     world.value = id
     conversation.value = ''
     conversationKind.value = ''
@@ -680,6 +694,7 @@ function chooseConversation(id) {
   clearGroupPicker()
   const worldId = world.value
   return perform(async current => {
+    clearDeferred()
     conversation.value = id
     conversationKind.value = ''
     reviewed.value = false
@@ -691,6 +706,8 @@ function chooseConversation(id) {
     if(!current())return
     conversationKind.value=capability.kind
     messages.value = [...page.messages].reverse()
+    if(capability.kind==='private')await refreshDeferred(current,worldId,id)
+    if(!current())return
     if (uncertain.value && uncertainScope?.worldId === worldId && uncertainScope?.conversationId === id) {
       if (uncertainMessageId && messages.value.some(row => row.id === uncertainMessageId)) {
         uncertain.value = false
@@ -774,6 +791,8 @@ function saveMessageRevision(deleted){
     if(!page.messages.some(row=>row.id===messageId&&row.text===shown))throw Error('P7_MESSAGE_READBACK_REQUIRED')
     messages.value=[...page.messages].reverse()
     clearMessageEdit();uncertain.value=false;uncertainScope=null;reviewed.value=false
+    if(conversationKind.value==='private')await refreshDeferred(current,worldId,conversationId)
+    if(!current())return
     status.value=deleted?'记录已删除并读回。':'记录已修订并读回。'
   })
 }
@@ -787,6 +806,7 @@ function acknowledgeReview() {
   reviewed.value = false
   draft.value = ''
   status.value = '已确认核对记录；不会重发上一条消息。'
+  armDeferredTimer()
 }
 
 async function save() {
@@ -813,7 +833,94 @@ async function save() {
     uncertainScope = null
     uncertainMessageId = null
     reviewed.value = false
+    clearDeferred()
     status.value = '消息已保存并读回。本专项不生成 AI 回复。'
+  })
+}
+
+// Explicit fixed-delay signed rehearsal. The native SQLite worker owns all
+// IDs, time, due checks, attempt/lease, and exact scope; WebView timers only
+// ask it to check a task and never carry an authorization token.
+async function refreshDeferred(current,worldId,conversationId){
+  const observed=await nativeSession.execute('chat',{type:'inspectDeferredReply',worldId,conversationId})
+  if(current()&&world.value===worldId&&conversation.value===conversationId)deferredView.value=observed
+}
+function armDeferredTimer(){
+  clearDeferredTimer()
+  const task=scopedDeferred.value
+  if(!task||!foreground.value||!unlocked.value||disposed||busy.value||uncertain.value||directoryUncertain.value
+      ||!['pending','running'].includes(task.status)
+      ||task.status==='pending'&&task.sourceId!==latestUserSource.value)return
+  const delay=Math.max(100,Math.min(30000,task.checkAt-Date.now()+30))
+  deferredTimer=setTimeout(()=>{
+    deferredTimer=undefined
+    if(disposed||!foreground.value||!unlocked.value||busy.value||uncertain.value||directoryUncertain.value||scopedDeferred.value!==task)return
+    if(Date.now()<task.checkAt){armDeferredTimer();return}
+    if(task.status==='pending')void completeDeferred(task)
+    else void perform(current=>refreshDeferred(current,task.worldId,task.conversationId))
+  },delay)
+}
+async function saveDeferred(){
+  if(!canDefer.value||!Number.isSafeInteger(deferredDelay.value)||deferredDelay.value<1000||deferredDelay.value>30000)return
+  const worldId=world.value,conversationId=conversation.value,text=draft.value.trim(),delayMs=deferredDelay.value
+  uncertain.value=true;uncertainScope={worldId,conversationId};uncertainMessageId=null;reviewed.value=false
+  await perform(async current=>{
+    const receipt=await nativeSession.execute('chat',{type:'sendDeferredMessage',worldId,conversationId,text,delayMs})
+    if(!current())return
+    uncertainMessageId=receipt.messageId
+    const page=await nativeSession.execute('chat',{type:'readConversation',worldId,conversationId})
+    if(!current())return
+    messages.value=[...page.messages].reverse()
+    await refreshDeferred(current,worldId,conversationId)
+    if(!current())return
+    if(!messages.value.some(row=>row.id===receipt.messageId&&row.role==='user')||scopedDeferred.value?.sourceId!==receipt.messageId
+        ||scopedDeferred.value.status!=='pending'||scopedDeferred.value.checkAt!==receipt.checkAt){
+      status.value='等待任务保存结果未确认，请核对，不要重复发送。';return
+    }
+    draft.value='';uncertain.value=false;uncertainScope=null;uncertainMessageId=null;reviewed.value=false
+    status.value='消息和等待任务已保存；仅当前台认证会话可用时执行离线回复。'
+  })
+}
+async function cancelDeferred(){
+  const task=scopedDeferred.value
+  if(!task||task.status!=='pending'||busy.value||uncertain.value||directoryUncertain.value)return
+  const {worldId,conversationId,sourceId}=task
+  uncertain.value=true;uncertainScope={worldId,conversationId};uncertainMessageId=null;reviewed.value=false
+  await perform(async current=>{
+    const checked=await nativeSession.execute('chat',{type:'cancelDeferredReply',worldId,conversationId,sourceId})
+    if(!current())return
+    deferredView.value=checked
+    if(checked.status==='pending'&&checked.sourceId===sourceId){status.value='未确认取消，请核对。';return}
+    uncertain.value=false;uncertainScope=null;reviewed.value=false
+    status.value='已核对：原等待任务不再待执行。'
+  })
+}
+async function completeDeferred(task){
+  if(task!==scopedDeferred.value||task.status!=='pending'||task.sourceId!==latestUserSource.value||!foreground.value||!unlocked.value||busy.value
+      ||uncertain.value||directoryUncertain.value)return
+  const {worldId,conversationId,sourceId}=task
+  await perform(async current=>{
+    const controller=new AbortController();providerAbort=controller
+    try{
+      const outcome=await runKanataP7NativeDeferredReply({execute:nativeSession.execute,complete:offlineCompletion,
+        scope:{worldId,conversationId,sourceId},signal:controller.signal,current,
+        beforeCommit:()=>{uncertain.value=true;uncertainScope={worldId,conversationId};uncertainMessageId=null;reviewed.value=false},
+        onReceipt:()=>{}})
+      if(!current())return
+      if(outcome.state==='complete')messages.value=[...outcome.page.messages].reverse()
+      await refreshDeferred(current,worldId,conversationId)
+      if(!current())return
+      if(outcome.state==='not-ready')return
+      if(outcome.state==='failed'){
+        if(scopedDeferred.value?.status!=='failed'||scopedDeferred.value.sourceId!==sourceId)throw Error('P7_DEFERRED_READBACK_REQUIRED')
+        status.value='延迟回复已记录为失败，未自动重试。';return
+      }
+      if(!outcome.verified||scopedDeferred.value?.status!=='succeeded'||scopedDeferred.value.sourceId!==sourceId){
+        status.value='延迟回复结果未确认，请核对记录。';return
+      }
+      uncertain.value=false;uncertainScope=null;uncertainMessageId=null;reviewed.value=false
+      status.value='延迟离线回复、用量和任务终态已保存并读回。'
+    }finally{if(providerAbort===controller)providerAbort=undefined;controller.abort()}
   })
 }
 
@@ -1262,6 +1369,14 @@ onBeforeUnmount(() => {
         </div>
         <label>消息 <textarea v-model="draft" data-test="p7-native-draft" maxlength="4000" :disabled="busy || uncertain" /></label>
         <button data-test="p7-native-save" :disabled="!canSave" @click="save">保存消息</button>
+        <div v-if="conversationKind==='private' && ready" aria-label="离线延迟回复">
+          <label>等待时间 <select v-model.number="deferredDelay" data-test="p7-native-deferred-delay" :disabled="busy || uncertain"><option :value="5000">5 秒</option><option :value="10000">10 秒</option><option :value="30000">30 秒</option></select></label>
+          <button data-test="p7-native-deferred-save" :disabled="!canDefer" @click="saveDeferred">保存并等待离线回复（验收）</button>
+          <p v-if="scopedDeferred && scopedDeferred.status!=='none'" data-test="p7-native-deferred-state" :data-state="scopedDeferred.status">
+            {{ {pending:'已保存，正在等待',running:'已有执行记录；不会重复调用',succeeded:'回复任务已完成',failed:'回复任务未完成；不会自动重试',cancelled:'等待任务已取消'}[scopedDeferred.status] }}
+          </p>
+          <button v-if="scopedDeferred?.status==='pending'" data-test="p7-native-deferred-cancel" :disabled="busy || uncertain || directoryUncertain" @click="cancelDeferred">取消等待回复</button>
+        </div>
         <p v-if="conversationKind==='group'" data-test="p7-native-group-reply-note">群聊多角色回复仅原生会话离线验收可用。</p>
         <button v-if="conversationKind==='private'" data-test="p7-native-synthetic-reply" :disabled="!canSyntheticReply" @click="syntheticReply">单角色合成回复（验收）</button>
         <button v-if="conversationKind==='private'" data-test="p7-native-full-reply" :disabled="!canSyntheticReply" @click="fullReply(false)">完整上下文离线回复（验收）</button>

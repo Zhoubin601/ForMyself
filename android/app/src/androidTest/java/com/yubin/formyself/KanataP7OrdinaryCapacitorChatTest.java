@@ -1759,6 +1759,118 @@ public final class KanataP7OrdinaryCapacitorChatTest {
     }
 
 
+    /** Actual mounted Vue + ordinary native Auth/worker. A cancelled task and
+     * a pending 30-second task survive force-stop. After a fresh independent
+     * authenticated process, only the due pending task may call the injected
+     * offline transport and its reply+terminal task persist atomically. */
+    @Test public void ordinaryNativeDeferredUiAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        String phase=args.getString("p7DeferredUiPhase");
+        assertTrue(java.util.Set.of("seed","resume","read").contains(phase));
+        String world=args.getString("p7DeferredUiWorld"),conversation=args.getString("p7DeferredUiConversation");
+        assertTrue(world.matches("[0-9a-f-]{36}")&&conversation.matches("[0-9a-f-]{36}"));
+        var root=KanataDurableTxControl.defaultControlRoot(context);var head=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",head.reasonCode);
+        var file=KanataDurableTxControl.generationDbFile(root,head.headRecord.activeGenerationId);
+        String before=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7DeferredUiBeforeDb"),before);
+        String master="Synthetic-P7-ordinary-stage-4681";
+        String cancelText="界面取消等待任务",sourceText="界面冷启动继续等待任务",replyText=FULL_UI_RESPONSE;
+        String cancelled,argsSource,reply;
+        String cancelRows=uiRowsWith(cancelText),sourceRows=uiRowsWith(sourceText),replyRows=uiRowsWith(replyText);
+        String statusEl=control("p7-native-deferred-state");
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            ready(ui);clickControl(ui,"p7-native-chat-unlock");enterDialog(master);
+            choose(ui,"p7-native-world",world);choose(ui,"p7-native-conversation",conversation);
+            if("seed".equals(phase)){
+                String selector=control("p7-native-deferred-delay");
+                waitDom(ui,selector+"&&!"+selector+".disabled");
+                eval(ui,"(function(){let e="+selector+";e.value='30';for(let o of e.options)if(o.textContent.includes('30 秒'))e.value=o.value;e.dispatchEvent(new Event('change',{bubbles:true}));})()");
+                assertEquals("true",eval(ui,selector+".selectedOptions[0].textContent.includes('30 秒')"));
+                eval(ui,"(function(){let e="+control("p7-native-draft")+";e.value="+JSONObject.quote(cancelText)+";e.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                clickControl(ui,"p7-native-deferred-save");
+                waitDom(ui,cancelRows+".length===1&&"+statusEl+"?.dataset.state==='pending'");
+                cancelled=uiRowId(ui,cancelRows+"[0]");clickControl(ui,"p7-native-deferred-cancel");
+                waitDom(ui,statusEl+"?.dataset.state==='cancelled'");
+                assertEquals("0",eval(ui,replyRows+".length"));
+                eval(ui,"(function(){let e="+control("p7-native-draft")+";e.value="+JSONObject.quote(sourceText)+";e.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                clickControl(ui,"p7-native-deferred-save");
+                waitDom(ui,sourceRows+".length===1&&"+statusEl+"?.dataset.state==='pending'");
+                argsSource=uiRowId(ui,sourceRows+"[0]");reply="none";
+                assertEquals("0",eval(ui,replyRows+".length"));
+                assertEquals("true",eval(ui,control("p7-native-full-reply")+".disabled"));
+                // Explicitly revoke before closing the Activity; the shell
+                // independently force-stops before starting resume phase.
+                clickControl(ui,"p7-native-chat-lock");
+            }else{
+                cancelled=args.getString("p7DeferredUiCancelled");argsSource=args.getString("p7DeferredUiSource");
+                waitDom(ui,sourceRows+".length===1&&"+cancelRows+".length===1");
+                assertEquals(cancelled,uiRowId(ui,cancelRows+"[0]"));assertEquals(argsSource,uiRowId(ui,sourceRows+"[0]"));
+                // No click to generate reply; await the real foreground
+                // timer/native due claim and exact UI terminal state.
+                long deadline=android.os.SystemClock.elapsedRealtime()+150000L;
+                while(android.os.SystemClock.elapsedRealtime()<deadline){
+                    if("true".equals(eval(ui,"Boolean("+replyRows+".length===1&&"+statusEl+"?.dataset.state==='succeeded'&&"+control("p7-native-chat-rehearsal")+".getAttribute('aria-busy')==='false')")))break;
+                    if("true".equals(eval(ui,"Boolean("+control("p7-native-chat-unlock")+")")))throw new AssertionError("P7_DEFERRED_UI_REVOKED");
+                    Thread.sleep(150);
+                }
+                assertEquals("1",eval(ui,replyRows+".length"));assertEquals("true",eval(ui,statusEl+"?.dataset.state==='succeeded'"));
+                reply=uiRowId(ui,replyRows+"[0]");
+                if("read".equals(phase))assertEquals(args.getString("p7DeferredUiReply"),reply);
+                assertTrue(reply.matches("message-batch-[0-9a-f-]{36}-0"));
+            }
+        }
+        assertTrue(cancelled.matches("[0-9a-f-]{36}")&&argsSource.matches("[0-9a-f-]{36}"));
+        assertNotEquals(cancelled,argsSource);
+        final String cancelId=cancelled,sourceId=argsSource,replyId=reply;
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] pwd=master.toCharArray();
+        String digest;
+        try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,pwd,se,we,()->true)){
+            assertNotNull(session);
+            digest=(String)session.backup((db,guard)->{
+                var proof=new org.json.JSONArray();
+                for(int i=0;i<2;i++){
+                    String id=i==0?cancelId:sourceId,text=i==0?cancelText:sourceText,turn;
+                    boolean answered=i==1&&!"seed".equals(phase);
+                    try(var row=db.rawQuery("SELECT turn_id,revision FROM messages WHERE world_id=? AND conversation_id=? AND id=? AND role='user' AND content=?",new Object[]{world,conversation,id,text})){
+                        assertTrue(row.moveToFirst());turn=row.getString(0);assertEquals(1L,row.getLong(1));assertFalse(row.moveToNext());
+                    }
+                    try(var row=db.rawQuery("SELECT id,state,attempt,lease_until,not_before,deferred_expires_at,deferred_revision FROM background_tasks WHERE world_id=? AND conversation_id=? AND kind='reply' AND deferred_message_id=?",new Object[]{world,conversation,id})){
+                        assertTrue(row.moveToFirst());assertEquals(i==0?"cancelled":answered?"succeeded":"pending",row.getString(1));
+                        assertEquals(answered?1L:0L,row.getLong(2));assertEquals(0L,row.getLong(3));assertTrue(row.getLong(5)>row.getLong(4));assertEquals(1L,row.getLong(6));
+                        var part=new org.json.JSONArray();for(int c=0;c<row.getColumnCount();c++)part.put(row.getString(c));proof.put(part);assertFalse(row.moveToNext());
+                    }
+                    try(var row=db.rawQuery("SELECT id,content,turn_id,reply_to_revision FROM messages WHERE world_id=? AND conversation_id=? AND role='assistant' AND reply_to_message_id=?",new Object[]{world,conversation,id})){
+                        if(answered){assertTrue(row.moveToFirst());assertEquals(replyId,row.getString(0));assertEquals(replyText,row.getString(1));assertEquals(turn,row.getString(2));assertEquals(1L,row.getLong(3));proof.put(replyId);assertFalse(row.moveToNext());}
+                        else assertFalse(row.moveToFirst());
+                    }
+                    try(var row=db.rawQuery("SELECT id,status,model,prompt_tokens,completion_tokens,official_provider FROM usage_events WHERE world_id=? AND conversation_id=? AND turn_id=?",new Object[]{world,conversation,turn})){
+                        if(answered){assertTrue(row.moveToFirst());assertEquals("succeeded",row.getString(1));assertEquals("p7-offline-rehearsal",row.getString(2));
+                            assertEquals(12L,row.getLong(3));assertEquals(4L,row.getLong(4));assertEquals(0L,row.getLong(5));proof.put(row.getString(0));assertFalse(row.moveToNext());}
+                        else assertFalse(row.moveToFirst());
+                    }
+                    guard.check();
+                }
+                return KanataDurableTxControl.sha256Hex(proof.toString().getBytes(StandardCharsets.UTF_8));
+            });
+        }finally{java.util.Arrays.fill(pwd,'\0');}
+        String after=KanataDurableTxControl.sha256FileHex(file);
+        if("read".equals(phase)){assertEquals(before,after);assertEquals(args.getString("p7DeferredUiDigest"),digest);}
+        else assertNotEquals(before,after);
+        assertEquals(head.headRecord.recordDigest,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var marker=new android.os.Bundle();marker.putString("ordinaryDeferredUiPid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryDeferredUiPhase",phase);marker.putString("ordinaryDeferredUiDb",after);marker.putString("ordinaryDeferredUiCancelled",cancelled);
+        marker.putString("ordinaryDeferredUiSource",argsSource);marker.putString("ordinaryDeferredUiReply",reply);marker.putString("ordinaryDeferredUiDigest",digest);
+        marker.putString("ordinaryDeferredUiExact","true");instr.sendStatus(0,marker);
+    }
+
     @Test public void ordinaryNativeMessageRevisionCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();

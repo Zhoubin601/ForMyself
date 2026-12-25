@@ -9,7 +9,7 @@ import java.util.Map;
  * This class does not register an entry point or execute SQL.
  */
 final class KanataP7NativeChatCommand {
-    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, VERIFY_FULL_REPLY_DISPATCH, COMMIT_FULL_REPLY, PREPARE_GROUP_REPLY, RECORD_GROUP_REPLY_ATTEMPT, VERIFY_GROUP_REPLY_DISPATCH, COMMIT_GROUP_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD, LIST_CARDS, ATTACH_CARD, LIST_ACTORS, CREATE_GROUP, INSPECT_CONVERSATION_KIND, INSPECT_MESSAGE_REVISION, REVISE_MESSAGE, DELETE_MESSAGE, INSPECT_LIFE_BINDING, INSPECT_USAGE_TOTALS, PREPARE_LIFE_REMINDER, RECORD_LIFE_REMINDER_ATTEMPT, VERIFY_LIFE_REMINDER_DISPATCH, FINISH_LIFE_REMINDER, PREPARE_WEIGHT_INSIGHT, RECORD_WEIGHT_INSIGHT_ATTEMPT, VERIFY_WEIGHT_INSIGHT_DISPATCH, FINISH_WEIGHT_INSIGHT, PREPARE_ADDITIONAL_LIFE_INSIGHT, RECORD_ADDITIONAL_LIFE_INSIGHT_ATTEMPT, VERIFY_ADDITIONAL_LIFE_INSIGHT_DISPATCH, FINISH_ADDITIONAL_LIFE_INSIGHT, PREPARE_RECURRING_LIFE_INSIGHT, RECORD_RECURRING_LIFE_INSIGHT_ATTEMPT, VERIFY_RECURRING_LIFE_INSIGHT_DISPATCH, FINISH_RECURRING_LIFE_INSIGHT, PREPARE_AGGREGATE_LIFE_INSIGHT, RECORD_AGGREGATE_LIFE_INSIGHT_ATTEMPT, VERIFY_AGGREGATE_LIFE_INSIGHT_DISPATCH, FINISH_AGGREGATE_LIFE_INSIGHT, SET_LIFE_BINDING, SET_LIFE_GRANT, INSPECT_GROUP_LIMITS, SET_GROUP_LIMITS }
+    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, VERIFY_FULL_REPLY_DISPATCH, COMMIT_FULL_REPLY, PREPARE_GROUP_REPLY, RECORD_GROUP_REPLY_ATTEMPT, VERIFY_GROUP_REPLY_DISPATCH, COMMIT_GROUP_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD, LIST_CARDS, ATTACH_CARD, LIST_ACTORS, CREATE_GROUP, INSPECT_CONVERSATION_KIND, INSPECT_MESSAGE_REVISION, REVISE_MESSAGE, DELETE_MESSAGE, INSPECT_LIFE_BINDING, INSPECT_USAGE_TOTALS, PREPARE_LIFE_REMINDER, RECORD_LIFE_REMINDER_ATTEMPT, VERIFY_LIFE_REMINDER_DISPATCH, FINISH_LIFE_REMINDER, PREPARE_WEIGHT_INSIGHT, RECORD_WEIGHT_INSIGHT_ATTEMPT, VERIFY_WEIGHT_INSIGHT_DISPATCH, FINISH_WEIGHT_INSIGHT, PREPARE_ADDITIONAL_LIFE_INSIGHT, RECORD_ADDITIONAL_LIFE_INSIGHT_ATTEMPT, VERIFY_ADDITIONAL_LIFE_INSIGHT_DISPATCH, FINISH_ADDITIONAL_LIFE_INSIGHT, PREPARE_RECURRING_LIFE_INSIGHT, RECORD_RECURRING_LIFE_INSIGHT_ATTEMPT, VERIFY_RECURRING_LIFE_INSIGHT_DISPATCH, FINISH_RECURRING_LIFE_INSIGHT, PREPARE_AGGREGATE_LIFE_INSIGHT, RECORD_AGGREGATE_LIFE_INSIGHT_ATTEMPT, VERIFY_AGGREGATE_LIFE_INSIGHT_DISPATCH, FINISH_AGGREGATE_LIFE_INSIGHT, SET_LIFE_BINDING, SET_LIFE_GRANT, INSPECT_GROUP_LIMITS, SET_GROUP_LIMITS, SEND_DEFERRED_MESSAGE, INSPECT_DEFERRED_REPLY, CANCEL_DEFERRED_REPLY, PREPARE_DEFERRED_FULL_REPLY, FINISH_DEFERRED_FAILURE }
 
     record Request(Kind kind, String worldId, String conversationId, String text, String cursor, String payload, long expectedRevision) {
         Request(Kind kind,String worldId,String conversationId,String text,String cursor,String payload){
@@ -240,6 +240,23 @@ final class KanataP7NativeChatCommand {
             String cursor = paged ? requireText(input.get("cursor"), 128) : null;
             return new Request(worlds ? Kind.LIST_WORLDS : Kind.LIST_CONVERSATIONS, world, null, null, cursor);
         }
+        if(type instanceof String&&java.util.Set.of("sendDeferredMessage","inspectDeferredReply","cancelDeferredReply","prepareDeferredFullReply","finishDeferredFailure").contains(type)){
+            boolean send="sendDeferredMessage".equals(type), inspect="inspectDeferredReply".equals(type),
+                    fail="finishDeferredFailure".equals(type);
+            var keys=send?java.util.Set.of("type","worldId","conversationId","text","delayMs"):
+                    inspect?java.util.Set.of("type","worldId","conversationId"):
+                    java.util.Set.of("type","worldId","conversationId",fail?"ticket":"sourceId");
+            if(!input.keySet().equals(keys))throw invalid();
+            String world=requireText(input.get("worldId"),128),conversation=requireText(input.get("conversationId"),128);
+            if(send){
+                Object raw=input.get("delayMs");if(!(raw instanceof Number n)||n.doubleValue()!=n.longValue()||n.longValue()<1000||n.longValue()>30000)throw invalid();
+                return new Request(Kind.SEND_DEFERRED_MESSAGE,world,conversation,requireText(input.get("text"),8000),null,null,n.longValue());
+            }
+            if(inspect)return new Request(Kind.INSPECT_DEFERRED_REPLY,world,conversation,null);
+            String value=requireText(input.get(fail?"ticket":"sourceId"),fail?36:128);
+            if(fail&&!value.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))throw invalid();
+            return new Request(fail?Kind.FINISH_DEFERRED_FAILURE:"cancelDeferredReply".equals(type)?Kind.CANCEL_DEFERRED_REPLY:Kind.PREPARE_DEFERRED_FULL_REPLY,world,conversation,value);
+        }
         if("verifyFullReplyDispatch".equals(type)||"verifyGroupReplyDispatch".equals(type)){
             if(!input.keySet().equals(java.util.Set.of("type","worldId","conversationId","ticket","attemptId")))throw invalid();
             String world=requireText(input.get("worldId"),128),conversation=requireText(input.get("conversationId"),128);
@@ -284,6 +301,8 @@ final class KanataP7NativeChatCommand {
 
     // Only the signed ordinary authenticated host dispatches these. Deliberately not a
     // generic isWriting command in migrated, restored, rotated or M2 sessions.
+    static boolean isDeferredCommand(Request r){return r!=null&&java.util.Set.of(Kind.SEND_DEFERRED_MESSAGE,Kind.INSPECT_DEFERRED_REPLY,
+            Kind.CANCEL_DEFERRED_REPLY,Kind.PREPARE_DEFERRED_FULL_REPLY,Kind.FINISH_DEFERRED_FAILURE).contains(r.kind);}
     static boolean isGroupLimits(Request r){return r!=null&&(r.kind==Kind.INSPECT_GROUP_LIMITS||r.kind==Kind.SET_GROUP_LIMITS);}
     static boolean isMessageRevision(Request r){return r!=null&&(r.kind==Kind.INSPECT_MESSAGE_REVISION
             ||r.kind==Kind.REVISE_MESSAGE||r.kind==Kind.DELETE_MESSAGE);}

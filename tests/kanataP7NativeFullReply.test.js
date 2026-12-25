@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { runKanataP7NativeFullReply,runKanataP7NativeGroupReply } from '../src/application/kanataP7NativeFullReply.js'
+import { runKanataP7NativeFullReply,runKanataP7NativeGroupReply,runKanataP7NativeDeferredReply } from '../src/application/kanataP7NativeFullReply.js'
 import { createDetailedCompletion } from '../src/platform/ai/completion.js'
 
 const scope={worldId:'w',conversationId:'c',sourceId:'s'}
@@ -164,4 +164,41 @@ test('a forged dispatch receipt cannot authorize any reply request',async()=>{
   const f=fixture({forgedDispatch:true})
   await assert.rejects(runKanataP7NativeFullReply(f.options), /P7_PROVIDER_USAGE_REFUSED/)
   assert.equal(f.requests,0);assert.ok(!f.log.includes('commit'))
+})
+
+
+test('deferred full reply performs the actual detailed provider flow only after native due claim',async()=>{
+  for(const mode of ['ready','not-ready','stale','lost-pending','lost-commit']){
+    const f=fixture({staleAt:mode==='stale'?1:0,refuse:mode==='lost-pending'?'pending':''})
+    const original=f.options.execute
+    let terminal=0
+    const execute=async(module,command)=>{
+      if(command.type==='prepareDeferredFullReply'){
+        f.log.push('due-claim')
+        if(mode==='not-ready')return {...bound,sourceId:'s',status:'not-ready'}
+        return original(module,{...command,type:'prepareFullReply'})
+      }
+      if(command.type==='finishDeferredFailure'){
+        assert.equal(command.ticket,ticket);terminal++;f.log.push('task-failed')
+        return {...bound,sourceId:'s',status:'failed'}
+      }
+      if(command.type==='commitFullReply'&&mode==='lost-commit'){
+        await original(module,command);throw Error('lost commit acknowledgement')
+      }
+      return original(module,command)
+    }
+    if(mode.startsWith('lost')){
+      await assert.rejects(runKanataP7NativeDeferredReply({...f.options,execute}),/acknowledgement/)
+      assert.equal(terminal,0)
+      assert.equal(f.requests,mode==='lost-commit'?1:0)
+    }else{
+      const result=await runKanataP7NativeDeferredReply({...f.options,execute})
+      assert.equal(result.state,mode==='ready'?'complete':mode==='stale'?'failed':'not-ready')
+      assert.equal(f.requests,mode==='ready'?1:0)
+      assert.equal(terminal,mode==='stale'?1:0)
+      if(mode==='ready')assert.equal(result.verified,true)
+    }
+    assert.equal(f.log.filter(x=>x==='due-claim').length,1)
+    assert.ok(f.log.filter(x=>x==='commit').length<=1)
+  }
 })

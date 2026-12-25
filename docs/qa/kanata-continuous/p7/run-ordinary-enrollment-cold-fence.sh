@@ -1044,7 +1044,7 @@ for scenario in "${fresh_scenarios[@]}"; do
                 deferred_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDeferredDb=\([0-9a-f]*\)$/\1/p' "$log")"
                 obs_deferred_refs="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDeferredRefs=\([a-z0-9,-]*\)$/\1/p' "$log")"
                 obs_deferred_digest="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDeferredDigest=\([0-9a-f]*\)$/\1/p' "$log")"
-                [[ "$deferred_pid" =~ ^[1-9][0-9]*$ && "$deferred_pid" != "$previous_pid" && "$deferred_db" =~ ^[0-9a-f]{64}$ && "$obs_deferred_refs" =~ ^([0-9a-f-]{36},){3}deferred-[0-9a-f-]{36},([0-9a-f-]{36},){2}deferred-[0-9a-f-]{36}$ && "$obs_deferred_digest" =~ ^[0-9a-f]{64}$ ]]
+                [[ "$deferred_pid" =~ ^[1-9][0-9]*$ && "$deferred_pid" != "$previous_pid" && "$deferred_db" =~ ^[0-9a-f]{64}$ && "$obs_deferred_refs" =~ ^([0-9a-f-]{36},){3}deferred-[0-9a-f-]{36},([0-9a-f-]{36},){2}deferred-[0-9a-f-]{36},([0-9a-f-]{36},){3}deferred-[0-9a-f-]{36}$ && "$obs_deferred_digest" =~ ^[0-9a-f]{64}$ ]]
                 grep -Fxq "INSTRUMENTATION_STATUS: ordinaryDeferredPhase=$deferred_phase" "$log"
                 grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryDeferredExact=true' "$log"
                 if [[ "$deferred_phase" == read ]]; then
@@ -1054,6 +1054,31 @@ for scenario in "${fresh_scenarios[@]}"; do
                     if [[ "$deferred_phase" == claim ]]; then [[ "$obs_deferred_refs" == "$deferred_refs" ]]; fi
                 fi
                 previous_pid="$deferred_pid";group_db="$deferred_db";deferred_refs="$obs_deferred_refs";deferred_digest="$obs_deferred_digest"
+            done
+            IFS=, read -r deferred_ui_world deferred_ui_conversation _ <<< "$deferred_refs"
+            deferred_ui_cancelled=none;deferred_ui_source=none;deferred_ui_reply=none;deferred_ui_digest=none
+            for deferred_ui_phase in seed resume read; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/deferred-ui-$deferred_ui_phase.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeDeferredUiAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7DeferredUiBeforeDb "$group_db" -e p7DeferredUiWorld "$deferred_ui_world" -e p7DeferredUiConversation "$deferred_ui_conversation" -e p7DeferredUiPhase "$deferred_ui_phase" -e p7DeferredUiCancelled "$deferred_ui_cancelled" -e p7DeferredUiSource "$deferred_ui_source" -e p7DeferredUiReply "$deferred_ui_reply" -e p7DeferredUiDigest "$deferred_ui_digest"
+                dui_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDeferredUiPid=\([0-9]*\)$/\1/p' "$log")"
+                dui_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDeferredUiDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                dui_cancelled="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDeferredUiCancelled=\([a-z0-9-]*\)$/\1/p' "$log")"
+                dui_source="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDeferredUiSource=\([a-z0-9-]*\)$/\1/p' "$log")"
+                dui_reply="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDeferredUiReply=\([a-z0-9-]*\)$/\1/p' "$log")"
+                dui_digest="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDeferredUiDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+                [[ "$dui_pid" =~ ^[1-9][0-9]*$ && "$dui_pid" != "$previous_pid" && "$dui_db" =~ ^[0-9a-f]{64}$ && "$dui_cancelled" =~ ^[0-9a-f-]{36}$ && "$dui_source" =~ ^[0-9a-f-]{36}$ && "$dui_source" != "$dui_cancelled" && "$dui_digest" =~ ^[0-9a-f]{64}$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryDeferredUiPhase=$deferred_ui_phase" "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryDeferredUiExact=true' "$log"
+                if [[ "$deferred_ui_phase" == seed ]]; then
+                    [[ "$dui_reply" == none && "$dui_db" != "$group_db" ]]
+                elif [[ "$deferred_ui_phase" == resume ]]; then
+                    [[ "$dui_reply" =~ ^message-batch-[0-9a-f-]{36}-0$ && "$dui_db" != "$group_db" && "$dui_source" == "$deferred_ui_source" && "$dui_cancelled" == "$deferred_ui_cancelled" ]]
+                else
+                    [[ "$dui_db" == "$group_db" && "$dui_source" == "$deferred_ui_source" && "$dui_cancelled" == "$deferred_ui_cancelled" && "$dui_reply" == "$deferred_ui_reply" && "$dui_digest" == "$deferred_ui_digest" ]]
+                fi
+                previous_pid="$dui_pid";group_db="$dui_db";deferred_ui_cancelled="$dui_cancelled";deferred_ui_source="$dui_source";deferred_ui_reply="$dui_reply";deferred_ui_digest="$dui_digest"
             done
             activity_usage=none;activity_preserved=none
             for activity_channel in private group; do

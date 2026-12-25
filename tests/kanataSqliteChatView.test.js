@@ -14,6 +14,7 @@ import { createKanataSqliteDomains } from '../src/features/chat/storage/sqlite/k
 import { createKanataConversationRepository } from '../src/features/chat/storage/sqlite/kanataConversationRepository.js'
 import { createKanataMessageRepository } from '../src/features/chat/storage/sqlite/kanataMessageRepository.js'
 import { createKanataDeferredReplyRepository } from '../src/features/chat/storage/sqlite/kanataDeferredReplyRepository.js'
+import { deferredReplyWrites } from '../src/features/chat/storage/sqlite/kanataDeferredReplySql.js'
 import { selectKanataWindowActors } from '../src/features/chat/storage/sqlite/kanataWindowActors.js'
 import { createKanataBudgetSelection } from '../src/features/chat/domain/kanataBudgetSelection.js'
 import { createKanataChatViewRepository } from '../src/features/chat/storage/sqlite/kanataChatViewRepository.js'
@@ -706,4 +707,50 @@ test('P7 live chat pending admission and each retry recheck real SQLite grants b
     assert.equal(blocked.length,1);assert.equal(blocked[0].status,'failed')
     assert.equal(db.prepare('SELECT count(*) AS n FROM usage_events').get().n,before+2)
   }finally{await runtime.dispose()}
+})
+
+// Same DB transaction shape as the native signed worker: use the actual M5
+// immutable prompt/commit repository and the exact existing deferred finish SQL.
+// A refused terminal row must roll back the assistant and provenance together.
+test('deferred full-context reply and task terminal commit atomically on actual SQLite',async t=>{
+  const {db,operation,fixture}=await setup(t)
+  let seq=0
+  const tools={id:()=>`deferred-atomic-${++seq}`,clock:()=>90000}
+  const conversation=fixture.conversations[0],scope={worldId:conversation.worldId,conversationId:conversation.id}
+  const identity=fixture.identities.find(row=>row.worldId===scope.worldId)
+  const speaker=fixture.instances.find(row=>row.worldId===scope.worldId&&conversation.participantIds.includes(row.id))
+  const source={...scope,id:'deferred-atomic-source',role:'user',senderType:'user',senderId:identity.id,senderNameSnapshot:identity.displayName,
+    content:'等待专项源',createdAt:90000,revision:1,status:'complete',turnId:'deferred-atomic-turn',batchId:'deferred-atomic-turn'}
+  const messages=createKanataMessageRepository(operation,tools),deferred=createKanataDeferredReplyRepository(operation)
+  await messages.insert(source)
+  const task={id:'deferred-atomic-task',sourceId:source.id,sourceRevision:1,notBefore:91000,expiresAt:250000,activityDelay:false}
+  await deferred.schedule(scope,task,false);assert.equal(await deferred.claim(scope,90999),null);assert.equal((await deferred.claim(scope,91000)).id,task.id)
+  const args=[scope.worldId,scope.conversationId,task.id]
+  const state=()=>db.prepare('SELECT state,attempt,lease_until FROM background_tasks WHERE world_id=? AND conversation_id=? AND id=?').get(...args)
+  const count=()=>db.prepare("SELECT count(*) AS n FROM messages WHERE world_id=? AND conversation_id=? AND reply_to_message_id=? AND role='assistant'").get(scope.worldId,scope.conversationId,source.id).n
+  const expected={state:'running',attempt:1,lease_until:211000}
+  assert.deepEqual({...state()},expected);assert.equal(count(),0)
+  async function commit(wrong){
+    return operation.transaction(async tx=>{
+      const pinned={transaction:async fn=>fn(tx)}
+      const pinnedMessages=createKanataMessageRepository(pinned,tools),domains=createKanataSqliteDomains(pinned,tools)
+      const input={scope,source,conversationRevision:conversation.revision,instanceId:speaker.id,messages:pinnedMessages,domains,lifeReaders:{},assertOwner(){}}
+      const readCurrent=()=>readKanataSqliteReplyContext(input),prepared=await readCurrent()
+      const saved=await commitKanataSqlitePreparedReply({scope,source,conversationRevision:conversation.revision,instanceId:speaker.id,
+        expectedFingerprint:prepared.fingerprint,readCurrent,messages:pinnedMessages,responseContent:'离线延迟回复',
+        bubbleLimit:1,...tools,assertOwner(){}})
+      assert.equal(count(),1)
+      const reply=db.prepare('SELECT turn_id,reply_to_message_id,reply_to_revision,status,role FROM messages WHERE id=?').get(saved.messageIds[0])
+      assert.deepEqual({...reply},{turn_id:source.turnId,reply_to_message_id:source.id,reply_to_revision:1,status:'complete',role:'assistant'})
+      const result=await tx.execute(deferredReplyWrites.finish,['succeeded','',scope.worldId,scope.conversationId,wrong?'missing-task':task.id])
+      if(result.affectedRows!==1)throw Error('P7_DEFERRED_FINISH_REFUSED')
+      return saved.messageIds[0]
+    })
+  }
+  await assert.rejects(commit(true),/P7_DEFERRED_FINISH_REFUSED/)
+  assert.equal(count(),0);assert.deepEqual({...state()},expected)
+  const id=await commit(false);assert.match(id,/^message-batch-/)
+  assert.equal(count(),1);assert.deepEqual({...state()},{state:'succeeded',attempt:1,lease_until:0})
+  await assert.rejects(commit(false),/STALE_CONTEXT|STALE_TURN/)
+  assert.equal(count(),1)
 })

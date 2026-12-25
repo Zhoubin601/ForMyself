@@ -11,7 +11,7 @@ final class KanataP7NativePrivateReply {
     private static final long MAX_SAFE = 9_007_199_254_740_991L;
     record Plan(String world, String conversation, long conversationRevision, String source,
                 long sourceRevision, long sourceCreatedAt, String sourceText, String turnId,
-                String speaker, String speakerName, long speakerRevision) {
+                String speaker, String speakerName, long speakerRevision, KanataP7NativeDeferredReply.Claim deferredClaim) {
         @Override public String toString() { return "NativePrivateReplyPlan[redacted]"; }
     }
     record Receipt(String sourceId, String messageId, String speakerId) {
@@ -44,6 +44,11 @@ final class KanataP7NativePrivateReply {
 
     static Plan prepare(KanataP7NativeTurnWrite.Transaction tx, KanataP7NativeTurnWrite.Guard guard,
                         String world, String conversation, String source) throws Exception {
+        return prepare(tx,guard,world,conversation,source,null);
+    }
+
+    static Plan prepare(KanataP7NativeTurnWrite.Transaction tx, KanataP7NativeTurnWrite.Guard guard,
+                        String world,String conversation,String source,KanataP7NativeDeferredReply.Claim claim)throws Exception{
         need(tx != null && guard != null);
         KanataP7NativeChatCommand.requireText(source,128);
         var context = KanataP7NativeTurnWrite.context(tx,guard,world,conversation);
@@ -69,6 +74,12 @@ final class KanataP7NativePrivateReply {
         need(matches(tx.one(KanataP7NativeTurnWrite.Statement.MESSAGE_DETAIL,"extensions",1,world,conversation,source,rev),
                 "part","{}"));
         need(tx.one(KanataP7NativeTurnWrite.Statement.PENDING,world,conversation) == null);
+        if(claim==null){
+            // A deferred source of this exact revision requires its own
+            // authenticated claim, even when no longer in pending state.
+            need(tx.one(KanataP7NativeTurnWrite.Statement.PRIOR,world,conversation,
+                    KanataP7NativeDeferredReply.sourceKey(source,rev))==null);
+        }else KanataP7NativeDeferredReply.requireRunning(tx,guard,claim,world,conversation,source,rev,System.currentTimeMillis());
         need(tx.one(KanataP7NativeTurnWrite.Statement.COMPLETED,world,conversation,source,2) == null);
         var member = tx.one(KanataP7NativeTurnWrite.Statement.SPEAKER,world,conversation,-1,2);
         String speaker = text(member,"id",128);
@@ -80,14 +91,14 @@ final class KanataP7NativePrivateReply {
         guard.check();
         return new Plan(world,conversation,context.conversationRevision(),source,rev,at,
                 text(message,"content",4096),text(message,"turn_id",128),speaker,name,
-                integer(speakerRevision,"revision",1));
+                integer(speakerRevision,"revision",1),claim);
     }
 
     /** The response is fixed synthetic text; no renderer response can enter this method. */
     static Receipt commit(KanataP7NativeTurnWrite.Transaction tx, KanataP7NativeTurnWrite.Guard guard,
                           Plan expected) throws Exception {
         need(expected != null);
-        Plan now = prepare(tx,guard,expected.world(),expected.conversation(),expected.source());
+        Plan now = prepare(tx,guard,expected.world(),expected.conversation(),expected.source(),expected.deferredClaim());
         need(expected.equals(now));
         String id = java.util.UUID.randomUUID().toString(), batch = java.util.UUID.randomUUID().toString();
         long at = Math.max(System.currentTimeMillis(),now.sourceCreatedAt()+1);
@@ -98,6 +109,7 @@ final class KanataP7NativePrivateReply {
                 now.turnId(),batch,null,now.source(),now.sourceRevision(),"{}") == 1);
         Receipt receipt = verifyCold(tx,guard,now.world(),now.conversation(),now.source());
         need(receipt.messageId().equals(id) && receipt.speakerId().equals(now.speaker()));
+        if(now.deferredClaim()!=null) KanataP7NativeDeferredReply.finish(tx,guard,now.deferredClaim(),true,receipt.messageId());
         guard.check();
         return receipt;
     }

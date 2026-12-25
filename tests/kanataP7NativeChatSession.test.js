@@ -632,3 +632,40 @@ test('native group limit uncertainty rejects cross-world, changed caps, stale or
     assert.equal(calls,1)
   }
 })
+
+test('deferred native command DTOs are scoped and cannot grant renderer task or lease authority',async()=>{
+  const scope={worldId:'w',conversationId:'c'},ticket='12345678-1234-1234-1234-123456789abc',seen=[]
+  let mode='valid'
+  const adapter=createKanataP7NativeChatSession({adopt:async()=>live(),execute:async({command})=>{
+    seen.push(command)
+    if(command.type==='sendDeferredMessage')return ok({...scope,messageId:'s',checkAt:5000})
+    if(command.type==='inspectDeferredReply'||command.type==='cancelDeferredReply'){
+      const data={...scope,sourceId:'s',status:'pending',checkAt:5000}
+      if(mode==='wrong-scope')data.worldId='other'
+      if(mode==='forged-lease')data.lease='forged'
+      if(mode==='invalid-time')data.checkAt=-1
+      if(mode==='invalid-status')data.status=new String('pending')
+      return ok(data)
+    }
+    if(command.type==='prepareDeferredFullReply')return ok({...scope,sourceId:'s',status:'not-ready'})
+    if(command.type==='finishDeferredFailure')return ok({...scope,sourceId:'s',status:'failed'})
+    throw Error('unexpected')
+  }})
+  adapter.resume();assert.equal(await adapter.adopt('chat'),true)
+  const send={type:'sendDeferredMessage',...scope,text:'wait',delayMs:1000}
+  assert.deepEqual(await adapter.execute('chat',send),{...scope,messageId:'s',checkAt:5000})
+  const inspect={type:'inspectDeferredReply',...scope},prepare={type:'prepareDeferredFullReply',...scope,sourceId:'s'}
+  assert.equal((await adapter.execute('chat',inspect)).status,'pending')
+  assert.equal((await adapter.execute('chat',prepare)).status,'not-ready')
+  assert.equal((await adapter.execute('chat',{type:'cancelDeferredReply',...scope,sourceId:'s'})).sourceId,'s')
+  assert.equal((await adapter.execute('chat',{type:'finishDeferredFailure',...scope,ticket})).status,'failed')
+  const n=seen.length
+  for(const command of [{...send,delayMs:999},{...send,delayMs:30001},{...send,delayMs:1000.5},{...send,delayMs:'1000'},
+    {...send,taskId:'forged'},{...prepare,lease:1234},{...prepare,attempt:1},{...inspect,sql:'forged'},
+    {type:'finishDeferredFailure',...scope,ticket:'forged'}])await assert.rejects(adapter.execute('chat',command),/UNAVAILABLE/)
+  assert.equal(seen.length,n)
+  for(mode of ['wrong-scope','forged-lease','invalid-time','invalid-status']){
+    await assert.rejects(adapter.execute('chat',inspect),/UNAVAILABLE/)
+    assert.equal(await adapter.adopt('chat'),true)
+  }
+})

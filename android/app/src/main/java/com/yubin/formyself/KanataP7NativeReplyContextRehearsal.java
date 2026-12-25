@@ -109,9 +109,14 @@ public final class KanataP7NativeReplyContextRehearsal {
     // private-conversation source. The plan is retained privately on the worker.
     static UiPrepared prepareUi(Context host,Context assets,KanataDurableTxControl.NativeReplySession session,
                                 String world,String conversation,String source)throws Exception{
+        return prepareUi(host,assets,session,world,conversation,source,null);
+    }
+
+    static UiPrepared prepareUi(Context host,Context assets,KanataDurableTxControl.NativeReplySession session,
+                                String world,String conversation,String source,KanataP7NativeDeferredReply.Claim claim)throws Exception{
         requireRehearsal(host,assets);
         if(session==null)throw refused();
-        var plan=session.preparePrivateReply(world,conversation,source);
+        var plan=session.preparePrivateReply(world,conversation,source,claim);
         String script;
         JSONObject catalog;
         try(var in=host.getAssets().open("kanata-sqlite-native-reply.js")){
@@ -123,7 +128,7 @@ public final class KanataP7NativeReplyContextRehearsal {
         if(script.length()>MAX_REPLY_CHARS)throw refused();
         Proof proof=(Proof)session.backup((db,guard)->{
             var actual=KanataP7NativePrivateReply.prepare(KanataP7NativeTurnSqlTransaction.observe(db,catalog),
-                    guard,world,conversation,source);
+                    guard,world,conversation,source,claim);
             if(!plan.equals(actual))throw refused();
             return runPinned(host,db,guard,catalog,actual,script,null,true,null);
         });
@@ -162,7 +167,7 @@ public final class KanataP7NativeReplyContextRehearsal {
             KanataP7NativeProviderAttempt.verifyPending(db,catalog,guard,
                 new KanataP7NativeProviderAttempt.Scope(plan.world(),plan.conversation(),plan.speaker(),plan.turnId()),pending);
             try{
-                var actual=KanataP7NativePrivateReply.prepare(KanataP7NativeTurnSqlTransaction.observe(db,catalog),guard,plan.world(),plan.conversation(),plan.source());
+                var actual=KanataP7NativePrivateReply.prepare(KanataP7NativeTurnSqlTransaction.observe(db,catalog),guard,plan.world(),plan.conversation(),plan.source(),plan.deferredClaim());
                 if(!plan.equals(actual))return Boolean.FALSE;
                 var proof=runPinned(host,db,guard,catalog,actual,script,null,true,null);
                 guard.check();return prepared.proof().fingerprint().equals(proof.fingerprint())
@@ -179,7 +184,7 @@ public final class KanataP7NativeReplyContextRehearsal {
         String code=changed.getMessage();
         return "P7_PRIVATE_REPLY_REFUSED".equals(code)||"P7_REPLY_CONTEXT_NATIVE_REFUSED".equals(code)
                 ||"P7_GROUP_PLAN_REFUSED".equals(code)||"P7_GROUP_LIMITS_REFUSED".equals(code)
-                ||"KANATA_REPLY_CONTEXT_STALE".equals(code);
+                ||"P7_DEFERRED_REPLY_REFUSED".equals(code)||"KANATA_REPLY_CONTEXT_STALE".equals(code);
     }
 
     // Caller must first consume its authenticated one-use ticket and prove the
@@ -200,8 +205,14 @@ public final class KanataP7NativeReplyContextRehearsal {
             catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
         }
         if(script.length()>MAX_REPLY_CHARS)throw refused();
-        return (Proof)session.commitFullReplyRehearsal(prepared.plan(),(db,guard,owned)->
-                runPinned(host,db,guard,catalog,owned,script,prepared.proof().fingerprint(),true,responseContent));
+        return (Proof)session.commitFullReplyRehearsal(prepared.plan(),(db,guard,owned)->{
+            var proof=runPinned(host,db,guard,catalog,owned,script,prepared.proof().fingerprint(),true,responseContent);
+            if(owned.deferredClaim()!=null){
+                if(proof.replyId()==null)throw refused();
+                KanataP7NativeDeferredReply.finish(KanataP7NativeTurnSqlTransaction.bind(db,catalog),guard,owned.deferredClaim(),true,proof.replyId());
+            }
+            return proof;
+        });
     }
 
     // Native-only observation: the ordinary renderer has no group plan command.
@@ -243,6 +254,9 @@ public final class KanataP7NativeReplyContextRehearsal {
                     ||!(saved.get("content_chunked") instanceof Number chunks)||chunks.intValue()!=0
                     ||!(saved.get("content") instanceof String body)||body.isBlank()||body.length()>8000
                     ||!(saved.get("turn_id") instanceof String turn)||turn.isBlank())throw refused();
+            if(tx.one(KanataP7NativeTurnWrite.Statement.PENDING,world,conversation)!=null
+                    ||tx.one(KanataP7NativeTurnWrite.Statement.PRIOR,world,conversation,
+                        KanataP7NativeDeferredReply.sourceKey(source,revision.longValue()))!=null)throw refused();
             guard.check();
             return new GroupScope(world,conversation,c.conversationRevision(),source,revision.longValue(),turn,
                     KanataDurableTxControl.sha256Hex(body.getBytes(StandardCharsets.UTF_8)));

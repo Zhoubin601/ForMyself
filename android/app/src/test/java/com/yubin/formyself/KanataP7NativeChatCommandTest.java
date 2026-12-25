@@ -63,6 +63,26 @@ public final class KanataP7NativeChatCommandTest {
         assertInvalid(Map.of("type","prepareSyntheticReply","worldId","w","conversationId","c","sourceId","source","password","fake"));
     }
 
+    @Test public void deferredCommandsAcceptScopeAndDelayButNeverCallerTaskLeaseOrAttempt(){
+        var request=KanataP7NativeChatCommand.parse(Map.of("type","sendDeferredMessage","worldId","w","conversationId","c","text","wait","delayMs",1000L));
+        assertEquals(KanataP7NativeChatCommand.Kind.SEND_DEFERRED_MESSAGE,request.kind());assertEquals(1000L,request.expectedRevision());
+        assertTrue(KanataP7NativeChatCommand.isDeferredCommand(request));assertFalse(KanataP7NativeChatCommand.isWriting(request));
+        for(Object delay:java.util.List.of(999,30001,1000.5,"1000",Double.NaN))
+            assertInvalid(Map.of("type","sendDeferredMessage","worldId","w","conversationId","c","text","wait","delayMs",delay));
+        assertInvalid(Map.of("type","sendDeferredMessage","worldId","w","conversationId","c","text","wait","delayMs",1000,"taskId","forged"));
+        assertInvalid(Map.of("type","prepareDeferredFullReply","worldId","w","conversationId","c","sourceId","s","lease",1234));
+        assertInvalid(Map.of("type","cancelDeferredReply","worldId","w","conversationId","c","sourceId","s","attempt",2));
+        assertInvalid(Map.of("type","finishDeferredFailure","worldId","w","conversationId","c","ticket","forged"));
+        var inspect=KanataP7NativeChatCommand.parse(Map.of("type","inspectDeferredReply","worldId","w","conversationId","c"));
+        assertEquals(KanataP7NativeChatCommand.Kind.INSPECT_DEFERRED_REPLY,inspect.kind());
+        var prepare=KanataP7NativeChatCommand.parse(Map.of("type","prepareDeferredFullReply","worldId","w","conversationId","c","sourceId","s"));
+        assertEquals(KanataP7NativeChatCommand.Kind.PREPARE_DEFERRED_FULL_REPLY,prepare.kind());
+        var cancel=KanataP7NativeChatCommand.parse(Map.of("type","cancelDeferredReply","worldId","w","conversationId","c","sourceId","s"));
+        assertEquals(KanataP7NativeChatCommand.Kind.CANCEL_DEFERRED_REPLY,cancel.kind());
+        var fail=KanataP7NativeChatCommand.parse(Map.of("type","finishDeferredFailure","worldId","w","conversationId","c","ticket","12345678-1234-1234-1234-123456789abc"));
+        assertEquals(KanataP7NativeChatCommand.Kind.FINISH_DEFERRED_FAILURE,fail.kind());
+    }
+
     @Test public void fullReplyAllowsOnlyScopedTicketAndBoundedProviderPayload(){
         String ticket="12345678-1234-1234-1234-123456789abc";
         var prepare=KanataP7NativeChatCommand.parse(Map.of("type","prepareFullReply","worldId","w","conversationId","c","sourceId","src"));

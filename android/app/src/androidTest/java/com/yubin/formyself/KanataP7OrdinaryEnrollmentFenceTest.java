@@ -975,7 +975,7 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
                     assertEquals(PRIVATE_REPLY_SOURCE, plan.sourceText());
                     var forged = new KanataP7NativePrivateReply.Plan(plan.world(),plan.conversation(),
                             plan.conversationRevision(),plan.source(),plan.sourceRevision(),plan.sourceCreatedAt(),
-                            plan.sourceText(),plan.turnId(),plan.speaker(),plan.speakerName(),plan.speakerRevision());
+                            plan.sourceText(),plan.turnId(),plan.speaker(),plan.speakerName(),plan.speakerRevision(),plan.deferredClaim());
                     assertEquals(plan,forged);
                     assertThrows(Exception.class, () -> session.commitPrivateReply(forged));
                     var receipt = session.commitPrivateReply(plan);

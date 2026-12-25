@@ -35,6 +35,7 @@ function mockCommands({ preparing = Promise.resolve(prepare), committing = Promi
       case 'listWorlds': return { state: 'OK', data: { entries: [{ id: 'w', title: 'world' }] } }
       case 'listConversations': return { state: 'OK', data: { worldId: 'w', entries: [{ id: 'c', title: 'chat' }] } }
       case 'inspectConversationKind': return { state: 'OK', data: { ...kindScope, kind } }
+      case 'inspectDeferredReply': return {state:'OK',data:{worldId:command.worldId,conversationId:command.conversationId,status:'none',sourceId:'',checkAt:0}}
       case 'readConversation': return { state: 'OK', data: { ...scope, messages: committed
         ? [{ id: 'reply', role: 'assistant', text: '合成' }, ...messages] : messages } }
       case 'prepareSyntheticReply': return preparing
@@ -148,6 +149,7 @@ it('actual full-reply UI uses offline real provider pipeline, persists usage bef
     case 'listWorlds':return {state:'OK',data:{entries:[{id:'w',title:'world'}]}}
     case 'listConversations':return {state:'OK',data:{worldId:'w',entries:[{id:'c',title:'chat'}]}}
     case 'inspectConversationKind':return {state:'OK',data:{...scope,kind:'private'}}
+    case 'inspectDeferredReply': return {state:'OK',data:{worldId:command.worldId,conversationId:command.conversationId,status:'none',sourceId:'',checkAt:0}}
     case 'readConversation':return {state:'OK',data:{...scope,messages:committed?[{id:'reply',role:'assistant',text:'完整上下文离线模型回复'},...messages]:messages}}
     case 'prepareFullReply':
       order.push(command.type)
@@ -192,6 +194,7 @@ it('full reply with wrong readback content remains uncertain even after selectin
     case 'listWorlds':return {state:'OK',data:{entries:[{id:'w',title:'world'}]}}
     case 'listConversations':return {state:'OK',data:{worldId:'w',entries:[{id:'c',title:'chat'}]}}
     case 'inspectConversationKind':return {state:'OK',data:{...scope,kind:'private'}}
+    case 'inspectDeferredReply': return {state:'OK',data:{worldId:command.worldId,conversationId:command.conversationId,status:'none',sourceId:'',checkAt:0}}
     case 'readConversation':return {state:'OK',data:{...scope,messages:committed?[{id:'reply',role:'assistant',text:'wrong'},...messages]:messages}}
     case 'prepareFullReply':return {state:'OK',data:{...scope,sourceId:'source',ticket,messages:[{role:'system',content:'Synthetic context'},{role:'user',content:'Synthetic source'}]}}
     case 'recordFullReplyAttempt':{
@@ -786,6 +789,7 @@ describe('native group reply limits',()=>{
       if(command.type==='listConversations')return ok({worldId:'w',entries:[{id:'c',title:'chat'}]})
       if(command.type==='readConversation')return ok({...scope,messages})
       if(command.type==='inspectConversationKind')return ok({...scope,kind})
+      if(command.type==='inspectDeferredReply')return ok({worldId:command.worldId,conversationId:command.conversationId,status:'none',sourceId:'',checkAt:0})
       if(command.type==='inspectGroupLimits')return ok(policy)
       if(command.type==='setGroupLimits'){
         expect(command.expectedRevision).toBe(policy.revision)
@@ -842,5 +846,131 @@ describe('native group reply limits',()=>{
     const view=mount(NativeView)
     try{await openConversation(view);expect(view.find(button('group-limits')).exists()).toBe(false)}
     finally{view.unmount()}
+  })
+})
+
+describe('signed native foreground deferred reply',()=>{
+  function deferredCommands({loseCommit=false,initial='none'}={}){
+    const rows=initial==='running'?[{id:'interrupted',role:'user',text:'interrupted source'}]:[]
+    let task=initial==='running'?{...scope,sourceId:'interrupted',status:'running',checkAt:Date.now()+1500}:{...scope,sourceId:'',status:'none',checkAt:0}
+    let sourceCount=0,replyCount=0,pendingAttempt=null
+    const ok=data=>({state:'OK',data})
+    mocked.chat.execute.mockImplementation(async({command})=>{
+      const type=command.type
+      if(type==='listWorlds')return ok({entries:[{id:'w',title:'world'}]})
+      if(type==='listConversations')return ok({worldId:'w',entries:[{id:'c',title:'chat'}]})
+      if(type==='inspectConversationKind')return ok({...scope,kind:'private'})
+      if(type==='readConversation')return ok({...scope,messages:[...rows]})
+      if(type==='inspectDeferredReply'){
+        if(task.status==='running'&&task.checkAt<=Date.now())task={...task,status:'failed',checkAt:0}
+        return ok({...task})
+      }
+      if(type==='sendDeferredMessage'){
+        const sourceId='deferred-source-'+(++sourceCount);rows.unshift({id:sourceId,role:'user',text:command.text})
+        task={...scope,sourceId,status:'pending',checkAt:Date.now()+command.delayMs}
+        return ok({...scope,messageId:sourceId,checkAt:task.checkAt})
+      }
+      if(type==='cancelDeferredReply'){
+        expect(command.sourceId).toBe(task.sourceId)
+        if(task.status==='pending')task={...task,status:'cancelled',checkAt:0}
+        return ok({...task})
+      }
+      if(type==='prepareDeferredFullReply'){
+        expect(command.sourceId).toBe(task.sourceId)
+        if(task.status!=='pending'||task.checkAt>Date.now())return ok({...scope,sourceId:task.sourceId,status:'not-ready'})
+        task={...task,status:'running',checkAt:Date.now()+120000}
+        return ok({...scope,sourceId:task.sourceId,ticket,messages:[{role:'system',content:'fixture context'},{role:'user',content:rows[0].text}]})
+      }
+      if(type==='recordFullReplyAttempt'){
+        const attempt=JSON.parse(command.attemptJson);expect(command.ticket).toBe(ticket)
+        if(attempt.status==='pending'){expect(pendingAttempt).toBeNull();pendingAttempt=attempt.id}
+        else{expect(pendingAttempt).toBe(attempt.id);pendingAttempt=null}
+        return ok({...scope,attemptId:attempt.id,status:attempt.status})
+      }
+      if(type==='verifyFullReplyDispatch'){
+        expect(command.attemptId).toBe(pendingAttempt);expect(task.status).toBe('running')
+        return ok({...scope,attemptId:command.attemptId,status:'ready'})
+      }
+      if(type==='commitFullReply'){
+        expect(task.status).toBe('running');expect(pendingAttempt).toBeNull();expect(command.ticket).toBe(ticket)
+        const messageId='deferred-reply-'+(++replyCount)
+        rows.unshift({id:messageId,role:'assistant',text:command.responseContent})
+        task={...task,status:'succeeded',checkAt:0}
+        if(loseCommit)throw Error('lost committed receipt')
+        return ok({...scope,sourceId:task.sourceId,messageId})
+      }
+      throw Error('unexpected '+type)
+    })
+    return {get task(){return task},get replyCount(){return replyCount}}
+  }
+  async function withClock(options,body){
+    const {webcrypto}=await import('node:crypto')
+    vi.stubGlobal('crypto',webcrypto)
+    const external=vi.fn(async()=>{throw Error('external transport forbidden')})
+    vi.stubGlobal('fetch',external)
+    vi.useFakeTimers({toFake:['Date','setTimeout','clearTimeout']})
+    vi.setSystemTime(new Date('2026-12-26T00:00:00Z'))
+    const state=deferredCommands(options),view=mount(NativeView)
+    try{await openConversation(view);await body(view,state);expect(external).not.toHaveBeenCalled()}
+    finally{view.unmount();vi.useRealTimers();vi.unstubAllGlobals()}
+  }
+  async function sendWithDelay(view,text='wait source'){
+    await view.get(button('draft')).setValue(text)
+    await view.get(button('deferred-save')).trigger('click');await flushPromises()
+  }
+  const advance=async ms=>{await vi.advanceTimersByTimeAsync(ms);await flushPromises()}
+  it('persists source, refuses immediate reply, waits until due and commits exactly once',async()=>{
+    await withClock({},async(view,state)=>{
+      await sendWithDelay(view)
+      expect(view.get(button('deferred-state')).attributes('data-state')).toBe('pending')
+      expect(view.get(button('full-reply')).attributes('disabled')).toBeDefined()
+      expect(calls('sendDeferredMessage')).toEqual([{type:'sendDeferredMessage',...scope,text:'wait source',delayMs:5000}])
+      await advance(4900);expect(calls('prepareDeferredFullReply')).toHaveLength(0)
+      await advance(200);expect(state.replyCount).toBe(1)
+      expect(view.get(button('deferred-state')).attributes('data-state')).toBe('succeeded')
+      expect(view.get(button('messages')).text()).toContain('完整上下文离线模型回复')
+      await advance(60000);expect(calls('prepareDeferredFullReply')).toHaveLength(1)
+      expect(calls('commitFullReply')).toHaveLength(1)
+    })
+  })
+  it('cancels an actual saved wait without a provider request even after due',async()=>{
+    await withClock({},async(view,state)=>{
+      await sendWithDelay(view)
+      await view.get(button('deferred-cancel')).trigger('click');await flushPromises()
+      expect(state.task.status).toBe('cancelled')
+      expect(view.get(button('deferred-state')).attributes('data-state')).toBe('cancelled')
+      await advance(10000);expect(calls('prepareDeferredFullReply')).toHaveLength(0)
+      expect(calls('commitFullReply')).toHaveLength(0)
+    })
+  })
+  it('backgrounding cancels timer and cold re-authenticated selection resumes due task only once',async()=>{
+    await withClock({},async(view,state)=>{
+      await sendWithDelay(view)
+      event(false);event(true);await flushPromises();await advance(10000)
+      expect(calls('prepareDeferredFullReply')).toHaveLength(0)
+      await openConversation(view);await advance(200)
+      expect(state.replyCount).toBe(1)
+      expect(view.get(button('deferred-state')).attributes('data-state')).toBe('succeeded')
+      await advance(20000);expect(state.replyCount).toBe(1)
+    })
+  })
+  it('interrupted running task becomes failed without dispatch; lost reply acknowledgment is never replayed',async()=>{
+    await withClock({initial:'running'},async(view,state)=>{
+      expect(view.get(button('deferred-state')).attributes('data-state')).toBe('running')
+      await advance(2000);expect(state.task.status).toBe('failed')
+      expect(view.get(button('deferred-state')).attributes('data-state')).toBe('failed')
+      expect(calls('prepareDeferredFullReply')).toHaveLength(0)
+    })
+  })
+  it('when reply receipt is lost, cold read sees succeeded but never runs another model call',async()=>{
+    await withClock({loseCommit:true},async(view,state)=>{
+      await sendWithDelay(view);await advance(5200)
+      expect(state.replyCount).toBe(1);expect(view.find(button('chat-unlock')).exists()).toBe(true)
+      await openConversation(view);await advance(30000)
+      expect(view.get(button('messages')).text()).toContain('完整上下文离线模型回复')
+      expect(view.get(button('deferred-state')).attributes('data-state')).toBe('succeeded')
+      expect(calls('prepareDeferredFullReply')).toHaveLength(1)
+      expect(calls('commitFullReply')).toHaveLength(1)
+    })
   })
 })

@@ -9,6 +9,20 @@ export async function runKanataP7NativeFullReply(options) {
   return {page,verified}
 }
 
+// Native claim is acquired only by prepareDeferredFullReply and never
+// exported to the WebView. A non-due/cancelled task does not call a provider.
+/** @param {Parameters<typeof runKanataP7NativeFullReply>[0]} options */
+export async function runKanataP7NativeDeferredReply(options){
+  try{
+    const result=await runOne(options,false,undefined,true)
+    return {state:'complete',page:result.page,verified:result.verified}
+  }catch(error){
+    if(error?.code==='P7_DEFERRED_NOT_READY')return {state:'not-ready'}
+    if(error?.code==='P7_DEFERRED_FAILED')return {state:'failed'}
+    throw error
+  }
+}
+
 /** Native worker owns selected order and exact prefix; only one role may have
  * pending provider work, and a missing save receipt never causes replay.
  * @param {Parameters<typeof runKanataP7NativeFullReply>[0]} options */
@@ -30,7 +44,7 @@ export async function runKanataP7NativeGroupReply(options){
   throw Error('P7_NATIVE_GROUP_ORDER')
 }
 
-async function runOne({ execute, complete, scope, signal, current, beforeCommit, onReceipt }, group, checkPrepared=()=>{}) {
+async function runOne({ execute, complete, scope, signal, current, beforeCommit, onReceipt }, group, checkPrepared=()=>{}, deferred=false) {
   const { worldId, conversationId, sourceId } = scope
   const bound = { worldId, conversationId }
   const check = () => {
@@ -44,11 +58,14 @@ async function runOne({ execute, complete, scope, signal, current, beforeCommit,
     return result
   }
   check()
-  const prepared = await call({ type: group?'prepareGroupReply':'prepareFullReply', ...bound, sourceId })
+  const prepared = await call({ type: group?'prepareGroupReply':deferred?'prepareDeferredFullReply':'prepareFullReply', ...bound, sourceId })
+  if(deferred&&prepared.status==='not-ready'&&prepared.sourceId===sourceId)throw Object.assign(Error('P7_DEFERRED_NOT_READY'),{code:'P7_DEFERRED_NOT_READY'})
   if (prepared.sourceId !== sourceId || !prepared.ticket || !Array.isArray(prepared.messages)) throw new Error('P7_NATIVE_REPLY_SCOPE')
   checkPrepared(prepared)
   let pending = null, succeeded = null, count = 0, recording = false, refused = false, dispatchChecked=null, dispatched=null
   const seen = new Set()
+  let commitDispatched=false
+  try{
   const result = await complete({ messages: prepared.messages, signal, stream: true,
     beforeTransport:async()=>{
       check()
@@ -88,6 +105,7 @@ async function runOne({ execute, complete, scope, signal, current, beforeCommit,
   // Once dispatched, a missing receipt is ambiguous. The caller must retain
   // uncertainty even when the native session or readback is revoked.
   beforeCommit()
+  commitDispatched=true
   const receipt = await call({type:group?'commitGroupReply':'commitFullReply', ...bound, ticket:prepared.ticket, responseContent:result.content})
   if (receipt.sourceId !== sourceId || !receipt.messageId || group&&receipt.speakerId!==prepared.speakerId) throw new Error('P7_NATIVE_REPLY_SCOPE')
   onReceipt(receipt.messageId)
@@ -98,4 +116,15 @@ async function runOne({ execute, complete, scope, signal, current, beforeCommit,
   // accept only the two exact M5 single-bubble normalizations, not arbitrary text.
   const expected = ['daily','roleplay'].map(mode => splitKanataBubbles(result.content, mode, 1)[0])
   return { page, receipt, verified: row?.role === 'assistant' && !row.truncated && expected.includes(row.text) }
+  }catch(error){
+    // Do not settle or retry a possibly committed reply or unresolved paid
+    // attempt. Only an exact native task with no outstanding attempt can
+    // record failure; a revoked/closed process lets the lease expire.
+    if(deferred&&!commitDispatched&&!pending&&!recording&&!refused&&!signal.aborted&&current()){
+      const settled=await call({type:'finishDeferredFailure',...bound,ticket:prepared.ticket})
+      if(settled.sourceId!==sourceId||settled.status!=='failed')throw Error('P7_NATIVE_REPLY_SCOPE')
+      throw Object.assign(Error('P7_DEFERRED_FAILED'),{code:'P7_DEFERRED_FAILED'})
+    }
+    throw error
+  }
 }

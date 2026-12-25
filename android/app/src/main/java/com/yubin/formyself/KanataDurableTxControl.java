@@ -2382,7 +2382,7 @@ public final class KanataDurableTxControl {
                                 KanataP7NativeReplyContextRehearsal.commitGroupRolePinned(context,assets,db,catalog,guard,role);
                         else if (fullWriter != null) {
                             var actual = KanataP7NativePrivateReply.prepare(tx, guard, replyPlan.world(),
-                                    replyPlan.conversation(), replyPlan.source());
+                                    replyPlan.conversation(), replyPlan.source(),replyPlan.deferredClaim());
                             if (!replyPlan.equals(actual)) throw new IOException("P7_PRIVATE_REPLY_CONTEXT_STALE");
                             result = fullWriter.commit(db, guard, replyPlan);
                         } else result = replyPlan != null ? KanataP7NativePrivateReply.commit(tx, guard, replyPlan)
@@ -2410,7 +2410,10 @@ public final class KanataDurableTxControl {
     interface NativeReplySession extends AutoCloseable {
         Object backup(RotatedConversationSession.BackupRead exporter) throws Exception;
         Object backupPinned(String expectedHead, String expectedDb, RotatedConversationSession.BackupRead exporter) throws Exception;
-        KanataP7NativePrivateReply.Plan preparePrivateReply(String world, String conversation, String source) throws Exception;
+        default KanataP7NativePrivateReply.Plan preparePrivateReply(String world,String conversation,String source)throws Exception{
+            return preparePrivateReply(world,conversation,source,null);
+        }
+        KanataP7NativePrivateReply.Plan preparePrivateReply(String world,String conversation,String source,KanataP7NativeDeferredReply.Claim deferredClaim)throws Exception;
         KanataP7NativePrivateReply.Receipt commitPrivateReply(KanataP7NativePrivateReply.Plan plan) throws Exception;
         Object commitFullReplyRehearsal(KanataP7NativePrivateReply.Plan plan, RotatedConversationSession.FullReplyWrite writer) throws Exception;
         Object writeFullReplyUsageRehearsal(KanataP7NativePrivateReply.Plan plan, RotatedConversationSession.FullReplyWrite writer) throws Exception;
@@ -2431,8 +2434,9 @@ public final class KanataDurableTxControl {
     // may run a scoped write while that plan is held. It may finalize only an
     // already persisted pending row; no message or context is thereby admitted.
     private static boolean scopedWriteAllowed(KanataP7NativeScopedWrite write,KanataP7NativePrivateReply.Plan current){
-        return write instanceof KanataP7NativeTerminalReplyUsage.Write terminal
-                ? current!=null&&terminal.plan()==current : current==null;
+        if(write instanceof KanataP7NativeTerminalReplyUsage.Write terminal) return current!=null&&terminal.plan()==current;
+        if(write instanceof KanataP7NativeDeferredReply.FailureWrite failure) return current!=null&&failure.plan()==current&&current.deferredClaim()!=null;
+        return current==null;
     }
 
     private static Object recordScopedWritePinned(Context context,
@@ -2505,7 +2509,7 @@ public final class KanataDurableTxControl {
                     expectedHead, expectedDb, exporter));
         }
 
-        @Override public KanataP7NativePrivateReply.Plan preparePrivateReply(String world, String conversation, String source) throws Exception {
+        @Override public KanataP7NativePrivateReply.Plan preparePrivateReply(String world, String conversation, String source,KanataP7NativeDeferredReply.Claim deferredClaim)throws Exception{
             if (closed || Thread.currentThread() != worker || privateReplyPlan != null)
                 throw new IOException("P7_PRIVATE_REPLY_SESSION_REFUSED");
             privateReplyPlan = (KanataP7NativePrivateReply.Plan) backup((db, guard) -> {
@@ -2514,7 +2518,7 @@ public final class KanataDurableTxControl {
                     catalog = new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8));
                 }
                 return KanataP7NativePrivateReply.prepare(KanataP7NativeTurnSqlTransaction.observe(db, catalog),
-                        guard, world, conversation, source);
+                        guard, world, conversation, source,deferredClaim);
             });
             return privateReplyPlan;
         }
@@ -2567,6 +2571,7 @@ public final class KanataDurableTxControl {
             if(life==null||!life.current().getAsBoolean()||!scopedWriteAllowed(life,privateReplyPlan))throw new IOException("P7_SCOPED_WRITE_REFUSED");
             if(!Boolean.TRUE.equals(executePinned(null,null,null,null,null,assets,null,life)))
                 throw new IOException("P7_SCOPED_WRITE_REFUSED");
+            if(life instanceof KanataP7NativeDeferredReply.FailureWrite)privateReplyPlan=null;
         }
 
         private Object executePinned(KanataP7NativeChatCommand.Request read, KanataP7NativeTurnWrite.Turn turn,
@@ -3517,12 +3522,12 @@ public final class KanataDurableTxControl {
                     expectedHead, expectedDb, exporter));
         }
 
-        @Override public KanataP7NativePrivateReply.Plan preparePrivateReply(String world, String conversation, String source) throws Exception {
+        @Override public KanataP7NativePrivateReply.Plan preparePrivateReply(String world, String conversation, String source,KanataP7NativeDeferredReply.Claim deferredClaim)throws Exception{
             if (closed || Thread.currentThread() != worker || privateReplyPlan != null)
                 throw new IOException("P7_PRIVATE_REPLY_SESSION_REFUSED");
             privateReplyPlan = (KanataP7NativePrivateReply.Plan) backup((db, guard) ->
                     KanataP7NativePrivateReply.prepare(KanataP7NativeTurnSqlTransaction.observe(db, catalog),
-                            guard, world, conversation, source));
+                            guard, world, conversation, source,deferredClaim));
             return privateReplyPlan;
         }
 
@@ -3587,6 +3592,7 @@ public final class KanataDurableTxControl {
             if(life==null||!life.current().getAsBoolean()||!scopedWriteAllowed(life,privateReplyPlan))throw new IOException("P7_SCOPED_WRITE_REFUSED");
             if(!Boolean.TRUE.equals(executePinned(null,null,null,null,null,assets,null,life)))
                 throw new IOException("P7_SCOPED_WRITE_REFUSED");
+            if(life instanceof KanataP7NativeDeferredReply.FailureWrite)privateReplyPlan=null;
         }
 
         private Object executePinned(KanataP7NativeChatCommand.Request read, KanataP7NativeTurnWrite.Turn turn,
@@ -3685,7 +3691,7 @@ public final class KanataDurableTxControl {
                                     KanataP7NativeReplyContextRehearsal.recordGroupRoleUsagePinned(context,assets,db,catalog,guard,role) :
                                     KanataP7NativeReplyContextRehearsal.commitGroupRolePinned(context,assets,db,catalog,guard,role);
                             else if (fullWriter != null) {
-                                var actual = KanataP7NativePrivateReply.prepare(tx,guard,replyPlan.world(),replyPlan.conversation(),replyPlan.source());
+                                var actual = KanataP7NativePrivateReply.prepare(tx,guard,replyPlan.world(),replyPlan.conversation(),replyPlan.source(),replyPlan.deferredClaim());
                                 if (!replyPlan.equals(actual)) throw new IOException("P7_PRIVATE_REPLY_CONTEXT_STALE");
                                 result = fullWriter.commit(db,guard,replyPlan);
                             } else {
@@ -6173,11 +6179,11 @@ public final class KanataDurableTxControl {
         @Override public Object backupPinned(String expectedHead,String expectedDb,RotatedConversationSession.BackupRead exporter)throws Exception{
             return backup(pinBackup(head.recordDigest,generationDbFile(root,reg.generationId),expectedHead,expectedDb,exporter));
         }
-        @Override public KanataP7NativePrivateReply.Plan preparePrivateReply(String world,String conversation,String source)throws Exception{
+        @Override public KanataP7NativePrivateReply.Plan preparePrivateReply(String world,String conversation,String source,KanataP7NativeDeferredReply.Claim deferredClaim)throws Exception{
             if(closed||Thread.currentThread()!=worker||privateReplyPlan!=null)
                 throw new IOException("P7_PRIVATE_REPLY_SESSION_REFUSED");
             privateReplyPlan=(KanataP7NativePrivateReply.Plan)backup((db,guard)->KanataP7NativePrivateReply.prepare(
-                    KanataP7NativeTurnSqlTransaction.observe(db,catalog),guard,world,conversation,source));
+                    KanataP7NativeTurnSqlTransaction.observe(db,catalog),guard,world,conversation,source,deferredClaim));
             return privateReplyPlan;
         }
         private void requirePlan(KanataP7NativePrivateReply.Plan plan)throws IOException{
@@ -6216,7 +6222,7 @@ public final class KanataDurableTxControl {
             KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
             if(life==null||!life.current().getAsBoolean()||!scopedWriteAllowed(life,privateReplyPlan))throw new IOException("P7_SCOPED_WRITE_REFUSED");
             if(!Boolean.TRUE.equals(executePinned(null,null,null,null,assets,null,life)))
-                throw new IOException("P7_SCOPED_WRITE_REFUSED");
+                throw new IOException("P7_SCOPED_WRITE_REFUSED");            if(life instanceof KanataP7NativeDeferredReply.FailureWrite)privateReplyPlan=null;
         }
         private Object executePinned(KanataP7NativeChatCommand.Request command,RotatedConversationSession.BackupRead exporter,
                 KanataP7NativePrivateReply.Plan plan,RotatedConversationSession.FullReplyWrite writer,Context assets,
@@ -6264,7 +6270,7 @@ public final class KanataDurableTxControl {
                                     KanataP7NativeReplyContextRehearsal.recordGroupRoleUsagePinned(context,assets,db,catalog,guard,role):
                                     KanataP7NativeReplyContextRehearsal.commitGroupRolePinned(context,assets,db,catalog,guard,role);
                             else if(writer!=null){
-                                var actual=KanataP7NativePrivateReply.prepare(tx,guard,plan.world(),plan.conversation(),plan.source());
+                                var actual=KanataP7NativePrivateReply.prepare(tx,guard,plan.world(),plan.conversation(),plan.source(),plan.deferredClaim());
                                 if(!plan.equals(actual))throw new IOException("P7_PRIVATE_REPLY_CONTEXT_STALE");
                                 result=writer.commit(db,guard,plan);
                             }else if(plan!=null)result=KanataP7NativePrivateReply.commit(tx,guard,plan);
@@ -7694,7 +7700,7 @@ public final class KanataDurableTxControl {
                         else if(groupWrite!=null) result=KanataP7NativeReplyContextRehearsal.commitGroupPinned(context,testAssets,db,catalog,guard,groupWrite);
                         else if (fullWriter != null) {
                             var actual = KanataP7NativePrivateReply.prepare(tx, guard, replyPlan.world(),
-                                    replyPlan.conversation(), replyPlan.source());
+                                    replyPlan.conversation(), replyPlan.source(),replyPlan.deferredClaim());
                             if (!replyPlan.equals(actual)) throw new IOException("P7_PRIVATE_REPLY_CONTEXT_STALE");
                             result = fullWriter.commit(db, guard, replyPlan);
                         } else if (replyPlan != null) result = KanataP7NativePrivateReply.commit(tx, guard, replyPlan);
@@ -7774,7 +7780,7 @@ public final class KanataDurableTxControl {
                     expectedHead, expectedDb, exporter));
         }
 
-        @Override public KanataP7NativePrivateReply.Plan preparePrivateReply(String world, String conversation, String source) throws Exception {
+        @Override public KanataP7NativePrivateReply.Plan preparePrivateReply(String world, String conversation, String source,KanataP7NativeDeferredReply.Claim deferredClaim)throws Exception{
             if (closed || Thread.currentThread()!=worker || privateReplyPlan!=null)
                 throw new IOException("P7_PRIVATE_REPLY_SESSION_REFUSED");
             privateReplyPlan = (KanataP7NativePrivateReply.Plan) backup((db,guard) -> {
@@ -7783,7 +7789,7 @@ public final class KanataDurableTxControl {
                     catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
                 }
                 return KanataP7NativePrivateReply.prepare(KanataP7NativeTurnSqlTransaction.observe(db,catalog),
-                        guard,world,conversation,source);
+                        guard,world,conversation,source,deferredClaim);
             });
             return privateReplyPlan;
         }
@@ -7908,6 +7914,7 @@ public final class KanataDurableTxControl {
         void recordLifeCallRehearsal(KanataP7NativeScopedWrite reminder)throws Exception{
             if(reminder==null||!reminder.current().getAsBoolean()||!scopedWriteAllowed(reminder,privateReplyPlan)||!Boolean.TRUE.equals(executePinned(null,null,null,null,null,null,null,null,null,null,null,null,null,null,reminder)))
                 throw new IOException("P7_ROLE_REMINDER_REFUSED");
+            if(reminder instanceof KanataP7NativeDeferredReply.FailureWrite)privateReplyPlan=null;
         }
         private Object executePinned(KanataP7NativeChatCommand.Request command,
                 RotatedConversationSession.BackupRead exporter, KanataP7NativePrivateReply.Plan plan,
