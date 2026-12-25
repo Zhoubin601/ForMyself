@@ -1786,10 +1786,8 @@ public final class KanataP7OrdinaryCapacitorChatTest {
             ready(ui);clickControl(ui,"p7-native-chat-unlock");enterDialog(master);
             choose(ui,"p7-native-world",world);choose(ui,"p7-native-conversation",conversation);
             if("seed".equals(phase)){
-                String selector=control("p7-native-deferred-delay");
-                waitDom(ui,selector+"&&!"+selector+".disabled");
-                eval(ui,"(function(){let e="+selector+";e.value='30';for(let o of e.options)if(o.textContent.includes('30 秒'))e.value=o.value;e.dispatchEvent(new Event('change',{bubbles:true}));})()");
-                assertEquals("true",eval(ui,selector+".selectedOptions[0].textContent.includes('30 秒')"));
+                choose(ui,"p7-native-deferred-delay","30000");
+                assertEquals("true",eval(ui,"document.querySelector('[data-test=p7-native-deferred-delay][data-id=\"30000\"]').getAttribute('aria-pressed')==='true'"));
                 eval(ui,"(function(){let e="+control("p7-native-draft")+";e.value="+JSONObject.quote(cancelText)+";e.dispatchEvent(new Event('input',{bubbles:true}));})()");
                 clickControl(ui,"p7-native-deferred-save");
                 waitDom(ui,cancelRows+".length===1&&"+statusEl+"?.dataset.state==='pending'");

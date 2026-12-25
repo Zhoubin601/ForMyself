@@ -921,11 +921,14 @@ describe('signed native foreground deferred reply',()=>{
   const advance=async ms=>{await vi.advanceTimersByTimeAsync(ms);await flushPromises()}
   it('persists source, refuses immediate reply, waits until due and commits exactly once',async()=>{
     await withClock({},async(view,state)=>{
+      await view.get(button('deferred-delay')+'[data-id="30000"]').trigger('click')
+      expect(view.get(button('deferred-delay')+'[data-id="30000"]').attributes('aria-pressed')).toBe('true')
+      expect(view.find('select').exists()).toBe(false)
       await sendWithDelay(view)
       expect(view.get(button('deferred-state')).attributes('data-state')).toBe('pending')
       expect(view.get(button('full-reply')).attributes('disabled')).toBeDefined()
-      expect(calls('sendDeferredMessage')).toEqual([{type:'sendDeferredMessage',...scope,text:'wait source',delayMs:5000}])
-      await advance(4900);expect(calls('prepareDeferredFullReply')).toHaveLength(0)
+      expect(calls('sendDeferredMessage')).toEqual([{type:'sendDeferredMessage',...scope,text:'wait source',delayMs:30000}])
+      await advance(29900);expect(calls('prepareDeferredFullReply')).toHaveLength(0)
       await advance(200);expect(state.replyCount).toBe(1)
       expect(view.get(button('deferred-state')).attributes('data-state')).toBe('succeeded')
       expect(view.get(button('messages')).text()).toContain('完整上下文离线模型回复')

@@ -1370,7 +1370,13 @@ onBeforeUnmount(() => {
         <label>消息 <textarea v-model="draft" data-test="p7-native-draft" maxlength="4000" :disabled="busy || uncertain" /></label>
         <button data-test="p7-native-save" :disabled="!canSave" @click="save">保存消息</button>
         <div v-if="conversationKind==='private' && ready" aria-label="离线延迟回复">
-          <label>等待时间 <select v-model.number="deferredDelay" data-test="p7-native-deferred-delay" :disabled="busy || uncertain"><option :value="5000">5 秒</option><option :value="10000">10 秒</option><option :value="30000">30 秒</option></select></label>
+          <div role="group" aria-label="等待时间">
+            <button v-for="ms in [5000,10000,30000]" :key="ms" type="button" data-test="p7-native-deferred-delay"
+              :data-id="String(ms)" :aria-pressed="deferredDelay===ms" :disabled="busy || uncertain"
+              @click="deferredDelay=ms">
+              {{ ms/1000 }} 秒
+            </button>
+          </div>
           <button data-test="p7-native-deferred-save" :disabled="!canDefer" @click="saveDeferred">保存并等待离线回复（验收）</button>
           <p v-if="scopedDeferred && scopedDeferred.status!=='none'" data-test="p7-native-deferred-state" :data-state="scopedDeferred.status">
             {{ {pending:'已保存，正在等待',running:'已有执行记录；不会重复调用',succeeded:'回复任务已完成',failed:'回复任务未完成；不会自动重试',cancelled:'等待任务已取消'}[scopedDeferred.status] }}
