@@ -124,6 +124,16 @@ final class KanataP7NativeConversationQuery {
         }
         return Map.of("state","OK","data",Map.of("worldId",request.worldId(),"conversationId",request.conversationId(),"kind",kind));
     }
+    static Map<String,Object> readAuthenticated(SQLiteDatabase db,JSONObject catalog,KanataP7NativeChatCommand.Request request,
+            android.content.Context context,KanataP7NativeTurnWrite.Guard guard)throws Exception{
+        if(request==null||request.kind()!=KanataP7NativeChatCommand.Kind.INSPECT_USAGE_TOTALS)return read(db,catalog,request);
+        guard.check();var reply=read(db,catalog,request);
+        var dataset=(Map<?,?>)reply.get("data");
+        var data=new java.util.LinkedHashMap<String,Object>();
+        data.put("groups",dataset.get("groups"));data.put("priceVersion",dataset.get("priceVersion"));
+        data.put("installation",KanataP7NativeInstallationUsage.read(context,guard));
+        guard.check();return Map.of("state","OK","data",Map.copyOf(data));
+    }
     static Map<String, Object> read(SQLiteDatabase readDb, JSONObject catalog,
             KanataP7NativeChatCommand.Request checked) throws Exception {
         if(checked!=null&&checked.kind()==KanataP7NativeChatCommand.Kind.INSPECT_USAGE_TOTALS)

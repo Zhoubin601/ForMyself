@@ -312,7 +312,7 @@ describe('native recorded usage UI',()=>{
     const {KANATA_PRICE_VERSION}=await import('../src/features/chat/domain/kanataUsage.js')
     mocked.chat.execute.mockImplementation(async({command})=>{
       if(command.type==='listWorlds')return {state:'OK',data:{entries:[]}}
-      if(command.type==='inspectUsageTotals')return {state:'OK',data:{priceVersion:KANATA_PRICE_VERSION,
+      if(command.type==='inspectUsageTotals')return {state:'OK',data:{priceVersion:KANATA_PRICE_VERSION,installation:{state:'UNAVAILABLE'},
         groups:[{purpose:'chat',status:'succeeded',tier:'flash',measured:true,count:2,input:10,output:1,cacheHits:null},
           {purpose:'life',status:'pending',tier:'unpriced',measured:false,count:1,input:5,output:0,cacheHits:null}]}}
       throw Error('unexpected command')
@@ -329,4 +329,26 @@ describe('native recorded usage UI',()=>{
       expect(view.find(button('usage-summary')).exists()).toBe(false)
     }finally{view.unmount()}
   })
+})
+
+it('native usage UI shows combined recorded scopes only when local ledger is verified',async()=>{
+  const {KANATA_PRICE_VERSION}=await import('../src/features/chat/domain/kanataUsage.js')
+  mocked.chat.execute.mockImplementation(async({command})=>{
+    if(command.type==='listWorlds')return {state:'OK',data:{entries:[]}}
+    if(command.type==='inspectUsageTotals')return {state:'OK',data:{priceVersion:KANATA_PRICE_VERSION,
+      groups:[{purpose:'chat',status:'succeeded',tier:'flash',measured:true,count:2,input:1,output:1,cacheHits:null}],
+      installation:{state:'AVAILABLE',priceVersion:KANATA_PRICE_VERSION,groups:[
+        {source:'connection',status:'succeeded',tier:'flash',measured:true,count:1,input:1,output:1,cacheHits:null}]}}}
+    throw Error('unexpected command')
+  })
+  const view=mount(NativeView)
+  try{
+    await flushPromises();await view.get(button('chat-unlock')).trigger('click');await flushPromises()
+    await view.get(button('usage-inspect')).trigger('click');await flushPromises()
+    expect(view.get(button('usage-summary')).attributes('data-installation-state')).toBe('available')
+    expect(view.get(button('usage-combined')).attributes('data-count')).toBe('3')
+    expect(view.get(button('usage-summary')).text()).toContain('连接测试：1 次')
+    await view.get(button('chat-lock')).trigger('click');await flushPromises()
+    expect(view.find(button('usage-combined')).exists()).toBe(false)
+  }finally{view.unmount()}
 })

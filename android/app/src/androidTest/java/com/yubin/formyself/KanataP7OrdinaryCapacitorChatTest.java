@@ -1976,6 +1976,59 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryActivityUsageCount",String.valueOf(result.usageCount()));instr.sendStatus(0,marker);
     }
 
+    private static void verifyInstallationUsageParser(android.content.Context context)throws Exception{
+        var pending=new JSONObject().put("sequence",3).put("nonce","12345678-1234-1234-1234-123456789abc")
+            .put("source","connection").put("model","deepseek-v4-flash").put("officialProvider",true)
+            .put("startedAt",100).put("transport","json").put("estimatedInputTokens",7);
+        var terminal=new JSONObject().put("source","legacy").put("status","succeeded").put("tier","flash")
+            .put("measured",true).put("count",2).put("input",10).put("output",4).put("cacheHits",1);
+        String raw=new JSONObject().put("version",1).put("priceVersion","deepseek-cny-20261028-range-v1")
+            .put("sequence",3).put("pending",new org.json.JSONArray().put(pending))
+            .put("groups",new org.json.JSONArray().put(terminal)).toString();
+        String escaped=android.text.TextUtils.htmlEncode(raw);
+        String xml="<map><string name=\"unrelated\">not-in-ledger</string>"+
+            "<string name=\"my_ai_installation_usage_v1\">"+escaped+"</string></map>";
+        var actual=KanataP7NativeInstallationUsage.extractLedger(new java.io.ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+        assertEquals(raw,actual);
+        var groups=KanataP7NativeInstallationUsage.decodeLedger(KanataP7NativeInstallationUsage.strictLedger(actual));
+        // Real Android file descriptor and no-follow inventory exercise in
+        // a disposable cache directory, never the live preference file.
+        var dir=new java.io.File(context.getCacheDir(),"p7-installation-ledger-"+java.util.UUID.randomUUID());
+        assertTrue(dir.mkdir());
+        var file=new java.io.File(dir,"CapacitorStorage.xml");var backup=new java.io.File(dir,"CapacitorStorage.xml.bak");var next=new java.io.File(dir,"CapacitorStorage.xml.new");
+        try{
+            assertNull(KanataP7NativeInstallationUsage.readPinnedXml(dir));
+            try(var out=new java.io.FileOutputStream(file)){out.write(xml.getBytes(StandardCharsets.UTF_8));out.getFD().sync();}
+            assertEquals(raw,KanataP7NativeInstallationUsage.readPinnedXml(dir));
+            String before=KanataDurableTxControl.sha256FileHex(file);
+            assertTrue(backup.createNewFile());
+            try{KanataP7NativeInstallationUsage.readPinnedXml(dir);fail("Ambiguous backup admitted");}
+            catch(IllegalStateException expected){}
+            assertTrue(backup.exists());assertEquals(before,KanataDurableTxControl.sha256FileHex(file));assertTrue(backup.delete());
+            assertTrue(next.createNewFile());
+            try{KanataP7NativeInstallationUsage.readPinnedXml(dir);fail("Ambiguous new file admitted");}
+            catch(IllegalStateException expected){}
+            assertTrue(next.exists());assertEquals(before,KanataDurableTxControl.sha256FileHex(file));
+        }finally{
+            if(next.exists())assertTrue(next.delete());if(backup.exists())assertTrue(backup.delete());
+            if(file.exists())assertTrue(file.delete());assertTrue(dir.delete());
+        }
+        assertEquals(2,groups.size());
+        assertEquals("legacy",groups.get(0).get("source"));assertEquals(2L,groups.get(0).get("count"));
+        assertEquals("connection",groups.get(1).get("source"));assertEquals("pending",groups.get(1).get("status"));
+        assertEquals(7L,groups.get(1).get("input"));assertFalse(groups.toString().contains("12345678"));
+        assertFalse(groups.toString().contains("deepseek-v4-flash"));assertFalse(groups.toString().contains("not-in-ledger"));
+        for(String malformed:java.util.List.of("{\"version\":1,\"version\":1}","{\"version\":1.0}","{} trailing")){
+            try{KanataP7NativeInstallationUsage.strictLedger(malformed);fail("Malformed ledger JSON admitted");}
+            catch(IllegalStateException|java.io.IOException expected){}
+        }
+        try{KanataP7NativeInstallationUsage.decodeLedger(KanataP7NativeInstallationUsage.strictLedger(raw.replace("\"sequence\":3","\"sequence\":4")));fail("Inconsistent ledger admitted");}
+        catch(IllegalStateException expected){}
+        String duplicate=xml.replace("</map>","<string name=\"my_ai_installation_usage_v1\">"+escaped+"</string></map>");
+        try{KanataP7NativeInstallationUsage.extractLedger(new java.io.ByteArrayInputStream(duplicate.getBytes(StandardCharsets.UTF_8)));fail("Duplicate ledger admitted");}
+        catch(IllegalStateException expected){}
+    }
+
     @Test public void ordinaryNativeLifeGrantAndBindingCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();
@@ -2000,6 +2053,9 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         KanataP7NativeLifeGrantRehearsal.Receipt result;String unchanged;
         var inspected=new java.util.LinkedHashMap<String,java.util.Map<?,?>>();
         var observedUsage=new java.util.LinkedHashMap<String,Long>();
+        // Bounded unrelated synthetic preference values and a complete local
+        // ledger are parsed without returning the receipt nonce or model.
+        if(!cold&&!revoke)verifyInstallationUsageParser(context);
         try{
             if(!cold&&!revoke){
                 try(var denied=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true)){
@@ -2070,6 +2126,13 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 var usageData=(java.util.Map<?,?>)usageReply.get("data");
                 assertEquals("deepseek-cny-20261028-range-v1",usageData.get("priceVersion"));
                 var groups=(java.util.List<?>)usageData.get("groups");assertTrue(groups.size()<=252);
+                // No non-role requests were made by this disposable native
+                // rehearsal fixture. An actual valid missing key is distinct
+                // from an unreadable/ambiguous preference inventory.
+                var install=(java.util.Map<?,?>)usageData.get("installation");
+                assertEquals("AVAILABLE",install.get("state"));
+                assertEquals("deepseek-cny-20261028-range-v1",install.get("priceVersion"));
+                assertEquals(java.util.List.of(),install.get("groups"));
                 long count=0,measured=0,estimated=0,pending=0,actualIn=0,actualOut=0,estimatedIn=0,estimatedOut=0;
                 for(var item:groups){
                     var row=(java.util.Map<?,?>)item;
@@ -2130,7 +2193,10 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                     "&&"+usage+".dataset.measured==="+JSONObject.quote(String.valueOf(observedUsage.get("measured")))+
                     "&&"+usage+".dataset.estimated==="+JSONObject.quote(String.valueOf(observedUsage.get("estimated")))+
                     "&&"+usage+".dataset.pending==="+JSONObject.quote(String.valueOf(observedUsage.get("pending"))));
-                clickControl(ui,"p7-native-chat-lock");waitDom(ui,"!"+control("p7-native-life-binding")+"&&!"+usage);
+                String combined=control("p7-native-usage-combined");
+                waitDom(ui,usage+".dataset.installationState==='available'&&"+combined+"&&"+combined+".dataset.count==="+
+                    JSONObject.quote(String.valueOf(observedUsage.get("count"))));
+                clickControl(ui,"p7-native-chat-lock");waitDom(ui,"!"+control("p7-native-life-binding")+"&&!"+usage+"&&!"+combined);
             }
         }
         String after=KanataDurableTxControl.sha256FileHex(file);
@@ -2146,6 +2212,8 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryLifeRoleRevision",String.valueOf(result.roleRevision()));marker.putString("ordinaryLifeUnchanged",unchanged);
         marker.putString("ordinaryLifeNativeInspection","true");
         marker.putString("ordinaryLifeNativeUsageRead","true");
+        marker.putString("ordinaryLifeNativeInstallationRead","true");
+        marker.putString("ordinaryLifeActualCombinedUi",String.valueOf(cold));
         marker.putString("ordinaryLifeActualUsageUi",String.valueOf(cold));
         marker.putString("ordinaryLifeNativeUsageCount",String.valueOf(observedUsage.get("count")));
         marker.putString("ordinaryLifeActualUi",String.valueOf(cold));

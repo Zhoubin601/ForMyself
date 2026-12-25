@@ -539,7 +539,7 @@ test('recorded usage native command cannot be scoped or supplied with forged tot
   const {KANATA_PRICE_VERSION}=await import('../src/features/chat/domain/kanataUsage.js')
   const groups=[{purpose:'chat',status:'succeeded',tier:'flash',measured:true,count:2,input:10,output:1,cacheHits:null}]
   const seen=[]
-  const app=createKanataP7NativeChatSession({adopt:async()=>live(),execute:async({command})=>{seen.push(command);return ok({priceVersion:KANATA_PRICE_VERSION,groups})}})
+  const app=createKanataP7NativeChatSession({adopt:async()=>live(),execute:async({command})=>{seen.push(command);return ok({priceVersion:KANATA_PRICE_VERSION,groups,installation:{state:'UNAVAILABLE'}})}})
   app.resume();assert(await app.adopt('chat'))
   for(const cmd of [{type:'inspectUsageTotals',worldId:'forged'},{type:'inspectUsageTotals',ownerId:'forged'},{type:'inspectUsageTotals',limit:1}])
     await assert.rejects(app.execute('chat',cmd),/UNAVAILABLE/)

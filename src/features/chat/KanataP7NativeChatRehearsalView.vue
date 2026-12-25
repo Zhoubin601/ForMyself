@@ -825,13 +825,22 @@ onBeforeUnmount(() => {
         <button data-test="p7-native-usage-inspect" :disabled="busy" @click="inspectUsageTotals">核对已记录 AI 用量（只读）</button>
         <div v-if="usageRecorded" data-test="p7-native-usage-summary" :data-count="usageRecorded.total.count"
           :data-measured="usageRecorded.total.actualCount" :data-estimated="usageRecorded.total.estimatedCount"
-          :data-pending="usageRecorded.total.pending">
+          :data-pending="usageRecorded.total.pending" :data-installation-state="usageRecorded.installation?'available':'unavailable'">
           <p>当前角色数据库：{{ usageRecorded.total.count }} 次，成功 {{ usageRecorded.total.succeeded }}，失败 {{ usageRecorded.total.failed }}，未决 {{ usageRecorded.total.pending }}</p>
           <p>服务端 Token：{{ usageRecorded.total.actualInput }} / {{ usageRecorded.total.actualOutput }}；缺失估算：{{ usageRecorded.total.estimatedInput }} / {{ usageRecorded.total.estimatedOutput }}</p>
           <p>实际 Token 费用估算 {{ moneyRange(usageRecorded.total.actualCost) }}；缺失估算 {{ moneyRange(usageRecorded.total.estimatedCost) }}；未定价 {{ usageRecorded.total.unpriced }} 次，未决费用未知。</p>
           <p>价格快照：{{ usageRecorded.priceVersion }}，非供应商账单。</p>
           <ul><li v-for="row in usageRecorded.purposes" :key="row.purpose">{{ usageLabels[row.purpose] }}：{{ row.totals.count }} 次</li></ul>
-          <p role="status">本安装非角色用量尚未通过当前原生会话核验，不显示全应用合计。</p>
+          <section v-if="usageRecorded.installation" aria-label="本安装已记录非角色用量">
+            <p>本安装非角色记录：{{ usageRecorded.installation.total.count }} 次（未决 {{ usageRecorded.installation.total.pending }} 次），旧历史未记录部分不会补算。</p>
+            <ul><li v-for="row in usageRecorded.installation.sources" :key="row.source">{{ ({legacy:'旧入口',reminder:'提醒',connection:'连接测试'})[row.source] }}：{{ row.totals.count }} 次</li></ul>
+          </section>
+          <section v-if="usageRecorded.combined" aria-label="已记录全应用合计" data-test="p7-native-usage-combined" :data-count="usageRecorded.combined.count">
+            <p>当前角色数据库 + 本安装非角色已记录：{{ usageRecorded.combined.count }} 次（未决 {{ usageRecorded.combined.pending }} 次）</p>
+            <p>服务端 Token：{{ usageRecorded.combined.actualInput }} / {{ usageRecorded.combined.actualOutput }}；缺失估算：{{ usageRecorded.combined.estimatedInput }} / {{ usageRecorded.combined.estimatedOutput }}</p>
+            <p>实际 Token 费用估算 {{ moneyRange(usageRecorded.combined.actualCost) }}；缺失估算 {{ moneyRange(usageRecorded.combined.estimatedCost) }}；未定价 {{ usageRecorded.combined.unpriced }} 次。</p>
+          </section>
+          <p v-else role="status">本安装非角色用量尚未通过当前原生会话核验或合计不可用，不显示全应用合计。</p>
         </div>
       </section>
       <section aria-label="生活模块角色绑定验收">

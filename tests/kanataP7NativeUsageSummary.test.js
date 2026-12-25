@@ -39,3 +39,34 @@ test('reject leaked fields, duplicate dimensional groups, unsafe number, price m
     {...wire([]),priceVersion:'old'}, {...wire([]),ownerId:'private'},wire(Array(253).fill(measured))])
     assert.throws(()=>summarizeNativeRecordedUsage(value),/INVALID|OVERFLOW/)
 })
+
+test('anonymous installation groups keep separate source totals and combine only with verified matching price version',async()=>{
+  const {summarizeNativeAppUsage}=await import('../src/application/kanataP7NativeUsageSummary.js')
+  const installGroups=[
+    {source:'legacy',status:'succeeded',tier:'flash',measured:true,count:2,input:10,output:4,cacheHits:1},
+    {source:'connection',status:'succeeded',tier:'flash',measured:true,count:1,input:2,output:1,cacheHits:0},
+    {source:'reminder',status:'pending',tier:'unpriced',measured:false,count:1,input:5,output:0,cacheHits:null}
+  ]
+  const summary=summarizeNativeAppUsage({...wire([measured]),installation:{state:'AVAILABLE',priceVersion:KANATA_PRICE_VERSION,groups:installGroups}})
+  assert.equal(summary.total.count,2);assert.equal(summary.installation.scope,'installation-unscoped')
+  assert.equal(summary.installation.total.count,4)
+  assert.deepEqual(summary.installation.sources.map(row=>row.totals.count),[2,1,1])
+  assert.equal(summary.combined.count,6);assert.equal(summary.combined.pending,1)
+  assert.equal(summary.combined.actualInput,112);assert.equal(summary.combined.unpriced,1)
+  const unknown=summarizeNativeAppUsage({...wire([measured]),installation:{state:'UNAVAILABLE'}})
+  assert.equal(unknown.installation,null);assert.equal(unknown.combined,null)
+  for(const groups of [[installGroups[0],installGroups[0]],[{...installGroups[2],output:1}],[{...installGroups[2],nonce:'private'}]]){
+    assert.throws(()=>summarizeNativeAppUsage({...wire([measured]),installation:{state:'AVAILABLE',priceVersion:KANATA_PRICE_VERSION,groups}}),/INVALID/)
+  }
+})
+
+test('installation native reader has only the fixed ledger key and matching frozen model groups',async()=>{
+  const {STORAGE_KEYS}=await import('../src/platform/storage/keys.js')
+  const {KANATA_PRICE_GROUPS}=await import('../src/features/chat/domain/kanataUsage.js')
+  const source=readFileSync(new URL('../android/app/src/main/java/com/yubin/formyself/KanataP7NativeInstallationUsage.java',import.meta.url),'utf8')
+  assert.equal(JSON.parse(/private static final String KEY=("[^"]+");/.exec(source)[1]),STORAGE_KEYS.installationAiUsage)
+  for(const [java,js] of [['FLASH','flash'],['PRO','pro']]){
+    const models=new RegExp('Set<String> '+java+'=Set\\.of\\(([^)]+)\\);').exec(source)[1]
+    assert.deepEqual(JSON.parse('['+models+']'),KANATA_PRICE_GROUPS[js].models)
+  }
+})

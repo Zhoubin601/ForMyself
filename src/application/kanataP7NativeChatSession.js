@@ -1,5 +1,5 @@
 // @ts-check
-import {summarizeNativeRecordedUsage} from './kanataP7NativeUsageSummary.js'
+import {summarizeNativeAppUsage} from './kanataP7NativeUsageSummary.js'
 
 // This is an unregistered UI adapter, not a native authorization check. Production
 // must bind the private native transport to the exact Android host/package, real
@@ -148,7 +148,7 @@ function toCommand(request) {
 
 /** @param {ChatCommand} command @param {unknown} data */
 function resultForCommand(command, data) {
-  if(command.type==='inspectUsageTotals')return summarizeNativeRecordedUsage(data)
+  if(command.type==='inspectUsageTotals')return summarizeNativeAppUsage(data)
   if(command.type==='inspectLifeBinding'){
     if(!data||typeof data!=='object'||Array.isArray(data))throw unavailable()
     const row=/** @type {Record<string,unknown>} */(data)

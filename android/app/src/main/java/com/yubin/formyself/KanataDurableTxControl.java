@@ -2364,7 +2364,7 @@ public final class KanataDurableTxControl {
                             || !sourceDigest.equals(sha256FileHex(dbFile)))
                         throw new IOException("P7_MIGRATED_READ_SOURCE_CHANGED");
                 } else if (!writing) { result = KanataP7NativeChatCommand.isDirectoryInspect(read)?
-                            KanataP7NativeDirectorySqlTransaction.execute(db,catalog,guard,read):KanataP7NativeConversationQuery.read(db, catalog, read); guard.check(); }
+                            KanataP7NativeDirectorySqlTransaction.execute(db,catalog,guard,read):KanataP7NativeConversationQuery.readAuthenticated(db,catalog,read,context,guard); guard.check(); }
                 else {
                     try (var mode = db.rawQuery("PRAGMA journal_mode", new Object[0])) {
                         if (!mode.moveToFirst() || !"delete".equalsIgnoreCase(mode.getString(0)) || mode.moveToNext())
@@ -3602,7 +3602,7 @@ public final class KanataDurableTxControl {
                             throw new IOException("P7_ROTATED_BACKUP_SOURCE_CHANGED");
                     } else if (!writing) {
                         result = KanataP7NativeChatCommand.isDirectoryInspect(read)?
-                            KanataP7NativeDirectorySqlTransaction.execute(db,catalog,guard,read):KanataP7NativeConversationQuery.read(db, catalog, read);
+                            KanataP7NativeDirectorySqlTransaction.execute(db,catalog,guard,read):KanataP7NativeConversationQuery.readAuthenticated(db,catalog,read,context,guard);
                         guard.check();
                     } else {
                         try (var mode = db.rawQuery("PRAGMA journal_mode", new Object[0])) {
@@ -6167,7 +6167,7 @@ public final class KanataDurableTxControl {
                         guard.check();
                         if(!db.isReadOnly()||db.inTransaction()||!sourcePin.equals(P7CredentialFilePin.capture(file))
                                 ||!digest.equals(sha256FileHex(file)))throw new IOException("P7_FRESH_RESTORE_BACKUP_CHANGED");
-                    }else if(!writing){result=KanataP7NativeChatCommand.isDirectoryInspect(command)?KanataP7NativeDirectorySqlTransaction.execute(db,catalog,guard,command):KanataP7NativeConversationQuery.read(db,catalog,command);guard.check();}
+                    }else if(!writing){result=KanataP7NativeChatCommand.isDirectoryInspect(command)?KanataP7NativeDirectorySqlTransaction.execute(db,catalog,guard,command):KanataP7NativeConversationQuery.readAuthenticated(db,catalog,command,context,guard);guard.check();}
                     else{
                         try(var mode=db.rawQuery("PRAGMA journal_mode",new Object[0])){
                             if(!mode.moveToFirst()||!"delete".equalsIgnoreCase(mode.getString(0))||mode.moveToNext())
@@ -7577,7 +7577,7 @@ public final class KanataDurableTxControl {
                     throw new IOException("P7_ORDINARY_READ_SOURCE_CHANGED");
             } else if (!writing) {
                 result = KanataP7NativeChatCommand.isDirectoryInspect(read)?
-                            KanataP7NativeDirectorySqlTransaction.execute(db,catalog,guard,read):KanataP7NativeConversationQuery.read(db, catalog, read);
+                            KanataP7NativeDirectorySqlTransaction.execute(db,catalog,guard,read):KanataP7NativeConversationQuery.readAuthenticated(db,catalog,read,context,guard);
                 guard.check();
             } else {
                 // Only DELETE-journal databases enter this test-only writer.
