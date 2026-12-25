@@ -5,14 +5,21 @@ import {Capacitor} from '@capacitor/core'
 import {LocalNotifications} from '@capacitor/local-notifications'
 import {deliverKanataNotification} from '../../../../src/platform/kanataNotifications.js'
 
-const id=910999997
-const target={notificationId:id,taskId:'p7-synthetic-platform-only'}
+const supplied=window.__p7NotificationFixtureTarget
+const target=supplied??{notificationId:910999997,taskId:'p7-synthetic-platform-only'}
+const id=target.notificationId
 const mode=window.__p7NotificationFixtureMode
 const slot='__p7NotificationFixtureResult'
 window[slot]=null
 async function run(){
   if(Capacitor.getPlatform()!=='android'||!Capacitor.isPluginAvailable('LocalNotifications')
       ||!['denied','granted','cleanup'].includes(mode))throw Error('P7_NOTIFICATION_FIXTURE_REFUSED')
+  // Only the instrumentation can inject a committed synthetic contact proof.
+  // Never accept real task IDs or other notification namespaces.
+  if(supplied&&(Object.keys(supplied).sort().join(',')!=='notificationId,taskId'
+    ||!Number.isSafeInteger(id)||id<910000000||id>=911000000
+    ||typeof supplied.taskId!=='string'||!/^contact-[0-9a-f-]{36}-[1-9][0-9]{0,5}$/.test(supplied.taskId)))
+    throw Error('P7_NOTIFICATION_FIXTURE_TARGET_REFUSED')
   const pending=async()=>Boolean((await LocalNotifications.getPending()).notifications.some(n=>n.id===id))
   if(mode==='cleanup'){
     await LocalNotifications.cancel({notifications:[{id}]})

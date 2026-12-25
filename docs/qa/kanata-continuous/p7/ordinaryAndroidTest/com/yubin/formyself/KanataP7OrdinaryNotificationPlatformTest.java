@@ -113,11 +113,11 @@ public final class KanataP7OrdinaryNotificationPlatformTest {
         proof.putString("ordinaryNotificationOtherPreserved",String.valueOf(granted));
         instr.sendStatus(0,proof);
     }
-    private static StatusBarNotification active(NotificationManager manager,int id){
+    static StatusBarNotification active(NotificationManager manager,int id){
         for(StatusBarNotification n:manager.getActiveNotifications())if(n.getId()==id)return n;
         return null;
     }
-    private static StatusBarNotification awaitActive(NotificationManager manager,int id,long timeout)throws Exception{
+    static StatusBarNotification awaitActive(NotificationManager manager,int id,long timeout)throws Exception{
         long deadline=SystemClock.elapsedRealtime()+timeout;
         while(SystemClock.elapsedRealtime()<deadline){
             StatusBarNotification result=active(manager,id);if(result!=null)return result;
@@ -125,13 +125,17 @@ public final class KanataP7OrdinaryNotificationPlatformTest {
         }
         throw new AssertionError("P7_NOTIFICATION_OS_DELIVERY_TIMEOUT");
     }
-    private static String eval(ActivityScenario<MainActivity> ui,String js)throws Exception{
+    static String eval(ActivityScenario<MainActivity> ui,String js)throws Exception{
         var answer=new CompletableFuture<String>();
         ui.onActivity(activity->activity.getBridge().getWebView().evaluateJavascript(js,answer::complete));
         return answer.get(30,TimeUnit.SECONDS);
     }
-    private static JSONObject run(ActivityScenario<MainActivity> ui,String script,String mode)throws Exception{
-        eval(ui,"window.__p7NotificationFixtureMode="+JSONObject.quote(mode)+";"+script);
+    static JSONObject run(ActivityScenario<MainActivity> ui,String script,String mode)throws Exception{
+        return run(ui,script,mode,null);
+    }
+    static JSONObject run(ActivityScenario<MainActivity> ui,String script,String mode,JSONObject target)throws Exception{
+        eval(ui,"window.__p7NotificationFixtureMode="+JSONObject.quote(mode)
+            +";window.__p7NotificationFixtureTarget="+(target==null?"null":target.toString())+";"+script);
         long deadline=SystemClock.elapsedRealtime()+30000;
         while(SystemClock.elapsedRealtime()<deadline){
             String raw=eval(ui,SLOT+"==null?null:JSON.stringify("+SLOT+")");

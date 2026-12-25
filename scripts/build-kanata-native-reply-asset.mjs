@@ -5,6 +5,7 @@ import { CARD_IMPORT_STATEMENT_IDS } from './kanata-native-card-statements.mjs'
 import { REVISION_STATEMENTS } from './kanata-native-revision-statements.mjs'
 import { SUMMARY_STATEMENTS } from './kanata-native-summary-statements.mjs'
 import { AUTONOMY_STATEMENTS } from './kanata-native-autonomy-statements.mjs'
+import { CONTACT_STATEMENTS } from './kanata-native-contact-statements.mjs'
 import { WORLD_ISOLATION_STATEMENTS } from './kanata-native-world-isolation-statements.mjs'
 import { ACTIVITY_STATEMENTS } from './kanata-native-activity-statements.mjs'
 import { LIFE_GRANT_STATEMENTS } from './kanata-native-life-grant-statements.mjs'
@@ -83,3 +84,14 @@ const isolation=await build({
 if(isolation.outputFiles.length!==1)throw new Error('Expected one world isolation asset')
 await writeFile(join(output,'kanata-sqlite-native-world-isolation.js'),isolation.outputFiles[0].contents)
 await writeFile(join(output,'kanata-sqlite-native-world-isolation-statements.json'),JSON.stringify(WORLD_ISOLATION_STATEMENTS))
+
+
+// Fixed signed contact lifecycle proof: no provider or platform call in any
+// detached transaction. The native caller must commit first, then dispatch.
+const contact=await build({
+  entryPoints:['src/application/kanataP7NativeContactAsset.js'],
+  bundle:true,platform:'browser',format:'iife',write:false,target:'chrome100',
+})
+if(contact.outputFiles.length!==1)throw new Error('Expected one contact asset')
+await writeFile(join(output,'kanata-sqlite-native-contact.js'),contact.outputFiles[0].contents)
+await writeFile(join(output,'kanata-sqlite-native-contact-statements.json'),JSON.stringify(CONTACT_STATEMENTS))

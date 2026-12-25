@@ -836,6 +836,63 @@ for scenario in "${fresh_scenarios[@]}"; do
                 activity_public="$obs_pub";activity_member="$obs_member";activity_hidden="$obs_hidden";activity_scene="$obs_scene";activity_message="$obs_message";activity_conversation="$obs_conv";activity_unchanged="$obs_unchanged";group_db="$activity_db";previous_pid="$activity_pid"
             done
             done
+            # Native proactive messages and real OS notifications are distinct
+            # durable phases. Run after the other directory proofs because
+            # this signed synthetic fixture advances the selected world's time.
+            for contact_case in off denied sent ambiguous; do
+                contact_notifications=true;contact_permission=false
+                contact_task=none;contact_message=none;contact_id=none;contact_at=0;contact_digest=none;contact_platform=none;contact_state=none
+                case "$contact_case" in
+                    off) contact_notifications=false;contact_phases=(generate read);;
+                    denied) contact_phases=(generate claim deliver settle read);;
+                    sent) contact_permission=true;contact_phases=(generate claim deliver settle read);;
+                    ambiguous) contact_phases=(generate claim read);;
+                esac
+                for contact_phase in "${contact_phases[@]}"; do
+                    adb shell am force-stop "$app.test"
+                    adb shell am force-stop "$app"
+                    case "$contact_phase" in
+                        generate) contact_state=none;;
+                        claim) contact_state=dispatching;;
+                        deliver)
+                            [[ "$contact_state" == dispatching ]]
+                            if [[ "$contact_permission" == true ]]; then
+                                adb shell pm grant "$app" android.permission.POST_NOTIFICATIONS
+                                adb shell appops set "$app" SCHEDULE_EXACT_ALARM allow
+                            else
+                                adb shell pm revoke "$app" android.permission.POST_NOTIFICATIONS
+                            fi;;
+                        settle) [[ "$contact_platform" == "$contact_case" ]];contact_state="$contact_platform";;
+                    esac
+                    log="$results/contact-$contact_case-$contact_phase.txt"
+                    klass=com.yubin.formyself.KanataP7OrdinaryContactLifecycleTest run_case ordinaryContactLifecycle "$log" -e p7PriorFixturePid "$previous_pid" -e p7ContactBeforeDb "$group_db" -e p7ContactPhase "$contact_phase" -e p7ContactWorld "$new_world" -e p7ContactConversation "$attach_conversation" -e p7ContactNotifications "$contact_notifications" -e p7ContactPermission "$contact_permission" -e p7ContactOutcome "$contact_state" -e p7ContactTask "$contact_task" -e p7ContactMessage "$contact_message" -e p7ContactNotificationId "$contact_id" -e p7ContactAt "$contact_at" -e p7ContactOtherDigest "$contact_digest"
+                    contact_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryContactPid=\([0-9]*\)$/\1/p' "$log")"
+                    contact_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryContactDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                    obs_task="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryContactTask=\([A-Za-z0-9-]*\)$/\1/p' "$log")"
+                    obs_message="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryContactMessage=\([A-Za-z0-9-]*\)$/\1/p' "$log")"
+                    obs_id="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryContactNotificationId=\([0-9]*\)$/\1/p' "$log")"
+                    obs_at="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryContactAt=\([0-9]*\)$/\1/p' "$log")"
+                    obs_digest="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryContactOtherDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+                    obs_platform="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryContactPlatformOutcome=\([a-z]*\)$/\1/p' "$log")"
+                    [[ "$contact_pid" =~ ^[1-9][0-9]*$ && "$contact_pid" != "$previous_pid" && "$contact_db" =~ ^[0-9a-f]{64}$ && "$obs_task" =~ ^contact-[0-9a-f-]{36}-[1-9][0-9]*$ && "$obs_message" =~ ^contact-[0-9a-f-]{36}-[1-9][0-9]*$ && "$obs_id" =~ ^910[0-9]{6}$ && "$obs_at" =~ ^[1-9][0-9]*$ && "$obs_digest" =~ ^[0-9a-f]{64}$ ]]
+                    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryContactPhase=$contact_phase" "$log"
+                    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryContactOutcome=$contact_state" "$log"
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryContactExact=true' "$log"
+                    if [[ "$contact_phase" != generate ]]; then
+                        [[ "$obs_task" == "$contact_task" && "$obs_message" == "$contact_message" && "$obs_id" == "$contact_id" && "$obs_at" == "$contact_at" && "$obs_digest" == "$contact_digest" ]]
+                    fi
+                    if [[ "$contact_phase" == read || "$contact_phase" == deliver ]]; then [[ "$contact_db" == "$group_db" ]]; else [[ "$contact_db" != "$group_db" ]]; fi
+                    if [[ "$contact_phase" == deliver ]]; then
+                        [[ "$obs_platform" == "$contact_case" ]]
+                        contact_platform="$obs_platform"
+                        adb shell am force-stop "$app.test"
+                        adb shell am force-stop "$app"
+                        adb shell pm revoke "$app" android.permission.POST_NOTIFICATIONS
+                        adb shell appops set "$app" SCHEDULE_EXACT_ALARM default
+                    else [[ "$obs_platform" == none ]]; fi
+                    contact_task="$obs_task";contact_message="$obs_message";contact_id="$obs_id";contact_at="$obs_at";contact_digest="$obs_digest";group_db="$contact_db";previous_pid="$contact_pid"
+                done
+            done
             echo "P7 fresh native directory creation and independent cold reopen verified"
             exit 0
         fi
