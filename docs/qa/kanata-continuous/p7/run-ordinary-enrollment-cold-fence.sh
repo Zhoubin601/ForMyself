@@ -955,6 +955,28 @@ for scenario in "${fresh_scenarios[@]}"; do
                 fi
                 role_control_digest="$obs_ctl_digest";role_control_revision="$obs_ctl_revision";group_db="$role_control_db";previous_pid="$role_control_pid"
             done
+            reminder_dispatch_attempt=none;reminder_dispatch_turn=none;reminder_dispatch_revision=0;reminder_dispatch_digest=none
+            for reminder_dispatch_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/role-reminder-revocation-$reminder_dispatch_cold.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryNativeReminderDispatchRevocationAndCold "$log" -e p7PriorFixturePid "$previous_pid" -e p7ReminderDispatchBeforeDb "$group_db" -e p7ReminderDispatchCold "$reminder_dispatch_cold" -e p7ReminderDispatchAttempt "$reminder_dispatch_attempt" -e p7ReminderDispatchTurn "$reminder_dispatch_turn" -e p7ReminderDispatchRevision "$reminder_dispatch_revision" -e p7ReminderDispatchDigest "$reminder_dispatch_digest"
+                dispatch_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryReminderDispatchPid=\([0-9]*\)$/\1/p' "$log")"
+                dispatch_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryReminderDispatchDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                dispatch_attempt="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryReminderDispatchAttempt=\(attempt-[0-9a-f-]*\)$/\1/p' "$log")"
+                dispatch_turn="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryReminderDispatchTurn=\(reminder-[0-9a-f-]*\)$/\1/p' "$log")"
+                dispatch_revision="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryReminderDispatchRevision=\([0-9]*\)$/\1/p' "$log")"
+                dispatch_digest="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryReminderDispatchDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+                [[ "$dispatch_pid" =~ ^[1-9][0-9]*$ && "$dispatch_pid" != "$previous_pid" && "$dispatch_db" =~ ^[0-9a-f]{64}$ && "$dispatch_attempt" =~ ^attempt-[0-9a-f-]{36}$ && "$dispatch_turn" =~ ^reminder-[0-9a-f-]{36}$ && "$dispatch_revision" =~ ^[1-9][0-9]*$ && "$dispatch_digest" =~ ^[0-9a-f]{64}$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryReminderDispatchCold=$reminder_dispatch_cold" "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryReminderDispatchExact=true' "$log"
+                if [[ "$reminder_dispatch_cold" == true ]]; then
+                    [[ "$dispatch_db" == "$group_db" && "$dispatch_attempt" == "$reminder_dispatch_attempt" && "$dispatch_turn" == "$reminder_dispatch_turn" && "$dispatch_revision" == "$reminder_dispatch_revision" && "$dispatch_digest" == "$reminder_dispatch_digest" ]]
+                else
+                    [[ "$dispatch_db" != "$group_db" ]]
+                fi
+                previous_pid="$dispatch_pid";group_db="$dispatch_db";reminder_dispatch_attempt="$dispatch_attempt";reminder_dispatch_turn="$dispatch_turn";reminder_dispatch_revision="$dispatch_revision";reminder_dispatch_digest="$dispatch_digest"
+            done
             activity_usage=none;activity_preserved=none
             for activity_channel in private group; do
             activity_public=none;activity_member=none;activity_hidden=none;activity_scene=none;activity_message=none;activity_conversation=none;activity_unchanged=none

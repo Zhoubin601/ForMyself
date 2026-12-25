@@ -369,6 +369,7 @@ describe('native role reminder ceremony',()=>{
         const attempt=JSON.parse(command.attemptJson);attempts.push(attempt)
         return {state:'OK',data:{moduleId,attemptId:attempt.id,status:attempt.status}}
       }
+      if(command.type==='verifyLifeReminderDispatch')return {state:'OK',data:{moduleId,attemptId:command.attemptId,status:'ready'}}
       if(command.type==='finishLifeReminder'){
         expect(command.selection).toBe('2')
         return {state:'OK',data:{moduleId,status:'succeeded',body:ROLE_REMINDER_TEMPLATES.weight[1]}}

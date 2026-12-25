@@ -608,6 +608,20 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                 ||!module.equals(reminderPlan.scope().module())||android.os.SystemClock.elapsedRealtime()>=reminderDeadline)
             throw new IllegalStateException("P7_ROLE_REMINDER_REFUSED");
         final long deadline=reminderDeadline;
+        if(request.kind()==KanataP7NativeChatCommand.Kind.VERIFY_LIFE_REMINDER_DISPATCH){
+            if(reminderPending==null||!reminderPending.id().equals(request.payload())||weightDispatchCheckedAttempt!=null)
+                throw new IllegalStateException("P7_ROLE_REMINDER_REFUSED");
+            boolean ready=Boolean.TRUE.equals(electedSession.backup((db,guard)->{
+                try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                    var catalog=new org.json.JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+                    return KanataP7NativeRoleReminder.verifyDispatch(db,catalog,guard,reminderPlan);
+                }
+            }));
+            if(!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_ROLE_REMINDER_REFUSED");
+            weightDispatchCheckedAttempt=reminderPending.id();
+            if(ready)weightDispatchedAttempt=reminderPending.id();
+            return Map.of("state","OK","data",Map.of("moduleId",module,"attemptId",reminderPending.id(),"status",ready?"ready":"stale"));
+        }
         if(request.kind()==KanataP7NativeChatCommand.Kind.RECORD_LIFE_REMINDER_ATTEMPT){
             var attempt=KanataP7NativeProviderAttempt.parse(request.payload());
             if("pending".equals(attempt.status())){
@@ -615,9 +629,11 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                         &&(!"failed".equals(reminderLast.status())||reminderLast.id().equals(attempt.id()))))
                     throw new IllegalStateException("P7_PROVIDER_ATTEMPT_REFUSED");
                 electedSession.recordLifeCallRehearsal(testAssets,new KanataP7NativeRoleReminder.Write(reminderPlan,null,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
-                reminderPending=attempt;reminderAttempts++;
+                reminderPending=attempt;weightDispatchedAttempt=null;weightDispatchCheckedAttempt=null;reminderAttempts++;
             }else{
-                if(reminderPending==null||!reminderPending.sameRequest(attempt))
+                if(reminderPending==null||!reminderPending.sameRequest(attempt)
+                        ||!attempt.id().equals(weightDispatchedAttempt)&&("succeeded".equals(attempt.status())
+                            ||attempt.usage()!=null||attempt.output()!=0L||!attempt.reason().isEmpty()))
                     throw new IllegalStateException("P7_PROVIDER_ATTEMPT_REFUSED");
                 electedSession.recordLifeCallRehearsal(testAssets,new KanataP7NativeRoleReminder.Write(reminderPlan,reminderPending,attempt,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
                 reminderPending=null;reminderLast=attempt;

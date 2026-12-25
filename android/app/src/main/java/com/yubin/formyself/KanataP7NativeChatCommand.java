@@ -9,7 +9,7 @@ import java.util.Map;
  * This class does not register an entry point or execute SQL.
  */
 final class KanataP7NativeChatCommand {
-    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, COMMIT_FULL_REPLY, PREPARE_GROUP_REPLY, RECORD_GROUP_REPLY_ATTEMPT, COMMIT_GROUP_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD, LIST_CARDS, ATTACH_CARD, LIST_ACTORS, CREATE_GROUP, INSPECT_CONVERSATION_KIND, INSPECT_MESSAGE_REVISION, REVISE_MESSAGE, DELETE_MESSAGE, INSPECT_LIFE_BINDING, INSPECT_USAGE_TOTALS, PREPARE_LIFE_REMINDER, RECORD_LIFE_REMINDER_ATTEMPT, FINISH_LIFE_REMINDER, PREPARE_WEIGHT_INSIGHT, RECORD_WEIGHT_INSIGHT_ATTEMPT, VERIFY_WEIGHT_INSIGHT_DISPATCH, FINISH_WEIGHT_INSIGHT, PREPARE_ADDITIONAL_LIFE_INSIGHT, RECORD_ADDITIONAL_LIFE_INSIGHT_ATTEMPT, VERIFY_ADDITIONAL_LIFE_INSIGHT_DISPATCH, FINISH_ADDITIONAL_LIFE_INSIGHT, PREPARE_RECURRING_LIFE_INSIGHT, RECORD_RECURRING_LIFE_INSIGHT_ATTEMPT, VERIFY_RECURRING_LIFE_INSIGHT_DISPATCH, FINISH_RECURRING_LIFE_INSIGHT, PREPARE_AGGREGATE_LIFE_INSIGHT, RECORD_AGGREGATE_LIFE_INSIGHT_ATTEMPT, VERIFY_AGGREGATE_LIFE_INSIGHT_DISPATCH, FINISH_AGGREGATE_LIFE_INSIGHT, SET_LIFE_BINDING, SET_LIFE_GRANT }
+    enum Kind { READ_CONVERSATION, SEND_MESSAGE, LIST_WORLDS, LIST_CONVERSATIONS, PREPARE_SYNTHETIC_REPLY, COMMIT_SYNTHETIC_REPLY, PREPARE_FULL_REPLY, RECORD_FULL_REPLY_ATTEMPT, COMMIT_FULL_REPLY, PREPARE_GROUP_REPLY, RECORD_GROUP_REPLY_ATTEMPT, COMMIT_GROUP_REPLY, INSPECT_WORLD_TITLE, INSPECT_CONVERSATION_TITLE, RENAME_WORLD, RENAME_CONVERSATION, CREATE_WORLD, LIST_CARDS, ATTACH_CARD, LIST_ACTORS, CREATE_GROUP, INSPECT_CONVERSATION_KIND, INSPECT_MESSAGE_REVISION, REVISE_MESSAGE, DELETE_MESSAGE, INSPECT_LIFE_BINDING, INSPECT_USAGE_TOTALS, PREPARE_LIFE_REMINDER, RECORD_LIFE_REMINDER_ATTEMPT, VERIFY_LIFE_REMINDER_DISPATCH, FINISH_LIFE_REMINDER, PREPARE_WEIGHT_INSIGHT, RECORD_WEIGHT_INSIGHT_ATTEMPT, VERIFY_WEIGHT_INSIGHT_DISPATCH, FINISH_WEIGHT_INSIGHT, PREPARE_ADDITIONAL_LIFE_INSIGHT, RECORD_ADDITIONAL_LIFE_INSIGHT_ATTEMPT, VERIFY_ADDITIONAL_LIFE_INSIGHT_DISPATCH, FINISH_ADDITIONAL_LIFE_INSIGHT, PREPARE_RECURRING_LIFE_INSIGHT, RECORD_RECURRING_LIFE_INSIGHT_ATTEMPT, VERIFY_RECURRING_LIFE_INSIGHT_DISPATCH, FINISH_RECURRING_LIFE_INSIGHT, PREPARE_AGGREGATE_LIFE_INSIGHT, RECORD_AGGREGATE_LIFE_INSIGHT_ATTEMPT, VERIFY_AGGREGATE_LIFE_INSIGHT_DISPATCH, FINISH_AGGREGATE_LIFE_INSIGHT, SET_LIFE_BINDING, SET_LIFE_GRANT }
 
     record Request(Kind kind, String worldId, String conversationId, String text, String cursor, String payload, long expectedRevision) {
         Request(Kind kind,String worldId,String conversationId,String text,String cursor,String payload){
@@ -44,6 +44,15 @@ final class KanataP7NativeChatCommand {
             String payload=requireText(input.get(record?"attemptJson":"selection"),record?2048:1);
             if(!record&&!payload.matches("[123]"))throw invalid();
             return new Request(record?Kind.RECORD_LIFE_REMINDER_ATTEMPT:Kind.FINISH_LIFE_REMINDER,null,null,module,ticket,payload);
+        }
+        if("verifyLifeReminderDispatch".equals(type)){
+            if(!input.keySet().equals(java.util.Set.of("type","moduleId","ticket","attemptId")))throw invalid();
+            String module=requireText(input.get("moduleId"),16);
+            if(!java.util.Set.of("mood","weight","savings").contains(module))throw invalid();
+            String ticket=requireText(input.get("ticket"),36),attempt=requireText(input.get("attemptId"),44);
+            if(!ticket.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+                ||!attempt.matches("attempt-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))throw invalid();
+            return new Request(Kind.VERIFY_LIFE_REMINDER_DISPATCH,null,null,module,ticket,attempt);
         }
         if("verifyWeightInsightDispatch".equals(type)){
             if(!input.keySet().equals(java.util.Set.of("type","moduleId","ticket","attemptId"))||!"weight".equals(input.get("moduleId")))throw invalid();
@@ -258,7 +267,7 @@ final class KanataP7NativeChatCommand {
     // generic isWriting command in migrated, restored, rotated or M2 sessions.
     static boolean isMessageRevision(Request r){return r!=null&&(r.kind==Kind.INSPECT_MESSAGE_REVISION
             ||r.kind==Kind.REVISE_MESSAGE||r.kind==Kind.DELETE_MESSAGE);}
-    static boolean isLifeReminder(Request r){return r!=null&&(r.kind==Kind.PREPARE_LIFE_REMINDER||r.kind==Kind.RECORD_LIFE_REMINDER_ATTEMPT||r.kind==Kind.FINISH_LIFE_REMINDER);}
+    static boolean isLifeReminder(Request r){return r!=null&&(r.kind==Kind.PREPARE_LIFE_REMINDER||r.kind==Kind.RECORD_LIFE_REMINDER_ATTEMPT||r.kind==Kind.VERIFY_LIFE_REMINDER_DISPATCH||r.kind==Kind.FINISH_LIFE_REMINDER);}
     static boolean isWeightInsight(Request r){return r!=null&&(r.kind==Kind.PREPARE_WEIGHT_INSIGHT||r.kind==Kind.RECORD_WEIGHT_INSIGHT_ATTEMPT||r.kind==Kind.VERIFY_WEIGHT_INSIGHT_DISPATCH||r.kind==Kind.FINISH_WEIGHT_INSIGHT);}
     static boolean isAdditionalInsightModule(Object module){return "mood".equals(module)||"savings".equals(module);}
     static boolean isAdditionalLifeInsight(Request r){return r!=null&&(r.kind==Kind.PREPARE_ADDITIONAL_LIFE_INSIGHT||r.kind==Kind.RECORD_ADDITIONAL_LIFE_INSIGHT_ATTEMPT
