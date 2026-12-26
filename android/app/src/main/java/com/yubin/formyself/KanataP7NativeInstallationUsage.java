@@ -52,7 +52,7 @@ final class KanataP7NativeInstallationUsage {
         guard.check();
         Map<String,Object> result;
         try{
-            if(context==null||context.isDeviceProtectedStorage()||!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL
+            if(context==null||context.isDeviceProtectedStorage()||(!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&!KanataP7NativeChatPlugin.productBuild(context))
                 ||!"com.yubin.formyself".equals(context.getPackageName()))throw refused();
             File data=context.getDataDir();if(data==null||!data.isAbsolute())throw refused();
             String raw=readPinnedXml(new File(data.getCanonicalFile(),"shared_prefs"));

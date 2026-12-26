@@ -417,4 +417,64 @@ public class KanataP7ProductEnrollmentUiTest {
         }finally{worker.shutdownNow();}
     }
 
+    @Test public void productLifeAndActivityPolicy()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();var c=instr.getTargetContext();
+        assertTrue("true".equals(args.getString("p7DisposableProductEmulator")));assertTrue(KanataP7NativeChatPlugin.productBuild(c));
+        assertEquals(34,android.os.Build.VERSION.SDK_INT);assertTrue(android.os.Build.PRODUCT.startsWith("sdk_gphone"));
+        boolean cold="true".equals(args.getString("p7ProductCold"));
+        if(cold)assertNotEquals(Integer.parseInt(args.getString("p7ProductPriorPid")),Process.myPid());
+        var worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+        try{
+            assertEquals(Boolean.TRUE,worker.submit(()->{
+                KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+                KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+                KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+                char[] secret="字🙂-product-rotated-only".toCharArray();
+                try(var session=KanataDurableTxControl.openAppOwnedProductSession(c,secret,se,we,()->true)){
+                    assertNotNull(session);
+                    String[] ids=(String[])session.backup((db,guard)->{
+                        guard.check();
+                        try(var row=db.rawQuery("SELECT i.world_id,i.id FROM character_instances i JOIN conversations c ON c.world_id=i.world_id AND c.type='private' JOIN conversation_participants m ON m.world_id=c.world_id AND m.conversation_id=c.id AND m.participant_id=i.id AND m.kind='character' ORDER BY i.id LIMIT 1",new Object[0])){
+                            assertTrue(row.moveToFirst());return new String[]{row.getString(0),row.getString(1)};
+                        }
+                    });
+                    var roleQuery=java.util.Map.<String,Object>of("type","inspectLifeBinding","moduleId","weight");
+                    var activityQuery=java.util.Map.<String,Object>of("type","inspectWorldActivity","worldId",ids[0]);
+                    var policyQuery=java.util.Map.<String,Object>of("type","inspectWorldPolicy","worldId",ids[0]);
+                    var role=(java.util.Map<?,?>)((java.util.Map<?,?>)session.readCommand(KanataP7NativeChatCommand.parse(roleQuery))).get("data");
+                    if(!cold){
+                        var update=java.util.Map.<String,Object>of("type","setLifeBinding","moduleId","weight","bindingRevision",((Number)role.get("bindingRevision")).longValue(),
+                                "selection","actor","worldId",ids[0],"instanceId",ids[1]);
+                        session.readCommand(KanataP7NativeChatCommand.parse(update));
+                        role=(java.util.Map<?,?>)((java.util.Map<?,?>)session.readCommand(KanataP7NativeChatCommand.parse(roleQuery))).get("data");
+                        var grant=java.util.Map.<String,Object>of("type","setLifeGrant","moduleId","weight","bindingRevision",((Number)role.get("bindingRevision")).longValue(),
+                                "grantRevision",((Number)role.get("grantRevision")).longValue(),"read",true,"remember",false,"share",false);
+                        session.readCommand(KanataP7NativeChatCommand.parse(grant));
+                        var activity=(java.util.Map<?,?>)((java.util.Map<?,?>)((java.util.Map<?,?>)session.readCommand(KanataP7NativeChatCommand.parse(activityQuery))).get("data")).get("projection");
+                        var world=(java.util.Map<?,?>)activity.get("world");
+                        var switches=java.util.Map.<String,Object>of("type","setWorldActivity","worldId",ids[0],"worldRevision",((Number)world.get("worldRevision")).longValue(),
+                                "autonomyEnabled",false,"proactiveEnabled",false,"notificationsEnabled",false);
+                        session.readCommand(KanataP7NativeChatCommand.parse(switches));
+                        var policy=(java.util.Map<?,?>)((java.util.Map<?,?>)((java.util.Map<?,?>)session.readCommand(KanataP7NativeChatCommand.parse(policyQuery))).get("data")).get("projection");
+                        var fields=(java.util.Map<?,?>)policy.get("fields");world=(java.util.Map<?,?>)policy.get("world");
+                        var changed=new java.util.LinkedHashMap<String,Object>();changed.put("type","setWorldPolicy");changed.put("worldId",ids[0]);
+                        changed.put("worldRevision",((Number)world.get("worldRevision")).longValue());changed.put("policyRevision",((Number)policy.get("policyRevision")).longValue());
+                        for(var entry:fields.entrySet())changed.put(String.valueOf(entry.getKey()),entry.getValue());
+                        changed.put("dailyDialogueLimit",0);session.readCommand(KanataP7NativeChatCommand.parse(changed));
+                    }
+                    role=(java.util.Map<?,?>)((java.util.Map<?,?>)session.readCommand(KanataP7NativeChatCommand.parse(roleQuery))).get("data");
+                    var bound=(java.util.Map<?,?>)role.get("role");
+                    assertNotNull(bound);assertEquals(ids[0],bound.get("worldId"));assertEquals(ids[1],bound.get("instanceId"));
+                    assertEquals(Boolean.TRUE,role.get("read"));assertEquals(Boolean.FALSE,role.get("remember"));assertEquals(Boolean.FALSE,role.get("share"));
+                    var policy=(java.util.Map<?,?>)((java.util.Map<?,?>)((java.util.Map<?,?>)session.readCommand(KanataP7NativeChatCommand.parse(policyQuery))).get("data")).get("projection");
+                    assertEquals(0,((Number)((java.util.Map<?,?>)policy.get("fields")).get("dailyDialogueLimit")).intValue());
+                    var world=(java.util.Map<?,?>)policy.get("world");assertEquals(Boolean.FALSE,world.get("autonomyEnabled"));assertEquals(Boolean.FALSE,world.get("proactiveEnabled"));assertEquals(Boolean.FALSE,world.get("notificationsEnabled"));
+                    return Boolean.TRUE;
+                }finally{java.util.Arrays.fill(secret,'\0');}
+            }).get(120,TimeUnit.SECONDS));
+        }finally{worker.shutdownNow();}
+        var report=new android.os.Bundle();report.putString("productPolicyPid",String.valueOf(Process.myPid()));
+        report.putString("productPolicyCold",String.valueOf(cold));report.putString("productPolicyExactReadback","true");instr.sendStatus(0,report);
+    }
+
 }

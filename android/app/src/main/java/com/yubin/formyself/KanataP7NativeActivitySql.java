@@ -18,7 +18,7 @@ final class KanataP7NativeActivitySql {
                 &&s.sql.equals(entry.getString("sql"))&&s.arity==entry.getInt("arity"));return s.sql;
     }
     static KanataP7NativeActivityControl.Transaction bind(SQLiteDatabase db,JSONObject catalog){
-        need(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&db!=null&&db.isOpen()&&(db.isReadOnly()||db.inTransaction()));
+        need((BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||BuildConfig.DEBUG&&BuildConfig.KANATA_PRODUCT_INTEGRATION)&&db!=null&&db.isOpen()&&(db.isReadOnly()||db.inTransaction()));
         return new KanataP7NativeActivityControl.Transaction(){
             public Map<String,Object> one(KanataP7NativeActivityControl.Statement s,Object... args)throws Exception{
                 need(!s.write&&args.length==s.arity);

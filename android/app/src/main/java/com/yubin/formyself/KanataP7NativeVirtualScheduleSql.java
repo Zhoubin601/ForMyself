@@ -18,7 +18,7 @@ final class KanataP7NativeVirtualScheduleSql {
             &&s.sql.equals(entry.getString("sql"))&&s.arity==entry.getInt("arity"));return s.sql;
     }
     static KanataP7NativeVirtualSchedule.Tx bind(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard){
-        need(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&db!=null&&db.isOpen()&&(db.isReadOnly()||db.inTransaction()));
+        need((BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||BuildConfig.DEBUG&&BuildConfig.KANATA_PRODUCT_INTEGRATION)&&db!=null&&db.isOpen()&&(db.isReadOnly()||db.inTransaction()));
         var activity=KanataP7NativeActivitySql.bind(db,catalog);
         return new KanataP7NativeVirtualSchedule.Tx(){
             public List<Map<String,Object>> query(KanataP7NativeVirtualSchedule.Statement s,Object... args)throws Exception{

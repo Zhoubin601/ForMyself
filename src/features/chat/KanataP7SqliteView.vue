@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import KanataP7SendForm from './KanataP7SendForm.vue'
 import KanataP7ProductDirectory from './KanataP7ProductDirectory.vue'
 import KanataP7ProductChatControls from './KanataP7ProductChatControls.vue'
+import KanataP7ProductLifePolicy from './KanataP7ProductLifePolicy.vue'
 
 const props = defineProps({
   store: { type: Object, required: true },
@@ -16,7 +17,7 @@ const messages = shallowRef([])
 const recentHasMore=ref(false)
 const cursor = ref(null)
 const busy = ref(false)
-const directoryBusy=ref(false),chatControlBusy=ref(false)
+const directoryBusy=ref(false),chatControlBusy=ref(false),lifePolicyBusy=ref(false)
 const presetAvailable=ref(false),presetConfirm=ref(false)
 const message = ref('')
 const summaryOpen=ref(false),summaryBusy=ref(false),summaryActors=shallowRef([]),summaryActor=ref(''),summaryCursor=ref(null)
@@ -29,10 +30,10 @@ let conversationSelection = 0
 let writeRuntime = null
 const scopeKey = computed(() => selected.value && selectedConversation.value ? JSON.stringify([selected.value, selectedConversation.value]) : '')
 const canSend = computed(() => Boolean(scopeKey.value && props.store.isDataLoaded && props.isVisible
-  && !directoryBusy.value && !chatControlBusy.value && !summaryBusy.value && !props.store.pendingSource && !props.store.hintBlocked && typeof props.store.bindings?.chat?.send === 'function'))
+  && !directoryBusy.value && !chatControlBusy.value && !lifePolicyBusy.value && !summaryBusy.value && !props.store.pendingSource && !props.store.hintBlocked && typeof props.store.bindings?.chat?.send === 'function'))
 
 const canSummary=computed(()=>Boolean(scopeKey.value&&props.store.isDataLoaded&&props.isVisible
-  &&!directoryBusy.value&&!chatControlBusy.value&&typeof props.store.bindings?.organizeSummary==='function'&&typeof props.store.bindings?.readSummaryMembers==='function'&&typeof props.store.bindings?.readSummaryOutcome==='function'))
+  &&!directoryBusy.value&&!chatControlBusy.value&&!lifePolicyBusy.value&&typeof props.store.bindings?.organizeSummary==='function'&&typeof props.store.bindings?.readSummaryMembers==='function'&&typeof props.store.bindings?.readSummaryOutcome==='function'))
 function resetSummary(){
   summaryController?.abort();summaryController=null;summarySelection++
   summaryOpen.value=false;summaryBusy.value=false;summaryActors.value=[];summaryActor.value='';summaryCursor.value=null
@@ -107,7 +108,7 @@ function clear() {
   message.value = ''
   presetAvailable.value=false;presetConfirm.value=false
   busy.value = false
-  directoryBusy.value=false;chatControlBusy.value=false
+  directoryBusy.value=false;chatControlBusy.value=false;lifePolicyBusy.value=false
 }
 
 async function readWorlds(more = false) {
@@ -268,18 +269,21 @@ onBeforeUnmount(clear)
           <button type="button" @click="presetConfirm=false">取消</button>
         </template>
       </div>
+      <KanataP7ProductLifePolicy v-if="store.bindings?.settings" :store="store" :world-id="selected"
+        :disabled="busy || directoryBusy || chatControlBusy || summaryBusy || store.sendInProgress || !!store.pendingSource || store.hintBlocked"
+        @busy="lifePolicyBusy=$event" />
       <KanataP7ProductDirectory v-if="store.bindings?.directory" :store="store" :world-id="selected" :conversation-id="selectedConversation"
-        :disabled="busy || summaryBusy || chatControlBusy || store.sendInProgress || !!store.pendingSource || store.hintBlocked"
+        :disabled="busy || summaryBusy || chatControlBusy || lifePolicyBusy || store.sendInProgress || !!store.pendingSource || store.hintBlocked"
         @busy="directoryBusy=$event" @changed="directoryChanged" />
       <ul>
         <li v-for="world in worlds" :key="world.id">
-          <button type="button" data-test="p7-shared-world" :data-world-id="world.id" :aria-pressed="selected === world.id" :disabled="directoryBusy || chatControlBusy" @click="selectWorld(world.id)">{{ world.title }}</button>
+          <button type="button" data-test="p7-shared-world" :data-world-id="world.id" :aria-pressed="selected === world.id" :disabled="directoryBusy || chatControlBusy || lifePolicyBusy" @click="selectWorld(world.id)">{{ world.title }}</button>
         </li>
       </ul>
       <button v-if="cursor !== null" type="button" :disabled="busy" @click="readWorlds(true)">加载更多世界</button>
       <ul v-if="selected" aria-label="会话列表（首批）">
         <li v-for="conversation in conversations" :key="conversation.id">
-          <button type="button" data-test="p7-shared-conversation" :data-conversation-id="conversation.id" :aria-pressed="selectedConversation === conversation.id" :disabled="directoryBusy || chatControlBusy" @click="selectConversation(conversation.id)">{{ conversation.title }}</button>
+          <button type="button" data-test="p7-shared-conversation" :data-conversation-id="conversation.id" :aria-pressed="selectedConversation === conversation.id" :disabled="directoryBusy || chatControlBusy || lifePolicyBusy" @click="selectConversation(conversation.id)">{{ conversation.title }}</button>
         </li>
       </ul>
       <ol v-if="selectedConversation" aria-label="最近消息">
@@ -290,7 +294,7 @@ onBeforeUnmount(clear)
         </li>
       </ol>
       <KanataP7ProductChatControls v-if="scopeKey && store.bindings?.messageControls" :store="store" :world-id="selected" :conversation-id="selectedConversation" :messages="messages"
-        :disabled="directoryBusy || summaryBusy || store.sendInProgress || !!store.pendingSource || store.hintBlocked"
+        :disabled="directoryBusy || summaryBusy || lifePolicyBusy || store.sendInProgress || !!store.pendingSource || store.hintBlocked"
         @busy="chatControlBusy=$event" @changed="selectConversation(selectedConversation)" />
       <p v-if="recentHasMore" role="status">当前仅显示最近部分消息，历史原文仍保留。</p>
       <button v-if="canSummary && !summaryOpen" type="button" data-test="p7-summary-start" @click="loadSummaryMembers()">整理较早原文</button>

@@ -2902,7 +2902,11 @@ public final class KanataDurableTxControl {
         static boolean supported(KanataP7NativeChatCommand.Request request){
             return request!=null&&(KanataP7NativeChatCommand.isPreparedSourceSend(request)
                     ||KanataP7NativeChatCommand.isDirectoryInspect(request)||KanataP7NativeChatCommand.isDirectoryMutation(request)
-                    ||KanataP7NativeChatCommand.isMessageRevision(request)||KanataP7NativeChatCommand.isGroupLimits(request)||Set.of(
+                    ||KanataP7NativeChatCommand.isMessageRevision(request)||KanataP7NativeChatCommand.isGroupLimits(request)
+                    ||KanataP7NativeChatCommand.isRoleControl(request)||KanataP7NativeChatCommand.isActivityControl(request)
+                    ||KanataP7NativeChatCommand.isWorldPolicyControl(request)||KanataP7NativeChatCommand.isScheduleControl(request)
+                    ||KanataP7NativeChatCommand.isWorldActivityView(request)||Set.of(
+                    KanataP7NativeChatCommand.Kind.INSPECT_LIFE_BINDING,KanataP7NativeChatCommand.Kind.INSPECT_USAGE_TOTALS,
                     KanataP7NativeChatCommand.Kind.LIST_WORLDS,KanataP7NativeChatCommand.Kind.LIST_CONVERSATIONS,
                     KanataP7NativeChatCommand.Kind.LIST_CARDS,KanataP7NativeChatCommand.Kind.LIST_ACTORS,
                     KanataP7NativeChatCommand.Kind.READ_CONVERSATION,KanataP7NativeChatCommand.Kind.INSPECT_CONVERSATION_KIND,
@@ -2917,6 +2921,37 @@ public final class KanataDurableTxControl {
         }
         Object readCommand(KanataP7NativeChatCommand.Request request)throws Exception{
             if(!supported(request)||KanataP7NativeChatCommand.isPreparedSourceSend(request))throw refused();
+            if(KanataP7NativeChatCommand.isRoleControl(request)){
+                if(privatePlan!=null)throw refused();var write=new KanataP7NativeRoleControls.Write(request,this::current);
+                return operate(null,(db,catalog,guard)->{write.record(context,db,catalog,guard);return Map.of("state","OK","data",write.receipt());},this::current);
+            }
+            if(KanataP7NativeChatCommand.isActivityControl(request)){
+                if(privatePlan!=null)throw refused();
+                if(request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_WORLD_ACTIVITY||request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_ACTOR_ACTIVITY)
+                    return backup((db,guard)->Map.of("state","OK","data",KanataP7NativeActivitySql.inspect(db,productCatalog(),guard,request).wire()));
+                var write=new KanataP7NativeActivitySql.Write(request,this::current);
+                return operate(null,(db,catalog,guard)->{write.record(context,db,catalog,guard);return Map.of("state","OK","data",write.receipt().wire());},this::current);
+            }
+            if(KanataP7NativeChatCommand.isWorldPolicyControl(request)){
+                if(privatePlan!=null)throw refused();
+                if(request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_WORLD_POLICY)
+                    return backup((db,guard)->Map.of("state","OK","data",KanataP7NativeWorldPolicySql.inspect(db,productCatalog(),guard,request).wire()));
+                var write=new KanataP7NativeWorldPolicySql.Write(request,this::current);
+                return operate(null,(db,catalog,guard)->{write.record(context,db,catalog,guard);return Map.of("state","OK","data",write.receipt().wire());},this::current);
+            }
+            if(KanataP7NativeChatCommand.isScheduleControl(request)){
+                if(privatePlan!=null)throw refused();
+                if(request.kind()==KanataP7NativeChatCommand.Kind.LIST_ACTOR_SCHEDULES)return backup((db,guard)->
+                        Map.of("state","OK","data",KanataP7NativeVirtualScheduleSql.list(db,productCatalog(),guard,request).wire()));
+                if(request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_ACTOR_SCHEDULE)return backup((db,guard)->
+                        Map.of("state","OK","data",KanataP7NativeVirtualScheduleSql.inspect(db,productCatalog(),guard,request)));
+                var write=new KanataP7NativeVirtualScheduleSql.Write(request,this::current);
+                return operate(null,(db,catalog,guard)->{write.record(context,db,catalog,guard);return Map.of("state","OK","data",write.receipt().wire());},this::current);
+            }
+            if(KanataP7NativeChatCommand.isWorldActivityView(request)){
+                if(privatePlan!=null)throw refused();
+                return backup((db,guard)->Map.of("state","OK","data",KanataP7NativeWorldActivityViewSql.execute(db,productCatalog(),guard,request)));
+            }
             if(KanataP7NativeChatCommand.isMessageRevision(request)){
                 if(privatePlan!=null)throw refused();
                 if(request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_MESSAGE_REVISION)return backup((db,guard)->

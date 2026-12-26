@@ -114,3 +114,18 @@ adb shell am instrument -w -r -e class "$controls" -e p7DisposableProductEmulato
 grep -q 'OK (1 test)' "$out/product-controls-cold.txt"
 grep -q 'productControlsCold=true' "$out/product-controls-cold.txt"
 grep -q 'productControlsExactReadback=true' "$out/product-controls-cold.txt"
+
+# Actual product life binding/read permission and independent world switches/policy.
+adb shell am force-stop "$app"
+policy="$app.KanataP7ProductEnrollmentUiTest#productLifeAndActivityPolicy"
+adb shell am instrument -w -r -e class "$policy" -e p7DisposableProductEmulator true "$runner" | tee "$out/product-policy.txt"
+grep -q 'OK (1 test)' "$out/product-policy.txt"
+grep -q 'productPolicyExactReadback=true' "$out/product-policy.txt"
+ppid=$(sed -n 's/^INSTRUMENTATION_STATUS: productPolicyPid=//p' "$out/product-policy.txt" | tr -d '\r' | tail -1)
+[[ "$ppid" =~ ^[0-9]+$ ]]
+adb shell am force-stop "$app"
+adb shell am instrument -w -r -e class "$policy" -e p7DisposableProductEmulator true -e p7ProductCold true \
+  -e p7ProductPriorPid "$ppid" "$runner" | tee "$out/product-policy-cold.txt"
+grep -q 'OK (1 test)' "$out/product-policy-cold.txt"
+grep -q 'productPolicyCold=true' "$out/product-policy-cold.txt"
+grep -q 'productPolicyExactReadback=true' "$out/product-policy-cold.txt"

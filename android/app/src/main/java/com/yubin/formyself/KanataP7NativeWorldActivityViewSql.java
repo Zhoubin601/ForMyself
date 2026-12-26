@@ -17,7 +17,7 @@ final class KanataP7NativeWorldActivityViewSql {
             &&s.sql.equals(entry.getString("sql"))&&s.arity==entry.getInt("arity"));return s.sql;
     }
     static KanataP7NativeWorldActivityView.Tx bindForEventReview(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard){
-        need(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&db!=null&&db.isOpen()&&(db.isReadOnly()||db.inTransaction()));
+        need((BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||BuildConfig.DEBUG&&BuildConfig.KANATA_PRODUCT_INTEGRATION)&&db!=null&&db.isOpen()&&(db.isReadOnly()||db.inTransaction()));
         return (s,args)->{
             need(args.length==s.arity);guard.check();long units=0;
             var result=new java.util.ArrayList<Map<String,Object>>();

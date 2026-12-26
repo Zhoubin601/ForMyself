@@ -1,0 +1,139 @@
+<script setup>
+import {computed,onBeforeUnmount,ref,shallowRef,watch} from 'vue'
+const props=defineProps({store:{type:Object,required:true},worldId:{type:String,default:''},disabled:Boolean})
+const emit=defineEmits(['busy'])
+const moduleId=ref('home'),binding=shallowRef(null),grant=ref(null),roleWorld=ref(''),roleWorlds=shallowRef([]),roleActors=shallowRef([]),roleCursor=ref(null),worldCursor=ref(null)
+const activity=shallowRef(null),activityDraft=ref(null),policy=shallowRef(null),policyDraft=ref(null),actor=ref(''),activityActors=shallowRef([]),activityCursor=ref(null),usage=shallowRef(null)
+const busy=ref(false),notice=ref(''),open=ref(false)
+const modules=[['home','首页'],['mood','心情'],['weight','体重'],['savings','储蓄'],['schedule','日程'],['todo','待办'],['reports','报告']]
+const enabled=computed(()=>props.store.isDataLoaded&&!!props.store.bindings?.settings&&!props.disabled)
+let generation=0,disposed=false
+function setBusy(v){busy.value=v;emit('busy',v)}
+function clear(){generation++;binding.value=null;grant.value=null;roleWorld.value='';roleWorlds.value=[];roleActors.value=[];roleCursor.value=null;worldCursor.value=null;activity.value=null;activityDraft.value=null;policy.value=null;policyDraft.value=null;actor.value='';activityActors.value=[];activityCursor.value=null;usage.value=null;notice.value='';setBusy(false)}
+watch(()=>[props.store.bindings,props.worldId],clear,{flush:'sync'})
+onBeforeUnmount(()=>{disposed=true;clear()})
+function capture(){
+  const token=generation,owner=props.store.bindings,w=props.worldId
+  const current=()=>!disposed&&token===generation&&owner===props.store.bindings&&props.store.isDataLoaded&&w===props.worldId
+  const guard=()=>{if(!current())throw Error('P7_SETTING_SCOPE_CHANGED')}
+  return {worldId:w,current,guard,request:command=>owner.settings.execute(command,guard)}
+}
+async function perform(action){
+  if(!enabled.value||busy.value)return
+  const t=capture();setBusy(true);notice.value=''
+  try{await action(t);t.guard()}
+  catch{if(t.current()){binding.value=null;grant.value=null;activity.value=null;activityDraft.value=null;policy.value=null;policyDraft.value=null;notice.value='结果未确认，请重新读取当前状态；不会自动重试。'}}
+  finally{if(t.current())setBusy(false)}
+}
+function accept(row){binding.value=row;grant.value=row.role?{read:row.read,remember:row.remember,share:row.share}:null}
+function changeModule(){binding.value=null;grant.value=null;roleWorld.value='';roleActors.value=[];roleCursor.value=null}
+function inspectBinding(){return perform(async t=>{const row=await t.request({type:'inspectLifeBinding',moduleId:moduleId.value});t.guard();accept(row)})}
+function loadRoleWorlds(more=false){return perform(async t=>{
+  const p=await t.request({type:'listWorlds',...(more&&worldCursor.value&&{cursor:worldCursor.value})});t.guard()
+  roleWorlds.value=more?[...roleWorlds.value,...p.entries]:p.entries;worldCursor.value=p.cursor??null
+})}
+function loadRoleActors(w,more=false){return perform(async t=>{
+  if(!roleWorlds.value.some(x=>x.id===w))return
+  if(!more){roleWorld.value=w;roleActors.value=[];roleCursor.value=null}
+  const p=await t.request({type:'listActors',worldId:w,...(more&&roleCursor.value&&{cursor:roleCursor.value})});t.guard()
+  roleActors.value=more?[...roleActors.value,...p.entries]:p.entries;roleCursor.value=p.cursor??null
+})}
+function setBinding(selection,instanceId){return perform(async t=>{
+  const prior=binding.value;if(!prior||prior.moduleId!==moduleId.value)return
+  if(selection==='actor'&&!roleActors.value.some(x=>x.id===instanceId))return
+  const result=await t.request({type:'setLifeBinding',moduleId:moduleId.value,bindingRevision:prior.bindingRevision,selection,
+    ...(selection==='actor'?{worldId:roleWorld.value,instanceId}:{})})
+  t.guard();const checked=await t.request({type:'inspectLifeBinding',moduleId:moduleId.value});t.guard()
+  if(JSON.stringify(result.projection)!==JSON.stringify(checked))throw Error('P7_BINDING_READBACK')
+  accept(checked);notice.value='角色绑定已保存并核对。'
+})}
+function saveGrant(){return perform(async t=>{
+  const prior=binding.value,draft=grant.value
+  if(!prior?.role||!draft)return
+  const result=await t.request({type:'setLifeGrant',moduleId:prior.moduleId,bindingRevision:prior.bindingRevision,grantRevision:prior.grantRevision,...draft})
+  t.guard();const checked=await t.request({type:'inspectLifeBinding',moduleId:prior.moduleId});t.guard()
+  if(JSON.stringify(result.projection)!==JSON.stringify(checked)||checked.role?.worldId!==prior.role.worldId||checked.role?.instanceId!==prior.role.instanceId)throw Error('P7_GRANT_READBACK')
+  accept(checked);notice.value='角色权限已保存并核对。'
+})}
+function activityCommand(w,a){return a?{type:'inspectActorActivity',worldId:w,actorId:a}:{type:'inspectWorldActivity',worldId:w}}
+function acceptActivity(row){activity.value=row.projection;const a=row.projection.actor??row.projection.world;activityDraft.value={autonomyEnabled:a.autonomyEnabled,proactiveEnabled:a.proactiveEnabled,...(!row.projection.actor&&{notificationsEnabled:a.notificationsEnabled})}}
+function inspectActivity(a=''){return perform(async t=>{
+  if(!t.worldId||a&&!activityActors.value.some(x=>x.id===a))return
+  actor.value=a;const row=await t.request(activityCommand(t.worldId,a));t.guard();acceptActivity(row)
+  const p=await t.request({type:'listActors',worldId:t.worldId});t.guard();activityActors.value=p.entries;activityCursor.value=p.cursor??null
+  policy.value=null;policyDraft.value=null
+})}
+function moreActors(){return perform(async t=>{if(!activityCursor.value)return;const p=await t.request({type:'listActors',worldId:t.worldId,cursor:activityCursor.value});t.guard();activityActors.value=[...activityActors.value,...p.entries];activityCursor.value=p.cursor??null})}
+function saveActivity(){return perform(async t=>{
+  const prior=activity.value,d=activityDraft.value;if(!prior||!d)return
+  const cmd=prior.actor?{type:'setActorActivity',worldId:t.worldId,worldRevision:prior.world.worldRevision,actorId:prior.actor.id,actorRevision:prior.actor.revision,...d}
+    :{type:'setWorldActivity',worldId:t.worldId,worldRevision:prior.world.worldRevision,...d}
+  const result=await t.request(cmd);t.guard();const checked=await t.request(activityCommand(t.worldId,actor.value));t.guard()
+  if(JSON.stringify(result.projection)!==JSON.stringify(checked.projection))throw Error('P7_ACTIVITY_READBACK')
+  acceptActivity(checked);policy.value=null;policyDraft.value=null;notice.value='活动开关已保存并核对。'
+})}
+function inspectPolicy(){return perform(async t=>{if(!t.worldId)return;const p=await t.request({type:'inspectWorldPolicy',worldId:t.worldId});t.guard();policy.value=p.projection;policyDraft.value={...p.projection.fields}})}
+function savePolicy(){return perform(async t=>{
+  const prior=policy.value,d=policyDraft.value;if(!prior||!d)return
+  const result=await t.request({type:'setWorldPolicy',worldId:t.worldId,worldRevision:prior.world.worldRevision,policyRevision:prior.policyRevision,...d})
+  t.guard();const checked=await t.request({type:'inspectWorldPolicy',worldId:t.worldId});t.guard()
+  if(JSON.stringify(result.projection)!==JSON.stringify(checked.projection))throw Error('P7_POLICY_READBACK')
+  policy.value=checked.projection;policyDraft.value={...checked.projection.fields};activity.value=null;activityDraft.value=null;notice.value='世界策略已保存并核对。'
+})}
+function inspectUsage(){return perform(async t=>{usage.value=await t.request({type:'inspectUsageTotals'});t.guard()})}
+</script>
+<template>
+  <section v-if="store.bindings?.settings" aria-label="角色授权和活动设置" :aria-busy="busy">
+    <button type="button" :disabled="!enabled||busy" @click="open=!open">{{ open?'关闭角色与活动设置':'角色与活动设置' }}</button>
+    <div v-if="open">
+      <h3>生活角色与授权</h3>
+      <select v-model="moduleId" :disabled="!enabled||busy" @change="changeModule">
+        <option v-for="[id,label] in modules" :key="id" :value="id">{{ label }}</option>
+      </select>
+      <button type="button" data-test="p7-product-life-inspect" :disabled="!enabled||busy" @click="inspectBinding">读取当前设置</button>
+      <div v-if="binding">
+        <p>{{ binding.role?.name||'未选角色' }} · {{ binding.status }}</p>
+        <button type="button" :disabled="!enabled||busy" @click="setBinding('inherit')">继承全局</button>
+        <button type="button" :disabled="!enabled||busy" @click="setBinding('none')">不选择角色</button>
+        <button type="button" :disabled="!enabled||busy" @click="loadRoleWorlds()">选择世界角色</button>
+        <button v-for="w in roleWorlds" :key="w.id" type="button" :disabled="!enabled||busy" @click="loadRoleActors(w.id)">{{ w.title }}</button>
+        <button v-if="worldCursor" type="button" :disabled="!enabled||busy" @click="loadRoleWorlds(true)">更多世界</button>
+        <button v-for="a in roleActors" :key="a.id" type="button" :disabled="!enabled||busy" @click="setBinding('actor',a.id)">{{ a.title }}</button>
+        <button v-if="roleCursor" type="button" :disabled="!enabled||busy" @click="loadRoleActors(roleWorld,true)">更多角色</button>
+        <fieldset v-if="grant" :disabled="!enabled||busy">
+          <label><input v-model="grant.read" type="checkbox">读取资料</label>
+          <label><input v-model="grant.remember" type="checkbox">记忆资料</label>
+          <label><input v-model="grant.share" type="checkbox">分享资料</label>
+          <button type="button" data-test="p7-product-life-grant-save" @click="saveGrant">保存独立授权</button>
+        </fieldset>
+      </div>
+      <template v-if="worldId">
+        <h3>当前世界活动设置</h3>
+        <button type="button" data-test="p7-product-activity-inspect" :disabled="!enabled||busy" @click="inspectActivity()">读取世界开关</button>
+        <button v-for="a in activityActors" :key="a.id" type="button" :disabled="!enabled||busy" @click="inspectActivity(a.id)">{{ a.title }}</button>
+        <button v-if="activityCursor" type="button" :disabled="!enabled||busy" @click="moreActors">更多角色</button>
+        <fieldset v-if="activityDraft" :disabled="!enabled||busy">
+          <legend>{{ actor?'所选角色':'当前世界' }}</legend>
+          <label><input v-model="activityDraft.autonomyEnabled" type="checkbox">自治</label>
+          <label><input v-model="activityDraft.proactiveEnabled" type="checkbox">主动联系</label>
+          <label v-if="!actor"><input v-model="activityDraft.notificationsEnabled" type="checkbox">系统通知</label>
+          <button type="button" data-test="p7-product-activity-save" @click="saveActivity">保存开关</button>
+        </fieldset>
+        <button type="button" :disabled="!enabled||busy" @click="inspectPolicy">读取世界策略</button>
+        <fieldset v-if="policyDraft" :disabled="!enabled||busy">
+          <label>每日交流场数<input v-model.number="policyDraft.dailyDialogueLimit" type="number" min="0" max="4"></label>
+          <label>补算上限（小时）<input v-model.number="policyDraft.maxCatchUpHours" type="number" min="1" max="24"></label>
+          <label>自由度<select v-model="policyDraft.freedom"><option value="strict">严格</option><option value="standard">标准</option><option value="free">自由</option><option value="unrestricted">不限制</option></select></label>
+          <label>静默开始（分钟）<input v-model.number="policyDraft.quietStartMinute" type="number" min="0" max="1439"></label>
+          <label>静默结束（分钟）<input v-model.number="policyDraft.quietEndMinute" type="number" min="0" max="1439"></label>
+          <label>交流方式<select v-model="policyDraft.socialChannel"><option value="private">私聊</option><option value="group">群聊</option></select></label>
+          <button type="button" @click="savePolicy">保存策略</button>
+        </fieldset>
+        <p>当前接入配置与授权读写；自主前台执行仍须完整产品接入和验收。</p>
+      </template>
+      <button type="button" :disabled="!enabled||busy" @click="inspectUsage">读取用量统计</button>
+      <details v-if="usage"><summary>用量明细</summary><pre>{{ JSON.stringify(usage,null,2) }}</pre></details>
+      <p v-if="notice" role="status">{{ notice }}</p>
+    </div>
+  </section>
+</template>

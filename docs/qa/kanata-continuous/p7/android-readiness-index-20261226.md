@@ -83,3 +83,6 @@
 
 ### App-owned 消息修订和群聊限制（12-26）
 [产品消息/群聊设置与真实群聊拒绝修复](android-app-owned-message-group-controls-20261226.md)：Vue13/13、原生165/165、product双 APK 实编；实际 Android 更新与冷读回待 CI。
+
+### App-owned 生活角色授权与活动策略（12-26）
+[产品原生授权/策略/用量读取及接入](android-app-owned-life-policy-20261226.md)：Vue14/14、native165/165、product双 APK 实编；实际 Android 权限与策略冷读待 CI，未启动真实自主模型/通知。

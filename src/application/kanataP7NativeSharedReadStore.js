@@ -101,6 +101,14 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
       base.initializeDefaultPreset=guard=>request({type:'initializeDefaultPreset'},guard)
       // Native catalog-backed directory mutations. The caller gets validated
       // bounded receipts; creation never retries an ambiguous response.
+      const settingsKinds=new Set(['inspectLifeBinding','setLifeBinding','setLifeGrant','listActors','listWorlds',
+        'inspectUsageTotals','inspectWorldActivity','inspectActorActivity','setWorldActivity','setActorActivity',
+        'inspectWorldPolicy','setWorldPolicy','listActorSchedules','inspectActorSchedule','createActorSchedule','editActorSchedule',
+        'deleteActorSchedule','listWorldActivity','inspectPrivateActivityScene','inspectGroupActivityLink'])
+      base.settings=Object.freeze({execute:(command,guard)=>{
+        if(!settingsKinds.has(command?.type))return Promise.reject(denied())
+        return request(command,guard)
+      }})
       base.messageControls=Object.freeze({
         inspect:(scope,messageId,guard)=>request({type:'inspectMessageRevision',...scope,messageId},guard),
         revise:(scope,messageId,expectedRevision,content,guard)=>request({type:'reviseMessage',...scope,messageId,expectedRevision,content},guard),

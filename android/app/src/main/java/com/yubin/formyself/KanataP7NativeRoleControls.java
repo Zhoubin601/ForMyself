@@ -83,7 +83,7 @@ final class KanataP7NativeRoleControls {
     }
     private static Map<String,Object> commitPinned(Context context,SQLiteDatabase db,JSONObject catalog,
             KanataP7NativeTurnWrite.Guard guard,KanataP7NativeChatCommand.Request input)throws Exception{
-        if(!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||context==null||!"com.yubin.formyself".equals(context.getPackageName())
+        if((!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&!KanataP7NativeChatPlugin.productBuild(context))||context==null||!"com.yubin.formyself".equals(context.getPackageName())
                 ||input==null||!KanataP7NativeChatCommand.isRoleControl(input)||db.isReadOnly()||!db.inTransaction())throw refused();
         guard.check();String module=input.text();
         var before=KanataP7NativeLifeBindingQuery.readScopeForCommit(db,catalog,module,guard);
