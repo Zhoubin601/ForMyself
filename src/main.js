@@ -1,29 +1,30 @@
 import { Capacitor } from '@capacitor/core'
-import { restoreJournal } from './platform/storage/restoreJournal.js'
 import { restoreState } from './platform/storage/restoreState.js'
 import { writerAdmission } from './platform/storage/writerAdmission.js'
-import { probeMasterPasswordRotation } from './application/masterPasswordRotationCoordinator.js'
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
-import App from './App.vue'
-import NativeChatRehearsalView from './features/chat/KanataP7NativeChatRehearsalView.vue'
-import { useSettingsStore } from './stores/settings.js'
-import { useAuthStore } from './stores/auth.js'
+import { mountVerifiedStorageUi } from './application/kanataStorageUiBoot.js'
 
 // The Capacitor plugin is registered solely in the disposable rehearsal build.
 // Never instantiate the legacy Auth/controller for this route, even if native
 // readiness is blocked. Native adoption remains an explicit UI request.
 const nativeChatRehearsal = Capacitor.getPlatform() === 'android'
   && Capacitor.isPluginAvailable('KanataP7NativeChat')
-const app = createApp(nativeChatRehearsal ? NativeChatRehearsalView : App)
 const pinia = createPinia()
-
-app.use(pinia)
+let mountedApp
+const mount = component => {
+  if(mountedApp)mountedApp.unmount()
+  mountedApp=createApp(component).use(pinia)
+  mountedApp.mount('#app')
+}
 // Read and decode the wallpaper before the first app frame, independently of auth/native setup.
 restoreState.blocked = true
 writerAdmission.markClosed('boot_probe')
 const markStorageBoot = route => performance.mark(`kanata:p7:boot:${route}`)
 const probeRecovery = async () => {
+  // Only a confirmed legacy Android identity (or existing web route)
+  // may enter the legacy recovery/auth loader below.
+  let admitted = Capacitor.getPlatform() === 'android' ? 'blocked' : 'legacy'
   try {
     if (Capacitor.getPlatform() === 'android') {
       const { settleAndroidRecoveryBootRoute } = await import('./application/kanataP7RecoveryBoot.js')
@@ -35,11 +36,14 @@ const probeRecovery = async () => {
           // No legacy inspection or mutation when Android identity or P7 authority is unproven.
           writerAdmission.markClosed('android_boot_authority_unverified')
           restoreState.message = '\u65e0\u6cd5\u9a8c\u8bc1\u5f53\u524d\u5b58\u50a8\u72b6\u6001\uff0c\u5df2\u4fdd\u7559\u5199\u5165\u4fdd\u62a4\u3002'
-          return
+          return 'blocked'
         }
-        return
+        return route
       }
+      admitted = 'legacy'
     }
+    const {restoreJournal}=await import('./platform/storage/restoreJournal.js')
+    const {probeMasterPasswordRotation}=await import('./application/masterPasswordRotationCoordinator.js')
     let blocked = false
     const hasSyntheticBridge = Capacitor.getPlatform() === 'android'
       && Capacitor.isPluginAvailable('KanataM6RestoreBridge')
@@ -99,19 +103,33 @@ const probeRecovery = async () => {
     writerAdmission.markClosed('boot_probe_failed')
     restoreState.message = '恢复记录无法读取，请保留应用数据并重试。'
   }
+  return admitted
+}
+async function loadBlockedStorageUi(){
+  restoreState.blocked=true
+  writerAdmission.markClosed('android_boot_authority_unverified')
+  const {default:view}=await import('./components/StorageAuthorityBlockedView.vue')
+  mount(view)
 }
 if (nativeChatRehearsal) {
   restoreState.blocked = true
   writerAdmission.markClosed('native_chat_rehearsal')
   markStorageBoot('native-chat-rehearsal')
-  app.mount('#app')
+  void import('./features/chat/KanataP7NativeChatRehearsalView.vue').then(({default: view})=>mount(view)).catch(loadBlockedStorageUi)
 } else {
-  const settings = useSettingsStore(pinia)
-  const auth = useAuthStore(pinia)
-  probeRecovery().then(() => Promise.all([settings.loadAppearanceSettings(), settings.loadSecuritySettings(), auth.loadAuthData({ checkBiometric: false })])).then(() => {
-    if (!settings.requireAppUnlock) auth.enterWithoutUnlock()
-    performance.mark('app:appearance-ready')
-    app.mount('#app')
+  void mountVerifiedStorageUi({
+    probe:probeRecovery,
+    async loadAdmitted(){
+      const [{default:App},{useSettingsStore},{useAuthStore}]=await Promise.all([
+        import('./App.vue'),import('./stores/settings.js'),import('./stores/auth.js'),
+      ])
+      const settings=useSettingsStore(pinia),auth=useAuthStore(pinia)
+      await Promise.all([settings.loadAppearanceSettings(),settings.loadSecuritySettings(),auth.loadAuthData({checkBiometric:false})])
+      if(!settings.requireAppUnlock)auth.enterWithoutUnlock()
+      performance.mark('app:appearance-ready')
+      mount(App)
+    },
+    loadBlocked:loadBlockedStorageUi,
   })
 }
 

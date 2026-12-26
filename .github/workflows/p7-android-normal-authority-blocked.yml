@@ -1,0 +1,61 @@
+name: P7 ordinary unverified authority blocked UI
+on:
+  push:
+    branches: [Kanata]
+    paths:
+      - 'src/main.js'
+      - 'src/application/kanataStorageUiBoot.js'
+      - 'src/components/StorageAuthorityBlockedView.vue'
+      - 'tests/kanataStorageUiBoot.test.js'
+      - 'android/app/src/androidTest/java/**/KanataP7OrdinaryCapacitorChatTest.java'
+      - 'docs/qa/kanata-continuous/p7/run-normal-authority-blocked-ui.sh'
+      - '.github/workflows/p7-android-normal-authority-blocked.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  normal-ordinary-blocked:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+      - run: npm ci
+      - run: node --test tests/kanataStorageUiBoot.test.js
+      - run: npm run build && npx --no-install cap sync android
+      - name: Build normal debug package without any P7 or M2 synthetic flag
+        working-directory: android
+        run: bash ./gradlew --no-daemon --max-workers=2 :app:assembleDebug :app:assembleDebugAndroidTest
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: bash docs/qa/kanata-continuous/p7/run-normal-authority-blocked-ui.sh
+      - name: Retain exact runtime evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ordinary-authority-blocked-ui
+          path: p7-normal-authority-results/

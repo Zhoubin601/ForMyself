@@ -137,6 +137,35 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         }
     }
 
+    @Test public void ordinaryUnverifiedAuthorityMountsNoLegacyAuth()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();
+        org.junit.Assume.assumeTrue("true".equals(InstrumentationRegistry.getArguments().getString("p7DisposableOrdinaryEmulator")));
+        org.junit.Assume.assumeFalse(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL);
+        var context=instr.getTargetContext();
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,instr.getContext());
+        var root=KanataDurableTxControl.defaultControlRoot(context);
+        assertFalse(new java.io.File(root,"head.json").exists());
+        var marker=new java.io.File(context.getNoBackupFilesDir(),KanataP7SettingsStorageRoute.ORDINARY_ENROLLMENT_INTENT);
+        assertFalse(marker.exists());
+        byte[] sentinel="synthetic-authority-blocked-ui".getBytes(StandardCharsets.US_ASCII);
+        java.nio.file.Files.write(marker.toPath(),sentinel,java.nio.file.StandardOpenOption.CREATE_NEW);
+        var prefs=context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,android.content.Context.MODE_PRIVATE);
+        String oldFixture="synthetic-old-password-do-not-load";
+        assertTrue(prefs.edit().putString("my_master_password",oldFixture).commit());
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            ui.onActivity(a->assertNull(a.getBridge().getPlugin("KanataP7NativeChat")));
+            waitDom(ui,"document.querySelector('[data-test=p7-storage-authority-blocked]')");
+            assertEquals("0",eval(ui,"performance.getEntriesByName('app:appearance-ready').length"));
+            assertFalse("true".equals(eval(ui,"document.body.innerText.includes("+JSONObject.quote(oldFixture)+")")));
+        }
+        assertArrayEquals(sentinel,java.nio.file.Files.readAllBytes(marker.toPath()));
+        assertEquals(oldFixture,prefs.getString("my_master_password",null));
+        assertFalse(new java.io.File(root,"head.json").exists());
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var proof=new android.os.Bundle();proof.putString("ordinaryAuthorityBlockedUiNativePid",String.valueOf(Process.myPid()));
+        proof.putString("ordinaryAuthorityBlockedUiNoLegacyMount","true");instr.sendStatus(0,proof);
+    }
+
     private static final String UI_SOURCE = "实际应用界面保存消息";
 
     private static void waitDom(ActivityScenario<MainActivity> ui, String predicate) throws Exception {
