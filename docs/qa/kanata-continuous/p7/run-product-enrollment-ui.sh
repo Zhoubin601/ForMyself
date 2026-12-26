@@ -97,3 +97,20 @@ adb shell am instrument -w -r -e class "$card" -e p7DisposableProductEmulator tr
 grep -q 'OK (1 test)' "$out/product-card-cold.txt"
 grep -q 'productCardCold=true' "$out/product-card-cold.txt"
 grep -q 'productCardExactReadback=true' "$out/product-card-cold.txt"
+
+# Authenticated native product message change and group policy cold readback.
+adb shell am force-stop "$app"
+controls="$app.KanataP7ProductEnrollmentUiTest#productMessageAndGroupControls"
+adb shell am instrument -w -r -e class "$controls" -e p7DisposableProductEmulator true "$runner" | tee "$out/product-controls.txt"
+grep -q 'OK (1 test)' "$out/product-controls.txt"
+grep -q 'productControlsExactReadback=true' "$out/product-controls.txt"
+control_value(){ sed -n "s/^INSTRUMENTATION_STATUS: $1=//p" "$out/product-controls.txt" | tr -d '\r' | tail -1; }
+pid=$(control_value productControlsPid);mid=$(control_value productControlsMessage);gid=$(control_value productControlsGroup)
+mrev=$(control_value productControlsMessageRevision);grev=$(control_value productControlsGroupRevision)
+[[ "$pid" =~ ^[0-9]+$ && "$mid" =~ ^[A-Za-z0-9._:-]+$ && "$gid" =~ ^[A-Za-z0-9._:-]+$ && "$mrev" =~ ^[0-9]+$ && "$grev" =~ ^[0-9]+$ ]]
+adb shell am force-stop "$app"
+adb shell am instrument -w -r -e class "$controls" -e p7DisposableProductEmulator true -e p7ProductCold true \
+  -e p7ProductPriorPid "$pid" -e p7ProductMessage "$mid" -e p7ProductGroup "$gid" -e p7ProductMessageRevision "$mrev" -e p7ProductGroupRevision "$grev" "$runner" | tee "$out/product-controls-cold.txt"
+grep -q 'OK (1 test)' "$out/product-controls-cold.txt"
+grep -q 'productControlsCold=true' "$out/product-controls-cold.txt"
+grep -q 'productControlsExactReadback=true' "$out/product-controls-cold.txt"

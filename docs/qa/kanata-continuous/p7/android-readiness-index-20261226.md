@@ -80,3 +80,6 @@
 
 ### App-owned 原生角色卡导入（12-26）
 [实际产品两次认证与系统选择器接入](android-app-owned-card-import-20261226.md)：Vue26/26、原生165/165 与 product 双 APK 实编，真实导入及冷读回尚待 Android CI。
+
+### App-owned 消息修订和群聊限制（12-26）
+[产品消息/群聊设置与真实群聊拒绝修复](android-app-owned-message-group-controls-20261226.md)：Vue13/13、原生165/165、product双 APK 实编；实际 Android 更新与冷读回待 CI。

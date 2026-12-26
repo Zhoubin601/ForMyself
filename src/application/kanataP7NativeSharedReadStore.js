@@ -101,6 +101,14 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
       base.initializeDefaultPreset=guard=>request({type:'initializeDefaultPreset'},guard)
       // Native catalog-backed directory mutations. The caller gets validated
       // bounded receipts; creation never retries an ambiguous response.
+      base.messageControls=Object.freeze({
+        inspect:(scope,messageId,guard)=>request({type:'inspectMessageRevision',...scope,messageId},guard),
+        revise:(scope,messageId,expectedRevision,content,guard)=>request({type:'reviseMessage',...scope,messageId,expectedRevision,content},guard),
+        remove:(scope,messageId,expectedRevision,guard)=>request({type:'deleteMessage',...scope,messageId,expectedRevision},guard),
+        kind:(scope,guard)=>request({type:'inspectConversationKind',...scope},guard),
+        inspectGroup:(scope,guard)=>request({type:'inspectGroupLimits',...scope},guard),
+        setGroup:(scope,expectedRevision,maxSpeakers,maxMessages,guard)=>request({type:'setGroupLimits',...scope,expectedRevision,maxSpeakers,maxMessages},guard),
+      })
       base.directory=Object.freeze({
         createWorld:(title,guard)=>request({type:'createWorld',title},guard),
         inspectWorld:(worldId,guard)=>request({type:'inspectWorldTitle',worldId},guard),

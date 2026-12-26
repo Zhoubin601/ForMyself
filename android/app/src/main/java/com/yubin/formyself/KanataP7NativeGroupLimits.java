@@ -44,7 +44,7 @@ final class KanataP7NativeGroupLimits {
     // The same native observation is also consumed by the group-plan validator
     // in a pinned read or write transaction, never a renderer-supplied limit.
     static Settings read(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,String world,String conversation)throws Exception{
-        need(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&db!=null&&db.isOpen()&&(db.isReadOnly()||db.inTransaction()));
+        need((BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||BuildConfig.DEBUG&&BuildConfig.KANATA_PRODUCT_INTEGRATION)&&db!=null&&db.isOpen()&&(db.isReadOnly()||db.inTransaction()));
         need(world!=null&&world.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")&&conversation!=null&&conversation.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"));
         guard.check();
         try(var owner=db.rawQuery(checked(catalog,OWNER,"query",1),new Object[]{world})){

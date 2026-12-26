@@ -33,6 +33,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
@@ -2900,7 +2901,8 @@ public final class KanataDurableTxControl {
         }
         static boolean supported(KanataP7NativeChatCommand.Request request){
             return request!=null&&(KanataP7NativeChatCommand.isPreparedSourceSend(request)
-                    ||KanataP7NativeChatCommand.isDirectoryInspect(request)||KanataP7NativeChatCommand.isDirectoryMutation(request)||Set.of(
+                    ||KanataP7NativeChatCommand.isDirectoryInspect(request)||KanataP7NativeChatCommand.isDirectoryMutation(request)
+                    ||KanataP7NativeChatCommand.isMessageRevision(request)||KanataP7NativeChatCommand.isGroupLimits(request)||Set.of(
                     KanataP7NativeChatCommand.Kind.LIST_WORLDS,KanataP7NativeChatCommand.Kind.LIST_CONVERSATIONS,
                     KanataP7NativeChatCommand.Kind.LIST_CARDS,KanataP7NativeChatCommand.Kind.LIST_ACTORS,
                     KanataP7NativeChatCommand.Kind.READ_CONVERSATION,KanataP7NativeChatCommand.Kind.INSPECT_CONVERSATION_KIND,
@@ -2915,6 +2917,23 @@ public final class KanataDurableTxControl {
         }
         Object readCommand(KanataP7NativeChatCommand.Request request)throws Exception{
             if(!supported(request)||KanataP7NativeChatCommand.isPreparedSourceSend(request))throw refused();
+            if(KanataP7NativeChatCommand.isMessageRevision(request)){
+                if(privatePlan!=null)throw refused();
+                if(request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_MESSAGE_REVISION)return backup((db,guard)->
+                        Map.of("state","OK","data",KanataP7NativeMessageRevisionRehearsal.inspectPinned(db,guard,request.worldId(),request.conversationId(),request.text())));
+                boolean deleted=request.kind()==KanataP7NativeChatCommand.Kind.DELETE_MESSAGE;
+                var write=new KanataP7NativeMessageRevisionRehearsal.Write(context,new KanataP7NativeMessageRevisionRehearsal.Request(
+                        request.worldId(),request.conversationId(),request.text(),request.expectedRevision(),request.payload(),deleted),this::current);
+                return operate(null,(db,catalog,guard)->{write.record(context,db,catalog,guard);var receipt=write.receipt();
+                        return Map.of("state","OK","data",Map.of("worldId",request.worldId(),"conversationId",request.conversationId(),
+                                "messageId",receipt.id(),"revision",receipt.revision(),"deleted",receipt.deleted()));},this::current);
+            }
+            if(KanataP7NativeChatCommand.isGroupLimits(request)){
+                if(privatePlan!=null)throw refused();
+                if(request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_GROUP_LIMITS)return backup((db,guard)->
+                        Map.of("state","OK","data",KanataP7NativeGroupLimits.read(db,productCatalog(),guard,request.worldId(),request.conversationId()).wire()));
+                return operate(null,(db,catalog,guard)->Map.of("state","OK","data",KanataP7NativeGroupLimits.update(db,catalog,guard,request).wire()),this::current);
+            }
             if(KanataP7NativeChatCommand.isDirectoryMutation(request)){
                 if(privatePlan!=null)throw refused();
                 return operate(null,(db,catalog,guard)->KanataP7NativeDirectorySqlTransaction.execute(db,catalog,guard,request),()->true);

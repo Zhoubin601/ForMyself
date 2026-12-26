@@ -104,7 +104,7 @@ final class KanataP7NativeMessageRevisionRehearsal {
     // worker owns the authenticated read connection and guard in both calls.
     static java.util.Map<String,Object> inspectPinned(SQLiteDatabase db,KanataP7NativeTurnWrite.Guard guard,
             String world,String conversation,String message)throws Exception{
-        if(!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||!db.isReadOnly())throw refused();
+        if(!(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||BuildConfig.DEBUG&&BuildConfig.KANATA_PRODUCT_INTEGRATION)||!db.isReadOnly())throw refused();
         guard.check();
         try(var row=db.rawQuery("SELECT m.revision,coalesce(m.deleted,0),substr(m.content,1,4001) FROM messages m JOIN conversations c ON c.world_id=m.world_id AND c.id=m.conversation_id JOIN worlds w ON w.id=c.world_id JOIN world_identities i ON i.world_id=w.id AND i.id=w.identity_id JOIN dataset_metadata d ON d.singleton=1 AND d.user_id=i.user_id WHERE m.world_id=? AND m.conversation_id=? AND m.id=? AND m.role='user' AND coalesce(w.archived,0)=0 AND c.type IN ('private','group')",
                 new Object[]{world,conversation,message})){
@@ -120,8 +120,11 @@ final class KanataP7NativeMessageRevisionRehearsal {
     }
     static Receipt commitPinned(Context host,Context assets,SQLiteDatabase db,JSONObject catalog,
             KanataP7NativeTurnWrite.Guard guard,Request input)throws Exception{
-        if(!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||input==null||db.isReadOnly()||!db.inTransaction())throw refused();
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host,assets);
+        if(input==null||db.isReadOnly()||!db.inTransaction())throw refused();
+        if(!(KanataP7NativeChatPlugin.productBuild(host)&&assets==host.getApplicationContext())){
+            if(!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL)throw refused();
+            KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host,assets);
+        }
         guard.check();
         // Fix the exact active conversation and dataset owner before the asset
         // sees any data. An arbitrary or stale message ID cannot enter it.

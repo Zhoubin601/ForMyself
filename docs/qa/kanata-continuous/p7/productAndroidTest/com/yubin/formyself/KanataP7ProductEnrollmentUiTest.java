@@ -360,4 +360,61 @@ public class KanataP7ProductEnrollmentUiTest {
         }finally{if(uri!=null)resolver.delete(uri,null,null);}
     }
 
+    @Test public void productMessageAndGroupControls()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();var c=instr.getTargetContext();
+        assertTrue("true".equals(args.getString("p7DisposableProductEmulator")));assertTrue(KanataP7NativeChatPlugin.productBuild(c));
+        assertEquals(34,android.os.Build.VERSION.SDK_INT);assertTrue(android.os.Build.PRODUCT.startsWith("sdk_gphone"));
+        boolean cold="true".equals(args.getString("p7ProductCold"));
+        if(cold)assertNotEquals(Integer.parseInt(args.getString("p7ProductPriorPid")),Process.myPid());
+        var worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+        try{
+            var proof=worker.submit(()->{
+                KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+                KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+                KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+                char[] secret="字🙂-product-rotated-only".toCharArray();
+                try(var session=KanataDurableTxControl.openAppOwnedProductSession(c,secret,se,we,()->true)){
+                    assertNotNull(session);
+                    String[] ids=(String[])session.backup((db,guard)->{
+                        String[] out=new String[5];guard.check();
+                        try(var row=db.rawQuery("SELECT world_id,conversation_id,id FROM messages WHERE role='user' AND coalesce(deleted,0)=0 AND length(content) BETWEEN 1 AND 1000 ORDER BY id LIMIT 1",new Object[0])){
+                            assertTrue(row.moveToFirst());for(int i=0;i<3;i++)out[i]=row.getString(i);
+                        }
+                        try(var row=db.rawQuery("SELECT world_id,id FROM conversations WHERE type='group' ORDER BY id LIMIT 1",new Object[0])){
+                            assertTrue(row.moveToFirst());out[3]=row.getString(0);out[4]=row.getString(1);
+                        }
+                        guard.check();return out;
+                    });
+                    var message=java.util.Map.<String,Object>of("type","inspectMessageRevision","worldId",ids[0],"conversationId",ids[1],"messageId",ids[2]);
+                    var group=java.util.Map.<String,Object>of("type","inspectGroupLimits","worldId",ids[3],"conversationId",ids[4]);
+                    var m=(java.util.Map<?,?>)((java.util.Map<?,?>)session.readCommand(KanataP7NativeChatCommand.parse(message))).get("data");
+                    var g=(java.util.Map<?,?>)((java.util.Map<?,?>)session.readCommand(KanataP7NativeChatCommand.parse(group))).get("data");
+                    String changed="P7 正式消息修改合成验证";
+                    if(!cold){
+                        long rev=((Number)m.get("revision")).longValue();
+                        var update=java.util.Map.<String,Object>of("type","reviseMessage","worldId",ids[0],"conversationId",ids[1],
+                                "messageId",ids[2],"expectedRevision",rev,"content",changed);
+                        session.readCommand(KanataP7NativeChatCommand.parse(update));
+                        int current=((Number)g.get("maxSpeakers")).intValue(),next=current==2?3:2;
+                        var limits=java.util.Map.<String,Object>of("type","setGroupLimits","worldId",ids[3],"conversationId",ids[4],
+                                "expectedRevision",((Number)g.get("revision")).longValue(),"maxSpeakers",next,"maxMessages",8);
+                        session.readCommand(KanataP7NativeChatCommand.parse(limits));
+                    }
+                    m=(java.util.Map<?,?>)((java.util.Map<?,?>)session.readCommand(KanataP7NativeChatCommand.parse(message))).get("data");
+                    g=(java.util.Map<?,?>)((java.util.Map<?,?>)session.readCommand(KanataP7NativeChatCommand.parse(group))).get("data");
+                    assertEquals(changed,m.get("content"));assertEquals(8,((Number)g.get("maxMessages")).intValue());
+                    return new String[]{ids[2],ids[4],String.valueOf(m.get("revision")),String.valueOf(g.get("revision"))};
+                }finally{java.util.Arrays.fill(secret,'\0');}
+            }).get(120,TimeUnit.SECONDS);
+            if(cold){
+                assertEquals(args.getString("p7ProductMessage"),proof[0]);assertEquals(args.getString("p7ProductGroup"),proof[1]);
+                assertEquals(args.getString("p7ProductMessageRevision"),proof[2]);assertEquals(args.getString("p7ProductGroupRevision"),proof[3]);
+            }
+            var report=new android.os.Bundle();report.putString("productControlsPid",String.valueOf(Process.myPid()));
+            report.putString("productControlsCold",String.valueOf(cold));report.putString("productControlsExactReadback","true");
+            report.putString("productControlsMessage",proof[0]);report.putString("productControlsGroup",proof[1]);
+            report.putString("productControlsMessageRevision",proof[2]);report.putString("productControlsGroupRevision",proof[3]);instr.sendStatus(0,report);
+        }finally{worker.shutdownNow();}
+    }
+
 }
