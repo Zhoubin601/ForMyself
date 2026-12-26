@@ -75,7 +75,7 @@ if (kanataOrdinaryEnrollmentRehearsal.get()) {
     }
 }
 def kanataP7LegacyMigrationFixtureAssets = layout.buildDirectory.dir('generated/kanataP7LegacyMigrationFixture/androidTestAssets')
-if (kanataOrdinaryEnrollmentRehearsal.get()) {
+if (kanataOrdinaryEnrollmentRehearsal.get() || kanataProductIntegration.get()) {
     tasks.register('generateKanataP7LegacyMigrationFixture', Exec) {
         workingDir kanataRepository
         inputs.file new File(kanataRepository, 'scripts/build-kanata-p7-legacy-migration-fixture.mjs')
@@ -92,6 +92,14 @@ if (kanataOrdinaryEnrollmentRehearsal.get()) {
         inputs.dir new File(kanataRepository, 'src/shared/crypto')
         outputs.dir kanataP7LegacyMigrationFixtureAssets
         commandLine 'node', 'scripts/build-kanata-p7-legacy-migration-fixture.mjs', kanataP7LegacyMigrationFixtureAssets.get().asFile.absolutePath
+    }
+}
+def kanataProductMigrationInputAssets=layout.buildDirectory.dir('generated/kanataProductMigrationInput/androidTestAssets')
+if(kanataProductIntegration.get()){
+    tasks.register('copyKanataProductMigrationInput',Copy){
+        dependsOn(tasks.named('generateKanataP7LegacyMigrationFixture'))
+        from(kanataP7LegacyMigrationFixtureAssets){include 'kanata-p7-legacy-migration-v1-105.json'}
+        into kanataProductMigrationInputAssets
     }
 }
 def kanataP7SendFixtureAssets = layout.buildDirectory.dir('generated/kanataP7SendFixture/androidTestAssets')
@@ -248,7 +256,7 @@ android {
         main.assets.srcDir kanataAppMigrationDriverAssets
         if (kanataProductIntegration.get()) {
             androidTest.java.srcDirs = [new File(kanataRepository, 'docs/qa/kanata-continuous/p7/productAndroidTest')]
-            androidTest.assets.srcDirs = []
+            androidTest.assets.srcDirs = [kanataProductMigrationInputAssets]
         } else {
             androidTest.assets.srcDirs += ["../../tests/fixtures"]
         }
@@ -368,4 +376,11 @@ try {
     }
 } catch(Exception e) {
     logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}
+
+
+if(kanataProductIntegration.get()){
+    tasks.matching{it.name=='mergeDebugAndroidTestAssets'}.configureEach{
+        dependsOn(tasks.named('copyKanataProductMigrationInput'))
+    }
 }

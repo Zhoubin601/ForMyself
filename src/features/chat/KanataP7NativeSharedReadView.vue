@@ -71,20 +71,23 @@ async function checkProductReady(){
     const result=await bridge.probe({})
     if(token===probeEpoch&&store.foreground&&result&&Object.keys(result).length===1){
       productReady.value=result.state==='PRODUCT_READY'
-      productPhase.value=['PRODUCT_READY','PRODUCT_FRESH_AVAILABLE','PRODUCT_ENROLLMENT_FINALIZE'].includes(result.state)?result.state:'BLOCKED'
+      productPhase.value=['PRODUCT_READY','PRODUCT_FRESH_AVAILABLE','PRODUCT_ENROLLMENT_FINALIZE','PRODUCT_LEGACY_MIGRATION_AVAILABLE','PRODUCT_LEGACY_CANDIDATE_PRESENT','PRODUCT_LEGACY_FINALIZE'].includes(result.state)?result.state:'BLOCKED'
     }
   }catch{if(token===probeEpoch)productReady.value=false}
   finally{if(token===probeEpoch)productProbing.value=false}
 }
 async function enrollProduct(){
   if(!props.productIntegration||!store.foreground||freshBusy.value||productProbing.value
-    ||!['PRODUCT_FRESH_AVAILABLE','PRODUCT_ENROLLMENT_FINALIZE'].includes(productPhase.value))return
+    ||!['PRODUCT_FRESH_AVAILABLE','PRODUCT_ENROLLMENT_FINALIZE','PRODUCT_LEGACY_MIGRATION_AVAILABLE','PRODUCT_LEGACY_CANDIDATE_PRESENT','PRODUCT_LEGACY_FINALIZE'].includes(productPhase.value))return
   const phase=productPhase.value;freshBusy.value=true;status.value='请在 Android 原生窗口确认主密码。'
   try{
     await controller.lock()
     if(!store.foreground)return
     if(phase==='PRODUCT_FRESH_AVAILABLE')await bridge.enrollFresh({})
-    else await bridge.activateFresh({})
+    else if(phase==='PRODUCT_ENROLLMENT_FINALIZE')await bridge.activateFresh({})
+    else if(phase==='PRODUCT_LEGACY_MIGRATION_AVAILABLE')await bridge.stageLegacyMigration({})
+    else if(phase==='PRODUCT_LEGACY_CANDIDATE_PRESENT')await bridge.publishLegacyMigration({})
+    else await bridge.activateLegacyMigration({})
   }catch{status.value='首次建库状态未确认，请先重新核对。'}
   finally{freshBusy.value=false;if(store.foreground)void checkProductReady()}
 }
@@ -142,8 +145,8 @@ onBeforeUnmount(()=>{
       <button data-test="p7-shared-native-reconcile" type="button" :disabled="!store.isDataLoaded || store.hintBlocked || checking" @click="reconcilePending">核对源消息</button>
     </section>
     <p v-if="status || store.revoked" role="status">{{ store.revoked ? '会话已失效，请重新原生认证，不会回退旧存储。' : status }}</p>
-    <p v-if="productIntegration && !productReady && !store.isDataLoaded" role="status">{{productPhase==='PRODUCT_FRESH_AVAILABLE'?'本地库尚未建立，请创建原生主密码。':productPhase==='PRODUCT_ENROLLMENT_FINALIZE'?'首次建库待确认，请在原生窗口继续。':'现有正式 SQLite 状态未确认，不会使用旧存储。'}}</p>
-    <button v-if="productIntegration && ['PRODUCT_FRESH_AVAILABLE','PRODUCT_ENROLLMENT_FINALIZE'].includes(productPhase)" data-test="p7-product-enroll-fresh" type="button" :disabled="freshBusy || productProbing || !store.foreground" @click="enrollProduct">{{productPhase==='PRODUCT_FRESH_AVAILABLE'?'创建本地 SQLite 库':'继续完成建库'}}</button>
+    <p v-if="productIntegration && !productReady && !store.isDataLoaded" role="status">{{productPhase==='PRODUCT_FRESH_AVAILABLE'?'本地库尚未建立，请创建原生主密码。':productPhase==='PRODUCT_ENROLLMENT_FINALIZE'?'首次建库待确认，请在原生窗口继续。':productPhase==='PRODUCT_LEGACY_MIGRATION_AVAILABLE'?'检测到旧加密库，请创建并核验迁移候选，原库保留。':productPhase==='PRODUCT_LEGACY_CANDIDATE_PRESENT'?'迁移候选待验证和发布，请再次原生认证。':productPhase==='PRODUCT_LEGACY_FINALIZE'?'迁移已发布待确认，请原生核验并完成启用。':'现有正式 SQLite 状态未确认，不会使用旧存储。'}}</p>
+    <button v-if="productIntegration && ['PRODUCT_FRESH_AVAILABLE','PRODUCT_ENROLLMENT_FINALIZE','PRODUCT_LEGACY_MIGRATION_AVAILABLE','PRODUCT_LEGACY_CANDIDATE_PRESENT','PRODUCT_LEGACY_FINALIZE'].includes(productPhase)" data-test="p7-product-enroll-fresh" type="button" :disabled="freshBusy || productProbing || !store.foreground" @click="enrollProduct">{{productPhase==='PRODUCT_FRESH_AVAILABLE'?'创建本地 SQLite 库':productPhase==='PRODUCT_ENROLLMENT_FINALIZE'?'继续完成建库':productPhase==='PRODUCT_LEGACY_MIGRATION_AVAILABLE'?'迁移旧库':productPhase==='PRODUCT_LEGACY_CANDIDATE_PRESENT'?'验证并发布迁移':'确认启用已迁移库'}}</button>
     <button v-if="productIntegration && !productReady && !store.isDataLoaded" data-test="p7-product-retry" :disabled="!store.foreground || productProbing || freshBusy" type="button" @click="checkProductReady">重新核对数据库</button>
     <button v-if="!settingsOpen && !store.isDataLoaded" data-test="p7-shared-native-unlock" type="button" :disabled="!store.foreground||store.unlocking||(productIntegration&&!productReady)" @click="unlock">原生密码解锁</button>
     <button v-else-if="!settingsOpen" :disabled="productEditing" data-test="p7-shared-native-lock" type="button" @click="lock">锁定</button>

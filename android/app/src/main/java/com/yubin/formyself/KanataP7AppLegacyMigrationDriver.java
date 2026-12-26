@@ -38,7 +38,7 @@ public final class KanataP7AppLegacyMigrationDriver {
     }
     static void runSigned(Context host,Context companion,ExecutorService worker,
             KanataP7LegacyMigrationSnapshot source,KanataP7LegacyMigrationStage stage,char[] password,Runnable fence,Runnable revoke)throws Exception{
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host,companion);
+        KanataP7LegacyMigrationCandidate.requireAppOwnedMigration(host,companion);
         need(Looper.myLooper()!=Looper.getMainLooper()&&worker!=null&&source!=null&&stage!=null&&password!=null&&fence!=null&&revoke!=null);
         byte[] script=asset(host,ASSET,MAX);
         String expected=new String(asset(host,HASH,65),StandardCharsets.US_ASCII).trim();
@@ -69,7 +69,9 @@ public final class KanataP7AppLegacyMigrationDriver {
                 }catch(RuntimeException failure){created.complete(false);}
             }));
             need(Boolean.TRUE.equals(created.get(30,TimeUnit.SECONDS)));
-            need("SEALED_UNPUBLISHED".equals(bridge.outcome.get(180,TimeUnit.SECONDS)));
+            // Product migration is bounded by the actual source inventory and
+            // foreground cancellation; do not apply the 180s disposable fixture limit.
+            need("SEALED_UNPUBLISHED".equals(bridge.outcome.get(KanataP7NativeChatPlugin.productBuild(host)?7200:180,TimeUnit.SECONDS)));
         }finally{
             bridge.active.set(false);
             if(!"SEALED_UNPUBLISHED".equals(bridge.outcome.getNow("REFUSED")))revoke.run();

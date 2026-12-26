@@ -48,6 +48,7 @@ final class KanataP7OrdinaryEnrollmentHost implements AutoCloseable,Application.
         try{
             if(!(KanataP7NativeChatPlugin.productBuild(context)&&companion==context.getApplicationContext()))
                 KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,companion);
+            if(KanataP7NativeChatPlugin.productBuild(context)&&Files.exists(KanataP7LegacyMigrationCandidate.root(context).toPath(),LinkOption.NOFOLLOW_LINKS))return false;
             var root=KanataDurableTxControl.defaultControlRoot(context).toPath();
             if(Files.exists(root,LinkOption.NOFOLLOW_LINKS)){
                 if(!Files.isDirectory(root,LinkOption.NOFOLLOW_LINKS))return false;

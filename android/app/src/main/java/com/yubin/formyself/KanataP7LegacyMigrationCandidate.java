@@ -28,11 +28,18 @@ final class KanataP7LegacyMigrationCandidate {
 
     private KanataP7LegacyMigrationCandidate() {}
     static File root(Context context) throws Exception {
-        return new File(context.getNoBackupFilesDir().getCanonicalFile(), NAME);
+        return new File(context.getNoBackupFilesDir().getCanonicalFile(),KanataP7NativeChatPlugin.productBuild(context)?"p7-product-legacy-candidate":NAME);
     }
 
+    static void requireAppOwnedMigration(Context host,Context companion)throws Exception{
+        if(!(KanataP7NativeChatPlugin.productBuild(host)&&host.getApplicationContext()==companion))
+            KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host,companion);
+    }
+    private static String format(Context context){
+        return KanataP7NativeChatPlugin.productBuild(context)?"p7-product-legacy-migration-candidate-v1":"p7-legacy-migration-candidate-v1";
+    }
     static File createRoot(Context context, Context test) throws Exception {
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, test);
+        requireAppOwnedMigration(context,test);
         File root = root(context);
         Files.createDirectory(root.toPath()); // never reuse an ambiguous/interrupted candidate
         KanataDurableTxControl.fsyncDirectoryStrict(root.getParentFile());
@@ -41,7 +48,7 @@ final class KanataP7LegacyMigrationCandidate {
 
     /** This returns only an untrusted salt for KDF outside the stable control lock. */
     static String readSaltForKdf(Context context, Context test) throws Exception {
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, test);
+        requireAppOwnedMigration(context,test);
         JSONObject outer = readReceipt(root(context));
         String salt = outer.getString("salt");
         require(salt.matches("[A-Za-z0-9+/]{22}=="));
@@ -62,7 +69,7 @@ final class KanataP7LegacyMigrationCandidate {
             KanataP7LegacyMigrationSnapshot source, String authDigest, String salt, byte[] receiptKey,
             KanataDurableTxControl.GenerationRegistration registration, String migrationFingerprint,
             JSONObject counts, Runnable guard) throws Exception {
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host, test);
+        requireAppOwnedMigration(host,test);
         guard.run(); source.verifyAll();
         require(candidate.equals(root(host)) && hash(authDigest) && hash(migrationFingerprint)
                 && salt.matches("[A-Za-z0-9+/]{22}==") && receiptKey.length == 32);
@@ -70,7 +77,7 @@ final class KanataP7LegacyMigrationCandidate {
         KanataDurableTxControl.sealGenerationDirectory(candidate, registration, KanataDurableTxControl.FaultInjector.NONE);
         KanataP7FirstGenerationStage.verifySealedMaterial(candidate, registration);
         var stat = Os.lstat(candidate.getPath());
-        JSONObject body = new JSONObject().put("format", "p7-legacy-migration-candidate-v1")
+        JSONObject body = new JSONObject().put("format",format(host))
                 .put("package", host.getPackageName()).put("rootDev", stat.st_dev).put("rootIno", stat.st_ino)
                 .put("lockDev", lock.dev).put("lockIno", lock.ino)
                 .put("authDigest", authDigest).put("salt", salt)
@@ -162,7 +169,7 @@ final class KanataP7LegacyMigrationCandidate {
     private static Claim reopenInternal(Context host, Context test, KanataDurableTxControl.StableControlLock lock,
             KanataP7LegacyMigrationSnapshot source, String authDigest, String expectedSalt,
             byte[] kek, Runnable guard, boolean unpublished) throws Exception {
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host, test);
+        requireAppOwnedMigration(host,test);
         File candidate = root(host);
         guard.run(); source.verifyAll();
         requireCandidateFence(host, lock, candidate, unpublished);
@@ -173,7 +180,7 @@ final class KanataP7LegacyMigrationCandidate {
             String receiptDigest = hex(MessageDigest.getInstance("SHA-256").digest(rawReceipt));
             JSONObject body = authenticate(new JSONObject(new String(rawReceipt, StandardCharsets.UTF_8)), receiptKey);
             var stat = Os.lstat(candidate.getPath());
-            require("p7-legacy-migration-candidate-v1".equals(body.getString("format"))
+            require(format(host).equals(body.getString("format"))
                     && host.getPackageName().equals(body.getString("package"))
                     && stat.st_dev == body.getLong("rootDev") && stat.st_ino == body.getLong("rootIno")
                     && lock.dev == body.getLong("lockDev") && lock.ino == body.getLong("lockIno")

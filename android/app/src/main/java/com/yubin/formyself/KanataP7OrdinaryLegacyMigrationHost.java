@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class KanataP7OrdinaryLegacyMigrationHost implements AutoCloseable,Application.ActivityLifecycleCallbacks {
     private final MainActivity activity;
     private final Context context,companion;
-    private final boolean publish,activate;
+    private final boolean publish,activate,product;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final ExecutorService coordinator=Executors.newSingleThreadExecutor();
     private final AtomicBoolean live=new AtomicBoolean(true),closed=new AtomicBoolean(false);
@@ -43,7 +43,8 @@ final class KanataP7OrdinaryLegacyMigrationHost implements AutoCloseable,Applica
 
     private static void need(boolean value){if(!value)throw new IllegalStateException("P7_ORDINARY_LEGACY_UI_REFUSED");}
     private KanataP7OrdinaryLegacyMigrationHost(MainActivity activity,Context companion,boolean publish,boolean activate)throws Exception{
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(activity,companion);
+        product=KanataP7NativeChatPlugin.productBuild(activity)&&companion==activity.getApplicationContext();
+        KanataP7LegacyMigrationCandidate.requireAppOwnedMigration(activity,companion);
         this.activity=activity;context=activity.getApplicationContext();this.companion=companion;this.publish=publish;this.activate=activate;
         need(foreground());activity.getApplication().registerActivityLifecycleCallbacks(this);
     }
@@ -55,7 +56,7 @@ final class KanataP7OrdinaryLegacyMigrationHost implements AutoCloseable,Applica
     // publication grant. Native password + receipt/source/DB verification follow.
     static boolean available(Context context,Context companion,boolean candidatePresent){
         try{
-            KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,companion);
+            KanataP7LegacyMigrationCandidate.requireAppOwnedMigration(context,companion);
             var candidate=KanataP7LegacyMigrationCandidate.root(context).toPath();
             if(Files.exists(candidate,LinkOption.NOFOLLOW_LINKS)!=candidatePresent)return false;
             if(candidatePresent&&!Files.isDirectory(candidate,LinkOption.NOFOLLOW_LINKS))return false;
@@ -75,7 +76,9 @@ final class KanataP7OrdinaryLegacyMigrationHost implements AutoCloseable,Applica
 
     static boolean activationAvailable(Context context,Context companion){
         try{
-            KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,companion);
+            KanataP7LegacyMigrationCandidate.requireAppOwnedMigration(context,companion);
+            if(KanataP7NativeChatPlugin.productBuild(context))
+                return KanataDurableTxControl.productMigrationFinalizable(context,KanataDurableTxControl.probe(context,KanataDurableTxControl.defaultControlRoot(context),null,null));
             var root=KanataDurableTxControl.defaultControlRoot(context);
             var state=KanataDurableTxControl.probe(context,root,null,null);
             return state.blocked&&"P7_ORDINARY_LEGACY_MIGRATION_VETO".equals(state.reasonCode)&&state.headRecord!=null
@@ -111,10 +114,12 @@ final class KanataP7OrdinaryLegacyMigrationHost implements AutoCloseable,Applica
         KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
         need(live.get()&&(activate?activationAvailable(context,companion):available(context,companion,publish)));
         lock=KanataDurableTxControl.acquireControlLock(KanataDurableTxControl.defaultControlRoot(context).getCanonicalFile());
+        final var productAuth=product?KanataP7PersistedAuthProbe.observeProductIntegration(context,password):null;
+        if(product)need(productAuth!=null&&productAuth.stillCurrentFor(context));
         guard=()->{
             need(live.get()&&lock!=null&&KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
                 &&KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch)&&verifier.equals(KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll()))
-                &&KanataDurableTxControl.inspectLegacyRestoreArtifacts(context).clean);
+                &&KanataDurableTxControl.inspectLegacyRestoreArtifacts(context).clean&&(!product||productAuth.stillCurrentFor(context)));
             try{
                 var stat=android.system.Os.lstat(lock.lockFile.getPath());
                 need(android.system.OsConstants.S_ISREG(stat.st_mode)&&stat.st_nlink==1&&stat.st_dev==lock.dev&&stat.st_ino==lock.ino);
@@ -123,7 +128,9 @@ final class KanataP7OrdinaryLegacyMigrationHost implements AutoCloseable,Applica
         guard.run();
         // Same bounded signed disposable source lane as the existing 105-row
         // evidence; larger real migration workloads require independent calibration.
-        source=KanataP7LegacyMigrationSnapshot.open(new KanataP7LegacyMigrationSource(context,guard,KanataP7LegacyMigrationSnapshot.SIGNED_MAX_ENCRYPTED_BYTES),password,KanataP7LegacyMigrationSnapshot.SIGNED_MAX_ARCHIVES,KanataP7LegacyMigrationSnapshot.SIGNED_MAX_MESSAGES);
+        var sourceReader=new KanataP7LegacyMigrationSource(context,guard,KanataP7LegacyMigrationSnapshot.SIGNED_MAX_ENCRYPTED_BYTES);
+        source=product?KanataP7LegacyMigrationSnapshot.open(sourceReader,password,KanataP7LegacyMigrationSnapshot.PRODUCT_MAX_ARCHIVES,KanataP7LegacyMigrationSnapshot.PRODUCT_MAX_MESSAGES):
+                KanataP7LegacyMigrationSnapshot.open(sourceReader,password,KanataP7LegacyMigrationSnapshot.SIGNED_MAX_ARCHIVES,KanataP7LegacyMigrationSnapshot.SIGNED_MAX_MESSAGES);
         if(!publish&&!activate){
             var header=KanataKeyEnvelope.newHeader();byte[] kek=KanataP7NativeCredentialKdf.derive(password,header.getString("salt"));
             try{stage=KanataP7LegacyMigrationStage.openRehearsal(context,companion,source,guard,lock,header,kek,KanataP7LegacyMigrationCandidate.authDigest(verifier));}
@@ -138,6 +145,10 @@ final class KanataP7OrdinaryLegacyMigrationHost implements AutoCloseable,Applica
             var claim=KanataP7LegacyMigrationCandidate.reopen(context,companion,lock,source,
                     KanataP7LegacyMigrationCandidate.authDigest(verifier),salt,kek,guard);
             guard.run();source.verifyAll();
+            if(product){
+                need(KanataDurableTxControl.publishAppOwnedProductMigration(context,lock,sqliteEpoch,writerEpoch,claim,verifier,guard));
+                return "PUBLISHED";
+            }
             var state=KanataDurableTxControl.publishOrdinaryLegacyMigrationRehearsal(context,companion,lock,sqliteEpoch,writerEpoch,claim,verifier,guard,false);
             guard.run();source.verifyAll();
             need(state.blocked&&"P7_ORDINARY_LEGACY_MIGRATION_VETO".equals(state.reasonCode)
@@ -153,6 +164,10 @@ final class KanataP7OrdinaryLegacyMigrationHost implements AutoCloseable,Applica
             var claim=KanataP7LegacyMigrationCandidate.reopenAfterPublication(context,companion,lock,source,
                     KanataP7LegacyMigrationCandidate.authDigest(verifier),salt,kek,guard);
             guard.run();
+            if(product){
+                need(KanataDurableTxControl.finalizeAppOwnedProductMigration(context,lock,sqliteEpoch,writerEpoch,claim,verifier,password,kek,guard));
+                return "ACTIVE";
+            }
             need(KanataDurableTxControl.activateMigratedGenerationRehearsal(context,companion,lock,sqliteEpoch,writerEpoch,
                     claim,verifier,password,kek,guard));
             guard.run();source.verifyAll();
@@ -163,9 +178,9 @@ final class KanataP7OrdinaryLegacyMigrationHost implements AutoCloseable,Applica
     private void run(char[] owned){
         String status="BLOCKED";
         try{
-            worker.submit(()->{setup(owned);return null;}).get(180,TimeUnit.SECONDS);
-            if(activate)status=worker.submit(this::doActivation).get(180,TimeUnit.SECONDS);
-            else if(publish)status=worker.submit(this::doPublication).get(180,TimeUnit.SECONDS);
+            worker.submit(()->{setup(owned);return null;}).get(product?7200:180,TimeUnit.SECONDS);
+            if(activate)status=worker.submit(this::doActivation).get(product?7200:180,TimeUnit.SECONDS);
+            else if(publish)status=worker.submit(this::doPublication).get(product?7200:180,TimeUnit.SECONDS);
             else{
                 KanataP7AppLegacyMigrationDriver.runSigned(context,companion,worker,source,stage,password,guard,()->live.set(false));
                 worker.submit(()->{

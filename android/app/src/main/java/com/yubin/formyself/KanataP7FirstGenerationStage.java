@@ -235,10 +235,10 @@ final class KanataP7FirstGenerationStage {
     }
 
     static JSONObject ordinaryPackagePlan(Context context, Context testAssets) throws Exception {
-        requireOrdinaryRehearsalIdentity(context, testAssets);
-        byte[] own = readAssetBytes(context, PLAN_ASSET);
-        byte[] companion = readAssetBytes(testAssets, PLAN_ASSET);
-        KanataP7BootstrapAssetBinding.requireSame(own, companion);
+        KanataP7LegacyMigrationCandidate.requireAppOwnedMigration(context,testAssets);
+        byte[] own=readAssetBytes(context,PLAN_ASSET);
+        if(!KanataP7NativeChatPlugin.productBuild(context))
+            KanataP7BootstrapAssetBinding.requireSame(own,readAssetBytes(testAssets,PLAN_ASSET));
         JSONObject plan = new JSONObject(new String(own, StandardCharsets.UTF_8));
         validatePlan(plan, readAsset(context, CATALOG_ASSET));
         return plan;

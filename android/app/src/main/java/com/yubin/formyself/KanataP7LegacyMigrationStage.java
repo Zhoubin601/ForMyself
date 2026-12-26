@@ -50,7 +50,7 @@ final class KanataP7LegacyMigrationStage implements AutoCloseable {
     static KanataP7LegacyMigrationStage openRehearsal(Context host, Context signedTestAssets,
             KanataP7LegacyMigrationSnapshot source, Runnable fence,
             KanataDurableTxControl.StableControlLock lock, JSONObject freshHeader, byte[] kek, String authDigest) throws Exception {
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host, signedTestAssets);
+        KanataP7LegacyMigrationCandidate.requireAppOwnedMigration(host,signedTestAssets);
         require(source != null && fence != null);
         fence.run();
         source.verifyAll();

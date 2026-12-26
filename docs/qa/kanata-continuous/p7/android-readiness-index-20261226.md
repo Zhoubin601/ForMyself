@@ -68,3 +68,6 @@
 
 ### App-owned 模型配置与 native 配对写入（12-26）
 [实际原生模型设置入口与 authenticated 配对更新](android-app-owned-provider-settings-20261226.md)：Node73/73、Vue25/25、native165/165，product app 与 asset-free instrumentation 实编，真实 native key slot 测试仍待 CI；未调用真实模型、未开放发布。
+
+### App-owned 旧库迁移正式 HEAD 与 native 启用（12-26）
+[正常 M6 持久化迁移、分阶段认证与原库保全](android-app-owned-legacy-migration-20261226.md)：Node17/17（保留旧签名边界断言）、Vue25/25、native165/165，实际 product app/test 实编；目标10万条未实际产品运行。105条实际 UI 冷读迁移待 CI；KPB1 生产参数与真实恢复改密继续。

@@ -1,5 +1,6 @@
 package com.yubin.formyself;
 
+import android.content.Context;
 import android.os.Process;
 import android.os.SystemClock;
 import androidx.test.core.app.ActivityScenario;
@@ -118,4 +119,82 @@ public class KanataP7ProductEnrollmentUiTest {
             instr.sendStatus(0,report);
         }
     }
+    @Test public void productLegacyMigrationAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();var context=instr.getTargetContext();
+        assertTrue("true".equals(args.getString("p7DisposableProductEmulator")));
+        assertTrue(KanataP7NativeChatPlugin.productBuild(context));
+        assertEquals(34,android.os.Build.VERSION.SDK_INT);assertTrue(android.os.Build.PRODUCT.startsWith("sdk_gphone"));
+        boolean cold="true".equals(args.getString("p7ProductCold"));
+        if(cold)assertNotEquals(Integer.parseInt(args.getString("p7ProductPriorPid")),Process.myPid());
+        JSONObject fixture;
+        try(var in=instr.getContext().getAssets().open("kanata-p7-legacy-migration-v1-105.json")){
+            fixture=new JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+        }
+        assertEquals("kanata-p7-legacy-migration-v1",fixture.getString("format"));
+        String legacyPassword="字🙂-test-only";
+        var root=KanataDurableTxControl.defaultControlRoot(context);
+        var dir=context.getFilesDir().toPath().resolve("formyself");var primary=dir.resolve("kanata-v1.enc");
+        var pages=dir.resolve("kanata-pages-v1");var archives=fixture.getJSONArray("archivePages");
+        var prefs=context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,Context.MODE_PRIVATE);
+        if(!cold){
+            assertFalse(root.exists());assertFalse(java.nio.file.Files.exists(primary));
+            java.nio.file.Files.createDirectories(pages);
+            java.nio.file.Files.write(primary,fixture.getString("primary").getBytes(java.nio.charset.StandardCharsets.US_ASCII),java.nio.file.StandardOpenOption.CREATE_NEW);
+            for(int i=0;i<archives.length();i++){
+                var page=archives.getJSONObject(i);String name=page.getString("key");
+                assertTrue(name.matches("[a-f0-9]{64}"));
+                java.nio.file.Files.write(pages.resolve(name+".enc"),page.getString("wire").getBytes(java.nio.charset.StandardCharsets.US_ASCII),java.nio.file.StandardOpenOption.CREATE_NEW);
+            }
+            assertTrue(prefs.getAll().isEmpty());
+            char[] chars=legacyPassword.toCharArray();String verifier;
+            try{verifier=KanataP7PersistedAuthProbe.buildNativeCandidateVerifier(chars);}finally{java.util.Arrays.fill(chars,'\0');}
+            assertTrue(prefs.edit().putString("my_master_password_verifier_v1",verifier)
+                    .putString("my_password_vault_encrypted",fixture.getString("rotationVaultRecords"))
+                    .putString("my_password_vault_categories_encrypted",fixture.getString("rotationVaultCategories")).commit());
+            try(var ui=ActivityScenario.launch(MainActivity.class)){
+                clickUi(ui,"p7-product-enroll-fresh");password(legacyPassword);
+                waitDom(ui,ctl("p7-product-enroll-fresh")+"&&"+ctl("p7-product-enroll-fresh")+".textContent.includes('验证并发布迁移')&&!"+ctl("p7-product-enroll-fresh")+".disabled");
+                clickUi(ui,"p7-product-enroll-fresh");password(legacyPassword);
+                waitDom(ui,ctl("p7-product-enroll-fresh")+"&&"+ctl("p7-product-enroll-fresh")+".textContent.includes('确认启用已迁移库')&&!"+ctl("p7-product-enroll-fresh")+".disabled");
+                clickUi(ui,"p7-product-enroll-fresh");password(legacyPassword);
+                waitDom(ui,ctl("p7-shared-native-unlock")+"&&!"+ctl("p7-shared-native-unlock")+".disabled");
+                clickUi(ui,"p7-shared-native-unlock");password(legacyPassword);
+                waitDom(ui,ctl("p7-shared-world"));clickUi(ui,"p7-shared-native-lock");
+            }
+        }else{
+            try(var ui=ActivityScenario.launch(MainActivity.class)){
+                clickUi(ui,"p7-shared-native-unlock");password(legacyPassword);waitDom(ui,ctl("p7-shared-world"));clickUi(ui,"p7-shared-native-lock");
+            }
+        }
+        assertTrue(KanataDurableTxControl.isAppOwnedProductReady(context,KanataDurableTxControl.probe(context,root,null,null)));
+        assertEquals(fixture.getString("primaryHash"),KanataDurableTxControl.sha256FileHex(primary.toFile()));
+        for(int i=0;i<archives.length();i++){
+            var page=archives.getJSONObject(i);assertEquals(page.getString("wire"),new String(java.nio.file.Files.readAllBytes(pages.resolve(page.getString("key")+".enc")),java.nio.charset.StandardCharsets.US_ASCII));
+        }
+        assertEquals(fixture.getString("rotationVaultRecords"),prefs.getString("my_password_vault_encrypted",null));
+        assertEquals(fixture.getString("rotationVaultCategories"),prefs.getString("my_password_vault_categories_encrypted",null));
+        var worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+        try{
+            assertEquals(Boolean.TRUE,worker.submit(()->{
+                KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+                KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+                KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+                char[] chars=legacyPassword.toCharArray();
+                try(var session=KanataDurableTxControl.openAppOwnedProductSession(context,chars,se,we,()->true)){
+                    assertNotNull(session);
+                    return session.backup((db,guard)->{
+                        guard.check();
+                        try(var row=db.rawQuery("SELECT count(*) FROM messages",new Object[0])){assertTrue(row.moveToFirst());assertEquals(105,row.getInt(0));}
+                        try(var row=db.rawQuery("SELECT user_id,data_version FROM dataset_metadata WHERE singleton=1",new Object[0])){
+                            assertTrue(row.moveToFirst());assertEquals(fixture.getString("dataset"),row.getString(0));assertEquals(fixture.getLong("version"),row.getLong(1));assertFalse(row.moveToNext());
+                        }
+                        return Boolean.TRUE;
+                    });
+                }finally{java.util.Arrays.fill(chars,'\0');}
+            }).get(90,TimeUnit.SECONDS));
+        }finally{worker.shutdownNow();}
+        var report=new android.os.Bundle();report.putString("productMigrationPid",String.valueOf(Process.myPid()));
+        report.putString("productMigrationCold",String.valueOf(cold));report.putString("productMigrationExact105Preserved","true");instr.sendStatus(0,report);
+    }
+
 }

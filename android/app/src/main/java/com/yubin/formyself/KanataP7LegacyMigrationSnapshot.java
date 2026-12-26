@@ -26,6 +26,10 @@ final class KanataP7LegacyMigrationSnapshot {
     static final int SIGNED_MAX_ARCHIVES=10;
     static final int SIGNED_MAX_MESSAGES=200;
     static final int SIGNED_MAX_ENCRYPTED_BYTES=2*1024*1024;
+    // Internal actual product migration inventory target. Per-file bound
+    // remains the existing authenticated 2 MiB framed transfer limit.
+    static final int PRODUCT_MAX_ARCHIVES=2500;
+    static final int PRODUCT_MAX_MESSAGES=100_000;
 
     private static final long JS_SAFE_INTEGER = 9_007_199_254_740_991L;
     private final KanataP7LegacyMigrationSource source;

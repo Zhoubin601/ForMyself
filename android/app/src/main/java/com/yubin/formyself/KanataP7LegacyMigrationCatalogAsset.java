@@ -30,9 +30,9 @@ final class KanataP7LegacyMigrationCatalogAsset {
     }
 
     static JSONObject ordinary(Context host,Context companion) throws Exception {
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host,companion);
-        byte[] own=read(host),test=read(companion);
-        need(java.security.MessageDigest.isEqual(own,test));
+        KanataP7LegacyMigrationCandidate.requireAppOwnedMigration(host,companion);
+        byte[] own=read(host);
+        if(!KanataP7NativeChatPlugin.productBuild(host))need(java.security.MessageDigest.isEqual(own,read(companion)));
         var catalog=new JSONObject(new String(own,StandardCharsets.UTF_8));
         need(catalog.length()==3&&"p7-legacy-migration-catalog-v1".equals(catalog.getString("format")));
         var entries=catalog.getJSONObject("entries");var counts=catalog.getJSONObject("expectedCounts");

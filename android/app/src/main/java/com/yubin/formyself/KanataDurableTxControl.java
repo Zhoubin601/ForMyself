@@ -2685,6 +2685,89 @@ public final class KanataDurableTxControl {
         return finalizeProductFreshLocked(context,root,lock,password,se,we,live);
     }
 
+    // Old application data is preserved as a sealed legacy source. Product
+    // publication uses ordinary authenticated generation records, never the
+    // signed migration-veto alias. A distinct HMAC candidate format and an
+    // enrollment marker keep the writer closed until independent original
+    // source/dataset/SQL readback and native Auth succeed.
+    private static String productMigrationDigest(InstallationRegistry install,KanataP7LegacyMigrationCandidate.Claim candidate)throws Exception{
+        var reg=candidate.registration;
+        return sha256Hex(("ForMyself/P7/ProductLegacyMigration/v1\0"+install.installationId+"\0"+reg.generationId
+                +"\0"+reg.datasetIdentity+"\0"+reg.envelopeSha256Hex+"\0"+candidate.authDigest+"\0"
+                +candidate.primaryFingerprint+"\0"+candidate.migrationFingerprint+"\0"+candidate.sourceVersion()).getBytes(StandardCharsets.UTF_8));
+    }
+    static boolean productMigrationFinalizable(Context context,AuthoritativeState state){
+        try{
+            var reg=productReadyRegistration(context,state,true);
+            if(reg==null||state.headRecord.sequence!=0||!"genesis".equals(state.headRecord.kind)
+                    ||!defaultHmacAlias(context).equals(state.installation.hmacKeyAlias)
+                    ||!defaultAeadAlias(context).equals(state.installation.aeadKeyAlias)
+                    ||isProductEnrollmentFinalizable(context,state))return false;
+            File marker=new File(context.getNoBackupFilesDir(),KanataP7SettingsStorageRoute.ORDINARY_ENROLLMENT_INTENT);
+            var st=Os.lstat(marker.getPath());
+            return OsConstants.S_ISREG(st.st_mode)&&st.st_nlink==1&&st.st_size==0
+                    &&OsConstants.S_ISDIR(lstatMode(KanataP7LegacyMigrationCandidate.root(context)));
+        }catch(Exception|LinkageError denied){return false;}
+    }
+    static boolean publishAppOwnedProductMigration(Context context,StableControlLock lock,long se,long we,
+            KanataP7LegacyMigrationCandidate.Claim candidate,String verifier,Runnable guard)throws Exception{
+        if(!KanataP7NativeChatPlugin.productBuild(context)||candidate==null||!candidate.authDigest.equals(KanataP7LegacyMigrationCandidate.authDigest(verifier)))return false;
+        File root=defaultControlRoot(context).getCanonicalFile(),noBackup=context.getNoBackupFilesDir().getCanonicalFile();
+        requireMigrationFence(context,root,lock,se,we,verifier,guard);
+        if(!onlyVerifiedP7QaUninitializedRootEntries(root)||lstatMode(new File(noBackup,KanataSqlitePlugin.FALLBACK_ROOT_NAME))!=0
+                ||KanataP7SettingsStorageRoute.hasUnfinishedEnrollment(noBackup))return false;
+        candidate.recheck(context,lock,guard);
+        persistP7EnrollmentIntentSentinel(noBackup);
+        File sentinel=new File(noBackup,KanataP7SettingsStorageRoute.ORDINARY_ENROLLMENT_INTENT);StructStat marker=Os.lstat(sentinel.getPath());
+        var reg=candidate.registration;var keys=AndroidKeyStoreBackend.INSTANCE;
+        LockedWork<Void> requires=()->{
+            requireMigrationFence(context,root,lock,se,we,verifier,guard);
+            if(!productFreshFence(context,root,lock,se,we,sentinel,marker,()->true))throw new IOException("P7_PRODUCT_MIGRATION_FENCE");
+            candidate.recheck(context,lock,guard);return null;
+        };
+        FaultInjector fence=new FaultInjector(){
+            @Override public void beforeRename(String label)throws IOException{
+                try{requires.run();}catch(Exception denied){throw new IOException("P7_PRODUCT_MIGRATION_FENCE",denied);}
+            }
+        };
+        var state=initializeControlRootWithMaterial(context,root,defaultHmacAlias(context),defaultAeadAlias(context),
+                reg.generationId,reg,keys,fence,()->{
+            requires.run();var pending=probeLocked(context,root,keys,FaultInjector.NONE);
+            if(!pending.blocked||!"TX_CONTROL_HEAD_MISSING".equals(pending.reasonCode)||pending.installation==null)
+                throw new IOException("P7_PRODUCT_MIGRATION_PRE_HEAD");
+            File destination=generationDir(root,reg.generationId);
+            if(lstatMode(destination)!=0)throw new IOException("P7_PRODUCT_MIGRATION_TARGET_EXISTS");
+            java.nio.file.Files.createDirectory(destination.toPath());
+            java.nio.file.Files.copy(generationDbFile(candidate.candidate,reg.generationId).toPath(),generationDbFile(root,reg.generationId).toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            java.nio.file.Files.copy(generationEnvelopeFile(candidate.candidate,reg.generationId).toPath(),generationEnvelopeFile(root,reg.generationId).toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            sealGenerationDirectory(root,reg,fence);KanataP7FirstGenerationStage.verifySealedMaterial(root,reg);
+            requires.run();return productMigrationDigest(pending.installation,candidate);
+        });
+        requires.run();return productMigrationFinalizable(context,state)
+                &&state.headRecord.inputDigest.equals(productMigrationDigest(state.installation,candidate));
+    }
+    static boolean finalizeAppOwnedProductMigration(Context context,StableControlLock lock,long se,long we,
+            KanataP7LegacyMigrationCandidate.Claim candidate,String verifier,char[] password,byte[] kek,Runnable guard)throws Exception{
+        if(!KanataP7NativeChatPlugin.productBuild(context)||candidate==null||!KanataP7PersistedAuthProbe.verifyValue(verifier,password)
+                ||!candidate.authDigest.equals(KanataP7LegacyMigrationCandidate.authDigest(verifier)))return false;
+        File root=defaultControlRoot(context).getCanonicalFile(),markerFile=new File(context.getNoBackupFilesDir(),KanataP7SettingsStorageRoute.ORDINARY_ENROLLMENT_INTENT);
+        requireMigrationFence(context,root,lock,se,we,verifier,guard);
+        var state=probeLocked(context,root,AndroidKeyStoreBackend.INSTANCE,FaultInjector.NONE);
+        if(!productMigrationFinalizable(context,state)||!state.headRecord.inputDigest.equals(productMigrationDigest(state.installation,candidate))
+                ||!state.headRecord.activeGenerationId.equals(candidate.registration.generationId))return false;
+        StructStat marker=Os.lstat(markerFile.getPath());
+        var auth=KanataP7PersistedAuthProbe.observeProductIntegration(context,password);
+        if(auth==null||!auth.stillCurrentFor(context)||!productFreshFence(context,root,lock,se,we,markerFile,marker,()->true))return false;
+        candidate.verifyPublishedDatabase(context,root,lock,kek,guard);
+        guard.run();requireMigrationFence(context,root,lock,se,we,verifier,guard);
+        var after=probeLocked(context,root,AndroidKeyStoreBackend.INSTANCE,FaultInjector.NONE);
+        if(!productMigrationFinalizable(context,after)||!state.headRecord.recordDigest.equals(after.headRecord.recordDigest)
+                ||!auth.stillCurrentFor(context)||!productFreshFence(context,root,lock,se,we,markerFile,marker,()->true))return false;
+        if(!markerFile.delete())throw new IOException("P7_PRODUCT_MIGRATION_INTENT_REMOVE_FAILED");
+        fsyncDirectoryStrict(markerFile.getParentFile());
+        return isAppOwnedProductReady(context,probeLocked(context,root,AndroidKeyStoreBackend.INSTANCE,FaultInjector.NONE))&&auth.stillCurrentFor(context);
+    }
+
     private static GenerationRegistration productReadyRegistration(Context context,AuthoritativeState state){
         return productReadyRegistration(context,state,false);
     }
@@ -2776,7 +2859,7 @@ public final class KanataDurableTxControl {
         private final long sqliteEpoch,writerEpoch;private final byte[] kek;
         private final java.util.function.BooleanSupplier foreground;
         private final Thread worker=Thread.currentThread();
-        private boolean closed,inOperation;
+        private boolean closed,inOperation;private long datasetVersion;
         private KanataP7NativePrivateReply.Plan privatePlan;
         @FunctionalInterface private interface ProductWrite {
             Object run(net.zetetic.database.sqlcipher.SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception;
@@ -2862,7 +2945,13 @@ public final class KanataDurableTxControl {
                 int flags=(writing?net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READWRITE:net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY)
                         |net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
                 try(var db=net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(file.getPath(),raw,null,flags,(unused,error)->{},null)){
-                    if(db.isReadOnly()==writing||!ordinaryActiveDatasetVerified(db,pin.registration.datasetIdentity))throw refused();
+                    if(db.isReadOnly()==writing)throw refused();
+                    try(var row=db.rawQuery("SELECT user_id,data_version FROM dataset_metadata WHERE singleton=1",new Object[0])){
+                        if(!row.moveToFirst()||!pin.registration.datasetIdentity.equals(row.getString(0)))throw refused();
+                        long observedVersion=row.getLong(1);
+                        if((observedVersion!=1&&observedVersion!=2)||row.moveToNext()||(datasetVersion!=0&&datasetVersion!=observedVersion))throw refused();
+                        verifyMigratedLiveDataset(db,pin.registration.datasetIdentity,observedVersion);datasetVersion=observedVersion;
+                    }
                     if(writing)db.setForeignKeyConstraintsEnabled(true);
                     KanataP7NativeTurnWrite.Guard guard=()->{
                         if(!alive.getAsBoolean()||!db.isOpen()||!isP7CredentialControlLockCurrent(root,lock)

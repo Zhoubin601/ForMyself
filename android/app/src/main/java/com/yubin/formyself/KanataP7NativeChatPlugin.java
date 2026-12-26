@@ -134,6 +134,9 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                         if(productBuild(main)){
                             status=KanataDurableTxControl.isAppOwnedProductReady(main,state)?"PRODUCT_READY":
                                     KanataDurableTxControl.isProductEnrollmentFinalizable(main,state)?"PRODUCT_ENROLLMENT_FINALIZE":
+                                    KanataDurableTxControl.productMigrationFinalizable(main,state)?"PRODUCT_LEGACY_FINALIZE":
+                                    KanataP7OrdinaryLegacyMigrationHost.available(main,assets,true)?"PRODUCT_LEGACY_CANDIDATE_PRESENT":
+                                    KanataP7OrdinaryLegacyMigrationHost.available(main,assets,false)?"PRODUCT_LEGACY_MIGRATION_AVAILABLE":
                                     KanataP7OrdinaryEnrollmentHost.advisoryFresh(main,assets)?"PRODUCT_FRESH_AVAILABLE":"BLOCKED";
                         }else if (state.blocked && state.headRecord != null) {
                             status = switch (state.reasonCode) {
@@ -210,7 +213,7 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                     ||retiringHost!=null||retiringRotation!=null||retiringVault!=null){call.reject(DENIED);return;}
             final long started=++epoch;pending=call;
             try{
-                var bound=KanataP7OrdinaryLegacyMigrationHost.start(main,signedTestAssets(main),publish,activate);
+                var bound=KanataP7OrdinaryLegacyMigrationHost.start(main,productBuild(main)?main.getApplicationContext():signedTestAssets(main),publish,activate);
                 legacyMigration=bound;
                 bound.result().whenComplete((state,error)->main.runOnUiThread(()->{
                     if(pending!=call||epoch!=started||legacyMigration!=bound)return;

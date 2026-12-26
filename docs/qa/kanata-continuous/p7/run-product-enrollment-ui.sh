@@ -33,3 +33,20 @@ grep -q 'OK (1 test)' "$out/cold.txt"
 grep -q 'productExactSourceReadback=true' "$out/cold.txt"
 grep -q 'productCold=true' "$out/cold.txt"
 grep -Fq "productMessageId=$message" "$out/cold.txt"
+
+# A separate disposable install of the same actual product APK: real source
+# fixture only resides in instrumentation, never in the product package.
+adb shell am force-stop "$app"
+adb shell pm clear "$app"
+migration="$app.KanataP7ProductEnrollmentUiTest#productLegacyMigrationAndCold"
+adb shell am instrument -w -r -e class "$migration" -e p7DisposableProductEmulator true "$runner" | tee "$out/migration.txt"
+grep -q 'OK (1 test)' "$out/migration.txt"
+grep -q 'productMigrationExact105Preserved=true' "$out/migration.txt"
+mpid=$(sed -n 's/^INSTRUMENTATION_STATUS: productMigrationPid=//p' "$out/migration.txt" | tr -d '\r' | tail -1)
+[[ "$mpid" =~ ^[0-9]+$ ]]
+adb shell am force-stop "$app"
+adb shell am instrument -w -r -e class "$migration" -e p7DisposableProductEmulator true -e p7ProductCold true \
+  -e p7ProductPriorPid "$mpid" "$runner" | tee "$out/migration-cold.txt"
+grep -q 'OK (1 test)' "$out/migration-cold.txt"
+grep -q 'productMigrationCold=true' "$out/migration-cold.txt"
+grep -q 'productMigrationExact105Preserved=true' "$out/migration-cold.txt"
