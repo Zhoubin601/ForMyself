@@ -80,6 +80,13 @@ final class KanataP7NativeProviderCredentialSource {
         }catch(IllegalArgumentException invalid){throw refused();}
     }
 
+    static String normalizedProductEndpoint(String configured){
+        String normalized=endpoint(configured);
+        String host=URI.create(normalized).getHost();
+        need(host!=null&&!host.endsWith(".invalid"));
+        return normalized;
+    }
+
     private static long revision(JSONObject config)throws Exception{
         Object value=config.get("revision");
         need(value instanceof Integer||value instanceof Long);
@@ -88,6 +95,7 @@ final class KanataP7NativeProviderCredentialSource {
 
     private Snapshot observe()throws Exception{
         requireIdentity();
+        if(product!=null)need(!KanataDurableTxControl.productProviderIntentPresent(context));
         Scope scope=guard.requireCurrent();need(scope!=null);
         var preferences=context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,Context.MODE_PRIVATE);
         var secure=context.getSharedPreferences(GROUP,Context.MODE_PRIVATE);

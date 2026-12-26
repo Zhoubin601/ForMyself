@@ -1343,6 +1343,48 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
             throw new IllegalStateException("P7_GROUP_USAGE_REFUSED");
     }
 
+    // Product Settings: native fields only. The renderer receives a final
+    // disposition, never the API key, endpoint override for a pending reply,
+    // credential frame or control-lock capability.
+    CompletableFuture<String> configureProductProvider(){
+        var result=new CompletableFuture<String>();
+        if(!productMode||!foreground()||!admitted||commandBusy||commandReceipt==null){result.complete("BLOCKED");return result;}
+        commandBusy=true;
+        try{
+            var panel=new android.widget.LinearLayout(activity);panel.setOrientation(android.widget.LinearLayout.VERTICAL);
+            int padding=(int)(18*activity.getResources().getDisplayMetrics().density);panel.setPadding(padding,0,padding,0);
+            var url=new android.widget.EditText(activity);url.setMaxLines(1);url.setHint("HTTPS API 地址");
+            url.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);url.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(2048)});
+            var model=new android.widget.EditText(activity);model.setMaxLines(1);model.setHint("模型 ID");
+            model.setInputType(android.text.InputType.TYPE_CLASS_TEXT);model.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(100)});
+            var key=new android.widget.EditText(activity);key.setMaxLines(1);key.setHint("API Key");
+            key.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);key.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(8192)});
+            panel.addView(url);panel.addView(model);panel.addView(key);
+            var submitted=new AtomicBoolean(false);
+            var prompt=new AlertDialog.Builder(activity).setTitle("配置原生模型").setView(panel)
+                    .setNegativeButton("取消",null).setPositiveButton("保存",(d,which)->{
+                if(!foreground()||!submitted.compareAndSet(false,true)){result.complete("BLOCKED");return;}
+                String endpoint=url.getText().toString().trim(),name=model.getText().toString().trim();
+                char[] secret=new char[key.getText().length()];key.getText().getChars(0,secret.length,secret,0);key.getText().clear();
+                try{worker.execute(()->{
+                    String state="BLOCKED";
+                    try{if(workerCurrent()&&productSession!=null)state=productSession.configureProvider(endpoint,name,secret);}
+                    catch(Exception|LinkageError refused){/* authenticated intent may still require reconciliation */}
+                    finally{Arrays.fill(secret,'\0');}
+                    final String answer=state;
+                    main.post(()->{commandBusy=false;result.complete(live.get()?answer:"BLOCKED");});
+                });}catch(RuntimeException rejected){Arrays.fill(secret,'\0');commandBusy=false;result.complete("BLOCKED");}
+            }).create();
+            dialog=prompt;
+            prompt.setOnDismissListener(d->{
+                key.getText().clear();if(dialog==prompt)dialog=null;
+                if(!submitted.get()){commandBusy=false;result.complete("CANCELLED");}
+            });
+            prompt.show();
+        }catch(Exception refused){commandBusy=false;result.complete("BLOCKED");}
+        return result;
+    }
+
     /** Renderer-shaped entry for disposable Android rehearsal. The dialog owns
      * the password; the returned receipt is opaque and only this host can use it.
      * Still not registered as a production Capacitor plugin. */

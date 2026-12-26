@@ -47,6 +47,18 @@ function closeSettings(){
   settingsOpen.value=false
 }
 const status=ref('')
+const productEditing=ref(false)
+async function configureProductProvider(){
+  if(!props.productIntegration||productEditing.value||!store.foreground||!store.isDataLoaded
+    ||store.sendInProgress||store.pendingSource||store.hintBlocked)return
+  productEditing.value=true;status.value=''
+  try{
+    const result=await bridge.configureProductProvider({})
+    const state=result?.state
+    status.value=state==='SAVED'?'模型配置已保存，请重新认证。':state==='RECOVERED'?'上次配置已核对，重新认证后可继续。':state==='CANCELLED'?'已取消。':'模型配置待核对，请重新认证后检查。'
+  }catch{status.value='模型配置未确认，请重新认证后核对。'}
+  finally{await controller.lock().catch(()=>{});productEditing.value=false}
+}
 const productReady=ref(false),productProbing=ref(false),productPhase=ref("BLOCKED"),freshBusy=ref(false)
 let probeEpoch=0
 async function checkProductReady(){
@@ -134,11 +146,12 @@ onBeforeUnmount(()=>{
     <button v-if="productIntegration && ['PRODUCT_FRESH_AVAILABLE','PRODUCT_ENROLLMENT_FINALIZE'].includes(productPhase)" data-test="p7-product-enroll-fresh" type="button" :disabled="freshBusy || productProbing || !store.foreground" @click="enrollProduct">{{productPhase==='PRODUCT_FRESH_AVAILABLE'?'创建本地 SQLite 库':'继续完成建库'}}</button>
     <button v-if="productIntegration && !productReady && !store.isDataLoaded" data-test="p7-product-retry" :disabled="!store.foreground || productProbing || freshBusy" type="button" @click="checkProductReady">重新核对数据库</button>
     <button v-if="!settingsOpen && !store.isDataLoaded" data-test="p7-shared-native-unlock" type="button" :disabled="!store.foreground||store.unlocking||(productIntegration&&!productReady)" @click="unlock">原生密码解锁</button>
-    <button v-else-if="!settingsOpen" data-test="p7-shared-native-lock" type="button" @click="lock">锁定</button>
+    <button v-else-if="!settingsOpen" :disabled="productEditing" data-test="p7-shared-native-lock" type="button" @click="lock">锁定</button>
+    <button v-if="productIntegration && store.isDataLoaded" data-test="p7-product-provider-settings" type="button" :disabled="productEditing || store.sendInProgress || !!store.pendingSource || store.hintBlocked" @click="configureProductProvider">模型设置</button>
     <button v-if="settings && !settingsOpen" data-test="p7-shared-native-settings" type="button" :disabled="!store.foreground || store.unlocking || store.sendInProgress || !!store.pendingSource || store.hintBlocked" @click="openSettings">设置</button>
     <button v-if="settingsOpen" type="button" data-test="p7-shared-settings-back" :disabled="settings.state.busy" @click="closeSettings">返回聊天</button>
     <button v-if="!productIntegration" data-test="p7-shared-native-back" type="button" :disabled="store.unlocking || settings?.state.busy" @click="leave">返回验收控制台</button>
     <SettingsView v-if="settingsOpen && settings" :native-controls="settings" />
-    <KanataP7SqliteView v-else-if="store.isDataLoaded" :store="store" :is-visible="store.foreground" />
+    <KanataP7SqliteView v-else-if="store.isDataLoaded && !productEditing" :store="store" :is-visible="store.foreground" />
   </main>
 </template>

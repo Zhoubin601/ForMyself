@@ -92,6 +92,22 @@ public class KanataP7ProductEnrollmentUiTest {
             messageId=(String)new org.json.JSONTokener(eval(ui,rows+"[0].dataset.messageId")).nextValue();
             if(cold)assertEquals(args.getString("p7ProductMessageId"),messageId);
             assertEquals("1",eval(ui,rows+".length"));
+            if(cold){
+                // Save only synthetic configuration on the disposable product
+                // test app. No send after this point, hence no HTTPS request.
+                clickUi(ui,"p7-product-provider-settings");
+                onView(withHint("HTTPS API 地址")).inRoot(isDialog()).perform(replaceText("https://example.test/v1"));
+                onView(withHint("模型 ID")).inRoot(isDialog()).perform(replaceText("product-config-test"));
+                onView(withHint("API Key")).inRoot(isDialog()).perform(replaceText("synthetic-product-config-key"));
+                onView(withText("保存")).inRoot(isDialog()).perform(click());
+                waitDom(ui,"document.body.textContent.includes('模型配置已保存')");
+                var configured=KanataP7ProductProviderSettings.snapshot(context);
+                assertTrue(KanataP7ProductProviderSettings.verifyNext(configured));
+                assertEquals("product-config-test",new JSONObject(configured.config()).getString("model"));
+                assertFalse(KanataDurableTxControl.productProviderIntentPresent(context));
+                clickUi(ui,"p7-shared-native-unlock");password(PASSWORD);assertEquals(conversation,openConversation(ui));
+                waitDom(ui,rows+".length===1");
+            }
             clickUi(ui,"p7-shared-native-lock");
             var state=KanataDurableTxControl.probe(context,root,null,null);
             assertTrue(KanataDurableTxControl.isAppOwnedProductReady(context,state));

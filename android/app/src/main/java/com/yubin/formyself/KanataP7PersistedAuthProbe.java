@@ -114,6 +114,17 @@ final class KanataP7PersistedAuthProbe {
         }catch(Exception denied){return null;}
     }
 
+    // A user-approved provider setting edit changes the preference file inode.
+    // Revalidate the same Auth slot semantically AND on disk before returning;
+    // the old session will then be revoked and a new native password required.
+    static boolean unchangedProductAuthAfterSettings(Context context,VerifiedSlotObservation auth){
+        try{
+            var prefs=context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,Context.MODE_PRIVATE);
+            var snapshot=prefs.getAll();String verifier=stableSlotFromSnapshot(snapshot);
+            return auth!=null&&auth.matchesSnapshotFor(context,snapshot)&&isCanonicalNativeVerifier(verifier)
+                    &&ProductAuthDiskPin.read(context,verifier).current(context)&&auth.matchesSnapshotFor(context,prefs.getAll());
+        }catch(Exception refused){return false;}
+    }
     private record ProductAuthDiskPin(long device,long inode,long size,long modified,long changed){
         private static java.io.File file(Context context)throws Exception{
             return new java.io.File(new java.io.File(context.getDataDir().getCanonicalFile(),"shared_prefs"),"CapacitorStorage.xml");

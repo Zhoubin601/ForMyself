@@ -65,3 +65,6 @@
 
 ### App-owned 正式首次建库与默认世界（12-26）
 [实际原生首次建库/正常 Auth/真实 genesis 与 preset 入口](android-app-owned-fresh-enrollment-20261226.md)：Node31/31、Vue25/25、native165/165，product debug 和 asset-free product instrumentation 实编。真实 app UI 首次建库+独立冷重开 CI 待验；仍需模型配置、旧库迁移、恢复改密和完整产品验收。
+
+### App-owned 模型配置与 native 配对写入（12-26）
+[实际原生模型设置入口与 authenticated 配对更新](android-app-owned-provider-settings-20261226.md)：Node73/73、Vue25/25、native165/165，product app 与 asset-free instrumentation 实编，真实 native key slot 测试仍待 CI；未调用真实模型、未开放发布。

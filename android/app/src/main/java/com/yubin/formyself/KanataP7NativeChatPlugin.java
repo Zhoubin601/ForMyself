@@ -377,6 +377,23 @@ public final class KanataP7NativeChatPlugin extends Plugin {
         });
     }
 
+    @PluginMethod public void configureProductProvider(PluginCall call){
+        MainActivity main=activity();
+        if(main==null||!productBuild(main)||call.getData().length()!=0){call.reject(DENIED);return;}
+        main.runOnUiThread(()->{
+            if(!current(main)||pending!=null||host==null){call.reject(DENIED);return;}
+            var bound=host;long started=epoch;
+            bound.configureProductProvider().whenComplete((state,error)->main.runOnUiThread(()->{
+                if(host!=bound||epoch!=started||!current(main)){call.reject(DENIED);return;}
+                // Native setting commits change the authenticated preference
+                // pin. Always retire this session before the renderer continues.
+                revokeNow();
+                if(error!=null||state==null){call.reject(DENIED);return;}
+                call.resolve(new JSObject().put("state",state));
+            }));
+        });
+    }
+
     @PluginMethod public void revoke(PluginCall call) {
         MainActivity main = activity();
         if (main == null || call.getData().length() != 0) { call.reject(DENIED); return; }

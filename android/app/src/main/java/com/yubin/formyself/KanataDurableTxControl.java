@@ -2760,6 +2760,16 @@ public final class KanataDurableTxControl {
         }finally{if(!transferred&&kek!=null)Arrays.fill(kek,(byte)0);}
     }
 
+    private static File productProviderIntent(Context context)throws Exception{
+        return new File(context.getNoBackupFilesDir().getCanonicalFile(),".p7-product-provider-intent.v1");
+    }
+    static boolean productProviderIntentPresent(Context context){
+        try{
+            File file=productProviderIntent(context);
+            return lstatMode(file)!=0||lstatMode(new File(file.getPath()+".tmp"))!=0;
+        }catch(Exception denied){return true;}
+    }
+
     static final class ProductActiveConversationSession implements NativeReplySession {
         private final Context context;private final File root;private final ProductReadyPin pin;
         private final KanataP7PersistedAuthProbe.VerifiedSlotObservation auth;
@@ -2902,6 +2912,61 @@ public final class KanataDurableTxControl {
                     KanataP7NativeReplyContextRehearsal.recordGroupRoleUsagePinned(context,assets,db,catalog,guard,write):
                     KanataP7NativeReplyContextRehearsal.commitGroupRolePinned(context,assets,db,catalog,guard,write),()->true);
         }
+        String configureProvider(String endpoint,String model,char[] secret)throws Exception{
+            if(!current()||inOperation||privatePlan!=null)throw refused();
+            inOperation=true;
+            try(var lock=acquireExistingControlLock(root)){
+                if(!pin.same(observeProductReadyLocked(context,root,lock,sqliteEpoch,writerEpoch,this::current)))throw refused();
+                File intent=productProviderIntent(context);
+                var keys=AndroidKeyStoreBackend.INSTANCE;
+                final String purpose="p7-product-provider-settings";
+                boolean pending=productProviderIntentPresent(context);
+                JSONObject body;
+                if(pending){
+                    if(lstatMode(intent)==0||lstatMode(new File(intent.getPath()+".tmp"))!=0)throw refused();
+                    body=readAndVerifyAuthenticatedEnvelope(intent,keys,FaultInjector.NONE,pin.install.hmacKeyAlias,pin.install.installationId,purpose);
+                }else{
+                    var old=KanataP7ProductProviderSettings.snapshot(context);
+                    var next=KanataP7ProductProviderSettings.next(old,endpoint,model,secret);
+                    body=new JSONObject().put("format","p7-product-provider-settings-v1").put("head",pin.head.recordDigest)
+                            .put("generation",pin.registration.generationId).put("dataset",pin.registration.datasetIdentity)
+                            .put("old",old.json()).put("next",next.json());
+                    byte[] raw=buildAuthenticatedEnvelope(keys,FaultInjector.NONE,pin.install.hmacKeyAlias,pin.install.installationId,purpose,body);
+                    try{
+                        if(raw.length>128*1024||productProviderIntentPresent(context)||!current())throw refused();
+                        writeAtomicDurableVerified(intent,raw,"p7-product-provider-settings-intent",FaultInjector.NONE);
+                    }finally{Arrays.fill(raw,(byte)0);}
+                }
+                if(body.length()!=6||!"p7-product-provider-settings-v1".equals(body.getString("format"))
+                        ||!pin.head.recordDigest.equals(body.getString("head"))||!pin.registration.generationId.equals(body.getString("generation"))
+                        ||!pin.registration.datasetIdentity.equals(body.getString("dataset")))throw refused();
+                var old=KanataP7ProductProviderSettings.parse(body.getJSONObject("old"));
+                var next=KanataP7ProductProviderSettings.parse(body.getJSONObject("next"));
+                if(!KanataP7ProductProviderSettings.verifyNext(next))throw refused();
+                var receiptPin=P7CredentialFilePin.capture(intent);String receiptDigest=sha256FileHex(intent);
+                java.util.function.BooleanSupplier authority=()->!closed&&Thread.currentThread()==worker&&foreground.getAsBoolean()
+                        &&KanataP7PersistedAuthProbe.unchangedProductAuthAfterSettings(context,auth);
+                // Controlled setting edit changes the prefs file inode only.
+                // Continue only with exact same durable product store and
+                // verified Auth verifier; original session is always retired.
+                if(!authority.getAsBoolean()||!pin.same(observeProductReadyLocked(context,root,lock,sqliteEpoch,writerEpoch,authority)))throw refused();
+                var actual=KanataP7ProductProviderSettings.snapshot(context);
+                if(!(actual.sameFrames(old)||actual.sameFrames(next))
+                        ||!(java.util.Objects.equals(actual.config(),old.config())||java.util.Objects.equals(actual.config(),next.config())))throw refused();
+                if(!actual.sameFrames(next))KanataP7ProductProviderSettings.commitFrames(context,next);
+                if(!authority.getAsBoolean()||!pin.same(observeProductReadyLocked(context,root,lock,sqliteEpoch,writerEpoch,authority)))throw refused();
+                if(!java.util.Objects.equals(KanataP7ProductProviderSettings.snapshot(context).config(),next.config()))
+                    KanataP7ProductProviderSettings.commitConfig(context,next);
+                if(!authority.getAsBoolean()||!pin.same(observeProductReadyLocked(context,root,lock,sqliteEpoch,writerEpoch,authority))
+                        ||!KanataP7ProductProviderSettings.snapshot(context).equals(next)
+                        ||!KanataP7ProductProviderSettings.verifyNext(next)
+                        ||!receiptPin.equals(P7CredentialFilePin.capture(intent))||!receiptDigest.equals(sha256FileHex(intent)))throw refused();
+                if(!intent.delete())throw refused();fsyncDirectoryStrict(intent.getParentFile());
+                if(productProviderIntentPresent(context))throw refused();
+                return pending?"RECOVERED":"SAVED";
+            }finally{inOperation=false;close();}
+        }
+
         @Override public void close(){
             if(Thread.currentThread()!=worker)throw new IllegalStateException("P7_PRODUCT_SESSION_WRONG_WORKER");
             if(!closed){closed=true;privatePlan=null;Arrays.fill(kek,(byte)0);}
