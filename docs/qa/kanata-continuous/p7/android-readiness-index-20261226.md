@@ -26,3 +26,6 @@
 
 ### 普通启动权限边界（12-26）
 [普通启动权限隔离与实际构建证据](android-ordinary-boot-authority-20261226.md)；修复未确认存储权限时外层仍加载旧 Auth/controller 的代码缺陷，新增普通非演练包实际阻塞界面试验。主机/构建证据不替代运行验收；独占无 KVM 云端 emulator 90 次未启动，未装包，无 App 结果。仍不打开正式发行。
+
+### 签名旧库来源传输（12-26）
+[来源分块传输、精确 digest 与实际构建证据](android-migration-source-framing-20261226.md)。确认合法来源 JSON 的嵌套转义可能超过原传输上界；现保留 signed 来源限额，采用有界 64 KiB 块与一次性 native ticket，14/14 主机、155/155 原生和签名/unsigned 构建通过。真实签名运行及生产规模仍待，不提前签核。

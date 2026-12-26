@@ -416,7 +416,9 @@ test('app-owned detached migration code uses only fixed catalog IDs and seals ex
       const fixture=syntheticSource()
       const primaryFingerprint=sha256Text('app-native-source-'+mode)
       const original=fixture.before
-      let verified=0,inserted=0,finished=0,failed=0,active=false
+      let verified=0,inserted=0,finished=0,failed=0,active=false,frame=null
+      const ticket='00000000-0000-4000-8000-000000000001'
+      const open=(json,meta)=>{assert.equal(frame,null);const bytes=Buffer.from(json);frame={bytes,offset:0};return {...meta,ticket,bytes:bytes.length,sha256:sha256Text(json)}}
       const operations=[]
       const invoke=input=>{
         const message=JSON.parse(input),{op}=message
@@ -424,10 +426,18 @@ test('app-owned detached migration code uses only fixed catalog IDs and seals ex
         const ok=value=>JSON.stringify({ok:true,value})
         switch(op){
           case 'current':return ok(null)
-          case 'header':return ok({primaryFingerprint,dataset:fixture.data.userId,version:fixture.data.version,archiveCount:1,json:JSON.stringify(fixture.data)})
-          case 'archive':
+          case 'header-open':return ok(open(JSON.stringify(fixture.data),{primaryFingerprint,dataset:fixture.data.userId,version:fixture.data.version,archiveCount:1}))
+          case 'archive-open':
             assert.equal(message.key,fixture.descriptor.key)
-            return ok({primaryFingerprint,key:message.key,json:JSON.stringify({type:'kanata-message-page',version:1,worldId:fixture.descriptor.worldId,conversationId:fixture.descriptor.conversationId,messages:fixture.archiveMessages})})
+            return ok(open(JSON.stringify({type:'kanata-message-page',version:1,worldId:fixture.descriptor.worldId,conversationId:fixture.descriptor.conversationId,messages:fixture.archiveMessages}),{primaryFingerprint,key:message.key}))
+          case 'source-chunk':{
+            assert.equal(message.ticket,ticket);assert.equal(message.offset,frame.offset);assert.ok(message.length>0&&message.length<=65536)
+            const result={ticket,offset:frame.offset,data:frame.bytes.subarray(frame.offset,frame.offset+message.length).toString('base64')}
+            frame.offset+=message.length;return ok(result)
+          }
+          case 'source-finish':
+            assert.equal(message.ticket,ticket);assert.equal(frame.offset,frame.bytes.length);frame=null;return ok(null)
+          case 'source-cancel':assert.equal(message.ticket,ticket);frame=null;return ok(null)
           case 'verify-source':return ok({primaryFingerprint:mode==='source-revised'&&++verified>=3?sha256Text('revised'):primaryFingerprint,archiveCount:1})
           case 'begin':assert.equal(active,false);db.exec('BEGIN IMMEDIATE');active=true;return ok(null)
           case 'commit':assert.equal(active,true);db.exec('COMMIT');active=false;return ok(null)
@@ -461,7 +471,7 @@ test('app-owned detached migration code uses only fixed catalog IDs and seals ex
         await assert.rejects(run);assert.equal(finished,0);assert.equal(failed,1);assert.equal(active,false)
         if(mode==='batch-refused'){assert.equal(count(db,'messages'),0);assert.ok(operations.includes('rollback'))}
       }
-      assert.equal(JSON.stringify(fixture.data),original)
+      assert.equal(frame,null);assert.equal(JSON.stringify(fixture.data),original)
       assert.ok(!operations.some(op=>['arm-test-interruption','write-count','publish','password','path'].includes(op)))
     }finally{db.close()}
   }

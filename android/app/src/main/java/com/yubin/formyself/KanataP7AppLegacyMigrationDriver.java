@@ -99,10 +99,14 @@ public final class KanataP7AppLegacyMigrationDriver {
         private final Runnable fence,revoke;
         private final AtomicBoolean active=new AtomicBoolean(true);
         private final CompletableFuture<String> outcome=new CompletableFuture<>();
+        private byte[] sourceBytes;
+        private String sourceTicket;
+        private int sourceCursor;
+        private static final int CHUNK=64*1024;
         Bridge(Context host,ExecutorService worker,KanataP7LegacyMigrationSnapshot source,KanataP7LegacyMigrationStage stage,char[] password,Runnable fence,Runnable revoke){
             this.host=host;this.worker=worker;this.source=source;this.stage=stage;this.password=password.clone();this.fence=fence;this.revoke=revoke;
         }
-        void wipe(){Arrays.fill(password,'\0');}
+        void wipe(){Arrays.fill(password,'\0');clearSource();}
         @JavascriptInterface public String invoke(String input){
             if(input==null||input.length()>MAX||!active.get()||outcome.isDone())return refusal();
             try{return worker.submit(()->dispatch(new JSONObject(input))).get(30,TimeUnit.SECONDS);}
@@ -129,21 +133,63 @@ public final class KanataP7AppLegacyMigrationDriver {
             need(!new java.io.File(root,"head.json").exists()&&!new java.io.File(root,"installation.json").exists()
                 &&!new java.io.File(root,"generations").exists());
         }
+        private synchronized void clearSource(){
+            if(sourceBytes!=null)Arrays.fill(sourceBytes,(byte)0);
+            sourceBytes=null;sourceTicket=null;sourceCursor=0;
+        }
+        private synchronized JSONObject openSource(byte[] bytes,JSONObject metadata)throws Exception{
+            need(sourceBytes==null&&sourceTicket==null&&bytes!=null&&bytes.length>0&&bytes.length<=MAX);
+            current();String ticket=java.util.UUID.randomUUID().toString();
+            var response=metadata.put("ticket",ticket).put("bytes",bytes.length).put("sha256",digest(bytes));
+            current();sourceBytes=bytes;sourceTicket=ticket;sourceCursor=0;return response;
+        }
+        private void requireTicket(JSONObject request)throws Exception{
+            need(sourceBytes!=null&&sourceTicket!=null&&sourceTicket.equals(request.get("ticket")));
+        }
+        private static int exactInt(JSONObject request,String name)throws Exception{
+            Object value=request.get(name);need(value instanceof Integer||value instanceof Long);
+            long n=((Number)value).longValue();need(n>=0&&n<=MAX);return (int)n;
+        }
         private String dispatch(JSONObject request)throws Exception{
             current();
             Object raw=request.get("op");need(raw instanceof String);
+            if(sourceBytes!=null)need(Set.of("source-chunk","source-finish","source-cancel","current","fail").contains(raw));
             switch((String)raw){
                 case "current":exact(request,"op");return ok(JSONObject.NULL);
-                case "header":{
-                    exact(request,"op");byte[] bytes=source.readHeader(password);
-                    try{current();return ok(new JSONObject().put("primaryFingerprint",source.primaryFingerprint()).put("dataset",source.dataset())
-                        .put("version",source.version()).put("archiveCount",source.archiveKeys().size()).put("json",new String(bytes,StandardCharsets.UTF_8)));}
-                    finally{Arrays.fill(bytes,(byte)0);}
+                case "header-open":{
+                    exact(request,"op");need(sourceBytes==null);byte[] bytes=source.readHeader(password);
+                    boolean transferred=false;
+                    try{
+                        var response=openSource(bytes,new JSONObject().put("primaryFingerprint",source.primaryFingerprint()).put("dataset",source.dataset())
+                            .put("version",source.version()).put("archiveCount",source.archiveKeys().size()));
+                        transferred=true;return ok(response);
+                    }finally{if(!transferred)Arrays.fill(bytes,(byte)0);}
                 }
-                case "archive":{
-                    exact(request,"op","key");String key=hash(request,"key");byte[] bytes=source.readArchive(key,password);
-                    try{current();return ok(new JSONObject().put("primaryFingerprint",source.primaryFingerprint()).put("key",key).put("json",new String(bytes,StandardCharsets.UTF_8)));}
-                    finally{Arrays.fill(bytes,(byte)0);}
+                case "archive-open":{
+                    exact(request,"op","key");need(sourceBytes==null);String key=hash(request,"key");byte[] bytes=source.readArchive(key,password);
+                    boolean transferred=false;
+                    try{
+                        var response=openSource(bytes,new JSONObject().put("primaryFingerprint",source.primaryFingerprint()).put("key",key));
+                        transferred=true;return ok(response);
+                    }finally{if(!transferred)Arrays.fill(bytes,(byte)0);}
+                }
+                case "source-chunk":{
+                    synchronized(this){
+                        exact(request,"op","ticket","offset","length");requireTicket(request);
+                        int offset=exactInt(request,"offset"),length=exactInt(request,"length");
+                        need(offset==sourceCursor&&length>0&&length<=CHUNK&&length<=sourceBytes.length-offset);
+                        byte[] chunk=Arrays.copyOfRange(sourceBytes,offset,offset+length);
+                        try{
+                            current();String encoded=android.util.Base64.encodeToString(chunk,android.util.Base64.NO_WRAP);
+                            sourceCursor+=length;return ok(new JSONObject().put("ticket",sourceTicket).put("offset",offset).put("data",encoded));
+                        }finally{Arrays.fill(chunk,(byte)0);}
+                    }
+                }
+                case "source-finish":{
+                    synchronized(this){exact(request,"op","ticket");requireTicket(request);need(sourceCursor==sourceBytes.length);clearSource();return ok(JSONObject.NULL);}
+                }
+                case "source-cancel":{
+                    synchronized(this){exact(request,"op","ticket");requireTicket(request);clearSource();return ok(JSONObject.NULL);}
                 }
                 case "verify-source":exact(request,"op");source.verifyAll();current();return ok(new JSONObject().put("primaryFingerprint",source.primaryFingerprint()).put("archiveCount",source.archiveKeys().size()));
                 case "begin":exact(request,"op");stage.begin();return ok(JSONObject.NULL);
