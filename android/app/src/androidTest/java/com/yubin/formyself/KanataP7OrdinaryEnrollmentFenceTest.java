@@ -229,6 +229,11 @@ public final class KanataP7OrdinaryEnrollmentFenceTest {
         reportPhase("ordinaryNativeLegacyDynamicMigrationPid");
     }
 
+    @Test public void appOwnedLegacyMigrationDriverStages105WithoutPublication()throws Exception {
+        KanataP7LegacyMigrationRehearsal.runAppDriver(requireDisposableOrdinaryContext(),105);
+        reportPhase("ordinaryAppLegacyMigrationDriverPid");
+    }
+
     @Test public void legacySealedCandidateReopensAfterProcessDeath() throws Exception {
         var host = requireDisposableOrdinaryContext();
         var test = InstrumentationRegistry.getInstrumentation().getContext();

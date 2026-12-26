@@ -2529,4 +2529,18 @@ run_case legacySealedCandidateReopensAfterProcessDeath "$results/legacy-dynamic-
 dynamic_cold="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeLegacyDynamicColdReadbackPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-dynamic-105-cold.txt")"
 [[ "$dynamic_cold" =~ ^[1-9][0-9]*$ && "$dynamic_cold" != "$dynamic_pid" ]]
 
+# App-owned offline driver, separately from the two historical fault lanes.
+adb shell am force-stop "$app.test"
+adb shell am force-stop "$app"
+adb shell pm clear "$app" | tr -d '\r' | grep -Fxq Success
+run_case appOwnedLegacyMigrationDriverStages105WithoutPublication "$results/legacy-app-driver-105-stage.txt"
+app_driver_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAppLegacyMigrationDriverPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-app-driver-105-stage.txt")"
+[[ "$app_driver_pid" =~ ^[1-9][0-9]*$ && "$app_driver_pid" != "$dynamic_cold" ]]
+adb shell am force-stop "$app.test"
+adb shell am force-stop "$app"
+run_case legacySealedCandidateReopensAfterProcessDeath "$results/legacy-app-driver-105-cold.txt" -e p7PriorFixturePid "$app_driver_pid" -e p7LegacyDynamicOnly true
+app_driver_cold="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeLegacyDynamicColdReadbackPid=\([0-9][0-9]*\)$/\1/p' "$results/legacy-app-driver-105-cold.txt")"
+[[ "$app_driver_cold" =~ ^[1-9][0-9]*$ && "$app_driver_cold" != "$app_driver_pid" ]]
+echo "P7_SIGNED_APP_LEGACY_DRIVER_COLD_VERIFIED"
+
 echo "P7_CI_LEGACY_SUITE_COMPLETE"

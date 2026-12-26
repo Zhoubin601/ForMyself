@@ -49,6 +49,9 @@ jobs:
       - name: P7 native HTTPS isolation and cancellation on loopback only
         if: github.ref == 'refs/heads/Kanata'
         run: bash scripts/verify-kanata-native-provider-loopback.sh
+      - name: P7 app-owned migration APK inventory negatives
+        if: github.ref == 'refs/heads/Kanata'
+        run: python3 tests/verify_kanata_p7_bootstrap_apks_test.py
       - run: npm run build
       - run: node node_modules/playwright-core/cli.js install android
       - run: npx cap sync android

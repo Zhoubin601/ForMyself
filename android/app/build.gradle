@@ -129,6 +129,17 @@ def generateKanataP7Preset = tasks.register('generateKanataP7Preset', Exec) {
 }
 // Canonical migration command catalog is application-owned; fixture records
 // and the signed migration driver stay exclusively in the rehearsal variant.
+// Canonical detached importer code only; no test fixtures or admission.
+def kanataAppMigrationDriverAssets = layout.buildDirectory.dir('generated/kanataAppMigrationDriver/assets')
+def generateKanataAppMigrationDriver = tasks.register('generateKanataAppMigrationDriver', Exec) {
+    workingDir kanataRepository
+    inputs.file new File(kanataRepository, 'scripts/build-kanata-app-legacy-migration-driver.mjs')
+    inputs.file new File(kanataRepository, 'package-lock.json')
+    inputs.dir new File(kanataRepository, 'src/features/chat')
+    inputs.dir new File(kanataRepository, 'src/shared')
+    outputs.dir kanataAppMigrationDriverAssets
+    commandLine 'node', 'scripts/build-kanata-app-legacy-migration-driver.mjs', kanataAppMigrationDriverAssets.get().asFile.absolutePath
+}
 def kanataP7MigrationCatalogAssets = layout.buildDirectory.dir('generated/kanataP7MigrationCatalog/assets')
 def generateKanataP7MigrationCatalog = tasks.register('generateKanataP7MigrationCatalog', Exec) {
     workingDir kanataRepository
@@ -229,6 +240,7 @@ android {
         main.assets.srcDir kanataP7BootstrapAssets
         main.assets.srcDir kanataP7PresetAssets
         main.assets.srcDir kanataP7MigrationCatalogAssets
+        main.assets.srcDir kanataAppMigrationDriverAssets
         androidTest.assets.srcDirs += ["../../tests/fixtures"]
         if (kanataOrdinaryEnrollmentRehearsal.get()) {
             debug.manifest.srcFile new File(kanataRepository, 'docs/qa/kanata-continuous/p7/ordinaryDebug/AndroidManifest.xml')
@@ -297,7 +309,7 @@ androidComponents {
     }
 }
 
-tasks.named('preBuild').configure { dependsOn(generateKanataSqliteCatalog, generateKanataNativeReply, generateKanataP7Bootstrap, generateKanataP7Preset, generateKanataP7MigrationCatalog) }
+tasks.named('preBuild').configure { dependsOn(generateKanataSqliteCatalog, generateKanataNativeReply, generateKanataP7Bootstrap, generateKanataP7Preset, generateKanataP7MigrationCatalog, generateKanataAppMigrationDriver) }
 if (kanataP7Synthetic.get()) tasks.named('preBuild').configure {
     dependsOn(tasks.named('packageKanataP7PortableCatalog'))
 }

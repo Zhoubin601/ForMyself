@@ -36,6 +36,31 @@ def read_plans(apk, release=False):
         return plans
 
 
+APP_DRIVER = "assets/kanata-app-legacy-migration-driver.js"
+APP_DRIVER_DIGEST = "assets/kanata-app-legacy-migration-driver.sha256"
+
+def read_app_driver(apk, expected):
+    with zipfile.ZipFile(apk) as archive:
+        names = archive.infolist()
+        if not expected:
+            if any(entry.filename in (APP_DRIVER, APP_DRIVER_DIGEST) for entry in names):
+                raise ValueError("app-owned driver incorrectly packaged in test companion")
+            return None
+        values = []
+        for member, maximum in ((APP_DRIVER, 2 * 1024 * 1024), (APP_DRIVER_DIGEST, 65)):
+            found = [entry for entry in names if entry.filename == member]
+            if len(found) != 1 or not 0 < found[0].file_size <= maximum:
+                raise ValueError("invalid app driver inventory")
+            with archive.open(found[0]) as source:
+                value = source.read(maximum + 1)
+            if len(value) != found[0].file_size or len(value) > maximum:
+                raise ValueError("invalid app driver length")
+            values.append(value)
+        digest = hashlib.sha256(values[0]).hexdigest()
+        if values[1] != (digest + "\n").encode("ascii"):
+            raise ValueError("app driver digest mismatch")
+        return digest
+
 def main():
     try:
         release = len(sys.argv) == 4 and sys.argv[1] == "--release"
@@ -45,9 +70,14 @@ def main():
         own, companion = read_plans(paths[0], release), read_plans(paths[1])
         if own != companion:
             raise ValueError("asset mismatch")
+        driver = read_app_driver(paths[0], True)
+        other_driver = read_app_driver(paths[1], release)
+        if release and driver != other_driver:
+            raise ValueError("debug and release driver mismatch")
         prefix = "P7_RELEASE_" if release else "P7_"
         for label, value in own.items():
             print(f"{prefix}{label}_APK_PLAN_SHA256={hashlib.sha256(value).hexdigest()}")
+        print(f"{prefix}APP_MIGRATION_DRIVER_SHA256={driver}")
         return 0
     except (OSError, RuntimeError, ValueError, zipfile.BadZipFile):
         print("P7_BOOTSTRAP_APK_PLAN_REFUSED", file=sys.stderr)

@@ -405,3 +405,64 @@ test('native source session receipts feed the same M5 domain importer and final 
   await assert.rejects(source.readArchive(fixture.descriptor, current), code('KANATA_MIGRATION_SOURCE_CHANGED'))
   await assert.rejects(source.readArchive({ ...fixture.descriptor, bytes: fixture.descriptor.bytes + 1 }, current), code('KANATA_MIGRATION_SOURCE_CHANGED'))
 })
+
+test('app-owned detached migration code uses only fixed catalog IDs and seals exact source once',async()=>{
+  const {runKanataAppLegacyMigrationDriver}=await import('../src/features/chat/storage/sqlite/kanataAppLegacyMigrationDriver.js')
+  const {buildP7MigrationCatalog}=await import('../scripts/build-kanata-p7-migration-catalog.mjs')
+  const catalog=buildP7MigrationCatalog()
+  for(const mode of ['success','source-revised','batch-refused']){
+    const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON')
+    try{
+      const fixture=syntheticSource()
+      const primaryFingerprint=sha256Text('app-native-source-'+mode)
+      const original=fixture.before
+      let verified=0,inserted=0,finished=0,failed=0,active=false
+      const operations=[]
+      const invoke=input=>{
+        const message=JSON.parse(input),{op}=message
+        operations.push(op)
+        const ok=value=>JSON.stringify({ok:true,value})
+        switch(op){
+          case 'current':return ok(null)
+          case 'header':return ok({primaryFingerprint,dataset:fixture.data.userId,version:fixture.data.version,archiveCount:1,json:JSON.stringify(fixture.data)})
+          case 'archive':
+            assert.equal(message.key,fixture.descriptor.key)
+            return ok({primaryFingerprint,key:message.key,json:JSON.stringify({type:'kanata-message-page',version:1,worldId:fixture.descriptor.worldId,conversationId:fixture.descriptor.conversationId,messages:fixture.archiveMessages})})
+          case 'verify-source':return ok({primaryFingerprint:mode==='source-revised'&&++verified>=3?sha256Text('revised'):primaryFingerprint,archiveCount:1})
+          case 'begin':assert.equal(active,false);db.exec('BEGIN IMMEDIATE');active=true;return ok(null)
+          case 'commit':assert.equal(active,true);db.exec('COMMIT');active=false;return ok(null)
+          case 'rollback':if(active){db.exec('ROLLBACK');active=false}return ok(null)
+          case 'query':case 'execute':{
+            assert.deepEqual(Object.keys(message).sort(),['args','id','op'])
+            assert.equal(active,true)
+            const entry=catalog.entries[message.id]
+            assert.ok(entry);assert.equal(entry.arity,message.args.length)
+            if(op==='query'){assert.equal(entry.mode,'query');return ok(db.prepare(entry.sql).all(...message.args))}
+            if(entry.mode==='ddl'){db.exec(entry.sql);return ok({affectedRows:0})}
+            assert.equal(entry.mode,'write')
+            if(mode==='batch-refused'&&entry.sql.startsWith('INSERT INTO messages(')&&++inserted===2)return JSON.stringify({ok:false,code:'P7_SYNTHETIC_BATCH_REFUSED'})
+            return ok({affectedRows:Number(db.prepare(entry.sql).run(...message.args).changes)})
+          }
+          case 'finish':
+            finished++
+            assert.deepEqual(Object.keys(message).sort(),['counts','op','sourceFingerprint','verifiedTableCount'])
+            assert.equal(message.counts.messages,5);assert.equal(message.counts.archived_message_marks,3)
+            assert.equal(message.verifiedTableCount,KANATA_MIGRATION_TABLES.length);assert.equal(active,false)
+            return ok(null)
+          case 'fail':failed++;assert.match(message.code,/^[A-Z0-9_]+$/);return ok(null)
+          default:assert.fail('unexpected driver operation '+op)
+        }
+      }
+      const run=runKanataAppLegacyMigrationDriver(invoke)
+      if(mode==='success'){
+        assert.equal((await run).status,'complete');assert.equal(finished,1);assert.equal(failed,0)
+        assert.equal(count(db,'messages'),5);assert.equal(count(db,'archived_message_marks'),3)
+      }else{
+        await assert.rejects(run);assert.equal(finished,0);assert.equal(failed,1);assert.equal(active,false)
+        if(mode==='batch-refused'){assert.equal(count(db,'messages'),0);assert.ok(operations.includes('rollback'))}
+      }
+      assert.equal(JSON.stringify(fixture.data),original)
+      assert.ok(!operations.some(op=>['arm-test-interruption','write-count','publish','password','path'].includes(op)))
+    }finally{db.close()}
+  }
+})

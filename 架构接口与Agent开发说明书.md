@@ -880,3 +880,10 @@ Host-only `scripts/verify-kanata-native-provider-loopback.sh` 使用官方 Maven
 - Native worker 捕获 main-thread 原生认证回执，自有 SQLite 读租约、durable HEAD、installation、generation、dataset、world/conversation/source/speaker 的精确指纹及保留 ticket。readNativeReplyProviderRuntime 只返回 opaque binding。dispatchNativeReplyProviderFixture 仅接受同一 ticket、attemptId 和精确 binding；渲染器不能决定物理 URL、API key、headers、prompt 或动态 SQL。已有 AndroidKeyStore 安全槽只验证/借用，配置固定为不可联网的 .invalid 演练端点和合成凭据。
 - Native retained proof + pending ledger + one-use Gate + zeroized slot borrower 必须经过明确的回执顺序；确定性本地端口返回有界协议响应，无真实模型调用。只有 native 确认传输证据与一致的用量/内容时才允许最终写入；关闭会话时撤销 Gate。保留不确定结果不重播。
 - Node 专项覆盖参数、绑定修订、撤权、伪造 attempt、凭据/超长响应拒绝。新增 signed private UI 流程在 preset-seed 后独立进程完成来源保存、原生回复、真实 SQLite 用量、冷启动精确读回及数据库/HEAD 比对；这是待运行测试，不是执行通过证明。群聊专项尚缺实际签名 UI 运行证据。
+
+### P7 App 自有旧库迁移执行器（签名隔离候选）
+
+- App 只打包 canonical M5 迁移执行代码及独立 SHA-256 manifest，不包含测试旧库、密码、故障注入或真实资料。签名伴侣不打包该 App 自有执行器；普通 unsigned release 静态验收要求同版 debug 和 release 的代码哈希一致。
+- Native owner 已获得 source snapshot、固定 catalog、未发布加密 stage、native Auth 与 drained writer/control.lock fence 后，才创建新的 detached WebView。它与常规 App WebView 无关，禁止网络、文件、内容访问、跳转和动态外部脚本，只允许 app asset 中的固定 driver。有效 bridge 操作仅 current/header/archive/verify-source/begin/commit/rollback/query/execute/finish/fail，精确字段和哈希 catalog ID 校验；不接收密码、SQL 字符串、路径、发布、故障开关或生产授权。
+- JS 仍使用 M5 schema migrator、source parser、journal/batch/final verification；不引入另一个映射实现。Native 封装 source pin、事务 fence、独立 SQLCipher 读回和封存收据，要求旧源完整原样，不建立 HEAD/installation/generations。异常撤销 native owner fence 并关闭 detached WebView、清除密码借用；外部 native owner 关闭未发布 stage 并回滚。
+- 保留原 test-only 55/105 故障注入和历史回归；新增 app-owned 105 独立进程封存/冷读 lane，仍仅 signed disposable API34 环境。正式 App 的真实旧库 Auth、切换活动世代和生产发布授权未接通，不可把编译或节点测试当作真实设备通过。

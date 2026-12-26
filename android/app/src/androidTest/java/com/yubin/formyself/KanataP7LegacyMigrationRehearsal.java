@@ -27,18 +27,23 @@ public final class KanataP7LegacyMigrationRehearsal {
 
     static void run(Context host) throws Exception { run(host, 55); }
 
-    static void run(Context host, int count) throws Exception {
+    static void run(Context host, int count) throws Exception { run(host,count,false); }
+
+    static void runAppDriver(Context host,int count)throws Exception { run(host,count,true); }
+
+    private static void run(Context host, int count,boolean appDriver) throws Exception {
         if (count != 55 && count != 105) throw new IllegalArgumentException("P7_FIXTURE_COUNT");
         var instrument = InstrumentationRegistry.getInstrumentation();
         Context test = instrument.getContext();
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host, test);
         verifyCanonicalExtensions();
-        String fixture, script;
+        String fixture; final String script;
         try (var in = test.getAssets().open(count == 55
                 ? "kanata-p7-legacy-migration-v1.json" : "kanata-p7-legacy-migration-v1-105.json")) {
             fixture = new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
-        try (var in = test.getAssets().open("kanata-p7-legacy-migration-device.js")) {
+        if(appDriver)script="";
+        else try (var in = test.getAssets().open("kanata-p7-legacy-migration-device.js")) {
             script = new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
         var worker = Executors.newSingleThreadExecutor();
@@ -46,6 +51,11 @@ public final class KanataP7LegacyMigrationRehearsal {
         AtomicReference<WebView> view = new AtomicReference<>();
         try {
             worker.submit(() -> { bridge.setup(new JSONObject(fixture), count); return null; }).get(60, TimeUnit.SECONDS);
+            if(appDriver){
+                KanataP7AppLegacyMigrationDriver.runSigned(host,test,worker,bridge.snapshot,bridge.stage,bridge.password,bridge.guard,()->bridge.active.set(false));
+                worker.submit(() -> { bridge.verifyUnpublished(); return null; }).get(30, TimeUnit.SECONDS);
+                return;
+            }
             instrument.runOnMainSync(() -> {
                 WebView web = new WebView(host);
                 view.set(web);
