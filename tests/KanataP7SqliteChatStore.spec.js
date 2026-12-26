@@ -175,3 +175,29 @@ it('summary binding pins the authenticated candidate, aborts on unpublish, and n
   expect(ctx.candidate.readSummaryOutcome).toHaveBeenCalledTimes(0)
   await ctx.dispose()
 })
+
+it('automatic activity is bound to the already-authenticated SQLite generation and disposed with it',async()=>{
+  const ctx=setup(),store=await ctx.adapter.resolve()
+  let finish,entered
+  const pendingPage=new Promise(resolve=>{entered=resolve})
+  const runtime={select:vi.fn(),dispose:vi.fn()}
+  ctx.candidate.createAutonomyRuntime=vi.fn(()=>runtime)
+  ctx.candidate.withDomains=vi.fn((opts)=>{opts.assertOwner();entered();return new Promise(resolve=>{finish=resolve})})
+  await ctx.adapter.load(store,'synthetic-only')
+  const factory=store.bindings.createActivityConsumer
+  const inner=factory(vi.fn())
+  expect(ctx.candidate.createAutonomyRuntime).toHaveBeenCalledWith(expect.objectContaining({auth:ctx.auth}))
+  const tick=inner.tick()
+  const rejected=expect(tick).rejects.toThrow('KANATA_ACTIVITY_SESSION_RELEASED')
+  await pendingPage
+  ctx.candidate.generation.value++
+  expect(runtime.dispose).toHaveBeenCalledOnce()
+  finish({entries:[{id:'world-one'}],cursor:null})
+  await rejected
+  expect(runtime.select).not.toHaveBeenCalled()
+  expect(()=>factory(()=>{})).toThrow('KANATA_SQLITE_SESSION_CHANGED')
+  await inner.tick();inner.dispose()
+  expect(runtime.dispose).toHaveBeenCalledOnce()
+  expect(ctx.candidate.loadSession).toHaveBeenCalledTimes(1)
+  await ctx.dispose()
+})

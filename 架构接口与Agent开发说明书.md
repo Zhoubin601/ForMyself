@@ -781,3 +781,9 @@ SQLite revocation-v4 在既有事件、效果及基线的版本证明之外，�
 `KanataP7NativeActualSummarySession` 在签名 worker 持有确切 owner／world／conversation／actor／task／lease、实际选源 prompt、一次性 dispatch 与可信离线响应，不将任意 prompt、路径、SQL 或 provider 授权交给 renderer。固定 manifest 仅八阶段；prepare/dispatch/outcome 允许精确 task read integrity 临时表操作，主业务 DB 摘要必须不变。真实来源修订产生的原任务 `cancelled / SOURCE_REVISED` 是权威终态，重新认证后结算已知未调用的 pending 失败，不把 cancelled 覆写成失败或重新开始旧任务。仍允许未修订的同一来源在实际失败且无未决计量时按真实策略重试。
 
 独立 Android lane `summary-actual` 与 `summary-actual-stale`：签名新默认世界、实际 authenticated native SEND_MESSAGE 持久化24条及后续6条合成原文；原生真实选源首次12条、第二次18条，实际候选摘要两次独立 pending/dispatch/离线合成 JSON/settlement/只读结果复核。成功链保留先前有效摘要和全部30条原文；失效链在 pending 后通过真实原生历史修订更改仅第二次覆盖的来源，实际任务取消、dispatch 拒绝并关闭旧 worker；重新认证同一 owner 记载明确失败计量与已取消任务，不生成第二份摘要，先前摘要仍 active，真实审计保留被修订原文。独立第二 PID 同库/HEAD 冷读，核对两次任务、精确源引用、唯一 L2 结果、真实计量、原文和审计；不调用真实 provider、不开放正式发行，实际 Android CI 编译与运行仍待验证。原一次性单来源摘要专项独立保留。
+
+### P7 已认证隔离 SQLite 自动前台活动
+
+原前台 `kanataActivityLifecycle` 只在正向确认旧存储路由后启动旧 runtime；未知／正式 SQLite 仍不得回退。现在仅精确 P7 隔离包、已认证且已加载的同一 native candidate binding 可以创建自动活动消费者，不触发认证、重新开库或另建旧存储。每次前台 tick 至多读取两个当前数据集 owner 所属、未归档、至少一个活动开关开启的世界 ID；固定 LIMIT 3 仅作后续游标，按 ID keyset 续页，不传全量快照。既有实际规则窗口、社交、主动联系 repository/运行时重复验证当前策略与来源；自主规则开启而每日 AI 预算为零仍仅推进规则，主动联系独立于自主活动开关，错误不饿死其他世界。切换 owner、锁定、恢复 busy/blocked、后台、binding 解绑、模块卸载均销毁该消费者并 abort，迟到 provider 结果不能写入。使用既有明确配置的活动开关，无新生产权限；本轮测试全部使用离线合成 completion，未调用真实 provider 或通知。尚非签名普通生产应用注册、Android 设备运行态或 P7 签核证据。
+
+前台调度队列还存在关键排队竞争：即便入队时已经解锁，原 `runOperation` 在等待其他事务结束后仍会调用 ensureModules，可能在退出后弹出独立密码验证。P7 protected candidate 现在明确使用 requireReady，在队列真正开始时复核原 owner generation、auth revision 及当前已加载状态；不准调用 ensure/authenticate 或独立重新加载，非 P7 既有显式用户操作逻辑不变。该边界同时保护生活、摘要、自动活动等所有已发布 P7 SQLite route 消费者。真实 protectedAccess 队列测试覆盖未加载与合成账户在排队期间过期两种情况，零额外密码弹窗、零模块加载、零旧 handler 执行。

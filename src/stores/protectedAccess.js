@@ -163,9 +163,13 @@ export const createProtectedAccessStore = (baseRegistry = protectedModules, id =
 
   // Keep existing data available to an already-started write transaction until it finishes.
   // UI access is revoked immediately; reloads wait for these writes and the subsequent release.
-  const performOperation = async (modules, action) => {
+  const performOperation = async (modules, action, requireReady = false) => {
     if (recoveryRequired.value) return false
-    if (!await ensureModules(modules) || !authenticated.value) return false
+    // Foreground automatic consumers may use only an already-authorized,
+    // still-loaded module. Recheck after queue wait without ensure/authenticate.
+    if (requireReady) {
+      if (!authenticated.value || modules.some(id => status[id] !== 'ready' || !stores[id]?.isDataLoaded)) return false
+    } else if (!await ensureModules(modules) || !authenticated.value) return false
     const password = auth.savedMasterPwd
     const session = auth.sessionRevision
     let finish
@@ -185,8 +189,12 @@ export const createProtectedAccessStore = (baseRegistry = protectedModules, id =
       finish()
     }
   }
-  const runOperation = (modules, action, { recovering = false } = {}) => {
-    const task = operationQueue.catch(() => {}).then(() => { if (!recovering) assertOrdinaryWriteAllowed(); return performOperation(modules, action) })
+  const runOperation = (modules, action, { recovering = false, requireReady = false, beforeStart = () => {} } = {}) => {
+    const task = operationQueue.catch(() => {}).then(() => {
+      beforeStart()
+      if (!recovering) assertOrdinaryWriteAllowed()
+      return performOperation(modules, action, requireReady)
+    })
     // Keep only settlement in the serialization tail, never an exported plaintext DTO.
     operationQueue = task.then(() => undefined, () => undefined)
     return task

@@ -36,3 +36,47 @@ describe('P6 lazy foreground lifecycle participant',()=>{
     expect(f.world.advance).not.toHaveBeenCalled();expect(f.world.dispose).toHaveBeenCalled()
   })
 })
+
+describe('P7 exact protected SQLite foreground scheduling',()=>{
+  it('uses current loaded binding only, never prompts or falls back, disposes on lock and restore',async()=>{
+    vi.useFakeTimers()
+    const {KANATA_P7_QA_PACKAGE_ID}=await import('../src/platform/runtime/kanataEntryIdentity.js')
+    const {restoreState}=await import('../src/platform/storage/restoreState.js')
+    const auth=reactive({sessionRevision:1,isLocked:false})
+    const tick=vi.fn(async()=>{}),dispose=vi.fn(),createActivityConsumer=vi.fn(()=>({tick,dispose}))
+    const store={isDataLoaded:true,bindings:{createActivityConsumer}}
+    const getRuntimeStore=vi.fn(async()=>store)
+    const access=reactive({status:{chat:'ready'},authenticated:true,getRuntimeStore})
+    const identity={status:'p7-unavailable',platform:'android',packageId:KANATA_P7_QA_PACKAGE_ID,isP7Qa:true}
+    const resolveIdentity=vi.fn(async()=>identity)
+    const l=createKanataActivityLifecycle({auth,access,settings:{},resolveIdentity,visible:()=>true})
+    pending.push(l);l.subscribe()
+    await l.initialize();expect(tick).toHaveBeenCalledTimes(1)
+    await l.resume();expect(tick).toHaveBeenCalledTimes(2);expect(createActivityConsumer).toHaveBeenCalledTimes(1)
+    auth.isLocked=true
+    expect(dispose).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(30000);expect(tick).toHaveBeenCalledTimes(2)
+    auth.isLocked=false
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(createActivityConsumer).toHaveBeenCalledTimes(2)
+    restoreState.busy=true
+    try{
+      expect(dispose).toHaveBeenCalledTimes(2)
+      const n=tick.mock.calls.length
+      await vi.advanceTimersByTimeAsync(30000);expect(tick).toHaveBeenCalledTimes(n)
+    }finally{restoreState.busy=false;l.dispose()}
+  })
+  it('cannot dispatch an unresolved or stale binding after identity resolves',async()=>{
+    const {KANATA_P7_QA_PACKAGE_ID}=await import('../src/platform/runtime/kanataEntryIdentity.js')
+    const auth=reactive({sessionRevision:1,isLocked:false})
+    let done
+    const getRuntimeStore=vi.fn(()=>new Promise(resolve=>{done=resolve}))
+    const createActivityConsumer=vi.fn()
+    const l=createKanataActivityLifecycle({auth,access:{status:{chat:'ready'},authenticated:true,getRuntimeStore},settings:{},
+      resolveIdentity:async()=>({status:'p7-unavailable',platform:'android',packageId:KANATA_P7_QA_PACKAGE_ID,isP7Qa:true}),visible:()=>true})
+    pending.push(l)
+    const task=l.initialize();await Promise.resolve()
+    l.flush();done({isDataLoaded:true,bindings:{createActivityConsumer}})
+    await task;expect(createActivityConsumer).not.toHaveBeenCalled()
+  })
+})

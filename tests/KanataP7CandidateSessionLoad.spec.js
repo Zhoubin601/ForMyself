@@ -257,6 +257,7 @@ describe('Kanata P7 candidate protected-module session load slice', () => {
     // Subsequent run() reuses the loaded connection and respects create:true guard.
     const queryRows = await candidate.run({}, async leased => leased.transaction(tx => tx.query('SELECT 1')))
     expect(queryRows).toEqual([])
+    expect(access.runOperation).toHaveBeenLastCalledWith(['chat'],expect.any(Function),expect.objectContaining({requireReady:true,beforeStart:expect.any(Function)}))
     expect(driver.open).toHaveBeenCalledTimes(1)
     await expect(candidate.run({ create: true }, async () => 'no')).rejects.toThrow('KANATA_SQLITE_INCOMPLETE_CREATION')
   })

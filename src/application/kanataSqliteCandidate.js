@@ -212,7 +212,10 @@ export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridg
       } finally {
         leased = false
       }
-    })
+    }, allowP7ProtectedModuleLoad ? { requireReady: true, beforeStart: () => {
+      assertOwner()
+      sessionGuard(requestedGeneration, requestedRevision)()
+    } } : {})
     if (!result) throw new Error('KANATA_SQLITE_LEASE_REVOKED')
     if (auth.sessionRevision !== requestedRevision || generation.value !== requestedGeneration || disposed) {
       throw Object.assign(new Error('KANATA_SQLITE_SESSION_CHANGED'), { code: 'KANATA_SQLITE_SESSION_CHANGED' })

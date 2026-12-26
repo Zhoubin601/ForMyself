@@ -3118,3 +3118,142 @@ for(const assetMode of (process.env.P7_TRACE_SUMMARY_STAGE==='1'?[false]:[false,
   }
   assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE conversation_id=?').get(scope.conversationId).n,count)
 })
+
+test('P7 foreground SQLite activity uses bounded eligible-world pages, actual rules and zero-budget provider fence',async t=>{
+  const {createKanataSqliteAutonomyRuntime}=await import('../src/application/kanataSqliteAutonomyRuntime.js')
+  const {createKanataSqliteActivityConsumer}=await import('../src/application/kanataSqliteActivityConsumer.js')
+  const {db,domains,state,scope,fixture}=await setup(t)
+  const {worldId,instanceId}=scope
+  const time=Date.UTC(2026,10,16,2,0,0)
+  state.now=time
+  const candidate={withDomains:async(opts,work)=>{opts.assertOwner?.();const result=await work(domains);opts.assertOwner?.();return result},isAvailable:()=>true}
+  let calls=0,revoked=false
+  const runtime=createKanataSqliteAutonomyRuntime({candidate,auth:{sessionRevision:1},clock:()=>state.now,
+    completion:async()=>{calls++;throw Error('provider must not run with daily limit zero')}})
+  const consumer=createKanataSqliteActivityConsumer({candidate,runtime,assertCurrent:()=>assert(!revoked)})
+  t.after(()=>consumer.dispose())
+  for(const row of db.prepare('SELECT id FROM worlds').all()) {
+    const cfg=await domains.autonomy.readConfig(row.id)
+    await domains.autonomy.setActivity(row.id,cfg.world.revision,{autonomyEnabled:false,proactiveEnabled:false,notificationsEnabled:false},time)
+  }
+  let cfg=await domains.autonomy.readConfig(worldId)
+  await domains.autonomy.configure(worldId,cfg.world.revision,{
+    policy:{...cfg.policy,dailyDialogueLimit:0},instanceFlags:[{id:instanceId,autonomyEnabled:true,proactiveEnabled:false}],
+    schedules:[{id:'p7-auto-schedule',worldId,instanceId,days:[1],startMinute:0,endMinute:1440,
+      location:'合成图书馆',activity:'阅读',resting:false,revision:1}]},time)
+  cfg=await domains.autonomy.readConfig(worldId)
+  await domains.autonomy.setActivity(worldId,cfg.world.revision,{autonomyEnabled:true,proactiveEnabled:false,notificationsEnabled:false},time)
+  // Three empty proactive-only worlds exercise cursor and independent flags;
+  // archived and disabled worlds are excluded.
+  for(const id of ['activity-a','activity-b','activity-c','activity-off','activity-archived']){
+    const made=await domains.worlds.create(fixture.userId,{name:id,rules:'',displayName:'测试',background:''},
+      {key:id,now:time,timeZone:'UTC',idFactory:kind=>id+'-'+kind})
+    if(id!=='activity-off')await domains.autonomy.setActivity(made.world.id,made.world.revision,
+      {autonomyEnabled:false,proactiveEnabled:true,notificationsEnabled:false},time)
+    if(id==='activity-archived')await domains.worlds.archive(made.world.id,made.world.revision+1,true)
+  }
+  const page1=await domains.autonomy.activeWorldsPage()
+  const page2=await domains.autonomy.activeWorldsPage(page1.cursor)
+  assert.equal(page1.entries.length,2);assert.equal(page2.entries.length,2);assert.equal(page2.cursor,null)
+  assert.deepEqual([...page1.entries,...page2.entries].map(x=>x.id).sort(),
+    [worldId,'activity-a-world','activity-b-world','activity-c-world'].sort())
+  state.now+=35*60000
+  await consumer.tick();await consumer.tick()
+  const current=await domains.autonomy.readConfig(worldId)
+  assert(current.world.lastSimulatedAt>time)
+  assert.equal(calls,0)
+  const runCount=db.prepare("SELECT count(*) AS n FROM background_tasks WHERE world_id=? AND state='succeeded'").get(worldId).n
+  assert.equal(runCount,1)
+  await consumer.tick();await consumer.tick()
+  assert.equal(db.prepare("SELECT count(*) AS n FROM background_tasks WHERE world_id=? AND state='succeeded'").get(worldId).n,runCount)
+  revoked=true
+  await assert.rejects(consumer.tick())
+  assert.equal(calls,0)
+})
+
+test('P7 foreground SQLite activity actually commits scene and proactive contact through one bound worker',async t=>{
+  const {createKanataSqliteAutonomyRuntime}=await import('../src/application/kanataSqliteAutonomyRuntime.js')
+  const {createKanataSqliteActivityConsumer}=await import('../src/application/kanataSqliteActivityConsumer.js')
+  const {db,domains,state,scope,messages}=await setup(t)
+  const {worldId,instanceId}=scope
+  state.now=Date.UTC(2026,10,16,2,0,0)
+  for(const row of db.prepare('SELECT id FROM worlds').all()){
+    const cfg=await domains.autonomy.readConfig(row.id)
+    await domains.autonomy.setActivity(row.id,cfg.world.revision,
+      {autonomyEnabled:false,proactiveEnabled:false,notificationsEnabled:false},state.now)
+  }
+  const actors=db.prepare('SELECT id FROM character_instances WHERE world_id=? ORDER BY id').all(worldId).map(r=>String(r.id))
+  const other=actors.find(id=>id!==instanceId)
+  const candidate={withDomains:async(opts,work)=>{opts.assertOwner?.();const result=await work(domains);opts.assertOwner?.();return result},
+    withRepositories:async(opts,work)=>{opts.assertOwner?.();const result=await work(messages);opts.assertOwner?.();return result},isAvailable:()=>true}
+  const cfg=await domains.autonomy.readConfig(worldId)
+  await domains.autonomy.configure(worldId,cfg.world.revision,{
+    policy:{...cfg.policy,dailyDialogueLimit:2,maxCatchUpHours:6,freedom:'standard',quietStartMinute:0,quietEndMinute:0,socialChannel:'private'},
+    instanceFlags:[{id:instanceId,autonomyEnabled:true,proactiveEnabled:true},{id:other,autonomyEnabled:true,proactiveEnabled:true}],
+    schedules:[instanceId,other].map((id,i)=>({id:'p7-foreground-sched-'+i,worldId,instanceId:id,days:[1],
+      startMinute:0,endMinute:1440,location:'图书馆',activity:'学习',resting:false,revision:1}))},state.now)
+  const config=await domains.autonomy.readConfig(worldId)
+  await domains.autonomy.setActivity(worldId,config.world.revision,{autonomyEnabled:true,proactiveEnabled:false,notificationsEnabled:false},state.now)
+  let providerCalls=0,errors=0
+  const runtime=createKanataSqliteAutonomyRuntime({candidate,auth:{sessionRevision:1},clock:()=>state.now,
+    completion:async()=>{providerCalls++;return {content:'仅本地合成台词'}},notify:async()=>{throw Error('notifications disabled')}})
+  const consumer=createKanataSqliteActivityConsumer({candidate,runtime,assertCurrent:()=>{},onError:()=>errors++})
+  t.after(()=>consumer.dispose())
+  state.now+=35*60000
+  await consumer.tick()
+  const readCount=kind=>db.prepare("SELECT count(*) AS n FROM background_tasks WHERE world_id=? AND kind=? AND state='succeeded'").get(worldId,kind).n
+  assert.equal(readCount('world'),2) // one rule window and one actual social scene
+  assert.equal(providerCalls,2)
+  const first=await domains.autonomy.readConfig(worldId)
+  // Turn off autonomous simulation without disabling proactive contact.
+  await domains.autonomy.setActivity(worldId,first.world.revision,{autonomyEnabled:false,proactiveEnabled:true,notificationsEnabled:false},state.now)
+  state.now+=7*3600000
+  await consumer.tick()
+  state.now+=125000
+  await consumer.tick()
+  assert.equal(readCount('proactive'),1)
+  assert.equal(providerCalls,3);assert.equal(errors,0)
+  assert.equal(readCount('world'),2)
+  assert.equal(db.prepare("SELECT count(*) AS n FROM messages WHERE world_id=? AND content='仅本地合成台词'").get(worldId).n,3)
+})
+
+test('P7 foreground SQLite activity release aborts an actual in-flight scene and prevents subsequent contact',async t=>{
+  const {createKanataSqliteAutonomyRuntime}=await import('../src/application/kanataSqliteAutonomyRuntime.js')
+  const {createKanataSqliteActivityConsumer}=await import('../src/application/kanataSqliteActivityConsumer.js')
+  const {db,domains,state,scope,messages}=await setup(t)
+  const {worldId,instanceId}=scope
+  state.now=Date.UTC(2026,10,16,2,0,0)
+  const candidate={withDomains:async(opts,work)=>{opts.assertOwner?.();const result=await work(domains);opts.assertOwner?.();return result},
+    withRepositories:async(opts,work)=>{opts.assertOwner?.();const result=await work(messages);opts.assertOwner?.();return result},isAvailable:()=>true}
+  for(const row of db.prepare('SELECT id FROM worlds').all()){
+    const cfg=await domains.autonomy.readConfig(row.id)
+    await domains.autonomy.setActivity(row.id,cfg.world.revision,
+      {autonomyEnabled:false,proactiveEnabled:false,notificationsEnabled:false},state.now)
+  }
+  const other=db.prepare('SELECT id FROM character_instances WHERE world_id=? AND id<>?').get(worldId,instanceId).id
+  let cfg=await domains.autonomy.readConfig(worldId)
+  await domains.autonomy.configure(worldId,cfg.world.revision,{
+    policy:{...cfg.policy,dailyDialogueLimit:2,maxCatchUpHours:6,freedom:'standard',quietStartMinute:0,quietEndMinute:0,socialChannel:'private'},
+    instanceFlags:[{id:instanceId,autonomyEnabled:true,proactiveEnabled:true},{id:other,autonomyEnabled:true,proactiveEnabled:true}],
+    schedules:[instanceId,other].map((id,i)=>({id:'p7-release-sched-'+i,worldId,instanceId:id,days:[1],
+      startMinute:0,endMinute:1440,location:'图书馆',activity:'学习',resting:false,revision:1}))},state.now)
+  cfg=await domains.autonomy.readConfig(worldId)
+  await domains.autonomy.setActivity(worldId,cfg.world.revision,{autonomyEnabled:true,proactiveEnabled:true,notificationsEnabled:false},state.now)
+  let arrived,finish,signal,calls=0
+  const began=new Promise(resolve=>{arrived=resolve})
+  const runtime=createKanataSqliteAutonomyRuntime({candidate,auth:{sessionRevision:1},clock:()=>state.now,
+    completion:async input=>{calls++;signal=input.signal;arrived();return new Promise(resolve=>{finish=resolve})}})
+  const consumer=createKanataSqliteActivityConsumer({candidate,runtime,assertCurrent:()=>{}})
+  t.after(()=>consumer.dispose())
+  state.now+=35*60000
+  const pending=consumer.tick()
+  await Promise.race([began,new Promise((_,reject)=>setTimeout(()=>reject(Error('scene provider not reached')),1000))])
+  consumer.dispose()
+  assert(signal.aborted)
+  finish({content:'失效会话迟到结果'})
+  await assert.rejects(pending,/SESSION_RELEASED|ABORTED/)
+  assert.equal(calls,1)
+  assert.equal(db.prepare("SELECT count(*) AS n FROM messages WHERE content='失效会话迟到结果'").get().n,0)
+  assert.equal(db.prepare("SELECT count(*) AS n FROM background_tasks WHERE world_id=? AND kind='proactive'").get(worldId).n,0)
+  await consumer.tick();assert.equal(calls,1)
+})

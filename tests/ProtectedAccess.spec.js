@@ -194,4 +194,31 @@ describe('历史旧聊天兼容回归：受保护会话与独立加载（非Kana
     delete snapshot.settings.requireAppUnlock
     expect(normalizeFullBackupSnapshot({ ...snapshot, version: 11 }).settings.requireAppUnlock).toBe(true)
   })
+
+  it('ready-only queued operation cannot prompt or reopen after authentication expires',async()=>{
+  expect(await access.ensureModule('chat')).toBe(true)
+  let finish,entered
+  const started=new Promise(resolve=>{entered=resolve})
+  const first=access.runOperation(['chat'],async()=>{entered();return new Promise(resolve=>{finish=resolve})})
+  await started
+  const work=vi.fn(async()=>true)
+  const promptCount=mocks.prompt.mock.calls.length,loadCount=mocks.chatLoad.mock.calls.length
+  const queued=access.runOperation(['chat'],work,{requireReady:true})
+  auth.expireSession({lockApp:false})
+  finish(true)
+  await first
+  expect(await queued).toBe(false)
+  expect(work).not.toHaveBeenCalled()
+  expect(mocks.prompt).toHaveBeenCalledTimes(promptCount)
+  expect(mocks.chatLoad).toHaveBeenCalledTimes(loadCount)
+})
+
+  it('ready-only operation does not load a module just because the account is authenticated',async()=>{
+  const loadCount=mocks.chatLoad.mock.calls.length
+  const work=vi.fn(async()=>true)
+  expect(await access.runOperation(['chat'],work,{requireReady:true})).toBe(false)
+  expect(work).not.toHaveBeenCalled()
+  expect(mocks.chatLoad).toHaveBeenCalledTimes(loadCount)
+})
+
 })

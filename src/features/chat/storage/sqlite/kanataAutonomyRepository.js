@@ -158,7 +158,11 @@ const lifeSourcePageSql = (table, ownerCol) => `SELECT grant_id,grant_revision,m
 const memoryLifeSourcesSql = lifeSourcePageSql('memory_life_sources', 'memory_id')
 const messageLifeSourcesSql = lifeSourcePageSql('message_life_sources', 'message_id')
 const eventLifeSourcesSql = lifeSourcePageSql('event_life_sources', 'event_id')
-export const autonomyQueries = [findTask, taskSourceMember, worldActors, worldSchedules, scheduleDays, policy.get, grantsByWorld, activityTimingWorld, busyActor, activityWorldControl, activityActorControl, grantsForActor, enabledCount, enabledActors, actorLocation, activeSchedule,
+const activeWorldsSql = `SELECT w.id FROM worlds w JOIN world_identities i
+  ON i.world_id=w.id AND i.id=w.identity_id JOIN dataset_metadata d
+  ON d.singleton=1 AND d.user_id=i.user_id WHERE w.id>? AND coalesce(w.archived,0)=0
+  AND (w.autonomy_enabled=1 OR w.proactive_enabled=1) ORDER BY w.id LIMIT 3`
+export const autonomyQueries = [activeWorldsSql, findTask, taskSourceMember, worldActors, worldSchedules, scheduleDays, policy.get, grantsByWorld, activityTimingWorld, busyActor, activityWorldControl, activityActorControl, grantsForActor, enabledCount, enabledActors, actorLocation, activeSchedule,
   actorFlagsSql, schedulesSql, actorPrivateChatSql, actorNameSql, contactExistsToday, pendingContactSql, contactRecentMsg, contactCandidateSql, maxNotificationIdSql, taskMetaSql,
   latestWindowSql, socialUsedDateSql, socialForWindowSql, socialUserMsgSql, findSocialGroupSql, findSocialCharChatSql, convTypeSql, convCharMembersSql,
   memoryLifeSourcesSql, messageLifeSourcesSql, eventLifeSourcesSql]
@@ -402,6 +406,17 @@ async function requireTaskSourceMembers(tx, worldId, id, refs) {
 export function createKanataAutonomyRepository(operation, tools) {
   return {
     ...createTaskRead(operation),
+    /** @param {string} [afterId] */
+    activeWorldsPage: (afterId='') => operation.transaction(async tx => {
+      if(afterId)validateId(afterId,'activityWorldCursor')
+      const rows=await tx.query(activeWorldsSql,[afterId])
+      need(rows.length<=3,'KANATA_ACTIVITY_PAGE_INVALID')
+      const entries=rows.slice(0,2).map(row=>{
+        validateId(row.id,'activityWorldId')
+        return {id: String(row.id)}
+      })
+      return {entries,cursor:rows.length===3?entries[1].id:null}
+    }),
     /** @param {string} worldId @param {number} now */
     plan: (worldId, now) => operation.transaction(tx => readWindowPlan(tx, worldId, now)),
     /** @param {Plan} plan @param {number} now */
