@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {readKanataMigrationSourceChunks,SIGNED_MIGRATION_SOURCE_BYTES} from '../src/features/chat/storage/sqlite/kanataAppLegacyMigrationDriver.js'
+import {readKanataMigrationSourceChunks,SIGNED_MIGRATION_SOURCE_BYTES,PRODUCT_MIGRATION_PRIMARY_BYTES} from '../src/features/chat/storage/sqlite/kanataAppLegacyMigrationDriver.js'
 import {sha256Text} from '../src/shared/crypto/sha256Text.js'
 
 const ticket='00000000-0000-4000-8000-000000000001',fingerprint='a'.repeat(64)
@@ -66,4 +66,33 @@ test('noncanonical padding and invalid UTF-8 are refused before a successful fin
     assert.throws(()=>readKanataMigrationSourceChunks(call,'header-open'),/P7_MIGRATION_SOURCE_FRAME/)
     assert.equal(base.cancelled,true);assert.equal(base.finished,false)
   }
+})
+
+test('product-primary exact profile carries a 100k descriptor-scale header while signed and archive bounds remain unchanged',()=>{
+  // Realistic metadata envelope only: this is a transport check, not a
+  // claim that 100k records were imported into Android SQLite.
+  const descriptors=Array.from({length:2000},(_,page)=>({
+    key:page.toString(16).padStart(64,'0'),worldId:'world',conversationId:'conversation',version:1,bytes:4096,index:'a'.repeat(1024),
+    messages:Array.from({length:50},(_,i)=>({id:String(page*50+i).padStart(36,'0'),revision:1,createdAt:1798000000000})),
+  }))
+  const json=JSON.stringify({messageArchives:descriptors})
+  assert.ok(Buffer.byteLength(json)>10*1024*1024)
+  assert.ok(Buffer.byteLength(json)<PRODUCT_MIGRATION_PRIMARY_BYTES)
+  const signed=port(json)
+  assert.throws(()=>readKanataMigrationSourceChunks(signed.call,'header-open'),/P7_MIGRATION_SOURCE_FRAME/)
+  assert.equal(signed.cancelled,true)
+  const product=port(json)
+  const call=(op,fields={})=>op==='header-open'
+    ?{...product.call(op,fields),primaryProfile:'product-primary-v1',archiveCount:2000}
+    :product.call(op,fields)
+  const result=readKanataMigrationSourceChunks(call,'header-open')
+  assert.equal(result.json,json)
+  assert.equal(result.archiveCount,2000)
+  assert.equal(product.finished,true)
+  const archive=port('a')
+  const fake=(op,fields={})=>op==='archive-open'
+    ?{ticket,bytes:SIGNED_MIGRATION_SOURCE_BYTES+1,sha256:sha256Text('a'),primaryFingerprint:fingerprint,key:fingerprint,primaryProfile:'product-primary-v1'}
+    :archive.call(op,fields)
+  assert.throws(()=>readKanataMigrationSourceChunks(fake,'archive-open',{key:fingerprint}),/P7_MIGRATION_SOURCE_FRAME/)
+  assert.equal(archive.cancelled,true)
 })

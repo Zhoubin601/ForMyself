@@ -128,7 +128,9 @@ final class KanataP7OrdinaryLegacyMigrationHost implements AutoCloseable,Applica
         guard.run();
         // Same bounded signed disposable source lane as the existing 105-row
         // evidence; larger real migration workloads require independent calibration.
-        var sourceReader=new KanataP7LegacyMigrationSource(context,guard,KanataP7LegacyMigrationSnapshot.SIGNED_MAX_ENCRYPTED_BYTES);
+        var sourceReader=product?new KanataP7LegacyMigrationSource(context,guard,
+                KanataP7LegacyMigrationSnapshot.SIGNED_MAX_ENCRYPTED_BYTES,KanataP7LegacyMigrationSnapshot.PRODUCT_MAX_PRIMARY_ENCRYPTED_BYTES):
+                new KanataP7LegacyMigrationSource(context,guard,KanataP7LegacyMigrationSnapshot.SIGNED_MAX_ENCRYPTED_BYTES);
         source=product?KanataP7LegacyMigrationSnapshot.open(sourceReader,password,KanataP7LegacyMigrationSnapshot.PRODUCT_MAX_ARCHIVES,KanataP7LegacyMigrationSnapshot.PRODUCT_MAX_MESSAGES):
                 KanataP7LegacyMigrationSnapshot.open(sourceReader,password,KanataP7LegacyMigrationSnapshot.SIGNED_MAX_ARCHIVES,KanataP7LegacyMigrationSnapshot.SIGNED_MAX_MESSAGES);
         if(!publish&&!activate){

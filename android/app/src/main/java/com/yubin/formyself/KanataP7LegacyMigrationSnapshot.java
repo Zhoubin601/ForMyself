@@ -26,8 +26,11 @@ final class KanataP7LegacyMigrationSnapshot {
     static final int SIGNED_MAX_ARCHIVES=10;
     static final int SIGNED_MAX_MESSAGES=200;
     static final int SIGNED_MAX_ENCRYPTED_BYTES=2*1024*1024;
-    // Internal actual product migration inventory target. Per-file bound
-    // remains the existing authenticated 2 MiB framed transfer limit.
+    // Actual product archive metadata can exceed 2 MiB before encryption.
+    // Only the primary file gets a separate bounded profile; archive files,
+    // signed rehearsals and individual writes keep their existing limits.
+    static final int PRODUCT_MAX_PRIMARY_ENCRYPTED_BYTES=32*1024*1024;
+    static final int PRODUCT_MAX_PRIMARY_PLAINTEXT_BYTES=24*1024*1024;
     static final int PRODUCT_MAX_ARCHIVES=2500;
     static final int PRODUCT_MAX_MESSAGES=100_000;
 

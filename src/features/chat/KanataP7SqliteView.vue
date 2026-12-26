@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import KanataP7SendForm from './KanataP7SendForm.vue'
+import KanataP7ProductDirectory from './KanataP7ProductDirectory.vue'
 
 const props = defineProps({
   store: { type: Object, required: true },
@@ -14,6 +15,7 @@ const messages = shallowRef([])
 const recentHasMore=ref(false)
 const cursor = ref(null)
 const busy = ref(false)
+const directoryBusy=ref(false)
 const presetAvailable=ref(false),presetConfirm=ref(false)
 const message = ref('')
 const summaryOpen=ref(false),summaryBusy=ref(false),summaryActors=shallowRef([]),summaryActor=ref(''),summaryCursor=ref(null)
@@ -26,10 +28,10 @@ let conversationSelection = 0
 let writeRuntime = null
 const scopeKey = computed(() => selected.value && selectedConversation.value ? JSON.stringify([selected.value, selectedConversation.value]) : '')
 const canSend = computed(() => Boolean(scopeKey.value && props.store.isDataLoaded && props.isVisible
-  && !summaryBusy.value && !props.store.pendingSource && !props.store.hintBlocked && typeof props.store.bindings?.chat?.send === 'function'))
+  && !directoryBusy.value && !summaryBusy.value && !props.store.pendingSource && !props.store.hintBlocked && typeof props.store.bindings?.chat?.send === 'function'))
 
 const canSummary=computed(()=>Boolean(scopeKey.value&&props.store.isDataLoaded&&props.isVisible
-  &&typeof props.store.bindings?.organizeSummary==='function'&&typeof props.store.bindings?.readSummaryMembers==='function'&&typeof props.store.bindings?.readSummaryOutcome==='function'))
+  &&!directoryBusy.value&&typeof props.store.bindings?.organizeSummary==='function'&&typeof props.store.bindings?.readSummaryMembers==='function'&&typeof props.store.bindings?.readSummaryOutcome==='function'))
 function resetSummary(){
   summaryController?.abort();summaryController=null;summarySelection++
   summaryOpen.value=false;summaryBusy.value=false;summaryActors.value=[];summaryActor.value='';summaryCursor.value=null
@@ -104,6 +106,7 @@ function clear() {
   message.value = ''
   presetAvailable.value=false;presetConfirm.value=false
   busy.value = false
+  directoryBusy.value=false
 }
 
 async function readWorlds(more = false) {
@@ -142,6 +145,16 @@ async function initializePreset(){
   }catch{if(current())message.value='默认世界创建结果未确认，请先核对，不要重复创建。';return}
   finally{if(current())busy.value=false}
   if(current())await readWorlds()
+}
+
+async function directoryChanged(receipt){
+  if(!props.store.isDataLoaded||!props.store.bindings||!props.isVisible)return
+  const worldId=receipt?.worldId,conversationId=receipt?.conversationId
+  await readWorlds()
+  if(worldId&&props.store.isDataLoaded&&props.isVisible){
+    await selectWorld(worldId)
+    if(conversationId&&props.store.isDataLoaded&&selected.value===worldId)await selectConversation(conversationId)
+  }
 }
 
 async function selectWorld(id) {
@@ -247,22 +260,25 @@ onBeforeUnmount(clear)
       <p v-if="message" role="alert">{{ message }}</p>
       <button v-if="message" type="button" @click="readWorlds()">重试读取世界</button>
       <p v-else-if="!busy && !worlds.length" role="status">新库中暂无世界。</p>
-      <div v-if="presetAvailable && !worlds.length && !busy">
+      <div v-if="presetAvailable && !worlds.length && !busy && !directoryBusy">
         <button v-if="!presetConfirm" type="button" data-test="p7-product-preset-request" @click="presetConfirm=true">初始化默认世界</button>
         <template v-else>
           <button type="button" data-test="p7-product-preset-confirm" @click="initializePreset">确认创建默认世界</button>
           <button type="button" @click="presetConfirm=false">取消</button>
         </template>
       </div>
+      <KanataP7ProductDirectory v-if="store.bindings?.directory" :store="store" :world-id="selected" :conversation-id="selectedConversation"
+        :disabled="busy || summaryBusy || store.sendInProgress || !!store.pendingSource || store.hintBlocked"
+        @busy="directoryBusy=$event" @changed="directoryChanged" />
       <ul>
         <li v-for="world in worlds" :key="world.id">
-          <button type="button" data-test="p7-shared-world" :data-world-id="world.id" :aria-pressed="selected === world.id" @click="selectWorld(world.id)">{{ world.title }}</button>
+          <button type="button" data-test="p7-shared-world" :data-world-id="world.id" :aria-pressed="selected === world.id" :disabled="directoryBusy" @click="selectWorld(world.id)">{{ world.title }}</button>
         </li>
       </ul>
       <button v-if="cursor !== null" type="button" :disabled="busy" @click="readWorlds(true)">加载更多世界</button>
       <ul v-if="selected" aria-label="会话列表（首批）">
         <li v-for="conversation in conversations" :key="conversation.id">
-          <button type="button" data-test="p7-shared-conversation" :data-conversation-id="conversation.id" :aria-pressed="selectedConversation === conversation.id" @click="selectConversation(conversation.id)">{{ conversation.title }}</button>
+          <button type="button" data-test="p7-shared-conversation" :data-conversation-id="conversation.id" :aria-pressed="selectedConversation === conversation.id" :disabled="directoryBusy" @click="selectConversation(conversation.id)">{{ conversation.title }}</button>
         </li>
       </ul>
       <ol v-if="selectedConversation" aria-label="最近消息">

@@ -99,6 +99,19 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
     if(productPreset===true){
       base.inspectDefaultPreset=guard=>request({type:'inspectDefaultPreset'},guard)
       base.initializeDefaultPreset=guard=>request({type:'initializeDefaultPreset'},guard)
+      // Native catalog-backed directory mutations. The caller gets validated
+      // bounded receipts; creation never retries an ambiguous response.
+      base.directory=Object.freeze({
+        createWorld:(title,guard)=>request({type:'createWorld',title},guard),
+        inspectWorld:(worldId,guard)=>request({type:'inspectWorldTitle',worldId},guard),
+        inspectConversation:(worldId,conversationId,guard)=>request({type:'inspectConversationTitle',worldId,conversationId},guard),
+        renameWorld:(worldId,title,expectedRevision,guard)=>request({type:'renameWorld',worldId,title,expectedRevision},guard),
+        renameConversation:(worldId,conversationId,title,expectedRevision,guard)=>request({type:'renameConversation',worldId,conversationId,title,expectedRevision},guard),
+        listCards:(cursor,guard)=>request({type:'listCards',...pageCursor(cursor)},guard),
+        listActors:(worldId,cursor,guard)=>request({type:'listActors',worldId,...pageCursor(cursor)},guard),
+        attachCard:(worldId,cardId,versionId,guard)=>request({type:'attachCard',worldId,cardId,versionId},guard),
+        createGroup:(worldId,title,actorIds,guard)=>request({type:'createGroup',worldId,title,actorIds},guard),
+      })
     }
     if(sourceWriteCandidate===true){
       let active=null,operation=null

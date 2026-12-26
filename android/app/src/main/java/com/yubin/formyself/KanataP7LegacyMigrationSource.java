@@ -22,15 +22,24 @@ final class KanataP7LegacyMigrationSource {
     private final Context context;
     private final Runnable current;
     private final File files;
-    private final int limit;
+    private final int archiveLimit,primaryLimit;
 
     KanataP7LegacyMigrationSource(Context context, Runnable assertCurrent, int maxEncryptedBytes)
             throws IOException {
+        this(context,assertCurrent,maxEncryptedBytes,maxEncryptedBytes);
+    }
+
+    KanataP7LegacyMigrationSource(Context context,Runnable assertCurrent,int maxArchiveBytes,int maxPrimaryBytes)
+            throws IOException {
         if (context == null || context.isDeviceProtectedStorage() || assertCurrent == null
-                || maxEncryptedBytes < 44 || Looper.myLooper() == Looper.getMainLooper()) throw refused();
+                || maxArchiveBytes < 44 || maxPrimaryBytes < maxArchiveBytes
+                || (maxPrimaryBytes>maxArchiveBytes&&(!KanataP7NativeChatPlugin.productBuild(context)
+                    ||maxArchiveBytes!=KanataP7LegacyMigrationSnapshot.SIGNED_MAX_ENCRYPTED_BYTES
+                    ||maxPrimaryBytes!=KanataP7LegacyMigrationSnapshot.PRODUCT_MAX_PRIMARY_ENCRYPTED_BYTES))
+                || Looper.myLooper() == Looper.getMainLooper()) throw refused();
         this.context = context;
         current = assertCurrent;
-        limit = maxEncryptedBytes;
+        archiveLimit = maxArchiveBytes;primaryLimit = maxPrimaryBytes;
         files = context.getFilesDir().getCanonicalFile();
         checkFence();
     }
@@ -60,7 +69,7 @@ final class KanataP7LegacyMigrationSource {
 
     /** Key/length must come from a validated, pinned primary header, not page arguments. */
     Pin pinArchive(String key, long encryptedBytes) throws IOException {
-        if (key == null || !key.matches("[a-f0-9]{64}") || encryptedBytes < 44 || encryptedBytes > limit) throw refused();
+        if (key == null || !key.matches("[a-f0-9]{64}") || encryptedBytes < 44 || encryptedBytes > archiveLimit) throw refused();
         return pin("kanata-pages-v1/" + key + ".enc", key, encryptedBytes);
     }
 
@@ -74,7 +83,7 @@ final class KanataP7LegacyMigrationSource {
             StructStat named = regular(expected);
             if (!same(pin.identity, named)) throw refused();
             raw = readStable(expected, named);
-            plaintext = KanataP7LegacyCiphertext.decryptPinned(raw, pin.digest, limit, nativePassword, () -> {
+            plaintext = KanataP7LegacyCiphertext.decryptPinned(raw, pin.digest, bound(expected), nativePassword, () -> {
                 try {
                     checkFence();
                     if (!same(pin.identity, regular(expected))) throw refused();
@@ -130,7 +139,7 @@ final class KanataP7LegacyMigrationSource {
         byte[] raw = null;
         boolean returned = false;
         try {
-            if (pin.st_size < 44 || pin.st_size > limit || pin.st_size > Integer.MAX_VALUE) throw refused();
+            if (pin.st_size < 44 || pin.st_size > bound(file) || pin.st_size > Integer.MAX_VALUE) throw refused();
             fd = Os.open(file.getPath(), OsConstants.O_RDONLY | OsConstants.O_NOFOLLOW | OsConstants.O_NONBLOCK, 0);
             {
                 if (!same(pin, Os.fstat(fd))) throw refused();
@@ -153,6 +162,10 @@ final class KanataP7LegacyMigrationSource {
             if (fd != null) try { Os.close(fd); } catch (Exception ignored) {}
             if (!returned && raw != null) Arrays.fill(raw, (byte) 0);
         }
+    }
+
+    private int bound(File file)throws IOException{
+        return "kanata-v1.enc".equals(relativeName(file))?primaryLimit:archiveLimit;
     }
 
     private String relativeName(File file) throws IOException {

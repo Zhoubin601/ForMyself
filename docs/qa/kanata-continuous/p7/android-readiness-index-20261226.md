@@ -74,3 +74,6 @@
 
 ### App-owned 正式改密持久化事务（12-26）
 [应用自身原生 Settings 改密/回退/继续入口](android-app-owned-rotation-20261226.md)：Node58/58、Vue89/89、native165/165，实际 product app/test 实编。真实 Android 改密及独立冷读回尚待 CI；便携备份恢复及其他正式产品场景仍待接入，P7 不签核。
+
+### App-owned SQLite 目录和大规模迁移主文件（12-26）
+[正式目录操作及 100k 头部边界修复](android-app-owned-directory-and-primary-20261226.md)：Node16/16、Vue12/12、native165/165、product 双 APK 实编。产品 header 单独限额、旧签名/档案页限额保持；十万条实际 Android 迁移与目录冷读 CI 仍待验证。

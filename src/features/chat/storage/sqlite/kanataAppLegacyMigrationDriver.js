@@ -19,6 +19,7 @@ const failure=code=>Object.assign(Error(code),{code})
 // profile. Chunk framing avoids escaping a valid bounded header into an
 // oversized single JavascriptInterface JSON string and does not weaken Auth.
 export const SIGNED_MIGRATION_SOURCE_BYTES=2*1024*1024
+export const PRODUCT_MIGRATION_PRIMARY_BYTES=24*1024*1024
 const SOURCE_CHUNK_BYTES=64*1024
 const uuid=value=>typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
 const hex=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)
@@ -58,8 +59,13 @@ function readFrame(call,receipt,bound,validate){
 export function readKanataMigrationSourceChunks(call,op,fields={}){
   if(op!=='header-open'&&op!=='archive-open')throw failure('P7_MIGRATION_SOURCE_FRAME_INVALID')
   const receipt=call(op,fields),header=op==='header-open'
-  const json=readFrame(call,receipt,SIGNED_MIGRATION_SOURCE_BYTES,r=>
-    exact(r,header?'archiveCount,bytes,dataset,primaryFingerprint,sha256,ticket,version':'bytes,key,primaryFingerprint,sha256,ticket')
+  // Only native product primary receipts carry this profile. Native already
+  // pins and authenticates the source under its product authority. An archive
+  // or ordinary signed receipt never receives a larger frame allowance.
+  const product=header&&receipt?.primaryProfile==='product-primary-v1'
+  const json=readFrame(call,receipt,product?PRODUCT_MIGRATION_PRIMARY_BYTES:SIGNED_MIGRATION_SOURCE_BYTES,r=>
+    exact(r,header?(product?'archiveCount,bytes,dataset,primaryFingerprint,primaryProfile,sha256,ticket,version':
+      'archiveCount,bytes,dataset,primaryFingerprint,sha256,ticket,version'):'bytes,key,primaryFingerprint,sha256,ticket')
       &&hex(r.primaryFingerprint)&&(header||(hex(r.key)&&r.key===fields.key)))
   return header?{primaryFingerprint:receipt.primaryFingerprint,dataset:receipt.dataset,version:receipt.version,archiveCount:receipt.archiveCount,json}
     :{primaryFingerprint:receipt.primaryFingerprint,key:receipt.key,json}

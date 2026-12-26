@@ -289,8 +289,11 @@ public final class KanataP7AppLegacyMigrationDriver {
                     exact(request,"op");need(sourceBytes==null);byte[] bytes=source.readHeader(password);
                     boolean transferred=false;
                     try{
-                        var response=openSource(bytes,new JSONObject().put("primaryFingerprint",source.primaryFingerprint()).put("dataset",source.dataset())
-                            .put("version",source.version()).put("archiveCount",source.archiveKeys().size()));
+                        var metadata=new JSONObject().put("primaryFingerprint",source.primaryFingerprint()).put("dataset",source.dataset())
+                            .put("version",source.version()).put("archiveCount",source.archiveKeys().size());
+                        boolean product=KanataP7NativeChatPlugin.productBuild(host);
+                        if(product)metadata.put("primaryProfile","product-primary-v1");
+                        var response=openFrame(bytes,metadata,product?KanataP7LegacyMigrationSnapshot.PRODUCT_MAX_PRIMARY_PLAINTEXT_BYTES:MAX);
                         transferred=true;return ok(response);
                     }finally{if(!transferred)Arrays.fill(bytes,(byte)0);}
                 }

@@ -2899,8 +2899,10 @@ public final class KanataDurableTxControl {
             }
         }
         static boolean supported(KanataP7NativeChatCommand.Request request){
-            return request!=null&&(KanataP7NativeChatCommand.isPreparedSourceSend(request)||Set.of(
+            return request!=null&&(KanataP7NativeChatCommand.isPreparedSourceSend(request)
+                    ||KanataP7NativeChatCommand.isDirectoryInspect(request)||KanataP7NativeChatCommand.isDirectoryMutation(request)||Set.of(
                     KanataP7NativeChatCommand.Kind.LIST_WORLDS,KanataP7NativeChatCommand.Kind.LIST_CONVERSATIONS,
+                    KanataP7NativeChatCommand.Kind.LIST_CARDS,KanataP7NativeChatCommand.Kind.LIST_ACTORS,
                     KanataP7NativeChatCommand.Kind.READ_CONVERSATION,KanataP7NativeChatCommand.Kind.INSPECT_CONVERSATION_KIND,
                     KanataP7NativeChatCommand.Kind.INSPECT_DEFAULT_PRESET,KanataP7NativeChatCommand.Kind.INITIALIZE_DEFAULT_PRESET).contains(request.kind()));
         }
@@ -2913,6 +2915,12 @@ public final class KanataDurableTxControl {
         }
         Object readCommand(KanataP7NativeChatCommand.Request request)throws Exception{
             if(!supported(request)||KanataP7NativeChatCommand.isPreparedSourceSend(request))throw refused();
+            if(KanataP7NativeChatCommand.isDirectoryMutation(request)){
+                if(privatePlan!=null)throw refused();
+                return operate(null,(db,catalog,guard)->KanataP7NativeDirectorySqlTransaction.execute(db,catalog,guard,request),()->true);
+            }
+            if(KanataP7NativeChatCommand.isDirectoryInspect(request))return backup((db,guard)->
+                    KanataP7NativeDirectorySqlTransaction.execute(db,productCatalog(),guard,request));
             if(request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_DEFAULT_PRESET)return backup((db,guard)->{
                 boolean eligible=productFreshPresetEligible()&&KanataP7DefaultPresetRehearsal.available(context,context,db,pin.registration.datasetIdentity,guard);
                 return java.util.Map.of("state","OK","data",java.util.Map.of("available",eligible));

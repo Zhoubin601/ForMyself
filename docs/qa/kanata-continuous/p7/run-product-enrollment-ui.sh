@@ -66,3 +66,19 @@ adb shell am instrument -w -r -e class "$rotation" -e p7DisposableProductEmulato
 grep -q 'OK (1 test)' "$out/rotation-cold.txt"
 grep -q 'productRotationCold=true' "$out/rotation-cold.txt"
 grep -q 'productRotationAuthVaultSqliteVerified=true' "$out/rotation-cold.txt"
+
+# Actual product directory UI on the same authenticated, migrated and rotated DB.
+adb shell am force-stop "$app"
+directory="$app.KanataP7ProductEnrollmentUiTest#productDirectoryAfterRotation"
+adb shell am instrument -w -r -e class "$directory" -e p7DisposableProductEmulator true "$runner" | tee "$out/directory.txt"
+grep -q 'OK (1 test)' "$out/directory.txt"
+grep -q 'productDirectoryExactRename=true' "$out/directory.txt"
+dpid=$(sed -n 's/^INSTRUMENTATION_STATUS: productDirectoryPid=//p' "$out/directory.txt" | tr -d '\r' | tail -1)
+dworld=$(sed -n 's/^INSTRUMENTATION_STATUS: productDirectoryWorld=//p' "$out/directory.txt" | tr -d '\r' | tail -1)
+[[ "$dpid" =~ ^[0-9]+$ && "$dworld" =~ ^[0-9a-f-]{36}$ ]]
+adb shell am force-stop "$app"
+adb shell am instrument -w -r -e class "$directory" -e p7DisposableProductEmulator true -e p7ProductCold true \
+  -e p7ProductPriorPid "$dpid" -e p7ProductWorld "$dworld" "$runner" | tee "$out/directory-cold.txt"
+grep -q 'OK (1 test)' "$out/directory-cold.txt"
+grep -q 'productDirectoryCold=true' "$out/directory-cold.txt"
+grep -q 'productDirectoryExactRename=true' "$out/directory-cold.txt"

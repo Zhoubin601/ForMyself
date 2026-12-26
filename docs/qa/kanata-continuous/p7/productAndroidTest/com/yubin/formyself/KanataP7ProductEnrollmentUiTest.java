@@ -254,4 +254,38 @@ public class KanataP7ProductEnrollmentUiTest {
         report.putString("productRotationCold",String.valueOf(cold));report.putString("productRotationAuthVaultSqliteVerified","true");instr.sendStatus(0,report);
     }
 
+    @Test public void productDirectoryAfterRotation()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();var c=instr.getTargetContext();
+        assertTrue("true".equals(args.getString("p7DisposableProductEmulator")));
+        assertTrue(KanataP7NativeChatPlugin.productBuild(c));assertEquals(34,android.os.Build.VERSION.SDK_INT);
+        assertTrue(android.os.Build.PRODUCT.startsWith("sdk_gphone"));
+        boolean cold="true".equals(args.getString("p7ProductCold"));
+        if(cold)assertNotEquals(Integer.parseInt(args.getString("p7ProductPriorPid")),Process.myPid());
+        String initial="P7 产品目录合成世界",renamed="P7 产品目录改名后";
+        String match="Array.from(document.querySelectorAll('[data-test=p7-shared-world]')).filter(e=>e.innerText.trim()==="+JSONObject.quote(renamed)+")";
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            clickUi(ui,"p7-shared-native-unlock");password("字🙂-product-rotated-only");
+            waitDom(ui,ctl("kanata-p7-sqlite-view"));
+            if(!cold){
+                clickUi(ui,"p7-product-world-create");
+                String field=ctl("p7-product-directory-title");waitDom(ui,field+"&&!"+field+".disabled");
+                eval(ui,"(()=>{const e="+field+";e.value="+JSONObject.quote(initial)+";e.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                clickUi(ui,"p7-product-directory-save");
+                String created="Array.from(document.querySelectorAll('[data-test=p7-shared-world]')).filter(e=>e.innerText.trim()==="+JSONObject.quote(initial)+")";
+                waitDom(ui,created+".length===1");eval(ui,created+"[0].click()");
+                clickUi(ui,"p7-product-world-rename");waitDom(ui,field+"&&"+field+".value==="+JSONObject.quote(initial));
+                eval(ui,"(()=>{const e="+field+";e.value="+JSONObject.quote(renamed)+";e.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                clickUi(ui,"p7-product-directory-save");
+            }
+            waitDom(ui,match+".length===1");
+            String world=(String)new org.json.JSONTokener(eval(ui,match+"[0].dataset.worldId")).nextValue();
+            assertNotNull(world);
+            if(cold)assertEquals(args.getString("p7ProductWorld"),world);
+            else eval(ui,match+"[0].click()");
+            var report=new android.os.Bundle();report.putString("productDirectoryPid",String.valueOf(Process.myPid()));
+            report.putString("productDirectoryWorld",world);report.putString("productDirectoryCold",String.valueOf(cold));
+            report.putString("productDirectoryExactRename","true");instr.sendStatus(0,report);
+        }
+    }
+
 }
