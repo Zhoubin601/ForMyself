@@ -154,6 +154,26 @@ final class KanataP7NativeTurnWrite {
                 "conversationId", checked.conversationId(), "messageId", receipt.sourceId()));
     }
 
+    /** Native read-only reservation; the renderer cannot nominate the ID,
+     * sender, revision or clock. All writes still use save() in a transaction. */
+    static Turn prepareFreshImmediate(Transaction tx,Guard guard,String world,String conversation,String text)throws Exception{
+        require(!blankOrTooLong(text,4000));
+        var turn=freshTurn(tx,guard,world,conversation,text,null);
+        validate(turn);
+        return turn;
+    }
+
+    /** Positive evidence only, never treat missing/deleted as proof of rollback. */
+    static boolean inspectPreparedSource(Transaction tx,Guard guard,String world,String conversation,String source)throws Exception{
+        require(id(world)&&id(conversation)&&id(source));guard.check();
+        // Verify the same live world and conversation before inspecting a row.
+        var owner=context(tx,guard,world,conversation);
+        // STATE is fixed composite-scope SQL; it returns id/revision/status/sender only.
+        var row=tx.one(Statement.STATE,world,conversation,source);
+        boolean present=live(row)&&equal(row,"id",source)&&equal(row,"sender_id",owner.senderId())&&number(integer(row,"revision"),1);
+        guard.check();return present;
+    }
+
     static Receipt saveFreshImmediate(Transaction tx,Guard guard,String world,String conversation,String text)throws Exception{
         require(!blankOrTooLong(text,8000));
         var turn=freshTurn(tx,guard,world,conversation,text,null);

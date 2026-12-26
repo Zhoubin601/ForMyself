@@ -36,6 +36,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     private KanataDurableTxControl.FreshRestoredConversationSession freshRestoredSession;
     // Worker-confined, one-use synthetic reply ticket. The native plan/credentials
     // never cross to the page. The session itself separately binds plan identity.
+    private KanataP7NativePreparedSourceSave.Plan preparedSource;
     private KanataP7NativePrivateReply.Plan replyPlan;
     private String replyTicket;
     private long replyDeadline;
@@ -196,6 +197,10 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
             if(groupDiagnostic)android.util.Log.i("P7GroupReply","start "+request.kind().name()+" prefix="+groupPrefix.size());
             try {
                 if (live.get() && !result.isCancelled()) {
+                    if(preparedSource!=null&&!java.util.Set.of(KanataP7NativeChatCommand.Kind.COMMIT_SOURCE_SEND,
+                            KanataP7NativeChatCommand.Kind.CANCEL_SOURCE_SEND,KanataP7NativeChatCommand.Kind.INSPECT_SOURCE_SEND,
+                            KanataP7NativeChatCommand.Kind.READ_CONVERSATION).contains(request.kind()))
+                        throw new IllegalStateException("P7_PREPARED_SOURCE_PENDING");
                     if(!KanataP7NativeChatCommand.isWorldEventReview(request))eventReview=null;
                     if(!KanataP7NativeChatCommand.isCandidateEventReview(request))candidateReview=null;
                     if(!KanataP7NativeChatCommand.isMemoryReview(request))memoryReview=null;
@@ -213,7 +218,9 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                         throw new IllegalStateException("P7_DEFERRED_REPLY_REFUSED");
                     if(KanataP7NativeChatCommand.isDirectoryMutation(request)&&(replyPlan!=null||fullReply!=null))
                         throw new IllegalStateException("P7_DIRECTORY_REPLY_PENDING");
-                    if(KanataP7NativeChatCommand.isProviderUiFixture(request)){
+                    if(KanataP7NativeChatCommand.isPreparedSourceSend(request)){
+                        value=executePreparedSourceSend(request);
+                    }else if(KanataP7NativeChatCommand.isProviderUiFixture(request)){
                         value=executeProviderUiFixture(request,nativeReceipt);
                     }else if(request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_DEFAULT_PRESET
                             ||request.kind()==KanataP7NativeChatCommand.Kind.INITIALIZE_DEFAULT_PRESET){
@@ -502,6 +509,56 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     private void clearReminder(){
         reminderPlan=null;weightPlan=null;additionalPlan=null;recurringPlan=null;aggregatePlan=null;weightDispatchedAttempt=null;weightDispatchCheckedAttempt=null;reminderTicket=null;reminderDeadline=0;
         reminderPending=null;reminderLast=null;reminderAttempts=0;
+    }
+
+    private Map<String,Object> executePreparedSourceSend(KanataP7NativeChatCommand.Request request)throws Exception{
+        if(!commandMode||!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null
+                ||reminderPlan!=null||weightPlan!=null||additionalPlan!=null||recurringPlan!=null||aggregatePlan!=null)
+            throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
+        var elected=replySession();
+        String world=request.worldId(),conversation=request.conversationId();
+        if(request.kind()==KanataP7NativeChatCommand.Kind.PREPARE_SOURCE_SEND){
+            if(preparedSource!=null)throw new IllegalStateException("P7_PREPARED_SOURCE_PENDING");
+            long deadline=Math.min(commandDeadline,android.os.SystemClock.elapsedRealtime()+60_000L);
+            if(deadline<=android.os.SystemClock.elapsedRealtime())throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
+            var candidate=(KanataP7NativePreparedSourceSave.Plan)elected.backup((db,guard)->{
+                try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                    var catalog=new JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+                    return KanataP7NativePreparedSourceSave.prepare(KanataP7NativeTurnSqlTransaction.observe(db,catalog),guard,world,conversation,request.text(),deadline);
+                }
+            });
+            if(!workerCurrent()||candidate==null||android.os.SystemClock.elapsedRealtime()>=deadline)
+                throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
+            preparedSource=candidate;
+            return Map.of("state","OK","data",KanataP7NativePreparedSourceSave.receipt(candidate,true));
+        }
+        if(request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_SOURCE_SEND){
+            String source=request.text();
+            var existing=(Boolean)elected.backup((db,guard)->{
+                try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                    var catalog=new JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+                    return KanataP7NativeTurnWrite.inspectPreparedSource(KanataP7NativeTurnSqlTransaction.observe(db,catalog),guard,world,conversation,source);
+                }
+            });
+            if(!workerCurrent())throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
+            return Map.of("state","OK","data",Map.of("worldId",world,"conversationId",conversation,"messageId",source,
+                    "status",Boolean.TRUE.equals(existing)?"present":"unconfirmed"));
+        }
+        var plan=preparedSource;
+        if(plan==null||!plan.ticket().equals(request.text())||!plan.turn().world().equals(world)||!plan.turn().conversation().equals(conversation))
+            throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
+        // Consume before any real write. No automatic re-commit even if write
+        // result or renderer acknowledgment is lost. The reservation disclosed
+        // the native-generated source ID for independent exact readback.
+        preparedSource=null;
+        if(request.kind()==KanataP7NativeChatCommand.Kind.CANCEL_SOURCE_SEND)
+            return Map.of("state","OK","data",Map.of("worldId",world,"conversationId",conversation,"ticket",plan.ticket(),"status","cancelled"));
+        if(request.kind()!=KanataP7NativeChatCommand.Kind.COMMIT_SOURCE_SEND||android.os.SystemClock.elapsedRealtime()>=plan.deadline())
+            throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
+        java.util.function.BooleanSupplier current=()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<plan.deadline();
+        elected.executeScopedWriteRehearsal(testAssets,new KanataP7NativePreparedSourceSave.Write(plan,current));
+        if(!current.getAsBoolean())throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
+        return Map.of("state","OK","data",KanataP7NativePreparedSourceSave.receipt(plan,false));
     }
 
     private Map<String,Object> executeWeightInsight(KanataP7NativeChatCommand.Request request)throws Exception{
@@ -1422,7 +1479,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     private void releaseWorkerSession() {
         clearProviderUiFixture();
         eventReview=null;candidateReview=null;memoryReview=null;postReplyOrganizers.clear();
-        replyPlan = null; replyTicket = null; replyDeadline = 0;
+        preparedSource=null;replyPlan = null; replyTicket = null; replyDeadline = 0;
         fullReply=null;pendingProvider=null;lastProvider=null;replyDispatchChecked=null;replyDispatchedAttempt=null;providerAttempts=0;
         clearReminder();
         groupSelected=null;groupPrepared=null;groupPrefix.clear();

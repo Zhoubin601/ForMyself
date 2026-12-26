@@ -7,7 +7,7 @@ import org.json.JSONObject;
 /** Closed signed-rehearsal mutation protocol. Each type owns a fixed domain
  * operation; no renderer-provided SQL, callback or migration authority. The
  * session pins its authenticated worker, generation and writer fence. */
-sealed interface KanataP7NativeScopedWrite permits KanataP7NativeRoleReminder.Write,
+sealed interface KanataP7NativeScopedWrite permits KanataP7NativeRoleReminder.Write, KanataP7NativePreparedSourceSave.Write,
         KanataP7NativeWeightInsight.Write, KanataP7NativeAdditionalLifeInsight.Write,
         KanataP7NativeRecurringLifeInsight.Write, KanataP7NativeAggregateLifeInsight.Write,
         KanataP7NativeRoleControls.Write, KanataP7NativeActivitySql.Write, KanataP7NativeVirtualScheduleSql.Write, KanataP7NativeWorldPolicySql.Write, KanataP7NativeManualWindow.Write, KanataP7NativeManualWindow.FixtureSeed, KanataP7NativeEventManagement.Write, KanataP7NativeCandidateEvent.Write, KanataP7NativeSocialStage.Write, KanataP7NativeSocialStage.FixtureSeed, KanataP7NativeActualSummaryStage.Write, KanataP7NativeActualMemoryStage.Write, KanataP7NativeActualContactStage.Write, KanataP7NativeMemoryReviewStage.Write, KanataP7NativeActualContactStage.HistoricalWorldSeed, KanataP7NativeMessageRevisionRehearsal.Write,

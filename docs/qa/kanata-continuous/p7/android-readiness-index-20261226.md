@@ -41,3 +41,6 @@
 
 ### 共享产品原生只读视图（12-26）
 [现有 SQLite view 复用与 native receipt guard](android-shared-native-read-view-20261226.md)：签名演练原生认证只读候选，旧 Auth 不加载、锁定后的异步数据不展示、无写入/provider、实际构建通过；Node 51/51、Vue 39/39、native 155/155。105 条实际 Android 迁移冷重开专项新增共享 UI 精确 ID/内容读回，运行待 CI。正式产品 writer 仍待。
+
+### 原生源消息预留与失联核对（12-26）
+[精确原生 ID 及 one-use commit 协议](android-prepared-source-send-20261226.md)：native 先不写入预留 ID、一次性提交、重新认证精确 ID 核对，原有版本/fence/唯一性和 rollback 保持。48/48 Node、158/158 native、实编签名 APK；正式共享写 UI 与真实 Android 丢确认/独立冷读回待补，不算通过。
