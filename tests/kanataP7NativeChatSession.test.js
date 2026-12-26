@@ -880,3 +880,24 @@ test('native event review accepts only one scoped ticket and bounded preview/out
   lose=true;const before=calls;await assert.rejects(adapter.execute('chat',confirm),/UNCONFIRMED/);assert.equal(calls,before+1)
   await assert.rejects(adapter.execute('chat',confirm),/UNAVAILABLE/);assert.equal(calls,before+1)
 })
+
+test('candidate confirmation uses native ticket; ignores no forged rules and checks deterministic outcome',async()=>{
+  const worldId='world-1',eventId='candidate-one',ticket='00000000-0000-4000-8000-000000000001'
+  const preview={type:'previewCandidateEvent',mode:'god',worldId,eventId,revision:1}
+  const confirm={type:'confirmCandidateEvent',mode:'god',worldId,eventId,ticket}
+  const outcome={...preview,type:'inspectCandidateEventOutcome'}
+  const projection={worldId,eventId,revision:1,summary:'合成候选',visibility:'private',effectiveAt:100,kind:'move',
+    action:{instanceId:'actor-1',location:'新地点'},effects:[{targetType:'instance',targetId:'actor-1',path:'state.location',operation:'set',value:'新地点',current:'旧地点',ruleVersion:1,targetRevision:2}]}
+  let result={worldId,eventId,ticket,projection},calls=0
+  const adapter=createKanataP7NativeChatSession({async adopt(){return live()},async execute(){calls++;return ok(result)}})
+  adapter.resume();assert.equal(await adapter.adopt('chat'),true)
+  assert.deepEqual(await adapter.execute('chat',preview),result)
+  for(const invalid of [{...confirm,projection},{...preview,mode:'ordinary'},{...preview,revision:0},{...confirm,ticket:'guessed'}]){
+    const before=calls;await assert.rejects(adapter.execute('chat',invalid),/UNAVAILABLE/);assert.equal(calls,before)
+  }
+  result={worldId,eventId,ticket,projection:{...projection,action:{...projection.action,sql:'forged'}}}
+  await assert.rejects(adapter.execute('chat',preview),/UNAVAILABLE/);adapter.resume();assert.equal(await adapter.adopt('chat'),true)
+  result={worldId,eventId,ticket,revision:2,effectCount:1};assert.deepEqual(await adapter.execute('chat',confirm),result)
+  result={worldId,eventId,revision:1,status:'confirmed',currentRevision:2,currentStatus:'committed'};assert.deepEqual(await adapter.execute('chat',outcome),result)
+  result={...result,currentRevision:3};await assert.rejects(adapter.execute('chat',outcome),/UNAVAILABLE/)
+})

@@ -1859,6 +1859,99 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryEventReviewVerified","true");instr.sendStatus(0,marker);
     }
 
+    @Test public void ordinaryPresetCandidateConfirmationUiAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean cold="true".equals(args.getString("p7CandidateEventCold"));
+        String world=args.getString("p7PresetSeedWorld"),event=args.getString("p7CandidateEventId"),oldEvent=args.getString("p7CandidateOldEvent");
+        String others=args.getString("p7CandidateEventOthers"),master="Synthetic-P7-ordinary-stage-4681";
+        long originalEvents=Long.parseLong(args.getString("p7CandidateOriginalEvents"));
+        assertNotNull(world);assertNotNull(event);assertNotNull(oldEvent);assertNotNull(others);
+        var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String original=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7CandidateEventDb"),original);
+        String[] kind={null};
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] pwd=master.toCharArray();
+        try(var worker=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,pwd,se,we,()->true)){
+            assertNotNull(worker);assertEquals(Boolean.TRUE,worker.backup((db,guard)->{
+                try(var row=db.rawQuery("SELECT status,revision,kind,replaces_event_id FROM world_events WHERE world_id=? AND id=?",new Object[]{world,event})){
+                    assertTrue(row.moveToFirst());assertEquals(cold?"committed":"candidate",row.getString(0));assertEquals(cold?2:1,row.getLong(1));
+                    kind[0]=row.getString(2);assertTrue(java.util.Set.of("move","rest").contains(kind[0]));assertEquals(oldEvent,row.getString(3));assertFalse(row.moveToNext());
+                }
+                assertEquals(others,eventReviewOtherDigest(db,world,oldEvent,event));
+                guard.check();return true;
+            }));
+        }finally{java.util.Arrays.fill(pwd,'\0');}
+        int expectedEffects="move".equals(kind[0])?1:2;
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            clickControl(ui,"p7-native-chat-unlock");enterDialog(master);choose(ui,"p7-native-world",world);
+            String panel=control("p7-native-world-events-panel"),review=control("p7-native-candidate-review-panel");
+            clickControl(ui,"p7-native-world-events");waitDom(ui,panel+"&&"+panel+".dataset.mode==='ordinary'");
+            assertEquals("0",eval(ui,"document.querySelectorAll('[data-test=p7-native-candidate-review-start]').length"));
+            clickControl(ui,"p7-native-world-events-god");clickControl(ui,"p7-native-world-events-god-confirm");waitDom(ui,panel+"&&"+panel+".dataset.mode==='god'");
+            String button=reviewEventButton(event,"p7-native-candidate-review-start");
+            if(!cold){
+                waitDom(ui,button+"&&!"+button+".disabled");eval(ui,button+".click()");
+                waitDom(ui,review+"&&"+review+".querySelectorAll('li').length==="+expectedEffects);
+                clickControl(ui,"p7-native-candidate-review-cancel");waitDom(ui,"!"+review);
+                assertEquals(original,KanataDurableTxControl.sha256FileHex(file));
+                waitDom(ui,button+"&&!"+button+".disabled");eval(ui,button+".click()");
+                waitDom(ui,review+"&&"+review+".querySelectorAll('li').length==="+expectedEffects);
+                clickControl(ui,"p7-native-candidate-review-confirm-start");
+                assertEquals(original,KanataDurableTxControl.sha256FileHex(file));
+                clickControl(ui,"p7-native-candidate-review-submit");
+                String result=control("p7-native-candidate-review-result");waitDom(ui,result+"&&"+result+".dataset.status==='confirmed'&&"+panel);
+                assertEquals("false",eval(ui,"Boolean("+button+")"));assertNotEquals(original,KanataDurableTxControl.sha256FileHex(file));
+            }else{
+                assertEquals("false",eval(ui,"Boolean("+button+")"));assertEquals(original,KanataDurableTxControl.sha256FileHex(file));
+            }
+            clickControl(ui,"p7-native-chat-lock");waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+        }
+        String committed=KanataDurableTxControl.sha256FileHex(file);if(cold)assertEquals(original,committed);else assertNotEquals(original,committed);
+        KanataSqlitePlugin.closeAdmission();se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        pwd=master.toCharArray();
+        try(var worker=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,pwd,se,we,()->true)){
+            assertNotNull(worker);assertEquals(Boolean.TRUE,worker.backup((db,guard)->{
+                try(var row=db.rawQuery("SELECT status,revision,replaces_event_id FROM world_events WHERE world_id=? AND id=?",new Object[]{world,event})){
+                    assertTrue(row.moveToFirst());assertEquals("committed",row.getString(0));assertEquals(2,row.getLong(1));assertEquals(oldEvent,row.getString(2));assertFalse(row.moveToNext());
+                }
+                try(var row=db.rawQuery("SELECT count(*) FROM world_effects WHERE world_id=? AND event_id=?",new Object[]{world,event})){
+                    assertTrue(row.moveToFirst());assertEquals(expectedEffects,row.getLong(0));
+                }
+                try(var row=db.rawQuery("SELECT count(*) FROM world_events WHERE world_id=?",new Object[]{world})){
+                    assertTrue(row.moveToFirst());assertEquals(originalEvents+1,row.getLong(0));
+                }
+                assertEquals(others,eventReviewOtherDigest(db,world,oldEvent,event));
+                for(String table:java.util.List.of("messages","usage_events","life_grants")){
+                    try(var row=db.rawQuery("SELECT count(*) FROM "+table,new Object[]{})){assertTrue(row.moveToFirst());assertEquals(0,row.getLong(0));}
+                }
+                try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                    var catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+                    var request=KanataP7NativeChatCommand.parse(java.util.Map.of("type","inspectCandidateEventOutcome","mode","god","worldId",world,"eventId",event,"revision",1));
+                    var outcome=KanataP7NativeCandidateEvent.outcome(context,db,catalog,guard,request);
+                    assertEquals("confirmed",outcome.get("status"));assertEquals(2L,outcome.get("currentRevision"));
+                }
+                guard.check();return true;
+            }));
+        }finally{java.util.Arrays.fill(pwd,'\0');}
+        var after=KanataDurableTxControl.probe(context,root,null,null);assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",after.reasonCode);assertEquals(committed,KanataDurableTxControl.sha256FileHex(file));
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var marker=new android.os.Bundle();marker.putString("ordinaryCandidateEventPid",String.valueOf(Process.myPid()));marker.putString("ordinaryCandidateEventCold",String.valueOf(cold));
+        marker.putString("ordinaryCandidateEventDb",committed);marker.putString("ordinaryCandidateEventId",event);marker.putString("ordinaryCandidateEventEffects",String.valueOf(expectedEffects));
+        marker.putString("ordinaryCandidateEventOthers",others);marker.putString("ordinaryCandidateEventVerified","true");instr.sendStatus(0,marker);
+    }
+
     @Test public void ordinaryFreshCreateWorldAndCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();

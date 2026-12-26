@@ -2,20 +2,7 @@ package com.yubin.formyself;
 
 import android.content.Context;
 import android.database.Cursor;
-import android.os.SystemClock;
-import android.webkit.JavascriptInterface;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
-import android.os.Handler;
-import android.os.Looper;
-import java.util.concurrent.FutureTask;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import net.zetetic.database.sqlcipher.SQLiteDatabase;
@@ -25,8 +12,6 @@ import java.util.Map;
  * passed to a network-disabled fixed asset; preview can execute only exact
  * temporary plan statements and never write persistent events or memories. */
 final class KanataP7NativeEventManagement {
-    private static final int MAX_CHARS=2*1024*1024;
-    private static final String REFUSED="{\"ok\":false}";
     private static final long MAX=9007199254740991L;
     private static final Map<String,String> MODES=Map.ofEntries(
         Map.entry("00255b3d85419289b074cb54b9e248ef68f467cd50e659c5cbd99febf8ab46f2","query"),
@@ -134,19 +119,9 @@ final class KanataP7NativeEventManagement {
         Map.entry("e1f064445dc9053e2fc34707cef33bdbe271395e52879801a3f7b49cd4344ea3","query"),
         Map.entry("e23c637479cefd1bf2941297d10d2b8df4f1c2bd127da53a9d3daf55d96567fc","ddl"),
         Map.entry("e7f6ffce30c9cd75eb99deb470f6110f296135fc3905f2f1f4286898f839e6ec","query"));
-    private static final java.util.Set<String> DDL=java.util.Set.of("216053d7122cd3047fafeb318310c74c46b780f35d6527338e9e169f7398d797","5db8aef9fa976357e6fa24bab5edc6c702202650388c07650a105ba80d7ce23b","83403a1c31f81d97f3fb27692a1e9e98fa5e772f0057ef2252756365d93fd9a8","853b05126557006d3555b3011a409797d9c4a6700b83e3d4341c32d1b1a1ecf8","854d7ec9c07dc872d91e08cdaac89172182365e661c8f635b5928a17b9c9d08c","9f72129b256fce7044749ec791511ab374e22fa1722a1a3bcec1c701073050a3","b239c4e36832abee5d98bd2b6048d32d27b6b63e8f1cba41512e2adcdef8c9a8","bf8d7a6b08b5a24847c1d33137beff6baf69f47af508f1626fb9b3496e3695c8","c82394fbdc64494005b0fab66847aaf509232adf1d1884878507c369d9de886b","df2fd0c123ebdbba456390ec8f6c306bafd3cc150393d3e25227bd80282439bc","e23c637479cefd1bf2941297d10d2b8df4f1c2bd127da53a9d3daf55d96567fc");
-    private static final java.util.Set<String> IDS=MODES.keySet();
-    private record Call(String json,CompletableFuture<String> answer){}
     private KanataP7NativeEventManagement(){}
     private static IllegalStateException refused(){return new IllegalStateException("P7_EVENT_MANAGEMENT_REFUSED");}
     private static void need(boolean ok){if(!ok)throw refused();}
-    private static String ok(Object value)throws Exception{return new JSONObject().put("ok",true).put("value",value).toString();}
-    private static void onMain(Runnable action)throws Exception{
-        if(Looper.myLooper()==Looper.getMainLooper())throw refused();
-        var task=new FutureTask<Void>(action,null);
-        if(!new Handler(Looper.getMainLooper()).post(task))throw refused();
-        try{task.get(30,TimeUnit.SECONDS);}catch(Exception e){task.cancel(false);throw e;}
-    }
     private static final String ROOT="SELECT revision,status FROM world_events WHERE world_id=? AND id=?";
     private static final String REPLACEMENT="SELECT status,revision,replaces_event_id,substr(summary,1,2001) AS summary FROM world_events WHERE world_id=? AND id=?";
     private static final String RECEIPT="SELECT fingerprint,result_id FROM domain_command_receipts WHERE command_key=?";
@@ -276,52 +251,12 @@ final class KanataP7NativeEventManagement {
         KanataP7NativeWorldActivityView.identity(KanataP7NativeWorldActivityViewSql.bindForEventReview(db,catalog,guard),guard::check,action.world);
         guard.check();var before=root(db,catalog,action.world,action.event);need(!before.status.equals("revoked")&&before.revision<MAX
             &&(action.prior==null||action.prior.plan().rootRevision()==before.revision));
-        String script;try(var in=context.getAssets().open("kanata-sqlite-native-event-management.js")){script=new String(in.readAllBytes(),StandardCharsets.UTF_8);}
         checkedManifest(context,catalog,"kanata-sqlite-native-event-management-statements.json",MODES);
         checkedManifest(context,catalog,"kanata-sqlite-native-event-management-preview-statements.json",PREVIEW_MODES);
-        need(script.length()<=MAX_CHARS);
         var scope=new JSONObject().put("key",action.preview?java.util.UUID.randomUUID().toString():action.prior.ticket()).put("now",System.currentTimeMillis()).put("request",action.wire());
-        var bridge=new Bridge();var view=new AtomicReference<WebView>();long deadline=SystemClock.elapsedRealtime()+150000L;
-        Map<String,String> selected=action.preview?PREVIEW_MODES:MODES;
-        try{
-            onMain(()->{
-                WebView web=new WebView(context);view.set(web);
-                var settings=web.getSettings();settings.setJavaScriptEnabled(true);settings.setBlockNetworkLoads(true);
-                settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);settings.setJavaScriptCanOpenWindowsAutomatically(false);
-                web.setWebViewClient(new WebViewClient(){
-                    @Override public boolean shouldOverrideUrlLoading(WebView ignored,WebResourceRequest req){return true;}
-                    @Override public boolean shouldOverrideUrlLoading(WebView ignored,String url){return true;}
-                });
-                web.addJavascriptInterface(bridge,"P7EventManagement");
-                web.loadDataWithBaseURL("https://p7-event-management.invalid/",
-                    "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'\"><script>"
-                    +script.replace("</script","<\\/script")+"</script>","text/html","UTF-8",null);
-            });
-            boolean issued=false;int calls=0;
-            while(SystemClock.elapsedRealtime()<deadline){
-                guard.check();Call call=bridge.queue.poll(200,TimeUnit.MILLISECONDS);if(call==null)continue;
-                try{
-                    need(++calls<=10000);var req=new JSONObject(call.json());String op=req.getString("op");
-                    if("scope".equals(op)&&!issued&&req.length()==1){issued=true;call.answer().complete(ok(scope));continue;}
-                    need(issued);
-                    if("current".equals(op)&&req.length()==1){guard.check();call.answer().complete(ok(JSONObject.NULL));}
-                    else if(("query".equals(op)||"execute".equals(op))&&req.length()==3){
-                        String id=req.getString("id");String mode=selected.get(id);
-                        need(mode!=null);guard.check();Object value;
-                        if("query".equals(op)){need("query".equals(mode));value=query(db,catalog,id,req.getJSONArray("args"));}
-                        else{need("ddl".equals(mode)||"write".equals(mode));value=new JSONObject().put("affectedRows",execute(db,catalog,id,req.getJSONArray("args")));}
-                        guard.check();call.answer().complete(ok(value));
-                    }else if("finish".equals(op)&&req.length()==2){
-                        var result=verify(db,catalog,guard,action,before,req.getJSONObject("receipt"));
-                        guard.check();call.answer().complete(ok(JSONObject.NULL));return result;
-                    }else throw refused();
-                }catch(Exception e){call.answer().complete(REFUSED);throw refused();}
-            }
-            throw refused();
-        }finally{
-            bridge.open.set(false);for(Call pending;(pending=bridge.queue.poll())!=null;)pending.answer().complete(REFUSED);
-            onMain(()->{WebView web=view.getAndSet(null);if(web!=null){web.removeJavascriptInterface("P7EventManagement");web.stopLoading();web.destroy();}});
-        }
+        return KanataP7NativeDetachedEventBridge.run(context,db,catalog,guard,"kanata-sqlite-native-event-management.js","P7EventManagement",
+            "https://p7-event-management.invalid/",scope,action.preview?PREVIEW_MODES:MODES,
+            receipt->verify(db,catalog,guard,action,before,receipt));
     }
     static final class Write implements KanataP7NativeScopedWrite{
         private final Action action;private final java.util.function.BooleanSupplier current;
@@ -332,81 +267,5 @@ final class KanataP7NativeEventManagement {
             need(result==null&&current.getAsBoolean());result=executePinned(context,db,catalog,guard,action);
         }
         Result result(){need(result!=null);return result;}
-    }
-    private static JSONArray query(SQLiteDatabase db,JSONObject catalog,String id,JSONArray parameters) throws Exception {
-        if((!db.isReadOnly() && !db.inTransaction()) || !"query".equals(MODES.get(id)) || !id.matches("[0-9a-f]{64}") || parameters.length()>128)throw refused();
-        JSONObject entry=catalog.getJSONObject("statements").getJSONObject(id);
-        if(!"business".equals(entry.getString("phase")) || !"query".equals(entry.getString("mode"))
-                || entry.getInt("arity")!=parameters.length())throw refused();
-        Object[] args=new Object[parameters.length()];
-        for(int i=0;i<args.length;i++){
-            Object value=parameters.get(i);
-            if(value==JSONObject.NULL)args[i]=null;
-            else if(value instanceof String text && text.length()<=350000)args[i]=text;
-            else if(value instanceof Number number && Double.isFinite(number.doubleValue())
-                    && Math.abs(number.doubleValue())<=9_007_199_254_740_991d)args[i]=number;
-            else throw refused();
-        }
-        JSONArray rows=new JSONArray();
-        long units=0;
-        try(Cursor cursor=db.rawQuery(entry.getString("sql"),args)){
-            if(cursor.getColumnCount()>64)throw refused();
-            while(cursor.moveToNext()){
-                if(rows.length()>=128)throw refused();
-                JSONObject row=new JSONObject();
-                for(int i=0;i<cursor.getColumnCount();i++){
-                    Object value=switch(cursor.getType(i)){
-                        case Cursor.FIELD_TYPE_NULL->JSONObject.NULL;
-                        case Cursor.FIELD_TYPE_INTEGER->cursor.getLong(i);
-                        case Cursor.FIELD_TYPE_FLOAT->cursor.getDouble(i);
-                        case Cursor.FIELD_TYPE_STRING->cursor.getString(i);
-                        default->throw refused();
-                    };
-                    if(value instanceof String text){
-                        if(text.length()>350000)throw refused();
-                        units+=text.length();
-                    }
-                    if(units>MAX_CHARS)throw refused();
-                    row.put(cursor.getColumnName(i),value);
-                }
-                rows.put(row);
-            }
-        }
-        return rows;
-    }
-
-    private static int execute(SQLiteDatabase db,JSONObject catalog,String id,JSONArray args)throws Exception{
-        if(db.isReadOnly()||!db.inTransaction()||!IDS.contains(id)||args.length()>128)throw refused();
-        var entry=catalog.getJSONObject("statements").getJSONObject(id);
-        if(!"business".equals(entry.getString("phase"))||entry.getInt("arity")!=args.length())throw refused();
-        String mode=entry.getString("mode"),sql=entry.getString("sql");
-        if(!mode.equals(MODES.get(id)))throw refused();
-        if("ddl".equals(mode)&&DDL.contains(id)&&args.length()==0){db.execSQL(sql);return 0;}
-        if(!"write".equals(mode))throw refused();
-        try(var statement=db.compileStatement(sql)){
-            for(int i=0;i<args.length();i++){
-                Object value=args.get(i);
-                if(value==JSONObject.NULL)statement.bindNull(i+1);
-                else if(value instanceof String text&&text.length()<=350000)statement.bindString(i+1,text);
-                else if(value instanceof Number number&&Double.isFinite(number.doubleValue())
-                        &&Math.abs(number.doubleValue())<=9_007_199_254_740_991d){
-                    if(number.doubleValue()==number.longValue())statement.bindLong(i+1,number.longValue());
-                    else statement.bindDouble(i+1,number.doubleValue());
-                }else throw refused();
-            }
-            return statement.executeUpdateDelete();
-        }
-    }
-
-    public static final class Bridge{
-        private final AtomicBoolean open=new AtomicBoolean(true);
-        private final ArrayBlockingQueue<Call> queue=new ArrayBlockingQueue<>(1);
-        @JavascriptInterface public String invoke(String json){
-            if(!open.get() || json==null || json.length()>MAX_CHARS)return REFUSED;
-            var call=new Call(json,new CompletableFuture<>());
-            if(!queue.offer(call))return REFUSED;
-            try{return call.answer().get(60,TimeUnit.SECONDS);}
-            catch(Exception refused){return REFUSED;}
-        }
     }
 }

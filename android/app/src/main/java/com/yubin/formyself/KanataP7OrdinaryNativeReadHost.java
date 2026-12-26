@@ -60,6 +60,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     private final java.util.ArrayList<String> groupPrefix=new java.util.ArrayList<>();
 
     private KanataP7NativeEventReview.State eventReview;
+    private KanataP7NativeCandidateReview.State candidateReview;
 
     private final boolean commandMode;
     private final long sqliteEpoch, writerEpoch;
@@ -192,6 +193,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
             try {
                 if (live.get() && !result.isCancelled()) {
                     if(!KanataP7NativeChatCommand.isWorldEventReview(request))eventReview=null;
+                    if(!KanataP7NativeChatCommand.isCandidateEventReview(request))candidateReview=null;
                     if((reminderPlan!=null||weightPlan!=null||additionalPlan!=null||recurringPlan!=null||aggregatePlan!=null)&&!KanataP7NativeChatCommand.isLifeCall(request))
                         throw new IllegalStateException("P7_ROLE_REMINDER_PENDING");
                     if(groupSelected!=null&&!KanataP7NativeChatCommand.isGroupReply(request)
@@ -221,6 +223,8 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                             KanataP7NativeChatCommand.isAdditionalLifeInsight(request)?executeAdditionalLifeInsight(request):
                             KanataP7NativeChatCommand.isRecurringLifeInsight(request)?executeRecurringLifeInsight(request):
                             KanataP7NativeChatCommand.isAggregateLifeInsight(request)?executeAggregateLifeInsight(request):executeLifeReminder(request);
+                    }else if(KanataP7NativeChatCommand.isCandidateEventReview(request)){
+                        value=executeCandidateEventReview(request);
                     }else if(KanataP7NativeChatCommand.isWorldEventReview(request)){
                         value=executeWorldEventReview(request);
                     }else if(KanataP7NativeChatCommand.isWorldActivityView(request)){
@@ -1172,6 +1176,48 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
         return result;
     }
 
+    private Map<String,Object> executeCandidateEventReview(KanataP7NativeChatCommand.Request request)throws Exception{
+        if(!commandMode||!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null
+            ||reminderPlan!=null||weightPlan!=null||additionalPlan!=null||recurringPlan!=null||aggregatePlan!=null)
+            throw new IllegalStateException("P7_CANDIDATE_EVENT_REFUSED");
+        final long deadline=commandDeadline;
+        String world=request.worldId(),event=request.conversationId();
+        if(request.kind()==KanataP7NativeChatCommand.Kind.PREVIEW_CANDIDATE_EVENT){
+            candidateReview=null;
+            var projection=(KanataP7NativeCandidateReview.Projection)replySession().backup((db,guard)->{
+                try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                    var catalog=new org.json.JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+                    return KanataP7NativeCandidateEvent.preview(context,db,catalog,guard,request);
+                }
+            });
+            if(!workerCurrent()||projection==null)throw new IllegalStateException("P7_CANDIDATE_EVENT_REFUSED");
+            candidateReview=new KanataP7NativeCandidateReview.State(projection,java.util.UUID.randomUUID().toString(),
+                Math.min(deadline,android.os.SystemClock.elapsedRealtime()+120000L));
+            return Map.of("state","OK","data",candidateReview.wire());
+        }
+        if(request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_CANDIDATE_EVENT_OUTCOME){
+            candidateReview=null;
+            @SuppressWarnings("unchecked") Map<String,Object> proof=(Map<String,Object>)replySession().backup((db,guard)->{
+                try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                    var catalog=new org.json.JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+                    return KanataP7NativeCandidateEvent.outcome(context,db,catalog,guard,request);
+                }
+            });
+            if(!workerCurrent()||proof==null)throw new IllegalStateException("P7_CANDIDATE_EVENT_REFUSED");
+            return Map.of("state","OK","data",proof);
+        }
+        var prior=candidateReview;if(prior==null)throw new IllegalStateException("P7_CANDIDATE_EVENT_REFUSED");
+        prior.check(world,event,request.text(),android.os.SystemClock.elapsedRealtime());
+        candidateReview=null;
+        if(request.kind()==KanataP7NativeChatCommand.Kind.CANCEL_CANDIDATE_EVENT)
+            return Map.of("state","OK","data",Map.of("worldId",world,"eventId",event,"ticket",prior.ticket(),"cancelled",true));
+        if(request.kind()!=KanataP7NativeChatCommand.Kind.CONFIRM_CANDIDATE_EVENT)throw new IllegalStateException("P7_CANDIDATE_EVENT_REFUSED");
+        var write=new KanataP7NativeCandidateEvent.Write(prior,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<prior.deadline());
+        replySession().executeScopedWriteRehearsal(testAssets,write);
+        if(!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_CANDIDATE_EVENT_REFUSED");
+        return Map.of("state","OK","data",write.receipt().wire());
+    }
+
     private Map<String,Object> executeWorldEventReview(KanataP7NativeChatCommand.Request request)throws Exception{
         if(!commandMode||!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null
             ||reminderPlan!=null||weightPlan!=null||additionalPlan!=null||recurringPlan!=null||aggregatePlan!=null)
@@ -1228,7 +1274,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     }
 
     private void releaseWorkerSession() {
-        eventReview=null;
+        eventReview=null;candidateReview=null;
         replyPlan = null; replyTicket = null; replyDeadline = 0;
         fullReply=null;pendingProvider=null;lastProvider=null;replyDispatchChecked=null;replyDispatchedAttempt=null;providerAttempts=0;
         clearReminder();

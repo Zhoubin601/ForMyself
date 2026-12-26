@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {eventCompatFixture} from './helpers/kanataEventCompatFixture.js'
-import {runKanataP7NativeCandidateEvent} from '../src/application/kanataP7NativeCandidateEvent.js'
+import {candidateEventPreviewSql,candidateEventActorSql,candidateEventRelationshipSql,candidateEventRelationOriginSql,candidateEventAuditSql,candidateEventEffectCountSql,candidateEventCommittedEffectsSql,runKanataP7NativeCandidateEvent} from '../src/application/kanataP7NativeCandidateEvent.js'
 
 for(const kind of ['move','rest','support','conflict','note','promise'])test('candidate '+kind+': exact rule preview, stale target and summary refuse, real commit and receipt',async t=>{
   const h=await eventCompatFixture();t.after(h.close)
@@ -78,9 +78,9 @@ test('detached candidate confirmation uses exact shared rule and actual business
   assert.deepEqual(allowed,{preview:CANDIDATE_EVENT_PREVIEW_STATEMENTS,confirm:CANDIDATE_EVENT_CONFIRM_STATEMENTS,outcome:CANDIDATE_EVENT_OUTCOME_STATEMENTS})
   const modes={preview:new Map(),confirm:new Map(),outcome:new Map()}
   let seq=0
-  for(const scenario of ['move','rest','support','conflict','note','promise','source','life']){
+  for(const scenario of ['move','rest','support','conflict','note','promise','source','life','corrected-move']){
     const h=await eventCompatFixture();t.after(h.close)
-    const kind=['source','life'].includes(scenario)?'move':scenario
+    const kind=['source','life','corrected-move'].includes(scenario)?'move':scenario
     const rel=h.db.prepare('SELECT id,from_id,to_id FROM relationships WHERE world_id=? AND from_id=? LIMIT 1').get(h.worldId,h.instanceId)
     const useRel=['support','conflict'].includes(kind)
     let fields={...h.fields,kind,participantIds:useRel?[rel.from_id,rel.to_id]:[h.instanceId],
@@ -96,7 +96,16 @@ test('detached candidate confirmation uses exact shared rule and actual business
       await messages.insert({...h.fixture.messages[0],id:'candidate-source',revision:1,lifeSources})
       fields={...fields,sourceRefs:[{messageId:'candidate-source',revision:1}]}
     }
-    const {id}=await h.domains.events.proposeAcknowledged(fields,'candidate-asset-'+scenario)
+    let {id}=await h.domains.events.proposeAcknowledged(fields,'candidate-asset-'+scenario)
+    let original=null
+    if(scenario==='corrected-move'){
+      original=id;await h.domains.events.commitAcknowledged(h.worldId,original,1)
+      const prior=(await h.domains.events.openRevocation(h.worldId,original)).plan
+      const replacement=await h.domains.events.correctConfirmed(prior,'keep-independent','candidate-corrected-move','合成历史修正')
+      id=replacement.id
+      assert.equal((await h.domains.events.managedEvent(h.worldId,original)).status,'revoked')
+      assert.equal(h.db.prepare('SELECT replaces_event_id FROM world_events WHERE world_id=? AND id=?').get(h.worldId,id).replaces_event_id,original)
+    }
     const scope={worldId:h.worldId,eventId:id,revision:1}
     const execute=request=>h.operation.transaction(async()=>{
       const result=await new Promise((resolve,reject)=>{
@@ -129,6 +138,27 @@ test('detached candidate confirmation uses exact shared rule and actual business
     assert.equal(result.effectCount,preview.projection.effects.length);assert.equal(result.revision,2)
     assert.equal((await execute({stage:'outcome',...scope})).status,'confirmed')
     assert.equal((await h.domains.events.managedEvent(h.worldId,id)).status,'committed')
+    if(original){
+      assert.equal((await h.domains.events.managedEvent(h.worldId,original)).status,'revoked')
+      assert.equal(h.db.prepare('SELECT replaces_event_id FROM world_events WHERE world_id=? AND id=?').get(h.worldId,id).replaces_event_id,original)
+    }
   }
   assert.deepEqual(Object.fromEntries(Object.entries(modes).map(([k,v])=>[k,Object.fromEntries([...v].sort())])),allowed)
+})
+
+test('native candidate Java stage maps and independent SQL proofs equal shared source',()=>{
+  const java=readFileSync('android/app/src/main/java/com/yubin/formyself/KanataP7NativeCandidateEvent.java','utf8')
+  for(const [name,expected] of [['PREVIEW_MODES',CANDIDATE_EVENT_PREVIEW_STATEMENTS],['CONFIRM_MODES',CANDIDATE_EVENT_CONFIRM_STATEMENTS],['OUTCOME_MODES',CANDIDATE_EVENT_OUTCOME_STATEMENTS]]){
+    const start=java.indexOf(' '+name+'=Map.ofEntries('),end=java.indexOf(');',start);assert.ok(start>=0&&end>start)
+    const actual=Object.fromEntries([...java.slice(start,end).matchAll(/Map.entry\("([a-f0-9]{64})","(query|write|ddl)"\)/g)].map(m=>[m[1],m[2]]))
+    assert.deepEqual(actual,expected)
+  }
+  const proofs=Object.fromEntries([...java.matchAll(/private static final String ([A-Z_]+)=("(?:[^"\\]|\\.)*");/g)].map(m=>[m[1],JSON.parse(m[2])]))
+  assert.equal(proofs.PREVIEW,candidateEventPreviewSql)
+  assert.equal(proofs.ACTOR,candidateEventActorSql)
+  assert.equal(proofs.RELATIONSHIP,candidateEventRelationshipSql)
+  assert.equal(proofs.ORIGIN,candidateEventRelationOriginSql)
+  assert.equal(proofs.AUDIT,candidateEventAuditSql)
+  assert.equal(proofs.EFFECT_COUNT,candidateEventEffectCountSql)
+  assert.equal(proofs.EFFECTS,candidateEventCommittedEffectsSql)
 })

@@ -662,6 +662,28 @@ for scenario in "${fresh_scenarios[@]}"; do
                 previous_review_pid="$next_review_pid";review_db="$next_review_db";review_event="$next_review_event";review_revision="$next_review_revision";review_replacement="$next_review_replacement";review_others="$next_review_others"
             done
             echo "P7_SIGNED_PRESET_EVENT_REVIEW_COLD_VERIFIED"
+            previous_candidate_pid="$previous_review_pid";candidate_db="$review_db";candidate_effects=""
+            for candidate_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/preset-candidate-event-$candidate_cold.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryPresetCandidateConfirmationUiAndCold "$log" -e p7PriorFixturePid "$previous_candidate_pid" -e p7PresetSeedWorld "$seed_world" -e p7CandidateEventCold "$candidate_cold" -e p7CandidateEventDb "$candidate_db" -e p7CandidateEventId "$review_replacement" -e p7CandidateOldEvent "$review_event" -e p7CandidateEventOthers "$review_others" -e p7CandidateOriginalEvents "$manual_events"
+                next_candidate_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryCandidateEventPid=\([0-9]*\)$/\1/p' "$log")"
+                next_candidate_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryCandidateEventDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                next_candidate_id="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryCandidateEventId=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                next_candidate_effects="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryCandidateEventEffects=\([0-9]*\)$/\1/p' "$log")"
+                next_candidate_others="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryCandidateEventOthers=\([0-9a-f]*\)$/\1/p' "$log")"
+                [[ "$next_candidate_pid" =~ ^[1-9][0-9]*$ && "$next_candidate_pid" != "$previous_candidate_pid" && "$next_candidate_db" =~ ^[0-9a-f]{64}$ ]]
+                [[ "$next_candidate_id" == "$review_replacement" && "$next_candidate_effects" =~ ^[12]$ && "$next_candidate_others" == "$review_others" ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryCandidateEventCold=$candidate_cold" "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryCandidateEventVerified=true" "$log"
+                if [[ "$candidate_cold" == true ]]; then
+                    [[ "$next_candidate_db" == "$candidate_db" && "$next_candidate_effects" == "$candidate_effects" ]]
+                else [[ "$next_candidate_db" != "$candidate_db" ]]; fi
+                previous_candidate_pid="$next_candidate_pid";candidate_db="$next_candidate_db";candidate_effects="$next_candidate_effects"
+            done
+            echo "P7_SIGNED_PRESET_CANDIDATE_CONFIRMATION_COLD_VERIFIED"
+
 
 
 

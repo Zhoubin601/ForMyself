@@ -13,6 +13,8 @@ export const candidateEventPreviewSql='SELECT status,revision,kind,visibility,ef
 export const candidateEventActorSql='SELECT revision,mood,energy,location FROM character_instances WHERE world_id=? AND id=?'
 export const candidateEventRelationshipSql='SELECT revision,trust,intimacy,understanding FROM relationships WHERE world_id=? AND id=?'
 export const candidateEventAuditSql="SELECT count(*) AS n FROM event_audits WHERE world_id=? AND event_id=? AND previous_revision=? AND next_revision=? AND json_extract(previous_json,'$.status')='candidate' AND json_extract(next_json,'$.status')='committed'"
+export const candidateEventRelationOriginSql='SELECT from_id FROM relationships WHERE world_id=? AND id=?'
+export const candidateEventCommittedEffectsSql="SELECT target_type,target_id,path,operation,json_extract(value_json,'$') AS value,rule_version FROM world_effects WHERE world_id=? AND event_id=? ORDER BY target_type,target_id,path"
 export const candidateEventEffectCountSql='SELECT count(*) AS n FROM world_effects WHERE world_id=? AND event_id=?'
 const refused=()=>Error('P7_CANDIDATE_EVENT_REFUSED')
 /** @param {unknown} ok */
