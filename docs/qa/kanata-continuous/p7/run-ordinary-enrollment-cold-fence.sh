@@ -2625,6 +2625,7 @@ for legacy_activation_cold in false true;do
     if [[ "$legacy_activation_cold" == true ]];then
         [[ "$next_db" == "$legacy_ui_db" ]]
         grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryAppLegacyActivationRead105=true' "$log"
+        grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryAppLegacyActivationSharedRead=true' "$log"
     fi
     legacy_ui_prior="$next_pid";legacy_ui_db="$next_db"
 done

@@ -115,7 +115,13 @@ if (nativeChatRehearsal) {
   restoreState.blocked = true
   writerAdmission.markClosed('native_chat_rehearsal')
   markStorageBoot('native-chat-rehearsal')
-  void import('./features/chat/KanataP7NativeChatRehearsalView.vue').then(({default: view})=>mount(view)).catch(loadBlockedStorageUi)
+  // Signed native bridge registration is still the authority boundary. This
+  // opt-in route reuses the actual product read view; an ordinary release
+  // without that bridge cannot enter it, regardless of URL parameters.
+  const sharedRead=new URLSearchParams(globalThis.location.search).get('p7NativeSharedRead')==='1'
+  const candidate=sharedRead?import('./features/chat/KanataP7NativeSharedReadView.vue')
+    :import('./features/chat/KanataP7NativeChatRehearsalView.vue')
+  void candidate.then(({default:view})=>mount(view)).catch(loadBlockedStorageUi)
 } else {
   void mountVerifiedStorageUi({
     probe:probeRecovery,

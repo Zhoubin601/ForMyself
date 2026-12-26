@@ -11,6 +11,7 @@ const conversations = shallowRef([])
 const selected = ref('')
 const selectedConversation = ref('')
 const messages = shallowRef([])
+const recentHasMore=ref(false)
 const cursor = ref(null)
 const busy = ref(false)
 const message = ref('')
@@ -94,6 +95,7 @@ function clear() {
   conversationSelection++
   selectedConversation.value = ''
   messages.value = []
+  recentHasMore.value=false
   worlds.value = []
   conversations.value = []
   selected.value = ''
@@ -133,6 +135,7 @@ async function selectWorld(id) {
   conversationSelection++
   selectedConversation.value = ''
   messages.value = []
+  recentHasMore.value=false
   conversations.value = []
   message.value = ''
   const current = () => epoch === generation && ticket === selection && props.store.bindings === bindings && props.isVisible
@@ -157,6 +160,7 @@ async function selectConversation(conversationId) {
   resetWrite()
   selectedConversation.value = conversationId
   messages.value = []
+  recentHasMore.value=false
   message.value = ''
   const current = () => epoch === generation && ticket === conversationSelection
     && props.store.bindings === bindings && props.isVisible
@@ -165,6 +169,7 @@ async function selectConversation(conversationId) {
     const page = await bindings.readRecent({ worldId, conversationId }, guard)
     guard()
     messages.value = [...page.messages].reverse()
+    recentHasMore.value=page.hasMore===true
     return page.messages
   } catch {
     if (current()) message.value = '未能从新库读取消息，请重试。'
@@ -224,21 +229,23 @@ onBeforeUnmount(clear)
       <p v-else-if="!busy && !worlds.length" role="status">新库中暂无世界。</p>
       <ul>
         <li v-for="world in worlds" :key="world.id">
-          <button type="button" :aria-pressed="selected === world.id" @click="selectWorld(world.id)">{{ world.title }}</button>
+          <button type="button" data-test="p7-shared-world" :data-world-id="world.id" :aria-pressed="selected === world.id" @click="selectWorld(world.id)">{{ world.title }}</button>
         </li>
       </ul>
       <button v-if="cursor !== null" type="button" :disabled="busy" @click="readWorlds(true)">加载更多世界</button>
       <ul v-if="selected" aria-label="会话列表（首批）">
         <li v-for="conversation in conversations" :key="conversation.id">
-          <button type="button" :aria-pressed="selectedConversation === conversation.id" @click="selectConversation(conversation.id)">{{ conversation.title }}</button>
+          <button type="button" data-test="p7-shared-conversation" :data-conversation-id="conversation.id" :aria-pressed="selectedConversation === conversation.id" @click="selectConversation(conversation.id)">{{ conversation.title }}</button>
         </li>
       </ul>
       <ol v-if="selectedConversation" aria-label="最近消息">
-        <li v-for="item in messages" :key="item.id">
+        <li v-for="item in messages" :key="item.id" data-test="p7-shared-message" :data-message-id="item.id">
           <strong v-if="item.senderNameSnapshot">{{ item.senderNameSnapshot }}</strong>
           <p>{{ item.content }}</p>
+          <small v-if="item.truncated">当前内容为有界预览，完整原文保留。</small>
         </li>
       </ol>
+      <p v-if="recentHasMore" role="status">当前仅显示最近部分消息，历史原文仍保留。</p>
       <button v-if="canSummary && !summaryOpen" type="button" data-test="p7-summary-start" @click="loadSummaryMembers()">整理较早原文</button>
       <section v-if="summaryOpen && canSummary" data-test="p7-summary-panel" :aria-busy="summaryBusy">
         <h3>压缩较早原文</h3>
@@ -260,7 +267,7 @@ onBeforeUnmount(clear)
           <p>{{ summaryResult.summary }}</p><p>来源：{{ summaryResult.sourceCount }} 条</p>
         </div>
       </section>
-      <KanataP7SendForm v-if="scopeKey" :scope-key="scopeKey" :enabled="canSend" :on-send="sendCurrent" :on-reconcile="checkCurrentSend" />
+      <KanataP7SendForm v-if="scopeKey && typeof store.bindings?.chat?.send === 'function'" :scope-key="scopeKey" :enabled="canSend" :on-send="sendCurrent" :on-reconcile="checkCurrentSend" />
     </div>
   </section>
 </template>

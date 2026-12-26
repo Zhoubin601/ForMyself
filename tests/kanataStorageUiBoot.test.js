@@ -47,3 +47,12 @@ test('entry point delays legacy controller/Auth imports until route admission',(
   assert.doesNotMatch(page,/useAuthStore|useAppController|preferenceStorage|restoreJournal/)
   assert.match(page,/data-test="p7-storage-authority-blocked"/)
 })
+
+test('shared native read candidate route remains behind signed plugin availability',()=>{
+  const source=readFileSync('src/main.js','utf8')
+  const view=readFileSync('src/features/chat/KanataP7NativeSharedReadView.vue','utf8')
+  assert.match(source,/const nativeChatRehearsal = Capacitor\.getPlatform\(\) === 'android'\s*&& Capacitor\.isPluginAvailable\('KanataP7NativeChat'\)/)
+  assert.match(source,/if \(nativeChatRehearsal\) \{[\s\S]*?p7NativeSharedRead[\s\S]*?import\('\.\/features\/chat\/KanataP7NativeSharedReadView\.vue'\)[\s\S]*?\} else \{/)
+  assert.doesNotMatch(view,/useAuthStore|useSettingsStore|preferenceStorage|useAppController/)
+  assert.match(view,/KanataP7SqliteView/)
+})

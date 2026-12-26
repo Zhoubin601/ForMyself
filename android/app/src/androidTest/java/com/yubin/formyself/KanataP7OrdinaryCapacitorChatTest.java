@@ -6554,6 +6554,14 @@ public final class KanataP7OrdinaryCapacitorChatTest {
             }
         }else{
             assertTrue(KanataDurableTxControl.isActiveMigratedConversationRehearsal(context,test));
+            final JSONObject scope;
+            try(var in=test.getAssets().open("kanata-p7-migrated-chat-fixture.json")){
+                scope=new JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+            }
+            String sharedWorld=scope.getString("worldId"),sharedConversation=scope.getString("conversationId");
+            var expectedId=new java.util.concurrent.atomic.AtomicReference<String>();
+            var expectedText=new java.util.concurrent.atomic.AtomicReference<String>();
+
             KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
             KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
             KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
@@ -6570,6 +6578,9 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                         try(var row=db.rawQuery("SELECT user_id FROM dataset_metadata WHERE singleton=1",new Object[0])){
                             assertTrue(row.moveToFirst());assertEquals(state.headRecord.previousGeneration.datasetIdentity,row.getString(0));assertFalse(row.moveToNext());
                         }
+                        try(var row=db.rawQuery("SELECT id,content FROM messages WHERE world_id=? AND conversation_id=? ORDER BY created_at DESC,id DESC LIMIT 1",new Object[]{sharedWorld,sharedConversation})){
+                            assertTrue(row.moveToFirst());expectedId.set(row.getString(0));expectedText.set(row.getString(1));assertFalse(row.moveToNext());
+                        }
                         guard.check();return Boolean.TRUE;
                     }));
                 }
@@ -6578,6 +6589,24 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 clickControl(ui,"p7-native-chat-unlock");enterDialog(password);
                 waitDom(ui,"document.querySelectorAll('[data-test=p7-native-world]').length>0");
                 assertFalse("true".equals(eval(ui,"Boolean("+control("p7-native-preset-start")+")")));
+                // Revoke the rehearsal renderer, then exercise the existing
+                // shared product read view with a fresh native adoption.
+                clickControl(ui,"p7-native-chat-lock");
+                waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+                eval(ui,"(()=>{const u=new URL(location.href);u.searchParams.set('p7NativeSharedRead','1');location.replace(u.href)})()");
+                waitDom(ui,control("p7-native-shared-read-view")+"&&"+control("p7-shared-native-unlock")+"&&!"+control("p7-shared-native-unlock")+".disabled");
+                clickControl(ui,"p7-shared-native-unlock");enterDialog(password);
+                String worldButton="Array.from(document.querySelectorAll('[data-test=p7-shared-world]')).find(e=>e.dataset.worldId==="+JSONObject.quote(sharedWorld)+")";
+                waitDom(ui,worldButton);eval(ui,worldButton+".click()");
+                String conversationButton="Array.from(document.querySelectorAll('[data-test=p7-shared-conversation]')).find(e=>e.dataset.conversationId==="+JSONObject.quote(sharedConversation)+")";
+                waitDom(ui,conversationButton);eval(ui,conversationButton+".click()");
+                String message="Array.from(document.querySelectorAll('[data-test=p7-shared-message]')).find(e=>e.dataset.messageId==="+JSONObject.quote(expectedId.get())+")";
+                waitDom(ui,message);
+                assertEquals("true",eval(ui,"Boolean("+message+".innerText.includes("+JSONObject.quote(expectedText.get())+"))"));
+                assertEquals("0",eval(ui,"document.querySelectorAll('[data-test=kanata-p7-send-form]').length"));
+                clickControl(ui,"p7-shared-native-lock");
+                waitDom(ui,control("p7-shared-native-unlock")+"&&!"+control("kanata-p7-sqlite-view"));
+
             }
         }
         var after=KanataDurableTxControl.probe(context,root,null,null);
@@ -6590,7 +6619,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         var proof=new android.os.Bundle();proof.putString("ordinaryAppLegacyActivationPid",String.valueOf(Process.myPid()));
         proof.putString("ordinaryAppLegacyActivationCold",String.valueOf(cold));proof.putString("ordinaryAppLegacyActivationHead",head);
         proof.putString("ordinaryAppLegacyActivationDb",hash);proof.putString("ordinaryAppLegacyActivationSource",sourceDigest);
-        proof.putString("ordinaryAppLegacyActivationReceipt",receiptDigest);if(cold)proof.putString("ordinaryAppLegacyActivationRead105","true");
+        proof.putString("ordinaryAppLegacyActivationReceipt",receiptDigest);if(cold){proof.putString("ordinaryAppLegacyActivationRead105","true");proof.putString("ordinaryAppLegacyActivationSharedRead","true");}
         instr.sendStatus(0,proof);
     }
 

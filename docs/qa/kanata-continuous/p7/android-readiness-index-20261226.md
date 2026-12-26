@@ -38,3 +38,6 @@
 
 ### 签名迁移复杂字段 SQL 写入（12-26）
 [真实归档与单次绑定参数溢出、完整 framing 紧固及隔离 APK 证据](android-migration-execute-framing-20261226.md)。实际合法 encrypted page 约1.87MB，旧 execute 约2.80MB；新增仅固定写入的有界分块，18/18 主机、155/155 native、两个夹具 companion-only、签名与未签名 release 静态通过。query/write 两个真实 Android 独立运行待验，生产容量和权限不改。
+
+### 共享产品原生只读视图（12-26）
+[现有 SQLite view 复用与 native receipt guard](android-shared-native-read-view-20261226.md)：签名演练原生认证只读候选，旧 Auth 不加载、锁定后的异步数据不展示、无写入/provider、实际构建通过；Node 51/51、Vue 39/39、native 155/155。105 条实际 Android 迁移冷重开专项新增共享 UI 精确 ID/内容读回，运行待 CI。正式产品 writer 仍待。
