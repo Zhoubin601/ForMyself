@@ -46,3 +46,21 @@ test('P7 first-install plan matches the canonical migration from an empty SQLite
     assert.deepEqual(planned.prepare('PRAGMA integrity_check').get().integrity_check, 'ok')
   } finally { planned.close(); canonical.close() }
 })
+
+test('canonical app and signed rehearsal bootstrap build emits identical bounded schema-only bytes',async()=>{
+  const {mkdtemp,readFile,rm}=await import('node:fs/promises')
+  const {tmpdir}=await import('node:os')
+  const {join}=await import('node:path')
+  const {execFile}=await import('node:child_process')
+  const {promisify}=await import('node:util')
+  const root=await mkdtemp(join(tmpdir(),'p7-bootstrap-package-'))
+  try{
+    const app=join(root,'app'),test=join(root,'companion')
+    await Promise.all([app,test].map(dest=>promisify(execFile)(process.execPath,['scripts/build-kanata-p7-bootstrap.mjs',dest])))
+    const [own,companion]=await Promise.all([app,test].map(dest=>readFile(join(dest,'kanata-p7-bootstrap-v1.json'))))
+    assert.ok(own.length>0&&own.length<=4*1024*1024)
+    assert.deepEqual(own,companion)
+    assert.deepEqual(JSON.parse(own.toString()),buildP7BootstrapPlan())
+    assert.deepEqual(Object.keys(JSON.parse(own.toString())).sort(),['applicationId','expectedObjects','format','migrations','sql','tableCount','version'])
+  }finally{await rm(root,{recursive:true,force:true})}
+})

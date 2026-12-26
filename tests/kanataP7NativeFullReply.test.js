@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { runKanataP7NativeFullReply,runKanataP7NativeGroupReply,runKanataP7NativeDeferredReply,runKanataP7NativeDeferredGroupReply } from '../src/application/kanataP7NativeFullReply.js'
 import { createDetailedCompletion } from '../src/platform/ai/completion.js'
+import { createNativeConfiguredCompletion } from '../src/platform/ai/nativeConfiguredCompletion.js'
 
 const scope={worldId:'w',conversationId:'c',sourceId:'s'}
 const bound={worldId:'w',conversationId:'c'}
@@ -303,4 +304,29 @@ test('signed foreground due consumer skips current selected scope and executes b
   controller.abort()
   await assert.rejects(consumer.run(owner),/OWNER_CHANGED/)
   assert.equal(f.requests,1)
+})
+
+test('configured transport composes with existing full reply proof; config revocation after native proof prevents provider and commit',async()=>{
+  for(const revoke of [false,true]){
+    const f=fixture()
+    let revision=1
+    const complete=createNativeConfiguredCompletion({
+      readRuntime:()=>({sessionId:'session-fixture',scopeId:'scope-fixture',authEpoch:1,configurationRevision:revision,
+        credentialStatus:'saved',endpoint:'https://p7-provider.invalid/v1',credentialRef:'credential-fixture',model:'test'}),
+      isCurrent:binding=>binding.configurationRevision===revision,
+      transport:async()=>{f.log.push('provider');return response()}
+    })
+    const execute=async(module,command)=>{
+      const result=await f.options.execute(module,command)
+      if(revoke&&command.type==='verifyFullReplyDispatch')revision++
+      return result
+    }
+    if(revoke){
+      await assert.rejects(runKanataP7NativeFullReply({...f.options,complete,execute}),/P7_PROVIDER_RUNTIME_REVOKED/)
+      assert.deepEqual(f.log,['prepare','pending','dispatch','failed'])
+    }else{
+      assert.equal((await runKanataP7NativeFullReply({...f.options,complete,execute})).verified,true)
+      assert.deepEqual(f.log,['prepare','pending','dispatch','provider','succeeded','uncertain','commit','receipt','readback'])
+    }
+  }
 })

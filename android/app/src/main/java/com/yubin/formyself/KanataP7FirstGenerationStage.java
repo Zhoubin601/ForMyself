@@ -28,7 +28,7 @@ final class KanataP7FirstGenerationStage {
     private static final String PLAN_ASSET = "kanata-p7-bootstrap-v1.json";
     private static final String CATALOG_ASSET = "kanata-sqlite-catalog.json";
     private static final String KEK_DOMAIN = "ForMyself/Kanata/KEK/v1";
-    private static final int MAX_ASSET_BYTES = 4 * 1024 * 1024;
+    private static final int MAX_ASSET_BYTES = KanataP7BootstrapAssetBinding.MAX_BYTES;
     private static final KanataDurableTxControl.FaultInjector NO_FAULTS = KanataDurableTxControl.FaultInjector.NONE;
 
     private KanataP7FirstGenerationStage() {}
@@ -72,9 +72,11 @@ final class KanataP7FirstGenerationStage {
         requireOrdinaryRehearsalIdentity(context, testAssets);
         require(KanataDurableTxControl.observeOrdinaryFreshInputsLocked(context, lock, sqliteEpoch, writerEpoch),
                 "P7_ORDINARY_REHEARSAL_PREFLIGHT_REFUSED");
-        // The schema plan is packaged in the test APK only. The canonical catalog
-        // comes from the target ordinary APK; validate the full plan against it.
-        var staged = buildUnpublished(context, testAssets, context.getCacheDir(),
+        // The immutable application APK now owns the canonical schema plan.
+        // The signed companion still authorizes this rehearsal and independently
+        // supplies the exact copy; a mixed/stale build cannot proceed.
+        ordinaryPackagePlan(context, testAssets);
+        var staged = buildUnpublished(context, context, context.getCacheDir(),
                 "p7-ordinary-stage-rehearsal-", freshHeader, kek, true);
         require(KanataDurableTxControl.observeOrdinaryFreshInputsLocked(context, lock, sqliteEpoch, writerEpoch),
                 "P7_ORDINARY_REHEARSAL_FENCE_CHANGED");
@@ -221,14 +223,28 @@ final class KanataP7FirstGenerationStage {
         KanataDurableTxControl.verifyGenerationMaterialsOnDisk(root, registration);
     }
 
+    static JSONObject ordinaryPackagePlan(Context context, Context testAssets) throws Exception {
+        requireOrdinaryRehearsalIdentity(context, testAssets);
+        byte[] own = readAssetBytes(context, PLAN_ASSET);
+        byte[] companion = readAssetBytes(testAssets, PLAN_ASSET);
+        KanataP7BootstrapAssetBinding.requireSame(own, companion);
+        JSONObject plan = new JSONObject(new String(own, StandardCharsets.UTF_8));
+        validatePlan(plan, readAsset(context, CATALOG_ASSET));
+        return plan;
+    }
+
     private static JSONObject readAsset(Context context, String name) throws Exception {
+        return new JSONObject(new String(readAssetBytes(context, name), StandardCharsets.UTF_8));
+    }
+
+    private static byte[] readAssetBytes(Context context, String name) throws Exception {
         try (InputStream in = context.getAssets().open(name); ByteArrayOutputStream content = new ByteArrayOutputStream()) {
             byte[] block = new byte[8192];
             for (int size; (size = in.read(block)) != -1;) {
                 require(content.size() + size <= MAX_ASSET_BYTES, "P7_BOOTSTRAP_ASSET_TOO_LARGE");
                 content.write(block, 0, size);
             }
-            return new JSONObject(content.toString(StandardCharsets.UTF_8.name()));
+            return content.toByteArray();
         }
     }
 

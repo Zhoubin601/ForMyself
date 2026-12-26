@@ -10,8 +10,24 @@ case "$suite" in all|fresh|fresh-rollback|fresh-initial|fresh-initial-rollback|l
 results="$PWD/p7-ordinary-fence-results"
 mkdir -p "$results"
 cd android
+# One lane only: package an ordinary unsigned release for static inventory.
+# Never install, sign or upload the release APK; this is not activation.
+if [[ "$suite" == fresh-initial ]]; then
+    bash ./gradlew --no-daemon --max-workers=2 :app:assembleRelease
+fi
 bash ./gradlew --no-daemon --max-workers=2 -PkanataOrdinaryEnrollmentRehearsal=true :app:assembleDebug :app:assembleDebugAndroidTest
 cd ..
+
+# Both immutable APKs must contain the same canonical schema-only plan.
+# Retain its digest with the independent cold-stage evidence; do not install a mixed build.
+python3 scripts/verify-kanata-p7-bootstrap-apks.py \
+    android/app/build/outputs/apk/debug/app-debug.apk \
+    android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk | tee "$results/bootstrap-apk-plan.txt"
+if [[ "$suite" == fresh-initial ]]; then
+    python3 scripts/verify-kanata-p7-bootstrap-apks.py --release \
+        android/app/build/outputs/apk/release/app-release-unsigned.apk \
+        android/app/build/outputs/apk/debug/app-debug.apk | tee "$results/bootstrap-release-apk-plan.txt"
+fi
 
 # This entry point is for the dedicated, disposable emulator only.
 [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ||

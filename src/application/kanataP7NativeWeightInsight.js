@@ -47,6 +47,7 @@ async function runInsight({execute,complete,signal,current},moduleId){
       if(refused||recording||!pending||succeeded)throw fail()
       const admission=await call({type:types.verify,ticket:prepared.ticket,attemptId:pending})
       if(admission.attemptId!==pending||admission.status!=='ready')throw Object.assign(Error('LIFE_PERMISSION_REVISED'),{code:'LIFE_PERMISSION_REVISED'})
+      return admission.attemptId
     },
     onAttempt:async attempt=>{
       if(refused||recording||succeeded){refused=true;throw fail()}

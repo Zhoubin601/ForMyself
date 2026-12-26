@@ -89,6 +89,7 @@ async function runOne({ execute, complete, scope, signal, current, beforeCommit,
       dispatchChecked=pending
       if(proof.status!=='ready')throw Object.assign(Error('CHAT_CONTEXT_REVISED'),{code:'CHAT_CONTEXT_REVISED'})
       dispatched=pending
+      return proof.attemptId
     },
     onAttempt: async attempt => {
       // Treat the provider callback as an ordered handoff, not as permission

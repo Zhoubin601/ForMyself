@@ -64,10 +64,7 @@ final class KanataP7LegacyMigrationStage implements AutoCloseable {
         try (var in = host.getAssets().open("kanata-sqlite-catalog.json")) {
             canonical = new JSONObject(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
         }
-        JSONObject plan;
-        try (var in = signedTestAssets.getAssets().open("kanata-p7-bootstrap-v1.json")) {
-            plan = new JSONObject(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
-        }
+        JSONObject plan = KanataP7FirstGenerationStage.ordinaryPackagePlan(host, signedTestAssets);
         File candidate = KanataP7LegacyMigrationCandidate.createRoot(host, signedTestAssets);
         String generation = "gen-" + java.util.UUID.randomUUID();
         require(KanataDurableTxControl.generationDir(candidate, generation).mkdirs());

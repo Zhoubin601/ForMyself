@@ -105,14 +105,14 @@ if (kanataP7Synthetic.get() || kanataOrdinaryEnrollmentRehearsal.get()) {
         commandLine 'node', 'scripts/build-kanata-p7-send-fixture.mjs', kanataP7SendFixtureAssets.get().asFile.absolutePath
     }
 }
-if (kanataP7Synthetic.get() || kanataOrdinaryEnrollmentRehearsal.get()) {
-    tasks.register('generateKanataP7Bootstrap', Exec) {
-        workingDir kanataRepository
-        inputs.file new File(kanataRepository, 'scripts/build-kanata-p7-bootstrap.mjs')
-        inputs.dir new File(kanataRepository, 'src/features/chat/storage/sqlite')
-        outputs.dir kanataP7BootstrapAssets
-        commandLine 'node', 'scripts/build-kanata-p7-bootstrap.mjs', kanataP7BootstrapAssets.get().asFile.absolutePath
-    }
+// Canonical empty-schema material is safe to package in the application APK.
+// It grants no enrollment, live writer, release or portable-codec authority.
+def generateKanataP7Bootstrap = tasks.register('generateKanataP7Bootstrap', Exec) {
+    workingDir kanataRepository
+    inputs.file new File(kanataRepository, 'scripts/build-kanata-p7-bootstrap.mjs')
+    inputs.dir new File(kanataRepository, 'src/features/chat/storage/sqlite')
+    outputs.dir kanataP7BootstrapAssets
+    commandLine 'node', 'scripts/build-kanata-p7-bootstrap.mjs', kanataP7BootstrapAssets.get().asFile.absolutePath
 }
 // The detached reply computation is owned by the application package. It is
 // staged but not a release authorization or native plugin registration.
@@ -202,6 +202,7 @@ android {
         }
         main.assets.srcDir kanataCatalog
         main.assets.srcDir kanataNativeReplyAssets
+        main.assets.srcDir kanataP7BootstrapAssets
         androidTest.assets.srcDirs += ["../../tests/fixtures"]
         if (kanataOrdinaryEnrollmentRehearsal.get()) {
             debug.manifest.srcFile new File(kanataRepository, 'docs/qa/kanata-continuous/p7/ordinaryDebug/AndroidManifest.xml')
@@ -230,7 +231,6 @@ android {
         if (kanataP7Synthetic.get()) {
             debug.manifest.srcFile new File(kanataRepository, 'docs/qa/kanata-continuous/p7/androidDebug/AndroidManifest.xml')
             debug.res.srcDirs += [new File(kanataRepository, 'docs/qa/kanata-continuous/p7/androidDebug/res')]
-            debug.assets.srcDir kanataP7BootstrapAssets
             debug.assets.srcDir kanataP7PortableCatalogAssets
             debug.java.srcDir new File(kanataRepository, 'docs/qa/kanata-continuous/p7/androidDebug/java')
             androidTest.java.srcDir new File(kanataRepository, 'docs/qa/kanata-continuous/p7/androidTest')
@@ -271,10 +271,7 @@ androidComponents {
     }
 }
 
-tasks.named('preBuild').configure { dependsOn(generateKanataSqliteCatalog, generateKanataNativeReply) }
-if (kanataP7Synthetic.get() || kanataOrdinaryEnrollmentRehearsal.get()) tasks.named('preBuild').configure {
-    dependsOn(tasks.named('generateKanataP7Bootstrap'))
-}
+tasks.named('preBuild').configure { dependsOn(generateKanataSqliteCatalog, generateKanataNativeReply, generateKanataP7Bootstrap) }
 if (kanataP7Synthetic.get()) tasks.named('preBuild').configure {
     dependsOn(tasks.named('packageKanataP7PortableCatalog'))
 }

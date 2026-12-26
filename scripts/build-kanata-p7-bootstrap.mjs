@@ -11,7 +11,7 @@ import { worldWrites } from '../src/features/chat/storage/sqlite/kanataWorldRepo
 const digest = value => createHash('sha256').update(value, 'utf8').digest('hex')
 const objects = version => kanataSchemaObjectsAt(version).map(({ name, type, sql }) => ({ name, type, sql }))
 
-// Build-time plan for the isolated Android QA package. Do not include fixture records,
+// Build-time canonical empty-schema plan, packaged in the app and signed QA companion. Do not include fixture records,
 // a password, or any user/bridge-provided SQL in this asset.
 export function buildP7BootstrapPlan() {
   const expected = objects(KANATA_SCHEMA_VERSION)

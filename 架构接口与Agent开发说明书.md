@@ -830,3 +830,13 @@ runActualOrganizer 只接受 kind 与明确经过认证的 scope ID，世界/会
 当前经过原生认证的世界、会话与角色限定候选列表（每页最多10，不越权显示来源已撤回的候选）。预览复用真实 SQLite 记忆授权与冲突快照，原生保留确定的 scope、revision、plan、分页游标与一次性 ticket，界面只获得受授权候选正文、冲突的状态/版本以及当前有界页；所有冲突页确认前不可采用或舍弃。采用使用原实际 confirmConflicts 事务收敛冲突并验证 L3 active；舍弃使用原软删除事务，只处理候选内容，原消息及来源保留；两个操作均独立原生读回 exact revision/status/sourceCount，失败不重试、不自动认证。签名 UI 采用/舍弃冷读专项复用真实回复后产生的25来源候选，验证24原文、一条已确认回复和3条原用量不变。原生 manifest 固定 SQL、读阶段独立只读、只在确认阶段允许写入。不是正式发行或真机签核。
 
 候选确认后若原生回执缺失，界面独立保留仅 scope/候选 ID/旧版本/来源数/选择的待核对标记，锁屏后的通常解锁提示不能覆盖这项风险。重新认证并回到相同角色/会话后由用户明确触发只读 outcome 检查，原生限定相同所有者与 scope，读取当前 revision/status/来源数及 confirmed 或已软删除的固定内容证明。仅实际同版本未提交或预期后继版本已提交才解除对应待核对；其他真实变化显示当前状态，需用户核对，不重放确认。Android 独立冷读也使用同一 actual inspect 阶段。标记不保留候选正文、计划签名或凭据；此签名界面标记只在当前应用界面生命周期内保留，不声称跨进程恢复 UI 私有状态。
+
+#### P7 正式发行前的配置/资产准备（不授予发行权限）
+
+`src/platform/ai/nativeConfiguredCompletion.js` 是新原生会话的候选配置传输组合边界，复用已有 detailed completion 的 SSE/JSON、计费及一次有界重试。传入的可信配置读取器必须提供同一 native Auth 会话、scope、单调认证 epoch/配置 revision 和指向已读回安全凭据的不透明 reference（不传 Key）；没有默认全局 Settings、默认模型或 transport。实际 Key 只由注入的原生传输按绑定解析，共享协议层内部占位 Authorization 在调用该传输前被剥离。每次收费请求必须先真实持久 pending、复核 native dispatch 并取得与 pending 完全一致的 attempt ID，之后才向原生 transport 传递一次该 ID 并立即核对完整配置与当前租约；原生 transport 还必须独立核对真实 scope、prompt 和消费许可，不可信任 renderer body。配置改回旧值也须有新 revision，凭据未读回、认证撤销、配置改变、失去授权立即拒绝。仅 HTTPS、无 URL 内凭据/查询/片段，禁止重定向、ambient cookie/referrer；不记录 Key/输入提示或原授权异常。不确定或迟到结果仍保留真实终态用量，但不返回 stale reply。现有旧项目配置/transport 保持不变。此候选接口尚需正式 Android 原生 Auth/设置 authority 提供配置并独立冷启复验，未注册或使用真实 provider；云端只用显式 synthetic transport。
+
+应用 APK 自带同一份固定、无数据的 canonical `kanata-p7-bootstrap-v1.json`，从实际 schema 生成，与签名验收 companion 的副本逐字节核对、再与应用自身 catalog 完整交叉验证；普通签名首次建库与迁移都使用应用 APK 自有 plan。新 `KanataP7BootstrapAssetBinding` 只校验两份有界材料一致，不负责身份认证、路径、HEAD、发布或写入权限。仍要求现有 signed test companion/emulator 身份与全部 native fence；旧 migration catalog、合成 fixture、KPB1 reference reader 留在原隔离构建，不随普通发行包引入。未修改 MainActivity 注册谓词、普通 release 路由或生产标志。实际发行首次建库、正式认证、迁移、真实 provider、ARM 校准及最终综合验收仍待闭合。
+
+签名普通包 CI 在任何 ADB 安装前独立读取两份 APK 内唯一有界 schema asset，输出匹配的 SHA256 到原始结果目录；缺失、重复、空、超限或不相同的包组合直接拒绝安装。主机 ZIP 合成正反例不是 Android APK 构建证明。
+
+同一 CI 的 fresh-initial 单一 lane 额外构建普通未签名 release APK，只检查资产是否匹配且不混入旧测试 fixture/reference catalog；仅保存 schema SHA 证据，不安装、签名、上传或开放 release。其余 lane 不重复构建 release。

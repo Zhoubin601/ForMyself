@@ -14,3 +14,18 @@ export interface CompletionOptions {
   onAttempt: (attempt: CompletionAttempt) => Promise<unknown>
 }
 export interface CompletionRuntime { endpoint: string; apiKey: string; model: string }
+
+/** Internal opaque native runtime binding; no key or endpoint in the lease. */
+export interface NativeCompletionBinding {
+  readonly sessionId: string; readonly scopeId: string
+  readonly authEpoch: number; readonly configurationRevision: number
+  readonly credentialRef: string
+}
+export interface NativeCompletionRuntime extends NativeCompletionBinding { endpoint: string; model: string; credentialStatus: 'saved' }
+/** The authority, rather than the renderer, must advance/revoke the binding. */
+export interface NativeConfiguredCompletionOptions {
+  readRuntime: () => NativeCompletionRuntime | Promise<NativeCompletionRuntime>
+  isCurrent: (binding: NativeCompletionBinding) => boolean
+  /** Native transport resolves the opaque reference and must never return the key. */
+  transport: (binding: NativeCompletionBinding, attemptId: string, input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+}
