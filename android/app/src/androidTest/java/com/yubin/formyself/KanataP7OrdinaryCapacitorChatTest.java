@@ -1587,6 +1587,132 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryWorldPolicyDb",committed);marker.putString("ordinaryWorldPolicyVerified","true");instr.sendStatus(0,marker);
     }
 
+    private static void waitManualWindowFinished(ActivityScenario<MainActivity> ui)throws Exception{
+        long deadline=android.os.SystemClock.elapsedRealtime()+180_000L;
+        while(android.os.SystemClock.elapsedRealtime()<deadline){
+            String state=eval(ui,"(function(){let r="+control("p7-native-chat-rehearsal")+",v="+control("p7-native-manual-window-result")+";"+
+                "if(v&&v.dataset.windows==='6'&&r?.getAttribute('aria-busy')==='false')return 'PASS';"+
+                "if(r?.getAttribute('aria-busy')==='true')return 'BUSY';if("+control("p7-native-chat-unlock")+")return 'LOCKED';return 'TERMINAL'})()");
+            if("\"PASS\"".equals(state))return;
+            if("\"LOCKED\"".equals(state)||"\"TERMINAL\"".equals(state))throw new AssertionError("P7_MANUAL_WINDOW_TERMINAL_"+state);
+            Thread.sleep(100);
+        }
+        throw new AssertionError("P7_MANUAL_WINDOW_UI_TIMEOUT");
+    }
+    @Test public void ordinaryPresetManualWindowUiAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean cold="true".equals(args.getString("p7ManualWindowCold"));
+        String world=args.getString("p7PresetSeedWorld"),actor=args.getString("p7ActivityControlActor"),schedule=args.getString("p7VirtualScheduleId");
+        assertNotNull(world);assertNotNull(actor);assertNotNull(schedule);
+        String master="Synthetic-P7-ordinary-stage-4681";
+        var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String original=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7ManualWindowDb"),original);
+        long anchor,watermark,events,skipped;
+        if(!cold){
+            // Only signed disposable instrumentation can provide historical
+            // setup. The normal UI gets no synthetic clock or rewind command.
+            KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+            KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+            KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+            char[] pwd=master.toCharArray();
+            try(var worker=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,pwd,se,we,()->true)){
+                assertNotNull(worker);
+                var fields=new java.util.LinkedHashMap<String,Object>();
+                fields.put("type","editActorSchedule");fields.put("worldId",world);fields.put("actorId",actor);fields.put("worldRevision",8L);
+                fields.put("scheduleId",schedule);fields.put("scheduleRevision",2L);fields.put("daysMask",127);fields.put("startMinute",0);fields.put("endMinute",1440);
+                fields.put("location","合成补算地点");fields.put("activity","合成补算活动");fields.put("resting",true);
+                var edit=new KanataP7NativeVirtualScheduleSql.Write(KanataP7NativeChatCommand.parse(fields),()->true);
+                worker.executeScopedWriteRehearsal(assets,edit);assertTrue(edit.receipt().changed());
+                var seed=new KanataP7NativeManualWindow.FixtureSeed(world,actor,schedule);
+                worker.executeScopedWriteRehearsal(assets,seed);anchor=seed.anchor();
+            }finally{java.util.Arrays.fill(pwd,'\0');}
+        }else anchor=Long.parseLong(args.getString("p7ManualWindowAnchor"));
+        String seeded=KanataDurableTxControl.sha256FileHex(file);
+        if(!cold)assertNotEquals(original,seeded);
+        try(var ui=ActivityScenario.launch(MainActivity.class)){
+            waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            clickControl(ui,"p7-native-chat-unlock");enterDialog(master);choose(ui,"p7-native-world",world);
+            clickControl(ui,"p7-native-activity-controls");String editor=control("p7-native-activity-editor");
+            waitDom(ui,editor+"&&"+editor+".getAttribute('data-world-revision')==='9'");
+            if(!cold){
+                assertEquals(Long.toString(anchor),eval(ui,"Number("+editor+".getAttribute('data-watermark'))"));
+                clickControl(ui,"p7-native-manual-window-start");clickControl(ui,"p7-native-manual-window-cancel");
+                waitDom(ui,"!"+control("p7-native-manual-window-confirm"));assertEquals(seeded,KanataDurableTxControl.sha256FileHex(file));
+                clickControl(ui,"p7-native-manual-window-start");clickControl(ui,"p7-native-manual-window-confirm");waitManualWindowFinished(ui);
+                String result=control("p7-native-manual-window-result");
+                watermark=Long.parseLong(eval(ui,"Number("+result+".dataset.watermark)"));
+                events=Long.parseLong(eval(ui,"Number("+result+".dataset.events)"));
+                skipped=Long.parseLong(eval(ui,"Number("+result+".dataset.skippedMs)"));
+                assertTrue(events>=6&&events<=12);assertTrue(skipped>0);assertEquals(Long.toString(watermark),eval(ui,"Number("+editor+".getAttribute('data-watermark'))"));
+            }else{
+                watermark=Long.parseLong(args.getString("p7ManualWindowWatermark"));events=Long.parseLong(args.getString("p7ManualWindowEvents"));
+                skipped=Long.parseLong(args.getString("p7ManualWindowSkipped"));
+                assertEquals(Long.toString(watermark),eval(ui,"Number("+editor+".getAttribute('data-watermark'))"));
+                assertEquals("false",eval(ui,"Boolean("+control("p7-native-manual-window-result")+")"));
+                assertEquals(original,KanataDurableTxControl.sha256FileHex(file));
+            }
+            clickControl(ui,"p7-native-usage-inspect");waitDom(ui,control("p7-native-usage-summary")+"&&"+control("p7-native-usage-summary")+".getAttribute('data-count')==='0'");
+            clickControl(ui,"p7-native-chat-lock");waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
+            if(!cold){
+                String committed=KanataDurableTxControl.sha256FileHex(file);assertNotEquals(seeded,committed);
+                var adopted=adopt(ui,master);assertTrue(adopted.getBoolean("ok"));
+                // Stale original command cannot replay a committed deterministic window.
+                assertFalse(command(ui,adopted.getJSONObject("value"),new JSONObject().put("type","advanceManualWindow").put("worldId",world)
+                    .put("worldRevision",9).put("watermark",anchor)).getBoolean("ok"));
+                assertEquals(committed,KanataDurableTxControl.sha256FileHex(file));
+            }
+        }
+        String committed=KanataDurableTxControl.sha256FileHex(file);if(cold)assertEquals(original,committed);else assertNotEquals(seeded,committed);
+        long expectedWatermark=watermark,expectedEvents=events,expectedSkipped=skipped,expectedAnchor=anchor;
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] pwd=master.toCharArray();
+        try(var worker=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,pwd,se,we,()->true)){
+            assertNotNull(worker);assertEquals(Boolean.TRUE,worker.backup((db,guard)->{
+                try(var row=db.rawQuery("SELECT revision,last_simulated_at,autonomy_enabled,proactive_enabled,notifications_enabled FROM worlds WHERE id=?",new Object[]{world})){
+                    assertTrue(row.moveToFirst());assertEquals(9,row.getLong(0));assertEquals(expectedWatermark,row.getLong(1));assertEquals(1,row.getLong(2));assertEquals(0,row.getLong(3));assertEquals(1,row.getLong(4));assertFalse(row.moveToNext());
+                }
+                long count=0,linked=0,last=expectedAnchor,skippedSum=0;
+                try(var rows=db.rawQuery("SELECT idempotency_key,state,source_revision,attempt,not_before,lease_until,json_extract(metadata_json,'$.simulationWindow.start'),json_extract(metadata_json,'$.simulationWindow.end'),json_extract(metadata_json,'$.simulationWindow.skippedMs'),(SELECT count(*) FROM task_result_events r WHERE r.world_id=t.world_id AND r.task_id=t.id) FROM background_tasks t WHERE world_id=? AND kind='world' ORDER BY not_before,id",
+                        new Object[]{world})){
+                    while(rows.moveToNext()){
+                        long start=rows.getLong(6),end=rows.getLong(7),gap=rows.getLong(8);
+                        assertEquals("world-window-v1:"+(start/1800000L)+":"+end,rows.getString(0));
+                        assertEquals("succeeded",rows.getString(1));assertEquals(9,rows.getLong(2));assertEquals(1,rows.getLong(3));
+                        assertEquals(start,rows.getLong(4));assertEquals(0,rows.getLong(5));assertEquals(1800000L,end-start);
+                        assertEquals(start-last,gap);assertTrue(gap>=0);if(count>0)assertEquals(0,gap);
+                        skippedSum+=gap;last=end;linked+=rows.getLong(9);count++;
+                    }
+                }
+                assertEquals(6,count);assertEquals(expectedWatermark,last);assertEquals(expectedEvents,linked);assertEquals(expectedSkipped,skippedSum);
+                try(var row=db.rawQuery("SELECT count(*) FROM world_events WHERE world_id=? AND status='committed' AND kind IN ('move','rest') AND visibility='private' AND causality='explicit'",new Object[]{world})){
+                    assertTrue(row.moveToFirst());assertEquals(expectedEvents,row.getLong(0));
+                }
+                try(var row=db.rawQuery("SELECT location FROM character_instances WHERE world_id=? AND id=?",new Object[]{world,actor})){
+                    assertTrue(row.moveToFirst());assertEquals("合成补算地点",row.getString(0));assertFalse(row.moveToNext());
+                }
+                for(String table:java.util.List.of("messages","usage_events","life_grants")){
+                    try(var row=db.rawQuery("SELECT count(*) FROM "+table,new Object[]{})){assertTrue(row.moveToFirst());assertEquals(0,row.getLong(0));}
+                }
+                guard.check();return true;
+            }));
+        }finally{java.util.Arrays.fill(pwd,'\0');}
+        var after=KanataDurableTxControl.probe(context,root,null,null);assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",after.reasonCode);assertEquals(committed,KanataDurableTxControl.sha256FileHex(file));
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var marker=new android.os.Bundle();marker.putString("ordinaryManualWindowPid",String.valueOf(Process.myPid()));marker.putString("ordinaryManualWindowCold",String.valueOf(cold));
+        marker.putString("ordinaryManualWindowAnchor",String.valueOf(anchor));marker.putString("ordinaryManualWindowWatermark",String.valueOf(watermark));
+        marker.putString("ordinaryManualWindowEvents",String.valueOf(events));marker.putString("ordinaryManualWindowSkipped",String.valueOf(skipped));marker.putString("ordinaryManualWindowDb",committed);
+        marker.putString("ordinaryManualWindowVerified","true");instr.sendStatus(0,marker);
+    }
+
     @Test public void ordinaryFreshCreateWorldAndCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();

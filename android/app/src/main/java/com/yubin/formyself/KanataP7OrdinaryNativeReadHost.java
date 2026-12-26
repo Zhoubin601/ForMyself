@@ -218,6 +218,14 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                             KanataP7NativeChatCommand.isAdditionalLifeInsight(request)?executeAdditionalLifeInsight(request):
                             KanataP7NativeChatCommand.isRecurringLifeInsight(request)?executeRecurringLifeInsight(request):
                             KanataP7NativeChatCommand.isAggregateLifeInsight(request)?executeAggregateLifeInsight(request):executeLifeReminder(request);
+                    }else if(request.kind()==KanataP7NativeChatCommand.Kind.ADVANCE_MANUAL_WINDOW){
+                        if(!commandMode||!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null)
+                            throw new IllegalStateException("P7_MANUAL_WINDOW_REFUSED");
+                        final long deadline=commandDeadline;
+                        var write=new KanataP7NativeManualWindow.Write(request,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline);
+                        replySession().executeScopedWriteRehearsal(testAssets,write);
+                        if(!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_MANUAL_WINDOW_REFUSED");
+                        value=Map.of("state","OK","data",write.receipt().wire());
                     }else if(KanataP7NativeChatCommand.isWorldPolicyControl(request)){
                         if(!commandMode||!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null)
                             throw new IllegalStateException("P7_WORLD_POLICY_CONTROL_REFUSED");

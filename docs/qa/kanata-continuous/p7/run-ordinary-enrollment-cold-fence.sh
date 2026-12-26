@@ -610,6 +610,33 @@ for scenario in "${fresh_scenarios[@]}"; do
                 previous_policy_pid="$next_policy_pid";policy_db="$next_policy_db"
             done
             echo "P7_SIGNED_PRESET_WORLD_POLICY_COLD_VERIFIED"
+            previous_manual_pid="$previous_policy_pid"
+            manual_db="$policy_db"
+            manual_anchor="";manual_watermark="";manual_events="";manual_skipped=""
+            for manual_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/preset-manual-window-$manual_cold.txt"
+                manual_args=()
+                if [[ "$manual_cold" == true ]]; then manual_args=(-e p7ManualWindowAnchor "$manual_anchor" -e p7ManualWindowWatermark "$manual_watermark" -e p7ManualWindowEvents "$manual_events" -e p7ManualWindowSkipped "$manual_skipped"); fi
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryPresetManualWindowUiAndCold "$log" -e p7PriorFixturePid "$previous_manual_pid" -e p7PresetSeedWorld "$seed_world" -e p7ActivityControlActor "$activity_actor" -e p7VirtualScheduleId "$schedule_id" -e p7ManualWindowCold "$manual_cold" -e p7ManualWindowDb "$manual_db" "${manual_args[@]}"
+                next_manual_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryManualWindowPid=\([0-9]*\)$/\1/p' "$log")"
+                next_manual_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryManualWindowDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                next_manual_anchor="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryManualWindowAnchor=\([0-9]*\)$/\1/p' "$log")"
+                next_manual_watermark="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryManualWindowWatermark=\([0-9]*\)$/\1/p' "$log")"
+                next_manual_events="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryManualWindowEvents=\([0-9]*\)$/\1/p' "$log")"
+                next_manual_skipped="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryManualWindowSkipped=\([0-9]*\)$/\1/p' "$log")"
+                [[ "$next_manual_pid" =~ ^[1-9][0-9]*$ && "$next_manual_pid" != "$previous_manual_pid" && "$next_manual_db" =~ ^[0-9a-f]{64}$ ]]
+                [[ "$next_manual_anchor" =~ ^[0-9]+$ && "$next_manual_watermark" =~ ^[0-9]+$ && "$next_manual_events" =~ ^[0-9]+$ && "$next_manual_skipped" =~ ^[0-9]+$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryManualWindowCold=$manual_cold" "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryManualWindowVerified=true" "$log"
+                if [[ "$manual_cold" == true ]]; then
+                    [[ "$next_manual_db" == "$manual_db" && "$next_manual_anchor" == "$manual_anchor" && "$next_manual_watermark" == "$manual_watermark" && "$next_manual_events" == "$manual_events" && "$next_manual_skipped" == "$manual_skipped" ]]
+                else [[ "$next_manual_db" != "$manual_db" ]]; fi
+                previous_manual_pid="$next_manual_pid";manual_db="$next_manual_db";manual_anchor="$next_manual_anchor";manual_watermark="$next_manual_watermark";manual_events="$next_manual_events";manual_skipped="$next_manual_skipped"
+            done
+            echo "P7_SIGNED_PRESET_MANUAL_WINDOW_COLD_VERIFIED"
+
 
 
 

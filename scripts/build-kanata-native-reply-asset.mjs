@@ -115,3 +115,13 @@ const roleControls=await build({
 if(roleControls.outputFiles.length!==1)throw new Error('Expected one native role-control asset')
 await writeFile(join(output,'kanata-sqlite-native-role-controls.js'),roleControls.outputFiles[0].contents)
 await writeFile(join(output,'kanata-sqlite-native-role-control-statements.json'),JSON.stringify(ROLE_CONTROL_STATEMENTS))
+
+// Explicit one-window deterministic rules only, native clock and signed worker.
+const {MANUAL_WINDOW_STATEMENTS}=await import('./kanata-native-manual-window-statements.mjs')
+const manualWindow=await build({
+  entryPoints:['src/application/kanataP7NativeManualWindowAsset.js'],
+  bundle:true,platform:'browser',format:'iife',write:false,target:'chrome100',
+})
+if(manualWindow.outputFiles.length!==1)throw new Error('Expected one native manual-window asset')
+await writeFile(join(output,'kanata-sqlite-native-manual-window.js'),manualWindow.outputFiles[0].contents)
+await writeFile(join(output,'kanata-sqlite-native-manual-window-statements.json'),JSON.stringify(MANUAL_WINDOW_STATEMENTS))

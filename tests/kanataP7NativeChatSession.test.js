@@ -809,3 +809,17 @@ test('P7 policy DTO validates exact bounds and native current world/policy revis
   response=ok({changed:true,projection:{world:{...world,worldRevision:3},policyRevision:2,persisted:true,fields}})
   await assert.rejects(a.execute('chat',write),/SEND_UNCONFIRMED/)
 })
+
+test('explicit native manual rule window exact scope, bounded metadata and lost receipt refuse continuation',async()=>{
+  const worldId='world-one',cmd={type:'advanceManualWindow',worldId,worldRevision:1,watermark:1000}
+  let seen=[],response=ok({worldId,worldRevision:1,from:1000,watermark:1803000,windows:1,events:16,skippedMs:2000,more:true})
+  const a=createKanataP7NativeChatSession({adopt:async()=>live(),execute:async scope=>{seen.push(scope.command);return response}})
+  a.resume();await a.adopt('chat')
+  for(const invalid of [{...cmd,now:10000},{...cmd,watermark:-1},{...cmd,worldRevision:0},{...cmd,provider:'synthetic'}])
+    await assert.rejects(a.execute('chat',invalid),/UNAVAILABLE/)
+  assert.equal(seen.length,0);assert.deepEqual(await a.execute('chat',cmd),response.data)
+  response=ok({...response.data,events:17})
+  await assert.rejects(a.execute('chat',cmd),/SEND_UNCONFIRMED/)
+  await assert.rejects(a.execute('chat',cmd),/UNAVAILABLE/)
+  assert.equal(seen.length,2)
+})
