@@ -4,12 +4,12 @@ const props=defineProps({store:{type:Object,required:true},worldId:{type:String,
 const emit=defineEmits(['busy'])
 const moduleId=ref('home'),binding=shallowRef(null),grant=ref(null),roleWorld=ref(''),roleWorlds=shallowRef([]),roleActors=shallowRef([]),roleCursor=ref(null),worldCursor=ref(null)
 const activity=shallowRef(null),activityDraft=ref(null),policy=shallowRef(null),policyDraft=ref(null),actor=ref(''),activityActors=shallowRef([]),activityCursor=ref(null),usage=shallowRef(null)
-const busy=ref(false),notice=ref(''),open=ref(false)
+const busy=ref(false),notice=ref(''),open=ref(false),insight=shallowRef(null)
 const modules=[['home','首页'],['mood','心情'],['weight','体重'],['savings','储蓄'],['schedule','日程'],['todo','待办'],['reports','报告']]
 const enabled=computed(()=>props.store.isDataLoaded&&!!props.store.bindings?.settings&&!props.disabled)
 let generation=0,disposed=false
 function setBusy(v){busy.value=v;emit('busy',v)}
-function clear(){generation++;binding.value=null;grant.value=null;roleWorld.value='';roleWorlds.value=[];roleActors.value=[];roleCursor.value=null;worldCursor.value=null;activity.value=null;activityDraft.value=null;policy.value=null;policyDraft.value=null;actor.value='';activityActors.value=[];activityCursor.value=null;usage.value=null;notice.value='';setBusy(false)}
+function clear(){generation++;binding.value=null;grant.value=null;roleWorld.value='';roleWorlds.value=[];roleActors.value=[];roleCursor.value=null;worldCursor.value=null;activity.value=null;activityDraft.value=null;policy.value=null;policyDraft.value=null;actor.value='';activityActors.value=[];activityCursor.value=null;usage.value=null;insight.value=null;notice.value='';setBusy(false)}
 watch(()=>[props.store.bindings,props.worldId],clear,{flush:'sync'})
 onBeforeUnmount(()=>{disposed=true;clear()})
 function capture(){
@@ -26,7 +26,7 @@ async function perform(action){
   finally{if(t.current())setBusy(false)}
 }
 function accept(row){binding.value=row;grant.value=row.role?{read:row.read,remember:row.remember,share:row.share}:null}
-function changeModule(){binding.value=null;grant.value=null;roleWorld.value='';roleActors.value=[];roleCursor.value=null}
+function changeModule(){binding.value=null;grant.value=null;insight.value=null;roleWorld.value='';roleActors.value=[];roleCursor.value=null}
 function inspectBinding(){return perform(async t=>{const row=await t.request({type:'inspectLifeBinding',moduleId:moduleId.value});t.guard();accept(row)})}
 function loadRoleWorlds(more=false){return perform(async t=>{
   const p=await t.request({type:'listWorlds',...(more&&worldCursor.value&&{cursor:worldCursor.value})});t.guard()
@@ -80,6 +80,14 @@ function savePolicy(){return perform(async t=>{
   if(JSON.stringify(result.projection)!==JSON.stringify(checked.projection))throw Error('P7_POLICY_READBACK')
   policy.value=checked.projection;policyDraft.value={...checked.projection.fields};activity.value=null;activityDraft.value=null;notice.value='世界策略已保存并核对。'
 })}
+function runInsight(){return perform(async t=>{
+  const module=moduleId.value
+  insight.value=null
+  const result=await t.request({type:'runProductLifeInsight',moduleId:module});t.guard()
+  if(module!==moduleId.value)throw Error('P7_LIFE_SCOPE_CHANGED')
+  insight.value=result
+  if(result.status!=='succeeded')notice.value='未生成分析。请确认角色授权、数据和模型设置，不会自动重试。'
+})}
 function inspectUsage(){return perform(async t=>{usage.value=await t.request({type:'inspectUsageTotals'});t.guard()})}
 </script>
 <template>
@@ -93,6 +101,8 @@ function inspectUsage(){return perform(async t=>{usage.value=await t.request({ty
       <button type="button" data-test="p7-product-life-inspect" :disabled="!enabled||busy" @click="inspectBinding">读取当前设置</button>
       <div v-if="binding">
         <p>{{ binding.role?.name||'未选角色' }} · {{ binding.status }}</p>
+        <button v-if="binding.read" data-test="p7-product-life-insight" type="button" :disabled="!enabled||busy" @click="runInsight">使用已配置 AI 分析本模块已授权资料</button>
+        <p v-if="insight?.status==='succeeded'" data-test="p7-product-life-insight-result">{{ insight.body }}</p>
         <button type="button" :disabled="!enabled||busy" @click="setBinding('inherit')">继承全局</button>
         <button type="button" :disabled="!enabled||busy" @click="setBinding('none')">不选择角色</button>
         <button type="button" :disabled="!enabled||busy" @click="loadRoleWorlds()">选择世界角色</button>

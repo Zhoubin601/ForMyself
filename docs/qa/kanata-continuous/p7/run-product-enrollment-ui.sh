@@ -129,3 +129,11 @@ adb shell am instrument -w -r -e class "$policy" -e p7DisposableProductEmulator 
 grep -q 'OK (1 test)' "$out/product-policy-cold.txt"
 grep -q 'productPolicyCold=true' "$out/product-policy-cold.txt"
 grep -q 'productPolicyExactReadback=true' "$out/product-policy-cold.txt"
+
+# No configured provider in disposable migrated fixture: explicit life insight
+# must stop before any network or attempt insertion.
+adb shell am force-stop "$app"
+insight="$app.KanataP7ProductEnrollmentUiTest#productLifeInsightWithoutProviderRefusesBeforeDispatch"
+adb shell am instrument -w -r -e class "$insight" -e p7DisposableProductEmulator true "$runner" | tee "$out/product-life-no-provider.txt"
+grep -q 'OK (1 test)' "$out/product-life-no-provider.txt"
+grep -q 'productLifeNoProviderNoAttempt=true' "$out/product-life-no-provider.txt"

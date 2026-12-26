@@ -86,3 +86,6 @@
 
 ### App-owned 生活角色授权与活动策略（12-26）
 [产品原生授权/策略/用量读取及接入](android-app-owned-life-policy-20261226.md)：Vue14/14、native165/165、product双 APK 实编；实际 Android 权限与策略冷读待 CI，未启动真实自主模型/通知。
+
+### App-owned 七个生活模块原生配置模型分析（12-26）
+[用户显式触发、权限核验、原生 provider 和用量闭环](android-app-owned-life-insight-20261226.md)：Node69、Vue13、native165全部通过，product双 APK 实编；真实 Android 及配置模型正向证据仍待。

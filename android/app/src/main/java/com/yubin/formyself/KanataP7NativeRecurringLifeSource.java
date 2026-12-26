@@ -70,7 +70,7 @@ final class KanataP7NativeRecurringLifeSource {
         var admitted=scope(module,db,catalog,guard,committing,aggregate);guard.check();
         if(!"ready".equals(admitted.status())||!admitted.read())return new Admission(admitted.status(),admitted,null);
         try{
-            if(context==null||context.isDeviceProtectedStorage()||!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL
+            if(context==null||context.isDeviceProtectedStorage()||(!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&!KanataP7NativeChatPlugin.productBuild(context))
                     ||!"com.yubin.formyself".equals(context.getPackageName()))throw refused();
             File data=context.getDataDir();if(data==null||!data.isAbsolute())throw refused();
             File prefs=new File(data.getCanonicalFile(),"shared_prefs");

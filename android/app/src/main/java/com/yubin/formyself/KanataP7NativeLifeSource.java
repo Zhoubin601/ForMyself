@@ -69,7 +69,7 @@ final class KanataP7NativeLifeSource {
         guard.check();
         if(!"ready".equals(scope.status())||!scope.read())return new WeightAdmission(scope.status(),scope,null);
         try{
-            if(context==null||context.isDeviceProtectedStorage()||!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL
+            if(context==null||context.isDeviceProtectedStorage()||(!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&!KanataP7NativeChatPlugin.productBuild(context))
                 ||!"com.yubin.formyself".equals(context.getPackageName()))throw refused();
             File data=context.getDataDir();if(data==null||!data.isAbsolute())throw refused();
             String raw=KanataP7NativeInstallationUsage.readPinnedWeightXml(new File(data.getCanonicalFile(),"shared_prefs"));

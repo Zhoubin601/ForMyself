@@ -229,6 +229,14 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                     if(productMode){
                         if(productSession==null||!productSession.owns(context,testAssets))throw new IllegalStateException("P7_PRODUCT_NATIVE_COMMAND_UNAVAILABLE");
                         if(KanataP7NativeChatCommand.isConfiguredProductProvider(request))value=executeProductProvider(request,nativeReceipt);
+                        else if(request.kind()==KanataP7NativeChatCommand.Kind.RUN_PRODUCT_LIFE_INSIGHT){
+                            if(!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null||preparedSource!=null)
+                                throw new IllegalStateException("P7_PRODUCT_LIFE_INSIGHT_REFUSED");
+                            final long deadline=commandDeadline;
+                            value=Map.of("state","OK","data",KanataP7ProductLifeInsight.run(context,testAssets,productSession,request.text(),
+                                    (String)nativeReceipt.get("lease"),(Long)nativeReceipt.get("revision"),
+                                    ()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline,deadline));
+                        }
                         else if(java.util.Set.of(KanataP7NativeChatCommand.Kind.PREPARE_FULL_REPLY,KanataP7NativeChatCommand.Kind.RECORD_FULL_REPLY_ATTEMPT,
                                 KanataP7NativeChatCommand.Kind.VERIFY_FULL_REPLY_DISPATCH,KanataP7NativeChatCommand.Kind.COMMIT_FULL_REPLY).contains(request.kind()))
                             value=executeFullReply(request);
