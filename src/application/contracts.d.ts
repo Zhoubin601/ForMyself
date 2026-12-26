@@ -23,6 +23,12 @@ export type KanataChatViewModel = ReturnType<typeof import('../features/chat/kan
 export type KanataSqliteChatRuntime = ReturnType<typeof import('./kanataSqliteChatRuntime.js').createKanataSqliteChatRuntime>
 /** Signed disposable native first-generation rehearsal, not production authorization. */
 export type KanataP7DefaultPresetCommand = { type: 'inspectDefaultPreset' } | { type: 'initializeDefaultPreset' }
+export type KanataP7WorldEventReviewCommand =
+  | {type:'previewWorldEventReview',worldId:string,eventId:string,mode:'god'}
+  | {type:'nextWorldEventReview',worldId:string,eventId:string,mode:'god',ticket:string}
+  | {type:'cancelWorldEventReview',worldId:string,eventId:string,mode:'god',ticket:string}
+  | {type:'confirmWorldEventReview',worldId:string,eventId:string,mode:'god',ticket:string,decision?:'keep-independent'|'mark-needs-review',summary?:string}
+  | {type:'inspectWorldEventReviewOutcome',worldId:string,eventId:string,mode:'god',ticket:string,rootRevision:number,correction:boolean}
 export type KanataP7WorldActivityCommand = {type:'listWorldActivity',worldId:string,mode:'ordinary'|'god',before?:number}
   | {type:'inspectPrivateActivityScene',worldId:string,mode:'god',eventId:string}
   | {type:'inspectGroupActivityLink',worldId:string,mode:'god',eventId:string}

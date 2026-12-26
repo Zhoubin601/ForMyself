@@ -637,6 +637,32 @@ for scenario in "${fresh_scenarios[@]}"; do
                 previous_manual_pid="$next_manual_pid";manual_db="$next_manual_db";manual_anchor="$next_manual_anchor";manual_watermark="$next_manual_watermark";manual_events="$next_manual_events";manual_skipped="$next_manual_skipped"
             done
             echo "P7_SIGNED_PRESET_MANUAL_WINDOW_COLD_VERIFIED"
+            previous_review_pid="$previous_manual_pid";review_db="$manual_db"
+            review_event="";review_revision="";review_replacement="";review_others=""
+            for review_cold in false true; do
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/preset-event-review-$review_cold.txt"
+                review_args=()
+                if [[ "$review_cold" == true ]]; then review_args=(-e p7EventReviewEvent "$review_event" -e p7EventReviewRevision "$review_revision" -e p7EventReviewReplacement "$review_replacement" -e p7EventReviewOthers "$review_others"); fi
+                klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryPresetEventReviewUiAndCold "$log" -e p7PriorFixturePid "$previous_review_pid" -e p7PresetSeedWorld "$seed_world" -e p7EventReviewCold "$review_cold" -e p7EventReviewDb "$review_db" -e p7EventReviewOriginalEvents "$manual_events" "${review_args[@]}"
+                next_review_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryEventReviewPid=\([0-9]*\)$/\1/p' "$log")"
+                next_review_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryEventReviewDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                next_review_event="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryEventReviewEvent=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                next_review_revision="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryEventReviewRevision=\([0-9]*\)$/\1/p' "$log")"
+                next_review_replacement="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryEventReviewReplacement=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                next_review_others="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryEventReviewOthers=\([0-9a-f]*\)$/\1/p' "$log")"
+                [[ "$next_review_pid" =~ ^[1-9][0-9]*$ && "$next_review_pid" != "$previous_review_pid" && "$next_review_db" =~ ^[0-9a-f]{64}$ ]]
+                [[ "$next_review_event" =~ ^manual-window-[0-9a-f-]{36}-[0-9]+$ && "$next_review_replacement" =~ ^event-management-[0-9a-f-]{36}-[0-9]+$ && "$next_review_revision" =~ ^[1-9][0-9]*$ && "$next_review_others" =~ ^[0-9a-f]{64}$ ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryEventReviewCold=$review_cold" "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryEventReviewVerified=true" "$log"
+                if [[ "$review_cold" == true ]]; then
+                    [[ "$next_review_db" == "$review_db" && "$next_review_event" == "$review_event" && "$next_review_revision" == "$review_revision" && "$next_review_replacement" == "$review_replacement" && "$next_review_others" == "$review_others" ]]
+                else [[ "$next_review_db" != "$review_db" ]]; fi
+                previous_review_pid="$next_review_pid";review_db="$next_review_db";review_event="$next_review_event";review_revision="$next_review_revision";review_replacement="$next_review_replacement";review_others="$next_review_others"
+            done
+            echo "P7_SIGNED_PRESET_EVENT_REVIEW_COLD_VERIFIED"
+
 
 
 

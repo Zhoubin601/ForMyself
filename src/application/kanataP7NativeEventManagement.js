@@ -12,6 +12,9 @@ import { validId } from '../features/chat/storage/sqlite/kanataRepositoryValues.
 /** @typedef {import('../features/chat/storage/sqlite/kanataDomainTypes').KanataEventRevocationCursor} Cursor */
 /** @typedef {import('../features/chat/storage/sqlite/kanataDomainTypes').KanataEventRevocationDecision} Decision */
 /** @typedef {{stage:'preview',worldId:string,eventId:string,cursor?:Cursor}|{stage:'confirm',worldId:string,eventId:string,plan:Plan,decision?:Decision,summary?:string}} Request */
+export const eventManagementOutcomeAuditProof="SELECT count(*) AS n FROM event_audits WHERE world_id=? AND event_id=? AND previous_revision=? AND next_revision=? AND json_extract(next_json,'$.status')='revoked' AND json_extract(extensions_json,'$.revocationSignature') IS NOT NULL"
+export const eventManagementOutcomeReplacementProof='SELECT status,revision,replaces_event_id FROM world_events WHERE world_id=? AND id=?'
+export const eventManagementAuditProof="SELECT count(*) AS n FROM event_audits WHERE world_id=? AND event_id=? AND previous_revision=? AND next_revision=? AND json_extract(extensions_json,'$.revocationSignature')=?"
 export const eventManagementReplacementProof='SELECT status,revision,replaces_event_id,substr(summary,1,2001) AS summary FROM world_events WHERE world_id=? AND id=?'
 const refused=()=>Error('P7_EVENT_MANAGEMENT_REFUSED')
 /** @param {unknown} ok */

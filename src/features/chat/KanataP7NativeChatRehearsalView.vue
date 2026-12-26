@@ -67,9 +67,10 @@ const activityUncertainScope=shallowRef(null),activityReviewed=ref(false)
 const scheduleUncertainScope=shallowRef(null),scheduleReviewed=ref(false)
 const policyUncertainScope=shallowRef(null),policyReviewed=ref(false)
 const manualWindowPending=shallowRef(null),manualWindowReviewed=ref(false)
+const eventReviewPending=shallowRef(null),eventReviewReviewed=ref(false)
 function acknowledgeDirectory(){
-  if(busy.value||(groupPolicyUncertainScope.value&&!groupPolicyReviewed.value)||(timingUncertainScope.value&&!timingReviewed.value)||(activityUncertainScope.value&&!activityReviewed.value)||(scheduleUncertainScope.value&&!scheduleReviewed.value)||(policyUncertainScope.value&&!policyReviewed.value)||(manualWindowPending.value&&!manualWindowReviewed.value))return
-  directoryUncertain.value=false;groupPolicyUncertainScope.value=null;groupPolicyReviewed.value=false;timingUncertainScope.value=null;timingReviewed.value=false;activityUncertainScope.value=null;activityReviewed.value=false;scheduleUncertainScope.value=null;scheduleReviewed.value=false;policyUncertainScope.value=null;policyReviewed.value=false;manualWindowPending.value=null;manualWindowReviewed.value=false;armDeferredTimer()
+  if(busy.value||(groupPolicyUncertainScope.value&&!groupPolicyReviewed.value)||(timingUncertainScope.value&&!timingReviewed.value)||(activityUncertainScope.value&&!activityReviewed.value)||(scheduleUncertainScope.value&&!scheduleReviewed.value)||(policyUncertainScope.value&&!policyReviewed.value)||(manualWindowPending.value&&!manualWindowReviewed.value)||(eventReviewPending.value&&!eventReviewReviewed.value))return
+  directoryUncertain.value=false;groupPolicyUncertainScope.value=null;groupPolicyReviewed.value=false;timingUncertainScope.value=null;timingReviewed.value=false;activityUncertainScope.value=null;activityReviewed.value=false;scheduleUncertainScope.value=null;scheduleReviewed.value=false;policyUncertainScope.value=null;policyReviewed.value=false;manualWindowPending.value=null;manualWindowReviewed.value=false;eventReviewPending.value=null;eventReviewReviewed.value=false;armDeferredTimer()
 }
 function clearTitleEdit(){titleEdit.value=null;titleDraft.value=''}
 const cardPicker=ref(false)
@@ -206,7 +207,94 @@ const canGroupReply = computed(() => ready.value && unlocked.value && !busy.valu
   && conversationKind.value==='group' && !deferredBlocksImmediate.value && Boolean(world.value && conversation.value && latestUserSource.value))
 
 const worldEvents=shallowRef(null),viewMode=ref('ordinary'),godConfirm=ref(false),activityDetail=shallowRef(null),activityGroupLink=shallowRef(null)
+const eventReviewPage=shallowRef(null),eventReviewDecision=ref(''),eventReviewCorrection=ref(false),eventReviewSummary=ref(''),eventReviewConfirm=ref(false),eventReviewResult=shallowRef(null)
+function clearEventReviewEditor(){
+  eventReviewPage.value=null;eventReviewDecision.value='';eventReviewCorrection.value=false;eventReviewSummary.value='';eventReviewConfirm.value=false
+}
+const validEventReview=computed(()=>{
+  const page=eventReviewPage.value,summary=eventReviewSummary.value.trim()
+  return Boolean(page&&!page.more&&page.reviewedCount===page.revokeCount+page.uncertainCount
+    &&(!page.uncertainCount||['keep-independent','mark-needs-review'].includes(eventReviewDecision.value))
+    &&(!eventReviewCorrection.value||summary.length>0&&summary.length<=2000&&!/[\u0000\ud800-\udfff]/u.test(summary)))
+})
+function sameReview(a,b){
+  return a.worldId===b.worldId&&a.eventId===b.eventId&&a.ticket===b.ticket&&a.rootRevision===b.rootRevision&&a.revokeCount===b.revokeCount
+    &&a.uncertainCount===b.uncertainCount&&JSON.stringify(a.impact)===JSON.stringify(b.impact)
+}
+async function startEventReview(event,correction=false){
+  if(!worldEvents.value||viewMode.value!=='god'||worldEvents.value.worldId!==world.value||busy.value||uncertain.value||directoryUncertain.value
+    ||!worldEvents.value.entries.some(row=>row.id===event.id&&row.revision===event.revision&&row.status!=='revoked'))return
+  const worldId=world.value
+  clearEventReviewEditor();eventReviewResult.value=null;activityDetail.value=null;activityGroupLink.value=null
+  eventReviewCorrection.value=correction
+  if(correction&&!event.truncated&&event.summary.length<=2000)eventReviewSummary.value=event.summary
+  return perform(async current=>{
+    const page=await nativeSession.execute('chat',{type:'previewWorldEventReview',mode:'god',worldId,eventId:event.id})
+    if(!current()||world.value!==worldId||viewMode.value!=='god')return
+    if(page.rootRevision!==event.revision)throw Error('P7_EVENT_REVIEW_STALE')
+    eventReviewPage.value=page
+  },true)
+}
+async function moreEventReview(){
+  const prior=eventReviewPage.value
+  if(!prior||!prior.more||viewMode.value!=='god'||prior.worldId!==world.value||busy.value||uncertain.value||directoryUncertain.value)return
+  eventReviewConfirm.value=false
+  return perform(async current=>{
+    const page=await nativeSession.execute('chat',{type:'nextWorldEventReview',mode:'god',worldId:prior.worldId,eventId:prior.eventId,ticket:prior.ticket})
+    if(!current()||world.value!==prior.worldId||viewMode.value!=='god')return
+    if(!sameReview(prior,page)||page.reviewedCount!==prior.reviewedCount+page.entries.length
+      ||page.entries.some(row=>prior.entries.some(old=>old.id===row.id)))throw Error('P7_EVENT_REVIEW_STALE')
+    eventReviewPage.value=page
+  },true)
+}
+async function cancelEventReview(){
+  const page=eventReviewPage.value
+  if(!page||busy.value||viewMode.value!=='god'||page.worldId!==world.value)return
+  clearEventReviewEditor()
+  return perform(async current=>{
+    await nativeSession.execute('chat',{type:'cancelWorldEventReview',mode:'god',worldId:page.worldId,eventId:page.eventId,ticket:page.ticket})
+    if(!current())return
+  },true)
+}
+async function submitEventReview(){
+  const page=eventReviewPage.value
+  if(!page||!eventReviewConfirm.value||!validEventReview.value||viewMode.value!=='god'||page.worldId!==world.value
+    ||busy.value||uncertain.value||directoryUncertain.value)return
+  const correction=eventReviewCorrection.value,decision=eventReviewDecision.value||undefined,summary=correction?eventReviewSummary.value.trim():undefined
+  const pending={worldId:page.worldId,eventId:page.eventId,ticket:page.ticket,rootRevision:page.rootRevision,correction,
+    revoked:page.revokeCount,needsReview:decision==='mark-needs-review'?page.uncertainCount:0}
+  eventReviewPending.value=pending;eventReviewReviewed.value=false;directoryUncertain.value=true
+  clearEventReviewEditor();eventReviewResult.value=null;activityDetail.value=null;activityGroupLink.value=null;worldEvents.value=null
+  return perform(async current=>{
+    const receipt=await nativeSession.execute('chat',{type:'confirmWorldEventReview',mode:'god',worldId:pending.worldId,eventId:pending.eventId,ticket:pending.ticket,
+      ...(decision&&{decision}),...(correction&&{summary})})
+    if(!current())return
+    if(receipt.rootRevision!==pending.rootRevision+1||receipt.revoked!==pending.revoked||receipt.needsReview!==pending.needsReview)
+      throw Error('P7_EVENT_REVIEW_RESULT_UNCONFIRMED')
+    const proof=await nativeSession.execute('chat',{type:'inspectWorldEventReviewOutcome',mode:'god',worldId:pending.worldId,eventId:pending.eventId,ticket:pending.ticket,
+      rootRevision:pending.rootRevision,correction})
+    if(!current())return
+    if(proof.status!=='confirmed'||receipt.replacementId!==proof.replacementId)throw Error('P7_EVENT_REVIEW_RESULT_UNCONFIRMED')
+    const updated=await nativeSession.execute('chat',{type:'listWorldActivity',worldId:pending.worldId,mode:'god'})
+    if(!current())return
+    worldEvents.value=updated;eventReviewResult.value={status:'confirmed',correction,revoked:receipt.revoked,needsReview:receipt.needsReview,replacementId:receipt.replacementId}
+    directoryUncertain.value=false;eventReviewPending.value=null;eventReviewReviewed.value=false
+  },true)
+}
+async function reviewEventOutcome(){
+  const pending=eventReviewPending.value
+  if(!pending||pending.worldId!==world.value||busy.value||uncertain.value)return
+  eventReviewResult.value=null
+  return perform(async current=>{
+    const proof=await nativeSession.execute('chat',{type:'inspectWorldEventReviewOutcome',mode:'god',worldId:pending.worldId,eventId:pending.eventId,ticket:pending.ticket,
+      rootRevision:pending.rootRevision,correction:pending.correction})
+    if(!current()||world.value!==pending.worldId)return
+    eventReviewResult.value={status:proof.status,correction:pending.correction,currentStatus:proof.currentStatus,currentRevision:proof.currentRevision,replacementId:proof.replacementId}
+    eventReviewReviewed.value=true
+  },true)
+}
 function clearWorldActivity(){
+  clearEventReviewEditor();eventReviewResult.value=null;eventReviewReviewed.value=false
   worldEvents.value=null;viewMode.value='ordinary';godConfirm.value=false;activityDetail.value=null;activityGroupLink.value=null
 }
 async function openWorldActivity(mode='ordinary',more=false){
@@ -518,8 +606,9 @@ async function unlock() {
   } finally { if (current()) busy.value = false }
 }
 
-async function perform(work) {
+async function perform(work,keepEventReview=false) {
   if (!unlocked.value || busy.value || !foreground.value || disposed) return
+  if(!keepEventReview)clearEventReviewEditor()
   const ticket = ++epoch
   const current = () => !disposed && foreground.value && ticket === epoch
   busy.value = true
@@ -985,6 +1074,7 @@ async function refreshDeferred(current,worldId,conversationId){
   if(current()&&world.value===worldId&&conversation.value===conversationId)deferredView.value=observed
 }
 function armDeferredTimer(){
+  if(eventReviewPage.value){clearDeferredTimer();return}
   clearDeferredTimer()
   const task=scopedDeferred.value
   if(!task||!foreground.value||!unlocked.value||disposed||busy.value||uncertain.value||directoryUncertain.value
@@ -1652,7 +1742,7 @@ onBeforeUnmount(() => {
     <p v-if="vaultStatus" data-test="p7-native-vault-status" role="status">{{ vaultStatus }}</p>
     <p v-if="cardImportStatus" data-test="p7-native-card-import-status" role="status">{{ cardImportStatus }}</p>
     <p v-if="portableStatus" data-test="p7-native-backup-status" role="status">{{ portableStatus }}</p>
-    <p v-if="directoryUncertain" role="alert">上次目录写入结果未确认，重新解锁并核对实际世界、会话或配置，不会自动重试。 <button v-if="unlocked" data-test="p7-native-directory-review" :disabled="busy || (Boolean(groupPolicyUncertainScope) && !groupPolicyReviewed) || (Boolean(timingUncertainScope) && !timingReviewed) || (Boolean(activityUncertainScope) && !activityReviewed) || (Boolean(scheduleUncertainScope) && !scheduleReviewed) || (Boolean(policyUncertainScope) && !policyReviewed) || (Boolean(manualWindowPending) && !manualWindowReviewed)" @click="acknowledgeDirectory">已核对目录和配置</button></p>
+    <p v-if="directoryUncertain" role="alert">上次目录写入结果未确认，重新解锁并核对实际世界、会话或配置，不会自动重试。 <button v-if="unlocked" data-test="p7-native-directory-review" :disabled="busy || (Boolean(groupPolicyUncertainScope) && !groupPolicyReviewed) || (Boolean(timingUncertainScope) && !timingReviewed) || (Boolean(activityUncertainScope) && !activityReviewed) || (Boolean(scheduleUncertainScope) && !scheduleReviewed) || (Boolean(policyUncertainScope) && !policyReviewed) || (Boolean(manualWindowPending) && !manualWindowReviewed) || (Boolean(eventReviewPending) && !eventReviewReviewed)" @click="acknowledgeDirectory">已核对目录和配置</button></p>
     <p v-if="uncertain" role="alert">上次保存结果未确认，请先核对会话记录，勿重复提交。</p>
     <template v-if="!unlocked">
       <button v-if="recoveryState" data-test="p7-native-restore-recover" :disabled="busy || portableBusy || !foreground" @click="resolveRestore">恢复处理</button>
@@ -1764,6 +1854,11 @@ onBeforeUnmount(() => {
         @click="inspectTitle(true)">修改世界名称</button>
       <button v-if="conversation" data-test="p7-native-conversation-rename" :disabled="busy || uncertain || directoryUncertain"
         @click="inspectTitle(false)">修改会话名称</button>
+      <button v-if="world && eventReviewPending?.worldId===world" data-test="p7-native-event-review-outcome" :disabled="busy || uncertain" @click="reviewEventOutcome">核对上次历史操作</button>
+      <p v-if="eventReviewResult" data-test="p7-native-event-review-result" role="status" :data-status="eventReviewResult.status">
+        {{ eventReviewResult.status==='confirmed'?'已核实历史操作成功。':'未找到这次操作的持久回执；不能认定成功或回滚，不会自动重试。' }}
+        <span v-if="eventReviewResult.correction && eventReviewResult.status==='confirmed'">修正说明已保存为候选，尚未确认为事实。</span>
+      </p>
       <button v-if="world && ready" data-test="p7-native-world-events" :disabled="busy || uncertain || directoryUncertain" @click="openWorldActivity()">世界动态</button>
       <section v-if="worldEvents" aria-label="当前世界动态" data-test="p7-native-world-events-panel" :data-mode="viewMode">
         <p>{{ viewMode==='god'?'上帝视角：仅供本人查看，不会把隐藏信息传给角色。':'普通视角：仅显示公开事件或本人参与的事件。' }}</p>
@@ -1780,6 +1875,8 @@ onBeforeUnmount(() => {
           <small>{{ event.status }} · {{ event.visibility }}</small>
           <button v-if="viewMode==='god' && event.privateScene" data-test="p7-native-activity-private-scene" :disabled="busy || uncertain || directoryUncertain" @click="inspectActivityEvent(event)">查看私密场景</button>
           <button v-if="viewMode==='god' && event.groupScene" data-test="p7-native-activity-group-link" :disabled="busy || uncertain || directoryUncertain" @click="inspectActivityEvent(event,true)">核验关联群聊</button>
+          <button v-if="viewMode==='god' && event.status!=='revoked'" data-test="p7-native-event-review-start" :disabled="busy || uncertain || directoryUncertain" @click="startEventReview(event)">预览撤销</button>
+          <button v-if="viewMode==='god' && event.status!=='revoked'" data-test="p7-native-event-correct-start" :disabled="busy || uncertain || directoryUncertain" @click="startEventReview(event,true)">修正事件说明</button>
         </article>
         <button v-if="worldEvents.before!==undefined" data-test="p7-native-world-events-more" :disabled="busy || uncertain || directoryUncertain" @click="openWorldActivity(viewMode,true)">更多事件</button>
         <div v-if="viewMode==='god' && activityDetail" data-test="p7-native-world-event-scene">
@@ -1787,6 +1884,27 @@ onBeforeUnmount(() => {
           <button @click="activityDetail=null">关闭场景</button>
         </div>
         <button v-if="viewMode==='god' && activityGroupLink" data-test="p7-native-world-event-enter-group" :disabled="busy || uncertain || directoryUncertain" @click="enterActivityGroup">进入已核验的群聊</button>
+        <section v-if="viewMode==='god' && eventReviewPage" aria-label="历史影响预览" data-test="p7-native-event-review-panel"
+          :data-reviewed="eventReviewPage.reviewedCount" :data-more="eventReviewPage.more">
+          <p>明确撤销 {{ eventReviewPage.revokeCount }} 条事件；推断后续 {{ eventReviewPage.uncertainCount }} 条。已查看 {{ eventReviewPage.reviewedCount }} / {{ eventReviewPage.revokeCount+eventReviewPage.uncertainCount }}。</p>
+          <p>确定影响：{{ eventReviewPage.impact.revokeMemories }} 条记忆标为过期，{{ eventReviewPage.impact.revokeRelationships }} 条关系重算。</p>
+          <p v-if="eventReviewPage.uncertainCount">若将推断后续标为待复核，另外影响 {{ eventReviewPage.impact.additionalReviewMemories }} 条记忆、{{ eventReviewPage.impact.additionalReviewRelationships }} 条关系。</p>
+          <ul><li v-for="row in eventReviewPage.entries" :key="row.id">{{ row.id }} · v{{ row.revision }} · {{ row.disposition==='revoke'?'撤销':'待决定' }} · {{ row.effectCount }} 项效果</li></ul>
+          <button v-if="eventReviewPage.more" data-test="p7-native-event-review-more" :disabled="busy || directoryUncertain" @click="moreEventReview">下一页影响范围</button>
+          <fieldset v-if="eventReviewPage.uncertainCount" :disabled="busy || eventReviewConfirm">
+            <legend>如何处理不明确后续</legend>
+            <label><input v-model="eventReviewDecision" data-test="p7-native-event-review-keep" type="radio" value="keep-independent" /> 保留独立效果</label>
+            <label><input v-model="eventReviewDecision" data-test="p7-native-event-review-mark" type="radio" value="mark-needs-review" /> 标为待复核</label>
+          </fieldset>
+          <label v-if="eventReviewCorrection">修正后的说明（只保存候选）<textarea v-model="eventReviewSummary" data-test="p7-native-event-review-summary" maxlength="2000" :disabled="busy || eventReviewConfirm"></textarea></label>
+          <button v-if="!eventReviewConfirm" data-test="p7-native-event-review-confirm-start" :disabled="busy || directoryUncertain || !validEventReview" @click="eventReviewConfirm=true">核对并确认范围</button>
+          <div v-if="eventReviewConfirm" role="group" aria-label="确认历史修正或撤销">
+            <p>将按此版本及因果范围撤销，并重新计算有效效果，保留历史审计。{{ eventReviewCorrection?'新说明仅保存为候选。':'' }}</p>
+            <button data-test="p7-native-event-review-submit" :disabled="busy || directoryUncertain || !validEventReview" @click="submitEventReview">确认提交</button>
+            <button :disabled="busy" @click="eventReviewConfirm=false">返回预览</button>
+          </div>
+          <button data-test="p7-native-event-review-cancel" :disabled="busy" @click="cancelEventReview">取消历史操作</button>
+        </section>
       </section>
       <button v-if="world && ready" data-test="p7-native-activity-controls" :disabled="busy || uncertain || (directoryUncertain && activityUncertainScope?.command.worldId!==world)" @click="openActivityControls()">世界与角色活动开关</button>
       <section v-if="activityProjection && activityDraft" aria-label="自主活动开关" data-test="p7-native-activity-editor" :data-world-revision="activityProjection.world.worldRevision" :data-actor-id="activityProjection.actor?.id" :data-watermark="activityProjection.world.lastSimulatedAt">

@@ -1,4 +1,4 @@
-// Fixed signed event-management candidate catalog; preview uses only exact temporary plan operations.
+// Fixed signed event-management catalog; preview executes only exact temporary plan operations.
 export const EVENT_MANAGEMENT_PREVIEW_STATEMENTS=Object.freeze({
   "0689c2b5d7a6f59069bb66416958be18471c7729ef944a31dec7b7388f97f29b": "write",
   "14493dfe80397165427ca24823ebc23d1e57c03d582868a9c2d5da772a20d4db": "query",
@@ -13,6 +13,7 @@ export const EVENT_MANAGEMENT_PREVIEW_STATEMENTS=Object.freeze({
   "4aa75670297d9172a4240c6ab04e24bd2e227d57407ac89c18207a10e965f2d7": "query",
   "51a8b0449bccdfa6a4bb44186910ca1d4325ff22aba1de2fc56e4c3a73e2fba3": "query",
   "5e930de6b99610d90a26477ebf3e1f97ca0ee1a8a0e561bae2516cceb4e01b01": "write",
+  "62a7b51a497cf60cd0b0c900a49aa2688394565ed664f4df2779cca970805360": "query",
   "6b852579bbb7421d1d8c42645e42ec8e519b38f66aedd050ca536c4fbdd55447": "query",
   "83403a1c31f81d97f3fb27692a1e9e98fa5e772f0057ef2252756365d93fd9a8": "ddl",
   "853b05126557006d3555b3011a409797d9c4a6700b83e3d4341c32d1b1a1ecf8": "ddl",
@@ -23,6 +24,7 @@ export const EVENT_MANAGEMENT_PREVIEW_STATEMENTS=Object.freeze({
   "bf8d7a6b08b5a24847c1d33137beff6baf69f47af508f1626fb9b3496e3695c8": "ddl",
   "c82394fbdc64494005b0fab66847aaf509232adf1d1884878507c369d9de886b": "ddl",
   "cbe3781f70cf1a5a5b25f34a850d752f8241ea070434f693ac469d513a371e30": "query",
+  "cc10b369c978a5c66119c56aa8cfc953eaeab8f46568ddc0b846361557674959": "query",
   "ccb32770f08bd8d13c1ddd74e2205e214f9bbd5f7f89c3aadd66388d0721ddbb": "query",
   "d5f0423be751d13abefa7fe4078a807875975256c29f32c509e3af3d12413a39": "query",
   "dad9653b2cbe70bf0009e7d157e3a41901ed190846b9dde0a7b5c0d3e79f23d7": "write",
@@ -30,9 +32,10 @@ export const EVENT_MANAGEMENT_PREVIEW_STATEMENTS=Object.freeze({
   "e1f064445dc9053e2fc34707cef33bdbe271395e52879801a3f7b49cd4344ea3": "query",
   "e23c637479cefd1bf2941297d10d2b8df4f1c2bd127da53a9d3daf55d96567fc": "ddl",
   "e7f6ffce30c9cd75eb99deb470f6110f296135fc3905f2f1f4286898f839e6ec": "query"
-} )
+})
 export const EVENT_MANAGEMENT_STATEMENTS=Object.freeze({
   "00255b3d85419289b074cb54b9e248ef68f467cd50e659c5cbd99febf8ab46f2": "query",
+  "03ec3ae6ca5767a27851178c1c724aa1fc3a30d3904bb72da4aeb699c075a64d": "query",
   "05af21e4ffde4242fd948075899ef5776e46bef4a6e6000420cf6df8043080e4": "write",
   "0689c2b5d7a6f59069bb66416958be18471c7729ef944a31dec7b7388f97f29b": "write",
   "0712d345c0b9996495ff56e8783d7b6de242339b15ec4991f800995ae2111570": "query",
@@ -61,6 +64,7 @@ export const EVENT_MANAGEMENT_STATEMENTS=Object.freeze({
   "51a8b0449bccdfa6a4bb44186910ca1d4325ff22aba1de2fc56e4c3a73e2fba3": "query",
   "5db8aef9fa976357e6fa24bab5edc6c702202650388c07650a105ba80d7ce23b": "ddl",
   "5e930de6b99610d90a26477ebf3e1f97ca0ee1a8a0e561bae2516cceb4e01b01": "write",
+  "62a7b51a497cf60cd0b0c900a49aa2688394565ed664f4df2779cca970805360": "query",
   "6b852579bbb7421d1d8c42645e42ec8e519b38f66aedd050ca536c4fbdd55447": "query",
   "74bbe16a3393d0f5f9f0660a3a89e074415222880ef1a7d5c68cd42ad363807c": "write",
   "76e6d2ac1c709b0db955f1ca8d72ac438c52e1867c66b222b303c35bee2ce10d": "write",
@@ -72,15 +76,22 @@ export const EVENT_MANAGEMENT_STATEMENTS=Object.freeze({
   "8772c38c173327bb7186f490e5860e2e3f6d5f840da9557ceeb8aadabf6b8f59": "write",
   "87fc1785c867593b5ad63d6f3899c91a8db06d64eaec0759a94f80dd882c0c21": "query",
   "8e04f8cc1ee872c2b5b661262a73d1247a55b0449757ee795450b51babfec0f6": "write",
+  "8e2ccba4195dc849d6905cd412a2bec147f05687d6feecd151c770aae3574b70": "write",
   "8f1155315c2d33db14eb083de3f6cda52ffb90cc7b01c95e8a4ea14e8a9db0f4": "write",
+  "9834eeaf16a5c60267ba13995956cf8bd27b6f31718700a5fbe2a10b741b6138": "query",
+  "9d0173c6b4eed76ccae26817089c9573816308bff98e491775dd41cc39da363f": "query",
   "9f72129b256fce7044749ec791511ab374e22fa1722a1a3bcec1c701073050a3": "ddl",
+  "a3fb9b3e206eb17cd012fed773ddaef39f13ee5d536b418a24db8d2ffbb0ce1a": "write",
   "a6991b3ebd85aa81a281771358014ebcdc8cc6458aa3f0f94c1c8142ab4d403e": "query",
   "b239c4e36832abee5d98bd2b6048d32d27b6b63e8f1cba41512e2adcdef8c9a8": "ddl",
   "b4b664525ca4912085eb838d50196b10e1638c07429fbf2efd8007fcc9b0efe7": "query",
+  "b687049ddef1a64bdff42405c19f6a650612d2e82020aa5e4ce80ee8c6303694": "query",
   "bf8d7a6b08b5a24847c1d33137beff6baf69f47af508f1626fb9b3496e3695c8": "ddl",
   "c1172940b51d546601fa8fcd52e00d99f65120c0fc7e20a7a2d25024676ba8cb": "write",
+  "c28fe8340d6f3047dafbe9f3b56ba5b8aed717e19ee2e4120b54a628d90ee107": "write",
   "c82394fbdc64494005b0fab66847aaf509232adf1d1884878507c369d9de886b": "ddl",
   "cbe3781f70cf1a5a5b25f34a850d752f8241ea070434f693ac469d513a371e30": "query",
+  "cc10b369c978a5c66119c56aa8cfc953eaeab8f46568ddc0b846361557674959": "query",
   "ccb32770f08bd8d13c1ddd74e2205e214f9bbd5f7f89c3aadd66388d0721ddbb": "query",
   "cf27c20c06208ea8113cd2f51ad8660e0bf326e771ee45ebd6e519afee821caa": "query",
   "d0fa049544505870c74878e82e788499f56205d5bc7ccd9dd084b56ab86a1ebd": "write",
@@ -95,4 +106,4 @@ export const EVENT_MANAGEMENT_STATEMENTS=Object.freeze({
   "e7f6ffce30c9cd75eb99deb470f6110f296135fc3905f2f1f4286898f839e6ec": "query",
   "eb0ad0955753ec6e8cf4b9d10a4161c5114711ad122582a8974f0c73e6402355": "write",
   "f7015d0ca763ed1e57fffa9bc4e582b8cc1fc73fb8176f67978c7805c9f175b0": "write"
-} )
+})

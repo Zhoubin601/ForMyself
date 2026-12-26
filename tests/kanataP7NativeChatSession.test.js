@@ -848,3 +848,35 @@ test('world activity command scope, exact ordinary visibility and god-only scene
   assert.deepEqual(await adapter.execute('chat',link),result)
   result={...result,eventId:'other'};await assert.rejects(adapter.execute('chat',link),/UNAVAILABLE/)
 })
+
+test('native event review accepts only one scoped ticket and bounded preview/outcome, no renderer plan authority',async()=>{
+  const W='world-1',E='event-1',ticket='00000000-0000-4000-8000-000000000001'
+  const preview={type:'previewWorldEventReview',worldId:W,eventId:E,mode:'god'}
+  const confirm={...preview,type:'confirmWorldEventReview',ticket,decision:'mark-needs-review',summary:'修正'}
+  const outcome={...preview,type:'inspectWorldEventReviewOutcome',ticket,rootRevision:2,correction:true}
+  const row={id:E,status:'committed',revision:2,effectiveAt:100,disposition:'revoke',effectCount:1}
+  const data={worldId:W,eventId:E,ticket,rootRevision:2,revokeCount:1,uncertainCount:0,impact:{revokeMemories:1,additionalReviewMemories:0,revokeRelationships:1,additionalReviewRelationships:0},
+    entries:[row],more:false,reviewedCount:1}
+  let result=data,calls=0,lose=false
+  const adapter=createKanataP7NativeChatSession({async adopt(){return live()},async execute(){calls++;if(lose)throw Error('lost result');return ok(result)}})
+  adapter.resume();assert.equal(await adapter.adopt('chat'),true)
+  assert.deepEqual(await adapter.execute('chat',preview),data)
+  for(const invalid of [{...preview,mode:'ordinary'},{...confirm,plan:{}},{...confirm,signature:'x'},{...confirm,decision:'all'},{...confirm,summary:' '},
+    {...outcome,rootRevision:0},{...preview,type:'nextWorldEventReview',ticket,before:30}]){
+    const before=calls;await assert.rejects(adapter.execute('chat',invalid),/UNAVAILABLE/);assert.equal(calls,before)
+  }
+  for(const bad of [{...data,ticket:'forged'},{...data,eventId:'other'},{...data,more:true},{...data,reviewedCount:2},
+    {...data,entries:[{...row,status:'revoked'}]},{...data,impact:{...data.impact,revokeMemories:-1}},{...data,signature:'secret'}]){
+    result=bad;await assert.rejects(adapter.execute('chat',preview),/UNAVAILABLE/);adapter.resume();assert.equal(await adapter.adopt('chat'),true)
+  }
+  result={worldId:W,eventId:E,ticket,revoked:1,needsReview:0,rootRevision:3,replacementId:'candidate-1'}
+  assert.deepEqual(await adapter.execute('chat',confirm),result)
+  result={worldId:W,eventId:E,ticket,rootRevision:2,currentRevision:3,currentStatus:'revoked',status:'confirmed',replacementId:'candidate-1'}
+  assert.deepEqual(await adapter.execute('chat',outcome),result)
+  result={...result,status:'notRecorded'};await assert.rejects(adapter.execute('chat',outcome),/UNAVAILABLE/)
+  adapter.resume();assert.equal(await adapter.adopt('chat'),true)
+  result={worldId:W,eventId:E,ticket,rootRevision:2,currentRevision:2,currentStatus:'committed',status:'notRecorded'}
+  assert.deepEqual(await adapter.execute('chat',outcome),result)
+  lose=true;const before=calls;await assert.rejects(adapter.execute('chat',confirm),/UNCONFIRMED/);assert.equal(calls,before+1)
+  await assert.rejects(adapter.execute('chat',confirm),/UNAVAILABLE/);assert.equal(calls,before+1)
+})

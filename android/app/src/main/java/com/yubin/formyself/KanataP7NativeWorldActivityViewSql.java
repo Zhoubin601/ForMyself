@@ -16,7 +16,7 @@ final class KanataP7NativeWorldActivityViewSql {
         need("business".equals(entry.getString("phase"))&&"query".equals(entry.getString("mode"))
             &&s.sql.equals(entry.getString("sql"))&&s.arity==entry.getInt("arity"));return s.sql;
     }
-    private static KanataP7NativeWorldActivityView.Tx bind(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard){
+    static KanataP7NativeWorldActivityView.Tx bindForEventReview(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard){
         need(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&db!=null&&db.isOpen()&&(db.isReadOnly()||db.inTransaction()));
         return (s,args)->{
             need(args.length==s.arity);guard.check();long units=0;
@@ -37,7 +37,7 @@ final class KanataP7NativeWorldActivityViewSql {
         };
     }
     static Map<String,Object> execute(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,KanataP7NativeChatCommand.Request request)throws Exception{
-        need(KanataP7NativeChatCommand.isWorldActivityView(request));var tx=bind(db,catalog,guard);
+        need(KanataP7NativeChatCommand.isWorldActivityView(request));var tx=bindForEventReview(db,catalog,guard);
         return switch(request.kind()){
             case LIST_WORLD_ACTIVITY->KanataP7NativeWorldActivityView.list(tx,guard::check,request);
             case INSPECT_PRIVATE_ACTIVITY_SCENE->KanataP7NativeWorldActivityView.scene(tx,guard::check,request);
