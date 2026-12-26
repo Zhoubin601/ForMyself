@@ -71,3 +71,6 @@
 
 ### App-owned 旧库迁移正式 HEAD 与 native 启用（12-26）
 [正常 M6 持久化迁移、分阶段认证与原库保全](android-app-owned-legacy-migration-20261226.md)：Node17/17（保留旧签名边界断言）、Vue25/25、native165/165，实际 product app/test 实编；目标10万条未实际产品运行。105条实际 UI 冷读迁移待 CI；KPB1 生产参数与真实恢复改密继续。
+
+### App-owned 正式改密持久化事务（12-26）
+[应用自身原生 Settings 改密/回退/继续入口](android-app-owned-rotation-20261226.md)：Node58/58、Vue89/89、native165/165，实际 product app/test 实编。真实 Android 改密及独立冷读回尚待 CI；便携备份恢复及其他正式产品场景仍待接入，P7 不签核。

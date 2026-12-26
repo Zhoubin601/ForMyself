@@ -27,8 +27,7 @@ final class KanataP7PreviousVaultReplayProbe {
     static boolean decryptsExistingSlots(Context context, char[] password) {
         if (context == null || password == null || password.length == 0 || password.length > 1024
                 || context.isDeviceProtectedStorage()
-                || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
-                        BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, context.getPackageName())
+                || !KanataP7NativeChatPlugin.nativeRotationIdentity(context)
                 || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
         return decryptsExistingSlotsFenced(context, password);
     }
@@ -102,8 +101,7 @@ final class KanataP7PreviousVaultReplayProbe {
                 || previousPassword.length == 0 || previousPassword.length > 1024
                 || targetPassword.length == 0 || targetPassword.length > 1024
                 || context.isDeviceProtectedStorage()
-                || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
-                    BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, context.getPackageName())
+                || !KanataP7NativeChatPlugin.nativeRotationIdentity(context)
                 || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
         return sameCandidateContentsFenced(context, previousPassword, targetPassword, targetRecords, targetCategories);
     }
@@ -181,8 +179,7 @@ final class KanataP7PreviousVaultReplayProbe {
     static EncryptedCandidate rewrapVerifiedSlots(Context context, char[] oldPassword, char[] nextPassword,
             KanataP7PersistedAuthProbe.VerifiedSlotObservation oldAuth) throws Exception {
         if (context == null || context.isDeviceProtectedStorage() || oldAuth == null || !oldAuth.stillCurrentFor(context)
-                || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
-                    BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, context.getPackageName())
+                || !KanataP7NativeChatPlugin.nativeRotationIdentity(context)
                 || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) {
             throw new java.io.IOException("P7_CANDIDATE_VAULT_UNAVAILABLE");
         }

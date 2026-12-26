@@ -8,11 +8,11 @@ import static com.yubin.formyself.KanataDurableTxControl.*;
 final class KanataP7PreviousReplayFinalize {
     private KanataP7PreviousReplayFinalize() {}
 
-    static boolean publishCleanupPending(Context context, char[] oldPassword, RotationHeadBinding expected) {
-        if (context == null || expected == null || oldPassword == null
+    static boolean publishCleanupPending(Context context,char[] oldPassword,RotationHeadBinding expected){return publishCleanupPending(context,oldPassword,expected,()->true);}
+    static boolean publishCleanupPending(Context context,char[] oldPassword,RotationHeadBinding expected,java.util.function.BooleanSupplier ownerCurrent){
+        if (!ownerCurrent.getAsBoolean()||context == null || expected == null || oldPassword == null
                 || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()
-                || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
-                        BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, context.getPackageName())) return false;
+                || !KanataP7NativeChatPlugin.nativeRotationIdentity(context)) return false;
         var root = effectiveControlRoot(context);
         if (!root.isDirectory()) return false;
         var keys = AndroidKeyStoreBackend.INSTANCE;
@@ -28,7 +28,7 @@ final class KanataP7PreviousReplayFinalize {
                     || !KanataP7PreviousReplayDatabaseVerifier.bindingCurrent(context, state, auth)) return false;
             var fence = new FaultInjector() {
                 @Override public void beforeRename(String label) throws IOException {
-                    if ("head".equals(label) && (!KanataP7PreviousReplayDatabaseVerifier.writersFenced()
+                    if ("head".equals(label) && (!ownerCurrent.getAsBoolean()||!KanataP7PreviousReplayDatabaseVerifier.writersFenced()
                             || !KanataP7PreviousReplayDatabaseVerifier.bindingCurrent(context, state, auth))) {
                         throw new IOException("P7_PREVIOUS_FINALIZE_FENCE_CHANGED");
                     }

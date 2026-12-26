@@ -2768,6 +2768,19 @@ public final class KanataDurableTxControl {
         return isAppOwnedProductReady(context,probeLocked(context,root,AndroidKeyStoreBackend.INSTANCE,FaultInjector.NONE))&&auth.stillCurrentFor(context);
     }
 
+    static boolean productRotationPayloadPending(Context context,AuthoritativeState state){
+        try{
+            if(!KanataP7ProductRotationRunner.productRotation(context,state)||state.headRecord.payloadId.isEmpty())return false;
+            if(!"READY".equals(state.recoveryAction))return true;
+            File dir=new File(defaultControlRoot(context),PAYLOADS_DIR_NAME);var head=state.headRecord;
+            File payload=new File(dir,head.payloadId+".aead.json");
+            File receipt=new File(dir,"p7-prepared-payload-retirement-"+head.recordDigest+".json");
+            if(lstatMode(payload)!=0||lstatMode(receipt)==0)return true;
+            var verified=readAndVerifyAuthenticatedEnvelope(receipt,AndroidKeyStoreBackend.INSTANCE,FaultInjector.NONE,
+                    state.installation.hmacKeyAlias,state.installation.installationId,"p7-prepared-payload-retirement");
+            return !head.recordDigest.equals(verified.optString("headDigest"))||!head.payloadId.equals(verified.optString("payloadId"));
+        }catch(Exception denied){return true;}
+    }
     private static GenerationRegistration productReadyRegistration(Context context,AuthoritativeState state){
         return productReadyRegistration(context,state,false);
     }
@@ -2777,6 +2790,7 @@ public final class KanataDurableTxControl {
                 ||!KanataP7ProductActivePolicy.ready(state.initialized,state.blocked,state.recoveryAction,state.reasonCode,state.headRecord.state))return null;
         try{
             if(!allowEnrollmentIntent&&KanataP7SettingsStorageRoute.hasUnfinishedEnrollment(context.getNoBackupFilesDir()))return null;
+            if(productRotationPayloadPending(context,state))return null;
         }catch(Exception refused){return null;}
         var head=state.headRecord;
         if(head.activeGenerationId==null||head.activeGenerationId.isEmpty())return null;
@@ -3001,6 +3015,57 @@ public final class KanataDurableTxControl {
                     KanataP7NativeReplyContextRehearsal.recordGroupRoleUsagePinned(context,assets,db,catalog,guard,write):
                     KanataP7NativeReplyContextRehearsal.commitGroupRolePinned(context,assets,db,catalog,guard,write),()->true);
         }
+        RotationHeadBinding beginProductRotationGate()throws Exception{
+            if(!current()||inOperation||privatePlan!=null||productProviderIntentPresent(context))throw refused();
+            try(var lock=acquireExistingControlLock(root)){
+                if(!pin.same(observeProductReadyLocked(context,root,lock,sqliteEpoch,writerEpoch,this::current))
+                        ||readNativeSourceHintLocked(context,context,lock,pin.registration.datasetIdentity)!=null)throw refused();
+                var head=pin.head;var prior=pin.registration;
+                if(head.epoch==Long.MAX_VALUE)throw refused();
+                File db=generationDbFile(root,prior.generationId),env=generationEnvelopeFile(root,prior.generationId);
+                requireProductSidecarFree(db,env);var stat=Os.lstat(db.getPath());
+                String dbDigest=sha256FileHex(db);var after=Os.lstat(db.getPath());
+                if(!sameProductRotationImage(stat,after))throw refused();
+                var descriptor=Os.open(db.getPath(),OsConstants.O_RDONLY|OsConstants.O_NOFOLLOW|OsConstants.O_CLOEXEC,0);
+                try{if(!sameProductRotationImage(stat,Os.fstat(descriptor)))throw refused();Os.fsync(descriptor);}
+                finally{Os.close(descriptor);}
+                fsyncDirectoryStrict(db.getParentFile());
+                var frozen=new GenerationRegistration(prior.generationId,false,prior.relativeDir,dbDigest,prior.envelopeSha256Hex,
+                        prior.schemaFingerprint,prior.cipherProfile,prior.kekBindingDomain,prior.datasetIdentity,prior.totalBusinessRows,prior.tableCount);
+                verifyGenerationMaterialsOnDisk(root,frozen);
+                String txn="txn-"+java.util.UUID.randomUUID(),owner="native-product-"+java.util.UUID.randomUUID();
+                String credential=KanataP7PreviousCredentialBinding.capture(context,pin.install.installationId,txn);
+                if(credential==null)throw refused();
+                var guard=new FaultInjector(){
+                    @Override public void beforeRename(String label)throws IOException{
+                        if(!"head".equals(label))return;
+                        try{
+                            requireProductSidecarFree(db,env);
+                            if(current()&&isP7CredentialControlLockCurrent(root,lock)
+                                    &&KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
+                                    &&KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch)
+                                    &&sameProductRotationImage(stat,Os.lstat(db.getPath()))
+                                    &&credential.equals(KanataP7PreviousCredentialBinding.capture(context,pin.install.installationId,txn)))return;
+                        }catch(Exception denied){throw new IOException("P7_PRODUCT_ROTATION_GATE_REFUSED",denied);}
+                        throw new IOException("P7_PRODUCT_ROTATION_GATE_REFUSED");
+                    }
+                };
+                var gate=compareAndSetTransition(context,root,txn,owner,head.epoch+1,head.sequence,head.recordDigest,
+                        STATE_GATE,DIR_NONE,false,"",frozen,null,head.activeGenerationId,credential,"","",
+                        ROTATION_TX_KIND,ROTATION_TX_SCOPE,java.util.List.of("auth","passwords","kanata-sqlite"),
+                        false,0L,AndroidKeyStoreBackend.INSTANCE,guard);
+                var observed=probeLocked(context,root,AndroidKeyStoreBackend.INSTANCE,FaultInjector.NONE);
+                var binding=new RotationHeadBinding(gate);binding.requireMatch(observed.headRecord);
+                if(!observed.blocked||!"BLOCKED_ABORT_GATE".equals(observed.recoveryAction))throw refused();
+                return binding;
+            }finally{close();}
+        }
+        private static boolean sameProductRotationImage(StructStat first,StructStat second){
+            return OsConstants.S_ISREG(first.st_mode)&&OsConstants.S_ISREG(second.st_mode)&&first.st_nlink==1&&second.st_nlink==1
+                    &&first.st_dev==second.st_dev&&first.st_ino==second.st_ino&&first.st_size==second.st_size
+                    &&first.st_mtime==second.st_mtime&&first.st_ctime==second.st_ctime;
+        }
+
         String configureProvider(String endpoint,String model,char[] secret)throws Exception{
             if(!current()||inOperation||privatePlan!=null)throw refused();
             inOperation=true;
@@ -10048,9 +10113,7 @@ public final class KanataDurableTxControl {
      */
     static boolean retireP7PreparedCredentialPayload(Context context, RotationHeadBinding expected,
             FaultInjector faults) throws TxControlException {
-        if (context == null || expected == null || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(
-                BuildConfig.DEBUG, BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC,
-                context.getPackageName()) || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
+        if (context == null || expected == null || !KanataP7NativeChatPlugin.nativeRotationIdentity(context) || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
         var keys = AndroidKeyStoreBackend.INSTANCE;
         var fi = faults != null ? faults : FaultInjector.NONE;
         final String role = KanataP7UnpublishedRotationSummary.PREPARED_ROLE;
@@ -10152,9 +10215,7 @@ public final class KanataDurableTxControl {
             RecoveryCapability capability, long expectedSequence, String expectedRecordDigest,
             GenerationRegistration target, String authTargetDigest, String vaultTargetDigest,
             KeyBackend keyBackend) throws TxControlException {
-        if (context == null || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(
-                BuildConfig.DEBUG, BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC,
-                context.getPackageName())) {
+        if (context == null || !KanataP7NativeChatPlugin.nativeRotationIdentity(context)) {
             throw new TxControlException("P7_ROTATION_SUMMARY_IDENTITY_REFUSED", "Not an isolated P7 package");
         }
         if (authTargetDigest == null || !authTargetDigest.matches("[a-f0-9]{64}")
@@ -10216,9 +10277,7 @@ public final class KanataDurableTxControl {
     static JSONObject readP7DecidedJsRotationDigests(Context context, File controlRoot,
             RecoveryCapability capability, long expectedSequence, String expectedRecordDigest,
             KeyBackend keyBackend) throws TxControlException {
-        if (context == null || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(
-                BuildConfig.DEBUG, BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC,
-                context.getPackageName())) {
+        if (context == null || !KanataP7NativeChatPlugin.nativeRotationIdentity(context)) {
             throw new TxControlException("P7_ROTATION_SUMMARY_IDENTITY_REFUSED", "Not an isolated P7 package");
         }
         KeyBackend kb = keyBackend != null ? keyBackend : AndroidKeyStoreBackend.INSTANCE;

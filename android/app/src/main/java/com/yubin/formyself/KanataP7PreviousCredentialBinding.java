@@ -25,8 +25,7 @@ final class KanataP7PreviousCredentialBinding {
     static String capture(Context context, String installationId, String txnId) {
         if (context == null || context.isDeviceProtectedStorage()
                 || Looper.myLooper() == Looper.getMainLooper()
-                || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
-                        BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, context.getPackageName())) return null;
+                || !KanataP7NativeChatPlugin.nativeRotationIdentity(context)) return null;
         try {
             var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
             return digest(installationId, txnId, prefs.getAll());

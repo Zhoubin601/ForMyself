@@ -50,3 +50,19 @@ adb shell am instrument -w -r -e class "$migration" -e p7DisposableProductEmulat
 grep -q 'OK (1 test)' "$out/migration-cold.txt"
 grep -q 'productMigrationCold=true' "$out/migration-cold.txt"
 grep -q 'productMigrationExact105Preserved=true' "$out/migration-cold.txt"
+
+# Product migration fixture now has a real active DB and nonempty vault. Rotate
+# via actual native Settings, then independently reauthenticate the new password.
+adb shell am force-stop "$app"
+rotation="$app.KanataP7ProductEnrollmentUiTest#productRotationAfterMigration"
+adb shell am instrument -w -r -e class "$rotation" -e p7DisposableProductEmulator true "$runner" | tee "$out/rotation.txt"
+grep -q 'OK (1 test)' "$out/rotation.txt"
+grep -q 'productRotationAuthVaultSqliteVerified=true' "$out/rotation.txt"
+rpid=$(sed -n 's/^INSTRUMENTATION_STATUS: productRotationPid=//p' "$out/rotation.txt" | tr -d '\r' | tail -1)
+[[ "$rpid" =~ ^[0-9]+$ ]]
+adb shell am force-stop "$app"
+adb shell am instrument -w -r -e class "$rotation" -e p7DisposableProductEmulator true -e p7ProductCold true \
+  -e p7ProductPriorPid "$rpid" "$runner" | tee "$out/rotation-cold.txt"
+grep -q 'OK (1 test)' "$out/rotation-cold.txt"
+grep -q 'productRotationCold=true' "$out/rotation-cold.txt"
+grep -q 'productRotationAuthVaultSqliteVerified=true' "$out/rotation-cold.txt"

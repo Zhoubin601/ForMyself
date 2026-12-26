@@ -4,10 +4,13 @@ import { shallowReactive } from 'vue'
 // restore/rotation decisions. Renderer gets only a bounded state receipt.
 const READY=new Set(['REHEARSAL_READY','REHEARSAL_FRESH_READY','REHEARSAL_FRESH_RESTORED_READY','REHEARSAL_FRESH_ROTATED_READY','REHEARSAL_REPEAT_RESTORED_READY'])
 const IMPORT_READY=new Set(['REHEARSAL_READY','REHEARSAL_FRESH_READY'])
-const FRESH_ROTATABLE=new Set(['REHEARSAL_FRESH_READY','REHEARSAL_FRESH_RESTORED_READY'])
+const FRESH_ROTATABLE=new Set(['REHEARSAL_FRESH_READY','REHEARSAL_FRESH_RESTORED_READY','PRODUCT_READY'])
 const RESTORE=new Set(['REHEARSAL_RESTORE_PREPARED','REHEARSAL_RESTORE_DECIDED'])
-const ROTATION=new Set(['REHEARSAL_ROTATION_STAGED','REHEARSAL_ROTATION_PREPARED','REHEARSAL_ROTATION_DECIDED'])
+const ROTATION=new Set(['REHEARSAL_ROTATION_STAGED','REHEARSAL_ROTATION_PREPARED','REHEARSAL_ROTATION_DECIDED','PRODUCT_ROTATION_RECOVER_PREVIOUS','PRODUCT_ROTATION_RECOVER_TARGET'])
 const PHASE_TEXT=Object.freeze({
+  PRODUCT_READY:'本地 SQLite 已核对，可原生修改主密码。',
+  PRODUCT_ROTATION_RECOVER_PREVIOUS:'未决改密需用旧密码确认回退或完成恢复。',
+  PRODUCT_ROTATION_RECOVER_TARGET:'改密方向已确定，请使用新密码继续。',
   REHEARSAL_ROTATION_STAGED:'新密码候选已封存，尚未改变当前密码。',
   REHEARSAL_ROTATION_PREPARED:'改密准备完成，请原生确认生效或回退。',
   REHEARSAL_ROTATION_DECIDED:'改密方向已保存，请验证选定密码并完成。',
@@ -61,7 +64,7 @@ export function createKanataP7NativeActiveSettings({bridge,portable,retireChat})
         if(!disposed){
           const receipt=exactState(result)
           state.notice=kind==='export'&&receipt==='VERIFIED'?'备份已导出，读回验证成功。':
-            kind==='import'&&receipt==='PREPARED'?'备份已验证并准备恢复；尚未切换当前库。':'操作已返回，请核对原生状态。'
+            kind==='import'&&receipt==='PREPARED'?'备份已验证并准备恢复；尚未切换当前库。':kind==='rotate'&&receipt==='COMPLETED'?'主密码更新与 Auth/Vault/SQLite 核验完成。':'操作已返回，请核对原生状态。'
         }
         return true
       }catch{if(!disposed)state.notice=kind==='export'?'备份未确认成功，请检查所选文件。':'操作结果未确认，请先核对，不会自动重试。';return false}

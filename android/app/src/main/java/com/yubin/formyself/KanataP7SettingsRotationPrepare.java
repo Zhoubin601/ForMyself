@@ -199,8 +199,7 @@ final class KanataP7SettingsRotationPrepare {
     private static void requireRequest(Context context, RotationHeadBinding gateBinding,
             char[] currentPassword, char[] newPassword) throws IOException {
         if (context == null || Looper.myLooper() == Looper.getMainLooper()
-                || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
-                        BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, context.getPackageName())
+                || !KanataP7NativeChatPlugin.nativeRotationIdentity(context)
                 || gateBinding == null
                 || !boundedPassword(currentPassword) || !boundedPassword(newPassword)
                 || Arrays.equals(currentPassword, newPassword) || !writersFenced()) throw refused();

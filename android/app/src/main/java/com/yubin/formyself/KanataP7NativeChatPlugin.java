@@ -85,6 +85,11 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                     BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL,context.getPackageName());
     }
 
+    static boolean nativeRotationIdentity(Context context){
+        return context!=null&&(productBuild(context)||KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(
+                BuildConfig.DEBUG,BuildConfig.KANATA_P7_SYNTHETIC,BuildConfig.KANATA_M2_SYNTHETIC,context.getPackageName()));
+    }
+
     @PluginMethod public void mode(PluginCall call){
         if(call.getData().length()!=0){call.reject(DENIED);return;}
         Context context=getContext();
@@ -132,7 +137,8 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                         var root = KanataDurableTxControl.defaultControlRoot(main);
                         var state = KanataDurableTxControl.probe(main, root, null, null);
                         if(productBuild(main)){
-                            status=KanataDurableTxControl.isAppOwnedProductReady(main,state)?"PRODUCT_READY":
+                            String recovery=KanataP7ProductRotationRunner.recoveryPhase(main,state);
+                            status=!recovery.isEmpty()?recovery:KanataDurableTxControl.isAppOwnedProductReady(main,state)?"PRODUCT_READY":
                                     KanataDurableTxControl.isProductEnrollmentFinalizable(main,state)?"PRODUCT_ENROLLMENT_FINALIZE":
                                     KanataDurableTxControl.productMigrationFinalizable(main,state)?"PRODUCT_LEGACY_FINALIZE":
                                     KanataP7OrdinaryLegacyMigrationHost.available(main,assets,true)?"PRODUCT_LEGACY_CANDIDATE_PRESENT":
@@ -246,9 +252,55 @@ public final class KanataP7NativeChatPlugin extends Plugin {
         });
     }
 
+    private void productRotation(MainActivity main,PluginCall call){
+        main.runOnUiThread(()->{
+            if(!productBuild(main)||call.getData().length()!=0||!current(main)||pending!=null||host!=null||enrollment!=null||legacyMigration!=null||rotation!=null||vault!=null||recovery!=null){
+                call.reject(DENIED);return;}
+            long started=++epoch;pending=call;
+            final var retired=retiringHost;
+            java.util.function.BooleanSupplier live=()->!destroyed&&epoch==started&&!main.isFinishing()&&!main.isDestroyed()
+                    &&main.getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED);
+            java.util.function.Consumer<String> finish=state->main.runOnUiThread(()->{
+                if(pending!=call||epoch!=started)return;
+                pending=null;
+                if(!live.getAsBoolean()){call.reject(DENIED);return;}
+                call.resolve(new JSObject().put("state",state));
+            });
+            try{preflight.execute(()->{
+                try{
+                    if(retired!=null)retired.awaitDrained(30,java.util.concurrent.TimeUnit.SECONDS);
+                    if(!live.getAsBoolean()){finish.accept("RECOVERY_PENDING");return;}
+                    var context=main.getApplicationContext();
+                    var observed=KanataDurableTxControl.probe(context,KanataDurableTxControl.defaultControlRoot(context),null,null);
+                    String phase=KanataP7ProductRotationRunner.recoveryPhase(context,observed);
+                    if(!phase.isEmpty()){
+                        main.runOnUiThread(()->{
+                            if(!live.getAsBoolean()){finish.accept("RECOVERY_PENDING");return;}
+                            KanataNativePasswordDialog.show(main,phase.endsWith("TARGET")?"使用已选择的新密码继续改密":"验证旧密码，处理未决改密",borrowed->{
+                                if(!live.getAsBoolean()){finish.accept("RECOVERY_PENDING");return;}
+                                char[] owned=borrowed.clone();
+                                try{preflight.execute(()->{
+                                    try{finish.accept(KanataP7ProductRotationRunner.recover(context,owned,live));}
+                                    finally{java.util.Arrays.fill(owned,'\0');}
+                                });}catch(RuntimeException denied){java.util.Arrays.fill(owned,'\0');finish.accept("RECOVERY_PENDING");}
+                            },()->finish.accept("CANCELLED"));
+                        });
+                    }else if(KanataDurableTxControl.isAppOwnedProductReady(context,observed)){
+                        var outcome=new java.util.concurrent.atomic.AtomicReference<>("RECOVERY_PENDING");
+                        KanataP7SettingsRotationDialog.show(main,preflight,()->{if(!live.getAsBoolean())throw new java.io.IOException("P7_ROTATION_REVOKED");},
+                                (oldPassword,replacement,guard)->outcome.set(KanataP7ProductRotationRunner.rotate(context,oldPassword,replacement,()->{
+                                    try{guard.assertCurrent();return live.getAsBoolean();}catch(Exception denied){return false;}
+                                })),disposition->finish.accept(disposition==KanataP7SettingsRotationDialog.Disposition.CANCELLED_BEFORE_HANDOFF?"CANCELLED":outcome.get()));
+                    }else finish.accept("RECOVERY_PENDING");
+                }catch(Exception|LinkageError denied){finish.accept("RECOVERY_PENDING");}
+            });}catch(RuntimeException denied){finish.accept("RECOVERY_PENDING");}
+        });
+    }
+
     @PluginMethod public void rotationCeremony(PluginCall call) {
         MainActivity main=activity();
         if(main==null){call.reject(DENIED);return;}
+        if(productBuild(main)){productRotation(main,call);return;}
         main.runOnUiThread(()->{
             if(!current(main)||call.getData().length()!=0||pending!=null||host!=null||recovery!=null||rotation!=null||vault!=null){
                 call.reject(DENIED);return;

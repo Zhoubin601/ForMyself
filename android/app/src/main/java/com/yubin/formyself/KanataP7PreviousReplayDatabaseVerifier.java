@@ -14,10 +14,10 @@ import static com.yubin.formyself.KanataDurableTxControl.*;
 final class KanataP7PreviousReplayDatabaseVerifier {
     private KanataP7PreviousReplayDatabaseVerifier() {}
 
-    static boolean verifyAndRecord(Context context, char[] password, RotationHeadBinding expected) {
-        if (context == null || expected == null || password == null || !writersFenced()
-                || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
-                    BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, context.getPackageName())) return false;
+    static boolean verifyAndRecord(Context context, char[] password, RotationHeadBinding expected) {return verifyAndRecord(context,password,expected,()->true);}
+    static boolean verifyAndRecord(Context context,char[] password,RotationHeadBinding expected,java.util.function.BooleanSupplier ownerCurrent){
+        if (!ownerCurrent.getAsBoolean()||context == null || expected == null || password == null || !writersFenced()
+                || !KanataP7NativeChatPlugin.nativeRotationIdentity(context)) return false;
         File root = effectiveControlRoot(context);
         if (!root.isDirectory()) return false;
         var keys = AndroidKeyStoreBackend.INSTANCE;
@@ -30,14 +30,14 @@ final class KanataP7PreviousReplayDatabaseVerifier {
             if (auth == null || !bindingCurrent(context, state, auth) || !writersFenced()) return false;
             verifyGenerationMaterialsOnDisk(root, head.previousGeneration);
             verifyReadOnlyCopy(context, root, head.previousGeneration, password);
-            if (!bindingCurrent(context, state, auth) || !writersFenced()) return false;
+            if (!ownerCurrent.getAsBoolean()||!bindingCurrent(context, state, auth) || !writersFenced()) return false;
             var reread = probe(context, root, keys, FaultInjector.NONE);
             expected.requireMatch(reread.headRecord);
             if (!reread.blocked || !"BLOCKED_REPLAY_PREVIOUS".equals(reread.recoveryAction)) return false;
             // The existing recorder checks original material again. It does not mark Vault or Auth cleanup complete.
             recordDecisionGenerationVerified(context, root, head, head.previousGeneration, keys);
             assertDecisionGenerationVerified(context, root, head, keys);
-            return writersFenced();
+            return ownerCurrent.getAsBoolean()&&writersFenced();
         } catch (Exception | LinkageError refused) {
             return false;
         }

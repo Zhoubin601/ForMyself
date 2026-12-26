@@ -223,18 +223,21 @@ final class KanataP7UnpublishedRotationSummary {
 
     /** Records only the verified old SQLCipher generation; never finalizes or reopens. */
     static boolean verifyPreparedPreviousAndRecord(Context context, char[] password, RotationHeadBinding expected) {
-        return verifyPreviousDecision(context, password, expected, false);
+        return verifyPreviousDecision(context,password,expected,false,()->true);
     }
 
     static boolean publishPreparedPreviousCleanupPending(Context context, char[] password, RotationHeadBinding expected) {
-        return verifyPreviousDecision(context, password, expected, true);
+        return verifyPreviousDecision(context,password,expected,true,()->true);
     }
 
+    static boolean verifyPreparedPreviousAndRecord(Context c,char[] p,RotationHeadBinding e,java.util.function.BooleanSupplier current){return verifyPreviousDecision(c,p,e,false,current);}
+    static boolean publishPreparedPreviousCleanupPending(Context c,char[] p,RotationHeadBinding e,java.util.function.BooleanSupplier current){return verifyPreviousDecision(c,p,e,true,current);}
+
     private static boolean verifyPreviousDecision(Context context, char[] password,
-            RotationHeadBinding expected, boolean finalize) {
+            RotationHeadBinding expected, boolean finalize,java.util.function.BooleanSupplier ownerCurrent) {
         try {
             requireIdentity(context);
-            if (expected == null || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
+            if (!ownerCurrent.getAsBoolean()||expected == null || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
             File root = effectiveControlRoot(context);
             var keys = AndroidKeyStoreBackend.INSTANCE;
             try (var lock = acquireControlLock(root)) {
@@ -256,7 +259,7 @@ final class KanataP7UnpublishedRotationSummary {
                 var auth = KanataP7PersistedAuthProbe.observeVerifiedSlot(context, password);
                 if (auth == null) return false;
                 String digest = readPreparedPreviousBinding(context, root, head, keys);
-                java.util.function.BooleanSupplier current = () -> auth.stillCurrent()
+                java.util.function.BooleanSupplier current = () -> ownerCurrent.getAsBoolean()&&auth.stillCurrent()
                         && KanataP7PreviousReplayDatabaseVerifier.writersFenced()
                         && digest.equals(KanataP7PreviousCredentialBinding.capture(
                                 context, state.installation.installationId, head.txnId));
@@ -297,19 +300,22 @@ final class KanataP7UnpublishedRotationSummary {
 
     /** Retire only the generation rejected by this prepared rollback. Auth/Vault remain pending. */
     static boolean retirePreparedPreviousTarget(Context context, char[] password, RotationHeadBinding expected) {
-        return reconcilePreparedPreviousCleanup(context, password, expected, false);
+        return reconcilePreparedPreviousCleanup(context,password,expected,false,()->true);
     }
 
     static boolean confirmPreparedPreviousRetainedCredentials(Context context, char[] password,
             RotationHeadBinding expected) {
-        return reconcilePreparedPreviousCleanup(context, password, expected, true);
+        return reconcilePreparedPreviousCleanup(context,password,expected,true,()->true);
     }
 
+    static boolean retirePreparedPreviousTarget(Context c,char[] p,RotationHeadBinding e,java.util.function.BooleanSupplier current){return reconcilePreparedPreviousCleanup(c,p,e,false,current);}
+    static boolean confirmPreparedPreviousRetainedCredentials(Context c,char[] p,RotationHeadBinding e,java.util.function.BooleanSupplier current){return reconcilePreparedPreviousCleanup(c,p,e,true,current);}
+
     private static boolean reconcilePreparedPreviousCleanup(Context context, char[] password,
-            RotationHeadBinding expected, boolean confirmCredentials) {
+            RotationHeadBinding expected, boolean confirmCredentials,java.util.function.BooleanSupplier ownerCurrent) {
         try {
             requireIdentity(context);
-            if (expected == null || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
+            if (!ownerCurrent.getAsBoolean()||expected == null || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
             File root = effectiveControlRoot(context);
             var keys = AndroidKeyStoreBackend.INSTANCE;
             try (var lock = acquireControlLock(root)) {
@@ -339,7 +345,7 @@ final class KanataP7UnpublishedRotationSummary {
                 var auth = KanataP7PersistedAuthProbe.observeVerifiedSlot(context, password);
                 if (auth == null) return false;
                 String oldDigest = readPreparedPreviousBinding(context, root, head, keys);
-                java.util.function.BooleanSupplier current = () -> auth.stillCurrent()
+                java.util.function.BooleanSupplier current = () -> ownerCurrent.getAsBoolean()&&auth.stillCurrent()
                         && KanataP7PreviousReplayDatabaseVerifier.writersFenced()
                         && oldDigest.equals(KanataP7PreviousCredentialBinding.capture(
                                 context, state.installation.installationId, head.txnId));
@@ -529,6 +535,10 @@ final class KanataP7UnpublishedRotationSummary {
             RotationHeadBinding expected, java.util.function.BooleanSupplier ownerCurrent) {
         return reconcileDecidedTarget(context, password, expected, TargetStep.VERIFY, ownerCurrent);
     }
+
+    static boolean publishPreparedTargetCleanupPending(Context c,char[] p,RotationHeadBinding e,java.util.function.BooleanSupplier current){return reconcileDecidedTarget(c,p,e,TargetStep.FINALIZE,current);}
+    static boolean retirePreparedTargetPrevious(Context c,char[] p,RotationHeadBinding e,java.util.function.BooleanSupplier current){return reconcileDecidedTarget(c,p,e,TargetStep.RETIRE_PREVIOUS,current);}
+    static boolean confirmPreparedTargetInstalledCredentials(Context c,char[] p,RotationHeadBinding e,java.util.function.BooleanSupplier current){return reconcileDecidedTarget(c,p,e,TargetStep.CONFIRM_CREDENTIALS,current);}
 
     private enum TargetStep { PROMOTE, VERIFY, FINALIZE, RETIRE_PREVIOUS, CONFIRM_CREDENTIALS }
 
@@ -805,8 +815,7 @@ final class KanataP7UnpublishedRotationSummary {
 
     private static void requireIdentity(Context context) throws TxControlException {
         if (context == null || context.isDeviceProtectedStorage() || Looper.myLooper() == Looper.getMainLooper()
-                || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
-                        BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, context.getPackageName())) {
+                || !KanataP7NativeChatPlugin.nativeRotationIdentity(context)) {
             throw refused();
         }
     }

@@ -14,9 +14,7 @@ final class KanataP7NativeAbortGate {
     private KanataP7NativeAbortGate() {}
 
     static boolean decidePrevious(Context context, char[] password, BooleanSupplier hostCurrent) {
-        if (context == null || password == null || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(
-                BuildConfig.DEBUG, BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC,
-                context.getPackageName())) return false;
+        if (context == null || password == null || !KanataP7NativeChatPlugin.nativeRotationIdentity(context)) return false;
         byte[] kek = null, dek = null;
         try {
             if (!hostCurrent.getAsBoolean()) return false;

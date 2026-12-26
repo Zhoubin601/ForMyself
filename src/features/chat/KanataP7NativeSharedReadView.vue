@@ -33,8 +33,8 @@ const controller=createKanataP7NativeSharedReadStore({
 },{sourceWriteCandidate:writeCandidate,productPreset:props.productIntegration,...(props.productIntegration?{completeForPrepared:createProductNativeReplyCompletion}:replyCandidate?{completeForPrepared:createSignedNativeReplyFixtureCompletion}:{})})
 const {store}=controller
 const settingsOpen=ref(false)
-const settings=!props.productIntegration&&writeCandidate?createKanataP7NativeActiveSettings({
-  bridge,portable:Capacitor.isPluginAvailable('KanataP7NativePortableSettings')?registerPlugin('KanataP7NativePortableSettings'):null,
+const settings=writeCandidate?createKanataP7NativeActiveSettings({
+  bridge,portable:!props.productIntegration&&Capacitor.isPluginAvailable('KanataP7NativePortableSettings')?registerPlugin('KanataP7NativePortableSettings'):null,
   retireChat:()=>controller.lock(),
 }):null
 watch(()=>[store.foreground,settingsOpen.value],([foreground,open])=>settings?.setForeground(foreground&&open),{flush:'sync'})
@@ -45,6 +45,7 @@ function openSettings(){
 function closeSettings(){
   if(settings?.state.busy)return
   settingsOpen.value=false
+  if(props.productIntegration&&store.foreground)void checkProductReady()
 }
 const status=ref('')
 const productEditing=ref(false)
@@ -71,7 +72,7 @@ async function checkProductReady(){
     const result=await bridge.probe({})
     if(token===probeEpoch&&store.foreground&&result&&Object.keys(result).length===1){
       productReady.value=result.state==='PRODUCT_READY'
-      productPhase.value=['PRODUCT_READY','PRODUCT_FRESH_AVAILABLE','PRODUCT_ENROLLMENT_FINALIZE','PRODUCT_LEGACY_MIGRATION_AVAILABLE','PRODUCT_LEGACY_CANDIDATE_PRESENT','PRODUCT_LEGACY_FINALIZE'].includes(result.state)?result.state:'BLOCKED'
+      productPhase.value=['PRODUCT_READY','PRODUCT_FRESH_AVAILABLE','PRODUCT_ENROLLMENT_FINALIZE','PRODUCT_LEGACY_MIGRATION_AVAILABLE','PRODUCT_LEGACY_CANDIDATE_PRESENT','PRODUCT_LEGACY_FINALIZE','PRODUCT_ROTATION_RECOVER_PREVIOUS','PRODUCT_ROTATION_RECOVER_TARGET'].includes(result.state)?result.state:'BLOCKED'
     }
   }catch{if(token===probeEpoch)productReady.value=false}
   finally{if(token===probeEpoch)productProbing.value=false}
@@ -135,7 +136,7 @@ onBeforeUnmount(()=>{
 <template>
   <main data-test="p7-native-shared-read-view">
     <h1>彼方 · 原生会话</h1>
-    <p v-if="productIntegration">应用原生 Auth 与既有正式 SQLite 库接入候选：读取、源消息保存与原生配置模型回复；正式备份改密仍待接入。</p>
+    <p v-if="productIntegration">应用原生 Auth 与既有正式 SQLite 库接入候选：读取、源消息保存与原生配置模型回复；正式密码修改与恢复入口，便携备份恢复仍待接入。</p>
     <p v-else-if="replyCandidate">签名源消息与离线模型协议候选，不进行真实模型调用或开启正式发行。</p>
     <p v-else-if="writeCandidate">签名源消息保存候选：不调用模型，不生成回复，也不开放正式发行。</p>
     <p v-else>使用现有 SQLite 产品视图只读核对。此候选没有正式写入和模型调用权限。</p>

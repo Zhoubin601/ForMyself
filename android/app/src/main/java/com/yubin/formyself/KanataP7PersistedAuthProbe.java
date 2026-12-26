@@ -31,18 +31,18 @@ final class KanataP7PersistedAuthProbe {
         private final SharedPreferences preferences;
         private final KanataP7AuthSlotIdentity.Domain domain;
         private final KanataP7AuthSlotIdentity slot;
-        private final ProductAuthDiskPin productDisk;
+        private final ProductAuthDiskPin productDisk;private final Context productContext;
 
         private VerifiedSlotObservation(SharedPreferences preferences, KanataP7AuthSlotIdentity.Domain domain,
-                byte[] fingerprint) {this(preferences,domain,fingerprint,null);}
-        private VerifiedSlotObservation(SharedPreferences preferences,KanataP7AuthSlotIdentity.Domain domain,byte[] fingerprint,ProductAuthDiskPin productDisk){
-            this.productDisk=productDisk;
+                byte[] fingerprint) {this(preferences,domain,fingerprint,null,null);}
+        private VerifiedSlotObservation(SharedPreferences preferences,KanataP7AuthSlotIdentity.Domain domain,byte[] fingerprint,ProductAuthDiskPin productDisk,Context productContext){
+            this.productDisk=productDisk;this.productContext=productContext;
             this.preferences = preferences;
             this.domain = domain;
             this.slot = new KanataP7AuthSlotIdentity(domain, fingerprint);
         }
 
-        boolean stillCurrent() { return stillCurrentIn(domain); }
+        boolean stillCurrent() { return (productDisk==null||productDisk.current(productContext))&&stillCurrentIn(domain); }
 
         boolean stillCurrentFor(Context host) {
             try { return (productDisk==null||productDisk.current(host))&&stillCurrentIn(slotDomain(host)); }
@@ -84,6 +84,7 @@ final class KanataP7PersistedAuthProbe {
     }
 
     static VerifiedSlotObservation observeVerifiedSlot(Context context, char[] password) {
+        if(KanataP7NativeChatPlugin.productBuild(context))return observeProductIntegration(context,password);
         if (context == null || Looper.myLooper() == Looper.getMainLooper()
                 || context.isDeviceProtectedStorage()
                 || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
@@ -110,7 +111,7 @@ final class KanataP7PersistedAuthProbe {
             if(!verifyValue(value,password))return null;
             var pin=ProductAuthDiskPin.read(context,value);
             if(!value.equals(stableSlot(prefs))||!pin.current(context))return null;
-            return new VerifiedSlotObservation(prefs,slotDomain(context),fingerprint(value),pin);
+            return new VerifiedSlotObservation(prefs,slotDomain(context),fingerprint(value),pin,context);
         }catch(Exception denied){return null;}
     }
 

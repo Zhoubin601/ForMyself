@@ -12,19 +12,21 @@ final class KanataP7PreviousReplayCleanup {
     private KanataP7PreviousReplayCleanup() {}
 
     static boolean cleanNativePrevious(Context context, char[] oldPassword, RotationHeadBinding expected) {
-        return reconcilePrevious(context, oldPassword, expected, false);
+        return reconcilePrevious(context,oldPassword,expected,false,()->true);
     }
 
     static boolean confirmRetainedCredentials(Context context, char[] oldPassword, RotationHeadBinding expected) {
-        return reconcilePrevious(context, oldPassword, expected, true);
+        return reconcilePrevious(context,oldPassword,expected,true,()->true);
     }
 
+    static boolean cleanNativePrevious(Context c,char[] p,RotationHeadBinding e,java.util.function.BooleanSupplier current){return reconcilePrevious(c,p,e,false,current);}
+    static boolean confirmRetainedCredentials(Context c,char[] p,RotationHeadBinding e,java.util.function.BooleanSupplier current){return reconcilePrevious(c,p,e,true,current);}
+
     private static boolean reconcilePrevious(Context context, char[] oldPassword, RotationHeadBinding expected,
-            boolean confirmCredentials) {
-        if (context == null || expected == null || oldPassword == null
+            boolean confirmCredentials,java.util.function.BooleanSupplier ownerCurrent) {
+        if (!ownerCurrent.getAsBoolean()||context == null || expected == null || oldPassword == null
                 || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()
-                || !KanataSqliteActivationPolicy.isP7SyntheticIdentityAllowed(BuildConfig.DEBUG,
-                        BuildConfig.KANATA_P7_SYNTHETIC, BuildConfig.KANATA_M2_SYNTHETIC, context.getPackageName())) return false;
+                || !KanataP7NativeChatPlugin.nativeRotationIdentity(context)) return false;
         var root = effectiveControlRoot(context);
         if (!root.isDirectory()) return false;
         var keys = AndroidKeyStoreBackend.INSTANCE;
@@ -52,7 +54,7 @@ final class KanataP7PreviousReplayCleanup {
                     || !KanataP7PreviousReplayDatabaseVerifier.writersFenced()) return false;
             var guard = new FaultInjector() {
                 @Override public void beforeRename(String label) throws IOException {
-                    if ("head".equals(label) && (!KanataP7PreviousReplayDatabaseVerifier.writersFenced()
+                    if ("head".equals(label) && (!ownerCurrent.getAsBoolean()||!KanataP7PreviousReplayDatabaseVerifier.writersFenced()
                             || !KanataP7PreviousReplayDatabaseVerifier.bindingCurrent(context, state, auth))) {
                         throw new IOException("P7_PREVIOUS_CLEANUP_FENCE_CHANGED");
                     }
