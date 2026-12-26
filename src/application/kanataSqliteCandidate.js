@@ -321,12 +321,24 @@ export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridg
    * conversations:import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataConversationRepository,
    * deferred:ReturnType<typeof createKanataDeferredReplyRepository>,
    * domains:ReturnType<typeof createKanataSqliteDomains>) => Promise<T>} action */
-  const withRepositories = (options, action) => run(options, operation => action(
-    createKanataMessageRepository(operation, { id: () => 'audit-' + crypto.randomUUID(), clock: Date.now }),
-    createKanataConversationRepository(operation),
-    createKanataDeferredReplyRepository(operation),
-    createKanataSqliteDomains(operation, { id: () => crypto.randomUUID(), clock: Date.now }),
-  ))
+  const withRepositories = (options, action) => run(options, operation => repositories(operation,action))
+  /** @template T @param {import('../platform/storage/kanataSqliteTypes').KanataSqliteOperation} operation
+   * @param {(messages:import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataMessageRepository,
+   * conversations:import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataConversationRepository,
+   * deferred:ReturnType<typeof createKanataDeferredReplyRepository>,
+   * domains:ReturnType<typeof createKanataSqliteDomains>)=>Promise<T>} action */
+  function repositories(operation,action){
+    return action(
+      createKanataMessageRepository(operation, {id:()=> 'audit-' + crypto.randomUUID(),clock:Date.now}),
+      createKanataConversationRepository(operation),createKanataDeferredReplyRepository(operation),
+      createKanataSqliteDomains(operation,{id:()=>crypto.randomUUID(),clock:Date.now}),
+    )
+  }
+  /** One authenticated SQLite transaction, with nested domain operations bound
+   * to the exact same transaction. Intended for atomic task/result commit, not provider calls.
+   * @type {typeof withRepositories} */
+  const withRepositoryTransaction=(options,action)=>run(options,operation=>operation.transaction(tx=>
+    repositories({transaction:work=>work(tx),health:operation.health},action)))
   /** @template T @param {{assertOwner?:()=>void}} options
    * @param {(domains:ReturnType<typeof createKanataSqliteDomains>)=>Promise<T>} action */
   const withDomains = (options, action) => run(options, operation =>
@@ -351,6 +363,7 @@ export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridg
   return {
     run,
     withRepositories,
+    withRepositoryTransaction,
     withDomains,
     /** @param {Omit<Parameters<typeof executeKanataP7SqliteSummary>[0],'operation'|'tools'>} request */
     organizeSummary: request => executeKanataP7SqliteSummary({...request,...summaryOwner(request.assertOwner)}),

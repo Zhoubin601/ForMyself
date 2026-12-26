@@ -841,3 +841,157 @@ test('native explicit reply-now claim/cancel and actual M5 reply keep one source
   assert.deepEqual(reply.map(r=>({...r})),[{id:saved.messageIds[0],reply_to_message_id:source.id,reply_to_revision:1,turn_id:source.turnId}])
   await assert.rejects(claim(),/CLAIM_REFUSED/)
 })
+
+for(const mode of ['success','expiry-after-pending','revision-after-pending','terminal-write-failure','group-success','group-last-terminal-failure']){
+  test('P7 actual deferred foreground lease '+mode+' uses one stored source and exact transport admission',async t=>{
+    const {operation,fixture,db,failOn}=await setup(t)
+    const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+    let sequence=0,requests=0,now=90000
+    const tools={id:()=>`owned-deferred-${++sequence}`,clock:()=>now}
+    const conversation=mode.startsWith('group-')?fixture.conversations.find(row=>row.type==='group'):fixture.conversations[0],scope={worldId:conversation.worldId,conversationId:conversation.id}
+    const identity=fixture.identities.find(row=>row.worldId===scope.worldId)
+    const messages=createKanataMessageRepository(operation,tools),deferred=createKanataDeferredReplyRepository(operation),
+      conversations=createKanataConversationRepository(operation),domains=createKanataSqliteDomains(operation,tools)
+    const source={...scope,id:'owned-deferred-source',role:'user',senderType:'user',senderId:identity.id,senderNameSnapshot:identity.displayName,
+      content:mode.startsWith('group-')?conversation.participantIds.slice(1,3).map(id=>'@'+resolveKanataCharacter(fixture,id).name).join(' ')+' 等待回复':'等待回复',createdAt:90000,revision:1,status:'complete',turnId:'owned-deferred-turn',batchId:'owned-deferred-turn'}
+    await messages.insert(source)
+    const task={id:'owned-deferred-task',sourceId:source.id,sourceRevision:1,notBefore:91000,expiresAt:500000,activityDelay:false}
+    await deferred.schedule(scope,task,false)
+    const generation=shallowRef(0)
+    let tail=Promise.resolve()
+    const run=(request,action)=>{
+      const result=tail.then(async()=>{request.assertOwner?.();const value=await action();request.assertOwner?.();return value})
+      tail=result.catch(()=>{});return result
+    }
+    const candidate={generation,isAvailable:()=>true,release:async()=>{generation.value++},
+      withRepositories:(request,work)=>run(request,()=>work(messages,conversations,deferred,domains)),
+      withRepositoryTransaction:(request,work)=>run(request,()=>operation.transaction(tx=>{
+        const unit={transaction:fn=>fn(tx)}
+        return work(createKanataMessageRepository(unit,tools),createKanataConversationRepository(unit),
+          createKanataDeferredReplyRepository(unit),createKanataSqliteDomains(unit,tools))
+      })),
+      withDomains:(request,work)=>run(request,()=>work(domains))}
+    const record=domains.usage.record
+    domains.usage.record=async receipt=>{
+      await record(receipt)
+      if(receipt.status==='pending'){
+        if(mode==='expiry-after-pending')now+=120001
+        if(mode==='revision-after-pending')await messages.revise(scope,source.id,1,{content:'改写后旧结果不得提交',deleted:false})
+      }
+    }
+    const complete=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid/v1/chat/completions',model:'fixture',apiKey:'synthetic'}),async()=>{
+      requests++
+      if(mode==='terminal-write-failure'||(mode==='group-last-terminal-failure'&&requests===2))failOn('UPDATE background_tasks SET state=?,lease_until=0,error_code=?')
+      return new Response(JSON.stringify({choices:[{message:{content:'合成延期回复'},finish_reason:'stop'}],usage:{prompt_tokens:10,completion_tokens:2}}),{headers:{'content-type':'application/json'}})
+    })
+    const runtime=createKanataSqliteChatRuntime({candidate,auth:{isLocked:false,sessionRevision:1},...tools,completion:complete})
+    try{
+      runtime.activate(scope,{poll:false});now=91000
+      if(mode==='success'||mode==='group-success')await runtime.runDue()
+      else await assert.rejects(runtime.runDue(),/KANATA_DEFERRED_LEASE_EXPIRED|KANATA_DEFERRED_LEASE_CHANGED|STALE_TURN|INJECTED_WRITE_FAILURE/)
+      const status=db.prepare('SELECT state FROM background_tasks WHERE id=?').get(task.id).state
+      const replies=db.prepare("SELECT count(*) AS n FROM messages WHERE reply_to_message_id=? AND role='assistant'").get(source.id).n
+      const receipts=db.prepare('SELECT status FROM usage_events WHERE turn_id=?').all(source.turnId)
+      assert.equal(requests,mode.startsWith('group-')?2:mode==='success'||mode==='terminal-write-failure'?1:0)
+      assert.equal(replies,mode==='group-success'?2:mode==='success'||mode==='group-last-terminal-failure'?1:0)
+      assert.deepEqual(receipts.map(row=>row.status),mode.startsWith('group-')?['succeeded','succeeded']:[mode==='success'||mode==='terminal-write-failure'?'succeeded':'failed'])
+      if(mode==='success'||mode==='group-success')assert.equal(status,'succeeded')
+      else if(mode==='revision-after-pending')assert.equal(status,'cancelled')
+      else{
+        assert.equal(status,'running') // refusal leaves original lease; no uncertain replay
+        if(mode==='terminal-write-failure'||mode==='group-last-terminal-failure'){failOn('');now+=120001}
+        await runtime.runDue()
+        assert.equal(db.prepare('SELECT state FROM background_tasks WHERE id=?').get(task.id).state,'failed')
+      }
+      assert.equal(db.prepare("SELECT count(*) AS n FROM messages WHERE id=?").get(source.id).n,1)
+    }finally{await runtime.dispose()}
+  })
+}
+
+test('P7 actual foreground due consumer completes bounded offscreen conversations across two worlds without selecting them',async t=>{
+  const {operation,fixture,db,reads}=await setup(t)
+  const {createKanataSqliteDeferredConsumer}=await import('../src/application/kanataSqliteDeferredConsumer.js')
+  let seq=0,now=90000,calls=0
+  const tools={clock:()=>now,id:()=>`offscreen-${++seq}`}
+  const scopes=[fixture.conversations[1],fixture.conversations[2],fixture.conversations.find(c=>c.worldId!==fixture.conversations[0].worldId&&c.type==='private')]
+    .map(c=>({worldId:c.worldId,conversationId:c.id}))
+  const active={worldId:fixture.conversations[0].worldId,conversationId:fixture.conversations[0].id}
+  const messages=createKanataMessageRepository(operation,tools),deferred=createKanataDeferredReplyRepository(operation),
+    conversations=createKanataConversationRepository(operation),domains=createKanataSqliteDomains(operation,tools)
+  for(const [i,scope] of scopes.entries()){
+    const identity=fixture.identities.find(row=>row.worldId===scope.worldId)
+    const source={...scope,id:'offscreen-source-'+i,role:'user',senderType:'user',senderId:identity.id,
+      senderNameSnapshot:identity.displayName,content:'合成世界专属-'+i,createdAt:now,revision:1,status:'complete',turnId:'offscreen-turn-'+i,batchId:'offscreen-turn-'+i}
+    await messages.insert(source)
+    await deferred.schedule(scope,{id:'offscreen-task-'+i,sourceId:source.id,sourceRevision:1,notBefore:91000,expiresAt:500000,activityDelay:false},false)
+  }
+  const generation=shallowRef(0)
+  const run=async(request,action)=>{request.assertOwner?.();const value=await action();request.assertOwner?.();return value}
+  const candidate={generation,isAvailable:()=>true,release:async()=>{generation.value++},
+    withRepositories:(request,work)=>run(request,()=>work(messages,conversations,deferred,domains)),
+    withRepositoryTransaction:(request,work)=>run(request,()=>operation.transaction(tx=>{
+      const unit={transaction:f=>f(tx)}
+      return work(createKanataMessageRepository(unit,tools),createKanataConversationRepository(unit),
+        createKanataDeferredReplyRepository(unit),createKanataSqliteDomains(unit,tools))
+    })),
+    withDomains:(request,work)=>run(request,()=>work(domains))}
+  const chat=createKanataSqliteChatRuntime({candidate,auth:{isLocked:false,sessionRevision:1},...tools,
+    completion:async opts=>{calls++;await opts.beforeTransport();const targets=opts.messages.map(m=>m.content).join(' ').match(/合成世界专属-[0-2]/g)||[]
+      assert.equal(new Set(targets).size,1);return {content:'仅回复当前专属世界'}}})
+  const activity=createKanataSqliteDeferredConsumer({candidate,chat,assertCurrent:()=>{},clock:()=>now})
+  try{
+    chat.activate(active,{poll:false});now=91000
+    const p1=await deferred.dueScopesPage(now)
+    assert.equal(p1.entries.length,2);assert.ok(p1.cursor)
+    const p2=await deferred.dueScopesPage(now,p1.cursor)
+    assert.equal(p2.entries.length,1);assert.equal(p2.cursor,null)
+    await activity.run();assert.equal(calls,2)
+    assert.deepEqual(chat.owner(active.conversationId).scope,active);assert.equal(chat.pendingReply.value,null)
+    await activity.run();assert.equal(calls,3)
+    await activity.run();assert.equal(calls,3)
+    assert.equal(db.prepare("SELECT count(*) AS n FROM background_tasks WHERE id LIKE 'offscreen-task-%' AND state='succeeded'").get().n,3)
+    const replies=db.prepare("SELECT world_id,conversation_id,reply_to_message_id,content FROM messages WHERE content='仅回复当前专属世界'").all()
+    assert.equal(replies.length,3)
+    for(const [i,scope] of scopes.entries())assert(replies.some(r=>r.world_id===scope.worldId&&r.conversation_id===scope.conversationId&&r.reply_to_message_id==='offscreen-source-'+i))
+    assert(reads.filter(r=>r.sql.includes('GROUP BY t.world_id,t.conversation_id')).every(r=>r.rows<=3))
+  }finally{activity.dispose();await chat.dispose()}
+})
+
+test('P7 actual offscreen delayed worker aborts when foreground owner releases and never saves a late reply',async t=>{
+  const {operation,db,fixture}=await setup(t)
+  const {createKanataSqliteDeferredConsumer}=await import('../src/application/kanataSqliteDeferredConsumer.js')
+  let seq=0,now=90000,calls=0,arrive,finish,signal
+  const tools={clock:()=>now,id:()=>`offscreen-abort-${++seq}`}
+  const conversation=fixture.conversations[1],scope={worldId:conversation.worldId,conversationId:conversation.id}
+  const identity=fixture.identities.find(row=>row.worldId===scope.worldId)
+  const messages=createKanataMessageRepository(operation,tools),deferred=createKanataDeferredReplyRepository(operation),
+    conversations=createKanataConversationRepository(operation),domains=createKanataSqliteDomains(operation,tools)
+  const source={...scope,id:'offscreen-abort-source',role:'user',senderType:'user',senderId:identity.id,senderNameSnapshot:identity.displayName,
+    content:'合成等待',createdAt:now,revision:1,status:'complete',turnId:'offscreen-abort-turn',batchId:'offscreen-abort-turn'}
+  await messages.insert(source)
+  await deferred.schedule(scope,{id:'offscreen-abort-task',sourceId:source.id,sourceRevision:1,notBefore:91000,expiresAt:500000,activityDelay:false},false)
+  const generation=shallowRef(0),run=async(request,work)=>{request.assertOwner();const value=await work();request.assertOwner();return value}
+  const candidate={generation,isAvailable:()=>true,release:async()=>{generation.value++},
+    withRepositories:(request,work)=>run(request,()=>work(messages,conversations,deferred,domains)),
+    withRepositoryTransaction:(request,work)=>run(request,()=>operation.transaction(tx=>{
+      const unit={transaction:f=>f(tx)}
+      return work(createKanataMessageRepository(unit,tools),createKanataConversationRepository(unit),createKanataDeferredReplyRepository(unit),createKanataSqliteDomains(unit,tools))
+    })),
+    withDomains:(request,work)=>run(request,()=>work(domains))}
+  const began=new Promise(resolve=>{arrive=resolve})
+  const chat=createKanataSqliteChatRuntime({candidate,auth:{isLocked:false,sessionRevision:1},...tools,
+    completion:async opts=>{calls++;await opts.beforeTransport();signal=opts.signal;arrive();return new Promise(resolve=>{finish=resolve})}})
+  const activity=createKanataSqliteDeferredConsumer({candidate,chat,assertCurrent:()=>{},clock:()=>now})
+  try{
+    now=91000
+    const processing=activity.run()
+    await Promise.race([began,new Promise((_,reject)=>setTimeout(()=>reject(Error('offscreen provider not reached')),1000))])
+    activity.dispose();assert.equal(signal.aborted,true)
+    finish({content:'迟到结果绝不提交'})
+    await assert.rejects(processing,/KANATA_ACTIVITY_SESSION_RELEASED|KANATA_SQLITE_SESSION_CHANGED/)
+    assert.equal(calls,1)
+    assert.equal(db.prepare("SELECT count(*) AS n FROM messages WHERE reply_to_message_id=? AND role='assistant'").get(source.id).n,0)
+    assert.equal(db.prepare("SELECT state FROM background_tasks WHERE id='offscreen-abort-task'").get().state,'running')
+    await activity.run();assert.equal(calls,1)
+  }finally{activity.dispose();await chat.dispose()}
+})

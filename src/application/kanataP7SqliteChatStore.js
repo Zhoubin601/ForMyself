@@ -5,6 +5,7 @@ import { KANATA_P7_QA_PACKAGE_ID, resolveKanataChatEntryIdentity } from '../plat
 import { isExactKanataP7Identity, createKanataP7ProtectedChatAdapter } from './kanataP7ProtectedChatRuntime.js'
 import { createKanataSqliteCandidate } from './kanataSqliteCandidate.js'
 import { createKanataSqliteChatRuntime } from './kanataSqliteChatRuntime.js'
+import { createKanataSqliteDeferredConsumer } from './kanataSqliteDeferredConsumer.js'
 import { createKanataSqliteActivityConsumer } from './kanataSqliteActivityConsumer.js'
 import { retryP7ReadOnlyHandshake } from './p7ReadOnlyHandshakeRetry.js'
 
@@ -219,7 +220,8 @@ export function createKanataP7SqliteChatStore({
               }
               assertCurrent()
               const inner=createKanataSqliteActivityConsumer({candidate:current,
-                runtime:current.createAutonomyRuntime({auth,completion}),assertCurrent,onError})
+                runtime:current.createAutonomyRuntime({auth,completion}),assertCurrent,onError,
+                ...(typeof chat.runDueFor==='function'?{deferred:createKanataSqliteDeferredConsumer({candidate:current,chat,assertCurrent,onError})}:{})})
               let closed=false
               const close=()=>{
                 if(closed)return

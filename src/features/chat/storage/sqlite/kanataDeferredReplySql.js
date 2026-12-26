@@ -4,6 +4,18 @@ export const deferredReplyQueries = Object.freeze({
   pending: `SELECT id,deferred_message_id,deferred_revision,deferred_expires_at,not_before,metadata_json
     FROM background_tasks WHERE ${task} AND state='pending' ORDER BY not_before,id LIMIT 1`,
   prior: `SELECT id,state FROM background_tasks WHERE ${task} AND idempotency_key=?`,
+  lease: `SELECT state,attempt,lease_until,deferred_message_id,deferred_revision,deferred_expires_at
+    FROM background_tasks WHERE ${task} AND id=?`,
+  dueScopes: `SELECT t.world_id,t.conversation_id FROM background_tasks t
+    JOIN worlds w ON w.id=t.world_id JOIN world_identities i ON i.world_id=w.id AND i.id=w.identity_id
+    JOIN dataset_metadata d ON d.singleton=1 AND d.user_id=i.user_id
+    JOIN conversations c ON c.world_id=t.world_id AND c.id=t.conversation_id
+    WHERE t.kind='reply' AND t.deferred_message_id IS NOT NULL AND coalesce(w.archived,0)=0 AND c.type<>'character'
+    AND ((t.state='pending' AND t.not_before<=?) OR (t.state='running' AND t.lease_until<=?))
+    AND (t.world_id>? OR (t.world_id=? AND t.conversation_id>?))
+    GROUP BY t.world_id,t.conversation_id ORDER BY t.world_id,t.conversation_id LIMIT 3`,
+  runningSource: `SELECT id FROM background_tasks WHERE ${task} AND state='running'
+    AND deferred_message_id=? AND deferred_revision=? AND lease_until>? LIMIT 1`,
 })
 export const deferredReplyWrites = Object.freeze({
   cancel: `UPDATE background_tasks SET state='cancelled',lease_until=0 WHERE ${task} AND state='pending'`,

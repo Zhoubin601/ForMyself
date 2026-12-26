@@ -508,3 +508,27 @@ test('G4 prompt history preserves full selected scalars through bounded chunks a
   await assert.rejects(messages.historyForSpeaker(scope,speaker,10),/TEXT_BUDGET_EXCEEDED/)
   assert.equal((await messages.get(scope,input.id)).contentChunked,true)
 })
+
+test('P7 actual deferred owner token rejects same-ID old lease after reclaim and source revision',async t=>{
+  const {fixture,scope,deferred,messages,db}=await setup(t)
+  const source=fixture.messages[0]
+  const task={id:'deferred-owned',sourceId:source.id,sourceRevision:source.revision,notBefore:1700,expiresAt:600000,activityDelay:true}
+  await deferred.schedule(scope,task,false)
+  const first=await deferred.claimOwned(scope,1700)
+  assert.equal(first.attempt,1);assert.equal(first.leaseUntil,121700)
+  assert.equal(await deferred.runningSource(scope,source.id,source.revision,1701),true)
+  await deferred.verifyOwned(scope,first,1701)
+  assert.equal(await deferred.claimOwned(scope,121700),null)
+  await deferred.schedule(scope,task,true)
+  const second=await deferred.claimOwned(scope,121701)
+  assert.equal(second.id,first.id);assert.equal(second.attempt,2)
+  await assert.rejects(deferred.verifyOwned(scope,first,1701),/KANATA_DEFERRED_LEASE_CHANGED/)
+  await assert.rejects(deferred.finishOwned(scope,first,1701,true),/KANATA_DEFERRED_LEASE_CHANGED/)
+  assert.equal(db.prepare('SELECT state FROM background_tasks WHERE id=?').get(task.id).state,'running')
+  await deferred.verifyOwned(scope,second,121702)
+  await messages.revise(scope,source.id,source.revision,{content:'合成改写',deleted:false})
+  await assert.rejects(deferred.verifyOwned(scope,second,121703),/KANATA_DEFERRED_LEASE_CHANGED|STALE_TURN/)
+  await assert.rejects(deferred.finishOwned(scope,second,121703,true),/KANATA_DEFERRED_LEASE_CHANGED|STALE_TURN/)
+  assert.deepEqual({...db.prepare('SELECT state,error_code FROM background_tasks WHERE id=?').get(task.id)},
+    {state:'cancelled',error_code:'SOURCE_REVISED'})
+})

@@ -13,6 +13,7 @@ import { commitKanataSqlitePreparedReply } from './kanataSqliteReplyCommit.js'
 /** @typedef {ReturnType<typeof import('./kanataSqliteCandidate.js').createKanataSqliteCandidate>} Candidate */
 /** @typedef {import('../features/chat/storage/sqlite/kanataDomainTypes').KanataSqliteDomains} Domains */
 /** @typedef {Awaited<ReturnType<typeof readKanataSqliteReplyContext>>} ReplyContext */
+/** @typedef {NonNullable<Awaited<ReturnType<ReturnType<typeof import('../features/chat/storage/sqlite/kanataDeferredReplyRepository.js').createKanataDeferredReplyRepository>['claimOwned']>>>} OwnedTask */
 /** @typedef {{text?:string,retryMessageId?:string,replyToMessageId?:string,replyToRevision?:number,stream?:boolean,delayMs?:number,
  * persistDelay?:boolean,timing?:'configured'|'immediate',
  * onDelta?:(value:{instanceId:string,name:string,content:string})=>void}} SendOptions */
@@ -50,6 +51,8 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
   let selected = null
   /** @type {AbortController | undefined} */
   let controller
+  /** @type {ReturnType<typeof owner>|undefined} */
+  let controllerOwner
   let disposed = false
   /** @type {ReturnType<typeof owner>|undefined} */
   let processingDue
@@ -58,6 +61,7 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
   const cancel = () => {
     controller?.abort()
     controller = undefined
+    controllerOwner=undefined
   }
   const clear = () => {
     revision.value++
@@ -94,51 +98,83 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
   /** @param {number} ms */
   function schedulePoll(ms) {
     clearTimeout(timer)
-    timer = setTimeout(() => { void runDue().catch(() => {}) }, ms)
+    if(pollOnActivate)timer = setTimeout(() => { void runDue().catch(() => {}) }, ms)
   }
 
   async function runDue() {
-    if (!isAvailable() || !selected || processingDue) return
-    const request = owner(selected.conversationId)
-    const { scope } = request
-    if (controller) { schedulePoll(30000); return }
-    processingDue = request
+    if (!isAvailable() || !selected) return
+    if (controller||processingDue) { schedulePoll(30000); return }
+    return processDue(owner(selected.conversationId),true)
+  }
+  /** Other due conversations use the same already-loaded candidate and same
+   * single-flight reply worker without changing selected UI scope.
+   * @param {Scope} scope @param {()=>void} guard @param {AbortSignal} signal */
+  async function runDueFor(scope,guard,signal){
+    guard()
+    if(!isAvailable()||controller||processingDue||signal.aborted)return
+    const generation=revision.value,session=auth.sessionRevision
+    const request={scope:Object.freeze({...scope}),assertOwner(){
+      guard()
+      requireCurrent(!signal.aborted&&isAvailable()&&revision.value===generation&&auth.sessionRevision===session,'KANATA_SQLITE_SESSION_CHANGED')
+    }}
+    const abort=()=>{if(controllerOwner===request)cancel()}
+    signal.addEventListener('abort',abort,{once:true})
+    try{return await processDue(request,false)}
+    finally{signal.removeEventListener('abort',abort)}
+  }
+  /** @param {ReturnType<typeof owner>} request @param {boolean} selectedPoll */
+  async function processDue(request,selectedPoll){
+    const {scope}=request
+    processingDue=request
     try {
       const task = await candidate.withRepositories(request, (_messages, _conversations, deferred) =>
-        deferred.claim(scope, clock()))
+        deferred.claimOwned(scope, clock()))
       if (task) {
-        let success = false
+        let success = false,settled=false
         try {
-          await send(scope.conversationId, { retryMessageId: task.sourceId, timing: 'immediate', stream: false })
+          const result=await send(scope.conversationId, { retryMessageId: task.sourceId, timing: 'immediate', stream: false },task,request)
           success = true
+          settled='deferredSettled' in result&&result.deferredSettled===true
         } finally {
           request.assertOwner()
-          await candidate.withRepositories(request, (_messages, _conversations, deferred) =>
-            deferred.finish(scope, task.id, success))
+          if(!settled)await candidate.withRepositories(request, (_messages, _conversations, deferred) =>
+            deferred.finishOwned(scope, task, clock(),success))
         }
       }
     } finally {
       if (processingDue === request) {
         processingDue = undefined
         request.assertOwner()
-        const task = await candidate.withRepositories(request, (_messages, _conversations, deferred) => deferred.pending(scope))
-        request.assertOwner()
-        pendingReply.value = task
-        schedulePoll(task ? Math.min(30000, Math.max(200, task.notBefore - clock())) : 30000)
+        if(selectedPoll||sameScope(scope,selected)){
+          const task = await candidate.withRepositories(request, (_messages, _conversations, deferred) => deferred.pending(scope))
+          request.assertOwner()
+          pendingReply.value = task
+          schedulePoll(task ? Math.min(30000, Math.max(200, task.notBefore - clock())) : 30000)
+        }
       }
     }
   }
 
-  /** @param {string} conversationId @param {SendOptions} options */
-  async function send(conversationId, options) {
+  /** @param {Scope} left @param {Scope|null} right */
+  const sameScope=(left,right)=>left.worldId===right?.worldId&&left.conversationId===right?.conversationId
+  /** @param {string} conversationId @param {SendOptions} options @param {OwnedTask} [deferredLease]
+   * @param {ReturnType<typeof owner>} [deferredOwner] */
+  async function send(conversationId, options,deferredLease,deferredOwner) {
     requireCurrent(!controller, 'KANATA_REPLY_BUSY')
-    const request = owner(conversationId)
+    if(deferredLease)requireCurrent(typeof candidate.withRepositoryTransaction==='function','KANATA_DEFERRED_ATOMIC_COMMIT_UNAVAILABLE')
+    const request = deferredOwner??owner(conversationId)
+    requireCurrent(request.scope.conversationId===conversationId,'KANATA_SQLITE_SESSION_CHANGED')
     const abort = new AbortController()
     controller = abort
+    controllerOwner=request
     const { scope } = request
     const assertOwner = () => {
       request.assertOwner()
       requireCurrent(!abort.signal.aborted, 'ABORTED')
+    }
+    const assertCommitOwner=()=>{
+      assertOwner()
+      if(deferredLease)requireCurrent(clock()<deferredLease.leaseUntil&&clock()<=deferredLease.expiresAt,'KANATA_DEFERRED_LEASE_EXPIRED')
     }
     let sourceSaved = false
     /** @type {string | undefined} */
@@ -146,7 +182,8 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
     try {
       const manualWait = options.delayMs ?? 0
       requireCurrent(Number.isSafeInteger(manualWait) && manualWait >= 0 && manualWait <= 30000, 'INVALID_REPLY_DELAY')
-      const turn = await candidate.withRepositories({ assertOwner }, async (messages, _conversations, _deferred, domains) => {
+      const turn = await candidate.withRepositories({ assertOwner }, async (messages, _conversations, deferred, domains) => {
+        if(deferredLease)await deferred.verifyOwned(scope,deferredLease,clock())
         const overview = await domains.chatView.summary(scope)
         if (!overview || overview.conversation.type === 'character' || overview.world.archived) throw new Error('CONVERSATION_UNAVAILABLE')
         const { conversation } = overview
@@ -157,6 +194,8 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
         const retryState = options.retryMessageId ? await messages.state(scope, options.retryMessageId) : null
         if (options.retryMessageId) requireCurrent(retryState && latest?.id === retryState.id
           && retryState.senderId === identity.id && !retryState.deleted && retryState.status === 'complete', 'RETRY_SOURCE_UNAVAILABLE')
+        if(deferredLease)requireCurrent(retryState?.id===deferredLease.sourceId&&retryState?.revision===deferredLease.sourceRevision,'STALE_TURN')
+        else if(retryState)requireCurrent(!await deferred.runningSource(scope,retryState.id,retryState.revision,clock()),'KANATA_DEFERRED_OWNED')
         const retry = retryState ? await messages.retrySource(scope,retryState.id) : null
         const text = retry?.content ?? String(options.text ?? '').trim()
         requireCurrent(text && text.length <= 8000, 'INVALID_MESSAGE')
@@ -196,7 +235,7 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
         sourceSaved = true
         assertOwner()
         if (!retry) messageRevision.value++
-        pendingReply.value = pending
+        if(sameScope(scope,selected))pendingReply.value = pending
         if (shouldDefer) {
           schedulePoll(wait)
           return { source, speakers, conversation, wait: 0, deferred: true, activityDelayed }
@@ -208,6 +247,7 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
       }
       if (turn.wait) await waitForReply(turn.wait, abort.signal)
       const limits = kanataReplyLimits(turn.conversation)
+      let deferredSettled=false
       for (const [index, instanceId] of turn.speakers.entries()) {
         const context = await replyContext(instanceId)
         if (context.done.some(message => message.senderId === instanceId)) continue
@@ -236,13 +276,16 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
           // the detailed transport's exception/terminal receipt boundary.
           beforeTransport: requirePrepared,
           async onAttempt(attempt) {
+            // Terminal usage remains attributable even after the task lease
+            // expired. Do not thereby grant another dispatch or message write.
             assertOwner()
             const usage = { ...attempt, ...scope, instanceId, turnId: turn.source.turnId, purpose: /** @type {const} */ ('chat') }
             if (onAttempt) {
               if(attempt.status==='pending')await requirePrepared()
               await onAttempt(usage)
             } else if(attempt.status==='pending') {
-              await candidate.withRepositories({assertOwner},async(messages,_conversations,_deferred,domains)=>{
+              await candidate.withRepositories({assertOwner},async(messages,_conversations,deferred,domains)=>{
+                if(deferredLease)await deferred.verifyOwned(scope,deferredLease,clock())
                 const current=await readContext(messages,instanceId,domains)
                 requireCurrent(current.fingerprint===context.fingerprint,'STALE_CONTEXT')
                 assertOwner()
@@ -257,22 +300,33 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
           },
         })
         assertOwner()
-        await candidate.withRepositories({ assertOwner }, async (messages, _conversations, _deferred, domains) => {
+        /** @type {typeof candidate.withRepositories} */
+        const commit=deferredLease?candidate.withRepositoryTransaction:candidate.withRepositories
+        requireCurrent(typeof commit==='function','KANATA_DEFERRED_ATOMIC_COMMIT_UNAVAILABLE')
+        const finalDeferred=Boolean(deferredLease&&(remaining===1||!/** @type {string[]} */ (turn.speakers).slice(index+1).some(speaker=>!context.done.some(item=>item.senderId===speaker))))
+        await commit({ assertOwner:assertCommitOwner }, async (messages, _conversations, deferred, domains) => {
+          if(deferredLease)await deferred.verifyOwned(scope,deferredLease,clock())
           await commitKanataSqlitePreparedReply({
             scope, source: turn.source, conversationRevision: turn.conversation.revision, instanceId,
             expectedFingerprint: context.fingerprint, readCurrent: () => readContext(messages, instanceId, domains),
-            messages, responseContent: response.content, bubbleLimit, clock, id, assertOwner,
+            messages, responseContent: response.content, bubbleLimit, clock, id, assertOwner:assertCommitOwner,
           })
+          // Last actual reply and exact task terminal are one durable SQLite
+          // commit; a refused terminal rolls back message/provenance too.
+          if(deferredLease&&finalDeferred)await deferred.finishOwned(scope,deferredLease,clock(),true)
         })
         assertOwner()
-        messageRevision.value++
+        if(sameScope(scope,selected))messageRevision.value++
+        if(finalDeferred){deferredSettled=true;break}
       }
-      return { messageId: turn.source.id, turnId: turn.source.turnId }
+      return { messageId: turn.source.id, turnId: turn.source.turnId, ...(deferredSettled&&{deferredSettled:true}) }
 
       /** @param {string} instanceId @returns {Promise<ReplyContext>} */
       async function replyContext(instanceId) {
-        return candidate.withRepositories({ assertOwner }, async (messages, _conversations, _deferred, domains) =>
-          readContext(messages, instanceId, domains))
+        return candidate.withRepositories({ assertOwner }, async (messages, _conversations, deferred, domains) => {
+          if(deferredLease)await deferred.verifyOwned(scope,deferredLease,clock())
+          return readContext(messages, instanceId, domains)
+        })
       }
 
       /** @param {Repository} messages @param {string} instanceId @param {Domains} domains @returns {Promise<ReplyContext>} */
@@ -286,7 +340,7 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
       const commitUnconfirmed = !sourceSaved && error.commitUnconfirmed === true
       throw Object.assign(new Error(error.code ?? error.message), { code: error.code ?? error.message, sourceSaved,
         commitUnconfirmed, ...(commitUnconfirmed && pendingMessageId && { pendingMessageId }) })
-    } finally { if (controller === abort) controller = undefined }
+    } finally { if (controller === abort) {controller = undefined;controllerOwner=undefined} }
   }
 
   /** @param {string} messageId @param {number} expectedRevision @param {{content:string,deleted:boolean}} change */
@@ -310,8 +364,10 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
       return overview.conversation
     })
   }
+  /** @type {(conversationId:string,options:SendOptions)=>ReturnType<typeof send>} */
+  const sendPublic=(conversationId,options)=>send(conversationId,options)
   return {
-    revision, messageRevision, pendingReply, activate, owner, send, cancel, reviseMessage, runDue,
+    revision, messageRevision, pendingReply, activate, owner, send:sendPublic, cancel, reviseMessage, runDue,runDueFor,
     isAvailable,
     createViewModel: () => createKanataChatViewModel({ revision, owner, read: candidate.withRepositories,
       load: candidate.loadConversationView, readMembers: candidate.readConversationMembers,

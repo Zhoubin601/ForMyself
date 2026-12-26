@@ -2,8 +2,8 @@
 /** @typedef {ReturnType<typeof import('./kanataSqliteCandidate.js').createKanataSqliteCandidate>} Candidate */
 /** An automatic foreground consumer is owned by a single already-open session.
  * It never unlocks a module or uses a second database/provider.
- * @param {{candidate:Pick<Candidate,'withDomains'>,runtime:ReturnType<Candidate['createAutonomyRuntime']>,assertCurrent:()=>void,onError?:()=>void}} options */
-export function createKanataSqliteActivityConsumer({candidate,runtime,assertCurrent,onError}) {
+ * @param {{candidate:Pick<Candidate,'withDomains'>,runtime:ReturnType<Candidate['createAutonomyRuntime']>,deferred?:{run:()=>Promise<void>,dispose:()=>void},assertCurrent:()=>void,onError?:()=>void}} options */
+export function createKanataSqliteActivityConsumer({candidate,runtime,deferred,assertCurrent,onError}) {
   let cursor='',closed=false,busy=false
   const guard=()=>{
     if(closed)throw Error('KANATA_ACTIVITY_SESSION_RELEASED')
@@ -14,6 +14,8 @@ export function createKanataSqliteActivityConsumer({candidate,runtime,assertCurr
       if(closed||busy)return
       busy=true
       try{
+        guard()
+        try{await deferred?.run()}catch{guard();onError?.()}
         guard()
         const page=await candidate.withDomains({assertOwner:guard},domains=>domains.autonomy.activeWorldsPage(cursor))
         guard()
@@ -49,6 +51,7 @@ export function createKanataSqliteActivityConsumer({candidate,runtime,assertCurr
     dispose(){
       if(closed)return
       closed=true
+      deferred?.dispose()
       runtime.dispose()
     },
   }
