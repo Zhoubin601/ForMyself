@@ -335,6 +335,55 @@ public class KanataM6N03BoundedMemoryTest {
                                 Log.i(TAG, "N03_PHASE=IMPORT_HEADER_ACCEPTED");
                             }
 
+                            private long kdfWall, kdfCpu;
+
+                            // Exactly four coarse checkpoints, not every 1024
+                            // iterations: diagnostic timing adds no per-block allocation.
+                            private void kdfPhase(String name, int iteration) {
+                                long wall = SystemClock.elapsedRealtime() - kdfWall;
+                                long cpuNow = SystemClock.currentThreadTimeMillis();
+                                long cpu = kdfCpu < 0 || cpuNow < kdfCpu ? -1 : cpuNow - kdfCpu;
+                                Log.i(TAG, "N03_PHASE=" + name);
+                                Log.i(TAG, "N03_KDF_TIMING=" + name + "," + iteration + "," + wall + "," + cpu);
+                            }
+
+                            @Override
+                            public boolean observeEnvelopeKdfProgress() { return true; }
+
+                            @Override
+                            public void beforeEnvelopeKdf() {
+                                kdfWall = SystemClock.elapsedRealtime();
+                                kdfCpu = SystemClock.currentThreadTimeMillis();
+                                kdfPhase("IMPORT_KDF_BEGIN", 0);
+                            }
+
+                            @Override
+                            public void onEnvelopeKdfProgress(int block, int iteration) {
+                                if (block != 1) return;
+                                switch (iteration) {
+                                    case 131072 -> kdfPhase("IMPORT_KDF_Q1", iteration);
+                                    case 262144 -> kdfPhase("IMPORT_KDF_Q2", iteration);
+                                    case 393216 -> kdfPhase("IMPORT_KDF_Q3", iteration);
+                                    case 524288 -> kdfPhase("IMPORT_KDF_Q4", iteration);
+                                    default -> { }
+                                }
+                            }
+
+                            @Override
+                            public void afterEnvelopeKdf() {
+                                kdfPhase("IMPORT_KDF_RETURNED", KanataM6PortableCrypto.SYNTHETIC_ITERATIONS);
+                            }
+
+                            @Override
+                            public void beforeWrapKeyDerivation() {
+                                kdfPhase("IMPORT_WRAP_KEY_BEGIN", KanataM6PortableCrypto.SYNTHETIC_ITERATIONS);
+                            }
+
+                            @Override
+                            public void afterWrapKeyDerivation() {
+                                kdfPhase("IMPORT_WRAP_KEY_RETURNED", KanataM6PortableCrypto.SYNTHETIC_ITERATIONS);
+                            }
+
                             @Override
                             public void beforeEnvelopeOpen() {
                                 Log.i(TAG, "N03_PHASE=IMPORT_ENVELOPE_OPEN_BEGIN");

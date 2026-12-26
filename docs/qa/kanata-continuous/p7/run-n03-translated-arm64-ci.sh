@@ -28,30 +28,11 @@ timeout 360s adb shell am instrument -w -r \
 tr -d '\r' < "$out/instrumentation.txt" > "$out/instrumentation.normalized"
 mv "$out/instrumentation.normalized" "$out/instrumentation.txt"
 adb logcat -d -v threadtime -s KanataM6N03:I '*:S' > "$out/.transient-log"
-python3 - "$out" <<'PY'
-import re, sys
-from pathlib import Path
-
-out = Path(sys.argv[1])
-log = out / '.transient-log'
-pattern = re.compile(r'^\d\d-\d\d\s+\S+\s+(\d+)\s+\d+\s+I\s+KanataM6N03\s*:\s*N03_PHASE=([A-Z_]+)$')
-expected = 'IMPORT_BEGIN IMPORT_INPUT_OPENED IMPORT_INITIAL_INPUT_READ IMPORT_HEADER_ACCEPTED IMPORT_ENVELOPE_OPEN_BEGIN IMPORT_ENVELOPE_OPEN_RETURNED IMPORT_ENVELOPE_ACCEPTED IMPORT_MANIFEST_ACCEPTED IMPORT_ROWS_DB_OPEN_BEGIN IMPORT_ROWS_DB_OPEN_DONE IMPORT_ROWS_SCHEMA_READY IMPORT_STAGE_TRANSACTION_BEGAN IMPORT_STAGE_TRANSACTION_COMMITTED IMPORT_DONE TARGET_READBACK_BEGIN TARGET_READBACK_DONE'.split()
-active, attempts = {}, []
-for line in log.read_text(errors='replace').splitlines():
-    match = pattern.fullmatch(line)
-    if not match:
-        continue
-    pid, phase = match.groups()
-    if phase == expected[0]:
-        active[pid] = []
-        attempts.append(active[pid])
-    if phase in expected and pid in active:
-        active[pid].append(phase)
-log.unlink()
-(out / 'ordered-phases.txt').write_text('\n'.join(' '.join(a) for a in attempts) + '\n')
-if len(attempts) != 1 or attempts[0] != expected:
-    sys.exit('N03_NO_COMPLETE_ORDERED_IMPORT_READBACK')
-PY
+trace_rc=0
+python3 docs/qa/kanata-sqlite-m6/n03_import_trace.py "$out/.transient-log" "$out/n03-import-trace.json" \
+  --ordered-phases "$out/ordered-phases.txt" --require-complete || trace_rc=$?
+rm -f "$out/.transient-log"
+[[ $trace_rc == 0 ]]
 [[ $rc == 0 ]]
 grep -Fxq 'INSTRUMENTATION_STATUS: test=probeCursorWindowLongFieldsAndPreAllocRejection' "$out/instrumentation.txt"
 grep -Fxq 'INSTRUMENTATION_STATUS_CODE: 0' "$out/instrumentation.txt"

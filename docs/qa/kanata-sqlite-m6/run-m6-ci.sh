@@ -33,16 +33,9 @@ bridge = {}
 faults = {}
 raw_samples = []
 bench_summaries = {}
-n03_expected_path = (
-    "IMPORT_BEGIN", "IMPORT_INPUT_OPENED", "IMPORT_INITIAL_INPUT_READ",
-    "IMPORT_HEADER_ACCEPTED", "IMPORT_ENVELOPE_OPEN_BEGIN", "IMPORT_ENVELOPE_OPEN_RETURNED",
-    "IMPORT_ENVELOPE_ACCEPTED", "IMPORT_MANIFEST_ACCEPTED",
-    "IMPORT_ROWS_DB_OPEN_BEGIN", "IMPORT_ROWS_DB_OPEN_DONE", "IMPORT_ROWS_SCHEMA_READY",
-    "IMPORT_STAGE_TRANSACTION_BEGAN", "IMPORT_STAGE_TRANSACTION_COMMITTED",
-    "IMPORT_DONE", "TARGET_READBACK_BEGIN", "TARGET_READBACK_DONE",
-)
-n03_paths = []
-n03_latest_by_process = {}
+sys.path.insert(0, str(Path("docs/qa/kanata-sqlite-m6").resolve()))
+from n03_import_trace import parse_trace
+n03_attempts = parse_trace(text)
 
 line_re = re.compile(r"^\d{2}-\d{2}\s+\S+\s+(\d+)\s+\d+\s+[A-Z]\s+(KanataM6\w+)\s*:\s*(.*)$")
 for line in text.splitlines():
@@ -54,15 +47,7 @@ for line in text.splitlines():
         continue
     k, v_str = msg.split("=", 1)
     k = k.strip()
-    if tag == "KanataM6N03" and k == "N03_PHASE":
-        phase = v_str.strip()
-        if phase == n03_expected_path[0]:
-            phases = []
-            n03_paths.append(phases)
-            n03_latest_by_process[process_id] = phases
-        phases = n03_latest_by_process.get(process_id)
-        if phases is not None and phase in n03_expected_path:
-            phases.append(phase)
+    if tag == "KanataM6N03" and k in ("N03_PHASE", "N03_KDF_TIMING"):
         continue
     try:
         v = json.loads(v_str)
@@ -91,17 +76,15 @@ for line in text.splitlines():
     json.dumps({"apiLevel": api, "probes": m6_probes}, indent=2) + "\n", encoding="utf-8"
 )
 # These fixed diagnostic labels supplement the instrumentation result.
-# A begin and its readback must come from the same process. Process IDs are
-# used only to group events and are not emitted; no payloads are copied.
+# A begin and its readback must come from the same process and thread.
+# IDs are only grouping keys, no payloads or credentials are copied.
 (art / "n03-import-trace.json").write_text(
     json.dumps({
         "apiLevel": api,
         "mode": mode,
         "diagnosticOnly": True,
-        "attempts": [
-            {"phases": phases, "orderedReadbackObserved": tuple(phases) == n03_expected_path}
-            for phases in n03_paths
-        ],
+        "traceVersion": 2,
+        "attempts": n03_attempts,
     }, indent=2) + "\n",
     encoding="utf-8",
 )

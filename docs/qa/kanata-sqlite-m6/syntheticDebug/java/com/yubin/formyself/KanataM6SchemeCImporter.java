@@ -156,6 +156,14 @@ public final class KanataM6SchemeCImporter {
     public interface ImportHooks {
         default void afterInitialInputRead() {}
         default void afterHeaderAccepted() {}
+        // Optional fixed-stage diagnostics, off by default. No key, salt,
+        // password, header or derived data is ever given to these hooks.
+        default boolean observeEnvelopeKdfProgress() { return false; }
+        default void beforeEnvelopeKdf() {}
+        default void onEnvelopeKdfProgress(int block, int iteration) {}
+        default void afterEnvelopeKdf() {}
+        default void beforeWrapKeyDerivation() {}
+        default void afterWrapKeyDerivation() {}
         default void beforeEnvelopeOpen() {}
         default void afterEnvelopeOpen() {}
         default void afterEnvelopeAccepted() {}
@@ -1072,14 +1080,20 @@ public final class KanataM6SchemeCImporter {
 
             byte[] kekSalt = KanataM6PortableCrypto.concat(
                     "KPB1/KEK\0".getBytes(StandardCharsets.US_ASCII), salt, backupId);
+            if (hooks != null) hooks.beforeEnvelopeKdf();
+            KanataM6PortableCrypto.KdfProgressHook progress = hooks != null && hooks.observeEnvelopeKdfProgress()
+                    ? hooks::onEnvelopeKdfProgress : null;
             KanataM6PortableCrypto.pbkdf2HmacSha256ZeroAllocInto(
-                    pwBytes, kekSalt, (int) iter, KanataM6PortableCrypto.KEY_SIZE, cancelled, baseKek);
+                    pwBytes, kekSalt, (int) iter, KanataM6PortableCrypto.KEY_SIZE, cancelled, baseKek, progress);
+            if (hooks != null) hooks.afterEnvelopeKdf();
             KanataM6PortableCrypto.zeroize(pwBytes);
 
+            if (hooks != null) hooks.beforeWrapKeyDerivation();
             wrapKey = KanataM6PortableCrypto.hkdfSha256(
                     baseKek, backupId,
                     KanataM6PortableCrypto.concat("KPB1/wrap\0".getBytes(StandardCharsets.US_ASCII), header),
                     KanataM6PortableCrypto.KEY_SIZE);
+            if (hooks != null) hooks.afterWrapKeyDerivation();
             KanataM6PortableCrypto.zeroize(baseKek);
 
             if (hooks != null) hooks.beforeEnvelopeOpen();

@@ -6,8 +6,13 @@ on:
     paths:
       - '.github/workflows/p7-arm-probe-apks.yml'
       - 'docs/qa/kanata-continuous/p7/run-n03-translated-arm64-ci.sh'
+      - 'docs/qa/kanata-sqlite-m6/n03_import_trace.py'
+      - 'docs/qa/kanata-sqlite-m6/n03_import_trace_test.py'
+      - 'docs/qa/kanata-sqlite-m6/KanataM6N03KdfProgressHostTest.java'
       - 'docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM6N01CryptoProbeTest.java'
       - 'docs/qa/kanata-sqlite-m6/androidTest/com/yubin/formyself/KanataM6N03BoundedMemoryTest.java'
+      - 'docs/qa/kanata-sqlite-m6/syntheticDebug/java/com/yubin/formyself/KanataM6SchemeCImporter.java'
+      - 'docs/qa/kanata-sqlite-m6/syntheticDebug/java/com/yubin/formyself/KanataM6PortableCrypto.java'
   workflow_dispatch:
 
 permissions:
@@ -34,6 +39,17 @@ jobs:
           packages: 'platform-tools'
       - run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
       - run: npm ci
+      - name: Verify synthetic N03 trace parser and progress-observer parity (host)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 docs/qa/kanata-sqlite-m6/n03_import_trace_test.py
+          mkdir -p "$RUNNER_TEMP/n03-kdf-host"
+          javac -d "$RUNNER_TEMP/n03-kdf-host" \
+            android/app/src/main/java/com/yubin/formyself/KanataKpb1FrameHeader.java \
+            docs/qa/kanata-sqlite-m6/syntheticDebug/java/com/yubin/formyself/KanataM6PortableCrypto.java \
+            docs/qa/kanata-sqlite-m6/KanataM6N03KdfProgressHostTest.java
+          java -cp "$RUNNER_TEMP/n03-kdf-host" com.yubin.formyself.KanataM6N03KdfProgressHostTest
       - run: npm run build
       - run: npx cap sync android
       - name: Build the isolated probe app and instrumentation pair
