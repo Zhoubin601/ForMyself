@@ -51,15 +51,27 @@ final class KanataP7OrdinarySafCardSelection implements DefaultLifecycleObserver
         // parser, authorization or write command.
         custody=new KanataP7OwnedRestoreDocument(host,uri->DOWNLOADS.equals(uri.getAuthority()));
     }
+    private static boolean productIdentity(Context context,Context assets){
+        return KanataP7NativeChatPlugin.productBuild(context)&&assets==context.getApplicationContext();
+    }
+    private static boolean ready(Context context,Context assets,KanataDurableTxControl.AuthoritativeState state)throws Exception{
+        return productIdentity(context,assets)?KanataDurableTxControl.isAppOwnedProductReady(context.getApplicationContext(),state):
+                KanataDurableTxControl.isPortableBackupRehearsal(context,assets,state);
+    }
+    private static KanataDurableTxControl.NativeReplySession open(Context context,Context assets,KanataDurableTxControl.AuthoritativeState state,
+            char[] password,long se,long we,BooleanSupplier current)throws Exception{
+        return productIdentity(context,assets)?KanataDurableTxControl.openAppOwnedProductSession(context.getApplicationContext(),password,se,we,current):
+                KanataDurableTxControl.openPortableBackupRehearsal(context,assets,state,password,se,we,current);
+    }
     static Pin capture(Context context,Context assets,char[] password,long se,long we,BooleanSupplier foreground)throws Exception{
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        if(!productIdentity(context,assets))KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
         if(Looper.myLooper()==Looper.getMainLooper()||foreground==null||!foreground.getAsBoolean())throw refused();
         var root=KanataDurableTxControl.defaultControlRoot(context);
         var state=KanataDurableTxControl.probe(context,root,null,null);
-        if(!KanataDurableTxControl.isPortableBackupRehearsal(context,assets,state))throw refused();
+        if(!ready(context,assets,state))throw refused();
         var pin=new Pin(state.headRecord.recordDigest,KanataDurableTxControl.sha256FileHex(
                 KanataDurableTxControl.generationDbFile(root,state.headRecord.activeGenerationId)));
-        try(var session=KanataDurableTxControl.openPortableBackupRehearsal(context,assets,state,password,se,we,foreground)){
+        try(var session=open(context,assets,state,password,se,we,foreground)){
             if(session==null||!Boolean.TRUE.equals(session.backupPinned(pin.head(),pin.database(),(db,guard)->{
                 guard.check();return Boolean.TRUE;
             })))throw refused();
@@ -67,8 +79,9 @@ final class KanataP7OrdinarySafCardSelection implements DefaultLifecycleObserver
         return pin;
     }
     static KanataP7OrdinarySafCardSelection launch(MainActivity host,Context assets,Pin pin)throws Exception{
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host,assets);
-        if(!KanataP7NativeChatPlugin.rehearsalBuild(host)||pin==null||Looper.myLooper()!=Looper.getMainLooper()
+        boolean product=productIdentity(host,assets);
+        if(!product)KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host,assets);
+        if((!product&&!KanataP7NativeChatPlugin.rehearsalBuild(host))||pin==null||Looper.myLooper()!=Looper.getMainLooper()
                 ||host.getLifecycle().getCurrentState()!=Lifecycle.State.RESUMED)throw refused();
         var intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -107,7 +120,11 @@ final class KanataP7OrdinarySafCardSelection implements DefaultLifecycleObserver
             String name=row.getString(row.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME));
             int size=row.getColumnIndexOrThrow(OpenableColumns.SIZE);
             String type=host.getContentResolver().getType(uri);
-            if(name==null||!name.matches("p7-card-[a-zA-Z0-9-]{1,100}\\.(json|png)")||row.isNull(size)
+            boolean validName=name!=null&&(productIdentity(host,assets)
+                    ?name.length()<=200&&!name.contains("/")&&!name.contains("\\")&&name.chars().noneMatch(Character::isISOControl)
+                        &&(name.endsWith(".json")||name.endsWith(".png"))
+                    :name.matches("p7-card-[a-zA-Z0-9-]{1,100}\\.(json|png)"));
+            if(!validName||row.isNull(size)
                     ||row.getLong(size)<1||row.getLong(size)>MAX_BYTES||row.moveToNext()
                     ||!(name.endsWith(".png")?"image/png".equals(type):"application/json".equals(type)))return null;
             return new Metadata(name,type);
@@ -120,8 +137,8 @@ final class KanataP7OrdinarySafCardSelection implements DefaultLifecycleObserver
         var meta=new AtomicReference<Metadata>();
         try{
             var root=KanataDurableTxControl.defaultControlRoot(host);var state=KanataDurableTxControl.probe(host,root,null,null);
-            if(!KanataDurableTxControl.isPortableBackupRehearsal(host,assets,state)||!pin.head().equals(state.headRecord.recordDigest))throw refused();
-            try(var session=KanataDurableTxControl.openPortableBackupRehearsal(host,assets,state,password,se,we,()->authorized(se,we))){
+            if(!ready(host,assets,state)||!pin.head().equals(state.headRecord.recordDigest))throw refused();
+            try(var session=open(host,assets,state,password,se,we,()->authorized(se,we))){
                 // Auth is fresh after Android picker pause; check exact store before
                 // reading any bytes, and recheck again under native write admission.
                 if(session==null||!Boolean.TRUE.equals(session.backupPinned(pin.head(),pin.database(),(db,guard)->{

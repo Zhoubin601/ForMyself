@@ -39,6 +39,8 @@ public final class KanataP7NativeChatPlugin extends Plugin {
     // The chat plugin reserves the native operation slot until that worker
     // has actually drained; normal chat revoke still clears all chat data.
     private volatile CardAdmission cardAdmission;
+    private KanataP7OrdinaryCardCeremonyHost productCard;
+    private PluginCall productCardCall;
     static final class CardAdmission {
         private final KanataP7NativeChatPlugin owner;
         private final KanataP7OrdinaryNativeReadHost chat;
@@ -63,7 +65,7 @@ public final class KanataP7NativeChatPlugin extends Plugin {
     }
     CardAdmission reserveCard(MainActivity main){
         if(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper()||!current(main)||pending!=null||host!=null
-                ||recovery!=null||rotation!=null||vault!=null)throw new IllegalStateException(DENIED);
+                ||recovery!=null||rotation!=null||vault!=null||enrollment!=null||legacyMigration!=null)throw new IllegalStateException(DENIED);
         var reserved=new CardAdmission(this,retiringHost,retiringRotation,retiringVault);
         cardAdmission=reserved;
         return reserved;
@@ -297,6 +299,43 @@ public final class KanataP7NativeChatPlugin extends Plugin {
         });
     }
 
+    @PluginMethod public void importProductCard(PluginCall call){
+        MainActivity main=activity();
+        if(main==null||!productBuild(main)||call.getData().length()!=0){call.reject(DENIED);return;}
+        main.runOnUiThread(()->{
+            if(!current(main)||productCard!=null||productCardCall!=null){call.reject(DENIED);return;}
+            CardAdmission admission=null;
+            try{
+                admission=reserveCard(main);
+                final var reserved=admission;
+                var bound=KanataP7OrdinaryCardCeremonyHost.start(main,main.getApplicationContext(),reserved);
+                productCard=bound;productCardCall=call;
+                bound.result().whenComplete((receipt,error)->{
+                    try{
+                        preflight.execute(()->{
+                            boolean drained=false;
+                            try{bound.awaitDrained();drained=true;}catch(Exception refused){}
+                            final boolean stopped=drained;
+                            main.runOnUiThread(()->{
+                                if(productCard!=bound||productCardCall!=call)return;
+                                productCardCall=null;
+                                if(!stopped){call.reject(DENIED);return;}
+                                productCard=null;reserved.release();
+                                if(error!=null||receipt==null||!current(main)){call.reject(DENIED);return;}
+                                call.resolve(new JSObject().put("state","IMPORTED"));
+                            });
+                        });
+                    }catch(RuntimeException refused){main.runOnUiThread(()->{
+                        if(productCardCall==call){productCardCall=null;call.reject(DENIED);}
+                    });}
+                });
+            }catch(Exception|LinkageError refused){
+                if(admission!=null)admission.release();
+                productCard=null;productCardCall=null;call.reject(DENIED);
+            }
+        });
+    }
+
     @PluginMethod public void rotationCeremony(PluginCall call) {
         MainActivity main=activity();
         if(main==null){call.reject(DENIED);return;}
@@ -504,7 +543,12 @@ public final class KanataP7NativeChatPlugin extends Plugin {
 
     @Override protected void handleOnDestroy() {
         MainActivity main = activity();
-        if (main != null) main.runOnUiThread(() -> { destroyed = true; var card=cardAdmission;if(card!=null)card.release();revokeNow(); });
+        if (main != null) main.runOnUiThread(() -> {
+            destroyed = true;
+            var ceremony=productCard;productCard=null;if(ceremony!=null)ceremony.close();
+            var cardCall=productCardCall;productCardCall=null;if(cardCall!=null)cardCall.reject(DENIED);
+            var card=cardAdmission;if(card!=null)card.release();revokeNow();
+        });
         preflight.shutdownNow();
     }
 }

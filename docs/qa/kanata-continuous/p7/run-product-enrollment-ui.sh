@@ -82,3 +82,18 @@ adb shell am instrument -w -r -e class "$directory" -e p7DisposableProductEmulat
 grep -q 'OK (1 test)' "$out/directory-cold.txt"
 grep -q 'productDirectoryCold=true' "$out/directory-cold.txt"
 grep -q 'productDirectoryExactRename=true' "$out/directory-cold.txt"
+
+# Actual product native system picker, two authentications and independent card readback.
+adb shell am force-stop "$app"
+card="$app.KanataP7ProductEnrollmentUiTest#productNativeCardAfterDirectory"
+adb shell am instrument -w -r -e class "$card" -e p7DisposableProductEmulator true "$runner" | tee "$out/product-card.txt"
+grep -q 'OK (1 test)' "$out/product-card.txt"
+grep -q 'productCardExactReadback=true' "$out/product-card.txt"
+cpid=$(sed -n 's/^INSTRUMENTATION_STATUS: productCardPid=//p' "$out/product-card.txt" | tr -d '\r' | tail -1)
+[[ "$cpid" =~ ^[0-9]+$ ]]
+adb shell am force-stop "$app"
+adb shell am instrument -w -r -e class "$card" -e p7DisposableProductEmulator true -e p7ProductCold true \
+  -e p7ProductPriorPid "$cpid" "$runner" | tee "$out/product-card-cold.txt"
+grep -q 'OK (1 test)' "$out/product-card-cold.txt"
+grep -q 'productCardCold=true' "$out/product-card-cold.txt"
+grep -q 'productCardExactReadback=true' "$out/product-card-cold.txt"

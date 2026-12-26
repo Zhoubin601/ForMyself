@@ -41,8 +41,9 @@ final class KanataP7OrdinaryCardCeremonyHost implements DefaultLifecycleObserver
         return start(activity,assets,null);
     }
     static KanataP7OrdinaryCardCeremonyHost start(MainActivity activity,Context assets,KanataP7NativeChatPlugin.CardAdmission admission)throws Exception{
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(activity,assets);
-        if(!KanataP7NativeChatPlugin.rehearsalBuild(activity)||Looper.myLooper()!=Looper.getMainLooper()
+        boolean product=KanataP7NativeChatPlugin.productBuild(activity)&&assets==activity.getApplicationContext();
+        if(!product)KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(activity,assets);
+        if((!product&&!KanataP7NativeChatPlugin.rehearsalBuild(activity))||Looper.myLooper()!=Looper.getMainLooper()
                 ||activity.getLifecycle().getCurrentState()!=Lifecycle.State.RESUMED)throw refused();
         var ceremony=new KanataP7OrdinaryCardCeremonyHost(activity,assets,admission);
         activity.getLifecycle().addObserver(ceremony);
@@ -67,7 +68,9 @@ final class KanataP7OrdinaryCardCeremonyHost implements DefaultLifecycleObserver
             KanataDurableWriterCoordinator.closeAdmission();long writer=KanataDurableWriterCoordinator.getBarrierEpoch();
             KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
             var state=KanataDurableTxControl.probe(activity,KanataDurableTxControl.defaultControlRoot(activity),null,null);
-            if(!KanataDurableTxControl.isPortableBackupRehearsal(activity,assets,state)||!current())throw refused();
+            if(!(KanataP7NativeChatPlugin.productBuild(activity)
+                    ?KanataDurableTxControl.isAppOwnedProductReady(activity.getApplicationContext(),state)
+                    :KanataDurableTxControl.isPortableBackupRehearsal(activity,assets,state))||!current())throw refused();
             main.post(()->{
                 if(!currentMain()||phase!=Phase.PREPARING){finish(null);return;}
                 se=sqlite;we=writer;firstAuth();

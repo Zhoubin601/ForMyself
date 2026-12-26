@@ -2951,16 +2951,21 @@ public final class KanataDurableTxControl {
         }
         @Override public void executeScopedWriteRehearsal(Context assets,KanataP7NativeScopedWrite write)throws Exception{
             if(!owns(context,assets)||write==null||!scopedWriteAllowed(write,privatePlan)
-                    ||(!(write instanceof KanataP7NativePreparedSourceSave.Write)&&!(write instanceof KanataP7NativeTerminalReplyUsage.Write)))throw refused();
-            operate(null,(db,catalog,guard)->{write.record(context,db,catalog,guard);return Boolean.TRUE;},write.current());
+                    ||(!(write instanceof KanataP7NativePreparedSourceSave.Write)&&!(write instanceof KanataP7NativeTerminalReplyUsage.Write)
+                       &&!(write instanceof KanataP7NativeCardImportRehearsal.Write)))throw refused();
+            operate(null,(db,catalog,guard)->{write.record(context,db,catalog,guard);return Boolean.TRUE;},write.current(),write);
         }
         private Object operate(RotatedConversationSession.BackupRead read,ProductWrite write,java.util.function.BooleanSupplier valid)throws Exception{
+            return operate(read,write,valid,null);
+        }
+        private Object operate(RotatedConversationSession.BackupRead read,ProductWrite write,java.util.function.BooleanSupplier valid,KanataP7NativeScopedWrite scoped)throws Exception{
             if(!current()||inOperation||(read==null)==(write==null))throw refused();
             inOperation=true;byte[] dek=null,raw=null;boolean writing=write!=null;
             java.util.function.BooleanSupplier alive=()->current()&&valid.getAsBoolean();
             try(var lock=acquireExistingControlLock(root)){
                 if(!pin.same(observeProductReadyLocked(context,root,lock,sqliteEpoch,writerEpoch,alive)))throw refused();
                 File file=generationDbFile(root,pin.registration.generationId),env=generationEnvelopeFile(root,pin.registration.generationId);
+                verifyScopedCardPin(scoped,pin.head.recordDigest,file);
                 dek=KanataKeyEnvelope.unwrap(kek,KanataKeyEnvelope.readHeader(new android.util.AtomicFile(env)));
                 raw=KanataKeyEnvelope.rawSqlCipherKey(dek);System.loadLibrary("sqlcipher");
                 Object result;

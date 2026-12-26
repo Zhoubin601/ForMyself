@@ -288,4 +288,76 @@ public class KanataP7ProductEnrollmentUiTest {
         }
     }
 
+    @Test public void productNativeCardAfterDirectory()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();var c=instr.getTargetContext();
+        assertTrue("true".equals(args.getString("p7DisposableProductEmulator")));assertTrue(KanataP7NativeChatPlugin.productBuild(c));
+        assertEquals(34,android.os.Build.VERSION.SDK_INT);assertTrue(android.os.Build.PRODUCT.startsWith("sdk_gphone"));
+        boolean cold="true".equals(args.getString("p7ProductCold"));
+        if(cold)assertNotEquals(Integer.parseInt(args.getString("p7ProductPriorPid")),Process.myPid());
+        String title="P7 正式角色卡合成用例",password="字🙂-product-rotated-only";
+        var resolver=c.getContentResolver();android.net.Uri uri=null;
+        try{
+            if(!cold){
+                String name="Product-Card-"+java.util.UUID.randomUUID()+".json";
+                var card=new JSONObject().put("spec","chara_card_v3").put("spec_version","3.0")
+                    .put("data",new JSONObject().put("name",title).put("description","合成角色").put("first_mes","测试"));
+                var values=new android.content.ContentValues();
+                values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,name);
+                values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE,"application/json");
+                values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,android.os.Environment.DIRECTORY_DOWNLOADS);
+                values.put(android.provider.MediaStore.MediaColumns.IS_PENDING,1);
+                uri=resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,values);assertNotNull(uri);
+                try(var out=resolver.openOutputStream(uri,"w")){assertNotNull(out);out.write(card.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+                values.clear();values.put(android.provider.MediaStore.MediaColumns.IS_PENDING,0);assertEquals(1,resolver.update(uri,values,null,null));
+                try(var ui=ActivityScenario.launch(MainActivity.class)){
+                    clickUi(ui,"p7-shared-native-unlock");password(password);
+                    clickUi(ui,"p7-product-card-import");password(password);
+                    var automation=instr.getUiAutomation();var info=automation.getServiceInfo();int flags=info.flags;
+                    info.flags|=android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;automation.setServiceInfo(info);
+                    try{
+                        long deadline=SystemClock.elapsedRealtime()+60_000;boolean clicked=false;
+                        while(!clicked&&SystemClock.elapsedRealtime()<deadline){
+                            var root=automation.getRootInActiveWindow();
+                            if(root!=null&&java.util.Set.of("com.android.documentsui","com.google.android.documentsui").contains(String.valueOf(root.getPackageName()))){
+                                for(var node:root.findAccessibilityNodeInfosByText(name)){
+                                    if(!name.equals(String.valueOf(node.getText())))continue;
+                                    var candidate=node;
+                                    for(int i=0;i<5&&candidate!=null;i++,candidate=candidate.getParent()){
+                                        if(candidate.isClickable()&&candidate.isEnabled()){
+                                            clicked=candidate.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK);break;
+                                        }
+                                    }
+                                    if(clicked)break;
+                                }
+                            }
+                            if(!clicked)Thread.sleep(100);
+                        }
+                        assertTrue("PRODUCT_CARD_REAL_PICKER_NOT_SELECTED",clicked);
+                    }finally{info.flags=flags;automation.setServiceInfo(info);}
+                    password(password);
+                    waitDom(ui,"document.body.textContent.includes('角色卡已导入')");
+                }
+            }
+            var worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+            try{
+                assertEquals(Boolean.TRUE,worker.submit(()->{
+                    KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+                    KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+                    KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+                    char[] secret=password.toCharArray();
+                    try(var session=KanataDurableTxControl.openAppOwnedProductSession(c,secret,se,we,()->true)){
+                        assertNotNull(session);
+                        var response=(java.util.Map<?,?>)session.readCommand(KanataP7NativeChatCommand.parse(java.util.Map.of("type","listCards")));
+                        var data=(java.util.Map<?,?>)response.get("data");
+                        var rows=(java.util.List<?>)data.get("entries");
+                        assertEquals(1L,rows.stream().map(row->(java.util.Map<?,?>)row).filter(row->title.equals(row.get("title"))).count());
+                        return Boolean.TRUE;
+                    }finally{java.util.Arrays.fill(secret,'\0');}
+                }).get(90,TimeUnit.SECONDS));
+            }finally{worker.shutdownNow();}
+            var report=new android.os.Bundle();report.putString("productCardPid",String.valueOf(Process.myPid()));
+            report.putString("productCardCold",String.valueOf(cold));report.putString("productCardExactReadback","true");instr.sendStatus(0,report);
+        }finally{if(uri!=null)resolver.delete(uri,null,null);}
+    }
+
 }

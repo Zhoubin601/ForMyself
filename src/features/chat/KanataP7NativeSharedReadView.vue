@@ -60,10 +60,21 @@ async function configureProductProvider(){
   }catch{status.value='模型配置未确认，请重新认证后核对。'}
   finally{await controller.lock().catch(()=>{});productEditing.value=false}
 }
+async function importProductCard(){
+  if(!props.productIntegration||productEditing.value||!store.foreground||!store.isDataLoaded
+    ||store.sendInProgress||store.pendingSource||store.hintBlocked)return
+  productEditing.value=true;status.value='请在原生窗口认证，然后选择角色卡。'
+  try{
+    await controller.lock()
+    const result=await bridge.importProductCard({})
+    status.value=result?.state==='IMPORTED'?'角色卡已导入，请重新解锁后加入世界。':'导入未确认，请重新读取角色库。'
+  }catch{status.value='导入未确认，请重新解锁核对角色库，不要重复导入。'}
+  finally{productEditing.value=false;if(store.foreground)void checkProductReady()}
+}
 const productReady=ref(false),productProbing=ref(false),productPhase=ref("BLOCKED"),freshBusy=ref(false)
 let probeEpoch=0
 async function checkProductReady(){
-  if(!props.productIntegration||!store.foreground||store.isDataLoaded||productProbing.value)return
+  if(!props.productIntegration||!store.foreground||store.isDataLoaded||productProbing.value||productEditing.value)return
   const token=++probeEpoch
   productReady.value=false;productPhase.value="BLOCKED";productProbing.value=true
   try{
@@ -104,7 +115,7 @@ function activityBoundary(event){
   status.value='会话已锁定，请重新验证。'
 }
 async function unlock(){
-  if(settingsOpen.value||(props.productIntegration&&!productReady.value))return
+  if(settingsOpen.value||productEditing.value||(props.productIntegration&&!productReady.value))return
   status.value=''
   if(!await controller.unlock()&&store.foreground)status.value='未能核验本地会话，请重新解锁。'
 }
@@ -149,10 +160,11 @@ onBeforeUnmount(()=>{
     <p v-if="productIntegration && !productReady && !store.isDataLoaded" role="status">{{productPhase==='PRODUCT_FRESH_AVAILABLE'?'本地库尚未建立，请创建原生主密码。':productPhase==='PRODUCT_ENROLLMENT_FINALIZE'?'首次建库待确认，请在原生窗口继续。':productPhase==='PRODUCT_LEGACY_MIGRATION_AVAILABLE'?'检测到旧加密库，请创建并核验迁移候选，原库保留。':productPhase==='PRODUCT_LEGACY_CANDIDATE_PRESENT'?'迁移候选待验证和发布，请再次原生认证。':productPhase==='PRODUCT_LEGACY_FINALIZE'?'迁移已发布待确认，请原生核验并完成启用。':'现有正式 SQLite 状态未确认，不会使用旧存储。'}}</p>
     <button v-if="productIntegration && ['PRODUCT_FRESH_AVAILABLE','PRODUCT_ENROLLMENT_FINALIZE','PRODUCT_LEGACY_MIGRATION_AVAILABLE','PRODUCT_LEGACY_CANDIDATE_PRESENT','PRODUCT_LEGACY_FINALIZE'].includes(productPhase)" data-test="p7-product-enroll-fresh" type="button" :disabled="freshBusy || productProbing || !store.foreground" @click="enrollProduct">{{productPhase==='PRODUCT_FRESH_AVAILABLE'?'创建本地 SQLite 库':productPhase==='PRODUCT_ENROLLMENT_FINALIZE'?'继续完成建库':productPhase==='PRODUCT_LEGACY_MIGRATION_AVAILABLE'?'迁移旧库':productPhase==='PRODUCT_LEGACY_CANDIDATE_PRESENT'?'验证并发布迁移':'确认启用已迁移库'}}</button>
     <button v-if="productIntegration && !productReady && !store.isDataLoaded" data-test="p7-product-retry" :disabled="!store.foreground || productProbing || freshBusy" type="button" @click="checkProductReady">重新核对数据库</button>
-    <button v-if="!settingsOpen && !store.isDataLoaded" data-test="p7-shared-native-unlock" type="button" :disabled="!store.foreground||store.unlocking||(productIntegration&&!productReady)" @click="unlock">原生密码解锁</button>
+    <button v-if="!settingsOpen && !store.isDataLoaded" data-test="p7-shared-native-unlock" type="button" :disabled="!store.foreground||store.unlocking||productEditing||(productIntegration&&!productReady)" @click="unlock">原生密码解锁</button>
     <button v-else-if="!settingsOpen" :disabled="productEditing" data-test="p7-shared-native-lock" type="button" @click="lock">锁定</button>
+    <button v-if="productIntegration && store.isDataLoaded" data-test="p7-product-card-import" type="button" :disabled="productEditing || store.sendInProgress || !!store.pendingSource || store.hintBlocked" @click="importProductCard">导入角色卡</button>
     <button v-if="productIntegration && store.isDataLoaded" data-test="p7-product-provider-settings" type="button" :disabled="productEditing || store.sendInProgress || !!store.pendingSource || store.hintBlocked" @click="configureProductProvider">模型设置</button>
-    <button v-if="settings && !settingsOpen" data-test="p7-shared-native-settings" type="button" :disabled="!store.foreground || store.unlocking || store.sendInProgress || !!store.pendingSource || store.hintBlocked" @click="openSettings">设置</button>
+    <button v-if="settings && !settingsOpen" data-test="p7-shared-native-settings" type="button" :disabled="!store.foreground || productEditing || store.unlocking || store.sendInProgress || !!store.pendingSource || store.hintBlocked" @click="openSettings">设置</button>
     <button v-if="settingsOpen" type="button" data-test="p7-shared-settings-back" :disabled="settings.state.busy" @click="closeSettings">返回聊天</button>
     <button v-if="!productIntegration" data-test="p7-shared-native-back" type="button" :disabled="store.unlocking || settings?.state.busy" @click="leave">返回验收控制台</button>
     <SettingsView v-if="settingsOpen && settings" :native-controls="settings" />

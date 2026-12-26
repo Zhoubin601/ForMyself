@@ -77,3 +77,6 @@
 
 ### App-owned SQLite 目录和大规模迁移主文件（12-26）
 [正式目录操作及 100k 头部边界修复](android-app-owned-directory-and-primary-20261226.md)：Node16/16、Vue12/12、native165/165、product 双 APK 实编。产品 header 单独限额、旧签名/档案页限额保持；十万条实际 Android 迁移与目录冷读 CI 仍待验证。
+
+### App-owned 原生角色卡导入（12-26）
+[实际产品两次认证与系统选择器接入](android-app-owned-card-import-20261226.md)：Vue26/26、原生165/165 与 product 双 APK 实编，真实导入及冷读回尚待 Android CI。

@@ -94,8 +94,11 @@ public final class KanataP7NativeCardImportRehearsal {
     }
     static Receipt commitPinned(Context host,Context assets,SQLiteDatabase db,JSONObject catalog,
                                KanataP7NativeTurnWrite.Guard guard,Request input)throws Exception{
-        if(!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||input==null||db.isReadOnly()||!db.inTransaction())throw refused();
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host,assets);
+        if(input==null||db.isReadOnly()||!db.inTransaction())throw refused();
+        if(!(KanataP7NativeChatPlugin.productBuild(host)&&assets==host.getApplicationContext())){
+            if(!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL)throw refused();
+            KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host,assets);
+        }
         guard.check();
         final long started=SystemClock.elapsedRealtime();
         String progress="START";
