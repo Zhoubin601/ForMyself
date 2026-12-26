@@ -217,6 +217,14 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                         Map<String,Object> response=(Map<String,Object>)freshSession.execute(request);
                         if(!workerCurrent()||response==null)throw new IllegalStateException("P7_PRESET_ROUTE_REFUSED");
                         value=response;
+                    }else if(request.kind()==KanataP7NativeChatCommand.Kind.RUN_ACTUAL_SOCIAL_WORLD){
+                        if(!commandMode||!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null)
+                            throw new IllegalStateException("P7_NATIVE_SOCIAL_DRIVER_REFUSED");
+                        final long deadline=commandDeadline;
+                        var driver=KanataP7NativeSocialDriver.signed(context,testAssets,replySession(),()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline);
+                        var receipt=driver.run(request.worldId());
+                        if(!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_NATIVE_SOCIAL_DRIVER_REFUSED");
+                        value=Map.of("state","OK","data",receipt.wire());
                     }else if(request.kind()==KanataP7NativeChatCommand.Kind.RUN_POST_REPLY_ORGANIZERS){
                         if(!commandMode||!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null)
                             throw new IllegalStateException("P7_POST_REPLY_ORGANIZER_REFUSED");

@@ -79,11 +79,13 @@ final class KanataP7NativeSocialStage {
         private final String world;
         private final Set<String> actors;
         private final long revision;
+        private final int dailyLimit;
         private long anchor=-1;
-        FixtureSeed(String world,String first,String second,long revision){
+        FixtureSeed(String world,String first,String second,long revision){this(world,first,second,revision,2);}
+        FixtureSeed(String world,String first,String second,long revision,int dailyLimit){
             need(world!=null&&world.matches("world-[0-9a-f]{32}")&&first!=null&&second!=null
-                &&first.matches("instance-[0-9a-f]{32}")&&second.matches("instance-[0-9a-f]{32}")&&!first.equals(second)&&revision>=1);
-            this.world=world;this.actors=Set.of(first,second);this.revision=revision;
+                &&first.matches("instance-[0-9a-f]{32}")&&second.matches("instance-[0-9a-f]{32}")&&!first.equals(second)&&revision>=1&&(dailyLimit==0||dailyLimit==2));
+            this.world=world;this.actors=Set.of(first,second);this.revision=revision;this.dailyLimit=dailyLimit;
         }
         @Override public BooleanSupplier current(){return ()->true;}
         @Override public void record(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception{
@@ -100,7 +102,7 @@ final class KanataP7NativeSocialStage {
                 watermark=row.getLong(1);need(!row.moveToNext());
             }
             try(var row=db.rawQuery("SELECT daily_dialogue_limit,max_catch_up_hours,freedom,quiet_start_minute,quiet_end_minute,social_channel FROM autonomy_policies WHERE world_id=?",new Object[]{world})){
-                need(row.moveToFirst()&&row.getLong(0)==2&&row.getLong(1)==6&&"standard".equals(row.getString(2))&&row.getLong(3)==0&&row.getLong(4)==0&&"private".equals(row.getString(5))&&!row.moveToNext());
+                need(row.moveToFirst()&&row.getLong(0)==dailyLimit&&row.getLong(1)==6&&"standard".equals(row.getString(2))&&row.getLong(3)==0&&row.getLong(4)==0&&"private".equals(row.getString(5))&&!row.moveToNext());
             }
             var active=new java.util.HashSet<String>();int count=0;
             try(var row=db.rawQuery("SELECT id,autonomy_enabled,proactive_enabled FROM character_instances WHERE world_id=?",new Object[]{world})){

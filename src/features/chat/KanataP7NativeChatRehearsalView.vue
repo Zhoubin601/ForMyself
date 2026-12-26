@@ -5,6 +5,7 @@ import { App } from '@capacitor/app'
 import { createKanataP7NativeChatSession } from '../../application/kanataP7NativeChatSession.js'
 import {createKanataP7NativeDueConsumer} from '../../application/kanataP7NativeDueConsumer.js'
 import {createKanataP7NativeContactConsumer} from '../../application/kanataP7NativeContactConsumer.js'
+import {createKanataP7NativeSocialConsumer} from '../../application/kanataP7NativeSocialConsumer.js'
 import {runKanataP7NativePostReplyOrganizers} from '../../application/kanataP7NativePostReplyOrganizers.js'
 import { observeKanataP7NativeChatActivity } from '../../application/kanataP7NativeChatHost.js'
 import { createDetailedCompletion } from '../../platform/ai/completion.js'
@@ -192,6 +193,7 @@ let deferredTimer
 let dueTimer
 const dueEnabled=ref(false)
 const contactEnabled=ref(false)
+const socialEnabled=ref(false)
 const postReplyOrganizerEnabled=ref(false)
 function clearDueTimer(){if(dueTimer!==undefined)clearTimeout(dueTimer);dueTimer=undefined}
 function clearDeferredTimer(){if(deferredTimer!==undefined)clearTimeout(deferredTimer);deferredTimer=undefined}
@@ -396,7 +398,7 @@ function clearData() {
   clearWorldActivity()
   clearActivityEditor()
   clearDeferred()
-  dueEnabled.value=false;contactEnabled.value=false;postReplyOrganizerEnabled.value=false;clearDueTimer();nativeDueConsumer.reset();nativeContactConsumer.reset()
+  dueEnabled.value=false;contactEnabled.value=false;socialEnabled.value=false;postReplyOrganizerEnabled.value=false;clearDueTimer();nativeDueConsumer.reset();nativeContactConsumer.reset();nativeSocialConsumer.reset()
   providerAbort?.abort()
   providerAbort = undefined
   epoch++
@@ -1158,12 +1160,12 @@ function armDeferredTimer(){
 // normal production admission remains vetoed. It never deselects the UI.
 function armDueTimer(){
   clearDueTimer()
-  if((!dueEnabled.value&&!contactEnabled.value)||!foreground.value||!unlocked.value||disposed||busy.value||uncertain.value||directoryUncertain.value
+  if((!dueEnabled.value&&!contactEnabled.value&&!socialEnabled.value)||!foreground.value||!unlocked.value||disposed||busy.value||uncertain.value||directoryUncertain.value
     ||eventReviewPage.value||candidateReviewPage.value)return
   dueTimer=setTimeout(()=>{dueTimer=undefined;void runDuePage()},30000)
 }
 async function runDuePage(){
-  if((!dueEnabled.value&&!contactEnabled.value)||!foreground.value||!unlocked.value||disposed||busy.value||uncertain.value||directoryUncertain.value
+  if((!dueEnabled.value&&!contactEnabled.value&&!socialEnabled.value)||!foreground.value||!unlocked.value||disposed||busy.value||uncertain.value||directoryUncertain.value
     ||eventReviewPage.value||candidateReviewPage.value)return
   await perform(async current=>{
     const controller=new AbortController();providerAbort=controller
@@ -1195,6 +1197,17 @@ async function runDuePage(){
           if(current())status.value='主动联系已由原生保存并核对（封闭离线验收）。'
         }else if(current()&&receipt?.status==='failed')status.value='主动联系未完成，本次任务不会自动重试。'
       }
+      if(current()&&socialEnabled.value){
+        const receipt=await nativeSocialConsumer.run({current})
+        if(current()&&receipt?.status==='completed'){
+          if(receipt.worldId===world.value&&conversation.value){
+            const page=await nativeSession.execute('chat',{type:'readConversation',worldId:world.value,conversationId:conversation.value})
+            if(!current())return
+            messages.value=[...page.messages].reverse()
+          }
+          if(current())status.value='自主活动已由原生核对：规则窗口 '+receipt.windows+'，规则事件 '+receipt.ruleEvents+'，自主交流 '+receipt.socialScenes+' 场（封闭离线验收）。'
+        }
+      }
     }finally{if(providerAbort===controller)providerAbort=undefined;controller.abort()}
   })
 }
@@ -1202,6 +1215,11 @@ function toggleDue(){
   if(dueEnabled.value){dueEnabled.value=false;clearDueTimer();armDueTimer();return}
   if(!foreground.value||!unlocked.value||busy.value||uncertain.value||directoryUncertain.value)return
   dueEnabled.value=true;nativeDueConsumer.reset();void runDuePage()
+}
+function toggleSocial(){
+  if(socialEnabled.value){socialEnabled.value=false;nativeSocialConsumer.reset();clearDueTimer();armDueTimer();return}
+  if(!foreground.value||!unlocked.value||busy.value||uncertain.value||directoryUncertain.value)return
+  socialEnabled.value=true;nativeSocialConsumer.reset();void runDuePage()
 }
 function toggleContact(){
   if(contactEnabled.value){contactEnabled.value=false;nativeContactConsumer.reset();clearDueTimer();armDueTimer();return}
@@ -1680,6 +1698,7 @@ const offlineReminderCompletion=createDetailedCompletion(
     return new Response(JSON.stringify({choices:[{message:{content:'2'},finish_reason:'stop'}],usage:{prompt_tokens:9,completion_tokens:1}}),{headers:{'content-type':'application/json'}})
   }
 )
+const nativeSocialConsumer=createKanataP7NativeSocialConsumer({execute:nativeSession.execute})
 const nativeContactConsumer=createKanataP7NativeContactConsumer({execute:nativeSession.execute})
 const nativeDueConsumer=createKanataP7NativeDueConsumer({execute:nativeSession.execute,complete:offlineCompletion,
   selected:scope=>scope.worldId===world.value&&scope.conversationId===conversation.value})
@@ -1923,6 +1942,12 @@ onBeforeUnmount(() => {
       :disabled="busy || uncertain || directoryUncertain" @click="togglePostReplyOrganizer"
     >
       {{ postReplyOrganizerEnabled ? '停止回复后自动整理验收' : '启动回复后自动整理验收' }}
+    </button>
+    <button
+      v-if="unlocked" data-test="p7-native-social-foreground" type="button" :aria-pressed="socialEnabled"
+      :disabled="busy || uncertain || directoryUncertain" @click="toggleSocial"
+    >
+      {{ socialEnabled ? '停止自主活动前台验收' : '启动自主活动前台验收' }}
     </button>
     <template v-if="!unlocked">
       <button v-if="recoveryState" data-test="p7-native-restore-recover" :disabled="busy || portableBusy || !foreground" @click="resolveRestore">恢复处理</button>

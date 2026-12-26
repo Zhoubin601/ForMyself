@@ -5,7 +5,7 @@ set -euo pipefail
 # within their own dedicated disposable emulator. Default remains all cases.
 suite="${1:-all}"
 [[ "$#" -le 1 ]]
-case "$suite" in all|fresh|fresh-rollback|fresh-initial|fresh-initial-rollback|legacy|directory-create|preset-seed|social-scene|social-scene-stale|summary-actual|summary-actual-stale|memory-actual|memory-actual-stale|due-foreground|contact-actual|contact-actual-revoked|contact-ui-granted|contact-ui-denied|postreply-auto) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
+case "$suite" in all|fresh|fresh-rollback|fresh-initial|fresh-initial-rollback|legacy|directory-create|preset-seed|social-scene|social-scene-stale|summary-actual|summary-actual-stale|memory-actual|memory-actual-stale|due-foreground|contact-actual|contact-actual-revoked|contact-ui-granted|contact-ui-denied|postreply-auto|social-ui-actual|social-ui-zero) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
 
 results="$PWD/p7-ordinary-fence-results"
 mkdir -p "$results"
@@ -488,7 +488,7 @@ case "$suite" in
     fresh) fresh_scenarios=(normal pre-head-interrupt) ;;
     fresh-rollback|fresh-initial-rollback) fresh_scenarios=(pre-head-rollback) ;;
     fresh-initial|directory-create) fresh_scenarios=(pre-head-interrupt) ;;
-    preset-seed|social-scene|social-scene-stale|summary-actual|summary-actual-stale|memory-actual|memory-actual-stale|due-foreground|contact-actual|contact-actual-revoked|contact-ui-granted|contact-ui-denied|postreply-auto) fresh_scenarios=(pre-head-preset) ;;
+    preset-seed|social-scene|social-scene-stale|summary-actual|summary-actual-stale|memory-actual|memory-actual-stale|due-foreground|contact-actual|contact-actual-revoked|contact-ui-granted|contact-ui-denied|postreply-auto|social-ui-actual|social-ui-zero) fresh_scenarios=(pre-head-preset) ;;
     all) fresh_scenarios=(normal pre-head-interrupt pre-head-rollback pre-head-preset) ;;
 esac
 for scenario in "${fresh_scenarios[@]}"; do
@@ -633,6 +633,49 @@ for scenario in "${fresh_scenarios[@]}"; do
                     memory_task="$next_memory_task" memory_memory="$next_memory_memory" memory_changed="$next_memory_changed"
                 done
                 if [[ "$memory_stale" == true ]]; then echo "P7_SIGNED_ACTUAL_MEMORY_SOURCE_REVISED_COLD_VERIFIED"; else echo "P7_SIGNED_ACTUAL_MEMORY_STAGES_COLD_VERIFIED"; fi
+                exit 0
+            fi
+
+            if [[ "$suite" == social-ui-actual || "$suite" == social-ui-zero ]]; then
+                social_zero=false; if [[ "$suite" == social-ui-zero ]]; then social_zero=true; fi
+                front_pid="$preset_cold_pid" front_db="$seed_db" front_first="" front_second="" front_anchor="" front_rules="" front_window="" front_task="" front_conversation="" front_event=""
+                front_pids="$preset_cold_pid"
+                for front_phase in setup run read; do
+                    adb shell am force-stop "$app.test"
+                    adb shell am force-stop "$app"
+                    log="$results/preset-social-foreground-$front_phase.txt"
+                    front_args=()
+                    if [[ "$front_phase" != setup ]]; then
+                        front_args=(-e p7SocialFrontFirst "$front_first" -e p7SocialFrontSecond "$front_second" -e p7SocialFrontAnchor "$front_anchor" -e p7SocialFrontRules "$front_rules" -e p7SocialFrontWindow "$front_window" -e p7SocialFrontTask "$front_task" -e p7SocialFrontConversation "$front_conversation" -e p7SocialFrontEvent "$front_event")
+                    fi
+                    klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryPresetSocialForegroundAndCold "$log" -e p7PriorFixturePid "$front_pid" -e p7PresetSeedWorld "$seed_world" -e p7SocialFrontDb "$front_db" -e p7SocialFrontPhase "$front_phase" -e p7SocialFrontZero "$social_zero" "${front_args[@]}"
+                    next_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySocialFrontPid=\([0-9]*\)$/\1/p' "$log")"
+                    next_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySocialFrontDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                    next_first="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySocialFrontFirst=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_second="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySocialFrontSecond=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_anchor="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySocialFrontAnchor=\([0-9]*\)$/\1/p' "$log")"
+                    next_rules="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySocialFrontRules=\([0-9]*\)$/\1/p' "$log")"
+                    next_window="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySocialFrontWindow=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_task="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySocialFrontTask=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_conversation="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySocialFrontConversation=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_event="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySocialFrontEvent=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    [[ "$next_pid" =~ ^[1-9][0-9]*$ && " $front_pids " != *" $next_pid "* && "$next_db" =~ ^[0-9a-f]{64}$ && -n "$next_first" && -n "$next_second" && "$next_first" != "$next_second" && "$next_anchor" =~ ^[1-9][0-9]*$ ]]
+                    grep -Fxq "INSTRUMENTATION_STATUS: ordinarySocialFrontPhase=$front_phase" "$log"
+                    grep -Fxq "INSTRUMENTATION_STATUS: ordinarySocialFrontZero=$social_zero" "$log"
+                    grep -Fxq "INSTRUMENTATION_STATUS: ordinarySocialFrontVerified=true" "$log"
+                    if [[ "$front_phase" == setup ]]; then
+                        [[ "$next_window" == none && "$next_rules" == 0 && "$next_task" == none && "$next_conversation" == none && "$next_event" == none && "$next_db" != "$front_db" ]]
+                    else
+                        [[ "$next_first" == "$front_first" && "$next_second" == "$front_second" && "$next_anchor" == "$front_anchor" && "$next_rules" =~ ^[1-9][0-9]*$ && -n "$next_window" && "$next_window" != none ]]
+                        if [[ "$social_zero" == true ]]; then [[ "$next_task" == none && "$next_conversation" == none && "$next_event" == none ]];
+                        else [[ -n "$next_task" && "$next_task" != none && -n "$next_conversation" && "$next_conversation" != none && -n "$next_event" && "$next_event" != none ]]; fi
+                        if [[ "$front_phase" == read ]]; then
+                            [[ "$next_db" == "$front_db" && "$next_rules" == "$front_rules" && "$next_window" == "$front_window" && "$next_task" == "$front_task" && "$next_conversation" == "$front_conversation" && "$next_event" == "$front_event" ]]
+                        else [[ "$next_db" != "$front_db" ]]; fi
+                    fi
+                    front_pids="$front_pids $next_pid"; front_pid="$next_pid" front_db="$next_db" front_first="$next_first" front_second="$next_second" front_anchor="$next_anchor" front_rules="$next_rules" front_window="$next_window" front_task="$next_task" front_conversation="$next_conversation" front_event="$next_event"
+                done
+                if [[ "$social_zero" == true ]]; then echo "P7_SIGNED_SOCIAL_FOREGROUND_ZERO_PROVIDER_COLD_VERIFIED"; else echo "P7_SIGNED_SOCIAL_FOREGROUND_TWO_SPEAKER_COLD_VERIFIED"; fi
                 exit 0
             fi
 

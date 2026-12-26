@@ -200,4 +200,14 @@ public final class KanataP7NativeChatCommandTest {
             assertThrows(IllegalArgumentException.class,()->KanataP7NativeChatCommand.parse(forged));
         }
     }
+
+    @Test public void socialForegroundCommandCannotSupplyWorldRevisionWatermarkBudgetActorOrProvider(){
+        var scope=Map.of("type","runActualSocialWorld","worldId","world");
+        var req=KanataP7NativeChatCommand.parse(scope);
+        assertEquals(KanataP7NativeChatCommand.Kind.RUN_ACTUAL_SOCIAL_WORLD,req.kind());assertEquals("world",req.worldId());assertFalse(KanataP7NativeChatCommand.isWriting(req));
+        for(String key:new String[]{"worldRevision","watermark","now","dailyDialogueLimit","actorId","ownerId","provider","prompt","response"}){
+            var forged=new java.util.HashMap<String,Object>(scope);forged.put(key,"forged");
+            assertThrows(IllegalArgumentException.class,()->KanataP7NativeChatCommand.parse(forged));
+        }
+    }
 }

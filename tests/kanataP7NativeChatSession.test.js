@@ -961,3 +961,16 @@ test('post reply organizer intake never accepts renderer role, force or prompt a
   for(const bad of [{actorId:'fake'},{force:true},{prompt:'fake'},{sourceId:'bad id'},{now:1}])await assert.rejects(adapter.execute('chat',{...command,...bad}),/UNAVAILABLE/)
   assert.equal(calls,1)
 })
+
+test('social world receipt accepts one native rule window and daily scene count, no renderer options',async()=>{
+  const command={type:'runActualSocialWorld',worldId:'w'}
+  let calls=0
+  const adapter=createKanataP7NativeChatSession({async adopt(){return live()},async execute({command:sent}){
+    calls++;assert.deepEqual(sent,command);return ok({worldId:'w',status:'completed',windows:1,ruleEvents:2,socialScenes:0})
+  }})
+  adapter.resume();assert.equal(await adapter.adopt('chat'),true)
+  assert.deepEqual(await adapter.execute('chat',command),{worldId:'w',status:'completed',windows:1,ruleEvents:2,socialScenes:0})
+  for(const extra of [{now:1},{actorId:'fake'},{watermark:1},{worldRevision:1},{policy:{dailyDialogueLimit:0}},{prompt:'fake'}])
+    await assert.rejects(adapter.execute('chat',{...command,...extra}),/UNAVAILABLE/)
+  assert.equal(calls,1)
+})

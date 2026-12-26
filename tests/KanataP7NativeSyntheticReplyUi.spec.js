@@ -1282,3 +1282,24 @@ for(const mismatched of [false,true])it('post-reply auto organizer is elected on
     }
   }finally{view.unmount();vi.unstubAllGlobals()}
 })
+
+for(const socialScenes of [0,1])it('signed autonomous foreground opt-in follows native daily budget '+socialScenes,async()=>{
+  mocked.chat.execute.mockImplementation(async({command})=>{
+    if(command.type==='listWorlds')return {state:'OK',data:{entries:[{id:'w',title:'world'}]}}
+    if(command.type==='runActualSocialWorld')return {state:'OK',data:{worldId:'w',status:'completed',windows:1,ruleEvents:2,socialScenes}}
+    throw Error('unexpected command '+command.type)
+  })
+  const view=mount(NativeView)
+  try{
+    await flushPromises();await view.get(button('chat-unlock')).trigger('click');await flushPromises()
+    expect(calls('runActualSocialWorld')).toHaveLength(0)
+    await view.get(button('social-foreground')).trigger('click');await flushPromises()
+    expect(calls('runActualSocialWorld')).toEqual([{type:'runActualSocialWorld',worldId:'w'}])
+    expect(view.get(button('world')).attributes('aria-pressed')).toBe('false')
+    expect(view.text()).toContain('规则窗口 1，规则事件 2，自主交流 '+socialScenes+' 场')
+    expect(mocked.chat.adopt).toHaveBeenCalledTimes(1)
+    event(false);await flushPromises()
+    expect(view.find(button('social-foreground')).exists()).toBe(false)
+    expect(calls('runActualSocialWorld')).toHaveLength(1)
+  }finally{view.unmount()}
+})

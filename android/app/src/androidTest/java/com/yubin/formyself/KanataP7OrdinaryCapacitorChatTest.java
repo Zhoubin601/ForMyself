@@ -6478,4 +6478,125 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryPostReplyConversation",conv[0]);marker.putString("ordinaryPostReplyActor",actor[0]);marker.putString("ordinaryPostReplySource",source[0]);marker.putString("ordinaryPostReplyReply",reply[0]);marker.putString("ordinaryPostReplySummary",summary[0]);marker.putString("ordinaryPostReplyMemory",memory[0]);marker.putString("ordinaryPostReplyVerified","true");instr.sendStatus(0,marker);
     }
 
+    /** Actual signed autonomous foreground UI: one trusted rule window,
+     * and exactly one two-role interaction or zero-provider daily-zero case. */
+    @Test public void ordinaryPresetSocialForegroundAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        var context=instr.getTargetContext();var assets=instr.getContext();KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        String phase=args.getString("p7SocialFrontPhase"),world=args.getString("p7PresetSeedWorld"),master="Synthetic-P7-ordinary-stage-4681";
+        boolean zero="true".equals(args.getString("p7SocialFrontZero"));int limit=zero?0:2;
+        assertTrue(java.util.Set.of("setup","run","read").contains(phase));
+        String[] speakers={args.getString("p7SocialFrontFirst"),args.getString("p7SocialFrontSecond")},window={args.getString("p7SocialFrontWindow")},
+            task={args.getString("p7SocialFrontTask")},conv={args.getString("p7SocialFrontConversation")},event={args.getString("p7SocialFrontEvent")};
+        long[] anchor={"setup".equals(phase)?0:Long.parseLong(args.getString("p7SocialFrontAnchor"))},rules={"setup".equals(phase)?0:Long.parseLong(args.getString("p7SocialFrontRules"))};
+        var root=KanataDurableTxControl.defaultControlRoot(context);var head=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",head.reasonCode);var file=KanataDurableTxControl.generationDbFile(root,head.headRecord.activeGenerationId);
+        String original=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7SocialFrontDb"),original);
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        if("run".equals(phase)){
+            try(var ui=ActivityScenario.launch(MainActivity.class)){
+                ready(ui);clickControl(ui,"p7-native-chat-unlock");enterDialog(master);
+                waitDom(ui,control("p7-native-social-foreground")+"&&!"+control("p7-native-social-foreground")+".disabled");
+                clickControl(ui,"p7-native-social-foreground");
+                String predicate="document.body.textContent.includes('自主活动已由原生核对：规则窗口 1')&&document.body.textContent.includes('自主交流 "+(zero?0:1)+" 场')&&"+control("p7-native-chat-rehearsal")+".getAttribute('aria-busy')==='false'";
+                long deadline=android.os.SystemClock.elapsedRealtime()+150000;
+                while(android.os.SystemClock.elapsedRealtime()<deadline){
+                    if("true".equals(eval(ui,predicate)))break;
+                    if("true".equals(eval(ui,"Boolean("+control("p7-native-chat-unlock")+")")))throw new AssertionError("P7_SOCIAL_FOREGROUND_UI_REVOKED");
+                    Thread.sleep(150);
+                }
+                assertEquals("true",eval(ui,predicate));
+                assertEquals("0",eval(ui,"document.querySelectorAll('[data-test=p7-native-world][aria-pressed=true]').length"));
+                clickControl(ui,"p7-native-chat-lock");
+            }
+            KanataSqlitePlugin.closeAdmission();se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+            KanataDurableWriterCoordinator.closeAdmission();we=KanataDurableWriterCoordinator.getBarrierEpoch();
+            KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        }
+        char[] pwd=master.toCharArray();try(var worker=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,pwd,se,we,()->true)){
+            assertNotNull(worker);
+            if("setup".equals(phase)){
+                String beforeDisabled=KanataDurableTxControl.sha256FileHex(file);
+                var disabled=KanataP7NativeSocialDriver.signed(context,assets,worker,()->true).run(world);
+                assertEquals("not-needed",disabled.status());assertEquals(0,disabled.windows());assertEquals(0,disabled.socialScenes());
+                assertEquals(beforeDisabled,KanataDurableTxControl.sha256FileHex(file));
+                final long[] versions={0,1};var actorIds=new java.util.ArrayList<String>();var actorRevs=new java.util.ArrayList<Long>();
+                assertEquals(Boolean.TRUE,worker.backup((db,guard)->{
+                    try(var row=db.rawQuery("SELECT revision FROM worlds WHERE id=?",new Object[]{world})){assertTrue(row.moveToFirst());versions[0]=row.getLong(0);assertFalse(row.moveToNext());}
+                    try(var row=db.rawQuery("SELECT revision FROM autonomy_policies WHERE world_id=?",new Object[]{world})){if(row.moveToFirst()){versions[1]=row.getLong(0);assertFalse(row.moveToNext());}}
+                    try(var row=db.rawQuery("SELECT id,revision FROM character_instances WHERE world_id=? ORDER BY id",new Object[]{world})){while(row.moveToNext()){actorIds.add(row.getString(0));actorRevs.add(row.getLong(1));}}
+                    assertEquals(5,actorIds.size());guard.check();return true;
+                }));
+                long rev=versions[0];
+                // Test synchronization only; ensure a completed half-hour
+                // cannot appear between enabling and the immediate check.
+                long untilBoundary=1800000L-System.currentTimeMillis()%1800000L;
+                if(untilBoundary<10000)Thread.sleep(untilBoundary+100);
+                var act=new KanataP7NativeActivitySql.Write(KanataP7NativeChatCommand.parse(java.util.Map.of("type","setWorldActivity","worldId",world,"worldRevision",rev,"autonomyEnabled",true,"proactiveEnabled",false,"notificationsEnabled",false)),()->true);
+                worker.executeScopedWriteRehearsal(assets,act);rev=act.receipt().projection().world().revision();
+                long resumedWatermark=act.receipt().projection().world().watermark();
+                var resumed=KanataP7NativeSocialDriver.signed(context,assets,worker,()->true).run(world);
+                assertEquals("not-needed",resumed.status());assertEquals(0,resumed.windows());assertEquals(0,resumed.socialScenes());
+                assertEquals(Boolean.TRUE,worker.backup((db,guard)->{
+                    try(var row=db.rawQuery("SELECT last_simulated_at FROM worlds WHERE id=?",new Object[]{world})){assertTrue(row.moveToFirst());assertEquals(resumedWatermark,row.getLong(0));}
+                    for(String table:new String[]{"background_tasks","messages","usage_events"})try(var row=db.rawQuery("SELECT count(*) FROM "+table,new Object[]{})){assertTrue(row.moveToFirst());assertEquals(0,row.getLong(0));}
+                    guard.check();return true;
+                }));
+                for(int index=0;index<actorIds.size();index++){
+                    var flag=new KanataP7NativeActivitySql.Write(KanataP7NativeChatCommand.parse(java.util.Map.of("type","setActorActivity","worldId",world,"worldRevision",rev,"actorId",actorIds.get(index),"actorRevision",actorRevs.get(index),"autonomyEnabled",index<2,"proactiveEnabled",false)),()->true);
+                    worker.executeScopedWriteRehearsal(assets,flag);rev=flag.receipt().projection().world().revision();
+                }
+                var policy=new KanataP7NativeWorldPolicySql.Write(KanataP7NativeChatCommand.parse(java.util.Map.of("type","setWorldPolicy","worldId",world,"worldRevision",rev,"policyRevision",versions[1],"dailyDialogueLimit",limit,"maxCatchUpHours",6,"freedom","standard","quietStartMinute",0,"quietEndMinute",0,"socialChannel","private")),()->true);
+                worker.executeScopedWriteRehearsal(assets,policy);rev=policy.receipt().projection().world().revision();
+                for(int index=0;index<2;index++){
+                    var schedule=new KanataP7NativeVirtualScheduleSql.Write(KanataP7NativeChatCommand.parse(java.util.Map.of("type","createActorSchedule","worldId",world,"actorId",actorIds.get(index),"worldRevision",rev,"daysMask",127,"startMinute",0,"endMinute",1440,"location","合成社交地点","activity","合成社交活动","resting",false)),()->true);
+                    worker.executeScopedWriteRehearsal(assets,schedule);rev=schedule.receipt().worldRevision();
+                }
+                speakers[0]=actorIds.get(0);speakers[1]=actorIds.get(1);
+                var seed=new KanataP7NativeSocialStage.FixtureSeed(world,speakers[0],speakers[1],rev,limit);
+                worker.executeScopedWriteRehearsal(assets,seed);anchor[0]=seed.anchor();window[0]="none";task[0]="none";conv[0]="none";event[0]="none";
+            }else{
+                assertEquals(Boolean.TRUE,worker.backup((db,guard)->{
+                    try(var row=db.rawQuery("SELECT last_simulated_at,autonomy_enabled,proactive_enabled,notifications_enabled FROM worlds WHERE id=?",new Object[]{world})){
+                        assertTrue(row.moveToFirst());assertEquals(anchor[0]+1800000L,row.getLong(0));assertEquals(1,row.getLong(1));assertEquals(0,row.getLong(2));assertEquals(0,row.getLong(3));assertFalse(row.moveToNext());
+                    }
+                    try(var row=db.rawQuery("SELECT daily_dialogue_limit FROM autonomy_policies WHERE world_id=?",new Object[]{world})){assertTrue(row.moveToFirst());assertEquals(limit,row.getLong(0));}
+                    try(var row=db.rawQuery("SELECT id,state,lease_until,json_extract(metadata_json,'$.simulationWindow.start'),json_extract(metadata_json,'$.simulationWindow.end') FROM background_tasks WHERE world_id=? AND kind='world' AND window_task_id IS NULL",new Object[]{world})){
+                        assertTrue(row.moveToFirst());if("read".equals(phase))assertEquals(window[0],row.getString(0));else window[0]=row.getString(0);
+                        assertEquals("succeeded",row.getString(1));assertEquals(0,row.getLong(2));assertEquals(anchor[0],row.getLong(3));assertEquals(anchor[0]+1800000L,row.getLong(4));assertFalse(row.moveToNext());
+                    }
+                    try(var row=db.rawQuery("SELECT count(*) FROM task_result_events WHERE world_id=? AND task_id=?",new Object[]{world,window[0]})){
+                        assertTrue(row.moveToFirst());long count=row.getLong(0);assertTrue(count>0&&count<=16);if("read".equals(phase))assertEquals(rules[0],count);else rules[0]=count;
+                    }
+                    if(zero){
+                        try(var row=db.rawQuery("SELECT count(*) FROM background_tasks WHERE world_id=? AND window_task_id IS NOT NULL",new Object[]{world})){assertTrue(row.moveToFirst());assertEquals(0,row.getLong(0));}
+                        for(String table:new String[]{"messages","usage_events"})try(var row=db.rawQuery("SELECT count(*) FROM "+table,new Object[]{})){assertTrue(row.moveToFirst());assertEquals(0,row.getLong(0));}
+                    }else{
+                        try(var row=db.rawQuery("SELECT t.id,t.state,t.conversation_id,e.id,e.status,e.visibility,t.lease_until,t.window_task_id FROM background_tasks t JOIN task_result_events r ON r.world_id=t.world_id AND r.task_id=t.id JOIN world_events e ON e.world_id=r.world_id AND e.id=r.event_id WHERE t.world_id=? AND t.window_task_id=?",new Object[]{world,window[0]})){
+                            assertTrue(row.moveToFirst());if("read".equals(phase)){assertEquals(task[0],row.getString(0));assertEquals(conv[0],row.getString(2));assertEquals(event[0],row.getString(3));}else{task[0]=row.getString(0);conv[0]=row.getString(2);event[0]=row.getString(3);}
+                            assertEquals("succeeded",row.getString(1));assertEquals("committed",row.getString(4));assertEquals("participants",row.getString(5));assertEquals(0,row.getLong(6));assertEquals(window[0],row.getString(7));assertFalse(row.moveToNext());
+                        }
+                        try(var row=db.rawQuery("SELECT m.sender_id,m.content,m.revision,m.status FROM task_sources s JOIN event_sources es ON es.world_id=s.world_id AND es.message_id=s.message_id AND es.message_revision=s.message_revision JOIN messages m ON m.world_id=s.world_id AND m.id=s.message_id AND m.revision=s.message_revision WHERE s.world_id=? AND s.task_id=? AND es.event_id=? AND m.conversation_id=? AND m.turn_id=s.task_id AND m.batch_id=s.task_id ORDER BY m.created_at,m.rowid",new Object[]{world,task[0],event[0],conv[0]})){
+                            for(int i=0;i<2;i++){assertTrue(row.moveToNext());assertEquals(speakers[i],row.getString(0));assertEquals(i==0?"原生角色交流封闭验收第一段":"原生角色交流封闭验收第二段",row.getString(1));assertEquals(1,row.getLong(2));assertEquals("complete",row.getString(3));}assertFalse(row.moveToNext());
+                        }
+                        try(var row=db.rawQuery("SELECT instance_id,status,model,prompt_tokens,completion_tokens,purpose FROM usage_events WHERE world_id=? AND conversation_id=? AND turn_id=? ORDER BY rowid",new Object[]{world,conv[0],task[0]})){
+                            for(String actor:speakers){assertTrue(row.moveToNext());assertEquals(actor,row.getString(0));assertEquals("succeeded",row.getString(1));assertEquals("p7-native-social-fixture",row.getString(2));assertTrue(row.isNull(3));assertTrue(row.isNull(4));assertEquals("world",row.getString(5));}assertFalse(row.moveToNext());
+                        }
+                        for(String table:new String[]{"messages","usage_events"})try(var row=db.rawQuery("SELECT count(*) FROM "+table,new Object[]{})){assertTrue(row.moveToFirst());assertEquals(2,row.getLong(0));}
+                    }
+                    guard.check();return true;
+                }));
+            }
+        }finally{java.util.Arrays.fill(pwd,'\0');}
+        String committed=KanataDurableTxControl.sha256FileHex(file);if("read".equals(phase))assertEquals(original,committed);else assertNotEquals(original,committed);
+        var after=KanataDurableTxControl.probe(context,root,null,null);assertEquals(head.headRecord.recordDigest,after.headRecord.recordDigest);assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",after.reasonCode);
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var marker=new android.os.Bundle();marker.putString("ordinarySocialFrontPhase",phase);marker.putString("ordinarySocialFrontZero",String.valueOf(zero));marker.putString("ordinarySocialFrontPid",String.valueOf(Process.myPid()));marker.putString("ordinarySocialFrontDb",committed);marker.putString("ordinarySocialFrontAnchor",String.valueOf(anchor[0]));marker.putString("ordinarySocialFrontRules",String.valueOf(rules[0]));
+        marker.putString("ordinarySocialFrontFirst",speakers[0]);marker.putString("ordinarySocialFrontSecond",speakers[1]);marker.putString("ordinarySocialFrontWindow",window[0]);marker.putString("ordinarySocialFrontTask",task[0]);marker.putString("ordinarySocialFrontConversation",conv[0]);marker.putString("ordinarySocialFrontEvent",event[0]);marker.putString("ordinarySocialFrontVerified","true");instr.sendStatus(0,marker);
+    }
+
 }
