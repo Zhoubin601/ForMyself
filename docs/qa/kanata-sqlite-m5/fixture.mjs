@@ -45,6 +45,7 @@ export async function encryptedFixture(data, count, password, options = {}) {
       return { ...template, id: 'm5-history-' + String(position).padStart(6, '0'),
         createdAt: 1 + Math.floor(900 * position / archivedCount),
         content: options.contentFor?.(position) ?? ('合成历史🚀 Caf\u00e9 ' + (position % 23)), revision: 1,
+        ...(options.extensionFor?{m5LargeSyntheticExtension:options.extensionFor(position)}:{}),
         ...(position < 3 ? {} : { lifeSources: [] }) }
     })
     data.messageArchives.push(await legacy.repository.archives.write(messages, password, { worldId, conversationId }))

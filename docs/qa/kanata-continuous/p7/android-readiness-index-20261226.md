@@ -35,3 +35,6 @@
 
 ### 独立 Android 大查询验收候选（12-26）
 [完整主机回归及签名大源夹具证据](android-large-migration-runtime-lane-20261226.md)：Node 全量 1245/1245、Vue 全量 903/903、native 155/155；两个合成页 archive50 的实际加密 fixture 仅在 companion。独立真实 Android stage/publish/cold 及 50 行 framed marker 尚待 CI，不作运行 PASS。
+
+### 签名迁移复杂字段 SQL 写入（12-26）
+[真实归档与单次绑定参数溢出、完整 framing 紧固及隔离 APK 证据](android-migration-execute-framing-20261226.md)。实际合法 encrypted page 约1.87MB，旧 execute 约2.80MB；新增仅固定写入的有界分块，18/18 主机、155/155 native、两个夹具 companion-only、签名与未签名 release 静态通过。query/write 两个真实 Android 独立运行待验，生产容量和权限不改。

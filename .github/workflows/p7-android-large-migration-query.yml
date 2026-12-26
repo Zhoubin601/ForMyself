@@ -1,10 +1,14 @@
-name: P7 Android signed large migration readback
+name: P7 Android signed large migration transport
 on:
   push:
     branches: [Kanata]
     paths:
       - 'src/features/chat/storage/sqlite/kanataAppLegacyMigrationDriver.js'
       - 'android/app/src/main/java/**/KanataP7AppLegacyMigrationDriver.java'
+      - 'android/app/src/main/java/**/KanataP7LegacyMigrationStage.java'
+      - 'tests/kanataAppLegacyMigration*Framing.test.js'
+      - 'tests/kanataAppLegacyMigrationChunkProtocol.test.js'
+      - 'tests/kanataSqliteDataMigration.test.js'
       - 'android/app/src/androidTest/java/**/KanataP7LegacyMigrationRehearsal.java'
       - 'android/app/src/androidTest/java/**/KanataP7OrdinaryCapacitorChatTest.java'
       - 'scripts/build-kanata-p7-legacy-migration-fixture.mjs'
@@ -18,6 +22,12 @@ jobs:
   signed-large-legacy-query:
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [query, write]
+    env:
+      P7_LARGE_MIGRATION_MODE: ${{ matrix.mode }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,7 +46,7 @@ jobs:
           packages: platform-tools
       - run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
       - run: npm ci
-      - run: node --test tests/kanataSqliteDataMigration.test.js tests/kanataAppLegacyMigrationChunkProtocol.test.js tests/kanataAppLegacyMigrationQueryFraming.test.js
+      - run: node --test tests/kanataSqliteDataMigration.test.js tests/kanataAppLegacyMigrationChunkProtocol.test.js tests/kanataAppLegacyMigrationQueryFraming.test.js tests/kanataAppLegacyMigrationExecuteFraming.test.js
       - run: npm run build && npx --no-install cap sync android
       - name: Build signed disposable ordinary package and companion
         working-directory: android
@@ -46,18 +56,22 @@ jobs:
         run: |
           python3 - <<'PYCODE'
           import json, zipfile
-          asset = "assets/kanata-p7-legacy-migration-v1-52-large.json"
+          fixtures = {
+              "assets/kanata-p7-legacy-migration-v1-52-large.json": (50, 2),
+              "assets/kanata-p7-legacy-migration-v1-3-large-write.json": (1, 1)
+          }
           with zipfile.ZipFile("android/app/build/outputs/apk/debug/app-debug.apk") as app:
-              assert asset not in app.namelist()
+              assert not any(asset in app.namelist() for asset in fixtures)
           with zipfile.ZipFile("android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk") as test:
-              assert test.namelist().count(asset) == 1
-              info = test.getinfo(asset)
-              assert 0 < info.file_size < 4 * 1024 * 1024
-              fixture = json.loads(test.read(asset))
-          assert fixture["active"] == 2 and fixture["archived"] == 50
-          assert len(fixture["archivePages"]) == 2
-          assert all(len(page["wire"].encode()) <= 2 * 1024 * 1024 for page in fixture["archivePages"])
-          print("P7_LARGE_QUERY_COMPANION_ONLY")
+              for asset, (archived, pages) in fixtures.items():
+                  assert test.namelist().count(asset) == 1
+                  info = test.getinfo(asset)
+                  assert 0 < info.file_size < 4 * 1024 * 1024
+                  fixture = json.loads(test.read(asset))
+                  assert fixture["active"] == 2 and fixture["archived"] == archived
+                  assert len(fixture["archivePages"]) == pages
+                  assert all(len(page["wire"].encode()) <= 2 * 1024 * 1024 for page in fixture["archivePages"])
+          print("P7_LARGE_TRANSPORT_FIXTURES_COMPANION_ONLY")
           PYCODE
       - run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -74,5 +88,5 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: signed-large-legacy-query
+          name: signed-large-legacy-${{ matrix.mode }}
           path: p7-large-legacy-query-results/

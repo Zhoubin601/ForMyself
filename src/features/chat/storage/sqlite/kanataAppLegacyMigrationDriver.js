@@ -105,6 +105,44 @@ export function readKanataMigrationQuery(call,id,args){
   }
 }
 
+// A normalized unknown extension can require a second JSON escape for a
+// bound SQL parameter. Keep signed source caps unchanged; transport only
+// oversized arguments for a single already catalog-bound write.
+const EXECUTE_ARGUMENT_BYTES=4*1024*1024
+const EXECUTE_FAST_BYTES=2*1024*1024
+export function executeKanataMigrationCommand(call,id,args){
+  if(!hex(id)||!Array.isArray(args))throw failure('P7_MIGRATION_EXECUTE_FRAME_INVALID')
+  const json=JSON.stringify(args)
+  // UTF-8 is at most three bytes per UTF-16 code unit; leave headroom for
+  // operation and fixed catalog ID to avoid encoding normal small writes.
+  if(json.length*3+128<=EXECUTE_FAST_BYTES)return call('execute',{id,args})
+  const bytes=new TextEncoder().encode(json)
+  let ticket,completed=false
+  try{
+    if(bytes.length+128<=EXECUTE_FAST_BYTES)return call('execute',{id,args})
+    if(bytes.length<=0||bytes.length>EXECUTE_ARGUMENT_BYTES)throw failure('P7_MIGRATION_EXECUTE_FRAME_INVALID')
+    const receipt=call('execute-open',{id,bytes:bytes.length,sha256:sha256Text(json)})
+    ticket=receipt?.ticket
+    if(!exact(receipt,'ticket')||!uuid(ticket))throw failure('P7_MIGRATION_EXECUTE_FRAME_INVALID')
+    for(let offset=0;offset<bytes.length;){
+      const length=Math.min(SOURCE_CHUNK_BYTES,bytes.length-offset)
+      // Fixed bounded slices; avoid spreading a large array onto the JS stack.
+      let raw=''
+      for(let i=offset;i<offset+length;i++)raw+=String.fromCharCode(bytes[i])
+      const acknowledgement=call('execute-chunk',{ticket,offset,length,data:btoa(raw)})
+      if(!exact(acknowledgement,'offset,ticket')||acknowledgement.ticket!==ticket||acknowledgement.offset!==offset+length)
+        throw failure('P7_MIGRATION_EXECUTE_FRAME_INVALID')
+      offset+=length
+    }
+    const result=call('execute-finish',{ticket})
+    completed=true
+    return result
+  }finally{
+    bytes.fill(0)
+    if(!completed&&uuid(ticket))try{call('execute-cancel',{ticket})}catch{/* Native owner revokes on refusal. */}
+  }
+}
+
 export async function runKanataAppLegacyMigrationDriver(invoke){
   if(typeof invoke!=='function')throw failure('P7_MIGRATION_DRIVER_REFUSED')
   const call=(op,fields={})=>{
@@ -124,7 +162,7 @@ export async function runKanataAppLegacyMigrationDriver(invoke){
       try{
         const result=await action({
           async query(sql,args=[]){return readKanataMigrationQuery(call,sha256Text(pragmaQueries.get(sql)??sql),args)},
-          async execute(sql,args=[]){return call('execute',{id:sha256Text(sql),args})},
+          async execute(sql,args=[]){return executeKanataMigrationCommand(call,sha256Text(sql),args)},
         })
         call('commit')
         return result

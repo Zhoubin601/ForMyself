@@ -5,6 +5,7 @@ import { build } from 'esbuild'
 import { verifyP7MigrationCatalog } from './verify-kanata-p7-migration-catalog.mjs'
 import { buildP7MigrationCatalog } from './build-kanata-p7-migration-catalog.mjs'
 import { m5Catalog } from '../docs/qa/kanata-sqlite-m5/catalog.mjs'
+import { kanataMigrationMessageCommands } from '../src/features/chat/storage/sqlite/kanataDataMigrationRows.js'
 import { validateKanataData } from '../src/features/chat/domain/kanataValidation.js'
 import { kanataSqliteFixture } from '../tests/helpers/kanataSqliteFixture.js'
 import { encryptedFixture } from '../docs/qa/kanata-sqlite-m5/fixture.mjs'
@@ -80,6 +81,14 @@ try {
     if(Buffer.byteLength(JSON.stringify({ok:true,value:projectedRows}))<=2*1024*1024)
       throw Error('P7_LARGE_QUERY_FIXTURE_NOT_OVERSIZED')
   }
+  if(suffix==='-3-large-write'){
+    if(archivePages.length!==1||expectedArchives!==1||data.messages.length!==2
+        ||Buffer.byteLength(archivePages[0].wire)>2*1024*1024)throw Error('P7_LARGE_WRITE_FIXTURE_BOUND')
+    const archived=JSON.parse(decryptPassphraseAes(archivePages[0].wire,password)).messages[0]
+    const command=kanataMigrationMessageCommands(archived,true).find(c=>c.table==='messages')
+    const request=JSON.stringify({op:'execute',id:hash(command.sql),args:command.values})
+    if(Buffer.byteLength(request)<=2*1024*1024)throw Error('P7_LARGE_WRITE_FIXTURE_NOT_OVERSIZED')
+  }
   const wrongDescriptor = structuredClone(data)
   wrongDescriptor.messageArchives[0].messages[0].revision++
   const duplicateDescriptor = structuredClone(data)
@@ -114,6 +123,7 @@ try {
 await writeFixture(55)
 await writeFixture(105, '-105')
 await writeFixture(52, '-52-large', {pageSize:25,contentFor:()=> 'x'.repeat(44000)})
+await writeFixture(3, '-3-large-write', {pageSize:1,contentFor:()=> 'synthetic-large-extension',extensionFor:()=> '\\"'.repeat(350000)})
 
 // The signed fixture separately checks the same canonical application catalog.
 const m5 = await m5Catalog()

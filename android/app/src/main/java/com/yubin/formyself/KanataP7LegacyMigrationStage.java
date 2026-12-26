@@ -155,6 +155,14 @@ final class KanataP7LegacyMigrationStage implements AutoCloseable {
         return entries.getJSONObject(id).getString("sql").startsWith("INSERT INTO messages(");
     }
 
+    // Admission check for one oversized argument frame. No mutation; final
+    // execution still goes through checked() with exact arity/types and fence.
+    void requireFramedWrite(String id)throws Exception{
+        check();
+        require(db.inTransaction()&&id!=null&&id.matches("[a-f0-9]{64}")
+                &&"write".equals(entries.getJSONObject(id).getString("mode")));
+    }
+
     JSONObject execute(String id, JSONArray args) throws Exception {
         JSONObject entry = checked(id, args, false);
         Object[] values = values(args);

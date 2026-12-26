@@ -105,13 +105,17 @@ public final class KanataP7AppLegacyMigrationDriver {
         private JSONArray queryRows;
         private String queryTicket;
         private int queryOffset;
+        private byte[] argumentBytes;
+        private int argumentOffset;
+        private String argumentTicket,argumentId,argumentDigest;
+        private static final int EXECUTE_ARGUMENT_MAX=4*1024*1024;
         private static final int CHUNK=64*1024;
         private static final int QUERY_GROUP_TARGET=1024*1024;
         private static final int QUERY_GROUP_MAX=4*1024*1024;
         Bridge(Context host,ExecutorService worker,KanataP7LegacyMigrationSnapshot source,KanataP7LegacyMigrationStage stage,char[] password,Runnable fence,Runnable revoke){
             this.host=host;this.worker=worker;this.source=source;this.stage=stage;this.password=password.clone();this.fence=fence;this.revoke=revoke;
         }
-        synchronized void wipe(){Arrays.fill(password,'\0');clearSource();clearQuery();}
+        synchronized void wipe(){Arrays.fill(password,'\0');clearSource();clearQuery();clearArguments();}
         @JavascriptInterface public String invoke(String input){
             if(input==null||input.length()>MAX||!active.get()||outcome.isDone())return refusal();
             try{return worker.submit(()->dispatch(new JSONObject(input))).get(30,TimeUnit.SECONDS);}
@@ -216,11 +220,67 @@ public final class KanataP7AppLegacyMigrationDriver {
                 if(!transferred&&bytes!=null)Arrays.fill(bytes,(byte)0);
             }
         }
+        private synchronized void clearArguments(){
+            if(argumentBytes!=null)Arrays.fill(argumentBytes,(byte)0);
+            argumentBytes=null;argumentOffset=0;argumentTicket=null;argumentId=null;argumentDigest=null;
+        }
+        private synchronized void requireArgumentTicket(JSONObject request)throws Exception{
+            need(argumentBytes!=null&&argumentTicket!=null&&argumentTicket.equals(request.get("ticket")));
+        }
+        private synchronized String openArguments(JSONObject request)throws Exception{
+            exact(request,"op","id","bytes","sha256");
+            need(sourceBytes==null&&queryRows==null&&argumentBytes==null);
+            String id=hash(request,"id"),expected=hash(request,"sha256");
+            int size=exactInt(request,"bytes");need(size>0&&size<=EXECUTE_ARGUMENT_MAX);
+            current();stage.requireFramedWrite(id);
+            byte[] bytes=new byte[size];
+            boolean transferred=false;
+            try{
+                String ticket=java.util.UUID.randomUUID().toString();
+                current();argumentBytes=bytes;argumentOffset=0;argumentTicket=ticket;argumentId=id;argumentDigest=expected;
+                transferred=true;return ok(new JSONObject().put("ticket",ticket));
+            }finally{if(!transferred)Arrays.fill(bytes,(byte)0);}
+        }
+        private synchronized String appendArguments(JSONObject request)throws Exception{
+            exact(request,"op","ticket","offset","length","data");requireArgumentTicket(request);
+            int offset=exactInt(request,"offset"),length=exactInt(request,"length");
+            need(offset==argumentOffset&&length>0&&length<=CHUNK&&length<=argumentBytes.length-offset);
+            Object data=request.get("data");
+            need(data instanceof String&&((String)data).length()==4*((length+2)/3));
+            byte[] decoded=android.util.Base64.decode((String)data,android.util.Base64.NO_WRAP);
+            try{
+                need(decoded.length==length&&android.util.Base64.encodeToString(decoded,android.util.Base64.NO_WRAP).equals(data));
+                current();System.arraycopy(decoded,0,argumentBytes,offset,length);argumentOffset+=length;
+                return ok(new JSONObject().put("ticket",argumentTicket).put("offset",argumentOffset));
+            }finally{Arrays.fill(decoded,(byte)0);}
+        }
+        private String finishArguments(JSONObject request)throws Exception{
+            final JSONArray args;final String id;
+            synchronized(this){
+                exact(request,"op","ticket");requireArgumentTicket(request);
+                try{
+                    need(argumentOffset==argumentBytes.length&&argumentDigest.equals(digest(argumentBytes)));
+                    String json=StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                        .decode(java.nio.ByteBuffer.wrap(argumentBytes)).toString();
+                    org.json.JSONTokener tokener=new org.json.JSONTokener(json);
+                    Object value=tokener.nextValue();need(value instanceof JSONArray&&tokener.nextClean()==0);
+                    args=(JSONArray)value;need(args.length()<=128);id=argumentId;
+                }finally{clearArguments();}
+            }
+            // No transfer monitor held during SQLite mutation; timeout/revoke
+            // can still zero the remaining bridge state immediately.
+            current();stage.requireFramedWrite(id);var result=stage.execute(id,args);
+            android.util.Log.i("P7MigrationQuery","P7_MIGRATION_EXECUTE_FRAMED_APPLIED rows="+result.getInt("affectedRows"));
+            return ok(result);
+        }
         private String dispatch(JSONObject request)throws Exception{
             current();
             Object raw=request.get("op");need(raw instanceof String);
             if(sourceBytes!=null)need(Set.of("source-chunk","source-finish","source-cancel","current","fail").contains(raw));
             else if(queryRows!=null)need(Set.of("query-next","query-finish","query-cancel","current","fail").contains(raw));
+            else if(argumentBytes!=null)need(Set.of("execute-chunk","execute-finish","execute-cancel","current","fail").contains(raw));
             switch((String)raw){
                 case "current":exact(request,"op");return ok(JSONObject.NULL);
                 case "header-open":{
@@ -269,6 +329,12 @@ public final class KanataP7AppLegacyMigrationDriver {
                 }
                 case "query-cancel":{
                     synchronized(this){exact(request,"op","ticket");requireQueryTicket(request);need(sourceBytes==null);clearQuery();return ok(JSONObject.NULL);}
+                }
+                case "execute-open":return openArguments(request);
+                case "execute-chunk":return appendArguments(request);
+                case "execute-finish":return finishArguments(request);
+                case "execute-cancel":{
+                    synchronized(this){exact(request,"op","ticket");requireArgumentTicket(request);clearArguments();return ok(JSONObject.NULL);}
                 }
                 case "verify-source":exact(request,"op");source.verifyAll();current();return ok(new JSONObject().put("primaryFingerprint",source.primaryFingerprint()).put("archiveCount",source.archiveKeys().size()));
                 case "begin":exact(request,"op");stage.begin();return ok(JSONObject.NULL);

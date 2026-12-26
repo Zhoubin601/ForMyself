@@ -6440,7 +6440,9 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         final String phase=args.getString("p7LegacyUiPhase"),password="字🙂-test-only";
         assertTrue(java.util.Set.of("stage","publish","cold").contains(phase));
         final boolean large="true".equals(args.getString("p7LegacyUiLargeQuery"));
-        final int expectedMessages=large?52:105;
+        final boolean largeWrite="true".equals(args.getString("p7LegacyUiLargeWrite"));
+        assertFalse(large&&largeWrite);
+        final int expectedMessages=large?52:largeWrite?3:105;
         var root=KanataDurableTxControl.defaultControlRoot(context);
         var candidate=KanataP7LegacyMigrationCandidate.root(context);
         var receipt=new java.io.File(candidate,"candidate-receipt.json");
@@ -6512,7 +6514,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         }
         assertEquals(sourceHash,legacyUiSourceDigest(context));assertEquals(receiptHash,KanataDurableTxControl.sha256FileHex(receipt));
         var proof=new android.os.Bundle();proof.putString("ordinaryAppLegacyUiPid",String.valueOf(Process.myPid()));
-        proof.putString("ordinaryAppLegacyUiPhase",phase);proof.putString("ordinaryAppLegacyUiLargeQuery",String.valueOf(large));proof.putString("ordinaryAppLegacyUiSource",sourceHash);
+        proof.putString("ordinaryAppLegacyUiPhase",phase);proof.putString("ordinaryAppLegacyUiLargeQuery",String.valueOf(large));proof.putString("ordinaryAppLegacyUiLargeWrite",String.valueOf(largeWrite));proof.putString("ordinaryAppLegacyUiSource",sourceHash);
         proof.putString("ordinaryAppLegacyUiReceipt",receiptHash);proof.putString("ordinaryAppLegacyUiHead",head);proof.putString("ordinaryAppLegacyUiDb",dbHash);
         proof.putString("ordinaryAppLegacyUiSourcePreserved","true");instr.sendStatus(0,proof);
     }
