@@ -56,3 +56,6 @@
 
 ### 共享产品 Settings 原生备份、恢复和改密（12-26）
 [原生 Settings 同一入口及回归证据](android-shared-native-settings-20261226.md)：24/24 Vue 专项、native163/163 与三包实编；上一共享回复提交 Node 全量1253/1253，Vue 4 初败套件独立无门槛变化复测84/84。签名实际 Settings Native ceremony/SAF 运行待 CI，正式 Authority 不开放。
+
+### 应用自身正式 M6 READY Auth/活动库（12-26）
+[实际 product-integration 构建、native Auth/活动库 pin 与源写候选](android-app-owned-ready-authority-20261226.md)：区别测试 companion 的正式 M6 已完成状态，普通 app 自己的原生密码与 writer/HEAD fence；显式内部 debug 实编 native165/165。无旧库 fallback、无公开发行、无真实 Android 数据验收。产品回复/恢复改密和首次建库迁移仍需打通。

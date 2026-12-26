@@ -30,6 +30,8 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     private final CompletableFuture<Void> drained = new CompletableFuture<>();
     // Only the worker touches the authenticated connection.
     private KanataDurableTxControl.OrdinaryEnrollmentReadSession session;
+    private KanataDurableTxControl.ProductActiveConversationSession productSession;
+    private final boolean productMode;
     private KanataDurableTxControl.MigratedConversationSession migratedSession;
     private KanataDurableTxControl.RotatedConversationSession rotatedSession;
     private KanataDurableTxControl.OrdinaryActiveConversationSession freshSession;
@@ -88,7 +90,9 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
         if (Looper.myLooper() != Looper.getMainLooper() || activity == null
                 || !activity.getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED))
             throw new IllegalStateException("P7_ORDINARY_HOST_NOT_RESUMED");
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(activity, testAssets);
+        productMode=KanataP7NativeChatPlugin.productBuild(activity)&&testAssets==activity.getApplicationContext();
+        if(!productMode)KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(activity, testAssets);
+        if(productMode&&!commandMode)throw new IllegalStateException("P7_PRODUCT_COMMAND_MODE_REQUIRED");
         this.activity = activity; this.context = activity.getApplicationContext(); this.testAssets = testAssets;
         this.commandMode = commandMode; this.sqliteEpoch = sqliteEpoch; this.writerEpoch = writerEpoch;
         activity.getApplication().registerActivityLifecycleCallbacks(this);
@@ -121,7 +125,9 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                         boolean opened = false;
                         try {
                             if (live.get()) {
-                                if (commandMode) {
+                                if(productMode){
+                                    productSession=KanataDurableTxControl.openAppOwnedProductSession(context,owned,sqliteEpoch,writerEpoch,this::workerCurrent);
+                                }else if (commandMode) {
                                     if (KanataDurableTxControl.isFinalizedRepeatRestoreRehearsal(context,testAssets))
                                         freshRestoredSession=KanataDurableTxControl.openRepeatRestoredNativeHost(
                                                 context,testAssets,owned,sqliteEpoch,writerEpoch,this::workerCurrent,null);
@@ -146,7 +152,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                                 else session = KanataDurableTxControl.openOrdinaryEnrollmentReadSession(
                                         context, testAssets, owned);
                             }
-                            opened = live.get() && (commandMode ? migratedSession != null || rotatedSession != null || freshSession != null || freshRestoredSession != null : session != null);
+                            opened = live.get() && (commandMode ? productSession != null || migratedSession != null || rotatedSession != null || freshSession != null || freshRestoredSession != null : session != null);
                         } catch (Exception | LinkageError refused) {
                             opened = false;
                         } finally {
@@ -218,7 +224,16 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                         throw new IllegalStateException("P7_DEFERRED_REPLY_REFUSED");
                     if(KanataP7NativeChatCommand.isDirectoryMutation(request)&&(replyPlan!=null||fullReply!=null))
                         throw new IllegalStateException("P7_DIRECTORY_REPLY_PENDING");
-                    if(KanataP7NativeChatCommand.isPreparedSourceSend(request)){
+                    if(productMode){
+                        if(productSession==null||!KanataDurableTxControl.ProductActiveConversationSession.supported(request))
+                            throw new IllegalStateException("P7_PRODUCT_NATIVE_COMMAND_UNAVAILABLE");
+                        if(KanataP7NativeChatCommand.isPreparedSourceSend(request))value=executePreparedSourceSend(request);
+                        else {
+                            @SuppressWarnings("unchecked")
+                            Map<String,Object> response=(Map<String,Object>)productSession.readCommand(request);
+                            value=response;
+                        }
+                    }else if(KanataP7NativeChatCommand.isPreparedSourceSend(request)){
                         value=executePreparedSourceSend(request);
                     }else if(KanataP7NativeChatCommand.isProviderUiFixture(request)){
                         value=executeProviderUiFixture(request,nativeReceipt);
@@ -498,12 +513,12 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     }
 
     private boolean exactlyOneReplySession() {
-        return (freshSession==null?0:1)+(freshRestoredSession==null?0:1)
+        return (productSession==null?0:1)+(freshSession==null?0:1)+(freshRestoredSession==null?0:1)
                 +(migratedSession==null?0:1)+(rotatedSession==null?0:1)==1;
     }
 
     private KanataDurableTxControl.NativeReplySession replySession() {
-        return freshRestoredSession!=null?freshRestoredSession:freshSession != null ? freshSession : rotatedSession != null ? rotatedSession : migratedSession;
+        return productSession!=null?productSession:freshRestoredSession!=null?freshRestoredSession:freshSession != null ? freshSession : rotatedSession != null ? rotatedSession : migratedSession;
     }
 
     private void clearReminder(){
@@ -1516,6 +1531,8 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
         fullReply=null;pendingProvider=null;lastProvider=null;replyDispatchChecked=null;replyDispatchedAttempt=null;providerAttempts=0;
         clearReminder();
         groupSelected=null;groupPrepared=null;groupPrefix.clear();
+        var productPrevious=productSession;productSession=null;
+        if(productPrevious!=null){try{productPrevious.close();}catch(RuntimeException refused){closeFailed.set(true);}}
         var restoredFreshPrevious=freshRestoredSession; freshRestoredSession=null;
         if(restoredFreshPrevious!=null){
             try{restoredFreshPrevious.close();}catch(RuntimeException refused){closeFailed.set(true);}

@@ -1,4 +1,4 @@
-import { Capacitor } from '@capacitor/core'
+import { Capacitor,registerPlugin } from '@capacitor/core'
 import { restoreState } from './platform/storage/restoreState.js'
 import { writerAdmission } from './platform/storage/writerAdmission.js'
 import { createApp } from 'vue'
@@ -12,9 +12,9 @@ const nativeChatRehearsal = Capacitor.getPlatform() === 'android'
   && Capacitor.isPluginAvailable('KanataP7NativeChat')
 const pinia = createPinia()
 let mountedApp
-const mount = component => {
+const mount = (component,props={}) => {
   if(mountedApp)mountedApp.unmount()
-  mountedApp=createApp(component).use(pinia)
+  mountedApp=createApp(component,props).use(pinia)
   mountedApp.mount('#app')
 }
 // Read and decode the wallpaper before the first app frame, independently of auth/native setup.
@@ -118,10 +118,20 @@ if (nativeChatRehearsal) {
   // Signed native bridge registration is still the authority boundary. This
   // opt-in route reuses the actual product read view; an ordinary release
   // without that bridge cannot enter it, regardless of URL parameters.
-  const sharedRead=new URLSearchParams(globalThis.location.search).get('p7NativeSharedRead')==='1'
-  const candidate=sharedRead?import('./features/chat/KanataP7NativeSharedReadView.vue')
-    :import('./features/chat/KanataP7NativeChatRehearsalView.vue')
-  void candidate.then(({default:view})=>mount(view)).catch(loadBlockedStorageUi)
+  const bridge=registerPlugin('KanataP7NativeChat')
+  void Promise.resolve().then(async()=>{
+    const mode=await bridge.mode({})
+    if(mode?.state==='PRODUCT_INTEGRATION'){
+      const {default:view}=await import('./features/chat/KanataP7NativeSharedReadView.vue')
+      mount(view,{productIntegration:true})
+      return
+    }
+    if(mode?.state!=='SIGNED_REHEARSAL')throw Error('NATIVE_ROUTE_UNVERIFIED')
+    const sharedRead=new URLSearchParams(globalThis.location.search).get('p7NativeSharedRead')==='1'
+    const {default:view}=await (sharedRead?import('./features/chat/KanataP7NativeSharedReadView.vue')
+      :import('./features/chat/KanataP7NativeChatRehearsalView.vue'))
+    mount(view)
+  }).catch(loadBlockedStorageUi)
 } else {
   void mountVerifiedStorageUi({
     probe:probeRecovery,

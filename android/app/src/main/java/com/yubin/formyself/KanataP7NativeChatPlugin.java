@@ -78,12 +78,27 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                 && ("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE));
     }
 
+    static boolean productBuild(Context context){
+        return context!=null&&"com.yubin.formyself".equals(BuildConfig.APPLICATION_ID)
+                &&KanataP7ProductActivePolicy.candidate(BuildConfig.DEBUG,BuildConfig.KANATA_PRODUCT_INTEGRATION,
+                    BuildConfig.KANATA_M2_SYNTHETIC,BuildConfig.KANATA_P7_SYNTHETIC,
+                    BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL,context.getPackageName());
+    }
+
+    @PluginMethod public void mode(PluginCall call){
+        if(call.getData().length()!=0){call.reject(DENIED);return;}
+        Context context=getContext();
+        if(productBuild(context))call.resolve(new JSObject().put("state","PRODUCT_INTEGRATION"));
+        else if(rehearsalBuild(context))call.resolve(new JSObject().put("state","SIGNED_REHEARSAL"));
+        else call.reject(DENIED);
+    }
+
     private MainActivity activity() {
         return getActivity() instanceof MainActivity main ? main : null;
     }
 
     private boolean current(MainActivity main) {
-        if (destroyed || cardAdmission!=null || retiringEnrollment!=null&&!retiringEnrollment.drained() || retiringLegacyMigration!=null&&!retiringLegacyMigration.drained() || main == null || main != activity() || !rehearsalBuild(main)
+        if (destroyed || cardAdmission!=null || retiringEnrollment!=null&&!retiringEnrollment.drained() || retiringLegacyMigration!=null&&!retiringLegacyMigration.drained() || main == null || main != activity() || (!rehearsalBuild(main)&&!productBuild(main))
                 || main.isDestroyed() || main.isFinishing()
                 || !main.getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED)) return false;
         String url = getBridge().getWebView().getUrl();
@@ -113,10 +128,12 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                 preflight.execute(() -> {
                     String status = "BLOCKED";
                     try {
-                        Context assets = signedTestAssets(main);
+                        Context assets = productBuild(main)?main.getApplicationContext():signedTestAssets(main);
                         var root = KanataDurableTxControl.defaultControlRoot(main);
                         var state = KanataDurableTxControl.probe(main, root, null, null);
-                        if (state.blocked && state.headRecord != null) {
+                        if(productBuild(main)){
+                            status=KanataDurableTxControl.isAppOwnedProductReady(main,state)?"PRODUCT_READY":"BLOCKED";
+                        }else if (state.blocked && state.headRecord != null) {
                             status = switch (state.reasonCode) {
                                 case "P7_MIGRATED_RESTORE_FINALIZED_VETO", "P7_MIGRATED_ROTATION_FINALIZED_VETO" -> "REHEARSAL_READY";
                                 case "P7_ORDINARY_REPEAT_RESTORE_FINALIZED_VETO" ->
@@ -288,7 +305,7 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                         if (retiring != null) retiring.awaitDrained(60, java.util.concurrent.TimeUnit.SECONDS);
                         if (retiredRotation != null) retiredRotation.awaitDrained();
                         if (retiredVault != null) retiredVault.awaitDrained();
-                        assets = signedTestAssets(main);
+                        assets = productBuild(main)?main.getApplicationContext():signedTestAssets(main);
                         if (!KanataDurableTxControl.isFinalizedRepeatRestoreRehearsal(main,assets)
                                 && !KanataDurableTxControl.isFinalizedFreshRotationRehearsal(main,assets)
                                 && !KanataDurableTxControl.isFinalizedFreshRestoreRehearsal(main,assets)

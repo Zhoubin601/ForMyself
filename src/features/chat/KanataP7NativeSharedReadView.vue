@@ -9,15 +9,16 @@ import { createKanataP7NativeSharedReadStore } from '../../application/kanataP7N
 import { createSignedNativeReplyFixtureCompletion } from '../../platform/ai/signedNativeReplyFixtureCompletion.js'
 import { observeKanataP7NativeChatActivity } from '../../application/kanataP7NativeChatHost.js'
 
+const props=defineProps({productIntegration:{type:Boolean,default:false}})
 const bridge=registerPlugin('KanataP7NativeChat')
 // Only the already signed native candidate document can select this mode.
 // Opaque recovery hints are not storage authority or chat content.
 const parameters=new URLSearchParams(globalThis.location.search)
-const writeCandidate=parameters.get('p7NativeSharedWrite')==='1'
-const replyCandidate=writeCandidate&&parameters.get('p7NativeSharedReply')==='1'
+const writeCandidate=props.productIntegration||parameters.get('p7NativeSharedWrite')==='1'
+const replyCandidate=!props.productIntegration&&writeCandidate&&parameters.get('p7NativeSharedReply')==='1'
 // Signed disposable fixture only: exercise lost renderer acknowledgement
 // after the actual native save, never fake a write or enable production.
-let dropCommitReceipt=writeCandidate&&parameters.get('p7DropSourceCommitReceipt')==='1'
+let dropCommitReceipt=!props.productIntegration&&writeCandidate&&parameters.get('p7DropSourceCommitReceipt')==='1'
 const controller=createKanataP7NativeSharedReadStore({
   adopt:()=>bridge.adopt({}),
   async execute(input){
@@ -32,7 +33,7 @@ const controller=createKanataP7NativeSharedReadStore({
 },{sourceWriteCandidate:writeCandidate,...(replyCandidate?{completeForPrepared:createSignedNativeReplyFixtureCompletion}:{})})
 const {store}=controller
 const settingsOpen=ref(false)
-const settings=writeCandidate?createKanataP7NativeActiveSettings({
+const settings=!props.productIntegration&&writeCandidate?createKanataP7NativeActiveSettings({
   bridge,portable:Capacitor.isPluginAvailable('KanataP7NativePortableSettings')?registerPlugin('KanataP7NativePortableSettings'):null,
   retireChat:()=>controller.lock(),
 }):null
@@ -46,6 +47,25 @@ function closeSettings(){
   settingsOpen.value=false
 }
 const status=ref('')
+const productReady=ref(false),productProbing=ref(false)
+let probeEpoch=0
+async function checkProductReady(){
+  if(!props.productIntegration||!store.foreground||store.isDataLoaded||productProbing.value)return
+  const token=++probeEpoch
+  productReady.value=false;productProbing.value=true
+  try{
+    await controller.lock()
+    if(token!==probeEpoch||!store.foreground)return
+    const result=await bridge.probe({})
+    if(token===probeEpoch&&store.foreground)productReady.value=result?.state==='PRODUCT_READY'&&Object.keys(result).length===1
+  }catch{if(token===probeEpoch)productReady.value=false}
+  finally{if(token===probeEpoch)productProbing.value=false}
+}
+watch(()=>store.foreground,active=>{
+  if(!props.productIntegration)return
+  if(!active){probeEpoch++;productReady.value=false;productProbing.value=false}
+  else void checkProductReady()
+},{flush:'sync'})
 let stop
 function activityBoundary(event){
   if(event.detail!==true&&event.detail!==false)return
@@ -53,7 +73,7 @@ function activityBoundary(event){
   status.value='会话已锁定，请重新验证。'
 }
 async function unlock(){
-  if(settingsOpen.value)return
+  if(settingsOpen.value||(props.productIntegration&&!productReady.value))return
   status.value=''
   if(!await controller.unlock()&&store.foreground)status.value='未能核验本地会话，请重新解锁。'
 }
@@ -85,7 +105,8 @@ onBeforeUnmount(()=>{
 <template>
   <main data-test="p7-native-shared-read-view">
     <h1>彼方 · 原生会话</h1>
-    <p v-if="replyCandidate">签名源消息与离线模型协议候选，不进行真实模型调用或开启正式发行。</p>
+    <p v-if="productIntegration">应用原生 Auth 与既有正式 SQLite 库接入候选：读取与源消息保存，回复及设置尚未开放。</p>
+    <p v-else-if="replyCandidate">签名源消息与离线模型协议候选，不进行真实模型调用或开启正式发行。</p>
     <p v-else-if="writeCandidate">签名源消息保存候选：不调用模型，不生成回复，也不开放正式发行。</p>
     <p v-else>使用现有 SQLite 产品视图只读核对。此候选没有正式写入和模型调用权限。</p>
     <p v-if="store.hintBlocked" role="alert">待核对记录不可验证，已禁止新发送。</p>
@@ -94,11 +115,13 @@ onBeforeUnmount(()=>{
       <button data-test="p7-shared-native-reconcile" type="button" :disabled="!store.isDataLoaded || store.hintBlocked || checking" @click="reconcilePending">核对源消息</button>
     </section>
     <p v-if="status || store.revoked" role="status">{{ store.revoked ? '会话已失效，请重新原生认证，不会回退旧存储。' : status }}</p>
-    <button v-if="!settingsOpen && !store.isDataLoaded" data-test="p7-shared-native-unlock" type="button" :disabled="!store.foreground||store.unlocking" @click="unlock">原生密码解锁</button>
+    <p v-if="productIntegration && !productReady && !store.isDataLoaded" role="status">现有正式 SQLite 状态未确认，不会使用旧存储。</p>
+    <button v-if="productIntegration && !productReady && !store.isDataLoaded" data-test="p7-product-retry" :disabled="!store.foreground || productProbing" type="button" @click="checkProductReady">重新核对数据库</button>
+    <button v-if="!settingsOpen && !store.isDataLoaded" data-test="p7-shared-native-unlock" type="button" :disabled="!store.foreground||store.unlocking||(productIntegration&&!productReady)" @click="unlock">原生密码解锁</button>
     <button v-else-if="!settingsOpen" data-test="p7-shared-native-lock" type="button" @click="lock">锁定</button>
     <button v-if="settings && !settingsOpen" data-test="p7-shared-native-settings" type="button" :disabled="!store.foreground || store.unlocking || store.sendInProgress || !!store.pendingSource || store.hintBlocked" @click="openSettings">设置</button>
     <button v-if="settingsOpen" type="button" data-test="p7-shared-settings-back" :disabled="settings.state.busy" @click="closeSettings">返回聊天</button>
-    <button data-test="p7-shared-native-back" type="button" :disabled="store.unlocking || settings?.state.busy" @click="leave">返回验收控制台</button>
+    <button v-if="!productIntegration" data-test="p7-shared-native-back" type="button" :disabled="store.unlocking || settings?.state.busy" @click="leave">返回验收控制台</button>
     <SettingsView v-if="settingsOpen && settings" :native-controls="settings" />
     <KanataP7SqliteView v-else-if="store.isDataLoaded" :store="store" :is-visible="store.foreground" />
   </main>

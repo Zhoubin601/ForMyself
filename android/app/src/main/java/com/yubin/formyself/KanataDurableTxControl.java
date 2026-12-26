@@ -2446,12 +2446,14 @@ public final class KanataDurableTxControl {
             KanataP7NativeSourceHintRecord.Binding binding){}
     private static NativeSourceHintContext nativeSourceHintContext(Context context,Context assets,
             StableControlLock lock,String dataset)throws Exception{
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        boolean product=KanataP7NativeChatPlugin.productBuild(context)&&assets==context;
+        if(!product)KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
         File root=defaultControlRoot(context).getCanonicalFile();
-        if(!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||context.isDeviceProtectedStorage()
+        if((!product&&!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL)||context.isDeviceProtectedStorage()
                 ||!isP7CredentialControlLockCurrent(root,lock))throw new IOException("P7_SOURCE_HINT_REFUSED");
         var state=probeLocked(context,root,AndroidKeyStoreBackend.INSTANCE,FaultInjector.NONE);
-        if(!state.initialized||!state.blocked||state.headRecord==null||state.installation==null
+        if(product?productReadyRegistration(context,state)==null:
+                !state.initialized||!state.blocked||state.headRecord==null||state.installation==null
                 ||!Set.of(ORDINARY_ACTIVE_REASON,LEGACY_MIGRATION_REASON,MIGRATED_ROTATION_FINALIZED_REASON,
                     MIGRATED_RESTORE_FINALIZED,REPEAT_RESTORE_FINALIZED,FRESH_RESTORE_FINALIZED,FRESH_ROTATION_FINALIZED).contains(state.reasonCode))
             throw new IOException("P7_SOURCE_HINT_REFUSED");
@@ -2541,6 +2543,182 @@ public final class KanataDurableTxControl {
     // Durable migrated session admission is separate from one-shot fixture calls.
     // One native foreground authorization owns a worker-bound derived key; no
     // password survives open(), no lock is held across UI callbacks.
+    // Actual app-owned M6 FINALIZED authority, never a signed rehearsal
+    // state. The internal product build can exercise this native session
+    // without installing a test companion; release remains unregistered.
+    private record ProductReadyPin(InstallationRegistry install,ControlRecord head,GenerationRegistration registration,
+            P7CredentialFilePin database,P7CredentialFilePin envelope,long lockDev,long lockIno,
+            String installationDigest,String headDigest){
+        boolean same(ProductReadyPin other){
+            return other!=null&&lockDev==other.lockDev&&lockIno==other.lockIno
+                    &&install.installationId.equals(other.install.installationId)
+                    &&head.recordDigest.equals(other.head.recordDigest)
+                    &&registration.generationId.equals(other.registration.generationId)
+                    &&registration.datasetIdentity.equals(other.registration.datasetIdentity)
+                    &&sameOrdinaryFileIdentity(database,other.database)&&envelope.equals(other.envelope)
+                    &&installationDigest.equals(other.installationDigest)&&headDigest.equals(other.headDigest);
+        }
+    }
+    private static GenerationRegistration productReadyRegistration(Context context,AuthoritativeState state){
+        if(!KanataP7NativeChatPlugin.productBuild(context)||state==null||state.installation==null
+                ||!context.getPackageName().equals(state.installation.packageName)||state.headRecord==null
+                ||!KanataP7ProductActivePolicy.ready(state.initialized,state.blocked,state.recoveryAction,state.reasonCode,state.headRecord.state))return null;
+        var head=state.headRecord;
+        if(head.activeGenerationId==null||head.activeGenerationId.isEmpty())return null;
+        var prev=head.previousGeneration;var target=head.targetGeneration;
+        boolean previous=prev!=null&&!prev.absent&&head.activeGenerationId.equals(prev.generationId);
+        boolean next=target!=null&&!target.absent&&head.activeGenerationId.equals(target.generationId);
+        if(previous==next)return null;
+        var reg=previous?prev:target;
+        return reg.datasetIdentity!=null&&!reg.datasetIdentity.isBlank()&&reg.datasetIdentity.length()<=128
+                &&reg.envelopeSha256Hex.matches("[a-f0-9]{64}")?reg:null;
+    }
+    static boolean isAppOwnedProductReady(Context context,AuthoritativeState state){
+        return productReadyRegistration(context,state)!=null;
+    }
+    private static void requireProductSidecarFree(File db,File env)throws Exception{
+        for(String suffix:new String[]{"-wal","-shm","-journal"})if(lstatMode(new File(db.getPath()+suffix))!=0)
+            throw new IOException("P7_PRODUCT_SQLITE_SIDECAR_PRESENT");
+        for(String suffix:new String[]{".bak",".new"})if(lstatMode(new File(env.getPath()+suffix))!=0)
+            throw new IOException("P7_PRODUCT_ENVELOPE_SIDEFILE_PRESENT");
+    }
+    private static ProductReadyPin observeProductReadyLocked(Context context,File root,StableControlLock lock,
+            long sqliteEpoch,long writerEpoch,java.util.function.BooleanSupplier current)throws Exception{
+        if(!KanataP7NativeChatPlugin.productBuild(context)||context.isDeviceProtectedStorage()
+                ||!current.getAsBoolean()||!isP7CredentialControlLockCurrent(root,lock)
+                ||!KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
+                ||!KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch))return null;
+        var state=probeLocked(context,root,AndroidKeyStoreBackend.INSTANCE,FaultInjector.NONE);
+        var reg=productReadyRegistration(context,state);if(reg==null)return null;
+        File db=generationDbFile(root,reg.generationId),env=generationEnvelopeFile(root,reg.generationId);
+        requireProductSidecarFree(db,env);
+        if(!reg.envelopeSha256Hex.equals(sha256FileHex(env)))return null;
+        return new ProductReadyPin(state.installation,state.headRecord,reg,P7CredentialFilePin.capture(db),
+                P7CredentialFilePin.capture(env),lock.dev,lock.ino,
+                sha256Hex(readBoundedFile(new File(root,INSTALLATION_FILE_NAME),MAX_CONTROL_FILE_BYTES)),
+                sha256Hex(readBoundedFile(new File(root,HEAD_FILE_NAME),MAX_CONTROL_FILE_BYTES)));
+    }
+
+    static ProductActiveConversationSession openAppOwnedProductSession(Context context,char[] password,long sqliteEpoch,long writerEpoch,
+            java.util.function.BooleanSupplier current)throws Exception{
+        if(!KanataP7NativeChatPlugin.productBuild(context)||context.isDeviceProtectedStorage()
+                ||android.os.Looper.myLooper()==android.os.Looper.getMainLooper()||current==null||!current.getAsBoolean()
+                ||password==null||password.length<4||password.length>1024)return null;
+        File root=defaultControlRoot(context).getCanonicalFile();
+        ProductReadyPin before;JSONObject header;
+        try(var lock=acquireExistingControlLock(root)){
+            before=observeProductReadyLocked(context,root,lock,sqliteEpoch,writerEpoch,current);
+            if(before==null)return null;
+            header=KanataKeyEnvelope.readHeader(new android.util.AtomicFile(generationEnvelopeFile(root,before.registration.generationId)));
+        }
+        var auth=KanataP7PersistedAuthProbe.observeProductIntegration(context,password);
+        if(auth==null||!current.getAsBoolean())return null;
+        byte[] kek=null;boolean transferred=false;
+        try{
+            kek=KanataP7NativeCredentialKdf.derive(password,header.getString("salt"));
+            try(var lock=acquireExistingControlLock(root)){
+                if(!before.same(observeProductReadyLocked(context,root,lock,sqliteEpoch,writerEpoch,current))
+                        ||!auth.stillCurrentFor(context))return null;
+            }
+            var session=new ProductActiveConversationSession(context,root,before,auth,sqliteEpoch,writerEpoch,kek,current);
+            try{
+                if(!Boolean.TRUE.equals(session.backup((db,guard)->{guard.check();return Boolean.TRUE;})))return null;
+                transferred=true;return session;
+            }finally{if(!transferred)session.close();}
+        }finally{if(!transferred&&kek!=null)Arrays.fill(kek,(byte)0);}
+    }
+
+    static final class ProductActiveConversationSession implements NativeReplySession {
+        private final Context context;private final File root;private final ProductReadyPin pin;
+        private final KanataP7PersistedAuthProbe.VerifiedSlotObservation auth;
+        private final long sqliteEpoch,writerEpoch;private final byte[] kek;
+        private final java.util.function.BooleanSupplier foreground;
+        private final Thread worker=Thread.currentThread();
+        private boolean closed,inOperation;
+        private ProductActiveConversationSession(Context c,File r,ProductReadyPin p,
+                KanataP7PersistedAuthProbe.VerifiedSlotObservation a,long se,long we,byte[] k,
+                java.util.function.BooleanSupplier fg){context=c;root=r;pin=p;auth=a;sqliteEpoch=se;writerEpoch=we;kek=k;foreground=fg;}
+        private IOException refused(){return new IOException("P7_PRODUCT_ACTIVE_SESSION_REFUSED");}
+        private boolean current(){return !closed&&Thread.currentThread()==worker&&foreground.getAsBoolean()&&auth.stillCurrentFor(context);}
+        static boolean supported(KanataP7NativeChatCommand.Request request){
+            return request!=null&&(KanataP7NativeChatCommand.isPreparedSourceSend(request)||Set.of(
+                    KanataP7NativeChatCommand.Kind.LIST_WORLDS,KanataP7NativeChatCommand.Kind.LIST_CONVERSATIONS,
+                    KanataP7NativeChatCommand.Kind.READ_CONVERSATION,KanataP7NativeChatCommand.Kind.INSPECT_CONVERSATION_KIND).contains(request.kind()));
+        }
+        Object readCommand(KanataP7NativeChatCommand.Request request)throws Exception{
+            if(!supported(request)||KanataP7NativeChatCommand.isPreparedSourceSend(request))throw refused();
+            return backup((db,guard)->{
+                var catalog=productCatalog();guard.check();
+                return KanataP7NativeConversationQuery.readAuthenticated(db,catalog,request,context,guard);
+            });
+        }
+        private JSONObject productCatalog()throws Exception{
+            try(var input=context.getAssets().open("kanata-sqlite-catalog.json")){
+                return new JSONObject(new String(input.readAllBytes(),StandardCharsets.UTF_8));
+            }
+        }
+        @Override public Object backup(RotatedConversationSession.BackupRead exporter)throws Exception{
+            if(exporter==null)throw refused();return operate(exporter,null);
+        }
+        @Override public Object backupPinned(String expectedHead,String expectedDb,RotatedConversationSession.BackupRead exporter)throws Exception{
+            return backup(pinBackup(pin.head.recordDigest,generationDbFile(root,pin.registration.generationId),expectedHead,expectedDb,exporter));
+        }
+        @Override public void executeScopedWriteRehearsal(Context assets,KanataP7NativeScopedWrite write)throws Exception{
+            // Only the existing product source-save operation is admitted in
+            // this phase; signed synthetic behaviors and unsupported reply/
+            // restore/rotation cannot be activated by a renderer.
+            if(assets!=context||!(write instanceof KanataP7NativePreparedSourceSave.Write))throw refused();
+            operate(null,write);
+        }
+        private Object operate(RotatedConversationSession.BackupRead read,KanataP7NativeScopedWrite write)throws Exception{
+            if(!current()||inOperation||(read==null)==(write==null))throw refused();
+            inOperation=true;byte[] dek=null,raw=null;boolean writing=write!=null;
+            java.util.function.BooleanSupplier alive=()->current()&&(!writing||write.current().getAsBoolean());
+            try(var lock=acquireExistingControlLock(root)){
+                if(!pin.same(observeProductReadyLocked(context,root,lock,sqliteEpoch,writerEpoch,alive)))throw refused();
+                File file=generationDbFile(root,pin.registration.generationId),env=generationEnvelopeFile(root,pin.registration.generationId);
+                dek=KanataKeyEnvelope.unwrap(kek,KanataKeyEnvelope.readHeader(new android.util.AtomicFile(env)));
+                raw=KanataKeyEnvelope.rawSqlCipherKey(dek);System.loadLibrary("sqlcipher");
+                Object result;
+                int flags=(writing?net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READWRITE:net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY)
+                        |net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
+                try(var db=net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(file.getPath(),raw,null,flags,(unused,error)->{},null)){
+                    if(db.isReadOnly()==writing||!ordinaryActiveDatasetVerified(db,pin.registration.datasetIdentity))throw refused();
+                    if(writing)db.setForeignKeyConstraintsEnabled(true);
+                    KanataP7NativeTurnWrite.Guard guard=()->{
+                        if(!alive.getAsBoolean()||!db.isOpen()||!isP7CredentialControlLockCurrent(root,lock)
+                                ||!KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
+                                ||!KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch)
+                                ||!pin.installationDigest.equals(sha256Hex(readBoundedFile(new File(root,INSTALLATION_FILE_NAME),MAX_CONTROL_FILE_BYTES)))
+                                ||!pin.headDigest.equals(sha256Hex(readBoundedFile(new File(root,HEAD_FILE_NAME),MAX_CONTROL_FILE_BYTES)))
+                                ||!sameOrdinaryFileIdentity(pin.database,P7CredentialFilePin.capture(file))
+                                ||!pin.envelope.equals(P7CredentialFilePin.capture(env))
+                                ||!pin.registration.envelopeSha256Hex.equals(sha256FileHex(env)))throw refused();
+                    };
+                    guard.check();
+                    if(!writing){result=read.export(db,guard);guard.check();}
+                    else{
+                        db.beginTransaction();
+                        try{guard.check();write.record(context,db,productCatalog(),guard);guard.check();db.setTransactionSuccessful();result=Boolean.TRUE;}
+                        finally{db.endTransaction();}
+                    }
+                }
+                if(!pin.same(observeProductReadyLocked(context,root,lock,sqliteEpoch,writerEpoch,alive)))throw refused();
+                return result;
+            }catch(Exception|LinkageError failure){close();throw failure;}
+            finally{inOperation=false;if(dek!=null)Arrays.fill(dek,(byte)0);if(raw!=null)Arrays.fill(raw,(byte)0);}
+        }
+        @Override public KanataP7NativePrivateReply.Plan preparePrivateReply(String w,String c,String s,KanataP7NativeDeferredReply.Claim claim)throws Exception{throw refused();}
+        @Override public KanataP7NativePrivateReply.Receipt commitPrivateReply(KanataP7NativePrivateReply.Plan plan)throws Exception{throw refused();}
+        @Override public Object commitFullReplyRehearsal(KanataP7NativePrivateReply.Plan plan,RotatedConversationSession.FullReplyWrite write)throws Exception{throw refused();}
+        @Override public Object writeFullReplyUsageRehearsal(KanataP7NativePrivateReply.Plan plan,RotatedConversationSession.FullReplyWrite write)throws Exception{throw refused();}
+        @Override public Object executeGroupRoleRehearsal(Context assets,KanataP7NativeReplyContextRehearsal.GroupRoleWrite write)throws Exception{throw refused();}
+        @Override public void close(){
+            if(Thread.currentThread()!=worker)throw new IllegalStateException("P7_PRODUCT_SESSION_WRONG_WORKER");
+            if(!closed){closed=true;Arrays.fill(kek,(byte)0);}
+        }
+    }
+
     interface NativeReplySession extends AutoCloseable {
         Object backup(RotatedConversationSession.BackupRead exporter) throws Exception;
         Object backupPinned(String expectedHead, String expectedDb, RotatedConversationSession.BackupRead exporter) throws Exception;

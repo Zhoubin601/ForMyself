@@ -95,6 +95,15 @@ final class KanataP7PersistedAuthProbe {
         return observeVerifiedSlotNative(context, password);
     }
 
+    // Ordinary app-owned integration only: no signed test companion, no legacy
+    // fallback, no renderer-supplied Auth slot. The active HEAD and writer epoch
+    // are bound separately by the product session under the stable lock.
+    static VerifiedSlotObservation observeProductIntegration(Context context,char[] password){
+        if(!KanataP7NativeChatPlugin.productBuild(context)||Looper.myLooper()==Looper.getMainLooper()
+                ||context.isDeviceProtectedStorage()||!KanataP7PreviousReplayDatabaseVerifier.writersFenced())return null;
+        return observeVerifiedSlotNative(context,password);
+    }
+
     private static VerifiedSlotObservation observeVerifiedSlotNative(Context context, char[] password) {
         try {
             var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,

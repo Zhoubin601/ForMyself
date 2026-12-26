@@ -20,8 +20,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(KanataSqlitePlugin.class);
         registerPlugin(KanataDurableWriterPlugin.class);
         registerPlugin(KanataRuntimeCapabilityPlugin.class);
-        if (KanataP7NativeChatPlugin.rehearsalBuild(this)) {
+        if (KanataP7NativeChatPlugin.rehearsalBuild(this)||KanataP7NativeChatPlugin.productBuild(this))
             registerPlugin(KanataP7NativeChatPlugin.class);
+        if (KanataP7NativeChatPlugin.rehearsalBuild(this)) {
             try {
                 registerPlugin(Class.forName("com.yubin.formyself.KanataP7NativePortableSettingsPlugin")
                         .asSubclass(com.getcapacitor.Plugin.class));
@@ -68,7 +69,7 @@ public class MainActivity extends BridgeActivity {
     // pause/resume. Native worker admission is already revoked; explicitly
     // invalidate the renderer on both real Activity boundaries as well.
     private void notifyNativeChatBoundary(boolean active) {
-        if (!KanataP7NativeChatPlugin.rehearsalBuild(this)
+        if ((!KanataP7NativeChatPlugin.rehearsalBuild(this)&&!KanataP7NativeChatPlugin.productBuild(this))
                 || getBridge() == null || getBridge().getWebView() == null) return;
         getBridge().getWebView().evaluateJavascript(
                 "window.dispatchEvent(new CustomEvent('kanata-p7-native-chat-lifecycle',{detail:"
@@ -77,7 +78,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onPause() {
-        if (KanataP7NativeChatPlugin.rehearsalBuild(this)) {
+        if (KanataP7NativeChatPlugin.rehearsalBuild(this)||KanataP7NativeChatPlugin.productBuild(this)) {
             nativeChatRehearsalPaused = true;
             notifyNativeChatBoundary(false);
         }
