@@ -93,11 +93,11 @@ public final class KanataP7LegacyMigrationRehearsal {
     }
 
     static void seedInputsOnly(Context host,int count)throws Exception{
-        if(count!=55&&count!=105)throw new IllegalArgumentException("P7_FIXTURE_COUNT");
+        if(count!=55&&count!=105&&count!=52)throw new IllegalArgumentException("P7_FIXTURE_COUNT");
         Context test=InstrumentationRegistry.getInstrumentation().getContext();
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host,test);
         String fixture;
-        try(var in=test.getAssets().open(count==55?"kanata-p7-legacy-migration-v1.json":"kanata-p7-legacy-migration-v1-105.json")){
+        try(var in=test.getAssets().open(count==55?"kanata-p7-legacy-migration-v1.json":count==52?"kanata-p7-legacy-migration-v1-52-large.json":"kanata-p7-legacy-migration-v1-105.json")){
             fixture=new String(in.readAllBytes(),StandardCharsets.UTF_8);
         }
         var bridge=new Bridge(host,test,null);

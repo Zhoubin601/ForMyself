@@ -1,0 +1,78 @@
+name: P7 Android signed large migration readback
+on:
+  push:
+    branches: [Kanata]
+    paths:
+      - 'src/features/chat/storage/sqlite/kanataAppLegacyMigrationDriver.js'
+      - 'android/app/src/main/java/**/KanataP7AppLegacyMigrationDriver.java'
+      - 'android/app/src/androidTest/java/**/KanataP7LegacyMigrationRehearsal.java'
+      - 'android/app/src/androidTest/java/**/KanataP7OrdinaryCapacitorChatTest.java'
+      - 'scripts/build-kanata-p7-legacy-migration-fixture.mjs'
+      - 'docs/qa/kanata-sqlite-m5/fixture.mjs'
+      - 'docs/qa/kanata-continuous/p7/run-large-legacy-query-ui.sh'
+      - '.github/workflows/p7-android-large-migration-query.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  signed-large-legacy-query:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+      - run: npm ci
+      - run: node --test tests/kanataSqliteDataMigration.test.js tests/kanataAppLegacyMigrationChunkProtocol.test.js tests/kanataAppLegacyMigrationQueryFraming.test.js
+      - run: npm run build && npx --no-install cap sync android
+      - name: Build signed disposable ordinary package and companion
+        working-directory: android
+        run: bash ./gradlew --no-daemon --max-workers=2 -PkanataOrdinaryEnrollmentRehearsal=true :app:assembleDebug :app:assembleDebugAndroidTest
+      - run: python3 scripts/verify-kanata-p7-bootstrap-apks.py android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+      - name: Check large source fixture is companion-only
+        run: |
+          python3 - <<'PYCODE'
+          import json, zipfile
+          asset = "assets/kanata-p7-legacy-migration-v1-52-large.json"
+          with zipfile.ZipFile("android/app/build/outputs/apk/debug/app-debug.apk") as app:
+              assert asset not in app.namelist()
+          with zipfile.ZipFile("android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk") as test:
+              assert test.namelist().count(asset) == 1
+              info = test.getinfo(asset)
+              assert 0 < info.file_size < 4 * 1024 * 1024
+              fixture = json.loads(test.read(asset))
+          assert fixture["active"] == 2 and fixture["archived"] == 50
+          assert len(fixture["archivePages"]) == 2
+          assert all(len(page["wire"].encode()) <= 2 * 1024 * 1024 for page in fixture["archivePages"])
+          print("P7_LARGE_QUERY_COMPANION_ONLY")
+          PYCODE
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: bash docs/qa/kanata-continuous/p7/run-large-legacy-query-ui.sh
+      - name: Retain fixed runtime evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-large-legacy-query
+          path: p7-large-legacy-query-results/

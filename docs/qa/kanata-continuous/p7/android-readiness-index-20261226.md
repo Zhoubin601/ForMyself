@@ -32,3 +32,6 @@
 
 ### 签名迁移 SQL 跨页读回（12-26）
 [真实主机 SQLite 溢出反例及查询分组修复](android-migration-query-framing-20261226.md)：两个分别低于 2 MiB 的加密源页在旧 50 行读回中聚合超过 2 MiB。新固定 catalog 分组保留小查询快通道、64 KiB 帧和绑定的事务；16/16 主机（含完整 52 条导入）、155/155 原生构建回归。实际 Android 大结果的独立运行仍待。
+
+### 独立 Android 大查询验收候选（12-26）
+[完整主机回归及签名大源夹具证据](android-large-migration-runtime-lane-20261226.md)：Node 全量 1245/1245、Vue 全量 903/903、native 155/155；两个合成页 archive50 的实际加密 fixture 仅在 companion。独立真实 Android stage/publish/cold 及 50 行 framed marker 尚待 CI，不作运行 PASS。

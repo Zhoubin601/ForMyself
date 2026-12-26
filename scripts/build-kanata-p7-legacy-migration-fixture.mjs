@@ -59,8 +59,8 @@ function migrationFixture(count) {
       location: 'synthetic test', effectiveAt: 2000 } })
   return validateKanataData(data)
 }
-async function writeFixture(count, suffix = '') {
-const { legacy } = await encryptedFixture(migrationFixture(count), count, password)
+async function writeFixture(count, suffix = '', options = {}) {
+const { legacy } = await encryptedFixture(migrationFixture(count), count, password, options)
 try {
   const primary = legacy.files.get(KANATA_DATA_PATH)
   const data = JSON.parse(decryptPassphraseAes(primary, password))
@@ -71,6 +71,15 @@ try {
   })
   const headerHash = hash(decryptPassphraseAes(primary, password))
   const expectedArchives = data.messageArchives.reduce((total, page) => total + page.messages.length, 0)
+  if(suffix==='-52-large'){
+    if(archivePages.length!==2||expectedArchives!==50||data.messages.length!==2
+        ||archivePages.some(page=>Buffer.byteLength(page.wire)>2*1024*1024))
+      throw Error('P7_LARGE_QUERY_FIXTURE_BOUND')
+    const projectedRows=archivePages.flatMap(page=>JSON.parse(decryptPassphraseAes(page.wire,password)).messages)
+      .map(row=>({id:row.id,content:row.content}))
+    if(Buffer.byteLength(JSON.stringify({ok:true,value:projectedRows}))<=2*1024*1024)
+      throw Error('P7_LARGE_QUERY_FIXTURE_NOT_OVERSIZED')
+  }
   const wrongDescriptor = structuredClone(data)
   wrongDescriptor.messageArchives[0].messages[0].revision++
   const duplicateDescriptor = structuredClone(data)
@@ -104,6 +113,7 @@ try {
 }
 await writeFixture(55)
 await writeFixture(105, '-105')
+await writeFixture(52, '-52-large', {pageSize:25,contentFor:()=> 'x'.repeat(44000)})
 
 // The signed fixture separately checks the same canonical application catalog.
 const m5 = await m5Catalog()

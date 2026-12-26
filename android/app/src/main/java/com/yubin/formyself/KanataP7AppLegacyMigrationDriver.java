@@ -265,7 +265,7 @@ public final class KanataP7AppLegacyMigrationDriver {
                 }
                 case "query-next":return nextQueryFrame(request);
                 case "query-finish":{
-                    synchronized(this){exact(request,"op","ticket");requireQueryTicket(request);need(sourceBytes==null&&queryOffset==queryRows.length());clearQuery();return ok(JSONObject.NULL);}
+                    synchronized(this){exact(request,"op","ticket");requireQueryTicket(request);need(sourceBytes==null&&queryOffset==queryRows.length());android.util.Log.i("P7MigrationQuery","P7_MIGRATION_QUERY_FRAMED_READBACK rows="+queryOffset);clearQuery();return ok(JSONObject.NULL);}
                 }
                 case "query-cancel":{
                     synchronized(this){exact(request,"op","ticket");requireQueryTicket(request);need(sourceBytes==null);clearQuery();return ok(JSONObject.NULL);}

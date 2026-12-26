@@ -27,7 +27,7 @@ const nativePragmas = new Map([
 // Equivalent table-valued queries give the QA import its own business-phase IDs.
 export const nativeQuery = sql => nativePragmas.get(sql) ?? sql
 
-export async function encryptedFixture(data, count, password) {
+export async function encryptedFixture(data, count, password, options = {}) {
   const legacy = kanataSqliteEncryptedLegacySource()
   const template = data.messages[0]
   const { worldId, conversationId } = template
@@ -37,12 +37,14 @@ export async function encryptedFixture(data, count, password) {
   data.messageArchives = []
   template.m5Extension = { seed, nested: ['保存🚀', false, null] }
   const archivedCount = count - data.messages.length
-  for (let start = 0; start < archivedCount; start += 50) {
-    const messages = Array.from({ length: Math.min(50, archivedCount - start) }, (_, index) => {
+  const pageSize = options.pageSize ?? 50
+  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 50) throw Error('M5_FIXTURE_PAGE_SIZE')
+  for (let start = 0; start < archivedCount; start += pageSize) {
+    const messages = Array.from({ length: Math.min(pageSize, archivedCount - start) }, (_, index) => {
       const position = start + index
       return { ...template, id: 'm5-history-' + String(position).padStart(6, '0'),
         createdAt: 1 + Math.floor(900 * position / archivedCount),
-        content: '合成历史🚀 Caf\u00e9 ' + (position % 23), revision: 1,
+        content: options.contentFor?.(position) ?? ('合成历史🚀 Caf\u00e9 ' + (position % 23)), revision: 1,
         ...(position < 3 ? {} : { lifeSources: [] }) }
     })
     data.messageArchives.push(await legacy.repository.archives.write(messages, password, { worldId, conversationId }))

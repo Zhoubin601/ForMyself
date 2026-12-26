@@ -6439,11 +6439,13 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         var context=instr.getTargetContext();var test=instr.getContext();KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,test);
         final String phase=args.getString("p7LegacyUiPhase"),password="字🙂-test-only";
         assertTrue(java.util.Set.of("stage","publish","cold").contains(phase));
+        final boolean large="true".equals(args.getString("p7LegacyUiLargeQuery"));
+        final int expectedMessages=large?52:105;
         var root=KanataDurableTxControl.defaultControlRoot(context);
         var candidate=KanataP7LegacyMigrationCandidate.root(context);
         var receipt=new java.io.File(candidate,"candidate-receipt.json");
         var marker=new java.io.File(context.getNoBackupFilesDir(),KanataP7SettingsStorageRoute.ORDINARY_ENROLLMENT_INTENT);
-        if("stage".equals(phase))KanataP7LegacyMigrationRehearsal.seedInputsOnly(context,105);
+        if("stage".equals(phase))KanataP7LegacyMigrationRehearsal.seedInputsOnly(context,expectedMessages);
         else assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
         String sourceHash=legacyUiSourceDigest(context),receiptHash=null,head="none",dbHash="none";
         if(!"stage".equals(phase)){
@@ -6492,7 +6494,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                         catch(Exception denied){throw new AssertionError("P7_LEGACY_UI_LOCK_REFUSED");}
                     };
                     var snapshot=KanataP7LegacyMigrationSnapshot.open(new KanataP7LegacyMigrationSource(context,guard,2*1024*1024),nativePassword,10,200);
-                    assertEquals(105,snapshot.activeCount()+snapshot.archivedCount());
+                    assertEquals(expectedMessages,snapshot.activeCount()+snapshot.archivedCount());
                     var claim=KanataP7LegacyMigrationCandidate.reopenAfterPublication(context,test,lock,snapshot,
                             KanataP7LegacyMigrationCandidate.authDigest(verifier),salt,kek,guard);
                     assertThrows(Exception.class,()->KanataDurableTxControl.verifyPublishedOrdinaryLegacyMigrationRehearsal(context,test,lock,se,we,claim,verifier,wrong,kek,guard));
@@ -6510,7 +6512,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         }
         assertEquals(sourceHash,legacyUiSourceDigest(context));assertEquals(receiptHash,KanataDurableTxControl.sha256FileHex(receipt));
         var proof=new android.os.Bundle();proof.putString("ordinaryAppLegacyUiPid",String.valueOf(Process.myPid()));
-        proof.putString("ordinaryAppLegacyUiPhase",phase);proof.putString("ordinaryAppLegacyUiSource",sourceHash);
+        proof.putString("ordinaryAppLegacyUiPhase",phase);proof.putString("ordinaryAppLegacyUiLargeQuery",String.valueOf(large));proof.putString("ordinaryAppLegacyUiSource",sourceHash);
         proof.putString("ordinaryAppLegacyUiReceipt",receiptHash);proof.putString("ordinaryAppLegacyUiHead",head);proof.putString("ordinaryAppLegacyUiDb",dbHash);
         proof.putString("ordinaryAppLegacyUiSourcePreserved","true");instr.sendStatus(0,proof);
     }
