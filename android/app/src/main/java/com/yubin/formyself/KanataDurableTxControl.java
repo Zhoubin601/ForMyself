@@ -1791,7 +1791,15 @@ public final class KanataDurableTxControl {
             StableControlLock rootLock, long sqliteEpoch, long writerEpoch,
             KanataP7FirstGenerationStage.Staged candidate, byte[] verifier, boolean interruptBeforeHead)
             throws Exception {
+        return publishOrdinaryEnrollmentRehearsal(context,testAssets,rootLock,sqliteEpoch,writerEpoch,candidate,verifier,interruptBeforeHead,()->true);
+    }
+
+    static AuthoritativeState publishOrdinaryEnrollmentRehearsal(Context context, Context testAssets,
+            StableControlLock rootLock,long sqliteEpoch,long writerEpoch,
+            KanataP7FirstGenerationStage.Staged candidate,byte[] verifier,boolean interruptBeforeHead,
+            java.util.function.BooleanSupplier nativeConsent)throws Exception {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
+        if(nativeConsent==null||!nativeConsent.getAsBoolean())throw new IOException("P7_ORDINARY_ENROLLMENT_CONSENT_REVOKED");
         if (candidate == null || candidate.registration == null || verifier == null
                 || !KanataP7PersistedAuthProbe.isCanonicalNativeVerifier(new String(verifier, StandardCharsets.US_ASCII)))
             throw new IOException("P7_ORDINARY_REHEARSAL_INPUT");
@@ -1802,6 +1810,7 @@ public final class KanataDurableTxControl {
                 || !stage.getName().matches("p7-ordinary-stage-rehearsal-[0-9]+"))
             throw new IOException("P7_ORDINARY_REHEARSAL_STAGE");
         KanataP7FirstGenerationStage.verifySealedMaterial(stage, registration);
+        if(!nativeConsent.getAsBoolean())throw new IOException("P7_ORDINARY_ENROLLMENT_CONSENT_REVOKED");
         createOrdinaryEnrollmentIntentLocked(context, rootLock, sqliteEpoch, writerEpoch);
         File sentinel = new File(context.getNoBackupFilesDir(), KanataP7SettingsStorageRoute.ORDINARY_ENROLLMENT_INTENT);
         StructStat marker = Os.lstat(sentinel.getPath());
@@ -1809,6 +1818,7 @@ public final class KanataDurableTxControl {
         String aead = defaultAeadAlias(context) + ORDINARY_REHEARSAL_SUFFIX;
         var keys = AndroidKeyStoreBackend.INSTANCE;
         LockedWork<Void> requireCurrent = () -> {
+            if(!nativeConsent.getAsBoolean())throw new IOException("P7_ORDINARY_ENROLLMENT_CONSENT_REVOKED");
             var now = Os.lstat(sentinel.getPath());
             if (!OsConstants.S_ISREG(now.st_mode) || now.st_nlink != 1
                     || now.st_dev != marker.st_dev || now.st_ino != marker.st_ino
@@ -1825,7 +1835,7 @@ public final class KanataDurableTxControl {
         FaultInjector fence = new FaultInjector() {
             @Override public void beforeRename(String label) throws IOException {
                 if ("installation".equals(label) || "record".equals(label) || "head".equals(label)
-                        || "p7-ordinary-rehearsal-auth".equals(label)) {
+                        || "p7-ordinary-rehearsal-auth".equals(label)||"ordinary-rehearsal-resume".equals(label)) {
                     try { requireCurrent.run(); }
                     catch (Exception refused) { throw new IOException("P7_ORDINARY_REHEARSAL_FENCE_CHANGED", refused); }
                     if ("head".equals(label) && interruptBeforeHead)

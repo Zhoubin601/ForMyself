@@ -498,6 +498,29 @@ grep -Eq '^INSTRUMENTATION_STATUS: ordinarySealedCandidateColdReadback=[1-9][0-9
 cold="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryFenceColdPid=\([0-9][0-9]*\)$/\1/p' "$results/cold.txt")"
 [[ "$cold" =~ ^[1-9][0-9]*$ && "$cold" != "$pid" ]]
 
+# Real native user confirmation path, separate from direct historical staging.
+if [[ "$suite" == fresh-initial || "$suite" == all ]];then
+    adb shell am force-stop "$app.test"
+    adb shell am force-stop "$app"
+    adb shell pm clear "$app" | tr -d '\r' | grep -Fxq Success
+    enrollment_prior="$cold";enrollment_head=none;enrollment_db=none
+    for enrollment_cold in false true; do
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        log="$results/native-ui-enrollment-$enrollment_cold.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryAppNativeEnrollmentDoubleConfirmationAndCold "$log" -e p7PriorFixturePid "$enrollment_prior" -e p7AppEnrollmentCold "$enrollment_cold" -e p7AppEnrollmentHead "$enrollment_head" -e p7AppEnrollmentDb "$enrollment_db"
+        enrollment_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAppEnrollmentUiPid=\([0-9]*\)$/\1/p' "$log")"
+        new_head="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAppEnrollmentHead=\([0-9a-f]*\)$/\1/p' "$log")"
+        new_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAppEnrollmentDb=\([0-9a-f]*\)$/\1/p' "$log")"
+        [[ "$enrollment_pid" =~ ^[1-9][0-9]*$ && "$enrollment_pid" != "$enrollment_prior" && "$new_head" =~ ^[0-9a-f]{64}$ && "$new_db" =~ ^[0-9a-f]{64}$ ]]
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryAppEnrollmentCold=$enrollment_cold" "$log"
+        grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryAppEnrollmentVeto=true' "$log"
+        if [[ "$enrollment_cold" == true ]];then [[ "$new_head" == "$enrollment_head" && "$new_db" == "$enrollment_db" ]];fi
+        enrollment_prior="$enrollment_pid";enrollment_head="$new_head";enrollment_db="$new_db"
+    done
+    echo "P7_SIGNED_NATIVE_DOUBLE_CONFIRM_ENROLLMENT_COLD_VERIFIED"
+fi
+
 # Existing no-HEAD results remain in the log directory. Start each independent
 # publication fixture from a cleared disposable emulator, never a user's device.
 case "$suite" in

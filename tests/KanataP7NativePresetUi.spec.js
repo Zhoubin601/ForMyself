@@ -1,7 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { beforeEach, expect, it, vi } from 'vitest'
 import NativeView from '../src/features/chat/KanataP7NativeChatRehearsalView.vue'
-const mocked=vi.hoisted(()=>({chat:{probe:vi.fn(),adopt:vi.fn(),execute:vi.fn(),revoke:vi.fn()},app:{addListener:vi.fn(),getState:vi.fn()}}))
+const mocked=vi.hoisted(()=>({chat:{probe:vi.fn(),enrollFresh:vi.fn(),adopt:vi.fn(),execute:vi.fn(),revoke:vi.fn()},app:{addListener:vi.fn(),getState:vi.fn()}}))
 vi.mock('@capacitor/core',()=>({Capacitor:{isPluginAvailable:()=>false},registerPlugin:()=>mocked.chat}))
 vi.mock('@capacitor/app',()=>({App:mocked.app}))
 const button=name=>`[data-test=p7-native-${name}]`
@@ -115,5 +115,28 @@ it('backgrounded in-flight preset cannot publish a stale result or dispatch agai
     expect(view.find(button('world')).exists()).toBe(false)
     expect(view.text()).toContain('上次目录写入结果未确认')
     expect(calls('initializeDefaultPreset')).toHaveLength(1)
+  }finally{view.unmount()}
+})
+
+it.each(['SEALED','CANCELLED','lost'])('fresh native enrollment %s sends no password and never automatically retries',async state=>{
+  mocked.chat.probe.mockResolvedValueOnce({state:'REHEARSAL_FRESH_ENROLLMENT_AVAILABLE'})
+    .mockResolvedValue({state:state==='CANCELLED'?'REHEARSAL_FRESH_ENROLLMENT_AVAILABLE':'REHEARSAL_FRESH_SEALED'})
+  if(state==='lost')mocked.chat.enrollFresh.mockRejectedValue(Error('lost native result'))
+  else mocked.chat.enrollFresh.mockResolvedValue({state})
+  const view=mount(NativeView)
+  try{
+    await flushPromises()
+    expect(view.find(button('fresh-enroll')).exists()).toBe(true)
+    expect(mocked.chat.enrollFresh).not.toHaveBeenCalled()
+    await view.get(button('fresh-enroll')).trigger('click');await flushPromises()
+    expect(mocked.chat.enrollFresh.mock.calls).toEqual([[{}]])
+    expect(mocked.chat.adopt).not.toHaveBeenCalled()
+    expect(mocked.chat.execute).not.toHaveBeenCalled()
+    if(state==='CANCELLED')expect(view.find(button('fresh-enroll')).exists()).toBe(true)
+    else{
+      expect(view.find(button('fresh-enroll')).exists()).toBe(false)
+      expect(view.find(button('chat-unlock')).exists()).toBe(false)
+      expect(view.text()).toContain('首次建库已安全封存')
+    }
   }finally{view.unmount()}
 })
