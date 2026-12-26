@@ -3,15 +3,34 @@ import { onBeforeUnmount,onMounted,ref } from 'vue'
 import { registerPlugin } from '@capacitor/core'
 import { App } from '@capacitor/app'
 import KanataP7SqliteView from './KanataP7SqliteView.vue'
-import { createKanataP7NativeSharedReadStore } from '../../application/kanataP7NativeSharedReadStore.js'
+import { createKanataP7NativeSharedReadStore, createSignedNativeSourceHintPort } from '../../application/kanataP7NativeSharedReadStore.js'
 import { observeKanataP7NativeChatActivity } from '../../application/kanataP7NativeChatHost.js'
 
 const bridge=registerPlugin('KanataP7NativeChat')
+// Only the already signed native candidate document can select this mode.
+// Opaque recovery hints are not storage authority or chat content.
+const parameters=new URLSearchParams(globalThis.location.search)
+const writeCandidate=parameters.get('p7NativeSharedWrite')==='1'
+// Signed disposable fixture only: exercise lost renderer acknowledgement
+// after the actual native save, never fake a write or enable production.
+let dropCommitReceipt=writeCandidate&&parameters.get('p7DropSourceCommitReceipt')==='1'
+const sourceHintPort=writeCandidate?createSignedNativeSourceHintPort({
+  getItem:key=>window.localStorage.getItem(key),
+  setItem:(key,value)=>window.localStorage.setItem(key,value),
+  removeItem:key=>window.localStorage.removeItem(key),
+}):null
 const controller=createKanataP7NativeSharedReadStore({
   adopt:()=>bridge.adopt({}),
-  execute:input=>bridge.execute(input),
+  async execute(input){
+    const result=await bridge.execute(input)
+    if(dropCommitReceipt&&input.command?.type==='commitSourceSend'){
+      dropCommitReceipt=false
+      throw Error('P7_SIGNED_FIXTURE_DROPPED_SOURCE_RECEIPT')
+    }
+    return result
+  },
   revoke:()=>bridge.revoke({}),
-})
+},{sourceHintPort})
 const {store}=controller
 const status=ref('')
 let stop
@@ -25,10 +44,18 @@ async function unlock(){
   if(!await controller.unlock()&&store.foreground)status.value='未能核验本地会话，请重新解锁。'
 }
 function lock(){void controller.lock().catch(()=>{});status.value='会话已锁定。'}
+const checking=ref(false)
+async function reconcilePending(){
+  if(checking.value)return
+  checking.value=true
+  try{
+    status.value=await controller.reconcilePending()?'已在同一原生会话找到源消息，不需要重复发送。':'尚未确认保存结果，请勿重复发送。'
+  }finally{checking.value=false}
+}
 async function leave(){
   try{await controller.lock()}catch{status.value='未确认会话已关闭，请重新检查。';return}
   const url=new URL(window.location.href)
-  url.searchParams.delete('p7NativeSharedRead')
+  url.searchParams.delete('p7NativeSharedRead');url.searchParams.delete('p7NativeSharedWrite');url.searchParams.delete('p7DropSourceCommitReceipt')
   window.location.replace(url.href)
 }
 onMounted(()=>{
@@ -43,7 +70,13 @@ onBeforeUnmount(()=>{
 <template>
   <main data-test="p7-native-shared-read-view">
     <h1>彼方 · 原生会话</h1>
-    <p>使用现有 SQLite 产品视图只读核对。此候选没有正式写入和模型调用权限。</p>
+    <p v-if="writeCandidate">签名源消息保存候选：不调用模型，不生成回复，也不开放正式发行。</p>
+    <p v-else>使用现有 SQLite 产品视图只读核对。此候选没有正式写入和模型调用权限。</p>
+    <p v-if="store.hintBlocked" role="alert">待核对记录不可验证，已禁止新发送。</p>
+    <section v-if="store.pendingSource" data-test="p7-shared-source-pending" role="alert">
+      <p>消息保存结果尚未确认。请先核对，避免重复发送。</p>
+      <button data-test="p7-shared-native-reconcile" type="button" :disabled="!store.isDataLoaded || store.hintBlocked || checking" @click="reconcilePending">核对源消息</button>
+    </section>
     <p v-if="status || store.revoked" role="status">{{ store.revoked ? '会话已失效，请重新原生认证，不会回退旧存储。' : status }}</p>
     <button v-if="!store.isDataLoaded" data-test="p7-shared-native-unlock" type="button" :disabled="!store.foreground||store.unlocking" @click="unlock">原生密码解锁</button>
     <button v-else data-test="p7-shared-native-lock" type="button" @click="lock">锁定</button>

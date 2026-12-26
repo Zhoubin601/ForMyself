@@ -4,16 +4,56 @@ import { createKanataP7NativeChatSession } from './kanataP7NativeChatSession.js'
 const denied=()=>Object.assign(Error('P7_SHARED_NATIVE_READ_UNAVAILABLE'),{code:'P7_SHARED_NATIVE_READ_UNAVAILABLE'})
 const validId=value=>typeof value==='string'&&value.length>0&&value.length<=128
 const pageCursor=value=>value===null||value===undefined?{}:{cursor:value}
+const uuid4=value=>typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)
+const uncertain=id=>Object.assign(Error('P7_NATIVE_CHAT_SEND_UNCONFIRMED'),{commitUnconfirmed:true,...(id&&{pendingMessageId:id})})
+const validHint=x=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).sort().join(',')==='conversationId,messageId,worldId'
+  &&validId(x.worldId)&&validId(x.conversationId)&&uuid4(x.messageId)
+const sameHint=(a,b)=>validHint(a)&&validHint(b)&&a.worldId===b.worldId&&a.conversationId===b.conversationId&&a.messageId===b.messageId
+
+// Signed-only recovery hint. No text/password/key, no write authority. A
+// malformed or unavailable metadata store refuses source writes, not reads.
+// Production needs separately reviewed native durable receipt ownership.
+export function createSignedNativeSourceHintPort(storage){
+  const key='kanata_p7_signed_pending_source_hint_v1'
+  return Object.freeze({
+    load(){const value=storage.getItem(key);return value===null?null:JSON.parse(value)},
+    save(hint){storage.setItem(key,JSON.stringify(hint))},
+    clear(){storage.removeItem(key)},
+  })
+}
 
 /**
  * Candidate adapter for the existing shared product SQLite view. Native owns
  * the actual password prompt and scope receipt; no old Auth, SQL key, write
  * authority or provider is available here. It does not register any plugin.
  */
-export function createKanataP7NativeSharedReadStore(transport){
+export function createKanataP7NativeSharedReadStore(transport,{sourceHintPort=null}={}){
   if(typeof transport?.adopt!=='function'||typeof transport.execute!=='function'||typeof transport.revoke!=='function')throw denied()
-  const store=shallowReactive({isDataLoaded:false,bindings:null,foreground:false,unlocking:false,revoked:false})
-  let disposed=false,owner={},adopting=null,queue=Promise.resolve(),retiring=Promise.resolve()
+  const store=shallowReactive({isDataLoaded:false,bindings:null,foreground:false,unlocking:false,revoked:false,
+    pendingSource:null,hintBlocked:false,sourceWriteCandidate:sourceHintPort!==null})
+  if(sourceHintPort!==null){
+    try{
+      if(typeof sourceHintPort.load!=='function'||typeof sourceHintPort.save!=='function'||typeof sourceHintPort.clear!=='function')throw denied()
+      const hint=sourceHintPort.load()
+      if(hint!==null&&!validHint(hint))throw denied()
+      if(hint!==null)store.pendingSource=Object.freeze({...hint})
+    }catch{store.hintBlocked=true}
+  }
+  function persistHint(hint){
+    if(store.hintBlocked||store.pendingSource||!validHint(hint))throw denied()
+    try{
+      if(sourceHintPort.load()!==null)throw denied()
+      sourceHintPort.save(hint)
+      if(!sameHint(sourceHintPort.load(),hint))throw denied()
+      store.pendingSource=Object.freeze({...hint})
+    }catch{store.hintBlocked=true;throw denied()}
+  }
+  function clearHint(hint){
+    if(!sameHint(store.pendingSource,hint))throw denied()
+    try{if(!sameHint(sourceHintPort.load(),hint))throw denied();sourceHintPort.clear();if(sourceHintPort.load()!==null)throw denied();store.pendingSource=null}
+    catch{store.hintBlocked=true;throw uncertain(hint.messageId)}
+  }
+  let disposed=false,owner={},adopting=null,queue=Promise.resolve(),retiring=Promise.resolve(),inspectPending=null
   const session=createKanataP7NativeChatSession({
     async adopt(){await retiring;return transport.adopt()},
     execute:input=>transport.execute(input),
@@ -21,7 +61,7 @@ export function createKanataP7NativeSharedReadStore(transport){
   const current=token=>!disposed&&store.foreground&&owner===token
   function retire(){
     owner={};store.isDataLoaded=false;store.bindings=null;store.unlocking=false
-    adopting=null;queue=Promise.resolve();session.suspend()
+    adopting=null;inspectPending=null;queue=Promise.resolve();session.suspend()
     // Preserve drain order even if a previously mounted native view existed.
     retiring=retiring.catch(()=>{}).then(()=>transport.revoke())
     void retiring.catch(()=>{})
@@ -43,7 +83,7 @@ export function createKanataP7NativeSharedReadStore(transport){
     return revoked
   }
   function bindingsFor(token){
-    function request(command,guard){
+    function request(command,guard,markDispatched){
       if(typeof guard!=='function')return Promise.reject(denied())
       const usable=()=>current(token)&&store.isDataLoaded
       const check=()=>{if(!usable())throw denied();guard()}
@@ -52,7 +92,7 @@ export function createKanataP7NativeSharedReadStore(transport){
         // an otherwise valid native session.
         check()
         let value
-        try{value=await session.execute('chat',command)}
+        try{markDispatched?.();value=await session.execute('chat',command)}
         catch(error){if(usable()){lock();store.revoked=true}throw error}
         check()
         return value
@@ -60,7 +100,7 @@ export function createKanataP7NativeSharedReadStore(transport){
       queue=operation.catch(()=>{})
       return operation
     }
-    return Object.freeze({
+    const base={
       world:Object.freeze({
         async listWorlds(cursor,guard){
           const page=await request({type:'listWorlds',...pageCursor(cursor)},guard)
@@ -82,12 +122,77 @@ export function createKanataP7NativeSharedReadStore(transport){
         const page=await request({type:'readConversation',worldId:scope.worldId,conversationId:scope.conversationId},guard)
         return {messages:page.messages.map(row=>({id:row.id,role:row.role,content:row.text,...(row.truncated&&{truncated:true})})),hasMore:page.hasMore===true}
       },
-    })
+    }
+    if(sourceHintPort!==null){
+      let active=null,operation=null
+      const live=()=>current(token)&&store.isDataLoaded
+      inspectPending=async()=>{
+        const hint=store.pendingSource
+        if(!hint||store.hintBlocked||!live())return false
+        const guard=()=>{if(!live()||!sameHint(store.pendingSource,hint))throw denied()}
+        try{
+          const proof=await request({type:'inspectSourceSend',...hint},guard)
+          guard()
+          if(proof.status!=='present')return false
+          clearHint(hint);return true
+        }catch{return false}
+      }
+      base.chat=Object.freeze({
+        activate(scope){
+          if(scope!==null&&(!validId(scope?.worldId)||!validId(scope?.conversationId)))throw denied()
+          const next=scope===null?null:Object.freeze({worldId:scope.worldId,conversationId:scope.conversationId})
+          if(active?.worldId===next?.worldId&&active?.conversationId===next?.conversationId)return
+          active=next
+          // Switching scope mid-reservation revokes the exact old native lease;
+          // a dispatched but unconfirmed write leaves the recovery hint intact.
+          if(operation)lock()
+        },
+        async send(conversationId,input){
+          if(!live()||!active||active.conversationId!==conversationId||operation||store.hintBlocked)throw denied()
+          if(store.pendingSource)throw uncertain(store.pendingSource.messageId)
+          if(input?.timing!=='immediate'||typeof input.text!=='string'||!input.text.trim()||input.text.length>4000)throw denied()
+          const scope=active,ticket={},text=input.text.trim()
+          operation=ticket
+          let hint,dispatched=false
+          const guard=()=>{if(!live()||active!==scope||operation!==ticket)throw denied()}
+          try{
+            const reserved=await request({type:'prepareSourceSend',...scope,text},guard)
+            guard()
+            hint=Object.freeze({...scope,messageId:reserved.messageId})
+            // Must positively write the opaque recovery hint before native
+            // mutation. Loss of this metadata can never authorize a write.
+            persistHint(hint)
+            const receipt=await request({type:'commitSourceSend',...scope,ticket:reserved.ticket},guard,()=>{dispatched=true})
+            guard()
+            if(receipt.messageId!==hint.messageId)throw uncertain(hint.messageId)
+            const proof=await request({type:'inspectSourceSend',...hint},guard)
+            guard()
+            if(proof.status!=='present')throw uncertain(hint.messageId)
+            clearHint(hint)
+          }catch(error){
+            // If prepare/persistence was interrupted without dispatch, revoke
+            // reservation; only clear a positively saved hint if no commit was
+            // physically dispatched by this renderer.
+            if(hint&&!dispatched&&sameHint(store.pendingSource,hint)){
+              try{clearHint(hint)}catch{/* keep opaque unresolved hint */}
+            }
+            if(live())lock()
+            if(dispatched||store.pendingSource)throw uncertain(hint?.messageId)
+            throw error
+          }finally{if(operation===ticket)operation=null}
+          // Existing shared product UI distinguishes a saved source from an
+          // absent reply. No simulated or real provider is called here.
+          throw Object.assign(Error('P7_SOURCE_SAVED_WITHOUT_REPLY'),{sourceSaved:true,messageId:hint.messageId})
+        },
+      })
+    }
+    return Object.freeze(base)
   }
   return Object.freeze({
     store,
     setForeground(active){if(!disposed&&store.foreground!==(active===true))resetLifecycle(active)},
     resetLifecycle,lock,
+    reconcilePending:()=>inspectPending?inspectPending():Promise.resolve(false),
     async unlock(){
       if(disposed||!store.foreground)return false
       if(store.isDataLoaded)return true

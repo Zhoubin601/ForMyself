@@ -44,3 +44,6 @@
 
 ### 原生源消息预留与失联核对（12-26）
 [精确原生 ID 及 one-use commit 协议](android-prepared-source-send-20261226.md)：native 先不写入预留 ID、一次性提交、重新认证精确 ID 核对，原有版本/fence/唯一性和 rollback 保持。48/48 Node、158/158 native、实编签名 APK；正式共享写 UI 与真实 Android 丢确认/独立冷读回待补，不算通过。
+
+### 共享产品源消息保存候选（12-26）
+[实际原生 source save 与失联精确核对界面](android-shared-source-send-candidate-20261226.md)：同一产品 composer、native 预留+commit+inspect、不自动重发、签名非内容恢复提示。Node53/53、Vue44/44、native158/158，实际 APK构建；真实 Android commit 后丢确认、重载及冷独立106条验收待 CI。正式 durable receipt、native product provider 和生产权限仍需接入。

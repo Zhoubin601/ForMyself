@@ -6661,6 +6661,94 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         }catch(Exception|AssertionError failed){cleanup.close();throw failed;}
     }
 
+    @Test public void ordinarySharedNativePreparedSourceSendAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        var context=instr.getTargetContext();var companion=instr.getContext();
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,companion);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean cold="true".equals(args.getString("p7SharedSourceCold"));
+        var root=KanataDurableTxControl.defaultControlRoot(context);
+        var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_LEGACY_MIGRATION_VETO",before.reasonCode);
+        assertTrue(KanataDurableTxControl.isActiveMigratedConversationRehearsal(context,companion));
+        String head=before.headRecord.recordDigest;
+        var dbFile=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String sourceDigest=legacyUiSourceDigest(context),oldDb=KanataDurableTxControl.sha256FileHex(dbFile);
+        assertEquals(args.getString("p7LegacyUiHead"),head);assertEquals(args.getString("p7LegacyUiDb"),oldDb);
+        assertEquals(args.getString("p7LegacyUiSource"),sourceDigest);
+        final String password="字🙂-test-only",text="synthetic prepared source lost receipt";
+        final JSONObject scope;
+        try(var in=companion.getAssets().open("kanata-p7-migrated-chat-fixture.json")){
+            scope=new JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+        }
+        String world=scope.getString("worldId"),conversation=scope.getString("conversationId");
+        final String messageId;
+        if(!cold){
+            try(var ui=ActivityScenario.launch(MainActivity.class)){
+                eval(ui,"(()=>{const u=new URL(location.href);u.searchParams.set('p7NativeSharedRead','1');u.searchParams.set('p7NativeSharedWrite','1');u.searchParams.set('p7DropSourceCommitReceipt','1');location.replace(u.href)})()");
+                waitDom(ui,control("p7-shared-native-unlock")+"&&!"+control("p7-shared-native-unlock")+".disabled");
+                clickControl(ui,"p7-shared-native-unlock");enterDialog(password);
+                String worldButton="Array.from(document.querySelectorAll('[data-test=p7-shared-world]')).find(e=>e.dataset.worldId==="+JSONObject.quote(world)+")";
+                waitDom(ui,worldButton);eval(ui,worldButton+".click()");
+                String conversationButton="Array.from(document.querySelectorAll('[data-test=p7-shared-conversation]')).find(e=>e.dataset.conversationId==="+JSONObject.quote(conversation)+")";
+                waitDom(ui,conversationButton);eval(ui,conversationButton+".click()");
+                String input=control("kanata-p7-send-textarea");
+                waitDom(ui,input+"&&!"+input+".disabled");
+                eval(ui,"(()=>{const e="+input+";e.value="+JSONObject.quote(text)+";e.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                eval(ui,control("kanata-p7-send-form")+".requestSubmit()");
+                // The signed fault mode discards only the renderer receipt
+                // after the actual native transaction; an opaque hint survives.
+                waitDom(ui,control("p7-shared-source-pending")+"&&"+control("p7-shared-native-unlock"));
+                String encoded=eval(ui,"localStorage.getItem('kanata_p7_signed_pending_source_hint_v1')");
+                // evaluateJavascript string result is JSON quoted.
+                Object raw=new org.json.JSONTokener(encoded).nextValue();
+                var hint=new JSONObject((String)raw);
+                assertEquals(3,hint.length());assertEquals(world,hint.getString("worldId"));assertEquals(conversation,hint.getString("conversationId"));
+                messageId=hint.getString("messageId");assertTrue(messageId.matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"));assertFalse(hint.toString().contains(text));
+                eval(ui,"location.reload()");
+                waitDom(ui,control("p7-shared-source-pending")+"&&"+control("p7-shared-native-unlock")+"&&!"+control("p7-shared-native-unlock")+".disabled");
+                clickControl(ui,"p7-shared-native-unlock");enterDialog(password);
+                waitDom(ui,control("p7-shared-native-reconcile")+"&&!"+control("p7-shared-native-reconcile")+".disabled");
+                clickControl(ui,"p7-shared-native-reconcile");
+                waitDom(ui,"!"+control("p7-shared-source-pending")+"&&document.body.innerText.includes('已在同一原生会话找到源消息，不需要重复发送。')");
+                waitDom(ui,worldButton);eval(ui,worldButton+".click()");waitDom(ui,conversationButton);eval(ui,conversationButton+".click()");
+                String message="Array.from(document.querySelectorAll('[data-test=p7-shared-message]')).find(e=>e.dataset.messageId==="+JSONObject.quote(messageId)+")";
+                waitDom(ui,message);assertEquals("true",eval(ui,"Boolean("+message+".innerText.includes("+JSONObject.quote(text)+"))"));
+                clickControl(ui,"p7-shared-native-lock");
+            }
+        }else{
+            messageId=args.getString("p7SharedSourceId");assertNotNull(messageId);
+        }
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] correct=password.toCharArray();
+        try(var session=KanataDurableTxControl.openMigratedConversationSession(context,companion,correct,se,we,()->true)){
+            assertNotNull(session);
+            assertEquals(Boolean.TRUE,session.backup((db,guard)->{
+                guard.check();assertTrue(db.isReadOnly());
+                try(var row=db.rawQuery("SELECT count(*) FROM messages",new Object[0])){assertTrue(row.moveToFirst());assertEquals(106,row.getLong(0));}
+                try(var row=db.rawQuery("SELECT content,role FROM messages WHERE world_id=? AND conversation_id=? AND id=?",new Object[]{world,conversation,messageId})){
+                    assertTrue(row.moveToFirst());assertEquals(text,row.getString(0));assertEquals("user",row.getString(1));assertFalse(row.moveToNext());
+                }
+                try(var row=db.rawQuery("SELECT count(*) FROM messages WHERE world_id=? AND conversation_id=? AND content=?",new Object[]{world,conversation,text})){
+                    assertTrue(row.moveToFirst());assertEquals(1,row.getInt(0));
+                }
+                guard.check();return Boolean.TRUE;
+            }));
+        }finally{java.util.Arrays.fill(correct,'\0');}
+        assertEquals(head,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
+        assertEquals(sourceDigest,legacyUiSourceDigest(context));
+        String hash=KanataDurableTxControl.sha256FileHex(dbFile);if(cold)assertEquals(oldDb,hash);else assertNotEquals(oldDb,hash);
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var proof=new android.os.Bundle();proof.putString("ordinarySharedSourcePid",String.valueOf(Process.myPid()));
+        proof.putString("ordinarySharedSourceCold",String.valueOf(cold));proof.putString("ordinarySharedSourceId",messageId);
+        proof.putString("ordinarySharedSourceHead",head);proof.putString("ordinarySharedSourceDb",hash);
+        proof.putString("ordinarySharedSourcePreserved",sourceDigest);proof.putString("ordinarySharedSourceExactlyOnce","true");
+        instr.sendStatus(0,proof);
+    }
+
     @Test public void ordinarySignedNativeProviderUiAndCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));

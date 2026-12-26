@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import KanataP7SqliteView from '../src/features/chat/KanataP7SqliteView.vue'
-import { createKanataP7NativeSharedReadStore } from '../src/application/kanataP7NativeSharedReadStore.js'
+import { createKanataP7NativeSharedReadStore, createSignedNativeSourceHintPort } from '../src/application/kanataP7NativeSharedReadStore.js'
 
 const ready={state:'READY',lease:'signed-only-fixture',revision:1}
 const ok=data=>({state:'OK',data})
@@ -81,4 +81,107 @@ describe('existing product view backed by actual native session contract, read-o
     expect(native.adopt).toHaveBeenCalledTimes(1)
     expect(native.execute).toHaveBeenCalledTimes(1)
   })
+})
+
+const sourceId='00000000-0000-4000-8000-000000000011'
+const sourceTicket='00000000-0000-4000-8000-000000000012'
+const sourceScope={worldId:'world-1',conversationId:'conversation-1'}
+function hints(){
+  let value=null
+  return {load:()=>value,save:hint=>{value=JSON.parse(JSON.stringify(hint))},clear:()=>{value=null}}
+}
+function writerPort(hint,lose=false){
+  const native=port()
+  let saved=false
+  const original=native.execute.getMockImplementation()
+  native.execute.mockImplementation(async input=>{
+    const {command}=input
+    if(command.type==='prepareSourceSend')return ok({...sourceScope,ticket:sourceTicket,messageId:sourceId})
+    if(command.type==='commitSourceSend'){
+      expect(hint.load()).toEqual({...sourceScope,messageId:sourceId})
+      expect(command.ticket).toBe(sourceTicket)
+      saved=true
+      if(lose)throw Error('synthetic lost reply after commit')
+      return ok({...sourceScope,messageId:sourceId})
+    }
+    if(command.type==='inspectSourceSend')return ok({...sourceScope,messageId:sourceId,status:saved?'present':'unconfirmed'})
+    if(command.type==='readConversation'&&saved)return ok({...sourceScope,messages:[{id:sourceId,role:'user',text:'synthetic source'}]})
+    return original(input)
+  })
+  return native
+}
+describe('explicit signed source-only shared writer candidate',()=>{
+  it('actual existing product composer persists a nonsecret hint before committing, reads exact ID and never calls a model',async()=>{
+    const hint=hints(),native=writerPort(hint)
+    controller=createKanataP7NativeSharedReadStore(native,{sourceHintPort:hint})
+    controller.setForeground(true);await controller.unlock()
+    mounted=mount(KanataP7SqliteView,{props:{store:controller.store}})
+    await flushPromises()
+    await mounted.get('[data-world-id=world-1]').trigger('click');await flushPromises()
+    await mounted.get('[data-conversation-id=conversation-1]').trigger('click');await flushPromises()
+    await mounted.get('[data-test=kanata-p7-send-textarea]').setValue('synthetic source')
+    await mounted.get('[data-test=kanata-p7-send-form]').trigger('submit');await flushPromises()
+    expect(mounted.get('[data-message-id="'+sourceId+'"]').text()).toContain('synthetic source')
+    expect(mounted.text()).toContain('消息已保存，回复未完成')
+    expect(hint.load()).toBeNull();expect(controller.store.pendingSource).toBeNull()
+    expect(native.execute.mock.calls.map(([x])=>x.command.type).slice(-4)).toEqual(['prepareSourceSend','commitSourceSend','inspectSourceSend','readConversation'])
+  })
+  it('lost commit response keeps only the opaque hint over a fresh controller, then exact ID reconciliation clears it',async()=>{
+    const hint=hints(),native=writerPort(hint,true)
+    controller=createKanataP7NativeSharedReadStore(native,{sourceHintPort:hint})
+    controller.setForeground(true);await controller.unlock()
+    const chat=controller.store.bindings.chat
+    chat.activate(sourceScope)
+    await expect(chat.send(sourceScope.conversationId,{text:'synthetic source',timing:'immediate'})).rejects.toThrow('SEND_UNCONFIRMED')
+    expect(hint.load()).toEqual({...sourceScope,messageId:sourceId})
+    expect(JSON.stringify(hint.load())).not.toContain('synthetic source')
+    expect(controller.store.isDataLoaded).toBe(false)
+    controller.dispose()
+    controller=createKanataP7NativeSharedReadStore(native,{sourceHintPort:hint})
+    controller.setForeground(true);await controller.unlock()
+    expect(controller.store.pendingSource).toEqual({...sourceScope,messageId:sourceId})
+    controller.store.bindings.chat.activate(sourceScope)
+    await expect(controller.store.bindings.chat.send(sourceScope.conversationId,{text:'no replay',timing:'immediate'})).rejects.toThrow('SEND_UNCONFIRMED')
+    expect(await controller.reconcilePending()).toBe(true)
+    expect(hint.load()).toBeNull();expect(controller.store.pendingSource).toBeNull()
+    expect(native.execute.mock.calls.filter(([x])=>x.command.type==='commitSourceSend')).toHaveLength(1)
+  })
+  it('cannot dispatch any mutation without verified persistent hint storage',async()=>{
+    const hint={load:()=>null,save:()=>{throw Error('synthetic storage unavailable')},clear:()=>{}}
+    const native=writerPort(hint)
+    controller=createKanataP7NativeSharedReadStore(native,{sourceHintPort:hint})
+    controller.setForeground(true);await controller.unlock()
+    controller.store.bindings.chat.activate(sourceScope)
+    await expect(controller.store.bindings.chat.send(sourceScope.conversationId,{text:'synthetic source',timing:'immediate'})).rejects.toThrow()
+    expect(controller.store.hintBlocked).toBe(true)
+    expect(native.execute.mock.calls.filter(([x])=>x.command.type==='commitSourceSend')).toHaveLength(0)
+  })
+  it('malformed persisted hint cannot acquire write authority, no silent deletion',async()=>{
+    const storage={getItem:vi.fn(()=>JSON.stringify({worldId:'world-1',messageId:'forged',text:'not allowed'})),setItem:vi.fn(),removeItem:vi.fn()}
+    const hint=createSignedNativeSourceHintPort(storage),native=port()
+    controller=createKanataP7NativeSharedReadStore(native,{sourceHintPort:hint})
+    controller.setForeground(true);await controller.unlock()
+    expect(controller.store.hintBlocked).toBe(true)
+    const chat=controller.store.bindings.chat;chat.activate(sourceScope)
+    await expect(chat.send(sourceScope.conversationId,{text:'not allowed',timing:'immediate'})).rejects.toThrow()
+    expect(storage.removeItem).not.toHaveBeenCalled();expect(native.execute).not.toHaveBeenCalled()
+  })
+  it('another renderer recovery hint is never overwritten or cleared',async()=>{
+    const hint=hints(),native=port()
+    const other={...sourceScope,messageId:'00000000-0000-4000-8000-000000000099'}
+    native.execute.mockImplementation(async({command})=>{
+      if(command.type==='prepareSourceSend'){
+        hint.save(other)
+        return ok({...sourceScope,ticket:sourceTicket,messageId:sourceId})
+      }
+      throw Error('must not commit over another hint')
+    })
+    controller=createKanataP7NativeSharedReadStore(native,{sourceHintPort:hint})
+    controller.setForeground(true);await controller.unlock()
+    const chat=controller.store.bindings.chat;chat.activate(sourceScope)
+    await expect(chat.send(sourceScope.conversationId,{text:'synthetic',timing:'immediate'})).rejects.toThrow()
+    expect(hint.load()).toEqual(other);expect(controller.store.hintBlocked).toBe(true)
+    expect(native.execute.mock.calls.map(([x])=>x.command.type)).toEqual(['prepareSourceSend'])
+  })
+
 })

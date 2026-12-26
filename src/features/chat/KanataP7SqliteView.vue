@@ -25,7 +25,7 @@ let conversationSelection = 0
 let writeRuntime = null
 const scopeKey = computed(() => selected.value && selectedConversation.value ? JSON.stringify([selected.value, selectedConversation.value]) : '')
 const canSend = computed(() => Boolean(scopeKey.value && props.store.isDataLoaded && props.isVisible
-  && !summaryBusy.value && typeof props.store.bindings?.chat?.send === 'function'))
+  && !summaryBusy.value && !props.store.pendingSource && !props.store.hintBlocked && typeof props.store.bindings?.chat?.send === 'function'))
 
 const canSummary=computed(()=>Boolean(scopeKey.value&&props.store.isDataLoaded&&props.isVisible
   &&typeof props.store.bindings?.organizeSummary==='function'&&typeof props.store.bindings?.readSummaryMembers==='function'&&typeof props.store.bindings?.readSummaryOutcome==='function'))

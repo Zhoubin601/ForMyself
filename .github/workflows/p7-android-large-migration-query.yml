@@ -4,6 +4,11 @@ on:
     branches: [Kanata]
     paths:
       - 'src/features/chat/storage/sqlite/kanataAppLegacyMigrationDriver.js'
+      - 'src/application/kanataP7NativeSharedReadStore.js'
+      - 'src/features/chat/KanataP7NativeSharedReadView.vue'
+      - 'src/application/kanataP7NativeChatSession.js'
+      - 'android/app/src/main/java/**/KanataP7NativePreparedSourceSave.java'
+      - 'android/app/src/main/java/**/KanataP7OrdinaryNativeReadHost.java'
       - 'android/app/src/main/java/**/KanataP7AppLegacyMigrationDriver.java'
       - 'android/app/src/main/java/**/KanataP7LegacyMigrationStage.java'
       - 'tests/kanataAppLegacyMigration*Framing.test.js'
@@ -21,11 +26,11 @@ permissions:
 jobs:
   signed-large-legacy-query:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 80
     strategy:
       fail-fast: false
       matrix:
-        mode: [query, write]
+        mode: [query, write, prepared-source]
     env:
       P7_LARGE_MIGRATION_MODE: ${{ matrix.mode }}
     steps:
@@ -46,7 +51,8 @@ jobs:
           packages: platform-tools
       - run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
       - run: npm ci
-      - run: node --test tests/kanataSqliteDataMigration.test.js tests/kanataAppLegacyMigrationChunkProtocol.test.js tests/kanataAppLegacyMigrationQueryFraming.test.js tests/kanataAppLegacyMigrationExecuteFraming.test.js
+      - run: node --test tests/kanataSqliteDataMigration.test.js tests/kanataAppLegacyMigrationChunkProtocol.test.js tests/kanataAppLegacyMigrationQueryFraming.test.js tests/kanataAppLegacyMigrationExecuteFraming.test.js tests/kanataP7NativePreparedSourceSend.test.js
+      - run: npx --no-install vitest run tests/KanataP7NativeSharedReadView.spec.js
       - run: npm run build && npx --no-install cap sync android
       - name: Build signed disposable ordinary package and companion
         working-directory: android
