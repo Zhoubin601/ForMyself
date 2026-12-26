@@ -4,6 +4,12 @@ on:
     branches: [Kanata]
     paths:
       - 'src/main.js'
+      - 'src/features/chat/KanataP7NativeSharedReadView.vue'
+      - 'android/app/build.gradle'
+      - 'android/app/src/main/java/**/KanataP7ProductActivePolicy.java'
+      - 'android/app/src/main/java/**/KanataDurableTxControl.java'
+      - 'docs/qa/kanata-continuous/p7/productAndroidTest/**'
+      - 'docs/qa/kanata-continuous/p7/run-product-enrollment-ui.sh'
       - 'src/application/kanataStorageUiBoot.js'
       - 'src/components/StorageAuthorityBlockedView.vue'
       - 'tests/kanataStorageUiBoot.test.js'
@@ -59,3 +65,45 @@ jobs:
         with:
           name: ordinary-authority-blocked-ui
           path: p7-normal-authority-results/
+  app-owned-product-enrollment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+      - run: npm ci
+      - run: npm run build && npx --no-install cap sync android
+      - name: Actual app-owned product debug build, no fixture authority
+        working-directory: android
+        run: bash ./gradlew --no-daemon --max-workers=2 -PkanataProductIntegration=true :app:assembleDebug :app:assembleDebugAndroidTest
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: bash docs/qa/kanata-continuous/p7/run-product-enrollment-ui.sh
+      - name: Retain product runtime evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-owned-product-enrollment-ui
+          path: p7-product-enrollment-results/

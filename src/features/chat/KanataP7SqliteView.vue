@@ -14,6 +14,7 @@ const messages = shallowRef([])
 const recentHasMore=ref(false)
 const cursor = ref(null)
 const busy = ref(false)
+const presetAvailable=ref(false),presetConfirm=ref(false)
 const message = ref('')
 const summaryOpen=ref(false),summaryBusy=ref(false),summaryActors=shallowRef([]),summaryActor=ref(''),summaryCursor=ref(null)
 const summaryResult=shallowRef(null),summaryNotice=ref('')
@@ -101,6 +102,7 @@ function clear() {
   selected.value = ''
   cursor.value = null
   message.value = ''
+  presetAvailable.value=false;presetConfirm.value=false
   busy.value = false
 }
 
@@ -117,11 +119,29 @@ async function readWorlds(more = false) {
     guard()
     worlds.value = more ? [...worlds.value, ...page.entries] : page.entries
     cursor.value = page.cursor
+    if(!worlds.value.length&&page.cursor===null&&typeof bindings.inspectDefaultPreset==='function'){
+      const eligibility=await bindings.inspectDefaultPreset(guard);guard()
+      presetAvailable.value=eligibility.available===true
+    }else{presetAvailable.value=false;presetConfirm.value=false}
   } catch {
     if (current()) message.value = '未能从新库读取世界，请重试。'
   } finally {
     if (current()) busy.value = false
   }
+}
+
+async function initializePreset(){
+  const bindings=props.store.bindings,epoch=generation
+  if(!bindings||!props.store.isDataLoaded||!props.isVisible||busy.value||!presetAvailable.value||!presetConfirm.value
+    ||typeof bindings.initializeDefaultPreset!=='function')return
+  const current=()=>epoch===generation&&props.store.bindings===bindings&&props.isVisible
+  const guard=()=>{if(!current())throw new Error('P7_VIEW_SESSION_CHANGED')}
+  busy.value=true;presetConfirm.value=false
+  try{
+    await bindings.initializeDefaultPreset(guard);guard();presetAvailable.value=false
+  }catch{if(current())message.value='默认世界创建结果未确认，请先核对，不要重复创建。';return}
+  finally{if(current())busy.value=false}
+  if(current())await readWorlds()
 }
 
 async function selectWorld(id) {
@@ -227,6 +247,13 @@ onBeforeUnmount(clear)
       <p v-if="message" role="alert">{{ message }}</p>
       <button v-if="message" type="button" @click="readWorlds()">重试读取世界</button>
       <p v-else-if="!busy && !worlds.length" role="status">新库中暂无世界。</p>
+      <div v-if="presetAvailable && !worlds.length && !busy">
+        <button v-if="!presetConfirm" type="button" data-test="p7-product-preset-request" @click="presetConfirm=true">初始化默认世界</button>
+        <template v-else>
+          <button type="button" data-test="p7-product-preset-confirm" @click="initializePreset">确认创建默认世界</button>
+          <button type="button" @click="presetConfirm=false">取消</button>
+        </template>
+      </div>
       <ul>
         <li v-for="world in worlds" :key="world.id">
           <button type="button" data-test="p7-shared-world" :data-world-id="world.id" :aria-pressed="selected === world.id" @click="selectWorld(world.id)">{{ world.title }}</button>

@@ -30,7 +30,7 @@ const controller=createKanataP7NativeSharedReadStore({
     return result
   },
   revoke:()=>bridge.revoke({}),
-},{sourceWriteCandidate:writeCandidate,...(props.productIntegration?{completeForPrepared:createProductNativeReplyCompletion}:replyCandidate?{completeForPrepared:createSignedNativeReplyFixtureCompletion}:{})})
+},{sourceWriteCandidate:writeCandidate,productPreset:props.productIntegration,...(props.productIntegration?{completeForPrepared:createProductNativeReplyCompletion}:replyCandidate?{completeForPrepared:createSignedNativeReplyFixtureCompletion}:{})})
 const {store}=controller
 const settingsOpen=ref(false)
 const settings=!props.productIntegration&&writeCandidate?createKanataP7NativeActiveSettings({
@@ -47,24 +47,39 @@ function closeSettings(){
   settingsOpen.value=false
 }
 const status=ref('')
-const productReady=ref(false),productProbing=ref(false)
+const productReady=ref(false),productProbing=ref(false),productPhase=ref("BLOCKED"),freshBusy=ref(false)
 let probeEpoch=0
 async function checkProductReady(){
   if(!props.productIntegration||!store.foreground||store.isDataLoaded||productProbing.value)return
   const token=++probeEpoch
-  productReady.value=false;productProbing.value=true
+  productReady.value=false;productPhase.value="BLOCKED";productProbing.value=true
   try{
     await controller.lock()
     if(token!==probeEpoch||!store.foreground)return
     const result=await bridge.probe({})
-    if(token===probeEpoch&&store.foreground)productReady.value=result?.state==='PRODUCT_READY'&&Object.keys(result).length===1
+    if(token===probeEpoch&&store.foreground&&result&&Object.keys(result).length===1){
+      productReady.value=result.state==='PRODUCT_READY'
+      productPhase.value=['PRODUCT_READY','PRODUCT_FRESH_AVAILABLE','PRODUCT_ENROLLMENT_FINALIZE'].includes(result.state)?result.state:'BLOCKED'
+    }
   }catch{if(token===probeEpoch)productReady.value=false}
   finally{if(token===probeEpoch)productProbing.value=false}
 }
+async function enrollProduct(){
+  if(!props.productIntegration||!store.foreground||freshBusy.value||productProbing.value
+    ||!['PRODUCT_FRESH_AVAILABLE','PRODUCT_ENROLLMENT_FINALIZE'].includes(productPhase.value))return
+  const phase=productPhase.value;freshBusy.value=true;status.value='请在 Android 原生窗口确认主密码。'
+  try{
+    await controller.lock()
+    if(!store.foreground)return
+    if(phase==='PRODUCT_FRESH_AVAILABLE')await bridge.enrollFresh({})
+    else await bridge.activateFresh({})
+  }catch{status.value='首次建库状态未确认，请先重新核对。'}
+  finally{freshBusy.value=false;if(store.foreground)void checkProductReady()}
+}
 watch(()=>store.foreground,active=>{
   if(!props.productIntegration)return
-  if(!active){probeEpoch++;productReady.value=false;productProbing.value=false}
-  else void checkProductReady()
+  if(!active){probeEpoch++;productReady.value=false;productPhase.value="BLOCKED";productProbing.value=false}
+  else if(!freshBusy.value)void checkProductReady()
 },{flush:'sync'})
 let stop
 function activityBoundary(event){
@@ -115,8 +130,9 @@ onBeforeUnmount(()=>{
       <button data-test="p7-shared-native-reconcile" type="button" :disabled="!store.isDataLoaded || store.hintBlocked || checking" @click="reconcilePending">核对源消息</button>
     </section>
     <p v-if="status || store.revoked" role="status">{{ store.revoked ? '会话已失效，请重新原生认证，不会回退旧存储。' : status }}</p>
-    <p v-if="productIntegration && !productReady && !store.isDataLoaded" role="status">现有正式 SQLite 状态未确认，不会使用旧存储。</p>
-    <button v-if="productIntegration && !productReady && !store.isDataLoaded" data-test="p7-product-retry" :disabled="!store.foreground || productProbing" type="button" @click="checkProductReady">重新核对数据库</button>
+    <p v-if="productIntegration && !productReady && !store.isDataLoaded" role="status">{{productPhase==='PRODUCT_FRESH_AVAILABLE'?'本地库尚未建立，请创建原生主密码。':productPhase==='PRODUCT_ENROLLMENT_FINALIZE'?'首次建库待确认，请在原生窗口继续。':'现有正式 SQLite 状态未确认，不会使用旧存储。'}}</p>
+    <button v-if="productIntegration && ['PRODUCT_FRESH_AVAILABLE','PRODUCT_ENROLLMENT_FINALIZE'].includes(productPhase)" data-test="p7-product-enroll-fresh" type="button" :disabled="freshBusy || productProbing || !store.foreground" @click="enrollProduct">{{productPhase==='PRODUCT_FRESH_AVAILABLE'?'创建本地 SQLite 库':'继续完成建库'}}</button>
+    <button v-if="productIntegration && !productReady && !store.isDataLoaded" data-test="p7-product-retry" :disabled="!store.foreground || productProbing || freshBusy" type="button" @click="checkProductReady">重新核对数据库</button>
     <button v-if="!settingsOpen && !store.isDataLoaded" data-test="p7-shared-native-unlock" type="button" :disabled="!store.foreground||store.unlocking||(productIntegration&&!productReady)" @click="unlock">原生密码解锁</button>
     <button v-else-if="!settingsOpen" data-test="p7-shared-native-lock" type="button" @click="lock">锁定</button>
     <button v-if="settings && !settingsOpen" data-test="p7-shared-native-settings" type="button" :disabled="!store.foreground || store.unlocking || store.sendInProgress || !!store.pendingSource || store.hintBlocked" @click="openSettings">设置</button>

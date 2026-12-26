@@ -31,9 +31,12 @@ final class KanataP7PersistedAuthProbe {
         private final SharedPreferences preferences;
         private final KanataP7AuthSlotIdentity.Domain domain;
         private final KanataP7AuthSlotIdentity slot;
+        private final ProductAuthDiskPin productDisk;
 
         private VerifiedSlotObservation(SharedPreferences preferences, KanataP7AuthSlotIdentity.Domain domain,
-                byte[] fingerprint) {
+                byte[] fingerprint) {this(preferences,domain,fingerprint,null);}
+        private VerifiedSlotObservation(SharedPreferences preferences,KanataP7AuthSlotIdentity.Domain domain,byte[] fingerprint,ProductAuthDiskPin productDisk){
+            this.productDisk=productDisk;
             this.preferences = preferences;
             this.domain = domain;
             this.slot = new KanataP7AuthSlotIdentity(domain, fingerprint);
@@ -42,7 +45,7 @@ final class KanataP7PersistedAuthProbe {
         boolean stillCurrent() { return stillCurrentIn(domain); }
 
         boolean stillCurrentFor(Context host) {
-            try { return stillCurrentIn(slotDomain(host)); }
+            try { return (productDisk==null||productDisk.current(host))&&stillCurrentIn(slotDomain(host)); }
             catch (Exception refused) { return false; }
         }
 
@@ -101,7 +104,58 @@ final class KanataP7PersistedAuthProbe {
     static VerifiedSlotObservation observeProductIntegration(Context context,char[] password){
         if(!KanataP7NativeChatPlugin.productBuild(context)||Looper.myLooper()==Looper.getMainLooper()
                 ||context.isDeviceProtectedStorage()||!KanataP7PreviousReplayDatabaseVerifier.writersFenced())return null;
-        return observeVerifiedSlotNative(context,password);
+        try{
+            var prefs=context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,Context.MODE_PRIVATE);
+            String value=stableSlot(prefs);
+            if(!verifyValue(value,password))return null;
+            var pin=ProductAuthDiskPin.read(context,value);
+            if(!value.equals(stableSlot(prefs))||!pin.current(context))return null;
+            return new VerifiedSlotObservation(prefs,slotDomain(context),fingerprint(value),pin);
+        }catch(Exception denied){return null;}
+    }
+
+    private record ProductAuthDiskPin(long device,long inode,long size,long modified,long changed){
+        private static java.io.File file(Context context)throws Exception{
+            return new java.io.File(new java.io.File(context.getDataDir().getCanonicalFile(),"shared_prefs"),"CapacitorStorage.xml");
+        }
+        private static void absent(java.io.File f)throws Exception{
+            try{android.system.Os.lstat(f.getPath());throw new java.io.IOException("P7_PRODUCT_AUTH_SIDEFILE");}
+            catch(android.system.ErrnoException e){if(e.errno!=android.system.OsConstants.ENOENT)throw e;}
+        }
+        private static ProductAuthDiskPin capture(Context context)throws Exception{
+            var f=file(context);absent(new java.io.File(f.getPath()+".bak"));absent(new java.io.File(f.getPath()+".new"));
+            var stat=android.system.Os.lstat(f.getPath());
+            if(!android.system.OsConstants.S_ISREG(stat.st_mode)||stat.st_nlink!=1||stat.st_size<=0)throw new java.io.IOException("P7_PRODUCT_AUTH_DISK_REFUSED");
+            return new ProductAuthDiskPin(stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime,stat.st_ctime);
+        }
+        boolean current(Context context){
+            try{return equals(capture(context));}catch(Exception refused){return false;}
+        }
+        static ProductAuthDiskPin read(Context context,String expected)throws Exception{
+            var pin=capture(context);var path=file(context);
+            var fd=android.system.Os.open(path.getPath(),android.system.OsConstants.O_RDONLY|android.system.OsConstants.O_NOFOLLOW|android.system.OsConstants.O_CLOEXEC,0);
+            try(var stream=new java.io.FileInputStream(fd)){
+                var stat=android.system.Os.fstat(fd);
+                if(pin.device!=stat.st_dev||pin.inode!=stat.st_ino||pin.size!=stat.st_size)
+                    throw new java.io.IOException("P7_PRODUCT_AUTH_DISK_REFUSED");
+                var parser=android.util.Xml.newPullParser();parser.setInput(stream,"UTF-8");
+                if(parser.nextTag()!=org.xmlpull.v1.XmlPullParser.START_TAG||!"map".equals(parser.getName()))
+                    throw new java.io.IOException("P7_PRODUCT_AUTH_DISK_REFUSED");
+                boolean found=false;
+                for(int event=parser.next();event!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT;event=parser.next()){
+                    if(event!=org.xmlpull.v1.XmlPullParser.START_TAG||parser.getDepth()!=2)continue;
+                    String key=parser.getAttributeValue(null,"name");
+                    if(java.util.Set.of("my_master_password","my_master_password_verifier_target_v1","my_master_password_rotation_tx_v1").contains(key))
+                        throw new java.io.IOException("P7_PRODUCT_AUTH_TRANSITION");
+                    if(ACTIVE.equals(key)){
+                        if(found||!"string".equals(parser.getName())||!expected.equals(parser.nextText()))throw new java.io.IOException("P7_PRODUCT_AUTH_DISK_REFUSED");
+                        found=true;
+                    }
+                }
+                if(!found||!pin.current(context))throw new java.io.IOException("P7_PRODUCT_AUTH_DISK_REFUSED");
+            }finally{if(fd.valid())android.system.Os.close(fd);}
+            return pin;
+        }
     }
 
     private static VerifiedSlotObservation observeVerifiedSlotNative(Context context, char[] password) {

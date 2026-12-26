@@ -62,3 +62,6 @@
 
 ### App-owned 实际配置模型回复接入（12-26）
 [正式 READY native session 接入现有真实 provider/单聊群聊代码](android-app-owned-configured-reply-20261226.md)：Node83/83、Vue87/87，普通内部 product、签名回归、公开未签名 release 三路实编且原生165/165；实际模型未调用、无 Android runtime 新证据。下一步正式首次建库、迁移、模型设置与恢复改密。
+
+### App-owned 正式首次建库与默认世界（12-26）
+[实际原生首次建库/正常 Auth/真实 genesis 与 preset 入口](android-app-owned-fresh-enrollment-20261226.md)：Node31/31、Vue25/25、native165/165，product debug 和 asset-free product instrumentation 实编。真实 app UI 首次建库+独立冷重开 CI 待验；仍需模型配置、旧库迁移、恢复改密和完整产品验收。

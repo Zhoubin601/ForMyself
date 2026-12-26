@@ -246,7 +246,12 @@ android {
         main.assets.srcDir kanataP7PresetAssets
         main.assets.srcDir kanataP7MigrationCatalogAssets
         main.assets.srcDir kanataAppMigrationDriverAssets
-        androidTest.assets.srcDirs += ["../../tests/fixtures"]
+        if (kanataProductIntegration.get()) {
+            androidTest.java.srcDirs = [new File(kanataRepository, 'docs/qa/kanata-continuous/p7/productAndroidTest')]
+            androidTest.assets.srcDirs = []
+        } else {
+            androidTest.assets.srcDirs += ["../../tests/fixtures"]
+        }
         if (kanataOrdinaryEnrollmentRehearsal.get()) {
             debug.manifest.srcFile new File(kanataRepository, 'docs/qa/kanata-continuous/p7/ordinaryDebug/AndroidManifest.xml')
             androidTest.assets.srcDir kanataP7BootstrapAssets

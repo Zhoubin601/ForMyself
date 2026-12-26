@@ -132,7 +132,9 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                         var root = KanataDurableTxControl.defaultControlRoot(main);
                         var state = KanataDurableTxControl.probe(main, root, null, null);
                         if(productBuild(main)){
-                            status=KanataDurableTxControl.isAppOwnedProductReady(main,state)?"PRODUCT_READY":"BLOCKED";
+                            status=KanataDurableTxControl.isAppOwnedProductReady(main,state)?"PRODUCT_READY":
+                                    KanataDurableTxControl.isProductEnrollmentFinalizable(main,state)?"PRODUCT_ENROLLMENT_FINALIZE":
+                                    KanataP7OrdinaryEnrollmentHost.advisoryFresh(main,assets)?"PRODUCT_FRESH_AVAILABLE":"BLOCKED";
                         }else if (state.blocked && state.headRecord != null) {
                             status = switch (state.reasonCode) {
                                 case "P7_MIGRATED_RESTORE_FINALIZED_VETO", "P7_MIGRATED_ROTATION_FINALIZED_VETO" -> "REHEARSAL_READY";
@@ -184,7 +186,7 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                     ||retiringHost!=null||retiringRotation!=null||retiringVault!=null){call.reject(DENIED);return;}
             final long started=++epoch;pending=call;
             try{
-                Context assets=signedTestAssets(main);
+                Context assets=productBuild(main)?main.getApplicationContext():signedTestAssets(main);
                 var bound=activation?KanataP7OrdinaryEnrollmentHost.startActivation(main,assets):KanataP7OrdinaryEnrollmentHost.start(main,assets);
                 enrollment=bound;
                 bound.result().whenComplete((state,error)->main.runOnUiThread(()->{

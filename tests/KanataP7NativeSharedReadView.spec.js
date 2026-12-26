@@ -244,3 +244,29 @@ describe('shared composer uses existing native provider orchestration',()=>{
     expect(p.native.execute.mock.calls.filter(([x])=>x.command.type==='commitFullReply')).toHaveLength(1)
   })
 })
+
+it('new app-owned empty database seeds only after explicit shared product confirmation',async()=>{
+  const p=writerPort(),native=p.native,original=native.execute.getMockImplementation()
+  let seeded=false
+  native.execute.mockImplementation(async input=>{
+    const {command}=input
+    if(command.type==='listWorlds'&&!seeded)return ok({entries:[]})
+    if(command.type==='inspectDefaultPreset')return ok({available:!seeded})
+    if(command.type==='initializeDefaultPreset'){
+      seeded=true
+      return ok({worldId:'world-00000000000000000000000000000000',digest:'a'.repeat(64)})
+    }
+    return original(input)
+  })
+  controller=createKanataP7NativeSharedReadStore(native,{sourceWriteCandidate:true,productPreset:true})
+  controller.setForeground(true);await controller.unlock()
+  mounted=mount(KanataP7SqliteView,{props:{store:controller.store}})
+  await flushPromises()
+  expect(seeded).toBe(false)
+  await mounted.get('[data-test=p7-product-preset-request]').trigger('click')
+  expect(seeded).toBe(false)
+  await mounted.get('[data-test=p7-product-preset-confirm]').trigger('click');await flushPromises()
+  expect(seeded).toBe(true)
+  expect(mounted.get('[data-world-id=world-1]').exists()).toBe(true)
+  expect(native.execute.mock.calls.filter(([x])=>x.command.type==='initializeDefaultPreset')).toHaveLength(1)
+})

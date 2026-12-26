@@ -2559,12 +2559,141 @@ public final class KanataDurableTxControl {
                     &&installationDigest.equals(other.installationDigest)&&headDigest.equals(other.headDigest);
         }
     }
+    // Native app-owned first installation: the ordinary Auth verifier and
+    // canonical SQLite generation are linked by the real authenticated genesis.
+    // An interrupted pre-HEAD operation remains vetoed; no existing source or
+    // account may be reset automatically.
+    private static final String PRODUCT_AUTH_VERIFIER="my_master_password_verifier_v1";
+    private static String productGenesisAuthDigest(InstallationRegistry install,GenerationRegistration reg,String verifier)throws Exception{
+        return sha256Hex(("ForMyself/P7/ProductGenesis/v1\0"+install.installationId+"\0"+reg.generationId+"\0"
+                +reg.datasetIdentity+"\0"+reg.envelopeSha256Hex+"\0"+verifier).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static boolean productFreshFence(Context context,File root,StableControlLock lock,long se,long we,
+            File sentinel,StructStat marker,java.util.function.BooleanSupplier live)throws Exception{
+        if(!KanataP7NativeChatPlugin.productBuild(context)||!live.getAsBoolean()
+                ||lock.fileLock==null||!lock.fileLock.isValid()||!isP7CredentialControlLockCurrent(root,lock)
+                ||!KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(se)||!KanataDurableWriterCoordinator.isClosedAndDrainedAt(we)
+                ||!inspectLegacyRestoreArtifacts(context).clean)return false;
+        var now=Os.lstat(sentinel.getPath());
+        return OsConstants.S_ISREG(now.st_mode)&&now.st_nlink==1&&now.st_size==0
+                &&marker.st_dev==now.st_dev&&marker.st_ino==now.st_ino;
+    }
+    static boolean isProductEnrollmentFinalizable(Context context,AuthoritativeState observed){
+        try{
+            var reg=productReadyRegistration(context,observed,true);
+            if(reg==null||observed.headRecord.sequence!=0||!"genesis".equals(observed.headRecord.kind)
+                    ||!defaultHmacAlias(context).equals(observed.installation.hmacKeyAlias)
+                    ||!defaultAeadAlias(context).equals(observed.installation.aeadKeyAlias))return false;
+            var marker=new File(context.getNoBackupFilesDir(),KanataP7SettingsStorageRoute.ORDINARY_ENROLLMENT_INTENT);
+            var stat=Os.lstat(marker.getPath());
+            if(!OsConstants.S_ISREG(stat.st_mode)||stat.st_nlink!=1||stat.st_size!=0)return false;
+            var prefs=context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,Context.MODE_PRIVATE);
+            String verifier=KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
+            return KanataP7PersistedAuthProbe.isCanonicalNativeVerifier(verifier)
+                    &&observed.headRecord.inputDigest.equals(productGenesisAuthDigest(observed.installation,reg,verifier));
+        }catch(Exception|LinkageError denied){return false;}
+    }
+    static boolean finalizeProductFreshEnrollment(Context context,char[] password,long se,long we,
+            java.util.function.BooleanSupplier live)throws Exception{
+        File root=defaultControlRoot(context).getCanonicalFile();
+        if(!KanataP7NativeChatPlugin.productBuild(context)||!live.getAsBoolean())return false;
+        try(var lock=acquireExistingControlLock(root)){
+            return finalizeProductFreshLocked(context,root,lock,password,se,we,live);
+        }
+    }
+    private static boolean finalizeProductFreshLocked(Context context,File root,StableControlLock lock,char[] password,
+            long se,long we,java.util.function.BooleanSupplier live)throws Exception{
+        var observed=probeLocked(context,root,AndroidKeyStoreBackend.INSTANCE,FaultInjector.NONE);
+        if(!isProductEnrollmentFinalizable(context,observed))return false;
+        var reg=productReadyRegistration(context,observed,true);
+        File sentinel=new File(context.getNoBackupFilesDir(),KanataP7SettingsStorageRoute.ORDINARY_ENROLLMENT_INTENT);
+        StructStat marker=Os.lstat(sentinel.getPath());
+        if(!productFreshFence(context,root,lock,se,we,sentinel,marker,live))return false;
+        var auth=KanataP7PersistedAuthProbe.observeProductIntegration(context,password);
+        if(auth==null||!auth.stillCurrentFor(context))return false;
+        File db=generationDbFile(root,reg.generationId),env=generationEnvelopeFile(root,reg.generationId);
+        requireProductSidecarFree(db,env);
+        KanataP7FirstGenerationStage.verifySealedMaterial(root,reg);
+        var pinDb=P7CredentialFilePin.capture(db);var pinEnv=P7CredentialFilePin.capture(env);
+        try(var key=KanataP7NativeReadOnlyOpenKey.deriveOutsideLock(password,KanataKeyEnvelope.readHeader(new android.util.AtomicFile(env)));
+                var opened=key.openPinnedReadOnly(db)){
+            if(!opened.isReadOnly()||!ordinaryActiveDatasetVerified(opened,reg.datasetIdentity))return false;
+        }
+        var after=probeLocked(context,root,AndroidKeyStoreBackend.INSTANCE,FaultInjector.NONE);
+        if(!productFreshFence(context,root,lock,se,we,sentinel,marker,live)||!auth.stillCurrentFor(context)
+                ||!isProductEnrollmentFinalizable(context,after)
+                ||!observed.headRecord.recordDigest.equals(after.headRecord.recordDigest)
+                ||!pinDb.equals(P7CredentialFilePin.capture(db))||!pinEnv.equals(P7CredentialFilePin.capture(env)))return false;
+        requireProductSidecarFree(db,env);KanataP7FirstGenerationStage.verifySealedMaterial(root,reg);
+        if(!sentinel.delete())throw new IOException("P7_PRODUCT_ENROLLMENT_INTENT_REMOVE_FAILED");
+        fsyncDirectoryStrict(sentinel.getParentFile());
+        return isAppOwnedProductReady(context,probeLocked(context,root,AndroidKeyStoreBackend.INSTANCE,FaultInjector.NONE))
+                &&auth.stillCurrentFor(context);
+    }
+
+    static boolean publishAppOwnedProductFresh(Context context,StableControlLock lock,long se,long we,
+            KanataP7FirstGenerationStage.Staged candidate,byte[] verifier,char[] password,
+            java.util.function.BooleanSupplier live)throws Exception{
+        if(!KanataP7NativeChatPlugin.productBuild(context)||candidate==null||candidate.registration==null||verifier==null
+                ||!live.getAsBoolean()||!observeOrdinaryFreshInputsLocked(context,lock,se,we))return false;
+        String verifierText=new String(verifier,StandardCharsets.US_ASCII);
+        if(!KanataP7PersistedAuthProbe.isCanonicalNativeVerifier(verifierText)
+                ||!KanataP7PersistedAuthProbe.verifyValue(verifierText,password))return false;
+        var reg=candidate.registration;File staged=candidate.root.getCanonicalFile(),root=defaultControlRoot(context).getCanonicalFile();
+        if(!staged.getParentFile().equals(context.getCacheDir().getCanonicalFile())
+                ||!staged.getName().matches("p7-product-fresh-stage-[0-9]+"))return false;
+        KanataP7FirstGenerationStage.verifySealedMaterial(staged,reg);
+        var prefs=context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,Context.MODE_PRIVATE);
+        var baseline=new java.util.HashMap<String,Object>(prefs.getAll());
+        if(baseline.containsKey(PRODUCT_AUTH_VERIFIER)||KanataP7PersistedAuthProbe.stableSlotFromSnapshot(baseline)!=null)return false;
+        createOrdinaryEnrollmentIntentLocked(context,lock,se,we);
+        File sentinel=new File(context.getNoBackupFilesDir(),KanataP7SettingsStorageRoute.ORDINARY_ENROLLMENT_INTENT);
+        StructStat marker=Os.lstat(sentinel.getPath());
+        var expected=new java.util.HashMap<String,Object>(baseline);expected.put(PRODUCT_AUTH_VERIFIER,verifierText);
+        boolean[] authCommitted={false};
+        LockedWork<Void> requires=()->{
+            if(!productFreshFence(context,root,lock,se,we,sentinel,marker,live)
+                    ||!(authCommitted[0]?expected:baseline).equals(prefs.getAll()))throw new IOException("P7_PRODUCT_FRESH_FENCE_CHANGED");
+            return null;
+        };
+        FaultInjector fence=new FaultInjector(){
+            @Override public void beforeRename(String label)throws IOException{
+                try{requires.run();}catch(Exception refused){throw new IOException("P7_PRODUCT_FRESH_FENCE_CHANGED",refused);}
+            }
+        };
+        var keys=AndroidKeyStoreBackend.INSTANCE;
+        var state=initializeControlRootWithMaterial(context,root,defaultHmacAlias(context),defaultAeadAlias(context),
+                reg.generationId,reg,keys,fence,()->{
+            requires.run();
+            var pending=probeLocked(context,root,keys,FaultInjector.NONE);
+            if(!pending.blocked||!"TX_CONTROL_HEAD_MISSING".equals(pending.reasonCode)||pending.installation==null)
+                throw new IOException("P7_PRODUCT_FRESH_PRE_HEAD_REFUSED");
+            File destination=generationDir(root,reg.generationId);
+            if(lstatMode(destination)!=0)throw new IOException("P7_PRODUCT_FRESH_TARGET_EXISTS");
+            java.nio.file.Files.createDirectory(destination.toPath());
+            java.nio.file.Files.copy(generationDbFile(staged,reg.generationId).toPath(),generationDbFile(root,reg.generationId).toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            java.nio.file.Files.copy(generationEnvelopeFile(staged,reg.generationId).toPath(),generationEnvelopeFile(root,reg.generationId).toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            sealGenerationDirectory(root,reg,fence);
+            KanataP7FirstGenerationStage.verifySealedMaterial(root,reg);
+            requires.run();
+            if(!prefs.edit().putString(PRODUCT_AUTH_VERIFIER,verifierText).commit())throw new IOException("P7_PRODUCT_AUTH_COMMIT_FAILED");
+            authCommitted[0]=true;requires.run();
+            return productGenesisAuthDigest(pending.installation,reg,verifierText);
+        });
+        if(!isProductEnrollmentFinalizable(context,state))return false;
+        return finalizeProductFreshLocked(context,root,lock,password,se,we,live);
+    }
+
     private static GenerationRegistration productReadyRegistration(Context context,AuthoritativeState state){
+        return productReadyRegistration(context,state,false);
+    }
+    private static GenerationRegistration productReadyRegistration(Context context,AuthoritativeState state,boolean allowEnrollmentIntent){
         if(!KanataP7NativeChatPlugin.productBuild(context)||state==null||state.installation==null
                 ||!context.getPackageName().equals(state.installation.packageName)||state.headRecord==null
                 ||!KanataP7ProductActivePolicy.ready(state.initialized,state.blocked,state.recoveryAction,state.reasonCode,state.headRecord.state))return null;
         try{
-            if(KanataP7SettingsStorageRoute.hasUnfinishedEnrollment(context.getNoBackupFilesDir()))return null;
+            if(!allowEnrollmentIntent&&KanataP7SettingsStorageRoute.hasUnfinishedEnrollment(context.getNoBackupFilesDir()))return null;
         }catch(Exception refused){return null;}
         var head=state.headRecord;
         if(head.activeGenerationId==null||head.activeGenerationId.isEmpty())return null;
@@ -2665,10 +2794,30 @@ public final class KanataDurableTxControl {
         static boolean supported(KanataP7NativeChatCommand.Request request){
             return request!=null&&(KanataP7NativeChatCommand.isPreparedSourceSend(request)||Set.of(
                     KanataP7NativeChatCommand.Kind.LIST_WORLDS,KanataP7NativeChatCommand.Kind.LIST_CONVERSATIONS,
-                    KanataP7NativeChatCommand.Kind.READ_CONVERSATION,KanataP7NativeChatCommand.Kind.INSPECT_CONVERSATION_KIND).contains(request.kind()));
+                    KanataP7NativeChatCommand.Kind.READ_CONVERSATION,KanataP7NativeChatCommand.Kind.INSPECT_CONVERSATION_KIND,
+                    KanataP7NativeChatCommand.Kind.INSPECT_DEFAULT_PRESET,KanataP7NativeChatCommand.Kind.INITIALIZE_DEFAULT_PRESET).contains(request.kind()));
+        }
+        private boolean productFreshPresetEligible()throws Exception{
+            var prefs=context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,Context.MODE_PRIVATE);
+            String verifier=KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
+            return pin.head.sequence==0&&"genesis".equals(pin.head.kind)&&KanataP7PersistedAuthProbe.isCanonicalNativeVerifier(verifier)
+                    &&pin.registration.datasetIdentity.matches("p7-[0-9a-f-]{36}")
+                    &&pin.head.inputDigest.equals(productGenesisAuthDigest(pin.install,pin.registration,verifier));
         }
         Object readCommand(KanataP7NativeChatCommand.Request request)throws Exception{
             if(!supported(request)||KanataP7NativeChatCommand.isPreparedSourceSend(request))throw refused();
+            if(request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_DEFAULT_PRESET)return backup((db,guard)->{
+                boolean eligible=productFreshPresetEligible()&&KanataP7DefaultPresetRehearsal.available(context,context,db,pin.registration.datasetIdentity,guard);
+                return java.util.Map.of("state","OK","data",java.util.Map.of("available",eligible));
+            });
+            if(request.kind()==KanataP7NativeChatCommand.Kind.INITIALIZE_DEFAULT_PRESET){
+                if(privatePlan!=null||!productFreshPresetEligible())throw refused();
+                return operate(null,(db,catalog,guard)->{
+                    if(!productFreshPresetEligible())throw refused();
+                    var receipt=KanataP7DefaultPresetRehearsal.seed(context,context,db,pin.registration.datasetIdentity,guard);
+                    return java.util.Map.of("state","OK","data",java.util.Map.of("worldId",receipt.worldId(),"digest",receipt.digest()));
+                },()->true);
+            }
             return backup((db,guard)->{
                 var catalog=productCatalog();guard.check();
                 return KanataP7NativeConversationQuery.readAuthenticated(db,catalog,request,context,guard);

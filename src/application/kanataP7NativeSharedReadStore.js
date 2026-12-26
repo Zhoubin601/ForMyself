@@ -16,7 +16,7 @@ const sameHint=(a,b)=>validHint(a)&&validHint(b)&&a.worldId===b.worldId&&a.conve
  * the actual password prompt and scope receipt; no old Auth, SQL key, write
  * authority or provider is available here. It does not register any plugin.
  */
-export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandidate=false,completeForPrepared=null}={}){
+export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandidate=false,completeForPrepared=null,productPreset=false}={}){
   if(typeof transport?.adopt!=='function'||typeof transport.execute!=='function'||typeof transport.revoke!=='function')throw denied()
   const store=shallowReactive({isDataLoaded:false,bindings:null,foreground:false,unlocking:false,revoked:false,
     pendingSource:null,hintBlocked:false,sendInProgress:false,sourceWriteCandidate:sourceWriteCandidate===true})
@@ -95,6 +95,10 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
         const page=await request({type:'readConversation',worldId:scope.worldId,conversationId:scope.conversationId},guard)
         return {messages:page.messages.map(row=>({id:row.id,role:row.role,content:row.text,...(row.truncated&&{truncated:true})})),hasMore:page.hasMore===true}
       },
+    }
+    if(productPreset===true){
+      base.inspectDefaultPreset=guard=>request({type:'inspectDefaultPreset'},guard)
+      base.initializeDefaultPreset=guard=>request({type:'initializeDefaultPreset'},guard)
     }
     if(sourceWriteCandidate===true){
       let active=null,operation=null

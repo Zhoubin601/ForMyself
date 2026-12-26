@@ -83,6 +83,17 @@ final class KanataP7FirstGenerationStage {
         return staged;
     }
 
+    static Staged buildProductFresh(Context context,KanataDurableTxControl.StableControlLock lock,
+            long sqliteEpoch,long writerEpoch,JSONObject header,byte[] kek)throws Exception{
+        require(KanataP7NativeChatPlugin.productBuild(context)
+                &&KanataDurableTxControl.observeOrdinaryFreshInputsLocked(context,lock,sqliteEpoch,writerEpoch),
+                "P7_PRODUCT_FRESH_PREFLIGHT_REFUSED");
+        var staged=buildUnpublished(context,context,context.getCacheDir(),"p7-product-fresh-stage-",header,kek,true);
+        require(KanataDurableTxControl.observeOrdinaryFreshInputsLocked(context,lock,sqliteEpoch,writerEpoch),
+                "P7_PRODUCT_FRESH_FENCE_CHANGED");
+        return staged;
+    }
+
     static void requireOrdinaryRehearsalIdentity(Context context, Context testAssets) throws Exception {
         require(context != null && testAssets != null && BuildConfig.DEBUG
                 && !BuildConfig.KANATA_P7_SYNTHETIC && !BuildConfig.KANATA_M2_SYNTHETIC

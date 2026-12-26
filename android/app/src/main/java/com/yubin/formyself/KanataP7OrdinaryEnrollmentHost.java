@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class KanataP7OrdinaryEnrollmentHost implements AutoCloseable,Application.ActivityLifecycleCallbacks {
     private final MainActivity activity;
     private final Context context,companion;
+    private final boolean product;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final AtomicBoolean live=new AtomicBoolean(true);
     private final CompletableFuture<String> outcome=new CompletableFuture<>();
@@ -32,7 +33,8 @@ final class KanataP7OrdinaryEnrollmentHost implements AutoCloseable,Application.
     private boolean submitted;
 
     private KanataP7OrdinaryEnrollmentHost(MainActivity host,Context companion)throws Exception{
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host,companion);
+        product=KanataP7NativeChatPlugin.productBuild(host)&&companion==host.getApplicationContext();
+        if(!product)KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host,companion);
         activity=host;context=host.getApplicationContext();this.companion=companion;
         need(foreground());
         activity.getApplication().registerActivityLifecycleCallbacks(this);
@@ -44,7 +46,8 @@ final class KanataP7OrdinaryEnrollmentHost implements AutoCloseable,Application.
     }
     static boolean advisoryFresh(Context context,Context companion){
         try{
-            KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,companion);
+            if(!(KanataP7NativeChatPlugin.productBuild(context)&&companion==context.getApplicationContext()))
+                KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,companion);
             var root=KanataDurableTxControl.defaultControlRoot(context).toPath();
             if(Files.exists(root,LinkOption.NOFOLLOW_LINKS)){
                 if(!Files.isDirectory(root,LinkOption.NOFOLLOW_LINKS))return false;
@@ -68,7 +71,7 @@ final class KanataP7OrdinaryEnrollmentHost implements AutoCloseable,Application.
     }
     private void activationPrompt(){
         need(foreground());
-        dialog=KanataNativePasswordDialog.show(activity,"验证主密码，启用空 SQLite 库（验收）",borrowed->{
+        dialog=KanataNativePasswordDialog.show(activity,product?"验证主密码，继续完成首次建库":"验证主密码，启用空 SQLite 库（验收）",borrowed->{
             if(!foreground()||borrowed.length<4||borrowed.length>1024){finish("CANCELLED");return;}
             char[] owned=borrowed.clone();submitted=true;
             try{worker.execute(()->activateEmpty(owned));}catch(RuntimeException denied){
@@ -80,6 +83,15 @@ final class KanataP7OrdinaryEnrollmentHost implements AutoCloseable,Application.
         String status="BLOCKED";
         try{
             need(live.get());
+            if(product){
+                var before=KanataDurableTxControl.probe(context,KanataDurableTxControl.defaultControlRoot(context),null,null);
+                need(KanataDurableTxControl.isProductEnrollmentFinalizable(context,before));
+                KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+                KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+                KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+                need(KanataDurableTxControl.finalizeProductFreshEnrollment(context,password,se,we,live::get));
+                status="ACTIVE";return;
+            }
             var root=KanataDurableTxControl.defaultControlRoot(context);
             var initial=KanataDurableTxControl.probe(context,root,null,null);
             need(initial.blocked&&initial.headRecord!=null&&java.util.Set.of("P7_ORDINARY_REHEARSAL_VETO","P7_ORDINARY_WRITER_PREPARED_VETO").contains(initial.reasonCode));
@@ -140,11 +152,17 @@ final class KanataP7OrdinaryEnrollmentHost implements AutoCloseable,Application.
                 kek=KanataP7NativeCredentialKdf.derive(password,header.getString("salt"));
                 verifier=KanataP7PersistedAuthProbe.buildNativeCandidateVerifier(password).getBytes(StandardCharsets.US_ASCII);
                 need(live.get());
-                var stage=KanataP7FirstGenerationStage.buildOrdinaryRehearsal(context,companion,lock,se,we,header,kek);
-                need(live.get());
-                var sealed=KanataDurableTxControl.publishOrdinaryEnrollmentRehearsal(context,companion,lock,se,we,stage,verifier,false,live::get);
-                need(live.get()&&sealed.blocked&&"P7_ORDINARY_REHEARSAL_VETO".equals(sealed.reasonCode)&&sealed.headRecord!=null);
-                status="SEALED";
+                if(product){
+                    var stage=KanataP7FirstGenerationStage.buildProductFresh(context,lock,se,we,header,kek);
+                    need(live.get()&&KanataDurableTxControl.publishAppOwnedProductFresh(context,lock,se,we,stage,verifier,password,live::get));
+                    status="ACTIVE";
+                }else{
+                    var stage=KanataP7FirstGenerationStage.buildOrdinaryRehearsal(context,companion,lock,se,we,header,kek);
+                    need(live.get());
+                    var sealed=KanataDurableTxControl.publishOrdinaryEnrollmentRehearsal(context,companion,lock,se,we,stage,verifier,false,live::get);
+                    need(live.get()&&sealed.blocked&&"P7_ORDINARY_REHEARSAL_VETO".equals(sealed.reasonCode)&&sealed.headRecord!=null);
+                    status="SEALED";
+                }
             }
         }catch(Exception|LinkageError refused){/* Keep any durable ambiguity vetoed and never retry. */}
         finally{
