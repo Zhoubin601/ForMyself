@@ -5,7 +5,7 @@ set -euo pipefail
 # within their own dedicated disposable emulator. Default remains all cases.
 suite="${1:-all}"
 [[ "$#" -le 1 ]]
-case "$suite" in all|fresh|fresh-rollback|fresh-initial|fresh-initial-rollback|legacy|directory-create|preset-seed|social-scene|social-scene-stale|summary-actual|summary-actual-stale|memory-actual|memory-actual-stale) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
+case "$suite" in all|fresh|fresh-rollback|fresh-initial|fresh-initial-rollback|legacy|directory-create|preset-seed|social-scene|social-scene-stale|summary-actual|summary-actual-stale|memory-actual|memory-actual-stale|due-foreground) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
 
 results="$PWD/p7-ordinary-fence-results"
 mkdir -p "$results"
@@ -488,7 +488,7 @@ case "$suite" in
     fresh) fresh_scenarios=(normal pre-head-interrupt) ;;
     fresh-rollback|fresh-initial-rollback) fresh_scenarios=(pre-head-rollback) ;;
     fresh-initial|directory-create) fresh_scenarios=(pre-head-interrupt) ;;
-    preset-seed|social-scene|social-scene-stale|summary-actual|summary-actual-stale|memory-actual|memory-actual-stale) fresh_scenarios=(pre-head-preset) ;;
+    preset-seed|social-scene|social-scene-stale|summary-actual|summary-actual-stale|memory-actual|memory-actual-stale|due-foreground) fresh_scenarios=(pre-head-preset) ;;
     all) fresh_scenarios=(normal pre-head-interrupt pre-head-rollback pre-head-preset) ;;
 esac
 for scenario in "${fresh_scenarios[@]}"; do
@@ -633,6 +633,53 @@ for scenario in "${fresh_scenarios[@]}"; do
                     memory_task="$next_memory_task" memory_memory="$next_memory_memory" memory_changed="$next_memory_changed"
                 done
                 if [[ "$memory_stale" == true ]]; then echo "P7_SIGNED_ACTUAL_MEMORY_SOURCE_REVISED_COLD_VERIFIED"; else echo "P7_SIGNED_ACTUAL_MEMORY_STAGES_COLD_VERIFIED"; fi
+                exit 0
+            fi
+
+            if [[ "$suite" == due-foreground ]]; then
+                due_pid="$preset_cold_pid" due_db="$seed_db" due_at="" due_digest=""
+                due_other_world="" due_first_conversation="" due_other_conversation="" due_first_source="" due_other_source="" due_first_reply="" due_other_reply=""
+                for due_phase in seed resume read; do
+                    adb shell am force-stop "$app.test"
+                    adb shell am force-stop "$app"
+                    log="$results/preset-offscreen-due-$due_phase.txt"
+                    due_args=()
+                    if [[ "$due_phase" != seed ]]; then
+                        due_args=(-e p7DueAt "$due_at" -e p7DueDigest "$due_digest" -e p7DueOtherWorld "$due_other_world"
+                          -e p7DueFirstConversation "$due_first_conversation" -e p7DueOtherConversation "$due_other_conversation"
+                          -e p7DueFirstSource "$due_first_source" -e p7DueOtherSource "$due_other_source"
+                          -e p7DueFirstReply "$due_first_reply" -e p7DueOtherReply "$due_other_reply")
+                    fi
+                    klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryPresetOffscreenDeferredDueAndCold "$log" -e p7PriorFixturePid "$due_pid" -e p7PresetSeedWorld "$seed_world" -e p7DueDb "$due_db" -e p7DuePhase "$due_phase" "${due_args[@]}"
+                    next_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDuePid=\([0-9]*\)$/\1/p' "$log")"
+                    next_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDueDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                    next_at="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDueAt=\([0-9]*\)$/\1/p' "$log")"
+                    next_digest="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDueDigest=\([0-9a-f]*\)$/\1/p' "$log")"
+                    next_other_world="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDueOtherWorld=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_first_conversation="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDueFirstConversation=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_other_conversation="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDueOtherConversation=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_first_source="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDueFirstSource=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_other_source="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDueOtherSource=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_first_reply="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDueFirstReply=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_other_reply="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryDueOtherReply=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    [[ "$next_pid" =~ ^[1-9][0-9]*$ && "$next_pid" != "$due_pid" && "$next_db" =~ ^[0-9a-f]{64}$ && "$next_digest" =~ ^[0-9a-f]{64}$ && "$next_at" =~ ^[1-9][0-9]*$ ]]
+                    [[ -n "$next_other_world" && "$next_other_world" != "$seed_world" && -n "$next_first_conversation" && -n "$next_other_conversation" && "$next_first_conversation" != "$next_other_conversation" && -n "$next_first_source" && -n "$next_other_source" && "$next_first_source" != "$next_other_source" ]]
+                    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryDuePhase=$due_phase" "$log"
+                    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryDueVerified=true" "$log"
+                    if [[ "$due_phase" == seed ]]; then
+                        [[ "$next_first_reply" == none && "$next_other_reply" == none && "$next_db" != "$due_db" ]]
+                    else
+                        [[ "$next_other_world" == "$due_other_world" && "$next_first_conversation" == "$due_first_conversation" && "$next_other_conversation" == "$due_other_conversation" && "$next_first_source" == "$due_first_source" && "$next_other_source" == "$due_other_source" && "$next_at" == "$due_at" ]]
+                        [[ -n "$next_first_reply" && -n "$next_other_reply" && "$next_first_reply" != none && "$next_other_reply" != none && "$next_first_reply" != "$next_other_reply" ]]
+                        if [[ "$due_phase" == read ]]; then
+                            [[ "$next_db" == "$due_db" && "$next_digest" == "$due_digest" && "$next_first_reply" == "$due_first_reply" && "$next_other_reply" == "$due_other_reply" ]]
+                        else [[ "$next_db" != "$due_db" ]]; fi
+                    fi
+                    due_pid="$next_pid" due_db="$next_db" due_at="$next_at" due_digest="$next_digest"
+                    due_other_world="$next_other_world" due_first_conversation="$next_first_conversation" due_other_conversation="$next_other_conversation"
+                    due_first_source="$next_first_source" due_other_source="$next_other_source" due_first_reply="$next_first_reply" due_other_reply="$next_other_reply"
+                done
+                echo "P7_SIGNED_OFFSCREEN_DUE_TWO_WORLD_COLD_VERIFIED"
                 exit 0
             fi
 

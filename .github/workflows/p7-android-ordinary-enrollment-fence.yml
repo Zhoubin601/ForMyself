@@ -57,6 +57,8 @@ on:
       - 'src/application/kanataP7SqliteMemoryPlan.js'
       - 'src/application/kanataP7NativeMemoryStage*.js'
       - 'android/app/src/main/java/**/KanataP7NativeActualMemoryStage.java'
+      - 'android/app/src/main/java/**/KanataP7NativeDueScopeRead.java'
+      - 'src/application/kanataP7NativeDueConsumer.js'
       - 'src/application/kanataP7NativeCandidateEvent*.js'
       - 'android/app/src/main/java/**/KanataP7NativeCandidateEvent.java'
       - 'android/app/src/main/java/**/KanataP7NativeCandidateReview.java'
@@ -114,7 +116,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [fresh, fresh-rollback, fresh-initial, fresh-initial-rollback, legacy, directory-create, preset-seed, social-scene, social-scene-stale, summary-actual, summary-actual-stale, memory-actual, memory-actual-stale]
+        suite: [fresh, fresh-rollback, fresh-initial, fresh-initial-rollback, legacy, directory-create, preset-seed, social-scene, social-scene-stale, summary-actual, summary-actual-stale, memory-actual, memory-actual-stale, due-foreground]
     steps:
       - uses: actions/checkout@v4
         with:

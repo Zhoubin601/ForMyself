@@ -274,3 +274,33 @@ test('deferred group native claim is consumed once; exact role prefix persists, 
     assert.equal(log.filter(x=>x==='provider-1').length,mode==='due'||mode==='immediate'||mode==='second-lost-commit'?1:0)
   }
 })
+
+test('signed foreground due consumer skips current selected scope and executes bounded offscreen native reply exactly once',async()=>{
+  const {createKanataP7NativeDueConsumer}=await import('../src/application/kanataP7NativeDueConsumer.js')
+  const f=fixture(),original=f.options.execute,selected={worldId:'a',conversationId:'selected'},scans=[],uncertain=[],verified=[]
+  let completed=false
+  const execute=async(module,command)=>{
+    if(command.type==='listDueDeferredScopes'){
+      scans.push(command)
+      return scans.length===1?{entries:[selected,bound],cursor:bound}:{entries:[]}
+    }
+    assert.equal(command.worldId,bound.worldId);assert.equal(command.conversationId,bound.conversationId)
+    if(command.type==='inspectDeferredReply')return {...bound,status:completed?'succeeded':'pending',sourceId:'s',checkAt:100}
+    if(command.type==='inspectConversationKind')return {...bound,kind:'private'}
+    if(command.type==='prepareDeferredFullReply')return original(module,{...command,type:'prepareFullReply'})
+    const result=await original(module,command)
+    if(command.type==='commitFullReply')completed=true
+    return result
+  }
+  const consumer=createKanataP7NativeDueConsumer({execute,complete:f.options.complete,selected:scope=>scope.worldId===selected.worldId})
+  const controller=new AbortController()
+  const owner={current:()=>true,signal:controller.signal,beforeCommit:s=>uncertain.push(s),onVerified:s=>verified.push(s)}
+  assert.deepEqual(await consumer.run(owner),{succeeded:1,failed:0})
+  assert.deepEqual(await consumer.run(owner),{succeeded:0,failed:0})
+  assert.equal(f.requests,1);assert.equal(scans.length,2)
+  assert.deepEqual(scans[1],{type:'listDueDeferredScopes',cursorWorldId:bound.worldId,cursorConversationId:bound.conversationId})
+  assert.deepEqual(uncertain,[bound]);assert.deepEqual(verified,[bound]);assert.equal(f.log.filter(x=>x==='commit').length,1)
+  controller.abort()
+  await assert.rejects(consumer.run(owner),/OWNER_CHANGED/)
+  assert.equal(f.requests,1)
+})

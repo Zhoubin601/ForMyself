@@ -901,3 +901,24 @@ test('candidate confirmation uses native ticket; ignores no forged rules and che
   result={worldId,eventId,revision:1,status:'confirmed',currentRevision:2,currentStatus:'committed'};assert.deepEqual(await adapter.execute('chat',outcome),result)
   result={...result,currentRevision:3};await assert.rejects(adapter.execute('chat',outcome),/UNAVAILABLE/)
 })
+
+test('native due page validates two-key cursor, bounded strict ordering and refuses renderer time or task authority',async()=>{
+  const first={worldId:'a',conversationId:'x'},second={worldId:'b',conversationId:'y'},seen=[]
+  let response={entries:[first,second],cursor:second}
+  const native=createKanataP7NativeChatSession({adopt:async()=>live(),execute:async({command})=>{seen.push(command);return ok(response)}})
+  native.resume();await native.adopt('chat')
+  assert.deepEqual(await native.execute('chat',{type:'listDueDeferredScopes'}),response)
+  for(const bad of [{type:'listDueDeferredScopes',now:1},{type:'listDueDeferredScopes',cursorWorldId:'a'},
+    {type:'listDueDeferredScopes',cursorWorldId:'a',cursorConversationId:'bad id'},{type:'listDueDeferredScopes',taskId:'forged'}])
+    await assert.rejects(native.execute('chat',bad),/UNAVAILABLE/)
+  assert.equal(seen.length,1)
+  response={entries:[]}
+  assert.deepEqual(await native.execute('chat',{type:'listDueDeferredScopes',cursorWorldId:'b',cursorConversationId:'y'}),{entries:[]})
+  for(const bad of [{entries:[second,first]},{entries:[first,first]},{entries:[first],cursor:first},
+    {entries:[first,second],cursor:first},{entries:[first,second,{worldId:'z',conversationId:'z'}]},
+    {entries:[{...first,owner:'forged'}]}]){
+    response=bad
+    await assert.rejects(native.execute('chat',{type:'listDueDeferredScopes'}),/UNAVAILABLE/)
+    await native.adopt('chat')
+  }
+})

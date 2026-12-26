@@ -1050,3 +1050,13 @@ for(const mode of ['enabled','disabled','invalid-summary','both','memory-invalid
     }finally{await runtime.dispose()}
   })
 }
+
+test('signed native due scopes SQL pins exact shared bounded owner query',async()=>{
+  const {deferredReplyQueries}=await import('../src/features/chat/storage/sqlite/kanataDeferredReplySql.js')
+  const java=readFileSync(new URL('../android/app/src/main/java/com/yubin/formyself/KanataP7NativeDueScopeRead.java',import.meta.url),'utf8')
+  const digest=createHash('sha256').update(deferredReplyQueries.dueScopes).digest('hex')
+  assert(java.includes('DUE_SCOPE_CATALOG="'+digest+'"'))
+  assert.match(deferredReplyQueries.dueScopes,/JOIN dataset_metadata/)
+  assert.match(deferredReplyQueries.dueScopes,/GROUP BY t.world_id,t.conversation_id ORDER BY t.world_id,t.conversation_id LIMIT 3$/)
+  assert(!deferredReplyQueries.dueScopes.includes('content'))
+})

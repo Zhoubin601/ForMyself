@@ -897,6 +897,12 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
         }
         if(fullReply!=null||replyTicket!=null||pendingProvider!=null)throw new IllegalStateException("P7_DEFERRED_REPLY_REFUSED");
         JSONObject catalog=deferredCatalog();
+        if(request.kind()==KanataP7NativeChatCommand.Kind.LIST_DUE_DEFERRED_SCOPES){
+            if(groupSelected!=null||replyPlan!=null)throw new IllegalStateException("P7_NATIVE_DUE_SCOPE_REFUSED");
+            var page=(KanataP7NativeDueScopeRead.Page)session.backup((db,guard)->KanataP7NativeDueScopeRead.list(db,catalog,guard,request));
+            if(page==null||!current.getAsBoolean())throw new IllegalStateException("P7_NATIVE_DUE_SCOPE_REFUSED");
+            return Map.of("state","OK","data",page.wire());
+        }
         if(request.kind()==KanataP7NativeChatCommand.Kind.SEND_DEFERRED_MESSAGE){
             var write=new KanataP7NativeDeferredReply.SourceWrite(world,conversation,request.text(),request.expectedRevision(),current);
             session.executeScopedWriteRehearsal(testAssets,write);

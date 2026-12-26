@@ -1154,3 +1154,40 @@ describe('signed native foreground deferred reply',()=>{
   })
 
 })
+
+it('explicit signed foreground due check runs offscreen native deferred reply without changing selected chat and stops on lock',async()=>{
+  const off={worldId:'w2',conversationId:'c2'},offSource='off-source',offReply='off-reply'
+  let committed=false,checks=0
+  const ok=data=>({state:'OK',data})
+  mocked.chat.execute.mockImplementation(async({command})=>{
+    const actual={worldId:command.worldId,conversationId:command.conversationId}
+    switch(command.type){
+      case 'listWorlds':return ok({entries:[{id:'w',title:'world'}]})
+      case 'listConversations':return ok({worldId:'w',entries:[{id:'c',title:'chat'}]})
+      case 'inspectConversationKind':return ok({...actual,kind:'private'})
+      case 'listDueDeferredScopes':
+        checks++;return ok({entries:committed?[]:[scope,off]})
+      case 'inspectDeferredReply':return ok(command.worldId==='w2'?{...off,status:committed?'succeeded':'pending',sourceId:offSource,checkAt:committed?0:100}:{...scope,status:'none',sourceId:'',checkAt:0})
+      case 'readConversation':return ok(command.worldId==='w2'?{...off,messages:[{id:offReply,role:'assistant',text:'完整上下文离线模型回复'},{id:offSource,role:'user',text:'offscreen original'}]}:{...scope,messages})
+      case 'prepareDeferredFullReply':expect(actual).toEqual(off);return ok({...off,sourceId:offSource,ticket,messages:[{role:'system',content:'synthetic'},{role:'user',content:'offscreen original'}]})
+      case 'recordFullReplyAttempt':{const attempt=JSON.parse(command.attemptJson);return ok({...off,attemptId:attempt.id,status:attempt.status})}
+      case 'verifyFullReplyDispatch':return ok({...off,attemptId:command.attemptId,status:'ready'})
+      case 'commitFullReply':expect(actual).toEqual(off);committed=true;return ok({...off,sourceId:offSource,messageId:offReply})
+      default:throw Error('unexpected '+command.type)
+    }
+  })
+  const view=mount(NativeView)
+  try{
+    await openConversation(view)
+    expect(checks).toBe(0)
+    await view.get(button('due-foreground')).trigger('click')
+    await flushPromises()
+    expect(committed).toBe(true)
+    expect(view.get(button('messages')).text()).toContain('source only')
+    expect(view.get(button('messages')).text()).not.toContain('offscreen original')
+    expect(calls('commitFullReply')).toHaveLength(1)
+    await view.get(button('chat-lock')).trigger('click');await flushPromises()
+    expect(view.find(button('due-foreground')).exists()).toBe(false)
+    expect(calls('commitFullReply')).toHaveLength(1)
+  }finally{view.unmount()}
+})

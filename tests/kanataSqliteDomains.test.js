@@ -3519,7 +3519,7 @@ test('actual SQLite L3 automatic memory respects disabled policy and upper fresh
   await insert('l3-upper-099','第100条普通原文',state.now-901)
   const plan=await previewKanataP7SqliteMemory(base);assert.equal(plan.sourceRefs.length,32)
   assert.equal(plan.sourceRefs[0].messageId,'l3-upper-068')
-  policy=await domains.memories.savePolicy(scope.worldId,policy.revision,{strategy:'standard',enabled:false,
+  await domains.memories.savePolicy(scope.worldId,policy.revision,{strategy:'standard',enabled:false,
      recentMessages:12,summarizeAfter:24,extractAfter:100,contextBudget:24000},'l3-upper-disabled')
   state.queries=[];assert.equal(await previewKanataP7SqliteMemory({...base,options:{automatic:true,force:true}}),null)
   assert.equal(state.queries.filter(q=>q===sqliteSummaryQueries.BODY).length,0)
