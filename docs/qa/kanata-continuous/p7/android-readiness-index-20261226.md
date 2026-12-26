@@ -117,3 +117,6 @@
 
 ### App-owned 便携备份恢复（12-26）
 [实际原生文件/流式 codec/恢复事务接线](android-app-owned-portable-backup-restore-20261226.md)：原生166、Vue57、Node25、typecheck、双 APK 构建通过；0x0001 发行参数维持拒绝，正式 Android/ARM 及正向备份恢复仍未验收。
+
+### 统一候选云端收尾（12-26）
+[正式候选同源完整回归、发行隔离与 ARM 交接](android-final-cloud-regression-20261226.md)：Node1257/1257、Vue922/922、native166/166、lint/typecheck/build 通过；product、签名回归、ARM 隔离、默认未签名发行 APK 已构建核对。P7 NO-GO：实际 Android runner 排队，代表性 ARM 与发行 profile 批准待证。

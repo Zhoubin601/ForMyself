@@ -129,3 +129,19 @@ node docs/qa/kanata-continuous/p7/verify-arm-first-probes.mjs <Windows证据目�
 - v2 trace 解析按同一进程及线程分组，正常/部分/重复/交错/跨进程及跨线程不拼接；保留最后阶段和已观测 checkpoint。ARM64 转译 CI 需一次完整顺序、完整计时与原始仪器通过；旧报告保持原结论，不重新签核。
 
 主机独立 KDF 观察测试使用原 600k 实现，与无观察以及 JCE 结果一致；四个阶段（585 个原有 1024 回调）、中途取消及输出全零验证通过。此结果仅云端 Java，不证明 iQOO 或 ARM 性能，更不能开放 0x0001。新的真机诊断需要用户另行主动开放；没有实际设备，保持真机 N-03 未通过。
+
+## 2026-12-26 17:46 CST：最新同源码隔离 APK 已准备（未使用用户真机）
+
+源码 Kanata d939ba65d6239d9cddbdd5bffa0038160df5c9e5。云端本地实际构建 M2+M6 隔离主包与测试包，核对真实包标识、instrumentation target、arm64-v8a、同证书以及 N-03 单项方法和 KDF/HKDF 阶段标记。没有安装、连接或运行物理设备。
+
+| 工件 | SHA-256 |
+| --- | --- |
+| app-debug.apk | 68de11b4f2e1d9d4e7a8867d3b44f36c2d87f0b5c11de60b0812a894398f45b3 |
+| app-debug-androidTest.apk | 78cd2e38f909be360b809c9fc95dcd18fc4e58d11ae6da3930dcb57e2033bc94 |
+| kanata-n03-d939ba6-arm-probe.zip（含身份核对与两包 SHA） | 42912c15704245328a52d6d906a551b80aa464e1496e26eb3027a0cc1582e31b |
+
+两包证书 SHA-256 均为 81e2d835a2af81de8e32959c5fb821063a2ff82a38da30a88ebcbac5836dd1e2。主包 com.yubin.formyself.m2qa，测试包 com.yubin.formyself.m2qa.test，测试目标仅主隔离包。禁止使用此对 APK 覆盖普通 com.yubin.formyself。若已有不同签名隔离包，没有新一轮明确卸载/重装授权则不得替换。
+
+下次用户主动开放设备并授权相应范围后，只执行约定单项：
+com.yubin.formyself.KanataM6N03BoundedMemoryTest#probeCursorWindowLongFieldsAndPreAllocRejection
+保留 threadtime 原始固定标记（同一 PID/TID），使用 n03_import_trace.py v2 校验同次输入、KDF Q1-Q4/返回、wrap-key、envelope、暂存事务、最终目标读回及仪器通过。不可把局部进展或云端主机 parity 当成 N-03 真机通过；同一设备无新假设不盲重跑。代表真机与独立审阅批准完整参数之后才可登记 0x0001。
