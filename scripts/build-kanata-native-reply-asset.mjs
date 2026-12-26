@@ -125,3 +125,14 @@ const manualWindow=await build({
 if(manualWindow.outputFiles.length!==1)throw new Error('Expected one native manual-window asset')
 await writeFile(join(output,'kanata-sqlite-native-manual-window.js'),manualWindow.outputFiles[0].contents)
 await writeFile(join(output,'kanata-sqlite-native-manual-window-statements.json'),JSON.stringify(MANUAL_WINDOW_STATEMENTS))
+
+// Detached event correction/revocation candidate; no native dispatch yet.
+const {EVENT_MANAGEMENT_STATEMENTS,EVENT_MANAGEMENT_PREVIEW_STATEMENTS}=await import('./kanata-native-event-management-statements.mjs')
+const eventManagement=await build({
+  entryPoints:['src/application/kanataP7NativeEventManagementAsset.js'],
+  bundle:true,platform:'browser',format:'iife',write:false,target:'chrome100',
+})
+if(eventManagement.outputFiles.length!==1)throw new Error('Expected one native event-management asset')
+await writeFile(join(output,'kanata-sqlite-native-event-management.js'),eventManagement.outputFiles[0].contents)
+await writeFile(join(output,'kanata-sqlite-native-event-management-statements.json'),JSON.stringify(EVENT_MANAGEMENT_STATEMENTS))
+await writeFile(join(output,'kanata-sqlite-native-event-management-preview-statements.json'),JSON.stringify(EVENT_MANAGEMENT_PREVIEW_STATEMENTS))

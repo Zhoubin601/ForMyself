@@ -128,7 +128,9 @@ function revoke(){
   const selected=decision.value??undefined
   void perform(async requestGuard=>{
     const count=selected==='mark-needs-review'?plan.uncertainCount:0
-    const accepted=await appConfirm('将撤销 '+plan.revokeCount+' 条事件，并将 '+count+' 条推断后续标为待复核。请确认此范围。',
+    const impact=plan.impact
+    const impactText=impact?' 预计标记过期 '+(impact.revokeMemories+(selected==='mark-needs-review'?impact.additionalReviewMemories:0))+' 条记忆，重算 '+(impact.revokeRelationships+(selected==='mark-needs-review'?impact.additionalReviewRelationships:0))+' 条关系。':''
+    const accepted=await appConfirm('将撤销 '+plan.revokeCount+' 条事件，并将 '+count+' 条推断后续标为待复核。'+impactText+' 请确认此范围。',
       {title:'确认撤销',confirmText:'撤销所列事件',sensitive:true,owner:dialogOwner})
     requestGuard()
     if(accepted){
@@ -226,6 +228,8 @@ if(props.eventId)load()
       <section v-if="preview" aria-label="撤销范围">
         <p v-if="correction">修正说明将保存为待确认候选。</p>
         <p>撤销 {{ preview.plan.revokeCount }} 条。另有 {{ preview.plan.uncertainCount }} 条推断后续。</p>
+        <p v-if="preview.plan.impact">确定影响：{{ preview.plan.impact.revokeMemories }} 条记忆将标记过期，{{ preview.plan.impact.revokeRelationships }} 条关系将重算。</p>
+        <p v-if="preview.plan.impact && preview.plan.uncertainCount">若标为待复核，另外影响 {{ preview.plan.impact.additionalReviewMemories }} 条记忆、{{ preview.plan.impact.additionalReviewRelationships }} 条关系。</p>
         <ul><li v-for="row in preview.entries" :key="row.id">{{ row.id }} · v{{ row.revision }} · {{ row.disposition==='revoke'?'撤销':'推断后续' }} · 影响 {{ row.effectCount }} 项</li></ul>
         <button v-if="preview.cursor" type="button" :disabled="busy" @click="openPreview(preview.cursor)">下一页撤销范围</button>
         <fieldset v-if="preview.plan.uncertainCount" :disabled="busy">

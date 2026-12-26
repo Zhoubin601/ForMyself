@@ -771,3 +771,21 @@ it('P7 workspace opens only the resolved group in its selected world and clears 
   await flushPromises()
   expect(wrapper.find('[aria-label="合成会话"]').exists()).toBe(false)
 })
+
+it('event confirmation shows exact distinct memory and relationship impacts for the chosen uncertainty decision',async()=>{
+  const plan={revokeCount:2,uncertainCount:1,impact:{revokeMemories:130,additionalReviewMemories:1,revokeRelationships:1,additionalReviewRelationships:2}}
+  const model={eventDetail:async()=>({id:'event',status:'committed',revision:1,summary:'合成事件'}),
+    openRevocation:async()=>({plan,entries:[],cursor:null}),confirmRevocation:vi.fn(async()=>{})}
+  wrapper=mount(KanataCandidateEventLedger,{props:{model,eventId:'event'}})
+  await flushPromises();await click('预览撤销')
+  expect(wrapper.text()).toContain('130 条记忆将标记过期，1 条关系将重算')
+  expect(wrapper.text()).toContain('另外影响 1 条记忆、2 条关系')
+  expect(wrapper.findAll('button').find(b=>b.text()==='确认撤销范围').attributes('disabled')).toBeDefined()
+  await wrapper.get('input[value="mark-needs-review"]').setValue(true)
+  await click('确认撤销范围')
+  expect(uiFeedbackState.dialog.open).toBe(true)
+  expect(uiFeedbackState.dialog.message).toContain('131 条记忆，重算 3 条关系')
+  expect(model.confirmRevocation).not.toHaveBeenCalled()
+  resolveFeedbackDialog(true);await flushPromises()
+  expect(model.confirmRevocation.mock.calls[0].slice(0,2)).toEqual([plan,'mark-needs-review'])
+})

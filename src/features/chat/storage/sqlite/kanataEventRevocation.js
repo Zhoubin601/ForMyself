@@ -31,6 +31,20 @@ const projected = selection + `
 const selectionBatch = projected.replace('LIMIT ?', 'LIMIT 128')
 const executionBatch = projected.replace('selected.sort_key>? ORDER BY selected.sort_key LIMIT ?',
   'selected.disposition=? AND selected.exec_key>? ORDER BY selected.exec_key LIMIT 128')
+// Bind the *actual* memory/relationship targets to the displayed revision
+// plan. A new linked memory after preview must not be silently staled.
+const impactMemories = `SELECT m.id,m.revision,m.status,
+    max(p.disposition='revoke') AS revoke,max(p.disposition='uncertain') AS uncertain
+  FROM memory_events l JOIN temp.kanata_event_plan p ON p.id=l.event_id
+    JOIN memories m ON m.world_id=l.world_id AND m.id=l.memory_id
+  WHERE l.world_id=? AND l.memory_id>? AND m.status<>'deleted'
+  GROUP BY l.memory_id ORDER BY l.memory_id LIMIT 128`
+const impactRelationships = `SELECT r.id,r.revision,r.trust,r.intimacy,r.understanding,r.dimension_rule_version,
+    max(p.disposition='revoke') AS revoke,max(p.disposition='uncertain') AS uncertain
+  FROM world_effects f JOIN temp.kanata_event_plan p ON p.id=f.event_id
+    JOIN relationships r ON r.world_id=f.world_id AND r.id=f.target_id
+  WHERE f.world_id=? AND f.target_type='relationship' AND f.target_id>?
+  GROUP BY f.target_id ORDER BY f.target_id LIMIT 128`
 const planCursor = 'SELECT 1 FROM temp.kanata_event_plan WHERE sort_key=? LIMIT 1'
 const proofPaths = selection + `, paths AS (
   SELECT DISTINCT f.target_type,f.target_id,f.path FROM selected s CROSS JOIN scope
@@ -90,7 +104,7 @@ const auditHeaders = `SELECT id,at,previous_revision,next_revision,json_extract(
   FROM event_audits WHERE world_id=? AND event_id=? AND id>?
   AND json_extract(extensions_json,'$.revocationSignature') IS NOT NULL ORDER BY id LIMIT ?`
 export const eventRevocationQueries = [root, projected, selectionBatch, effectProof, baselineProof, completedEffects,
-  auditHeaders, ...effectAuditQueries.slice(0,2), executionBatch, planCursor]
+  auditHeaders, ...effectAuditQueries.slice(0,2), executionBatch, planCursor,impactMemories,impactRelationships]
 export const eventRevocationWrites = [stageAudit, writeAudit, staleMemories]
 
 /** @param {Row} row */
@@ -109,13 +123,28 @@ async function snapshot(tx, worldId, eventId) {
   need(original && original.status!=='revoked','EVENT_UNAVAILABLE')
   let revokeCount=0,uncertainCount=0
   const rootRevision=Number(original.revision)
-  let signature=sha256Text(JSON.stringify([worldId,eventId,rootRevision,'revocation-v3',await eventWorldSignature(tx,worldId)]))
+  let signature=sha256Text(JSON.stringify([worldId,eventId,rootRevision,'revocation-v4',await eventWorldSignature(tx,worldId)]))
   for await (const row of visitRows(tx,selectionBatch,scope,['sort_key'])) {
     if(row.disposition==='revoke')revokeCount++
     else uncertainCount++
     signature=sha256Text(signature+JSON.stringify(row))
   }
-  return { worldId,eventId,rootRevision,revokeCount,uncertainCount,signature }
+  const impact={revokeMemories:0,additionalReviewMemories:0,revokeRelationships:0,additionalReviewRelationships:0}
+  // Keyset batches return only identities, current revisions/status and
+  // dimensions; no memory content or unbounded relation arrays.
+  for await(const row of visitRows(tx,impactMemories,[worldId],['id'])){
+    if(row.revoke===1)impact.revokeMemories++
+    else if(row.uncertain===1)impact.additionalReviewMemories++
+    else throw Error('EVENT_REVOCATION_IMPACT_INVALID')
+    signature=sha256Text(signature+JSON.stringify(['memory-impact',row]))
+  }
+  for await(const row of visitRows(tx,impactRelationships,[worldId],['id'])){
+    if(row.revoke===1)impact.revokeRelationships++
+    else if(row.uncertain===1)impact.additionalReviewRelationships++
+    else throw Error('EVENT_REVOCATION_IMPACT_INVALID')
+    signature=sha256Text(signature+JSON.stringify(['relationship-impact',row]))
+  }
+  return { worldId,eventId,rootRevision,revokeCount,uncertainCount,impact,signature }
 }
 
 /** Bounded audit metadata only, never complete Events or Effects.

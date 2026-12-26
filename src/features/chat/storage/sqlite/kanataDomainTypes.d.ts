@@ -46,6 +46,7 @@ export interface KanataEventRevocationPlan {
   readonly rootRevision: number
   readonly revokeCount: number
   readonly uncertainCount: number
+  readonly impact: {readonly revokeMemories:number;readonly additionalReviewMemories:number;readonly revokeRelationships:number;readonly additionalReviewRelationships:number}
   readonly signature: string
 }
 export type KanataEventRevocationDecision = 'keep-independent' | 'mark-needs-review'
