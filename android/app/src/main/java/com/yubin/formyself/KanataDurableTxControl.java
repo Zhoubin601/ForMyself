@@ -2255,6 +2255,27 @@ public final class KanataDurableTxControl {
                 kek, current, activate, read, turn, null, null, null, null, null, null);
     }
 
+    /** Signed native activation with a fixed read-only dataset observation.
+     * No renderer world/conversation selection, seed rows or production grant. */
+    static boolean activateMigratedGenerationRehearsal(Context context,Context testAssets,StableControlLock lock,
+            long sqliteEpoch,long writerEpoch,KanataP7LegacyMigrationCandidate.Claim candidate,
+            String verifier,char[] password,byte[] kek,Runnable current)throws Exception {
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,testAssets);
+        if(candidate==null||!KanataP7PersistedAuthProbe.verifyValue(verifier,password))return false;
+        verifyPublishedOrdinaryLegacyMigrationRehearsal(context,testAssets,lock,sqliteEpoch,writerEpoch,candidate,verifier,password,kek,current);
+        Object verified=runMigratedConversationAuthorized(context,lock,sqliteEpoch,writerEpoch,candidate,verifier,kek,current,
+                true,null,null,(db,guard)->{
+                    guard.check();
+                    if(!db.isReadOnly())throw new IOException("P7_MIGRATION_ACTIVATION_READ_REFUSED");
+                    try(var row=db.rawQuery("SELECT user_id,data_version FROM dataset_metadata WHERE singleton=1",new Object[0])){
+                        if(!row.moveToFirst()||!candidate.registration.datasetIdentity.equals(row.getString(0))
+                                ||row.getLong(1)!=candidate.sourceVersion()||row.moveToNext())throw new IOException("P7_MIGRATION_ACTIVATION_READ_REFUSED");
+                    }
+                    guard.check();return Boolean.TRUE;
+                },null,null,null,null,null);
+        return Boolean.TRUE.equals(verified);
+    }
+
     // Only native credential-verified callers above or a worker-owned admitted session
     // below may reach this operation; the renderer cannot pass a verifier or key.
     private static Object runMigratedConversationAuthorized(Context context, StableControlLock lock,
@@ -2267,7 +2288,7 @@ public final class KanataDurableTxControl {
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
                 || (fullWriter != null && replyPlan == null)
                 || (read == null ? 0 : 1) + (turn == null ? 0 : 1) + (exporter == null ? 0 : 1) + (replyPlan == null ? 0 : 1) + (role == null ? 0 : 1) + (life == null ? 0 : 1) != 1
-                || (activate && (read == null || read.kind() != KanataP7NativeChatCommand.Kind.READ_CONVERSATION))
+                || (activate && exporter==null && (read==null||read.kind()!=KanataP7NativeChatCommand.Kind.READ_CONVERSATION))
                 || candidate == null)
             throw new IOException("P7_LEGACY_MIGRATION_AUTH_REFUSED");
         if (role != null || life != null) KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, assets);
@@ -2655,8 +2676,8 @@ public final class KanataDurableTxControl {
             var proof = verifyLegacyMigrationProofLocked(context, root, install, head, keys);
             // Authenticate the retained original and sealed candidate once under
             // the native password; only the encrypted key and pinned claim survive.
-            var source = new KanataP7LegacyMigrationSource(context, current, 2 * 1024 * 1024);
-            var snapshot = KanataP7LegacyMigrationSnapshot.open(source, password, 10, 100);
+            var source = new KanataP7LegacyMigrationSource(context,current,KanataP7LegacyMigrationSnapshot.SIGNED_MAX_ENCRYPTED_BYTES);
+            var snapshot = KanataP7LegacyMigrationSnapshot.open(source,password,KanataP7LegacyMigrationSnapshot.SIGNED_MAX_ARCHIVES,KanataP7LegacyMigrationSnapshot.SIGNED_MAX_MESSAGES);
             var candidate = KanataP7LegacyMigrationCandidate.reopenAfterPublication(context, testAssets, lock,
                     snapshot, KanataP7LegacyMigrationCandidate.authDigest(verifier), salt, kek, current);
             if (!candidate.registration.toJson().toString().equals(reg.toJson().toString())

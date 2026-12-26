@@ -1,7 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { beforeEach, expect, it, vi } from 'vitest'
 import NativeView from '../src/features/chat/KanataP7NativeChatRehearsalView.vue'
-const mocked=vi.hoisted(()=>({chat:{probe:vi.fn(),enrollFresh:vi.fn(),activateFresh:vi.fn(),stageLegacyMigration:vi.fn(),publishLegacyMigration:vi.fn(),adopt:vi.fn(),execute:vi.fn(),revoke:vi.fn()},app:{addListener:vi.fn(),getState:vi.fn()}}))
+const mocked=vi.hoisted(()=>({chat:{probe:vi.fn(),enrollFresh:vi.fn(),activateFresh:vi.fn(),stageLegacyMigration:vi.fn(),publishLegacyMigration:vi.fn(),activateLegacyMigration:vi.fn(),adopt:vi.fn(),execute:vi.fn(),revoke:vi.fn()},app:{addListener:vi.fn(),getState:vi.fn()}}))
 vi.mock('@capacitor/core',()=>({Capacitor:{isPluginAvailable:()=>false},registerPlugin:()=>mocked.chat}))
 vi.mock('@capacitor/app',()=>({App:mocked.app}))
 const button=name=>`[data-test=p7-native-${name}]`
@@ -177,5 +177,22 @@ it('explicit old-store stage and separate publish never auto-repeat or expose re
     expect(view.find(button('legacy-publish')).exists()).toBe(false)
     expect(view.find(button('chat-unlock')).exists()).toBe(false)
     expect(view.text()).toContain('原库保留')
+  }finally{view.unmount()}
+})
+
+it('published old store requires an explicit native activation; never auto-unlocks a migrated dataset',async()=>{
+  mocked.chat.probe.mockResolvedValueOnce({state:'REHEARSAL_LEGACY_PUBLISHED'})
+    .mockResolvedValue({state:'REHEARSAL_READY'})
+  mocked.chat.activateLegacyMigration.mockResolvedValue({state:'ACTIVE'})
+  const view=mount(NativeView)
+  try{
+    await flushPromises()
+    expect(view.find(button('legacy-activate')).exists()).toBe(true)
+    expect(mocked.chat.activateLegacyMigration).not.toHaveBeenCalled()
+    await view.get(button('legacy-activate')).trigger('click');await flushPromises()
+    expect(mocked.chat.activateLegacyMigration.mock.calls).toEqual([[{}]])
+    expect(mocked.chat.adopt).not.toHaveBeenCalled();expect(mocked.chat.execute).not.toHaveBeenCalled()
+    expect(view.find(button('legacy-activate')).exists()).toBe(false)
+    expect(view.find(button('chat-unlock')).exists()).toBe(true)
   }finally{view.unmount()}
 })

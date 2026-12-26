@@ -20,6 +20,13 @@ import org.json.JSONTokener;
  * may be handed to that importer. It never persists a password or plaintext.
  */
 final class KanataP7LegacyMigrationSnapshot {
+    // Shared signed-disposable source bound, not a production capacity claim.
+    // Stage, activation and every later authenticated reopen must use the same
+    // bound; otherwise a valid 105-row stage could never be read after activation.
+    static final int SIGNED_MAX_ARCHIVES=10;
+    static final int SIGNED_MAX_MESSAGES=200;
+    static final int SIGNED_MAX_ENCRYPTED_BYTES=2*1024*1024;
+
     private static final long JS_SAFE_INTEGER = 9_007_199_254_740_991L;
     private final KanataP7LegacyMigrationSource source;
     private final KanataP7LegacyMigrationSource.Pin primary;

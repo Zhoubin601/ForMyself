@@ -130,7 +130,8 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                                 case "P7_ORDINARY_ACTIVE_REHEARSAL_VETO" ->
                                     KanataDurableTxControl.isActiveOrdinaryConversationRehearsal(main, assets) ? "REHEARSAL_FRESH_READY" : "BLOCKED";
                                 case "P7_ORDINARY_LEGACY_MIGRATION_VETO" ->
-                                    KanataDurableTxControl.isActiveMigratedConversationRehearsal(main, assets) ? "REHEARSAL_READY" : "REHEARSAL_LEGACY_PUBLISHED";
+                                    KanataDurableTxControl.isActiveMigratedConversationRehearsal(main, assets) ? "REHEARSAL_READY" :
+                                    KanataP7OrdinaryLegacyMigrationHost.activationAvailable(main,assets)?"REHEARSAL_LEGACY_PUBLISHED":"BLOCKED";
                                 case "P7_ORDINARY_FIRSTGEN_ROTATION_STAGED_VETO" -> "REHEARSAL_ROTATION_STAGED";
                                 case "P7_ORDINARY_FIRSTGEN_ROTATION_PREPARED_VETO" -> "REHEARSAL_ROTATION_PREPARED";
                                 case "P7_ORDINARY_FIRSTGEN_ROTATION_DECIDED_VETO" -> "REHEARSAL_ROTATION_DECIDED";
@@ -179,9 +180,10 @@ public final class KanataP7NativeChatPlugin extends Plugin {
         });
     }
 
-    @PluginMethod public void stageLegacyMigration(PluginCall call){legacyMigrationOperation(call,false);}
-    @PluginMethod public void publishLegacyMigration(PluginCall call){legacyMigrationOperation(call,true);}
-    private void legacyMigrationOperation(PluginCall call,boolean publish){
+    @PluginMethod public void stageLegacyMigration(PluginCall call){legacyMigrationOperation(call,false,false);}
+    @PluginMethod public void publishLegacyMigration(PluginCall call){legacyMigrationOperation(call,true,false);}
+    @PluginMethod public void activateLegacyMigration(PluginCall call){legacyMigrationOperation(call,false,true);}
+    private void legacyMigrationOperation(PluginCall call,boolean publish,boolean activate){
         MainActivity main=activity();
         if(main==null||call.getData().length()!=0){call.reject(DENIED);return;}
         main.runOnUiThread(()->{
@@ -189,7 +191,7 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                     ||retiringHost!=null||retiringRotation!=null||retiringVault!=null){call.reject(DENIED);return;}
             final long started=++epoch;pending=call;
             try{
-                var bound=KanataP7OrdinaryLegacyMigrationHost.start(main,signedTestAssets(main),publish);
+                var bound=KanataP7OrdinaryLegacyMigrationHost.start(main,signedTestAssets(main),publish,activate);
                 legacyMigration=bound;
                 bound.result().whenComplete((state,error)->main.runOnUiThread(()->{
                     if(pending!=call||epoch!=started||legacyMigration!=bound)return;

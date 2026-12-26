@@ -538,14 +538,15 @@ async function activateFresh(){
   }
 }
 
-async function runLegacyMigration(publish=false){
-  if(!(publish?legacyCandidatePresent.value:legacyMigrationAvailable.value)||!foreground.value||disposed||busy.value||portableBusy.value)return
+async function runLegacyMigration(publish=false,activate=false){
+  if(!(activate?legacyPublished.value:publish?legacyCandidatePresent.value:legacyMigrationAvailable.value)||!foreground.value||disposed||busy.value||portableBusy.value)return
   const ticket=++epoch,current=()=>!disposed&&foreground.value&&ticket===epoch
-  busy.value=true;legacyMigrationAvailable.value=false;legacyCandidatePresent.value=false
+  busy.value=true;legacyMigrationAvailable.value=false;legacyCandidatePresent.value=false;legacyPublished.value=false
   try{
     await revocation
     if(!current())return
-    if(publish)await bridge.publishLegacyMigration({})
+    if(activate)await bridge.activateLegacyMigration({})
+    else if(publish)await bridge.publishLegacyMigration({})
     else await bridge.stageLegacyMigration({})
   }catch{/* The native stage may be ambiguous; only read-only probe. */}
   finally{if(current())busy.value=false}
@@ -2144,6 +2145,7 @@ onBeforeUnmount(() => {
       <button v-else-if="rotationState" data-test="p7-native-rotation" :disabled="busy || portableBusy || !foreground" @click="rotatePassword">继续原生改密</button>
       <button v-else-if="legacyMigrationAvailable" data-test="p7-native-legacy-stage" :disabled="busy || portableBusy || !foreground" @click="runLegacyMigration(false)">原生认证封存迁移候选（验收）</button>
       <button v-else-if="legacyCandidatePresent" data-test="p7-native-legacy-publish" :disabled="busy || portableBusy || !foreground" @click="runLegacyMigration(true)">重新认证并确认迁移切换（验收）</button>
+      <button v-else-if="legacyPublished" data-test="p7-native-legacy-activate" :disabled="busy || portableBusy || !foreground" @click="runLegacyMigration(false,true)">原生认证启用已迁移库（验收）</button>
       <button v-else-if="freshEnrollmentAvailable" data-test="p7-native-fresh-enroll" :disabled="busy || portableBusy || !foreground" @click="enrollFresh">创建本地 SQLite 库（验收）</button>
       <button v-else-if="freshEnrollmentSealed" data-test="p7-native-fresh-activate" :disabled="busy || portableBusy || !foreground" @click="activateFresh">原生认证启用空库（验收）</button>
       <button v-else-if="!ready" data-test="p7-native-chat-probe" :disabled="busy || portableBusy || !foreground" @click="retryProbe">重试检查</button>

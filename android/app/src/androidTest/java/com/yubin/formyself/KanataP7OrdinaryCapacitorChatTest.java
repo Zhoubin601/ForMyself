@@ -6486,6 +6486,81 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         proof.putString("ordinaryAppLegacyUiSourcePreserved","true");instr.sendStatus(0,proof);
     }
 
+    @Test public void ordinaryAppLegacyMigrationNativeActivateAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        var context=instr.getTargetContext();var test=instr.getContext();
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,test);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        final boolean cold="true".equals(args.getString("p7LegacyActivationCold"));final String password="字🙂-test-only";
+        var root=KanataDurableTxControl.defaultControlRoot(context);var candidate=KanataP7LegacyMigrationCandidate.root(context);
+        var receipt=new java.io.File(candidate,"candidate-receipt.json");
+        String sourceDigest=legacyUiSourceDigest(context),receiptDigest=KanataDurableTxControl.sha256FileHex(receipt);
+        assertEquals(args.getString("p7LegacyUiSource"),sourceDigest);assertEquals(args.getString("p7LegacyUiReceipt"),receiptDigest);
+        var state=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_LEGACY_MIGRATION_VETO",state.reasonCode);assertTrue(state.blocked);
+        String head=state.headRecord.recordDigest;
+        var dbFile=KanataDurableTxControl.generationDbFile(root,state.headRecord.activeGenerationId);
+        String oldDb=KanataDurableTxControl.sha256FileHex(dbFile);
+        assertEquals(args.getString("p7LegacyUiHead"),head);assertEquals(args.getString("p7LegacyUiDb"),oldDb);
+        if(!cold){
+            assertTrue(KanataP7OrdinaryLegacyMigrationHost.activationAvailable(context,test));
+            try(var ui=ActivityScenario.launch(MainActivity.class)){
+                clickControl(ui,"p7-native-legacy-activate");enterDialog("wrong-synthetic-legacy-password");
+                waitDom(ui,control("p7-native-legacy-activate")+"&&!"+control("p7-native-legacy-activate")+".disabled");
+                assertFalse(new java.io.File(root,"ordinary-legacy-migration-active.v1").exists());
+                assertEquals(oldDb,KanataDurableTxControl.sha256FileHex(dbFile));
+                clickControl(ui,"p7-native-legacy-activate");enterDialog(password);
+                long deadline=android.os.SystemClock.elapsedRealtime()+180_000;
+                boolean ready=false;
+                while(android.os.SystemClock.elapsedRealtime()<deadline){
+                    if("true".equals(eval(ui,"Boolean("+control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled)"))){ready=true;break;}
+                    Thread.sleep(200);
+                }
+                assertTrue("P7_MIGRATED_NATIVE_ACTIVATION_NO_RUNTIME_RESULT",ready);
+            }
+        }else{
+            assertTrue(KanataDurableTxControl.isActiveMigratedConversationRehearsal(context,test));
+            KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+            KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+            KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+            char[] correct=password.toCharArray(),wrong="wrong-synthetic-legacy-password".toCharArray();
+            try{
+                assertNull(KanataDurableTxControl.openMigratedConversationSession(context,test,wrong,se,we,()->true));
+                try(var session=KanataDurableTxControl.openMigratedConversationSession(context,test,correct,se,we,()->true)){
+                    assertNotNull("105-message signed migration must remain readable after activation",session);
+                    assertEquals(Boolean.TRUE,session.backup((db,guard)->{
+                        guard.check();assertTrue(db.isReadOnly());
+                        try(var row=db.rawQuery("SELECT count(*) FROM messages",new Object[0])){
+                            assertTrue(row.moveToFirst());assertEquals(105,row.getLong(0));assertFalse(row.moveToNext());
+                        }
+                        try(var row=db.rawQuery("SELECT user_id FROM dataset_metadata WHERE singleton=1",new Object[0])){
+                            assertTrue(row.moveToFirst());assertEquals(state.headRecord.previousGeneration.datasetIdentity,row.getString(0));assertFalse(row.moveToNext());
+                        }
+                        guard.check();return Boolean.TRUE;
+                    }));
+                }
+            }finally{java.util.Arrays.fill(correct,'\0');java.util.Arrays.fill(wrong,'\0');}
+            try(var ui=ActivityScenario.launch(MainActivity.class)){
+                clickControl(ui,"p7-native-chat-unlock");enterDialog(password);
+                waitDom(ui,"document.querySelectorAll('[data-test=p7-native-world]').length>0");
+                assertFalse("true".equals(eval(ui,"Boolean("+control("p7-native-preset-start")+")")));
+            }
+        }
+        var after=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_LEGACY_MIGRATION_VETO",after.reasonCode);assertTrue(after.blocked);
+        assertEquals(head,after.headRecord.recordDigest);
+        assertTrue(KanataDurableTxControl.isActiveMigratedConversationRehearsal(context,test));
+        assertEquals(sourceDigest,legacyUiSourceDigest(context));assertEquals(receiptDigest,KanataDurableTxControl.sha256FileHex(receipt));
+        String hash=KanataDurableTxControl.sha256FileHex(dbFile);if(cold)assertEquals(oldDb,hash);
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var proof=new android.os.Bundle();proof.putString("ordinaryAppLegacyActivationPid",String.valueOf(Process.myPid()));
+        proof.putString("ordinaryAppLegacyActivationCold",String.valueOf(cold));proof.putString("ordinaryAppLegacyActivationHead",head);
+        proof.putString("ordinaryAppLegacyActivationDb",hash);proof.putString("ordinaryAppLegacyActivationSource",sourceDigest);
+        proof.putString("ordinaryAppLegacyActivationReceipt",receiptDigest);if(cold)proof.putString("ordinaryAppLegacyActivationRead105","true");
+        instr.sendStatus(0,proof);
+    }
+
     private static String signedProviderUiFrame(javax.crypto.SecretKey key,byte[] value)throws Exception{
         var cipher=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,key);

@@ -2609,5 +2609,27 @@ for legacy_ui_phase in stage publish cold;do
 done
 echo "P7_SIGNED_NATIVE_LEGACY_UI_STAGE_PUBLISH_COLD_VERIFIED"
 
+# Activation of the published 105-message migration, not a fresh fixture.
+for legacy_activation_cold in false true;do
+    adb shell am force-stop "$app.test"
+    adb shell am force-stop "$app"
+    log="$results/legacy-app-activation-$legacy_activation_cold.txt"
+    klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryAppLegacyMigrationNativeActivateAndCold "$log" -e p7PriorFixturePid "$legacy_ui_prior" -e p7LegacyActivationCold "$legacy_activation_cold" -e p7LegacyUiSource "$legacy_ui_source" -e p7LegacyUiReceipt "$legacy_ui_receipt" -e p7LegacyUiHead "$legacy_ui_head" -e p7LegacyUiDb "$legacy_ui_db"
+    next_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAppLegacyActivationPid=\([0-9]*\)$/\1/p' "$log")"
+    next_source="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAppLegacyActivationSource=\([0-9a-f]*\)$/\1/p' "$log")"
+    next_receipt="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAppLegacyActivationReceipt=\([0-9a-f]*\)$/\1/p' "$log")"
+    next_head="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAppLegacyActivationHead=\([0-9a-f]*\)$/\1/p' "$log")"
+    next_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAppLegacyActivationDb=\([0-9a-f]*\)$/\1/p' "$log")"
+    [[ "$next_pid" =~ ^[1-9][0-9]*$ && "$next_pid" != "$legacy_ui_prior" && "$next_source" == "$legacy_ui_source" && "$next_receipt" == "$legacy_ui_receipt" && "$next_head" == "$legacy_ui_head" && "$next_db" =~ ^[0-9a-f]{64}$ ]]
+    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryAppLegacyActivationCold=$legacy_activation_cold" "$log"
+    if [[ "$legacy_activation_cold" == true ]];then
+        [[ "$next_db" == "$legacy_ui_db" ]]
+        grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryAppLegacyActivationRead105=true' "$log"
+    fi
+    legacy_ui_prior="$next_pid";legacy_ui_db="$next_db"
+done
+echo "P7_SIGNED_NATIVE_LEGACY_ACTIVATION_READ105_COLD_VERIFIED"
+
+
 
 echo "P7_CI_LEGACY_SUITE_COMPLETE"

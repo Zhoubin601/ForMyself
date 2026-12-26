@@ -907,3 +907,10 @@ Host-only `scripts/verify-kanata-native-provider-loopback.sh` 使用官方 Maven
 - 第一次原生密码认证后，原生 owner 在独立 worker 关闭并排空两个 writer、控制锁、精确旧 Auth verifier、旧库恢复 inventory 和每份真实源 pin，运行 App 自有 detached M5 importer。封存后原 source 和 candidate 保持原样，未生成普通 HEAD、installation 或 generations，不授予普通写入。失焦/撤权后中断；未确认的 candidate 保留，不自动覆盖。
 - 第二次明确原生认证切换时，以同一 worker、旧 Auth、重新 KDF、源 bytes 和 candidate HMAC/SQLCipher 读回重新认证，再复用既有 signed-only migration publication；真实源、旧 archive、vault slots 和 candidate receipt 保留，永久普通 writer veto 不清除。切换后仍需另行认证 migrated-active marker。
 - 新签名 UI lane 对实际合成 105 条旧库按独立 PID 分三步：错密码不产生 candidate/HEAD，正确封存；错密码不发布，正确切换；第三个进程 native Auth 和完整源/target/receipt/DB/HEAD 核验，保留原库。原 fault 注入和 app-owned driver 独立 cold lanes 保留。主机组件和 SDK 编译不是 Android 实际执行。
+
+### P7 已发布旧库的单独原生启用及 105 条不一致修复
+
+- 实际代码审计发现旧库 stage 允许 200 条签名验收消息，而后续 openMigratedConversationSession 固定只读 100 条；因此合法 105 条候选即使封存和发布成功，冷启动认证重开仍会拒绝。这是实现边界不一致，不是性能门槛。统一 signed-only source profile：2 MiB/10 archive/200 messages，stage、activate 与实际后续 native session 同一常量。生产容量仍需独立签核，未把 200 当作十万条验收。
+- 已发布旧库新增独立原生认证启用入口，仍不接受 renderer 密码、路径、旧库/新库标识或写权限；用当前 Auth、完整旧源、已封存 receipt/HMAC、已发布 DB 与旧 HEAD 独立核验，调用现有 signed migrated-active marker 的稳定控制锁/双 writer barrier 保护。实际激活读取固定 native dataset/version，不播种或更改任何业务消息，普通写入 veto 始终保留。
+- 启用后的冷启动独立 PID 以正确旧密码重开同一 migrated native session，直接读取 105 条消息、同一 dataset、DB/HEAD/原始来源和候选 receipt；错误密码不生成 active marker。最终实际原生 UI 应显示旧世界/会话，不出现全新库的预设初始化按钮，也不会降级到旧存储。
+- 固定 native source bounds regression 和 UI 组件覆盖是软件侧证据；真实 signed Android 代码及全场景运行另行记录。正式 native release authorization、KPB1 profile、真实 provider 和代表性 ARM N-03 仍未开放。
