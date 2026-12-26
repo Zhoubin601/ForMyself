@@ -3158,6 +3158,63 @@ public final class KanataDurableTxControl {
                     &&first.st_mtime==second.st_mtime&&first.st_ctime==second.st_ctime;
         }
 
+        private KanataP7PreviousVaultReplayProbe.ProductSlots productVaultSlots()throws Exception{
+            var slots=KanataP7PreviousVaultReplayProbe.productSlots(context.getSharedPreferences(
+                    KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,Context.MODE_PRIVATE).getAll());
+            if(!KanataP7PersistedAuthProbe.productVaultMatchesDisk(context,slots))throw refused();return slots;
+        }
+        private String vaultRevision(KanataP7PreviousVaultReplayProbe.ProductSlots slots)throws Exception{
+            return sha256Hex(new JSONObject().put("records",slots.records()==null?JSONObject.NULL:slots.records())
+                    .put("categories",slots.categories()==null?JSONObject.NULL:slots.categories()).toString().getBytes(StandardCharsets.UTF_8));
+        }
+        void readProductVault(char[] password,String expectedHead,String expectedRevision,FreshVaultRead reader)throws Exception{
+            if(!current()||inOperation||privatePlan!=null||productProviderIntentPresent(context))throw refused();
+            inOperation=true;
+            try(var lock=acquireExistingControlLock(root)){
+                if(!pin.head.recordDigest.equals(expectedHead)||!pin.same(observeProductReadyLocked(context,root,lock,sqliteEpoch,writerEpoch,this::current)))throw refused();
+                var slots=productVaultSlots();
+                if(!vaultRevision(slots).equals(expectedRevision))throw refused();
+                byte[] plain=KanataP7PreviousVaultReplayProbe.productPlain(slots,password);
+                try{reader.read(plain);if(!current()||!slots.equals(productVaultSlots()))throw refused();}
+                finally{KanataP7NativeVaultSnapshot.wipe(plain);}
+            }finally{inOperation=false;}
+        }
+        void editProductVault(char[] password,String expectedHead,String expectedRevision,java.util.List<KanataP7NativeVaultSnapshot.Edit> edits)throws Exception{
+            if(!current()||inOperation||privatePlan!=null||productProviderIntentPresent(context))throw refused();
+            inOperation=true;
+            try(var lock=acquireExistingControlLock(root)){
+                if(!pin.head.recordDigest.equals(expectedHead)||!pin.same(observeProductReadyLocked(context,root,lock,sqliteEpoch,writerEpoch,this::current)))throw refused();
+                var old=productVaultSlots();if(!vaultRevision(old).equals(expectedRevision))throw refused();
+                byte[] prior=null,edited=null,check=null;
+                try{
+                    prior=KanataP7PreviousVaultReplayProbe.productPlain(old,password);
+                    // A typed category in the add form is explicit; preserve all
+                    // existing categories and insert it in the same edit if new.
+                    var exact=new java.util.ArrayList<KanataP7NativeVaultSnapshot.Edit>();
+                    var categories=new JSONObject(new String(prior,StandardCharsets.UTF_8)).getJSONArray("categories");
+                    for(var edit:edits){
+                        if(edit.kind()==KanataP7NativeVaultSnapshot.EditKind.ADD_RECORD){
+                            String name=edit.record().getString("category");boolean found=false;
+                            for(int i=0;i<categories.length();i++)if(name.equals(categories.getString(i)))found=true;
+                            if(!found)exact.add(new KanataP7NativeVaultSnapshot.Edit(KanataP7NativeVaultSnapshot.EditKind.ADD_CATEGORY,name,null));
+                        }
+                        exact.add(edit);
+                    }
+                    edited=KanataP7NativeVaultSnapshot.applyEdits(prior,exact);
+                    var next=KanataP7PreviousVaultReplayProbe.productSeal(edited,password);
+                    if(!current()||!pin.same(observeProductReadyLocked(context,root,lock,sqliteEpoch,writerEpoch,this::current))
+                            ||!old.equals(productVaultSlots()))throw refused();
+                    if(!KanataP7PreviousVaultReplayProbe.commitProductSlots(context,old,next))throw refused();
+                    java.util.function.BooleanSupplier authority=()->!closed&&Thread.currentThread()==worker&&foreground.getAsBoolean()
+                            &&KanataP7PersistedAuthProbe.unchangedProductAuthAfterSettings(context,auth);
+                    if(!authority.getAsBoolean()||!pin.same(observeProductReadyLocked(context,root,lock,sqliteEpoch,writerEpoch,authority))
+                            ||!next.equals(productVaultSlots()))throw refused();
+                    check=KanataP7PreviousVaultReplayProbe.productPlain(next,password);
+                    if(!java.security.MessageDigest.isEqual(edited,check)||!authority.getAsBoolean())throw refused();
+                }finally{KanataP7NativeVaultSnapshot.wipe(prior);KanataP7NativeVaultSnapshot.wipe(edited);KanataP7NativeVaultSnapshot.wipe(check);}
+            }finally{inOperation=false;close();}
+        }
+
         String configureProvider(String endpoint,String model,char[] secret)throws Exception{
             if(!current()||inOperation||privatePlan!=null)throw refused();
             inOperation=true;
@@ -5843,6 +5900,23 @@ public final class KanataDurableTxControl {
             requireFreshRestoreFence(root,lock,se,we,current);
             return new FreshVaultEditBinding(lane.head,freshVaultFrameDigest(selected.frame),
                     selected.frame!=null&&selected.history.length()<FRESH_VAULT_MAX_REVISIONS);
+        }
+    }
+
+    static FreshVaultEditBinding productVaultEditBinding(Context context,long se,long we,
+            java.util.function.BooleanSupplier current)throws Exception{
+        if(!KanataP7NativeChatPlugin.productBuild(context)||android.os.Looper.myLooper()==android.os.Looper.getMainLooper()
+                ||productProviderIntentPresent(context))throw new IOException("P7_PRODUCT_VAULT_UNAVAILABLE");
+        File root=defaultControlRoot(context).getCanonicalFile();
+        try(var lock=acquireExistingControlLock(root)){
+            var pin=observeProductReadyLocked(context,root,lock,se,we,current);
+            if(pin==null)throw new IOException("P7_PRODUCT_VAULT_UNAVAILABLE");
+            var slots=KanataP7PreviousVaultReplayProbe.productSlots(context.getSharedPreferences(
+                    KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,Context.MODE_PRIVATE).getAll());
+            if(!KanataP7PersistedAuthProbe.productVaultMatchesDisk(context,slots))throw new IOException("P7_PRODUCT_VAULT_DISK_REFUSED");
+            String rev=sha256Hex(new JSONObject().put("records",slots.records()==null?JSONObject.NULL:slots.records())
+                    .put("categories",slots.categories()==null?JSONObject.NULL:slots.categories()).toString().getBytes(StandardCharsets.UTF_8));
+            return new FreshVaultEditBinding(pin.head.recordDigest,rev,true);
         }
     }
 

@@ -71,6 +71,17 @@ async function importProductCard(){
   }catch{status.value='导入未确认，请重新解锁核对角色库，不要重复导入。'}
   finally{productEditing.value=false;if(store.foreground)void checkProductReady()}
 }
+async function editProductVault(manage){
+  if(!props.productIntegration||productEditing.value||!store.foreground||!store.isDataLoaded
+    ||store.sendInProgress||store.pendingSource||store.hintBlocked)return
+  productEditing.value=true;status.value='请在原生窗口认证并管理密码记录。'
+  try{
+    await controller.lock()
+    const result=await (manage?bridge.vaultManage({}):bridge.vaultEditor({}))
+    status.value=result?.state==='SAVED'?'密码记录已保存并核对，请重新解锁。':result?.state==='VIEWED'?'密码读取窗口已关闭，请重新解锁。':'未确认修改，请重新解锁后核对。'
+  }catch{status.value='未确认修改，请重新解锁后核对，不要重复提交。'}
+  finally{productEditing.value=false;if(store.foreground)void checkProductReady()}
+}
 const productReady=ref(false),productProbing=ref(false),productPhase=ref("BLOCKED"),freshBusy=ref(false)
 let probeEpoch=0
 async function checkProductReady(){
@@ -164,6 +175,8 @@ onBeforeUnmount(()=>{
     <button v-else-if="!settingsOpen" :disabled="productEditing" data-test="p7-shared-native-lock" type="button" @click="lock">锁定</button>
     <button v-if="productIntegration && store.isDataLoaded" data-test="p7-product-card-import" type="button" :disabled="productEditing || store.sendInProgress || !!store.pendingSource || store.hintBlocked" @click="importProductCard">导入角色卡</button>
     <button v-if="productIntegration && store.isDataLoaded" data-test="p7-product-provider-settings" type="button" :disabled="productEditing || store.sendInProgress || !!store.pendingSource || store.hintBlocked" @click="configureProductProvider">模型设置</button>
+    <button v-if="productIntegration && store.isDataLoaded" data-test="p7-product-vault-add" type="button" :disabled="productEditing || store.sendInProgress || !!store.pendingSource || store.hintBlocked" @click="editProductVault(false)">新增密码记录</button>
+    <button v-if="productIntegration && store.isDataLoaded" data-test="p7-product-vault-manage" type="button" :disabled="productEditing || store.sendInProgress || !!store.pendingSource || store.hintBlocked" @click="editProductVault(true)">管理密码库</button>
     <button v-if="settings && !settingsOpen" data-test="p7-shared-native-settings" type="button" :disabled="!store.foreground || productEditing || store.unlocking || store.sendInProgress || !!store.pendingSource || store.hintBlocked" @click="openSettings">设置</button>
     <button v-if="settingsOpen" type="button" data-test="p7-shared-settings-back" :disabled="settings.state.busy" @click="closeSettings">返回聊天</button>
     <button v-if="!productIntegration" data-test="p7-shared-native-back" type="button" :disabled="store.unlocking || settings?.state.busy" @click="leave">返回验收控制台</button>

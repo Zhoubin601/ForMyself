@@ -243,6 +243,74 @@ final class KanataP7PreviousVaultReplayProbe {
                 && java.util.Objects.equals(captured.get(CATEGORIES), current.get(CATEGORIES));
     }
 
+    // Product Vault keeps the existing two-slot format so password rotation
+    // sees exactly the same data. Only the authenticated, fenced product
+    // session may call these helpers; no renderer receives plaintext.
+    record ProductSlots(String records,String categories) {
+        boolean matches(java.util.Map<String,?> slots){
+            return java.util.Objects.equals(records,slots.get(RECORDS))
+                    && java.util.Objects.equals(categories,slots.get(CATEGORIES))
+                    && persistedLayout(slots)!=KanataP7RotationVaultLayout.Layout.INVALID;
+        }
+    }
+    static ProductSlots productSlots(java.util.Map<String,?> slots)throws Exception{
+        if(persistedLayout(slots)==KanataP7RotationVaultLayout.Layout.INVALID)
+            throw new java.io.IOException("P7_PRODUCT_VAULT_LAYOUT");
+        return new ProductSlots((String)slots.get(RECORDS),(String)slots.get(CATEGORIES));
+    }
+    static byte[] productPlain(ProductSlots slots,char[] password)throws Exception{
+        byte[] key=null,records=null,categories=null,plain=null;
+        boolean transferred=false;
+        try{
+            key=passwordBytes(password);
+            if(slots.records()!=null){records=decryptSlot(slots.records(),key);if(records==null)throw new java.io.IOException("P7_PRODUCT_VAULT_FRAME");}
+            if(slots.categories()!=null){categories=decryptSlot(slots.categories(),key);if(categories==null)throw new java.io.IOException("P7_PRODUCT_VAULT_FRAME");}
+            var r=records==null?new JSONArray():parseArray(records);
+            var c=categories==null?new JSONArray(java.util.List.of("社交","工作","学习","财务","购物","娱乐","未分类")):parseArray(categories);
+            plain=new org.json.JSONObject().put("records",r).put("categories",c).toString().getBytes(StandardCharsets.UTF_8);
+            KanataP7NativeVaultSnapshot.validatePlain(plain);
+            transferred=true;return plain;
+        }finally{clear(key,records,categories);if(!transferred)clear(plain);}
+    }
+    private static JSONArray parseArray(byte[] plain)throws Exception{
+        var parser=new JSONTokener(StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(plain)).toString());
+        if(!(parser.nextValue() instanceof JSONArray array)||parser.nextClean()!=0)throw new java.io.IOException("P7_PRODUCT_VAULT_FRAME");
+        return array;
+    }
+    static ProductSlots productSeal(byte[] plain,char[] password)throws Exception{
+        KanataP7NativeVaultSnapshot.validatePlain(plain);
+        var body=new org.json.JSONObject(StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(plain)).toString());
+        byte[] key=null,records=null,categories=null;
+        try{
+            key=passwordBytes(password);
+            records=body.getJSONArray("records").toString().getBytes(StandardCharsets.UTF_8);
+            categories=body.getJSONArray("categories").toString().getBytes(StandardCharsets.UTF_8);
+            return new ProductSlots(sealSlot(records,key),sealSlot(categories,key));
+        }finally{clear(key,records,categories);}
+    }
+    static boolean commitProductSlots(Context context,ProductSlots prior,ProductSlots target){
+        var prefs=context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,Context.MODE_PRIVATE);
+        // Both ciphertexts are committed in one Android SharedPreferences
+        // atomic image: never publish one slot or materialize a partial pair.
+        return prior.matches(prefs.getAll())&&prefs.edit().putString(RECORDS,target.records())
+                .putString(CATEGORIES,target.categories()).commit()&&target.matches(prefs.getAll());
+    }
+    private static String sealSlot(byte[] plain,byte[] key)throws Exception{
+        byte[] material=null,ciphertext=null,framed=null,salt=new byte[8];
+        try{
+            new java.security.SecureRandom().nextBytes(salt);
+            material=opensslMaterial(key,salt,0);
+            var cipher=Cipher.getInstance("AES/CBC/PKCS5Padding");
+            cipher.init(Cipher.ENCRYPT_MODE,new SecretKeySpec(material,0,32,"AES"),new IvParameterSpec(material,32,16));
+            ciphertext=cipher.doFinal(plain);framed=new byte[16+ciphertext.length];
+            System.arraycopy(SALTED,0,framed,0,8);System.arraycopy(salt,0,framed,8,8);
+            System.arraycopy(ciphertext,0,framed,16,ciphertext.length);
+            String result=Base64.encodeToString(framed,Base64.NO_WRAP);
+            if(result.length()>60*1024)throw new java.io.IOException("P7_PRODUCT_VAULT_CAPACITY");
+            return result;
+        }finally{clear(material,ciphertext,framed,salt);}
+    }
+
     private static String rewrapSlot(Object value, byte[] previous, byte[] target) throws Exception {
         if (!(value instanceof String encoded) || encoded.length() > 60 * 1024) {
             throw new java.io.IOException("P7_CANDIDATE_VAULT_SLOT_INVALID");

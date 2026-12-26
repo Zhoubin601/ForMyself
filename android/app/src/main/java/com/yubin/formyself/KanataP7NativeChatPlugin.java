@@ -369,13 +369,13 @@ public final class KanataP7NativeChatPlugin extends Plugin {
             }
             long started=++epoch;pending=call;
             try{
-                var bound=KanataP7OrdinaryVaultEditorHost.start(main,signedTestAssets(main),retiringHost,retiringRotation,retiringVault,manage);
+                var bound=KanataP7OrdinaryVaultEditorHost.start(main,productBuild(main)?main.getApplicationContext():signedTestAssets(main),retiringHost,retiringRotation,retiringVault,manage);
                 vault=bound;
                 bound.result().whenComplete((state,error)->main.runOnUiThread(()->{
                     if(pending!=call||epoch!=started||vault!=bound)return;
                     pending=null;vault=null;retiringVault=bound;
-                    if(error!=null||!"SAVED".equals(state)||!current(main))call.reject(DENIED);
-                    else call.resolve(new JSObject().put("state","SAVED"));
+                    if(error!=null||(!"SAVED".equals(state)&&!(productBuild(main)&&manage&&"VIEWED".equals(state)))||!current(main))call.reject(DENIED);
+                    else call.resolve(new JSObject().put("state",state));
                 }));
             }catch(Exception|LinkageError refused){rejectPending(call,started);}
         });

@@ -44,14 +44,19 @@ final class KanataP7OrdinaryVaultEditorHost implements DefaultLifecycleObserver,
     private EditText[] inputs;
     private Form pending;
     private final boolean manage;
+    private final boolean product;
     private char[] pendingReplacement;
+    private androidx.biometric.BiometricPrompt biometric;
+    private boolean revealed;
+    private final Runnable revealDeadline=()->finish(revealed?"VIEWED":null);
+    private long biometricUntil;
     private record Entry(String id,String label) {}
     private record Form(String name,char[] account,char[] password,String category,boolean favorite,String extraName,char[] extraValue){
         void wipe(){Arrays.fill(account,'\0');Arrays.fill(password,'\0');Arrays.fill(extraValue,'\0');}
     }
     private KanataP7OrdinaryVaultEditorHost(MainActivity activity,Context assets,KanataP7OrdinaryNativeReadHost chat,
             KanataP7OrdinaryRotationCeremonyHost rotation,KanataP7OrdinaryVaultEditorHost vault,boolean manage){
-        this.activity=activity;this.assets=assets;retiringChat=chat;retiringRotation=rotation;retiringVault=vault;this.manage=manage;
+        this.activity=activity;this.assets=assets;retiringChat=chat;retiringRotation=rotation;retiringVault=vault;this.manage=manage;this.product=KanataP7NativeChatPlugin.productBuild(activity)&&assets==activity.getApplicationContext();
     }
     static KanataP7OrdinaryVaultEditorHost start(MainActivity activity,Context assets,KanataP7OrdinaryNativeReadHost chat,
             KanataP7OrdinaryRotationCeremonyHost rotation,KanataP7OrdinaryVaultEditorHost vault)throws Exception{
@@ -59,8 +64,9 @@ final class KanataP7OrdinaryVaultEditorHost implements DefaultLifecycleObserver,
     }
     static KanataP7OrdinaryVaultEditorHost start(MainActivity activity,Context assets,KanataP7OrdinaryNativeReadHost chat,
             KanataP7OrdinaryRotationCeremonyHost rotation,KanataP7OrdinaryVaultEditorHost vault,boolean manage)throws Exception{
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(activity,assets);
-        if(!KanataP7NativeChatPlugin.rehearsalBuild(activity)||Looper.myLooper()!=Looper.getMainLooper()
+        boolean product=KanataP7NativeChatPlugin.productBuild(activity)&&assets==activity.getApplicationContext();
+        if(!product)KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(activity,assets);
+        if((!product&&!KanataP7NativeChatPlugin.rehearsalBuild(activity))||Looper.myLooper()!=Looper.getMainLooper()
                 ||activity.getLifecycle().getCurrentState()!=Lifecycle.State.RESUMED)throw new IOException("P7_VAULT_EDITOR_UNAVAILABLE");
         var host=new KanataP7OrdinaryVaultEditorHost(activity,assets,chat,rotation,vault,manage);
         activity.getLifecycle().addObserver(host);
@@ -83,7 +89,8 @@ final class KanataP7OrdinaryVaultEditorHost implements DefaultLifecycleObserver,
             KanataSqlitePlugin.closeAdmission();long sqlite=KanataSqlitePlugin.getAdmissionBarrierEpoch();
             KanataDurableWriterCoordinator.closeAdmission();long writer=KanataDurableWriterCoordinator.getBarrierEpoch();
             KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
-            var pinned=KanataDurableTxControl.freshNativeVaultEditBinding(activity,assets,sqlite,writer,live::get);
+            var pinned=product?KanataDurableTxControl.productVaultEditBinding(activity.getApplicationContext(),sqlite,writer,live::get):
+                    KanataDurableTxControl.freshNativeVaultEditBinding(activity,assets,sqlite,writer,live::get);
             if(!pinned.canEdit())throw new IOException("P7_VAULT_EDITOR_UNAVAILABLE");
             main.post(()->{
                 if(!foreground()){finish(null);return;}
@@ -115,7 +122,7 @@ final class KanataP7OrdinaryVaultEditorHost implements DefaultLifecycleObserver,
     private void loadEntries(char[] password){
         try{
             var entries=new java.util.ArrayList<Entry>();
-            KanataDurableTxControl.readFreshVaultEditSnapshot(activity,assets,password,se,we,live::get,binding.head(),binding.revision(),plain->{
+            readSnapshot(password,plain->{
                 var records=new JSONObject(new String(plain,java.nio.charset.StandardCharsets.UTF_8)).getJSONArray("records");
                 for(int i=0;i<records.length();i++){
                     var r=records.getJSONObject(i);entries.add(new Entry(r.getString("id"),
@@ -143,11 +150,13 @@ final class KanataP7OrdinaryVaultEditorHost implements DefaultLifecycleObserver,
     private void showRecordActions(Entry entry){
         try{
             secureShow(new AlertDialog.Builder(activity).setTitle("管理选中记录")
-                    .setItems(new String[]{"修改密码","切换收藏","删除记录"},(d,index)->{
+                    .setItems(product?new String[]{"修改密码","切换收藏","删除记录","查看密码"}:new String[]{"修改密码","切换收藏","删除记录"},(d,index)->{
                         if(!foreground()){finish(null);return;}
                         if(index==0)showReplacement(entry);
                         else if(index==1)authenticateChange(entry,KanataP7NativeVaultSnapshot.EditKind.TOGGLE_FAVORITE);
-                        else confirmDelete(entry);
+                        else if(index==2)confirmDelete(entry);
+                        else if(product&&index==3)authenticateReveal(entry);
+                        else finish(null);
                     }).setNegativeButton("取消",(d,w)->finish(null)).setOnCancelListener(d->finish(null)).create());
         }catch(RuntimeException refused){finish(null);}
     }
@@ -187,7 +196,7 @@ final class KanataP7OrdinaryVaultEditorHost implements DefaultLifecycleObserver,
             var exact=new java.util.concurrent.atomic.AtomicReference<JSONObject>();
             // Authenticate again against the exact list revision and preserve
             // every other field when changing a password. No retry on CAS loss.
-            KanataDurableTxControl.readFreshVaultEditSnapshot(activity,assets,password,se,we,live::get,binding.head(),binding.revision(),plain->{
+            readSnapshot(password,plain->{
                 var records=new JSONObject(new String(plain,java.nio.charset.StandardCharsets.UTF_8)).getJSONArray("records");
                 for(int i=0;i<records.length();i++){
                     var r=records.getJSONObject(i);
@@ -204,13 +213,105 @@ final class KanataP7OrdinaryVaultEditorHost implements DefaultLifecycleObserver,
             if(exact.get()==null)throw new IOException("P7_VAULT_EDITOR_RECORD_CHANGED");
             var edit=new KanataP7NativeVaultSnapshot.Edit(kind,entry.id,
                     kind==KanataP7NativeVaultSnapshot.EditKind.UPDATE_RECORD?exact.get():null);
-            var progress=KanataDurableTxControl.editFreshNativeVaultRehearsal(activity,assets,password,List.of(edit),se,we,live::get,
-                    binding.head(),binding.revision(),KanataDurableTxControl.FreshVaultAppendCut.COMPLETE);
-            if(progress.completed())outcome="SAVED";
+            if(saveEdit(password,edit))outcome="SAVED";
         }catch(Exception|LinkageError refused){
         }finally{
             Arrays.fill(password,'\0');if(replacement!=null)Arrays.fill(replacement,'\0');
             String done=outcome;main.post(()->finish(done));
+        }
+    }
+    // Match the existing Vault's independent strong biometric requirement.
+    // Native-only, per-operation AndroidKeyStore proof; no device PIN fallback
+    // or renderer-visible secret. An expired/revoked host cannot reveal.
+    private void authenticateReveal(Entry entry){
+        if(!product||!foreground()){finish(null);return;}
+        try{
+            final int strong=androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG;
+            if(androidx.biometric.BiometricManager.from(activity).canAuthenticate(strong)!=androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS){finish(null);return;}
+            String alias="ForMyself.P7.ProductVaultBiometric.v1";
+            var store=java.security.KeyStore.getInstance("AndroidKeyStore");store.load(null);
+            if(!store.containsAlias(alias)){
+                var generator=javax.crypto.KeyGenerator.getInstance(android.security.keystore.KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore");
+                var builder=new android.security.keystore.KeyGenParameterSpec.Builder(alias,android.security.keystore.KeyProperties.PURPOSE_ENCRYPT)
+                        .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .setUserAuthenticationRequired(true).setInvalidatedByBiometricEnrollment(true);
+                if(android.os.Build.VERSION.SDK_INT>=30)builder.setUserAuthenticationParameters(0,android.security.keystore.KeyProperties.AUTH_BIOMETRIC_STRONG);
+                else builder.setUserAuthenticationValidityDurationSeconds(-1);
+                generator.init(builder.build());generator.generateKey();
+            }
+            var cipher=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,(javax.crypto.SecretKey)store.getKey(alias,null));
+            biometric=new androidx.biometric.BiometricPrompt(activity,main::post,new androidx.biometric.BiometricPrompt.AuthenticationCallback(){
+                int failures;
+                @Override public void onAuthenticationError(int code,CharSequence message){finish(null);}
+                @Override public void onAuthenticationFailed(){if(++failures>=3)finish(null);}
+                @Override public void onAuthenticationSucceeded(androidx.biometric.BiometricPrompt.AuthenticationResult result){
+                    byte[] proof=null;
+                    try{
+                        if(!foreground()||result.getCryptoObject()==null||result.getCryptoObject().getCipher()!=cipher){finish(null);return;}
+                        proof=cipher.doFinal(new byte[]{0});biometric=null;
+                        biometricUntil=android.os.SystemClock.elapsedRealtime()+30_000;
+                        main.postDelayed(revealDeadline,30_000);promptRevealPassword(entry);
+                    }catch(Exception refused){finish(null);}
+                    finally{if(proof!=null)Arrays.fill(proof,(byte)0);}
+                }
+            });
+            biometric.authenticate(new androidx.biometric.BiometricPrompt.PromptInfo.Builder().setTitle("密码库安全验证")
+                    .setSubtitle("独立生物识别验证").setAllowedAuthenticators(strong).setNegativeButtonText("取消").build(),
+                    new androidx.biometric.BiometricPrompt.CryptoObject(cipher));
+        }catch(Exception|LinkageError refused){finish(null);}
+    }
+    private void promptRevealPassword(Entry entry){
+        if(!foreground()||android.os.SystemClock.elapsedRealtime()>=biometricUntil){finish(null);return;}
+        try{
+            dialog=KanataNativePasswordDialog.show(activity,"再次验证主密码以查看密码",borrowed->{
+                if(!foreground()||android.os.SystemClock.elapsedRealtime()>=biometricUntil){finish(null);return;}
+                char[] password=borrowed.clone();
+                try{worker.execute(()->reveal(entry,password));}catch(RuntimeException refused){Arrays.fill(password,'\0');finish(null);}
+            },()->finish(null));
+        }catch(RuntimeException refused){finish(null);}
+    }
+    private void reveal(Entry entry,char[] password){
+        final java.util.concurrent.atomic.AtomicReference<char[]> secret=new java.util.concurrent.atomic.AtomicReference<>();
+        try{
+            readSnapshot(password,plain->{
+                var records=new JSONObject(new String(plain,java.nio.charset.StandardCharsets.UTF_8)).getJSONArray("records");
+                for(int i=0;i<records.length();i++){var record=records.getJSONObject(i);if(entry.id.equals(record.getString("id"))){
+                    secret.set(record.getString("password").toCharArray());return;
+                }}
+                throw new IOException("P7_VAULT_EDITOR_RECORD_CHANGED");
+            });
+            char[] found=secret.getAndSet(null);
+            if(found==null)throw new IOException("P7_VAULT_EDITOR_RECORD_CHANGED");
+            main.post(()->{
+                try{
+                    if(!foreground()||android.os.SystemClock.elapsedRealtime()>=biometricUntil){finish(null);return;}
+                    var text=new android.widget.TextView(activity);text.setTextIsSelectable(false);text.setPadding(24,24,24,24);
+                    text.setText(new String(found));
+                    secureShow(new AlertDialog.Builder(activity).setTitle("密码（自动隐藏）").setView(text)
+                            .setPositiveButton("关闭",(d,w)->finish("VIEWED")).setOnCancelListener(d->finish("VIEWED")).create());
+                    revealed=true;
+                }catch(RuntimeException refused){finish(null);}
+                finally{Arrays.fill(found,'\0');}
+            });
+        }catch(Exception|LinkageError refused){main.post(()->finish(null));}
+        finally{Arrays.fill(password,'\0');char[] leftover=secret.getAndSet(null);if(leftover!=null)Arrays.fill(leftover,'\0');}
+    }
+
+    private void readSnapshot(char[] password,KanataDurableTxControl.FreshVaultRead reader)throws Exception{
+        if(!product){KanataDurableTxControl.readFreshVaultEditSnapshot(activity,assets,password,se,we,live::get,binding.head(),binding.revision(),reader);return;}
+        try(var session=KanataDurableTxControl.openAppOwnedProductSession(activity.getApplicationContext(),password,se,we,live::get)){
+            if(session==null)throw new IOException("P7_VAULT_EDITOR_AUTH");
+            session.readProductVault(password,binding.head(),binding.revision(),reader);
+        }
+    }
+    private boolean saveEdit(char[] password,KanataP7NativeVaultSnapshot.Edit edit)throws Exception{
+        if(!product)return KanataDurableTxControl.editFreshNativeVaultRehearsal(activity,assets,password,List.of(edit),se,we,live::get,
+                binding.head(),binding.revision(),KanataDurableTxControl.FreshVaultAppendCut.COMPLETE).completed();
+        try(var session=KanataDurableTxControl.openAppOwnedProductSession(activity.getApplicationContext(),password,se,we,live::get)){
+            if(session==null)throw new IOException("P7_VAULT_EDITOR_AUTH");
+            session.editProductVault(password,binding.head(),binding.revision(),List.of(edit));return true;
         }
     }
     private void showForm(){
@@ -259,9 +360,7 @@ final class KanataP7OrdinaryVaultEditorHost implements DefaultLifecycleObserver,
             var record=new JSONObject().put("id",id).put("appName",form.name).put("account",new String(form.account))
                     .put("password",new String(form.password)).put("category",form.category).put("favorite",form.favorite).put("extraFields",fields);
             var edit=new KanataP7NativeVaultSnapshot.Edit(KanataP7NativeVaultSnapshot.EditKind.ADD_RECORD,id,record);
-            var progress=KanataDurableTxControl.editFreshNativeVaultRehearsal(activity,assets,password,List.of(edit),se,we,live::get,
-                    binding.head(),binding.revision(),KanataDurableTxControl.FreshVaultAppendCut.COMPLETE);
-            if(progress.completed())outcome="SAVED";
+            if(saveEdit(password,edit))outcome="SAVED";
         }catch(Exception|LinkageError refused){
             // No replay, rollback guess, hidden secret disclosure or writer admission.
         }finally{
@@ -270,6 +369,8 @@ final class KanataP7OrdinaryVaultEditorHost implements DefaultLifecycleObserver,
     }
     private void finish(String outcome){
         if(!live.compareAndSet(true,false))return;
+        main.removeCallbacks(revealDeadline);biometricUntil=0;
+        if(biometric!=null){var prompt=biometric;biometric=null;prompt.cancelAuthentication();}
         clearInputs();if(pending!=null){pending.wipe();pending=null;}
         if(pendingReplacement!=null){Arrays.fill(pendingReplacement,'\0');pendingReplacement=null;}
         activity.getLifecycle().removeObserver(this);

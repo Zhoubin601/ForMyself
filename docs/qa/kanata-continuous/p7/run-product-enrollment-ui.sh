@@ -170,3 +170,19 @@ autonomous="$app.KanataP7ProductEnrollmentUiTest#productDisabledAutonomyAndConta
 adb shell am instrument -w -r -e class "$autonomous" -e p7DisposableProductEmulator true "$runner" | tee "$out/product-autonomy-contact-disabled.txt"
 grep -q 'OK (1 test)' "$out/product-autonomy-contact-disabled.txt"
 grep -q 'productAutonomyContactDisabledNoDispatch=true' "$out/product-autonomy-contact-disabled.txt"
+
+# Existing real Auth and native SQLite session; password-vault slots are
+# atomically edited, and an independent process authenticates/readbacks.
+adb shell am force-stop "$app"
+vault="$app.KanataP7ProductEnrollmentUiTest#productVaultActualSlotsAndColdReadback"
+adb shell am instrument -w -r -e class "$vault" -e p7DisposableProductEmulator true "$runner" | tee "$out/product-vault.txt"
+grep -q 'OK (1 test)' "$out/product-vault.txt"
+grep -q 'productVaultExactReadback=true' "$out/product-vault.txt"
+vpid=$(sed -n 's/^INSTRUMENTATION_STATUS: productVaultPid=//p' "$out/product-vault.txt" | tr -d '\r' | tail -1)
+[[ "$vpid" =~ ^[0-9]+$ ]]
+adb shell am force-stop "$app"
+adb shell am instrument -w -r -e class "$vault" -e p7DisposableProductEmulator true -e p7ProductCold true \
+  -e p7ProductPriorPid "$vpid" "$runner" | tee "$out/product-vault-cold.txt"
+grep -q 'OK (1 test)' "$out/product-vault-cold.txt"
+grep -q 'productVaultCold=true' "$out/product-vault-cold.txt"
+grep -q 'productVaultExactReadback=true' "$out/product-vault-cold.txt"

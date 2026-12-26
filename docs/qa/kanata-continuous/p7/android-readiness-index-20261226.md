@@ -104,3 +104,6 @@
 
 ### App-owned 延迟回复（12-26）
 [原生时序、待处理回复、前台消费](android-app-owned-deferred-reply-20261226.md)：Node65、Vue25、native165、typecheck、双 APK 构建通过；真实 Android 延迟回复仍待验。
+
+### App-owned 密码库实际接入（12-26）
+[实际 Auth、SQLite 与现有双槽密码库](android-app-owned-password-vault-20261226.md)：原生 165/165、双 APK 实编；原始记录保留、实际冷读及生物识别 Android 实跑仍待。

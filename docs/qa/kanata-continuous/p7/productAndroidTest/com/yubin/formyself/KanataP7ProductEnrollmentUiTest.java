@@ -645,4 +645,57 @@ public class KanataP7ProductEnrollmentUiTest {
         var report=new android.os.Bundle();report.putString("productAutonomyContactDisabledNoDispatch","true");instr.sendStatus(0,report);
     }
 
+    @Test public void productVaultActualSlotsAndColdReadback()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();var c=instr.getTargetContext().getApplicationContext();
+        assertTrue("true".equals(args.getString("p7DisposableProductEmulator")));assertTrue(KanataP7NativeChatPlugin.productBuild(c));
+        assertEquals(34,android.os.Build.VERSION.SDK_INT);assertTrue(android.os.Build.PRODUCT.startsWith("sdk_gphone"));
+        boolean cold="true".equals(args.getString("p7ProductCold"));
+        if(cold)assertNotEquals(Integer.parseInt(args.getString("p7ProductPriorPid")),Process.myPid());
+        var worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+        String id="p7-product-vault-actual-record";
+        try{
+            assertEquals(Boolean.TRUE,worker.submit(()->{
+                KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+                KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+                KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+                char[] secret="字🙂-product-rotated-only".toCharArray(),wrong="product-wrong-only".toCharArray();
+                try{
+                    var binding=KanataDurableTxControl.productVaultEditBinding(c,se,we,()->true);
+                    assertNull(KanataDurableTxControl.openAppOwnedProductSession(c,wrong,se,we,()->true));
+                    assertEquals(binding,KanataDurableTxControl.productVaultEditBinding(c,se,we,()->true));
+                    if(!cold){
+                        try(var session=KanataDurableTxControl.openAppOwnedProductSession(c,secret,se,we,()->true)){
+                            assertNotNull(session);
+                            var record=new org.json.JSONObject().put("id",id).put("appName","Product synthetic only")
+                                .put("account","synthetic-account").put("password","synthetic-vault-fixture")
+                                .put("category","未分类").put("favorite",true).put("extraFields",new org.json.JSONArray());
+                            session.editProductVault(secret,binding.head(),binding.revision(),java.util.List.of(
+                                new KanataP7NativeVaultSnapshot.Edit(KanataP7NativeVaultSnapshot.EditKind.ADD_RECORD,id,record)));
+                        }
+                    }
+                    var observed=KanataDurableTxControl.productVaultEditBinding(c,se,we,()->true);
+                    if(!cold)assertNotEquals(binding.revision(),observed.revision());
+                    try(var session=KanataDurableTxControl.openAppOwnedProductSession(c,secret,se,we,()->true)){
+                        assertNotNull(session);
+                        session.readProductVault(secret,observed.head(),observed.revision(),plain->{
+                            var records=new org.json.JSONObject(new String(plain,java.nio.charset.StandardCharsets.UTF_8)).getJSONArray("records");
+                            int found=0,original=0;
+                            for(int j=0;j<records.length();j++){var r=records.getJSONObject(j);
+                                if("rotation-fixture-only".equals(r.getString("id"))){assertEquals("not-a-real-secret",r.getString("password"));original++;}
+                                if(id.equals(r.getString("id"))){
+                                assertEquals("synthetic-vault-fixture",r.getString("password"));
+                                assertTrue(r.getBoolean("favorite"));found++;
+                            }}
+                            assertEquals(1,found);assertEquals(1,original);
+                        });
+                        assertEquals(Boolean.TRUE,session.backup((db,g)->{g.check();return Boolean.TRUE;}));
+                    }
+                    return Boolean.TRUE;
+                }finally{java.util.Arrays.fill(secret,'\0');java.util.Arrays.fill(wrong,'\0');}
+            }).get(180,TimeUnit.SECONDS));
+        }finally{worker.shutdownNow();}
+        var report=new android.os.Bundle();report.putString("productVaultPid",String.valueOf(Process.myPid()));
+        report.putString("productVaultCold",String.valueOf(cold));report.putString("productVaultExactReadback","true");instr.sendStatus(0,report);
+    }
+
 }

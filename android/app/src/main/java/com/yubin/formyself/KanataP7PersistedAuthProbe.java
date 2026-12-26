@@ -126,6 +126,14 @@ final class KanataP7PersistedAuthProbe {
                     &&ProductAuthDiskPin.read(context,verifier).current(context)&&auth.matchesSnapshotFor(context,prefs.getAll());
         }catch(Exception refused){return false;}
     }
+    static boolean productVaultMatchesDisk(Context context,KanataP7PreviousVaultReplayProbe.ProductSlots slots){
+        try{
+            var prefs=context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,Context.MODE_PRIVATE);
+            var all=prefs.getAll();String verifier=stableSlotFromSnapshot(all);
+            return slots.matches(all)&&isCanonicalNativeVerifier(verifier)
+                    &&ProductAuthDiskPin.read(context,verifier,slots).current(context)&&slots.matches(prefs.getAll());
+        }catch(Exception refused){return false;}
+    }
     private record ProductAuthDiskPin(long device,long inode,long size,long modified,long changed){
         private static java.io.File file(Context context)throws Exception{
             return new java.io.File(new java.io.File(context.getDataDir().getCanonicalFile(),"shared_prefs"),"CapacitorStorage.xml");
@@ -143,7 +151,8 @@ final class KanataP7PersistedAuthProbe {
         boolean current(Context context){
             try{return equals(capture(context));}catch(Exception refused){return false;}
         }
-        static ProductAuthDiskPin read(Context context,String expected)throws Exception{
+        static ProductAuthDiskPin read(Context context,String expected)throws Exception{return read(context,expected,null);}
+        static ProductAuthDiskPin read(Context context,String expected,KanataP7PreviousVaultReplayProbe.ProductSlots vault)throws Exception{
             var pin=capture(context);var path=file(context);
             var fd=android.system.Os.open(path.getPath(),android.system.OsConstants.O_RDONLY|android.system.OsConstants.O_NOFOLLOW|android.system.OsConstants.O_CLOEXEC,0);
             try(var stream=new java.io.FileInputStream(fd)){
@@ -153,7 +162,7 @@ final class KanataP7PersistedAuthProbe {
                 var parser=android.util.Xml.newPullParser();parser.setInput(stream,"UTF-8");
                 if(parser.nextTag()!=org.xmlpull.v1.XmlPullParser.START_TAG||!"map".equals(parser.getName()))
                     throw new java.io.IOException("P7_PRODUCT_AUTH_DISK_REFUSED");
-                boolean found=false;
+                boolean found=false,records=false,categories=false;
                 for(int event=parser.next();event!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT;event=parser.next()){
                     if(event!=org.xmlpull.v1.XmlPullParser.START_TAG||parser.getDepth()!=2)continue;
                     String key=parser.getAttributeValue(null,"name");
@@ -162,9 +171,15 @@ final class KanataP7PersistedAuthProbe {
                     if(ACTIVE.equals(key)){
                         if(found||!"string".equals(parser.getName())||!expected.equals(parser.nextText()))throw new java.io.IOException("P7_PRODUCT_AUTH_DISK_REFUSED");
                         found=true;
+                    }else if(vault!=null&&"my_password_vault_encrypted".equals(key)){
+                        if(records||vault.records()==null||!"string".equals(parser.getName())||!vault.records().equals(parser.nextText()))throw new java.io.IOException("P7_PRODUCT_VAULT_DISK_REFUSED");
+                        records=true;
+                    }else if(vault!=null&&"my_password_vault_categories_encrypted".equals(key)){
+                        if(categories||vault.categories()==null||!"string".equals(parser.getName())||!vault.categories().equals(parser.nextText()))throw new java.io.IOException("P7_PRODUCT_VAULT_DISK_REFUSED");
+                        categories=true;
                     }
                 }
-                if(!found||!pin.current(context))throw new java.io.IOException("P7_PRODUCT_AUTH_DISK_REFUSED");
+                if(!found||!pin.current(context)||vault!=null&&(records!=(vault.records()!=null)||categories!=(vault.categories()!=null)))throw new java.io.IOException("P7_PRODUCT_AUTH_DISK_REFUSED");
             }finally{if(fd.valid())android.system.Os.close(fd);}
             return pin;
         }
