@@ -508,6 +508,10 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         if(!"STAGE".equals(phase))assertEquals(args.getString("p7FreshRotationExpectedHead"),before.headRecord.recordDigest);
         // Native accepts no renderer credentials, decisions or HEAD pins.
         try(var ui=ActivityScenario.launch(MainActivity.class)){
+            eval(ui,"(()=>{const u=new URL(location.href);u.searchParams.set('p7NativeSharedRead','1');u.searchParams.set('p7NativeSharedWrite','1');location.replace(u.href)})()");
+            waitDom(ui,control("p7-shared-native-settings")+"&&!"+control("p7-shared-native-settings")+".disabled");
+            clickControl(ui,"p7-shared-native-settings");
+            waitDom(ui,control("p7-active-native-settings"));
             waitDom(ui,control("p7-native-rotation")+"&&!"+control("p7-native-rotation")+".disabled");
             assertEquals("true",eval(ui,"document.querySelector('input[type=password]')===null"));
             launch(ui,"rotationCeremony",new JSONObject().put("direction","target"));

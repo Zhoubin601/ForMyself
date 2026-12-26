@@ -1,9 +1,11 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import NativeView from '../src/features/chat/KanataP7NativeChatRehearsalView.vue'
+import SettingsView from '../src/components/SettingsView.vue'
+import { createKanataP7NativeActiveSettings } from '../src/application/kanataP7NativeActiveSettings.js'
 
 const mocked = vi.hoisted(() => ({
-  chat: { probe: vi.fn(), adopt: vi.fn(), execute: vi.fn(), revoke: vi.fn(), restoreRecovery: vi.fn() },
+  chat: { probe: vi.fn(), adopt: vi.fn(), execute: vi.fn(), revoke: vi.fn(), restoreRecovery: vi.fn(),rotationCeremony:vi.fn() },
   portable: { probe: vi.fn(), createBackup: vi.fn(), prepareRestore: vi.fn(), importCard:vi.fn(), cancelCardImport:vi.fn() },
   app: { addListener: vi.fn(), getState: vi.fn() },
 }))
@@ -154,5 +156,42 @@ describe('native Settings rehearsal view', () => {
       expect(mocked.chat.execute.mock.calls.filter(([arg]) => arg.command.type === 'sendMessage')).toHaveLength(1)
       expect(mocked.chat.adopt).toHaveBeenCalledTimes(1)
     } finally { view.unmount() }
+  })
+})
+
+describe('existing product Settings uses native active-store operations',()=>{
+  it('locks chat before export, no duplicate across picker pause, and exact verified receipt',async()=>{
+    const pending=deferred(),retire=vi.fn(async()=>{})
+    mocked.portable.createBackup.mockReturnValue(pending.promise)
+    const controls=createKanataP7NativeActiveSettings({bridge:mocked.chat,portable:mocked.portable,retireChat:retire})
+    const view=mount(SettingsView,{props:{nativeControls:controls}})
+    try{
+      controls.setForeground(true);await flushPromises()
+      expect(view.find('[data-test=p7-active-native-settings]').exists()).toBe(true)
+      expect(view.find('input[type=password]').exists()).toBe(false)
+      await view.get(button('backup-export')).trigger('click');await flushPromises()
+      expect(retire).toHaveBeenCalledTimes(2)
+      expect(mocked.portable.createBackup).toHaveBeenCalledExactlyOnceWith({})
+      controls.setForeground(false);controls.setForeground(true);await flushPromises()
+      expect(mocked.portable.createBackup).toHaveBeenCalledTimes(1)
+      pending.resolve({state:'VERIFIED'});await flushPromises()
+      expect(view.text()).toContain('备份已导出，读回验证成功')
+      expect(mocked.chat.adopt).not.toHaveBeenCalled()
+    }finally{controls.dispose();view.unmount()}
+  })
+  it('prepared restore only offers native recovery, probes after completion and never retries direction',async()=>{
+    mocked.chat.probe.mockResolvedValue({state:'REHEARSAL_RESTORE_PREPARED'})
+    mocked.chat.restoreRecovery.mockImplementation(async()=>{mocked.chat.probe.mockResolvedValue({state:'REHEARSAL_FRESH_RESTORED_READY'});return {state:'VERIFIED'}})
+    const controls=createKanataP7NativeActiveSettings({bridge:mocked.chat,portable:mocked.portable,retireChat:async()=>{}})
+    const view=mount(SettingsView,{props:{nativeControls:controls}})
+    try{
+      controls.setForeground(true);await flushPromises()
+      expect(view.find(button('backup-export')).exists()).toBe(false)
+      expect(view.find(button('rotation')).exists()).toBe(false)
+      await view.get(button('restore-recover')).trigger('click');await flushPromises()
+      expect(mocked.chat.restoreRecovery).toHaveBeenCalledExactlyOnceWith({})
+      expect(view.find(button('restore-recover')).exists()).toBe(false)
+      expect(view.find(button('rotation')).exists()).toBe(true)
+    }finally{controls.dispose();view.unmount()}
   })
 })

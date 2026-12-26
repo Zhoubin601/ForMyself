@@ -1,8 +1,10 @@
 <script setup>
-import { onBeforeUnmount,onMounted,ref } from 'vue'
-import { registerPlugin } from '@capacitor/core'
+import { onBeforeUnmount,onMounted,ref,watch } from 'vue'
+import { Capacitor,registerPlugin } from '@capacitor/core'
 import { App } from '@capacitor/app'
 import KanataP7SqliteView from './KanataP7SqliteView.vue'
+import SettingsView from '../../components/SettingsView.vue'
+import { createKanataP7NativeActiveSettings } from '../../application/kanataP7NativeActiveSettings.js'
 import { createKanataP7NativeSharedReadStore } from '../../application/kanataP7NativeSharedReadStore.js'
 import { createSignedNativeReplyFixtureCompletion } from '../../platform/ai/signedNativeReplyFixtureCompletion.js'
 import { observeKanataP7NativeChatActivity } from '../../application/kanataP7NativeChatHost.js'
@@ -29,6 +31,20 @@ const controller=createKanataP7NativeSharedReadStore({
   revoke:()=>bridge.revoke({}),
 },{sourceWriteCandidate:writeCandidate,...(replyCandidate?{completeForPrepared:createSignedNativeReplyFixtureCompletion}:{})})
 const {store}=controller
+const settingsOpen=ref(false)
+const settings=writeCandidate?createKanataP7NativeActiveSettings({
+  bridge,portable:Capacitor.isPluginAvailable('KanataP7NativePortableSettings')?registerPlugin('KanataP7NativePortableSettings'):null,
+  retireChat:()=>controller.lock(),
+}):null
+watch(()=>[store.foreground,settingsOpen.value],([foreground,open])=>settings?.setForeground(foreground&&open),{flush:'sync'})
+function openSettings(){
+  if(!settings||settingsOpen.value||store.unlocking||store.sendInProgress||!store.foreground||store.pendingSource||store.hintBlocked)return
+  settingsOpen.value=true
+}
+function closeSettings(){
+  if(settings?.state.busy)return
+  settingsOpen.value=false
+}
 const status=ref('')
 let stop
 function activityBoundary(event){
@@ -37,6 +53,7 @@ function activityBoundary(event){
   status.value='会话已锁定，请重新验证。'
 }
 async function unlock(){
+  if(settingsOpen.value)return
   status.value=''
   if(!await controller.unlock()&&store.foreground)status.value='未能核验本地会话，请重新解锁。'
 }
@@ -50,6 +67,7 @@ async function reconcilePending(){
   }finally{checking.value=false}
 }
 async function leave(){
+  if(settings?.state.busy)return
   try{await controller.lock()}catch{status.value='未确认会话已关闭，请重新检查。';return}
   const url=new URL(window.location.href)
   url.searchParams.delete('p7NativeSharedRead');url.searchParams.delete('p7NativeSharedWrite');url.searchParams.delete('p7NativeSharedReply');url.searchParams.delete('p7DropSourceCommitReceipt')
@@ -61,7 +79,7 @@ onMounted(()=>{
 })
 onBeforeUnmount(()=>{
   window.removeEventListener('kanata-p7-native-chat-lifecycle',activityBoundary)
-  stop?.();controller.dispose()
+  settings?.dispose();stop?.();controller.dispose()
 })
 </script>
 <template>
@@ -76,9 +94,12 @@ onBeforeUnmount(()=>{
       <button data-test="p7-shared-native-reconcile" type="button" :disabled="!store.isDataLoaded || store.hintBlocked || checking" @click="reconcilePending">核对源消息</button>
     </section>
     <p v-if="status || store.revoked" role="status">{{ store.revoked ? '会话已失效，请重新原生认证，不会回退旧存储。' : status }}</p>
-    <button v-if="!store.isDataLoaded" data-test="p7-shared-native-unlock" type="button" :disabled="!store.foreground||store.unlocking" @click="unlock">原生密码解锁</button>
-    <button v-else data-test="p7-shared-native-lock" type="button" @click="lock">锁定</button>
-    <button data-test="p7-shared-native-back" type="button" :disabled="store.unlocking" @click="leave">返回验收控制台</button>
-    <KanataP7SqliteView v-if="store.isDataLoaded" :store="store" :is-visible="store.foreground" />
+    <button v-if="!settingsOpen && !store.isDataLoaded" data-test="p7-shared-native-unlock" type="button" :disabled="!store.foreground||store.unlocking" @click="unlock">原生密码解锁</button>
+    <button v-else-if="!settingsOpen" data-test="p7-shared-native-lock" type="button" @click="lock">锁定</button>
+    <button v-if="settings && !settingsOpen" data-test="p7-shared-native-settings" type="button" :disabled="!store.foreground || store.unlocking || store.sendInProgress || !!store.pendingSource || store.hintBlocked" @click="openSettings">设置</button>
+    <button v-if="settingsOpen" type="button" data-test="p7-shared-settings-back" :disabled="settings.state.busy" @click="closeSettings">返回聊天</button>
+    <button data-test="p7-shared-native-back" type="button" :disabled="store.unlocking || settings?.state.busy" @click="leave">返回验收控制台</button>
+    <SettingsView v-if="settingsOpen && settings" :native-controls="settings" />
+    <KanataP7SqliteView v-else-if="store.isDataLoaded" :store="store" :is-visible="store.foreground" />
   </main>
 </template>

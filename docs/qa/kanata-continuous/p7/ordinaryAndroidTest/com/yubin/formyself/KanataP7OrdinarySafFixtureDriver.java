@@ -39,6 +39,14 @@ final class KanataP7OrdinarySafFixtureDriver {
 
     /** Actual Settings UI owns OPEN and both native passwords; the renderer
      * has no filename, URI, digest, password or decoder arguments. */
+    static void openSharedSettings(ActivityScenario<MainActivity> ui)throws Exception{
+        evaluate(ui,"(()=>{const u=new URL(location.href);u.searchParams.set('p7NativeSharedRead','1');u.searchParams.set('p7NativeSharedWrite','1');location.replace(u.href)})()");
+        String entry="document.querySelector('[data-test=p7-shared-native-settings]')";
+        waitDom(ui,entry+"&&!"+entry+".disabled");
+        evaluate(ui,entry+".click()");
+        waitDom(ui,"document.querySelector('[data-test=p7-active-native-settings]')");
+    }
+
     static KanataDurableTxControl.ControlRecord importViaSettings(Context context, String filename,
             String backupPassword, char[] masterPassword) throws Exception {
         return importViaSettings(context,filename,backupPassword,masterPassword,"P7_MIGRATED_RESTORE_PREPARED_VETO");
@@ -50,6 +58,7 @@ final class KanataP7OrdinarySafFixtureDriver {
             throw new IOException("P7_SAF_EXPORT_RECEIPT_REQUIRED");
         var instr = InstrumentationRegistry.getInstrumentation();
         try (var ui = ActivityScenario.launch(MainActivity.class)) {
+            openSharedSettings(ui);
             String button = "document.querySelector('[data-test=p7-native-backup-import]')";
             waitDom(ui, button + "&&!" + button + ".disabled");
             assertEquals("true", evaluate(ui, "document.querySelector('input[type=password]')===null"));
@@ -100,6 +109,7 @@ final class KanataP7OrdinarySafFixtureDriver {
                 "P7_ORDINARY_FIRSTGEN_RESTORE_PREPARED_VETO",before.reasonCode);
         String button="document.querySelector('[data-test=p7-native-restore-recover]')";
         try(var ui=ActivityScenario.launch(MainActivity.class)){
+            openSharedSettings(ui);
             waitDom(ui,button+"&&!"+button+".disabled");
             assertEquals("true",evaluate(ui,"document.querySelector('input[type=password]')===null"));
             evaluate(ui,button+".click()");
@@ -112,7 +122,11 @@ final class KanataP7OrdinarySafFixtureDriver {
             evaluate(ui,button+".click()");
             if(!finalize)clickNativeDirection(target);
             enterSettingsDialog(new String(master));
-            if(finalize)waitDom(ui,"document.querySelector('[data-test=p7-native-chat-unlock]')");
+            if(finalize){
+                waitDom(ui,"!"+button+"&&document.body.textContent.includes('恢复后的原生会话')");
+                evaluate(ui,"document.querySelector('[data-test=p7-shared-settings-back]').click()");
+                waitDom(ui,"document.querySelector('[data-test=p7-shared-native-unlock]')");
+            }
             else waitDom(ui,button+"&&!"+button+".disabled&&document.body.textContent.includes('恢复决策已保存')");
             var after=KanataDurableTxControl.probe(context,root,null,null);
             assertEquals(finalize?"P7_ORDINARY_FIRSTGEN_RESTORE_FINALIZED_VETO":"P7_ORDINARY_FIRSTGEN_RESTORE_DECIDED_VETO",after.reasonCode);

@@ -19,7 +19,7 @@ const sameHint=(a,b)=>validHint(a)&&validHint(b)&&a.worldId===b.worldId&&a.conve
 export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandidate=false,completeForPrepared=null}={}){
   if(typeof transport?.adopt!=='function'||typeof transport.execute!=='function'||typeof transport.revoke!=='function')throw denied()
   const store=shallowReactive({isDataLoaded:false,bindings:null,foreground:false,unlocking:false,revoked:false,
-    pendingSource:null,hintBlocked:false,sourceWriteCandidate:sourceWriteCandidate===true})
+    pendingSource:null,hintBlocked:false,sendInProgress:false,sourceWriteCandidate:sourceWriteCandidate===true})
   function clearHint(hint){
     if(!sameHint(store.pendingSource,hint))throw denied()
     // The native authenticated inspect operation already cleared its
@@ -33,7 +33,7 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
   })
   const current=token=>!disposed&&store.foreground&&owner===token
   function retire(){
-    owner={};store.isDataLoaded=false;store.bindings=null;store.unlocking=false
+    owner={};store.isDataLoaded=false;store.bindings=null;store.unlocking=false;store.sendInProgress=false
     adopting=null;inspectPending=null;queue=Promise.resolve();session.suspend()
     // Preserve drain order even if a previously mounted native view existed.
     retiring=retiring.catch(()=>{}).then(()=>transport.revoke())
@@ -125,7 +125,7 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
           if(store.pendingSource)throw uncertain(store.pendingSource.messageId)
           if(input?.timing!=='immediate'||typeof input.text!=='string'||!input.text.trim()||input.text.length>4000)throw denied()
           const scope=active,ticket={},text=input.text.trim()
-          operation=ticket
+          operation=ticket;store.sendInProgress=true
           let hint,dispatched=false,sourceConfirmed=false
           let controller
           const guard=()=>{if(!live()||active!==scope||operation!==ticket)throw denied()}
@@ -178,7 +178,7 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
             if(live())lock()
             if(dispatched||store.pendingSource)throw uncertain(hint?.messageId)
             throw error
-          }finally{controller?.abort();if(operation===ticket)operation=null}
+          }finally{controller?.abort();if(operation===ticket){operation=null;if(current(token))store.sendInProgress=false}}
           // Existing shared product UI distinguishes a saved source from an
           // absent reply. No simulated or real provider is called here.
           throw Object.assign(Error('P7_SOURCE_SAVED_WITHOUT_REPLY'),{sourceSaved:true,messageId:hint.messageId})

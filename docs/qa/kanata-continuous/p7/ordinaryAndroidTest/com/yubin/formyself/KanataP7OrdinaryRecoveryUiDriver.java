@@ -50,6 +50,7 @@ final class KanataP7OrdinaryRecoveryUiDriver {
             KanataDurableTxControl.ControlRecord prepared, char[] wrong, char[] correct) throws Exception {
         var root = KanataDurableTxControl.defaultControlRoot(context);
         try (var ui = ActivityScenario.launch(MainActivity.class)) {
+            KanataP7OrdinarySafFixtureDriver.openSharedSettings(ui);
             chooseTargetAndPassword(ui, wrong);
             // Wait for the view's native request to resolve and permit another explicit attempt.
             long deadline = SystemClock.elapsedRealtime() + 60_000;

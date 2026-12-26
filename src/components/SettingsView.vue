@@ -6,6 +6,7 @@ import { isConfirmedLegacyKanataIdentity, isExactKanataP7Identity } from '../app
 import { resolveKanataChatEntryIdentity } from '../platform/runtime/kanataEntryIdentity.js'
 
 defineOptions({ name: 'SettingsView' })
+const props=defineProps({nativeControls:{type:Object,default:null}})
 
 /** @type {import('vue').ShallowRef<any>} */
 const LegacySettings = shallowRef(null)
@@ -40,6 +41,7 @@ async function checkRestoreReadiness() {
 }
 
 onMounted(async () => {
+  if(props.nativeControls){waiting.value=false;return}
   try {
     const identity = await resolveKanataChatEntryIdentity()
     if (disposed) return
@@ -149,7 +151,18 @@ onBeforeUnmount(() => { disposed = true })
 </script>
 
 <template>
-  <component :is="LegacySettings" v-if="LegacySettings" />
+  <section v-if="nativeControls" class="fade-in settings-container" data-test="p7-active-native-settings" :aria-busy="nativeControls.state.busy">
+    <h2>本地数据与安全</h2>
+    <p>备份、恢复和主密码操作由 Android 原生认证与当前 SQLite 库控制，不会回退旧存储。</p>
+    <p role="status">{{ nativeControls.phaseText() }}</p>
+    <p role="status" data-test="p7-native-backup-status">{{ nativeControls.state.notice }}</p>
+    <button type="button" data-test="p7-active-settings-probe" :disabled="nativeControls.state.busy || !nativeControls.state.foreground" @click="nativeControls.probe()">核对当前状态</button>
+    <button v-if="nativeControls.can('export')" type="button" data-test="p7-native-backup-export" @click="nativeControls.run('export')">导出备份</button>
+    <button v-if="nativeControls.can('import')" type="button" data-test="p7-native-backup-import" @click="nativeControls.run('import')">导入备份</button>
+    <button v-if="nativeControls.can('restore')" type="button" data-test="p7-native-restore-recover" @click="nativeControls.run('restore')">处理待确认的恢复</button>
+    <button v-if="nativeControls.can('rotate')" type="button" data-test="p7-native-rotation" @click="nativeControls.run('rotate')">修改或继续处理主密码</button>
+  </section>
+  <component :is="LegacySettings" v-else-if="LegacySettings" />
   <section v-else-if="isolatedP7" class="fade-in settings-container" data-test="p7-settings-restore-preview" :aria-busy="probing">
     <h2>隔离恢复预检</h2>
     <button type="button" data-test="p7-check-restore-readiness" :disabled="probing" @click="checkRestoreReadiness">

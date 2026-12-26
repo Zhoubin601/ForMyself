@@ -89,6 +89,7 @@ public final class KanataP7OrdinaryPortableSettingsUiTest {
         String otherHash = otherDb == null ? null : KanataDurableTxControl.sha256FileHex(otherDb);
         String filename;
         try (var ui = ActivityScenario.launch(MainActivity.class)) {
+            KanataP7OrdinarySafFixtureDriver.openSharedSettings(ui);
             waitDom(ui, BUTTON + "&&!" + BUTTON + ".disabled");
             if (migrated) waitDom(ui, "document.querySelector('[data-test=p7-native-backup-import]')");
             assertEquals("true", eval(ui, "document.querySelector('input[type=password]')===null"));

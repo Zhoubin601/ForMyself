@@ -53,3 +53,6 @@
 
 ### 同一共享 composer 的既有原生回复接入（12-26）
 [原生 configured owner、完整 reply orchestration 与签名构建](android-shared-native-provider-candidate-20261226.md)：Node31/31、Vue73/73、native163/163，签名 app + companion 与未签名 release 实编通过；既有真实 Android UI/cold 专项改用共享 composer，运行待验。全量回归尚待收敛；真实模型和普通发行 authority 未打开，不计 P7 PASS。
+
+### 共享产品 Settings 原生备份、恢复和改密（12-26）
+[原生 Settings 同一入口及回归证据](android-shared-native-settings-20261226.md)：24/24 Vue 专项、native163/163 与三包实编；上一共享回复提交 Node 全量1253/1253，Vue 4 初败套件独立无门槛变化复测84/84。签名实际 Settings Native ceremony/SAF 运行待 CI，正式 Authority 不开放。
