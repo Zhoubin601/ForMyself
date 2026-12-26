@@ -1191,3 +1191,52 @@ it('explicit signed foreground due check runs offscreen native deferred reply wi
     expect(calls('commitFullReply')).toHaveLength(1)
   }finally{view.unmount()}
 })
+
+describe('signed native organizer foreground intake',()=>{
+  it('explicit contact opt-in visits a world without selecting a conversation or requesting Auth again',async()=>{
+    mocked.chat.execute.mockImplementation(async({command})=>{
+      if(command.type==='listWorlds')return {state:'OK',data:{entries:[{id:'w',title:'world'}]}}
+      if(command.type==='runActualOrganizer')return {state:'OK',data:{worldId:'w',status:'completed',resultCount:1}}
+      throw Error('unexpected command '+command.type)
+    })
+    const view=mount(NativeView)
+    try{
+      await flushPromises();await view.get(button('chat-unlock')).trigger('click');await flushPromises()
+      expect(view.get(button('contact-foreground')).attributes('aria-pressed')).toBe('false')
+      expect(calls('runActualOrganizer')).toHaveLength(0)
+      await view.get(button('contact-foreground')).trigger('click');await flushPromises()
+      expect(calls('runActualOrganizer')).toEqual([{type:'runActualOrganizer',kind:'contact',worldId:'w'}])
+      expect(view.get(button('world')).attributes('aria-pressed')).toBe('false')
+      expect(view.text()).toContain('主动联系已由原生保存并核对')
+      expect(mocked.chat.adopt).toHaveBeenCalledTimes(1)
+      event(false);await flushPromises()
+      expect(view.find(button('contact-foreground')).exists()).toBe(false)
+      expect(calls('runActualOrganizer')).toHaveLength(1)
+    }finally{view.unmount()}
+  })
+  it('manual contact waits on trusted native result, then refreshes selected scope only after exact completion',async()=>{
+    let result='waiting'
+    mocked.chat.execute.mockImplementation(async({command})=>{
+      if(command.type==='listWorlds')return {state:'OK',data:{entries:[{id:'w',title:'world'}]}}
+      if(command.type==='listConversations')return {state:'OK',data:{worldId:'w',entries:[{id:'c',title:'chat'}]}}
+      if(command.type==='inspectConversationKind')return {state:'OK',data:{...scope,kind:'private'}}
+      if(command.type==='inspectDeferredReply')return {state:'OK',data:{...scope,status:'none',sourceId:'',checkAt:0}}
+      if(command.type==='readConversation')return {state:'OK',data:{...scope,messages:result==='completed'?[{id:'contact',role:'assistant',text:'合成问候'},...messages]:messages}}
+      if(command.type==='runActualOrganizer')return {state:'OK',data:{worldId:'w',status:result,resultCount:result==='completed'?1:0}}
+      throw Error('unexpected command '+command.type)
+    })
+    const view=mount(NativeView)
+    try{
+      await openConversation(view)
+      const initialReads=calls('readConversation').length
+      await view.get(button('actual-contact')).trigger('click');await flushPromises()
+      expect(view.text()).toContain('等待可信到期')
+      expect(calls('readConversation')).toHaveLength(initialReads)
+      result='completed'
+      await view.get(button('actual-contact')).trigger('click');await flushPromises()
+      expect(calls('runActualOrganizer')).toEqual(Array(2).fill({type:'runActualOrganizer',kind:'contact',worldId:'w'}))
+      expect(view.get(button('messages')).text()).toContain('合成问候')
+      expect(mocked.chat.adopt).toHaveBeenCalledTimes(1)
+    }finally{view.unmount()}
+  })
+})

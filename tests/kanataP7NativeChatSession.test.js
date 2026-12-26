@@ -922,3 +922,29 @@ test('native due page validates two-key cursor, bounded strict ordering and refu
     await native.adopt('chat')
   }
 })
+
+test('signed actual organizer command takes only scoped IDs, never owner/time/provider/response',async()=>{
+  let calls=0
+  let reply={worldId:'world-1',status:'waiting',resultCount:0}
+  const adapter=createKanataP7NativeChatSession({async adopt(){return live()},async execute({session,command}){
+    calls++;assert.deepEqual(session,live());assert.equal(command.type,'runActualOrganizer');return ok(reply)
+  }})
+  const contact={type:'runActualOrganizer',kind:'contact',worldId:'world-1'}
+  const memory={type:'runActualOrganizer',kind:'memory',worldId:'world-1',conversationId:'conversation',instanceId:'actor'}
+  adapter.resume();assert.equal(await adapter.adopt('chat'),true)
+  assert.deepEqual(await adapter.execute('chat',contact),reply)
+  for(const extra of [{ownerId:'owner'},{now:1},{model:'external'},{response:'fake'},{instanceId:'actor'},{kind:'unknown'},{worldId:'bad id'}])
+    await assert.rejects(adapter.execute('chat',{...contact,...extra}),/UNAVAILABLE/)
+  assert.equal(calls,1)
+  reply={worldId:'world-1',status:'completed',resultCount:2}
+  assert.deepEqual(await adapter.execute('chat',memory),reply)
+  for(const bad of [{...memory,conversationId:''},{...memory,instanceId:'bad id'}, {...memory,attempt:'forged'},{...memory,kind:'contact'}])
+    await assert.rejects(adapter.execute('chat',bad),/UNAVAILABLE/)
+  assert.equal(calls,2)
+  for(const bad of [{worldId:'other',status:'completed',resultCount:1},{worldId:'world-1',status:'completed',resultCount:2},
+    {worldId:'world-1',status:'waiting',resultCount:1},{worldId:'world-1',status:'not-needed',resultCount:0,prompt:'leak'}]){
+    const separate=createKanataP7NativeChatSession({async adopt(){return live()},async execute(){return ok(bad)}})
+    separate.resume();assert.equal(await separate.adopt('chat'),true)
+    await assert.rejects(separate.execute('chat',contact),/UNAVAILABLE/)
+  }
+})

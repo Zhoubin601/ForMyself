@@ -6249,7 +6249,8 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         var context=instr.getTargetContext();var assets=instr.getContext();KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
         assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
         String phase=args.getString("p7ContactPhase"),master="Synthetic-P7-ordinary-stage-4681",expected="原生真实主动联系合成问候";
-        boolean revoked="true".equals(args.getString("p7ContactRevoked"));
+        boolean revoked="true".equals(args.getString("p7ContactRevoked")),viaUi="true".equals(args.getString("p7ContactViaUi")),granted="true".equals(args.getString("p7ContactGranted"));
+        assertFalse(revoked&&viaUi);
         assertTrue(java.util.Set.of("plan","complete","read").contains(phase));
         String[] world={args.getString("p7ContactWorld")},conv={args.getString("p7ContactConversation")},actor={args.getString("p7ContactActor")},
             owner={args.getString("p7ContactOwner")},task={args.getString("p7ContactTask")},message={args.getString("p7ContactMessage")};
@@ -6261,8 +6262,29 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
         KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
         if("complete".equals(phase)){long wait=Math.max(0,due[0]-System.currentTimeMillis()+100);assertTrue(wait<=125000);Thread.sleep(wait);}
+        if(viaUi&&"complete".equals(phase)){
+            assertEquals(granted,context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==android.content.pm.PackageManager.PERMISSION_GRANTED);
+            try(var ui=ActivityScenario.launch(MainActivity.class)){
+                ready(ui);clickControl(ui,"p7-native-chat-unlock");enterDialog(master);
+                waitDom(ui,control("p7-native-contact-foreground")+"&&!"+control("p7-native-contact-foreground")+".disabled");
+                clickControl(ui,"p7-native-contact-foreground");
+                long deadline=android.os.SystemClock.elapsedRealtime()+150000;
+                while(android.os.SystemClock.elapsedRealtime()<deadline){
+                    if("true".equals(eval(ui,"document.body.textContent.includes('主动联系已由原生保存并核对')&&"+control("p7-native-chat-rehearsal")+".getAttribute('aria-busy')==='false'")))break;
+                    if("true".equals(eval(ui,"Boolean("+control("p7-native-chat-unlock")+")")))throw new AssertionError("P7_CONTACT_FOREGROUND_UI_REVOKED");
+                    Thread.sleep(150);
+                }
+                assertEquals("true",eval(ui,"document.body.textContent.includes('主动联系已由原生保存并核对')"));
+                assertEquals("0",eval(ui,"document.querySelectorAll('[data-test=p7-native-world][aria-pressed=true]').length"));
+                clickControl(ui,"p7-native-chat-lock");
+            }
+            KanataSqlitePlugin.closeAdmission();se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+            KanataDurableWriterCoordinator.closeAdmission();we=KanataDurableWriterCoordinator.getBarrierEpoch();
+            KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        }
+        final long scopedSe=se,scopedWe=we;
         char[] pwd=master.toCharArray();
-        try(var worker=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,pwd,se,we,()->true)){
+        try(var worker=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,pwd,scopedSe,scopedWe,()->true)){
             assertNotNull(worker);
             if("plan".equals(phase)){
                 var seed=new KanataP7NativeActualContactStage.HistoricalWorldSeed();worker.executeScopedWriteRehearsal(assets,seed);world[0]=seed.world();
@@ -6277,7 +6299,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                     try(var row=db.rawQuery("SELECT user_id FROM dataset_metadata WHERE singleton=1",new Object[]{})){assertTrue(row.moveToFirst());owner[0]=row.getString(0);}
                     guard.check();return true;
                 }));
-                var act=new KanataP7NativeActivitySql.Write(KanataP7NativeChatCommand.parse(java.util.Map.of("type","setWorldActivity","worldId",world[0],"worldRevision",revision[0],"autonomyEnabled",false,"proactiveEnabled",true,"notificationsEnabled",false)),()->true);
+                var act=new KanataP7NativeActivitySql.Write(KanataP7NativeChatCommand.parse(java.util.Map.of("type","setWorldActivity","worldId",world[0],"worldRevision",revision[0],"autonomyEnabled",false,"proactiveEnabled",true,"notificationsEnabled",viaUi)),()->true);
                 worker.executeScopedWriteRehearsal(assets,act);revision[0]=act.receipt().projection().world().revision();
                 var flag=new KanataP7NativeActivitySql.Write(KanataP7NativeChatCommand.parse(java.util.Map.of("type","setActorActivity","worldId",world[0],"worldRevision",revision[0],"actorId",actor[0],"actorRevision",revision[1],"autonomyEnabled",false,"proactiveEnabled",true)),()->true);
                 worker.executeScopedWriteRehearsal(assets,flag);revision[0]=flag.receipt().projection().world().revision();
@@ -6288,6 +6310,18 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 assertEquals(owner[0],waiting.getString("ownerId"));assertEquals(world[0],waiting.getString("worldId"));assertEquals(conv[0],waiting.getString("conversationId"));assertEquals(actor[0],waiting.getString("instanceId"));
                 task[0]=waiting.getString("taskId");due[0]=waiting.getLong("checkAt");assertEquals(planned.issuedWall()+120000,due[0]);message[0]="none";
                 assertEquals("not-ready",actualContactStage(worker,assets,new JSONObject().put("stage","begin").put("waiting",waiting),()->true).receipt().getString("status"));
+            }else if("complete".equals(phase)&&viaUi){
+                int notificationId=(Integer)worker.backup((db,guard)->{
+                    try(var row=db.rawQuery("SELECT id,content,turn_id FROM messages WHERE world_id=? AND conversation_id=?",new Object[]{world[0],conv[0]})){
+                        assertTrue(row.moveToFirst());message[0]=row.getString(0);assertEquals(expected,row.getString(1));assertEquals(task[0],row.getString(2));assertFalse(row.moveToNext());
+                    }
+                    try(var row=db.rawQuery("SELECT notification_id,state,json_extract(metadata_json,'$.contact.notificationState') FROM background_tasks WHERE world_id=? AND id=?",new Object[]{world[0],task[0]})){
+                        assertTrue(row.moveToFirst());assertEquals("succeeded",row.getString(1));assertEquals(granted?"sent":"denied",row.getString(2));int id=Math.toIntExact(row.getLong(0));assertFalse(row.moveToNext());guard.check();return id;
+                    }
+                });
+                var manager=context.getSystemService(android.app.NotificationManager.class);assertNotNull(manager);
+                boolean found=false;for(var notice:manager.getActiveNotifications())if(notice.getId()==notificationId){found=true;assertEquals(android.app.Notification.VISIBILITY_PRIVATE,notice.getNotification().visibility);}
+                assertEquals(granted,found);if(found)manager.cancel(notificationId);
             }else if("complete".equals(phase)){
                 var waiting=new JSONObject().put("ownerId",owner[0]).put("worldId",world[0]).put("conversationId",conv[0]).put("instanceId",actor[0]).put("taskId",task[0]).put("checkAt",due[0]);
                 var begun=actualContactStage(worker,assets,new JSONObject().put("stage","begin").put("waiting",waiting),()->true);
@@ -6309,7 +6343,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                         var request=session.dispatch(android.os.SystemClock.elapsedRealtime());assertThrows(Exception.class,()->actualContactStage(worker,assets,request,current));
                         assertThrows(IllegalStateException.class,()->session.consumeOfflineTransport(android.os.SystemClock.elapsedRealtime()));
                         var terminal=new JSONObject(pending.toString()).put("status","failed").put("finishedAt",System.currentTimeMillis()).put("errorCode","CONTACT_EXPIRED");
-                        char[] recovery=master.toCharArray();try(var replacement=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,recovery,se,we,()->true)){
+                        char[] recovery=master.toCharArray();try(var replacement=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,recovery,scopedSe,scopedWe,()->true)){
                             assertNotNull(replacement);session.failureSettled(actualContactStage(replacement,assets,session.settleFailure(terminal),()->true).receipt());
                             var failed=actualContactStage(replacement,assets,session.fail(),()->true);assertEquals("cancelled",failed.receipt().getString("status"));session.failureRecorded(failed.receipt());
                         }finally{java.util.Arrays.fill(recovery,'\0');}
@@ -6331,13 +6365,13 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 assertEquals(Boolean.TRUE,worker.backup((db,guard)->{
                     try(var row=db.rawQuery("SELECT user_id FROM dataset_metadata WHERE singleton=1",new Object[]{})){assertTrue(row.moveToFirst());assertEquals(owner[0],row.getString(0));assertFalse(row.moveToNext());}
                     try(var row=db.rawQuery("SELECT state,kind,conversation_id,instance_id,lease_until,json_extract(metadata_json,'$.contact.notificationState') FROM background_tasks WHERE world_id=? AND id=?",new Object[]{world[0],task[0]})){
-                        assertTrue(row.moveToFirst());assertEquals(revoked?"cancelled":"succeeded",row.getString(0));assertEquals("proactive",row.getString(1));assertEquals(conv[0],row.getString(2));assertEquals(actor[0],row.getString(3));assertEquals(0,row.getLong(4));assertEquals("none",row.getString(5));assertFalse(row.moveToNext());
+                        assertTrue(row.moveToFirst());assertEquals(revoked?"cancelled":"succeeded",row.getString(0));assertEquals("proactive",row.getString(1));assertEquals(conv[0],row.getString(2));assertEquals(actor[0],row.getString(3));assertEquals(0,row.getLong(4));assertEquals(viaUi?(granted?"sent":"denied"):"none",row.getString(5));assertFalse(row.moveToNext());
                     }
                     try(var row=db.rawQuery("SELECT id,content,role,sender_id,turn_id,batch_id FROM messages WHERE world_id=?",new Object[]{world[0]})){
                         if(revoked)assertFalse(row.moveToFirst());else{assertTrue(row.moveToFirst());assertEquals(message[0],row.getString(0));assertEquals(expected,row.getString(1));assertEquals("assistant",row.getString(2));assertEquals(actor[0],row.getString(3));assertEquals(task[0],row.getString(4));assertEquals(task[0],row.getString(5));assertFalse(row.moveToNext());}
                     }
                     try(var row=db.rawQuery("SELECT status,purpose,instance_id,model,prompt_tokens,completion_tokens FROM usage_events WHERE world_id=? AND turn_id=?",new Object[]{world[0],task[0]})){
-                        assertTrue(row.moveToFirst());assertEquals(revoked?"failed":"succeeded",row.getString(0));assertEquals("proactive",row.getString(1));assertEquals(actor[0],row.getString(2));assertEquals("p7-native-contact-fixture",row.getString(3));if(revoked){assertTrue(row.isNull(4));assertTrue(row.isNull(5));}else{assertEquals(25,row.getLong(4));assertEquals(5,row.getLong(5));}assertFalse(row.moveToNext());
+                        assertTrue(row.moveToFirst());assertEquals(revoked?"failed":"succeeded",row.getString(0));assertEquals("proactive",row.getString(1));assertEquals(actor[0],row.getString(2));assertEquals("p7-native-contact-fixture",row.getString(3));if(revoked||viaUi){assertTrue(row.isNull(4));assertTrue(row.isNull(5));}else{assertEquals(25,row.getLong(4));assertEquals(5,row.getLong(5));}assertFalse(row.moveToNext());
                     }guard.check();return true;
                 }));
             }
@@ -6347,7 +6381,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
         var marker=new android.os.Bundle();marker.putString("ordinaryContactActualPid",String.valueOf(Process.myPid()));marker.putString("ordinaryContactActualDb",committed);
         marker.putString("ordinaryContactActualPhase",phase);marker.putString("ordinaryContactActualRevoked",String.valueOf(revoked));marker.putString("ordinaryContactActualWorld",world[0]);
-        marker.putString("ordinaryContactActualConversation",conv[0]);marker.putString("ordinaryContactActualActor",actor[0]);marker.putString("ordinaryContactActualOwner",owner[0]);marker.putString("ordinaryContactActualTask",task[0]);marker.putString("ordinaryContactActualMessage",message[0]);marker.putString("ordinaryContactActualDue",String.valueOf(due[0]));marker.putString("ordinaryContactActualVerified","true");instr.sendStatus(0,marker);
+        marker.putString("ordinaryContactActualConversation",conv[0]);marker.putString("ordinaryContactActualActor",actor[0]);marker.putString("ordinaryContactActualOwner",owner[0]);marker.putString("ordinaryContactActualTask",task[0]);marker.putString("ordinaryContactActualMessage",message[0]);marker.putString("ordinaryContactActualDue",String.valueOf(due[0]));marker.putString("ordinaryContactActualViaUi",String.valueOf(viaUi));marker.putString("ordinaryContactActualGranted",String.valueOf(granted));marker.putString("ordinaryContactActualVerified","true");instr.sendStatus(0,marker);
     }
 
 }

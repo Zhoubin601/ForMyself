@@ -216,6 +216,20 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                         Map<String,Object> response=(Map<String,Object>)freshSession.execute(request);
                         if(!workerCurrent()||response==null)throw new IllegalStateException("P7_PRESET_ROUTE_REFUSED");
                         value=response;
+                    }else if(request.kind()==KanataP7NativeChatCommand.Kind.RUN_ACTUAL_ORGANIZER){
+                        if(!commandMode||!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null)
+                            throw new IllegalStateException("P7_NATIVE_ACTUAL_ORGANIZER_REFUSED");
+                        final long deadline=commandDeadline;
+                        var kind=switch(request.text()){
+                            case "summary"->KanataP7NativeActualOrganizerDriver.Kind.SUMMARY;
+                            case "memory"->KanataP7NativeActualOrganizerDriver.Kind.MEMORY;
+                            case "contact"->KanataP7NativeActualOrganizerDriver.Kind.CONTACT;
+                            default->throw new IllegalStateException("P7_NATIVE_ACTUAL_ORGANIZER_REFUSED");
+                        };
+                        var driver=KanataP7NativeActualOrganizerDriver.signed(context,testAssets,replySession(),kind,()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline);
+                        var receipt=driver.run(request.worldId(),request.conversationId(),request.payload());
+                        if(!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_NATIVE_ACTUAL_ORGANIZER_REFUSED");
+                        value=Map.of("state","OK","data",receipt.wire());
                     }else if(KanataP7NativeChatCommand.isLifeCall(request)){
                         if(!commandMode||!exactlyOneReplySession()||replyPlan!=null
                                 ||fullReply!=null||groupSelected!=null)throw new IllegalStateException("P7_ROLE_REMINDER_REFUSED");

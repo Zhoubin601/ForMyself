@@ -4,6 +4,7 @@ import { Capacitor, registerPlugin } from '@capacitor/core'
 import { App } from '@capacitor/app'
 import { createKanataP7NativeChatSession } from '../../application/kanataP7NativeChatSession.js'
 import {createKanataP7NativeDueConsumer} from '../../application/kanataP7NativeDueConsumer.js'
+import {createKanataP7NativeContactConsumer} from '../../application/kanataP7NativeContactConsumer.js'
 import { observeKanataP7NativeChatActivity } from '../../application/kanataP7NativeChatHost.js'
 import { createDetailedCompletion } from '../../platform/ai/completion.js'
 import { runKanataP7NativeFullReply, runKanataP7NativeGroupReply, runKanataP7NativeDeferredReply, runKanataP7NativeDeferredGroupReply } from '../../application/kanataP7NativeFullReply.js'
@@ -189,6 +190,7 @@ const validTimingWait=computed(()=>Number.isSafeInteger(timingWait.value)&&timin
 let deferredTimer
 let dueTimer
 const dueEnabled=ref(false)
+const contactEnabled=ref(false)
 function clearDueTimer(){if(dueTimer!==undefined)clearTimeout(dueTimer);dueTimer=undefined}
 function clearDeferredTimer(){if(deferredTimer!==undefined)clearTimeout(deferredTimer);deferredTimer=undefined}
 function clearDeferred(){clearDeferredTimer();deferredView.value=null;clearReplyTiming()}
@@ -392,7 +394,7 @@ function clearData() {
   clearWorldActivity()
   clearActivityEditor()
   clearDeferred()
-  dueEnabled.value=false;clearDueTimer();nativeDueConsumer.reset()
+  dueEnabled.value=false;contactEnabled.value=false;clearDueTimer();nativeDueConsumer.reset();nativeContactConsumer.reset()
   providerAbort?.abort()
   providerAbort = undefined
   epoch++
@@ -1154,31 +1156,68 @@ function armDeferredTimer(){
 // normal production admission remains vetoed. It never deselects the UI.
 function armDueTimer(){
   clearDueTimer()
-  if(!dueEnabled.value||!foreground.value||!unlocked.value||disposed||busy.value||uncertain.value||directoryUncertain.value
+  if((!dueEnabled.value&&!contactEnabled.value)||!foreground.value||!unlocked.value||disposed||busy.value||uncertain.value||directoryUncertain.value
     ||eventReviewPage.value||candidateReviewPage.value)return
   dueTimer=setTimeout(()=>{dueTimer=undefined;void runDuePage()},30000)
 }
 async function runDuePage(){
-  if(!dueEnabled.value||!foreground.value||!unlocked.value||disposed||busy.value||uncertain.value||directoryUncertain.value
+  if((!dueEnabled.value&&!contactEnabled.value)||!foreground.value||!unlocked.value||disposed||busy.value||uncertain.value||directoryUncertain.value
     ||eventReviewPage.value||candidateReviewPage.value)return
   await perform(async current=>{
     const controller=new AbortController();providerAbort=controller
     try{
-      const result=await nativeDueConsumer.run({signal:controller.signal,current,
+      const result=dueEnabled.value?await nativeDueConsumer.run({signal:controller.signal,current,
         beforeCommit:scope=>{uncertain.value=true;uncertainScope=scope;uncertainMessageId=null;reviewed.value=false},
         onVerified:scope=>{
           if(uncertainScope&&uncertainScope.worldId===scope.worldId&&uncertainScope.conversationId===scope.conversationId){
             uncertain.value=false;uncertainScope=null;uncertainMessageId=null;reviewed.value=false
           }
-        }})
-      if(current()&&(result.succeeded||result.failed))status.value='其他会话延期回复已核对：完成 '+result.succeeded+'，失败 '+result.failed+'。'
+        }}):null
+      if(current()&&result&&(result.succeeded||result.failed))status.value='其他会话延期回复已核对：完成 '+result.succeeded+'，失败 '+result.failed+'。'
+      if(current()&&contactEnabled.value){
+        const receipt=await nativeContactConsumer.run({current})
+        if(current()&&receipt?.status==='completed'){
+          if(receipt.worldId===world.value&&conversation.value){
+            const page=await nativeSession.execute('chat',{type:'readConversation',worldId:world.value,conversationId:conversation.value})
+            if(!current())return
+            messages.value=[...page.messages].reverse()
+          }
+          if(current())status.value='主动联系已由原生保存并核对（封闭离线验收）。'
+        }else if(current()&&receipt?.status==='failed')status.value='主动联系未完成，本次任务不会自动重试。'
+      }
     }finally{if(providerAbort===controller)providerAbort=undefined;controller.abort()}
   })
 }
 function toggleDue(){
-  if(dueEnabled.value){dueEnabled.value=false;clearDueTimer();return}
+  if(dueEnabled.value){dueEnabled.value=false;clearDueTimer();armDueTimer();return}
   if(!foreground.value||!unlocked.value||busy.value||uncertain.value||directoryUncertain.value)return
   dueEnabled.value=true;nativeDueConsumer.reset();void runDuePage()
+}
+function toggleContact(){
+  if(contactEnabled.value){contactEnabled.value=false;nativeContactConsumer.reset();clearDueTimer();armDueTimer();return}
+  if(!foreground.value||!unlocked.value||busy.value||uncertain.value||directoryUncertain.value)return
+  contactEnabled.value=true;nativeContactConsumer.reset();void runDuePage()
+}
+function runActualOrganizer(kind){
+  const worldId=world.value,conversationId=conversation.value
+  const projection=activityProjection.value
+  const instanceId=projection?.world.worldId===worldId?projection.actor?.id:null
+  if(!ready.value||!worldId||!foreground.value||!unlocked.value||busy.value||uncertain.value||directoryUncertain.value
+    ||(kind!=='contact'&&(!conversationId||!instanceId)))return
+  return perform(async current=>{
+    const command=kind==='contact'?{type:'runActualOrganizer',kind,worldId}:{type:'runActualOrganizer',kind,worldId,conversationId,instanceId}
+    const receipt=await nativeSession.execute('chat',command)
+    if(!current()||world.value!==worldId)return
+    if(kind==='contact'&&receipt.status==='completed'&&conversationId&&conversation.value===conversationId){
+      const page=await nativeSession.execute('chat',{type:'readConversation',worldId,conversationId})
+      if(!current())return
+      messages.value=[...page.messages].reverse()
+    }
+    const label=kind==='contact'?'主动联系':kind==='memory'?'候选记忆':'摘要'
+    status.value=receipt.status==='waiting'?label+'等待可信到期，请稍后再检查。':
+      receipt.status==='not-needed'?label+'当前无需执行。':receipt.status==='failed'?label+'未完成，不自动重试。':
+        label+'已保存并由原生核对，共 '+receipt.resultCount+' 项（封闭离线验收）。'
+  })
 }
 function inspectActivityCommand(worldId,actorId){
   return actorId?{type:'inspectActorActivity',worldId,actorId}:{type:'inspectWorldActivity',worldId}
@@ -1614,6 +1653,7 @@ const offlineReminderCompletion=createDetailedCompletion(
     return new Response(JSON.stringify({choices:[{message:{content:'2'},finish_reason:'stop'}],usage:{prompt_tokens:9,completion_tokens:1}}),{headers:{'content-type':'application/json'}})
   }
 )
+const nativeContactConsumer=createKanataP7NativeContactConsumer({execute:nativeSession.execute})
 const nativeDueConsumer=createKanataP7NativeDueConsumer({execute:nativeSession.execute,complete:offlineCompletion,
   selected:scope=>scope.worldId===world.value&&scope.conversationId===conversation.value})
 
@@ -1844,6 +1884,12 @@ onBeforeUnmount(() => {
     >
       {{ dueEnabled ? '停止跨会话前台验收' : '启动跨会话前台验收' }}
     </button>
+    <button
+      v-if="unlocked" data-test="p7-native-contact-foreground" type="button" :aria-pressed="contactEnabled"
+      :disabled="busy || uncertain || directoryUncertain" @click="toggleContact"
+    >
+      {{ contactEnabled ? '停止主动联系前台验收' : '启动主动联系前台验收' }}
+    </button>
     <template v-if="!unlocked">
       <button v-if="recoveryState" data-test="p7-native-restore-recover" :disabled="busy || portableBusy || !foreground" @click="resolveRestore">恢复处理</button>
       <button v-else-if="rotationState" data-test="p7-native-rotation" :disabled="busy || portableBusy || !foreground" @click="rotatePassword">继续原生改密</button>
@@ -2029,6 +2075,14 @@ onBeforeUnmount(() => {
           </div>
           <button data-test="p7-native-event-review-cancel" :disabled="busy" @click="cancelEventReview">取消历史操作</button>
         </section>
+      </section>
+      <section v-if="world && ready" aria-label="原生整理封闭验收">
+        <p>仅专用签名验收：使用真实 SQLite 和离线合成模型，不访问外部供应商。主动联系按真实时间和开关检查。</p>
+        <button data-test="p7-native-actual-contact" :disabled="busy || uncertain || directoryUncertain" @click="runActualOrganizer('contact')">检查主动联系</button>
+        <template v-if="conversation && activityProjection?.world.worldId===world && activityProjection?.actor">
+          <button data-test="p7-native-actual-summary" :disabled="busy || uncertain || directoryUncertain" @click="runActualOrganizer('summary')">整理当前角色摘要</button>
+          <button data-test="p7-native-actual-memory" :disabled="busy || uncertain || directoryUncertain" @click="runActualOrganizer('memory')">检查当前角色候选记忆</button>
+        </template>
       </section>
       <button v-if="world && ready" data-test="p7-native-activity-controls" :disabled="busy || uncertain || (directoryUncertain && activityUncertainScope?.command.worldId!==world)" @click="openActivityControls()">世界与角色活动开关</button>
       <section v-if="activityProjection && activityDraft" aria-label="自主活动开关" data-test="p7-native-activity-editor" :data-world-revision="activityProjection.world.worldRevision" :data-actor-id="activityProjection.actor?.id" :data-watermark="activityProjection.world.lastSimulatedAt">

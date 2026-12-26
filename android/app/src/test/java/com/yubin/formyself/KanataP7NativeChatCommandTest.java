@@ -182,4 +182,22 @@ public final class KanataP7NativeChatCommandTest {
         assertEquals("P7_NATIVE_CHAT_COMMAND_INVALID", assertThrows(IllegalArgumentException.class,
                 () -> KanataP7NativeChatCommand.parse(input)).getMessage());
     }
+
+    @Test public void actualOrganizerCommandCannotSupplyProviderOwnerTimeOrResultOrGainGenericWriter(){
+        var contact=KanataP7NativeChatCommand.parse(Map.of("type","runActualOrganizer","kind","contact","worldId","world"));
+        assertEquals(KanataP7NativeChatCommand.Kind.RUN_ACTUAL_ORGANIZER,contact.kind());
+        assertEquals("world",contact.worldId());assertEquals("contact",contact.text());assertNull(contact.conversationId());assertNull(contact.payload());
+        assertFalse(KanataP7NativeChatCommand.isWriting(contact));
+        var memory=KanataP7NativeChatCommand.parse(Map.of("type","runActualOrganizer","kind","memory","worldId","world","conversationId","conversation","instanceId","actor"));
+        assertEquals("conversation",memory.conversationId());assertEquals("actor",memory.payload());assertFalse(KanataP7NativeChatCommand.isWriting(memory));
+        for(String key:new String[]{"now","ownerId","provider","prompt","response","attempt","instanceId"}){
+            var forged=new java.util.HashMap<String,Object>(Map.of("type","runActualOrganizer","kind","contact","worldId","world"));forged.put(key,"forged");
+            assertThrows(IllegalArgumentException.class,()->KanataP7NativeChatCommand.parse(forged));
+        }
+        for(var forged:java.util.List.of(Map.of("type","runActualOrganizer","kind","memory","worldId","world"),
+                Map.of("type","runActualOrganizer","kind","summary","worldId","world","conversationId","conversation","instanceId","illegal actor"),
+                Map.of("type","runActualOrganizer","kind","unknown","worldId","world"))){
+            assertThrows(IllegalArgumentException.class,()->KanataP7NativeChatCommand.parse(forged));
+        }
+    }
 }

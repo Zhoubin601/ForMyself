@@ -5,7 +5,7 @@ set -euo pipefail
 # within their own dedicated disposable emulator. Default remains all cases.
 suite="${1:-all}"
 [[ "$#" -le 1 ]]
-case "$suite" in all|fresh|fresh-rollback|fresh-initial|fresh-initial-rollback|legacy|directory-create|preset-seed|social-scene|social-scene-stale|summary-actual|summary-actual-stale|memory-actual|memory-actual-stale|due-foreground|contact-actual|contact-actual-revoked) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
+case "$suite" in all|fresh|fresh-rollback|fresh-initial|fresh-initial-rollback|legacy|directory-create|preset-seed|social-scene|social-scene-stale|summary-actual|summary-actual-stale|memory-actual|memory-actual-stale|due-foreground|contact-actual|contact-actual-revoked|contact-ui-granted|contact-ui-denied) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
 
 results="$PWD/p7-ordinary-fence-results"
 mkdir -p "$results"
@@ -488,7 +488,7 @@ case "$suite" in
     fresh) fresh_scenarios=(normal pre-head-interrupt) ;;
     fresh-rollback|fresh-initial-rollback) fresh_scenarios=(pre-head-rollback) ;;
     fresh-initial|directory-create) fresh_scenarios=(pre-head-interrupt) ;;
-    preset-seed|social-scene|social-scene-stale|summary-actual|summary-actual-stale|memory-actual|memory-actual-stale|due-foreground|contact-actual|contact-actual-revoked) fresh_scenarios=(pre-head-preset) ;;
+    preset-seed|social-scene|social-scene-stale|summary-actual|summary-actual-stale|memory-actual|memory-actual-stale|due-foreground|contact-actual|contact-actual-revoked|contact-ui-granted|contact-ui-denied) fresh_scenarios=(pre-head-preset) ;;
     all) fresh_scenarios=(normal pre-head-interrupt pre-head-rollback pre-head-preset) ;;
 esac
 for scenario in "${fresh_scenarios[@]}"; do
@@ -636,9 +636,15 @@ for scenario in "${fresh_scenarios[@]}"; do
                 exit 0
             fi
 
-            if [[ "$suite" == contact-actual || "$suite" == contact-actual-revoked ]]; then
-                contact_revoked=false
+            if [[ "$suite" == contact-actual || "$suite" == contact-actual-revoked || "$suite" == contact-ui-granted || "$suite" == contact-ui-denied ]]; then
+                contact_revoked=false contact_ui=false contact_granted=false
                 if [[ "$suite" == contact-actual-revoked ]]; then contact_revoked=true; fi
+                if [[ "$suite" == contact-ui-granted || "$suite" == contact-ui-denied ]]; then
+                    contact_ui=true
+                    if [[ "$suite" == contact-ui-granted ]]; then
+                        contact_granted=true; adb shell pm grant "$app" android.permission.POST_NOTIFICATIONS
+                    else adb shell pm revoke "$app" android.permission.POST_NOTIFICATIONS; fi
+                fi
                 contact_pid="$preset_cold_pid" contact_db="$seed_db" contact_world="" contact_conversation="" contact_actor="" contact_owner="" contact_task="" contact_message="" contact_due=""
                 contact_pids="$preset_cold_pid"
                 for contact_phase in plan complete read; do
@@ -649,7 +655,7 @@ for scenario in "${fresh_scenarios[@]}"; do
                     if [[ "$contact_phase" != plan ]]; then
                         contact_args=(-e p7ContactWorld "$contact_world" -e p7ContactConversation "$contact_conversation" -e p7ContactActor "$contact_actor" -e p7ContactOwner "$contact_owner" -e p7ContactTask "$contact_task" -e p7ContactMessage "$contact_message" -e p7ContactDue "$contact_due")
                     fi
-                    klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryPresetActualContactAndCold "$log" -e p7PriorFixturePid "$contact_pid" -e p7PresetSeedWorld "$seed_world" -e p7ContactDb "$contact_db" -e p7ContactPhase "$contact_phase" -e p7ContactRevoked "$contact_revoked" "${contact_args[@]}"
+                    klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryPresetActualContactAndCold "$log" -e p7PriorFixturePid "$contact_pid" -e p7PresetSeedWorld "$seed_world" -e p7ContactDb "$contact_db" -e p7ContactPhase "$contact_phase" -e p7ContactRevoked "$contact_revoked" -e p7ContactViaUi "$contact_ui" -e p7ContactGranted "$contact_granted" "${contact_args[@]}"
                     next_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryContactActualPid=\([0-9]*\)$/\1/p' "$log")"
                     next_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryContactActualDb=\([0-9a-f]*\)$/\1/p' "$log")"
                     next_world="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryContactActualWorld=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
@@ -664,6 +670,8 @@ for scenario in "${fresh_scenarios[@]}"; do
                     grep -Fxq "INSTRUMENTATION_STATUS: ordinaryContactActualPhase=$contact_phase" "$log"
                     grep -Fxq "INSTRUMENTATION_STATUS: ordinaryContactActualRevoked=$contact_revoked" "$log"
                     grep -Fxq "INSTRUMENTATION_STATUS: ordinaryContactActualVerified=true" "$log"
+                    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryContactActualViaUi=$contact_ui" "$log"
+                    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryContactActualGranted=$contact_granted" "$log"
                     if [[ "$contact_phase" == plan ]]; then
                         [[ "$next_message" == none && "$next_db" != "$contact_db" ]]
                     else
@@ -673,7 +681,8 @@ for scenario in "${fresh_scenarios[@]}"; do
                     fi
                     contact_pids="$contact_pids $next_pid"; contact_pid="$next_pid" contact_db="$next_db" contact_world="$next_world" contact_conversation="$next_conversation" contact_actor="$next_actor" contact_owner="$next_owner" contact_task="$next_task" contact_message="$next_message" contact_due="$next_due"
                 done
-                if [[ "$contact_revoked" == true ]]; then echo "P7_SIGNED_ACTUAL_CONTACT_REVOKED_COLD_VERIFIED"; else echo "P7_SIGNED_ACTUAL_CONTACT_COLD_VERIFIED"; fi
+                if [[ "$contact_ui" == true ]]; then echo "P7_SIGNED_ACTUAL_CONTACT_FOREGROUND_OS_NOTIFICATION_COLD_VERIFIED granted=$contact_granted";
+                elif [[ "$contact_revoked" == true ]]; then echo "P7_SIGNED_ACTUAL_CONTACT_REVOKED_COLD_VERIFIED"; else echo "P7_SIGNED_ACTUAL_CONTACT_COLD_VERIFIED"; fi
                 exit 0
             fi
 
