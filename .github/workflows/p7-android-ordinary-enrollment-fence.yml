@@ -57,6 +57,7 @@ on:
       - 'scripts/kanata-native-contact-actual-statements.mjs'
       - 'src/application/kanataP7NativeActualContact*.js'
       - 'src/application/kanataP7NativeContactConsumer.js'
+      - 'src/application/kanataP7NativePostReplyOrganizers.js'
       - 'src/application/kanataSqliteContactContext.js'
       - 'src/application/kanataP7SqliteMemoryPlan.js'
       - 'src/application/kanataP7NativeMemoryStage*.js'
@@ -120,7 +121,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [fresh, fresh-rollback, fresh-initial, fresh-initial-rollback, legacy, directory-create, preset-seed, social-scene, social-scene-stale, summary-actual, summary-actual-stale, memory-actual, memory-actual-stale, due-foreground, contact-actual, contact-actual-revoked, contact-ui-granted, contact-ui-denied]
+        suite: [fresh, fresh-rollback, fresh-initial, fresh-initial-rollback, legacy, directory-create, preset-seed, social-scene, social-scene-stale, summary-actual, summary-actual-stale, memory-actual, memory-actual-stale, due-foreground, contact-actual, contact-actual-revoked, contact-ui-granted, contact-ui-denied, postreply-auto]
     steps:
       - uses: actions/checkout@v4
         with:

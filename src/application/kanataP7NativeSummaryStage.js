@@ -8,7 +8,7 @@ import {sha256Text} from '../shared/crypto/sha256Text.js'
 /** @typedef {Parameters<typeof verifyKanataP7SqliteSummaryDispatch>[0]['prepared']} Prepared */
 /** @typedef {import('../platform/ai/completionTypes').CompletionAttempt} Attempt */
 /** @typedef {{ownerId:string,prepared:Prepared}} State */
-/** @typedef {{stage:'begin',worldId:string,conversationId:string,instanceId:string} |
+/** @typedef {{stage:'begin',worldId:string,conversationId:string,instanceId:string,automatic?:true} |
  * {stage:'prepare'|'fail'|'outcome',state:State} |
  * {stage:'pending'|'settle',state:State,attempt:Attempt,dispatchReceipt?:string} |
  * {stage:'dispatch',state:State,attemptId:string} |
@@ -48,9 +48,10 @@ export async function runKanataP7NativeSummaryStage({request,operation,assertOwn
     const owners=await tx.query(ownerSql),ownerId=String(owners[0]?.user_id??'')
     need(owners.length===1&&validId(ownerId))
     if(request.stage==='begin'){
-      need(Object.keys(request).sort().join(',')==='conversationId,instanceId,stage,worldId')
+      const automatic=request.automatic===true
+      need(Object.keys(request).sort().join(',')===(automatic?'automatic,conversationId,instanceId,stage,worldId':'conversationId,instanceId,stage,worldId'))
       const {worldId,conversationId,instanceId}=request
-      const prepared=await beginKanataP7SqliteSummary({...base,scope:{worldId,conversationId,instanceId},options:{automatic:false,force:true}})
+      const prepared=await beginKanataP7SqliteSummary({...base,scope:{worldId,conversationId,instanceId},options:{automatic,force:!automatic}})
       if(!prepared)return {stage:'begin',status:'not-needed',worldId,conversationId,instanceId}
       return {stage:'begin',status:'ready',state:{ownerId,prepared}}
     }
@@ -63,7 +64,7 @@ export async function runKanataP7NativeSummaryStage({request,operation,assertOwn
     need(pin&&Object.keys(pin).sort().join(',')==='attempt,conversationId,instanceId,leaseUntil,taskId,worldId'
       &&[pin.worldId,pin.conversationId,pin.instanceId,pin.taskId].every(validId)&&safe(pin.attempt)&&pin.attempt>=1&&safe(pin.leaseUntil)
       &&typeof prepared.signature==='string'&&/^[a-f0-9]{64}$/.test(prepared.signature)
-      &&prepared.options.automatic===false&&prepared.options.force===true&&Array.isArray(prepared.prompt))
+      &&((prepared.options.automatic===false&&prepared.options.force===true)||(prepared.options.automatic===true&&prepared.options.force===false))&&Array.isArray(prepared.prompt))
     const scopedInput={...base,prepared}
     /** @param {string} attemptId */
     const receipt=attemptId=>sha256Text(JSON.stringify([ownerId,pin.worldId,pin.conversationId,pin.instanceId,pin.taskId,pin.attempt,pin.leaseUntil,prepared.signature,attemptId]))

@@ -1240,3 +1240,45 @@ describe('signed native organizer foreground intake',()=>{
     }finally{view.unmount()}
   })
 })
+
+for(const mismatched of [false,true])it('post-reply auto organizer is elected only after exact durable reply readback '+(mismatched?'mismatch':'success'),async()=>{
+  const {webcrypto}=await import('node:crypto')
+  vi.stubGlobal('crypto',webcrypto)
+  let committed=false
+  const order=[]
+  mocked.chat.execute.mockImplementation(async({command})=>{
+    switch(command.type){
+    case 'listWorlds':return {state:'OK',data:{entries:[{id:'w',title:'world'}]}}
+    case 'listConversations':return {state:'OK',data:{worldId:'w',entries:[{id:'c',title:'chat'}]}}
+    case 'inspectConversationKind':return {state:'OK',data:{...scope,kind:'private'}}
+    case 'inspectDeferredReply':return {state:'OK',data:{...scope,status:'none',sourceId:'',checkAt:0}}
+    case 'readConversation':
+      if(committed)order.push('read')
+      return {state:'OK',data:{...scope,messages:committed?[{id:'reply',role:'assistant',text:mismatched?'wrong':'完整上下文离线模型回复'},...messages]:messages}}
+    case 'prepareFullReply':return {state:'OK',data:{...scope,sourceId:'source',ticket,messages:[{role:'system',content:'Synthetic context'},{role:'user',content:'Synthetic source'}]}}
+    case 'recordFullReplyAttempt':{const attempt=JSON.parse(command.attemptJson);return {state:'OK',data:{...scope,attemptId:attempt.id,status:attempt.status}}}
+    case 'verifyFullReplyDispatch':return {state:'OK',data:{...scope,attemptId:command.attemptId,status:'ready'}}
+    case 'commitFullReply':order.push('commit');committed=true;return receipt
+    case 'runPostReplyOrganizers':
+      order.push('organizer')
+      return {state:'OK',data:{...scope,sourceId:'source',status:'completed',summaryCount:1,memoryCount:1,remaining:0}}
+    default:throw Error('unexpected command '+command.type)
+    }
+  })
+  const view=mount(NativeView)
+  try{
+    await openConversation(view)
+    await view.get(button('post-reply-organizer')).trigger('click');await flushPromises()
+    expect(calls('runPostReplyOrganizers')).toHaveLength(0)
+    await view.get(button('full-reply')).trigger('click')
+    if(mismatched){
+      await vi.waitFor(()=>expect(view.text()).toContain('完整回复结果未确认'))
+      expect(order).toEqual(['commit','read']);expect(calls('runPostReplyOrganizers')).toHaveLength(0)
+    }else{
+      await vi.waitFor(()=>expect(view.text()).toContain('自动整理已核对：摘要 1，候选记忆 1'))
+      expect(order).toEqual(['commit','read','organizer'])
+      expect(calls('runPostReplyOrganizers')).toEqual([{type:'runPostReplyOrganizers',...scope,sourceId:'source'}])
+      expect(view.get(button('messages')).text()).toContain('完整上下文离线模型回复')
+    }
+  }finally{view.unmount();vi.unstubAllGlobals()}
+})

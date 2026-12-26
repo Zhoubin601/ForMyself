@@ -3010,14 +3010,14 @@ test('actual SQLite summary view cancellation before dispatch settles known pend
 const observedSummaryStages={direct:{},asset:{}}
 let actualSummaryAssetFolder
 test.after(async()=>{if(actualSummaryAssetFolder){const {rmSync}=await import('node:fs');rmSync(actualSummaryAssetFolder,{recursive:true,force:true})}})
-for(const assetMode of (process.env.P7_TRACE_SUMMARY_STAGE==='1'?[false]:[false,true]))for(const mode of ['success','large','grant','invalid','stale','revised'])test('actual native summary stages plan real sources and settle without replay '+mode+' '+(assetMode?'asset':'direct'),async t=>{
+for(const assetMode of (process.env.P7_TRACE_SUMMARY_STAGE==='1'?[false]:[false,true]))for(const mode of ['success','large','grant','invalid','stale','auto-enabled','auto-disabled','auto-short','auto-revoked','revised'])test('actual native summary stages plan real sources and settle without replay '+mode+' '+(assetMode?'asset':'direct'),async t=>{
   const observed=observedSummaryStages[assetMode?'asset':'direct']
   const {runKanataP7NativeSummaryStage}=await import('../src/application/kanataP7NativeSummaryStage.js')
   const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
   const {db,domains,messages,operation,summaryScope:scope,state,insert}=await freshSummaryConversation(t)
   if(mode==='revised'&&process.env.P7_TRACE_SUMMARY_STAGE==='1')t.after(()=>console.log('P7_NATIVE_SUMMARY_TRACE '+JSON.stringify(observed)))
   if(mode==='revised'&&assetMode)t.after(async()=>{const {SUMMARY_ACTUAL_STATEMENTS}=await import('../scripts/kanata-native-summary-actual-statements.mjs');assert.deepEqual(observedSummaryStages.direct,SUMMARY_ACTUAL_STATEMENTS);assert.deepEqual(observedSummaryStages.asset,SUMMARY_ACTUAL_STATEMENTS)})
-  const count=mode==='large'?120:30
+  const count=mode==='large'?120:mode==='auto-short'?20:30
   const key=n=>'native-summary-source-'+(mode==='large'?'x'.repeat(80)+'-':'')+String(n).padStart(3,'0')
   let lifeSources
   if(mode==='grant'){
@@ -3026,6 +3026,10 @@ for(const assetMode of (process.env.P7_TRACE_SUMMARY_STAGE==='1'?[false]:[false,
     lifeSources=[{grantId:grant.id,revision:grant.revision,instanceId:scope.instanceId,moduleId:'todo',fingerprint:'d'.repeat(64)}]
   }
   for(let n=0;n<count;n++)await insert(key(n),'原生摘要合成来源 '+n,state.now-1000+n,lifeSources&&n===3?{lifeSources}:{})
+  if(mode==='auto-disabled'){
+    const previous=await domains.memories.policy(scope.worldId)
+    await domains.memories.savePolicy(scope.worldId,previous?.revision??null,{strategy:'standard',enabled:false,recentMessages:12,summarizeAfter:24,extractAfter:8,contextBudget:24000},'native-summary-disable')
+  }
   let seq=0,owner=true,failCommit=false
   const durable={transaction:fn=>operation.transaction(async tx=>{const receipt=await fn(tx);if(failCommit)throw Error('injected-summary-commit');return receipt})}
   let asset,catalog,manifest,vm,stageKey=0
@@ -3080,8 +3084,14 @@ for(const assetMode of (process.env.P7_TRACE_SUMMARY_STAGE==='1'?[false]:[false,
       }))
     }finally{state.observeRows=undefined;state.observeWrites=undefined;if(readOnly)assert.equal(business(),before)}
   }
-  const begin=await run({stage:'begin',...scope})
+  const beginCommand={stage:'begin',...scope,...(mode.startsWith('auto-')&&{automatic:true})}
+  const beforeBegin=business()
+  const begin=await run(beginCommand)
+  if(mode==='auto-disabled'||mode==='auto-short'){
+    assert.equal(begin.status,'not-needed');assert.equal(business(),beforeBegin);assert.equal(seq,0);return
+  }
   assert.equal(begin.status,'ready')
+  assert.deepEqual(begin.state.prepared.options,{automatic:mode.startsWith('auto-'),force:!mode.startsWith('auto-')})
   const bound=begin.state,taskId=bound.prepared.pin.taskId
   const call=(stage,fields={})=>run({stage,state:bound,...fields})
   owner=false;await assert.rejects(call('prepare'),/OWNER_EXPIRED|P7_NATIVE_ACTUAL_SUMMARY_REFUSED/);owner=true
@@ -3103,6 +3113,10 @@ for(const assetMode of (process.env.P7_TRACE_SUMMARY_STAGE==='1'?[false]:[false,
         pending=attempt;assert.equal((await call('pending',{attempt})).status,'pending')
         await assert.rejects(call('pending',{attempt}),/P7_SQLITE_SUMMARY_REFUSED|P7_NATIVE_ACTUAL_SUMMARY_REFUSED/)
         await assert.rejects(call('fail'),/P7_SQLITE_SUMMARY_REFUSED|P7_NATIVE_ACTUAL_SUMMARY_REFUSED/)
+        if(mode==='auto-revoked'){
+          const previous=await domains.memories.policy(scope.worldId)
+          await domains.memories.savePolicy(scope.worldId,previous?.revision??null,{strategy:'standard',enabled:false,recentMessages:12,summarizeAfter:24,extractAfter:8,contextBudget:24000},'native-summary-revoked')
+        }
         if(mode==='stale')db.prepare('UPDATE messages SET content=?,revision=revision+1 WHERE world_id=? AND id=?').run('变更摘要来源',scope.worldId,'native-summary-source-005')
         if(mode==='revised')await messages.revise({worldId:scope.worldId,conversationId:scope.conversationId},'native-summary-source-005',1,{content:'真实修订取消摘要来源',deleted:false})
       }else{
@@ -3112,12 +3126,14 @@ for(const assetMode of (process.env.P7_TRACE_SUMMARY_STAGE==='1'?[false]:[false,
       }
     }
   })
-  if(mode==='stale'||mode==='revised'){
+  if(mode==='stale'||mode==='revised'||mode==='auto-revoked'){
     await assert.rejects(responsePromise,/P7_SQLITE_SUMMARY_REFUSED|P7_NATIVE_ACTUAL_SUMMARY_REFUSED/)
-    assert.equal(calls,0);assert.equal((await call('fail')).status,mode==='revised'?'cancelled':'failed')
-    assert.equal((await domains.autonomy.taskHeader(scope.worldId,taskId)).state,mode==='revised'?'cancelled':'failed')
+    assert.equal(calls,0);const failure=await call('fail')
+    if(mode==='auto-revoked')assert(['failed','cancelled'].includes(failure.status))
+    else assert.equal(failure.status,mode==='revised'?'cancelled':'failed')
+    assert.equal((await domains.autonomy.taskHeader(scope.worldId,taskId)).state,failure.status)
     assert.equal(db.prepare('SELECT status FROM usage_events WHERE turn_id=?').get(taskId).status,'failed')
-    if(mode!=='revised')await assert.rejects(call('fail'),/P7_SQLITE_SUMMARY_REFUSED|P7_NATIVE_ACTUAL_SUMMARY_REFUSED/)
+    if(failure.status!=='cancelled')await assert.rejects(call('fail'),/P7_SQLITE_SUMMARY_REFUSED|P7_NATIVE_ACTUAL_SUMMARY_REFUSED/)
     assert.equal(db.prepare('SELECT count(*) AS n FROM memories WHERE conversation_id=?').get(scope.conversationId).n,0)
     return
   }
@@ -3134,7 +3150,7 @@ for(const assetMode of (process.env.P7_TRACE_SUMMARY_STAGE==='1'?[false]:[false,
     state.now+=180000
     const proof=await call('outcome')
     assert.equal(proof.summary,'原生实际选源合成摘要');assert.equal(proof.sourceCount,selectedCount)
-    assert.equal((await run({stage:'begin',...scope})).status,'not-needed')
+    assert.equal((await run(beginCommand)).status,'not-needed')
     await assert.rejects(call('complete',{attemptId:response.attemptId,response:response.content}),/P7_SQLITE_SUMMARY_REFUSED|P7_NATIVE_ACTUAL_SUMMARY_REFUSED/)
   }
   assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE conversation_id=?').get(scope.conversationId).n,count)

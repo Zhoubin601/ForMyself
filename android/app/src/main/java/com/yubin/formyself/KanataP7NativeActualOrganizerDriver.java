@@ -13,7 +13,7 @@ import java.util.function.BooleanSupplier;
  * content, prompt, model, attempt receipt, time or owner can enter this path.
  * No automatic replay after an uncertain transaction. */
 final class KanataP7NativeActualOrganizerDriver {
-    enum Kind { SUMMARY, MEMORY, CONTACT }
+    enum Kind { SUMMARY, SUMMARY_AUTO, MEMORY, CONTACT }
     record Receipt(String worldId,String status,int resultCount) {
         Map<String,Object> wire(){return Map.of("worldId",worldId,"status",status,"resultCount",resultCount);}
     }
@@ -36,7 +36,7 @@ final class KanataP7NativeActualOrganizerDriver {
         Transaction tx=(request,live)->{
             need(live.getAsBoolean());
             Stage result=switch(kind){
-                case SUMMARY->{var w=new KanataP7NativeActualSummaryStage.Write(request,live);worker.executeScopedWriteRehearsal(assets,w);var r=w.result();yield new Stage(r.issuedWall(),r.issuedMonotonic(),r.receipt());}
+                case SUMMARY,SUMMARY_AUTO->{var w=new KanataP7NativeActualSummaryStage.Write(request,live);worker.executeScopedWriteRehearsal(assets,w);var r=w.result();yield new Stage(r.issuedWall(),r.issuedMonotonic(),r.receipt());}
                 case MEMORY->{var w=new KanataP7NativeActualMemoryStage.Write(request,live);worker.executeScopedWriteRehearsal(assets,w);var r=w.result();yield new Stage(r.issuedWall(),r.issuedMonotonic(),r.receipt());}
                 case CONTACT->{var w=new KanataP7NativeActualContactStage.Write(request,live);worker.executeScopedWriteRehearsal(assets,w);var r=w.result();yield new Stage(r.issuedWall(),r.issuedMonotonic(),r.receipt());}
             };
@@ -49,7 +49,7 @@ final class KanataP7NativeActualOrganizerDriver {
         need(prompt.length()==2);
         // This is a signed rehearsal, not an external model or production output.
         return switch(kind){
-            case SUMMARY->new JSONObject().put("summary","原生真实摘要封闭验收").toString();
+            case SUMMARY,SUMMARY_AUTO->new JSONObject().put("summary","原生真实摘要封闭验收").toString();
             case MEMORY->new JSONObject().put("memories",new JSONArray().put(new JSONObject().put("key","原生封闭候选").put("content","原生封闭候选记忆").put("confidence","statement"))).toString();
             case CONTACT->"原生真实主动联系合成问候";
         };
@@ -81,7 +81,9 @@ final class KanataP7NativeActualOrganizerDriver {
             }
             need(id(started.receipt().getJSONObject("state"),"ownerId",200).equals(id(waiting,"ownerId",200)));
         }else{
-            started=apply(KanataP7NativeActualSummarySession.beginRequest(world,conversation,actor),current);
+            var request=KanataP7NativeActualSummarySession.beginRequest(world,conversation,actor);
+            if(kind==Kind.SUMMARY_AUTO)request.put("automatic",true);
+            started=apply(request,current);
             if("not-needed".equals(started.receipt().getString("status"))){
                 var p=started.receipt();KanataP7NativeEventReview.exact(p,"stage","status","worldId","conversationId","instanceId");
                 need("begin".equals(p.getString("stage"))&&world.equals(id(p,"worldId",128))&&conversation.equals(id(p,"conversationId",200))&&actor.equals(id(p,"instanceId",200)));
@@ -93,13 +95,14 @@ final class KanataP7NativeActualOrganizerDriver {
             case CONTACT->KanataP7NativeActualSummarySession.beginContact(started.receipt(),owner,world,conversation,actor,started.wall(),started.mono());
             case MEMORY->KanataP7NativeActualSummarySession.beginMemory(started.receipt(),owner,world,conversation,actor,started.wall(),started.mono());
             case SUMMARY->KanataP7NativeActualSummarySession.begin(started.receipt(),owner,world,conversation,actor,started.wall(),started.mono());
+            case SUMMARY_AUTO->KanataP7NativeActualSummarySession.beginAutomaticSummary(started.receipt(),owner,world,conversation,actor,started.wall(),started.mono());
         };
         BooleanSupplier live=()->current.getAsBoolean()&&session.current(SystemClock.elapsedRealtime());
         try{
             var prepared=apply(session.prepare(SystemClock.elapsedRealtime()),live);
             session.prepared(prepared.receipt(),SystemClock.elapsedRealtime());
             var prompt=prepared.receipt().getJSONArray("messages");
-            String model=switch(kind){case SUMMARY->"p7-native-summary-fixture";case MEMORY->"p7-native-memory-fixture";case CONTACT->"p7-native-contact-fixture";};
+            String model=switch(kind){case SUMMARY,SUMMARY_AUTO->"p7-native-summary-fixture";case MEMORY->"p7-native-memory-fixture";case CONTACT->"p7-native-contact-fixture";};
             var pending=new JSONObject().put("id","p7-organizer-"+java.util.UUID.randomUUID()).put("model",model).put("officialProvider",false)
                 .put("startedAt",System.currentTimeMillis()).put("finishedAt",JSONObject.NULL).put("transport","json").put("status","pending")
                 .put("errorCode","").put("finishReason","").put("usage",JSONObject.NULL).put("estimatedInputTokens",(prompt.getJSONObject(0).getString("content")+"\n"+prompt.getJSONObject(1).getString("content")).getBytes(StandardCharsets.UTF_8).length).put("estimatedOutputTokens",0);
@@ -126,7 +129,7 @@ final class KanataP7NativeActualOrganizerDriver {
             if(!session.completed(complete.receipt(),SystemClock.elapsedRealtime()))return new Receipt(world,"failed",0);
             var outcome=apply(session.outcome(owner),current).receipt();
             int count=switch(kind){
-                case SUMMARY->{session.outcomeRecorded(outcome,owner);yield 1;}
+                case SUMMARY,SUMMARY_AUTO->{session.outcomeRecorded(outcome,owner);yield 1;}
                 case MEMORY->session.memoryOutcomeRecorded(outcome,owner);
                 case CONTACT->{
                     session.contactOutcomeRecorded(outcome,owner,response);

@@ -5,6 +5,7 @@ import { App } from '@capacitor/app'
 import { createKanataP7NativeChatSession } from '../../application/kanataP7NativeChatSession.js'
 import {createKanataP7NativeDueConsumer} from '../../application/kanataP7NativeDueConsumer.js'
 import {createKanataP7NativeContactConsumer} from '../../application/kanataP7NativeContactConsumer.js'
+import {runKanataP7NativePostReplyOrganizers} from '../../application/kanataP7NativePostReplyOrganizers.js'
 import { observeKanataP7NativeChatActivity } from '../../application/kanataP7NativeChatHost.js'
 import { createDetailedCompletion } from '../../platform/ai/completion.js'
 import { runKanataP7NativeFullReply, runKanataP7NativeGroupReply, runKanataP7NativeDeferredReply, runKanataP7NativeDeferredGroupReply } from '../../application/kanataP7NativeFullReply.js'
@@ -191,6 +192,7 @@ let deferredTimer
 let dueTimer
 const dueEnabled=ref(false)
 const contactEnabled=ref(false)
+const postReplyOrganizerEnabled=ref(false)
 function clearDueTimer(){if(dueTimer!==undefined)clearTimeout(dueTimer);dueTimer=undefined}
 function clearDeferredTimer(){if(deferredTimer!==undefined)clearTimeout(deferredTimer);deferredTimer=undefined}
 function clearDeferred(){clearDeferredTimer();deferredView.value=null;clearReplyTiming()}
@@ -394,7 +396,7 @@ function clearData() {
   clearWorldActivity()
   clearActivityEditor()
   clearDeferred()
-  dueEnabled.value=false;contactEnabled.value=false;clearDueTimer();nativeDueConsumer.reset();nativeContactConsumer.reset()
+  dueEnabled.value=false;contactEnabled.value=false;postReplyOrganizerEnabled.value=false;clearDueTimer();nativeDueConsumer.reset();nativeContactConsumer.reset()
   providerAbort?.abort()
   providerAbort = undefined
   epoch++
@@ -1166,14 +1168,22 @@ async function runDuePage(){
   await perform(async current=>{
     const controller=new AbortController();providerAbort=controller
     try{
+      const organized={summaryCount:0,memoryCount:0,failed:0}
       const result=dueEnabled.value?await nativeDueConsumer.run({signal:controller.signal,current,
         beforeCommit:scope=>{uncertain.value=true;uncertainScope=scope;uncertainMessageId=null;reviewed.value=false},
         onVerified:scope=>{
           if(uncertainScope&&uncertainScope.worldId===scope.worldId&&uncertainScope.conversationId===scope.conversationId){
             uncertain.value=false;uncertainScope=null;uncertainMessageId=null;reviewed.value=false
           }
+        },afterVerified:async scope=>{
+          if(!postReplyOrganizerEnabled.value)return
+          const outcome=await postReplyOrganizers(current,scope,false)
+          if(outcome){organized.summaryCount+=outcome.summaryCount;organized.memoryCount+=outcome.memoryCount;organized.failed+=outcome.failed}
         }}):null
-      if(current()&&result&&(result.succeeded||result.failed))status.value='其他会话延期回复已核对：完成 '+result.succeeded+'，失败 '+result.failed+'。'
+      if(current()&&result&&(result.succeeded||result.failed)){
+        status.value='其他会话延期回复已核对：完成 '+result.succeeded+'，失败 '+result.failed+'。'
+        if(organized.summaryCount||organized.memoryCount||organized.failed)status.value+=' 自动整理已核对：摘要 '+organized.summaryCount+'，候选记忆 '+organized.memoryCount+'，未完成 '+organized.failed+'。'
+      }
       if(current()&&contactEnabled.value){
         const receipt=await nativeContactConsumer.run({current})
         if(current()&&receipt?.status==='completed'){
@@ -1197,6 +1207,22 @@ function toggleContact(){
   if(contactEnabled.value){contactEnabled.value=false;nativeContactConsumer.reset();clearDueTimer();armDueTimer();return}
   if(!foreground.value||!unlocked.value||busy.value||uncertain.value||directoryUncertain.value)return
   contactEnabled.value=true;nativeContactConsumer.reset();void runDuePage()
+}
+async function postReplyOrganizers(current,scope,show=true){
+  if(!postReplyOrganizerEnabled.value||!current())return
+  const before=status.value
+  try{
+    const outcome=await runKanataP7NativePostReplyOrganizers({execute:nativeSession.execute,scope,current})
+    if(show&&current()&&(outcome.summaryCount||outcome.memoryCount||outcome.failed))
+      status.value=before+' 自动整理已核对：摘要 '+outcome.summaryCount+'，候选记忆 '+outcome.memoryCount+'，未完成 '+outcome.failed+'。'
+    return outcome
+  }catch{
+    if(current()){lock();status.value='原回复已保存并读回；自动整理结果未确认，请重新认证，不会重发原回复。'}
+  }
+}
+function togglePostReplyOrganizer(){
+  if(!foreground.value||!unlocked.value||busy.value||uncertain.value||directoryUncertain.value)return
+  postReplyOrganizerEnabled.value=!postReplyOrganizerEnabled.value
 }
 function runActualOrganizer(kind){
   const worldId=world.value,conversationId=conversation.value
@@ -1587,6 +1613,7 @@ async function completeDeferred(task,immediate=false){
       }
       uncertain.value=false;uncertainScope=null;uncertainMessageId=null;reviewed.value=false
       status.value=immediate?'立即离线回复及用量已保存，旧等待任务已取消并读回。':'延迟离线回复、用量和任务终态已保存并读回。'
+      await postReplyOrganizers(current,{worldId,conversationId,sourceId})
     }finally{if(providerAbort===controller)providerAbort=undefined;controller.abort()}
   })
 }
@@ -1848,6 +1875,7 @@ async function fullReply(group=false) {
       uncertainMessageId=null
       reviewed.value=false
       status.value=group?'群聊离线模型回复及用量已保存并读回。':'完整上下文离线模型回复及用量已保存并读回。'
+      await postReplyOrganizers(current,{worldId,conversationId,sourceId})
     }finally{
       if(providerAbort===controller)providerAbort=undefined
       controller.abort()
@@ -1889,6 +1917,12 @@ onBeforeUnmount(() => {
       :disabled="busy || uncertain || directoryUncertain" @click="toggleContact"
     >
       {{ contactEnabled ? '停止主动联系前台验收' : '启动主动联系前台验收' }}
+    </button>
+    <button
+      v-if="unlocked" data-test="p7-native-post-reply-organizer" type="button" :aria-pressed="postReplyOrganizerEnabled"
+      :disabled="busy || uncertain || directoryUncertain" @click="togglePostReplyOrganizer"
+    >
+      {{ postReplyOrganizerEnabled ? '停止回复后自动整理验收' : '启动回复后自动整理验收' }}
     </button>
     <template v-if="!unlocked">
       <button v-if="recoveryState" data-test="p7-native-restore-recover" :disabled="busy || portableBusy || !foreground" @click="resolveRestore">恢复处理</button>

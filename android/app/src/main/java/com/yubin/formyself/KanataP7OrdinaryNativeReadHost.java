@@ -58,6 +58,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     private KanataP7NativeReplyContextRehearsal.GroupFixtureWrite groupSelected;
     private KanataP7NativeReplyContextRehearsal.GroupRolePrepared groupPrepared;
     private final java.util.ArrayList<String> groupPrefix=new java.util.ArrayList<>();
+    private final KanataP7PostReplyOrganizerQueue postReplyOrganizers=new KanataP7PostReplyOrganizerQueue();
 
     private KanataP7NativeEventReview.State eventReview;
     private KanataP7NativeCandidateReview.State candidateReview;
@@ -216,6 +217,24 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                         Map<String,Object> response=(Map<String,Object>)freshSession.execute(request);
                         if(!workerCurrent()||response==null)throw new IllegalStateException("P7_PRESET_ROUTE_REFUSED");
                         value=response;
+                    }else if(request.kind()==KanataP7NativeChatCommand.Kind.RUN_POST_REPLY_ORGANIZERS){
+                        if(!commandMode||!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null)
+                            throw new IllegalStateException("P7_POST_REPLY_ORGANIZER_REFUSED");
+                        final long deadline=commandDeadline;
+                        var claim=postReplyOrganizers.take(request.worldId(),request.conversationId(),request.text());
+                        int summary=0,memory=0;String status="not-needed";
+                        if(claim.scope()!=null){
+                            var scope=claim.scope();
+                            java.util.function.BooleanSupplier current=()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline;
+                            var summaryDriver=KanataP7NativeActualOrganizerDriver.signed(context,testAssets,replySession(),KanataP7NativeActualOrganizerDriver.Kind.SUMMARY_AUTO,current);
+                            var summaryReceipt=summaryDriver.run(scope.world(),scope.conversation(),scope.actor());summary=summaryReceipt.resultCount();
+                            if(!current.getAsBoolean())throw new IllegalStateException("P7_POST_REPLY_ORGANIZER_REFUSED");
+                            var memoryDriver=KanataP7NativeActualOrganizerDriver.signed(context,testAssets,replySession(),KanataP7NativeActualOrganizerDriver.Kind.MEMORY,current);
+                            var memoryReceipt=memoryDriver.run(scope.world(),scope.conversation(),scope.actor());memory=memoryReceipt.resultCount();
+                            status="failed".equals(summaryReceipt.status())||"failed".equals(memoryReceipt.status())?"failed":summary+memory>0?"completed":"not-needed";
+                        }
+                        if(!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_POST_REPLY_ORGANIZER_REFUSED");
+                        value=Map.of("state","OK","data",Map.of("worldId",request.worldId(),"conversationId",request.conversationId(),"sourceId",request.text(),"status",status,"summaryCount",summary,"memoryCount",memory,"remaining",claim.remaining()));
                     }else if(request.kind()==KanataP7NativeChatCommand.Kind.RUN_ACTUAL_ORGANIZER){
                         if(!commandMode||!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null)
                             throw new IllegalStateException("P7_NATIVE_ACTUAL_ORGANIZER_REFUSED");
@@ -1032,6 +1051,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
         fullReply=null;replyTicket=null;replyDeadline=0;lastProvider=null;replyDispatchChecked=null;replyDispatchedAttempt=null;providerAttempts=0;
         var receipt=KanataP7NativeReplyContextRehearsal.commitUi(context,testAssets,replySession,prepared,request.payload());
         if(!workerCurrent()||receipt.replyId()==null)throw new IllegalStateException("P7_FULL_REPLY_REFUSED");
+        rememberPostReply(prepared.plan().world(),prepared.plan().conversation(),prepared.plan().source(),prepared.plan().speaker(),receipt.replyId());
         return Map.of("state","OK","data",Map.of("worldId",prepared.plan().world(),"conversationId",prepared.plan().conversation(),
                 "sourceId",prepared.plan().source(),"messageId",receipt.replyId()));
     }
@@ -1089,6 +1109,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
         var write=new KanataP7NativeReplyContextRehearsal.GroupRoleWrite(prepared,request.payload());
         var receipt=(KanataP7NativeReplyContextRehearsal.GroupRoleReceipt)groupSession.executeGroupRoleRehearsal(testAssets,write);
         if(!workerCurrent()||!prepared.speaker().equals(receipt.speaker())||groupPrefix.contains(receipt.messageId()))throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");
+        rememberPostReply(groupSelected.world(),groupSelected.conversation(),groupSelected.source(),receipt.speaker(),receipt.messageId());
         groupPrefix.add(receipt.messageId());int remaining=groupSelected.expected().speakers().size()-groupPrefix.size();
         var data=Map.of("worldId",groupSelected.world(),"conversationId",groupSelected.conversation(),"sourceId",groupSelected.source(),
                 "speakerId",receipt.speaker(),"messageId",receipt.messageId(),"remaining",remaining);
@@ -1293,8 +1314,14 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
         return Map.of("state","OK","data",write.result().commit().wire());
     }
 
+    // Once the actual reply already committed, an organizer control
+    // failure must not turn it into an unconfirmed chat publication.
+    private void rememberPostReply(String world,String conversation,String source,String actor,String reply){
+        try{postReplyOrganizers.offer(new KanataP7PostReplyOrganizerQueue.Scope(world,conversation,source,actor,reply));}
+        catch(IllegalArgumentException|IllegalStateException refused){postReplyOrganizers.clear();android.util.Log.w("P7Organizer","post-reply scope refused");}
+    }
     private void releaseWorkerSession() {
-        eventReview=null;candidateReview=null;
+        eventReview=null;candidateReview=null;postReplyOrganizers.clear();
         replyPlan = null; replyTicket = null; replyDeadline = 0;
         fullReply=null;pendingProvider=null;lastProvider=null;replyDispatchChecked=null;replyDispatchedAttempt=null;providerAttempts=0;
         clearReminder();

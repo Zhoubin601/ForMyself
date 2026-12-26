@@ -948,3 +948,16 @@ test('signed actual organizer command takes only scoped IDs, never owner/time/pr
     await assert.rejects(separate.execute('chat',contact),/UNAVAILABLE/)
   }
 })
+
+test('post reply organizer intake never accepts renderer role, force or prompt and validates exact scope and queue count',async()=>{
+  const scope={worldId:'w',conversationId:'c',sourceId:'source'}
+  const command={type:'runPostReplyOrganizers',...scope}
+  let calls=0
+  const adapter=createKanataP7NativeChatSession({async adopt(){return live()},async execute({command:sent}){
+    calls++;assert.deepEqual(sent,command);return ok({...scope,status:'completed',summaryCount:1,memoryCount:2,remaining:0})
+  }})
+  adapter.resume();assert.equal(await adapter.adopt('chat'),true)
+  assert.deepEqual(await adapter.execute('chat',command),{...scope,status:'completed',summaryCount:1,memoryCount:2,remaining:0})
+  for(const bad of [{actorId:'fake'},{force:true},{prompt:'fake'},{sourceId:'bad id'},{now:1}])await assert.rejects(adapter.execute('chat',{...command,...bad}),/UNAVAILABLE/)
+  assert.equal(calls,1)
+})

@@ -12,7 +12,7 @@ final class KanataP7NativeActualSummarySession {
     private static final String MODEL="p7-native-summary-fixture";
     private static final String MEMORY_MODEL="p7-native-memory-fixture";
     private static final String CONTACT_MODEL="p7-native-contact-fixture";
-    private enum Organizer { SUMMARY,MEMORY,CONTACT }
+    private enum Organizer { SUMMARY,SUMMARY_AUTO,MEMORY,CONTACT }
     private enum Phase { OPEN, PREPARE_SENT, PREPARED, PENDING_SENT, PENDING,
         DISPATCH_SENT, TRANSPORT_READY, TRANSPORT_CONSUMED, SETTLE_SENT, ACCOUNTED,
         FAILURE_SENT, FAILURE_ACCOUNTED, FAIL_SENT, COMPLETE_SENT, DONE, CLOSED }
@@ -43,6 +43,9 @@ final class KanataP7NativeActualSummarySession {
     }
     static KanataP7NativeActualSummarySession begin(JSONObject receipt,String owner,String world,String conversation,String actor,long wall,long mono)throws Exception{
         return begin(receipt,owner,world,conversation,actor,wall,mono,Organizer.SUMMARY);
+    }
+    static KanataP7NativeActualSummarySession beginAutomaticSummary(JSONObject receipt,String owner,String world,String conversation,String actor,long wall,long mono)throws Exception{
+        return begin(receipt,owner,world,conversation,actor,wall,mono,Organizer.SUMMARY_AUTO);
     }
     static KanataP7NativeActualSummarySession beginMemory(JSONObject receipt,String owner,String world,String conversation,String actor,long wall,long mono)throws Exception{
         return begin(receipt,owner,world,conversation,actor,wall,mono,Organizer.MEMORY);
@@ -81,7 +84,7 @@ final class KanataP7NativeActualSummarySession {
     }
     private void checkAttempt(JSONObject dto,String status)throws Exception{
         exact(dto,"id","model","officialProvider","startedAt","finishedAt","transport","status","errorCode","finishReason","usage","estimatedInputTokens","estimatedOutputTokens");
-        need((switch(organizer){case SUMMARY->MODEL;case MEMORY->MEMORY_MODEL;case CONTACT->CONTACT_MODEL;}).equals(text(dto,"model",100))&&Boolean.FALSE.equals(dto.get("officialProvider"))&&"json".equals(text(dto,"transport",8))&&status.equals(text(dto,"status",12)));
+        need((switch(organizer){case SUMMARY,SUMMARY_AUTO->MODEL;case MEMORY->MEMORY_MODEL;case CONTACT->CONTACT_MODEL;}).equals(text(dto,"model",100))&&Boolean.FALSE.equals(dto.get("officialProvider"))&&"json".equals(text(dto,"transport",8))&&status.equals(text(dto,"status",12)));
         id(dto,"id",200);num(dto,"startedAt",0,MAX);num(dto,"estimatedInputTokens",0,128000);num(dto,"estimatedOutputTokens",0,1024*1024);
     }
     JSONObject pending(JSONObject dto,long mono)throws Exception{
@@ -126,7 +129,7 @@ final class KanataP7NativeActualSummarySession {
     }
     JSONObject outcome(String currentOwner)throws Exception{need(owner.equals(currentOwner)&&(phase==Phase.COMPLETE_SENT||phase==Phase.DONE));return base("outcome");}
     String outcomeRecorded(JSONObject receipt,String currentOwner)throws Exception{
-        need(organizer==Organizer.SUMMARY);
+        need(organizer==Organizer.SUMMARY||organizer==Organizer.SUMMARY_AUTO);
         need(owner.equals(currentOwner)&&(phase==Phase.COMPLETE_SENT||phase==Phase.DONE));
         exact(receipt,"stage","status","taskId","memoryId","summary","sourceCount");
         need("outcome".equals(text(receipt,"stage",12))&&"succeeded".equals(text(receipt,"status",12))&&task.equals(id(receipt,"taskId",200)));

@@ -11,8 +11,8 @@ export function createKanataP7NativeDueConsumer({execute,complete,selected}){
   let running=false
   return {
     reset(){cursor=null},
-    /** @param {{signal:AbortSignal,current:()=>boolean,beforeCommit:(scope:Scope)=>void,onVerified:(scope:Scope)=>void}} owner */
-    async run({signal,current,beforeCommit,onVerified}){
+    /** @param {{signal:AbortSignal,current:()=>boolean,beforeCommit:(scope:Scope)=>void,onVerified:(scope:Scope)=>void,afterVerified?:(scope:Scope&{sourceId:string})=>Promise<void>}} owner */
+    async run({signal,current,beforeCommit,onVerified,afterVerified}){
       if(running)return {succeeded:0,failed:0}
       running=true
       let succeeded=0,failed=0
@@ -49,6 +49,7 @@ export function createKanataP7NativeDueConsumer({execute,complete,selected}){
             throw Error('P7_NATIVE_DEFERRED_READBACK_REQUIRED')
           if(response.state==='failed')failed++;else succeeded++
           onVerified(scope)
+          if(response.state==='complete'&&afterVerified){await afterVerified({...scope,sourceId:task.sourceId});assertCurrent()}
         }
         return {succeeded,failed}
       }finally{running=false}
