@@ -10,7 +10,8 @@ const memoryList=shallowRef(null),memoryReview=shallowRef(null),memoryDecision=r
 let generation=0,disposed=false
 const enabled=computed(()=>!disposed&&!props.disabled&&props.store.isDataLoaded&&!!props.store.bindings?.messageControls&&!!props.worldId&&!!props.conversationId)
 const editable=computed(()=>props.messages.filter(row=>row.role==='user'&&!row.truncated))
-function setBusy(v){busy.value=v;emit('busy',v||!!memoryReview.value)}
+function setBusy(v){busy.value=v}
+watch(()=>[busy.value,!!record.value,!!memoryReview.value],values=>emit('busy',values.some(Boolean)),{flush:'sync'})
 function clear(){generation++;messageId.value='';record.value=null;text.value='';deleting.value=false;group.value=null;timing.value=null;deferred.value=null;organizers.value=[];organizerCursor.value=null;organizerActor.value='';organizerOpen.value=false;organizerResult.value=null;memoryList.value=null;memoryReview.value=null;memoryDecision.value='';notice.value='';setBusy(false)}
 watch(()=>[props.store.bindings,props.worldId,props.conversationId],clear,{flush:'sync'})
 onBeforeUnmount(()=>{disposed=true;clear()})
@@ -142,12 +143,11 @@ async function saveGroup(){
 </script>
 <template>
   <section v-if="store.bindings?.messageControls" aria-label="消息和群聊管理" :aria-busy="busy">
-    <label v-if="editable.length">选择自己的消息
-      <select v-model="messageId" :disabled="!enabled||busy" @change="record=null;deleting=false">
-        <option value="">请选择</option>
-        <option v-for="row in editable" :key="row.id" :value="row.id">{{ row.content.slice(0,80) }}</option>
-      </select>
-    </label>
+    <fieldset v-if="editable.length" :disabled="!enabled||busy||!!memoryReview">
+      <legend>选择自己的消息</legend>
+      <button v-for="row in editable" :key="row.id" type="button" data-test="p7-product-message-choice" :data-message-id="row.id"
+        :aria-pressed="messageId===row.id" @click="messageId=row.id;record=null;deleting=false">{{ row.content.slice(0,80) }}</button>
+    </fieldset>
     <button v-if="editable.length" type="button" data-test="p7-product-message-inspect" :disabled="!enabled||busy||!messageId" @click="inspect">编辑或删除</button>
     <div v-if="record">
       <textarea v-model="text" data-test="p7-product-message-content" maxlength="4000" :disabled="busy||!enabled||deleting" aria-label="消息内容" />
@@ -172,7 +172,8 @@ async function saveGroup(){
     <button type="button" :disabled="!enabled||busy" @click="loadOrganizers()">整理原文与候选记忆</button>
     <fieldset v-if="organizerOpen" :disabled="!enabled||busy">
       <legend>选择当前会话有权整理的角色</legend>
-      <select v-model="organizerActor" :disabled="!!memoryReview" @change="memoryList=null;memoryDecision=''"><option value="">请选择</option><option v-for="a in organizers" :key="a.id" :value="a.id">{{ a.title }}</option></select>
+      <button v-for="a in organizers" :key="a.id" type="button" :aria-pressed="organizerActor===a.id" :disabled="!!memoryReview"
+        @click="organizerActor=a.id;memoryList=null;memoryDecision=''">{{ a.title }}</button>
       <button v-if="organizerCursor!==null" type="button" @click="loadOrganizers(true)">更多角色</button>
       <button type="button" :disabled="!organizerActor" @click="organize('summary')">用已配置 AI 整理摘要</button>
       <button type="button" :disabled="!organizerActor" @click="organize('memory')">用已配置 AI 提取候选记忆</button>

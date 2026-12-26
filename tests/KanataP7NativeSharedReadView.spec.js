@@ -270,3 +270,27 @@ it('new app-owned empty database seeds only after explicit shared product confir
   expect(mounted.get('[data-world-id=world-1]').exists()).toBe(true)
   expect(native.execute.mock.calls.filter(([x])=>x.command.type==='initializeDefaultPreset')).toHaveLength(1)
 })
+
+it('product foreground reauthentication resumes native due scan but never interrupts interactive editing or a revoked owner',async()=>{
+  const p=writerPort(),native=p.native,original=native.execute.getMockImplementation()
+  const completeForPrepared=vi.fn(async()=>{throw Error('No provider should run without a due task')})
+  native.execute.mockImplementation(async input=>{
+    if(input.command.type==='listDueDeferredScopes')return ok({entries:[]})
+    return original(input)
+  })
+  controller=createKanataP7NativeSharedReadStore(native,{sourceWriteCandidate:true,productPreset:true,completeForPrepared})
+  const scans=()=>native.execute.mock.calls.filter(([x])=>x.command.type==='listDueDeferredScopes').length
+  vi.useFakeTimers()
+  try{
+    controller.setForeground(true);expect(await controller.unlock()).toBe(true)
+    expect(controller.store.dueEnabled).toBe(true);controller.store.bindings.due.setInteractiveBusy(true)
+    await vi.advanceTimersByTimeAsync(0);expect(scans()).toBe(0)
+    controller.store.bindings.due.setInteractiveBusy(false)
+    await vi.advanceTimersByTimeAsync(2000);expect(scans()).toBe(1)
+    expect(completeForPrepared).not.toHaveBeenCalled()
+    controller.resetLifecycle(false);await vi.advanceTimersByTimeAsync(6000);expect(scans()).toBe(1)
+    controller.resetLifecycle(true);expect(await controller.unlock()).toBe(true)
+    await vi.advanceTimersByTimeAsync(0);expect(scans()).toBe(2)
+    expect(completeForPrepared).not.toHaveBeenCalled()
+  }finally{controller.dispose();vi.useRealTimers()}
+})

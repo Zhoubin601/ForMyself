@@ -110,3 +110,6 @@
 
 ### App-owned 回复结束后自动整理（12-26）
 [真实原生已提交回复凭据驱动自动摘要和记忆](android-app-owned-post-reply-organizers-20261226.md)：Node66、Vue25、native165、typecheck、双 APK 通过；完整实际 Android 调度和模型证据待验。
+
+### App-owned 冷重开延迟回复及 UI 回归（12-26）
+[重新认证续接、编辑期间暂停和原 UI 规范修复](android-app-owned-foreground-resume-20261226.md)：Node27、Vue27、native165、typecheck、双 APK 构建通过；全量复验和 Android 实跑仍待。

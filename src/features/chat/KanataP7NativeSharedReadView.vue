@@ -158,7 +158,7 @@ onBeforeUnmount(()=>{
 <template>
   <main data-test="p7-native-shared-read-view">
     <h1>彼方 · 原生会话</h1>
-    <p v-if="productIntegration">应用原生 Auth 与既有正式 SQLite 库接入候选：读取、源消息保存与原生配置模型回复；正式密码修改与恢复入口，便携备份恢复仍待接入。</p>
+    <p v-if="productIntegration">应用原生 Auth、SQLite、模型、密码库与改密接入候选。便携备份恢复需完成代表性 ARM 校准及正式参数审阅，当前尚未启用；不会使用测试格式。</p>
     <p v-else-if="replyCandidate">签名源消息与离线模型协议候选，不进行真实模型调用或开启正式发行。</p>
     <p v-else-if="writeCandidate">签名源消息保存候选：不调用模型，不生成回复，也不开放正式发行。</p>
     <p v-else>使用现有 SQLite 产品视图只读核对。此候选没有正式写入和模型调用权限。</p>

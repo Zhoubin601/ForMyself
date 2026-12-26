@@ -30,7 +30,7 @@ let conversationSelection = 0
 let writeRuntime = null
 const scopeKey = computed(() => selected.value && selectedConversation.value ? JSON.stringify([selected.value, selectedConversation.value]) : '')
 const canSend = computed(() => Boolean(scopeKey.value && props.store.isDataLoaded && props.isVisible
-  && !directoryBusy.value && !chatControlBusy.value && !lifePolicyBusy.value && !summaryBusy.value && !props.store.pendingSource && !props.store.hintBlocked && typeof props.store.bindings?.chat?.send === 'function'))
+  && !directoryBusy.value && !chatControlBusy.value && !lifePolicyBusy.value && !summaryBusy.value && !props.store.sendInProgress && !props.store.pendingSource && !props.store.hintBlocked && typeof props.store.bindings?.chat?.send === 'function'))
 
 const canSummary=computed(()=>Boolean(scopeKey.value&&props.store.isDataLoaded&&props.isVisible
   &&!directoryBusy.value&&!chatControlBusy.value&&!lifePolicyBusy.value&&typeof props.store.bindings?.organizeSummary==='function'&&typeof props.store.bindings?.readSummaryMembers==='function'&&typeof props.store.bindings?.readSummaryOutcome==='function'))
@@ -246,13 +246,16 @@ async function sendCurrent(text) {
   }
 }
 
+watch(()=>[busy.value,directoryBusy.value,chatControlBusy.value,lifePolicyBusy.value,summaryBusy.value,summaryOpen.value],values=>{
+  props.store.bindings?.due?.setInteractiveBusy(values.some(Boolean))
+},{flush:'sync'})
 watch(()=>props.store.dueVersion,()=>{if(props.store.isDataLoaded&&selectedConversation.value)void selectConversation(selectedConversation.value)})
 watch(summaryActor,()=>{summaryResult.value=null;summaryNotice.value=''},{flush:'sync'})
 watch(() => [props.store.bindings, props.store.isDataLoaded, props.isVisible], () => {
   clear()
   void readWorlds()
 }, { immediate: true, flush: 'sync' })
-onBeforeUnmount(clear)
+onBeforeUnmount(()=>{clear();props.store.bindings?.due?.setInteractiveBusy(false)})
 </script>
 
 <template>

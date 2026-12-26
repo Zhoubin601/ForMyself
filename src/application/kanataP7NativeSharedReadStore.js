@@ -21,7 +21,7 @@ const sameHint=(a,b)=>validHint(a)&&validHint(b)&&a.worldId===b.worldId&&a.conve
 export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandidate=false,completeForPrepared=null,productPreset=false}={}){
   if(typeof transport?.adopt!=='function'||typeof transport.execute!=='function'||typeof transport.revoke!=='function')throw denied()
   const store=shallowReactive({isDataLoaded:false,bindings:null,foreground:false,unlocking:false,revoked:false,
-    pendingSource:null,hintBlocked:false,sendInProgress:false,dueEnabled:false,dueVersion:0,organizerNotice:'',sourceWriteCandidate:sourceWriteCandidate===true})
+    pendingSource:null,hintBlocked:false,sendInProgress:false,dueEnabled:false,dueVersion:0,interactiveBusy:false,organizerNotice:'',sourceWriteCandidate:sourceWriteCandidate===true})
   function clearHint(hint){
     if(!sameHint(store.pendingSource,hint))throw denied()
     // The native authenticated inspect operation already cleared its
@@ -38,7 +38,7 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
   const current=token=>!disposed&&store.foreground&&owner===token
   function retire(){
     stopDue()
-    owner={};store.isDataLoaded=false;store.bindings=null;store.unlocking=false;store.sendInProgress=false
+    owner={};store.isDataLoaded=false;store.bindings=null;store.unlocking=false;store.sendInProgress=false;store.interactiveBusy=false
     adopting=null;inspectPending=null;queue=Promise.resolve();session.suspend()
     // Preserve drain order even if a previously mounted native view existed.
     retiring=retiring.catch(()=>{}).then(()=>transport.revoke())
@@ -166,7 +166,7 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
         completeForPrepared:prepared=>completeForPrepared({execute,worldId:prepared.worldId,conversationId:prepared.conversationId,ticket:prepared.ticket,current:ready})})
       async function dueTick(){
         if(!ready())return
-        if(!store.sendInProgress&&!store.pendingSource&&!store.hintBlocked){
+        if(!store.sendInProgress&&!store.interactiveBusy&&!store.pendingSource&&!store.hintBlocked){
           dueActive=true;store.sendInProgress=true
           try{
             const result=await consumer.run({signal:dueAbort.signal,current:ready,beforeCommit:guard,onVerified:()=>{store.dueVersion++},afterVerified:scope=>afterReplyOrganizers(execute,scope,ready)})
@@ -177,6 +177,7 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
         if(ready())dueTimer=setTimeout(dueTick,2000)
       }
       base.due=Object.freeze({
+        setInteractiveBusy(value){if(current(token)&&typeof value==='boolean')store.interactiveBusy=value},
         start(){if(!current(token)||!store.isDataLoaded||store.dueEnabled)return;dueAbort=new AbortController();store.dueEnabled=true;dueTimer=setTimeout(dueTick,0)},
         stop(){const active=dueActive;stopDue();consumer.reset();if(active)return lock()},
       })
@@ -192,7 +193,7 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
           const proof=await request({type:'inspectSourceSend',...hint},guard)
           guard()
           if(proof.status!=='present')return false
-          clearHint(hint);return true
+          clearHint(hint);if(productPreset===true)base.due?.start();return true
         }catch{return false}
       }
       base.chat=Object.freeze({
@@ -206,7 +207,7 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
           if(operation)lock()
         },
         async send(conversationId,input){
-          if(!live()||!active||active.conversationId!==conversationId||operation||store.hintBlocked)throw denied()
+          if(!live()||!active||active.conversationId!==conversationId||operation||store.sendInProgress||store.interactiveBusy||store.hintBlocked)throw denied()
           if(store.pendingSource)throw uncertain(store.pendingSource.messageId)
           if(input?.timing!=='immediate'||typeof input.text!=='string'||!input.text.trim()||input.text.length>4000)throw denied()
           const scope=active,ticket={},text=input.text.trim()
@@ -306,6 +307,10 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
         }
         store.bindings=bindingsFor(token)
         store.isDataLoaded=true
+        // Resume only an already persisted, native-authorized pending reply
+        // after a new foreground authentication. Native due checks own all
+        // policy, lease and expiry; this never sends a new source.
+        if(productPreset===true&&!store.pendingSource)store.bindings.due?.start()
         return true
       }).catch(()=>false).finally(()=>{
         if(current(token)){adopting=null;store.unlocking=false}

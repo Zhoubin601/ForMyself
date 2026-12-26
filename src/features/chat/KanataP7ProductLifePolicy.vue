@@ -226,9 +226,9 @@ function inspectUsage(){return perform(async t=>{usage.value=await t.request({ty
       <button type="button" :disabled="!contactEnabled&&(!enabled||busy)" :aria-pressed="contactEnabled" @click="toggleContact">{{ contactEnabled?'停止主动联系':'启用主动联系（按授权使用已配置 AI）' }}</button>
       <p v-if="ruleStatus" role="status">{{ ruleStatus }}</p><p v-if="contactStatus" role="status">{{ contactStatus }}</p>
       <h3>生活角色与授权</h3>
-      <select v-model="moduleId" :disabled="!enabled||busy" @change="changeModule">
-        <option v-for="[id,label] in modules" :key="id" :value="id">{{ label }}</option>
-      </select>
+      <fieldset :disabled="!enabled||busy"><legend>选择生活模块</legend>
+        <button v-for="[id,label] in modules" :key="id" type="button" :aria-pressed="moduleId===id" @click="moduleId=id;changeModule()">{{ label }}</button>
+      </fieldset>
       <button type="button" data-test="p7-product-life-inspect" :disabled="!enabled||busy" @click="inspectBinding">读取当前设置</button>
       <div v-if="binding">
         <p>{{ binding.role?.name||'未选角色' }} · {{ binding.status }}</p>
@@ -241,7 +241,7 @@ function inspectUsage(){return perform(async t=>{usage.value=await t.request({ty
         <button v-if="worldCursor" type="button" :disabled="!enabled||busy" @click="loadRoleWorlds(true)">更多世界</button>
         <button v-for="a in roleActors" :key="a.id" type="button" :disabled="!enabled||busy" @click="setBinding('actor',a.id)">{{ a.title }}</button>
         <button v-if="roleCursor" type="button" :disabled="!enabled||busy" @click="loadRoleActors(roleWorld,true)">更多角色</button>
-        <fieldset v-if="grant" :disabled="!enabled||busy">
+        <fieldset v-if="grant" data-test="p7-product-life-grant-fields" :disabled="!enabled||busy">
           <label><input v-model="grant.read" type="checkbox">读取资料</label>
           <label><input v-model="grant.remember" type="checkbox">记忆资料</label>
           <label><input v-model="grant.share" type="checkbox">分享资料</label>
@@ -253,7 +253,7 @@ function inspectUsage(){return perform(async t=>{usage.value=await t.request({ty
         <button type="button" data-test="p7-product-activity-inspect" :disabled="!enabled||busy" @click="inspectActivity()">读取世界开关</button>
         <button v-for="a in activityActors" :key="a.id" type="button" :disabled="!enabled||busy" @click="inspectActivity(a.id)">{{ a.title }}</button>
         <button v-if="activityCursor" type="button" :disabled="!enabled||busy" @click="moreActors">更多角色</button>
-        <fieldset v-if="activityDraft" :disabled="!enabled||busy">
+        <fieldset v-if="activityDraft" data-test="p7-product-activity-fields" :disabled="!enabled||busy">
           <legend>{{ actor?'所选角色':'当前世界' }}</legend>
           <label><input v-model="activityDraft.autonomyEnabled" type="checkbox">自治</label>
           <label><input v-model="activityDraft.proactiveEnabled" type="checkbox">主动联系</label>
@@ -264,10 +264,14 @@ function inspectUsage(){return perform(async t=>{usage.value=await t.request({ty
         <fieldset v-if="policyDraft" :disabled="!enabled||busy">
           <label>每日交流场数<input v-model.number="policyDraft.dailyDialogueLimit" type="number" min="0" max="4"></label>
           <label>补算上限（小时）<input v-model.number="policyDraft.maxCatchUpHours" type="number" min="1" max="24"></label>
-          <label>自由度<select v-model="policyDraft.freedom"><option value="strict">严格</option><option value="standard">标准</option><option value="free">自由</option><option value="unrestricted">不限制</option></select></label>
+          <div role="group" aria-label="自由度"><span>自由度</span>
+            <button v-for="[value,label] in [['strict','严格'],['standard','标准'],['free','自由'],['unrestricted','不限制']]" :key="value" type="button"
+              :aria-pressed="policyDraft.freedom===value" @click="policyDraft.freedom=value">{{ label }}</button></div>
           <label>静默开始（分钟）<input v-model.number="policyDraft.quietStartMinute" type="number" min="0" max="1439"></label>
           <label>静默结束（分钟）<input v-model.number="policyDraft.quietEndMinute" type="number" min="0" max="1439"></label>
-          <label>交流方式<select v-model="policyDraft.socialChannel"><option value="private">私聊</option><option value="group">群聊</option></select></label>
+          <div role="group" aria-label="交流方式"><span>交流方式</span>
+            <button v-for="[value,label] in [['private','私聊'],['group','群聊']]" :key="value" type="button"
+              :aria-pressed="policyDraft.socialChannel===value" @click="policyDraft.socialChannel=value">{{ label }}</button></div>
           <button type="button" @click="savePolicy">保存策略</button>
         </fieldset>
         <p>自治、主动联系、通知开关独立。只有前台启用的流程可调用配置模型；关闭后不重发之前的消息。</p>

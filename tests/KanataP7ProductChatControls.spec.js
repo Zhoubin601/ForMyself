@@ -17,7 +17,7 @@ it('requires native revision before editing or deleting and exact group revision
   }
   const store=shallowReactive({isDataLoaded:true,bindings:{messageControls:native}})
   view=mount(KanataP7ProductChatControls,{props:{store,...scope,messages:[{id:'m',role:'user',content:'original'}]}})
-  await view.get('select').setValue('m')
+  await view.get('[data-test=p7-product-message-choice][data-message-id=m]').trigger('click')
   await view.get('[data-test=p7-product-message-inspect]').trigger('click');await flushPromises()
   await view.get('[data-test=p7-product-message-content]').setValue('updated')
   await view.get('[data-test=p7-product-message-save]').trigger('click');await flushPromises()
