@@ -4805,6 +4805,199 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryAutonomyNoAiNoDisabledReplay","true");instr.sendStatus(0,marker);
     }
 
+    private record ActualSummaryRound(String task,String memory,String changedSource){}
+    private static KanataP7NativeActualSummaryStage.Result actualSummaryStage(KanataDurableTxControl.OrdinaryActiveConversationSession worker,
+        android.content.Context assets,org.json.JSONObject request,java.util.function.BooleanSupplier current)throws Exception{
+        var write=new KanataP7NativeActualSummaryStage.Write(request,current);worker.executeScopedWriteRehearsal(assets,write);return write.result();
+    }
+    private static void seedActualSummarySources(KanataDurableTxControl.OrdinaryActiveConversationSession worker,String world,String conversation,int from,int to)throws Exception{
+        var ids=new java.util.HashSet<String>();
+        for(int n=from;n<to;n++){
+            var value=worker.execute(KanataP7NativeChatCommand.parse(java.util.Map.of("type","sendMessage","worldId",world,"conversationId",conversation,
+                "text","原生实际摘要原文-"+String.format(java.util.Locale.ROOT,"%02d",n))));
+            assertTrue(value instanceof java.util.Map<?,?>);
+            var receipt=(java.util.Map<?,?>)value;assertEquals("OK",receipt.get("state"));
+            var data=(java.util.Map<?,?>)receipt.get("data");assertTrue(ids.add((String)data.get("messageId")));
+        }
+    }
+    private static ActualSummaryRound actualSummaryRound(KanataDurableTxControl.OrdinaryActiveConversationSession worker,
+        android.content.Context context,android.content.Context assets,java.io.File file,String master,long se,long we,
+        String world,String conversation,String actor,String owner,int count,String expectedSummary,boolean stale)throws Exception{
+        var expected=new java.util.ArrayList<String[]>();
+        assertEquals(Boolean.TRUE,worker.backup((db,guard)->{
+            try(var row=db.rawQuery("SELECT id,content,revision FROM messages WHERE world_id=? AND conversation_id=? AND status='complete' AND coalesce(deleted,0)=0 ORDER BY created_at,id",new Object[]{world,conversation})){
+                while(row.moveToNext()){assertEquals(1,row.getLong(2));expected.add(new String[]{row.getString(0),row.getString(1)});}
+            }
+            assertEquals(count,expected.size());guard.check();return true;
+        }));
+        var begun=actualSummaryStage(worker,assets,KanataP7NativeActualSummarySession.beginRequest(world,conversation,actor),()->true);
+        String task=begun.receipt().getJSONObject("state").getJSONObject("prepared").getJSONObject("pin").getString("taskId");
+        var nativeSession=KanataP7NativeActualSummarySession.begin(begun.receipt(),owner,world,conversation,actor,begun.issuedWall(),begun.issuedMonotonic());
+        java.util.function.BooleanSupplier current=()->nativeSession.current(android.os.SystemClock.elapsedRealtime());
+        try{
+            var prepared=actualSummaryStage(worker,assets,nativeSession.prepare(android.os.SystemClock.elapsedRealtime()),current);
+            nativeSession.prepared(prepared.receipt(),android.os.SystemClock.elapsedRealtime());
+            var prompts=prepared.receipt().getJSONArray("messages");
+            var sources=new org.json.JSONArray(prompts.getJSONObject(1).getString("content"));
+            assertEquals(count-12,sources.length());
+            for(int n=0;n<sources.length();n++){
+                var source=sources.getJSONObject(n);assertEquals(expected.get(n)[0],source.getString("id"));assertEquals(expected.get(n)[1],source.getString("content"));
+                assertEquals(1,source.getLong("revision"));
+            }
+            String attemptId="p7-summary-attempt-"+java.util.UUID.randomUUID();long started=System.currentTimeMillis();
+            int estimated=(prompts.getJSONObject(0).getString("content")+"\n"+prompts.getJSONObject(1).getString("content")).getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            var pending=new org.json.JSONObject().put("id",attemptId).put("model","p7-native-summary-fixture").put("officialProvider",false)
+                .put("startedAt",started).put("finishedAt",org.json.JSONObject.NULL).put("transport","json").put("status","pending").put("errorCode","")
+                .put("finishReason","").put("usage",org.json.JSONObject.NULL).put("estimatedInputTokens",estimated).put("estimatedOutputTokens",0);
+            nativeSession.pendingRecorded(actualSummaryStage(worker,assets,nativeSession.pending(pending,android.os.SystemClock.elapsedRealtime()),current).receipt(),android.os.SystemClock.elapsedRealtime());
+            if(stale){
+                // Deliberately change only a new selected source, outside the
+                // earlier summary's 12-source coverage. Real revision cancels
+                // the running task and preserves the prior summary and audit.
+                assertEquals(30,count);String changed=sources.getJSONObject(sources.length()-1).getString("id");
+                assertEquals(expected.get(17)[0],changed);
+                var revise=new KanataP7NativeMessageRevisionRehearsal.Write(assets,new KanataP7NativeMessageRevisionRehearsal.Request(world,conversation,changed,1,"原生摘要来源真实修订",false),()->true);
+                worker.executeScopedWriteRehearsal(assets,revise);assertEquals(2,revise.receipt().revision());
+                var req=nativeSession.dispatch(android.os.SystemClock.elapsedRealtime());
+                assertThrows(Exception.class,()->actualSummaryStage(worker,assets,req,current));
+                assertThrows(IllegalStateException.class,()->nativeSession.consumeOfflineTransport(android.os.SystemClock.elapsedRealtime()));
+                assertThrows(Exception.class,()->worker.backup((db,guard)->true));
+                var terminal=new org.json.JSONObject(pending.toString()).put("status","failed").put("finishedAt",System.currentTimeMillis()).put("errorCode","MEMORY_SOURCE_STALE");
+                char[] recovery=master.toCharArray();
+                try(var replacement=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,recovery,se,we,()->true)){
+                    assertNotNull(replacement);nativeSession.failureSettled(actualSummaryStage(replacement,assets,nativeSession.settleFailure(terminal),()->true).receipt());
+                    var failure=actualSummaryStage(replacement,assets,nativeSession.fail(),()->true);assertEquals("cancelled",failure.receipt().getString("status"));
+                    nativeSession.failureRecorded(failure.receipt());
+                }finally{java.util.Arrays.fill(recovery,'\0');}
+                return new ActualSummaryRound(task,"none",changed);
+            }
+            nativeSession.dispatchRecorded(actualSummaryStage(worker,assets,nativeSession.dispatch(android.os.SystemClock.elapsedRealtime()),current).receipt(),android.os.SystemClock.elapsedRealtime());
+            var consumed=nativeSession.consumeOfflineTransport(android.os.SystemClock.elapsedRealtime());assertEquals(2,consumed.length());
+            assertThrows(IllegalStateException.class,()->nativeSession.consumeOfflineTransport(android.os.SystemClock.elapsedRealtime()));
+            // Actual signed native owner has completed the preceding stage;
+            // this one offline fixture completion uses no provider/network.
+            String response=new org.json.JSONObject().put("summary",expectedSummary).toString();
+            var terminal=new org.json.JSONObject(pending.toString()).put("status","succeeded").put("finishedAt",System.currentTimeMillis())
+                .put("finishReason","stop").put("estimatedOutputTokens",response.getBytes(java.nio.charset.StandardCharsets.UTF_8).length)
+                .put("usage",new org.json.JSONObject().put("promptTokens",30).put("completionTokens",8).put("cacheHitTokens",org.json.JSONObject.NULL));
+            nativeSession.settled(actualSummaryStage(worker,assets,nativeSession.settleSuccess(terminal,response,android.os.SystemClock.elapsedRealtime()),current).receipt(),android.os.SystemClock.elapsedRealtime());
+            var complete=actualSummaryStage(worker,assets,nativeSession.complete(android.os.SystemClock.elapsedRealtime()),current);
+            assertTrue(nativeSession.completed(complete.receipt(),android.os.SystemClock.elapsedRealtime()));
+            assertThrows(IllegalStateException.class,()->nativeSession.complete(android.os.SystemClock.elapsedRealtime()));
+            String beforeOutcome=KanataDurableTxControl.sha256FileHex(file);
+            var outcome=actualSummaryStage(worker,assets,nativeSession.outcome(owner),()->true);
+            assertEquals(beforeOutcome,KanataDurableTxControl.sha256FileHex(file));assertEquals(expectedSummary,nativeSession.outcomeRecorded(outcome.receipt(),owner));
+            assertEquals(count-12,outcome.receipt().getLong("sourceCount"));
+            var repeat=actualSummaryStage(worker,assets,KanataP7NativeActualSummarySession.beginRequest(world,conversation,actor),()->true);
+            assertEquals("not-needed",repeat.receipt().getString("status"));
+            assertEquals(beforeOutcome,KanataDurableTxControl.sha256FileHex(file));
+            return new ActualSummaryRound(task,outcome.receipt().getString("memoryId"),"none");
+        }finally{nativeSession.close();}
+    }
+    @Test public void ordinaryPresetActualSummaryStagesAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        var context=instr.getTargetContext();var assets=instr.getContext();KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean cold="true".equals(args.getString("p7ActualSummaryCold")),stale="true".equals(args.getString("p7ActualSummaryStale"));
+        String world=args.getString("p7PresetSeedWorld"),master="Synthetic-P7-ordinary-stage-4681";
+        String[] actor={args.getString("p7ActualSummaryActor")},conversation={args.getString("p7ActualSummaryConversation")},owner={null};
+        ActualSummaryRound[] prior={new ActualSummaryRound(args.getString("p7ActualSummaryPriorTask"),args.getString("p7ActualSummaryPriorMemory"),"none")};
+        ActualSummaryRound[] latest={new ActualSummaryRound(args.getString("p7ActualSummaryTask"),args.getString("p7ActualSummaryMemory"),args.getString("p7ActualSummaryChanged"))};
+        String priorSummary="原生较早实际选源摘要",latestSummary="原生第二次实际选源摘要";
+        var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String original=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7ActualSummaryDb"),original);
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] pwd=master.toCharArray();
+        try(var worker=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,pwd,se,we,()->true)){
+            assertNotNull(worker);
+            if(!cold){
+                assertEquals(Boolean.TRUE,worker.backup((db,guard)->{
+                    try(var row=db.rawQuery("SELECT c.id,p.participant_id FROM conversations c JOIN conversation_participants p ON p.world_id=c.world_id AND p.conversation_id=c.id WHERE c.world_id=? AND c.type='private' AND p.kind='character' ORDER BY c.id LIMIT 1",new Object[]{world})){
+                        assertTrue(row.moveToFirst());conversation[0]=row.getString(0);actor[0]=row.getString(1);
+                    }
+                    try(var row=db.rawQuery("SELECT user_id FROM dataset_metadata WHERE singleton=1",new Object[]{})){assertTrue(row.moveToFirst());owner[0]=row.getString(0);assertFalse(row.moveToNext());}
+                    try(var row=db.rawQuery("SELECT recent_messages FROM memory_policies WHERE world_id=?",new Object[]{world})){if(row.moveToFirst())assertEquals(12,row.getLong(0));}
+                    for(String table:new String[]{"messages","usage_events","background_tasks"})try(var row=db.rawQuery("SELECT count(*) FROM "+table,new Object[]{})){assertTrue(row.moveToFirst());assertEquals(0,row.getLong(0));}
+                    guard.check();return true;
+                }));
+                seedActualSummarySources(worker,world,conversation[0],0,24);
+                prior[0]=actualSummaryRound(worker,context,assets,file,master,se,we,world,conversation[0],actor[0],owner[0],24,priorSummary,false);
+                seedActualSummarySources(worker,world,conversation[0],24,30);
+                latest[0]=actualSummaryRound(worker,context,assets,file,master,se,we,world,conversation[0],actor[0],owner[0],30,latestSummary,stale);
+            }
+        }finally{java.util.Arrays.fill(pwd,'\0');}
+        char[] verification=master.toCharArray();
+        try(var worker=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,verification,se,we,()->true)){
+            assertNotNull(worker);assertEquals(Boolean.TRUE,worker.backup((db,guard)->{
+                var chronologicalIds=new java.util.ArrayList<String>();
+                try(var row=db.rawQuery("SELECT id FROM messages WHERE world_id=? AND conversation_id=? ORDER BY created_at,id",new Object[]{world,conversation[0]})){
+                    while(row.moveToNext())chronologicalIds.add(row.getString(0));
+                }
+                assertEquals(30,chronologicalIds.size());
+                var rounds=java.util.List.of(prior[0],latest[0]);
+                for(int i=0;i<rounds.size();i++){
+                    var round=rounds.get(i);boolean cancelled=stale&&i==1;
+                    try(var row=db.rawQuery("SELECT state,kind,conversation_id,instance_id,lease_until,error_code FROM background_tasks WHERE world_id=? AND id=?",new Object[]{world,round.task()})){
+                        assertTrue(row.moveToFirst());assertEquals(cancelled?"cancelled":"succeeded",row.getString(0));assertEquals("summary",row.getString(1));
+                        assertEquals(conversation[0],row.getString(2));assertEquals(actor[0],row.getString(3));assertEquals(0,row.getLong(4));
+                        if(cancelled)assertEquals("SOURCE_REVISED",row.getString(5));else assertTrue(row.isNull(5));assertFalse(row.moveToNext());
+                    }
+                    try(var row=db.rawQuery("SELECT m.id,m.content,m.status,m.layer,m.owner_id,m.conversation_id,(SELECT count(*) FROM memory_sources s WHERE s.world_id=m.world_id AND s.memory_id=m.id) FROM task_result_memories r JOIN memories m ON m.world_id=r.world_id AND m.id=r.memory_id WHERE r.world_id=? AND r.task_id=?",new Object[]{world,round.task()})){
+                        if(cancelled)assertFalse(row.moveToFirst());else{
+                            assertTrue(row.moveToFirst());assertEquals(round.memory(),row.getString(0));assertEquals(i==0?priorSummary:latestSummary,row.getString(1));
+                            assertEquals("active",row.getString(2));assertEquals("L2",row.getString(3));assertEquals(actor[0],row.getString(4));assertEquals(conversation[0],row.getString(5));assertEquals(i==0?12:18,row.getLong(6));assertFalse(row.moveToNext());
+                        }
+                    }
+                    int sourceIndex=0,sourceCount=i==0?12:18;
+                    try(var row=db.rawQuery("SELECT s.message_id,s.message_revision,m.revision FROM task_sources s JOIN messages m ON m.world_id=s.world_id AND m.id=s.message_id WHERE s.world_id=? AND s.task_id=? ORDER BY m.created_at,m.id",new Object[]{world,round.task()})){
+                        while(row.moveToNext()){
+                            assertTrue(sourceIndex<sourceCount);String id=row.getString(0);assertEquals(chronologicalIds.get(sourceIndex++),id);assertEquals(1,row.getLong(1));
+                            assertEquals(cancelled&&latest[0].changedSource().equals(id)?2:1,row.getLong(2));
+                        }
+                    }
+                    assertEquals(sourceCount,sourceIndex);
+                    if(!cancelled){
+                        int matched=0;
+                        try(var row=db.rawQuery("SELECT s.message_id,s.message_revision FROM task_sources s JOIN memory_sources ms ON ms.world_id=s.world_id AND ms.message_id=s.message_id AND ms.message_revision=s.message_revision JOIN messages m ON m.world_id=s.world_id AND m.id=s.message_id WHERE s.world_id=? AND s.task_id=? AND ms.memory_id=? ORDER BY m.created_at,m.id",new Object[]{world,round.task(),round.memory()})){
+                            while(row.moveToNext()){assertTrue(matched<sourceCount);assertEquals(chronologicalIds.get(matched++),row.getString(0));assertEquals(1,row.getLong(1));}
+                        }
+                        assertEquals(sourceCount,matched);
+                    }
+                    try(var row=db.rawQuery("SELECT status,purpose,instance_id,model,prompt_tokens,completion_tokens FROM usage_events WHERE world_id=? AND turn_id=?",new Object[]{world,round.task()})){
+                        assertTrue(row.moveToFirst());assertEquals(cancelled?"failed":"succeeded",row.getString(0));assertEquals("summary",row.getString(1));assertEquals(actor[0],row.getString(2));assertEquals("p7-native-summary-fixture",row.getString(3));
+                        if(cancelled){assertTrue(row.isNull(4));assertTrue(row.isNull(5));}else{assertEquals(30,row.getLong(4));assertEquals(8,row.getLong(5));}assertFalse(row.moveToNext());
+                    }
+                }
+                int count=0,edited=0;var originalTexts=new java.util.HashSet<String>();
+                try(var row=db.rawQuery("SELECT id,content,revision,status,coalesce(deleted,0) FROM messages WHERE world_id=? AND conversation_id=?",new Object[]{world,conversation[0]})){
+                    while(row.moveToNext()){count++;assertEquals("complete",row.getString(3));assertEquals(0,row.getLong(4));
+                        if(stale&&latest[0].changedSource().equals(row.getString(0))){edited++;assertEquals(2,row.getLong(2));assertEquals("原生摘要来源真实修订",row.getString(1));}
+                        else{assertEquals(1,row.getLong(2));assertTrue(originalTexts.add(row.getString(1)));}
+                    }
+                }
+                assertEquals(30,count);assertEquals(stale?1:0,edited);
+                if(stale)try(var row=db.rawQuery("SELECT previous_revision,next_revision,json_extract(previous_json,'$.content'),json_extract(next_json,'$.content') FROM message_audits WHERE world_id=? AND message_id=?",new Object[]{world,latest[0].changedSource()})){
+                    assertTrue(row.moveToFirst());assertEquals(1,row.getLong(0));assertEquals(2,row.getLong(1));assertTrue(originalTexts.add(row.getString(2)));assertEquals("原生摘要来源真实修订",row.getString(3));assertFalse(row.moveToNext());
+                }
+                for(int n=0;n<30;n++)assertTrue(originalTexts.contains("原生实际摘要原文-"+String.format(java.util.Locale.ROOT,"%02d",n)));
+                try(var row=db.rawQuery("SELECT count(*) FROM messages",new Object[]{})){assertTrue(row.moveToFirst());assertEquals(30,row.getLong(0));}
+                try(var row=db.rawQuery("SELECT count(*) FROM usage_events",new Object[]{})){assertTrue(row.moveToFirst());assertEquals(2,row.getLong(0));}
+                guard.check();return true;
+            }));
+        }finally{java.util.Arrays.fill(verification,'\0');}
+        String committed=KanataDurableTxControl.sha256FileHex(file);if(cold)assertEquals(original,committed);else assertNotEquals(original,committed);
+        var after=KanataDurableTxControl.probe(context,root,null,null);assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",after.reasonCode);
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var marker=new android.os.Bundle();marker.putString("ordinaryActualSummaryPid",String.valueOf(Process.myPid()));marker.putString("ordinaryActualSummaryCold",String.valueOf(cold));
+        marker.putString("ordinaryActualSummaryStale",String.valueOf(stale));marker.putString("ordinaryActualSummaryDb",committed);marker.putString("ordinaryActualSummaryActor",actor[0]);marker.putString("ordinaryActualSummaryConversation",conversation[0]);
+        marker.putString("ordinaryActualSummaryPriorTask",prior[0].task());marker.putString("ordinaryActualSummaryPriorMemory",prior[0].memory());marker.putString("ordinaryActualSummaryTask",latest[0].task());
+        marker.putString("ordinaryActualSummaryMemory",latest[0].memory());marker.putString("ordinaryActualSummaryChanged",latest[0].changedSource());marker.putString("ordinaryActualSummaryVerified","true");instr.sendStatus(0,marker);
+    }
+
     @Test public void ordinaryNativeSummaryFailureAndCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         var context=instr.getTargetContext();var assets=instr.getContext();

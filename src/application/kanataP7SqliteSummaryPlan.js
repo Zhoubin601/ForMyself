@@ -201,6 +201,75 @@ export async function readKanataP7SqliteSummaryOutcome(input){
     return {status:/** @type {const} */('succeeded'),taskId,memoryId,summary:detail.content,sourceCount:exact.sourceRefs.length}
   })
 }
+/** @typedef {import('../platform/ai/completionTypes').CompletionAttempt} Attempt */
+/** @param {Tx} tx @param {Pin} pin @param {string} id @param {'pending'|'succeeded'|'failed'} status */
+async function usageProof(tx,pin,id,status){
+  need(validId(id))
+  const rows=await tx.query(usageQueries[0],[pin.worldId,id]),row=rows[0]
+  need(rows.length===1&&row.id===id&&row.world_id===pin.worldId&&row.conversation_id===pin.conversationId&&row.instance_id===pin.instanceId
+    &&row.turn_id===pin.taskId&&row.purpose==='summary'&&row.status===status)
+}
+/** Recheck the exact current plan; if a pending ID is supplied, prove the
+ * durable pending row in the same transaction before allowing dispatch.
+ * @param {Base & {prepared:Prepared,pendingAttemptId?:string}} input */
+export async function verifyKanataP7SqliteSummaryDispatch(input){
+  return pinned(input,async(tx,scoped)=>{
+    await verify(tx,scoped,input,input.prepared)
+    if(input.pendingAttemptId!==undefined)await usageProof(tx,input.prepared.pin,input.pendingAttemptId,'pending')
+    return {taskId:input.prepared.pin.taskId,signature:input.prepared.signature}
+  })
+}
+/** Actual scoped accounting before or after a physical attempt. Terminal
+ * accounting is allowed under the same owner after context changes, but it
+ * cannot authorize summary text. Never invent a terminal without pending.
+ * @param {Base & {prepared:Prepared,usage:Attempt}} input */
+export async function recordKanataP7SqliteSummaryAttempt(input){
+  const {prepared,usage}=input,pin=prepared.pin
+  return pinned(input,async(tx,scoped)=>{
+    const domains=createKanataSqliteDomains(scoped,input.tools)
+    if(usage.status==='pending'){
+      const {header}=await verify(tx,scoped,input,prepared);if(!header)throw refused()
+      need((await tx.query(pendingSql,[pin.worldId,pin.conversationId,pin.taskId,header.notBefore])).length===0
+        &&(await tx.query(usageQueries[0],[pin.worldId,usage.id])).length===0)
+    }else await usageProof(tx,pin,usage.id,'pending')
+    await domains.usage.record({...usage,worldId:pin.worldId,conversationId:pin.conversationId,instanceId:pin.instanceId,turnId:pin.taskId,purpose:'summary'})
+    await usageProof(tx,pin,usage.id,usage.status)
+    return {taskId:pin.taskId,attemptId:usage.id,status:usage.status}
+  })
+}
+/** A single actual summary settlement in the exact running task transaction.
+ * @param {Base & {prepared:Prepared,attemptId:string,response:string}} input */
+export async function finishKanataP7SqliteSummary(input){
+  const pin=input.prepared.pin
+  return pinned(input,async(tx,scoped)=>{
+    const {header}=await verify(tx,scoped,input,input.prepared);if(!header)throw refused()
+    need((await tx.query(pendingSql,[pin.worldId,pin.conversationId,pin.taskId,header.notBefore])).length===0)
+    await usageProof(tx,pin,input.attemptId,'succeeded')
+    return settleKanataP7NativeSummary({pin,response:input.response,operation:scoped,assertOwner:input.assertOwner,tools:input.tools})
+  })
+}
+/** Fixed exact running-task failure, never settles an unknown pending attempt
+ * or rewrites a succeeded summary.
+ * @param {Base & {prepared:Prepared}} input */
+export async function failKanataP7SqliteSummary(input){
+  const {worldId,conversationId,instanceId,taskId,attempt,leaseUntil}=input.prepared.pin
+  return pinned(input,async(tx,scoped)=>{
+    const domains=createKanataSqliteDomains(scoped,input.tools),header=await domains.autonomy.taskHeader(worldId,taskId)
+    need(header?.kind==='summary'&&header.attempt===attempt
+      &&header.conversationId===conversationId&&header.instanceId===instanceId&&header.resultMemoryCount===0&&header.resultEventCount===0)
+    if(!header)throw refused()
+    need((await tx.query(pendingSql,[worldId,conversationId,taskId,header.notBefore])).length===0)
+    // Actual source revision transaction cancels the task itself. Do not
+    // overwrite that authoritative terminal state or recreate the old task.
+    if(header.state==='cancelled'&&header.leaseUntil===0&&header.errorCode==='SOURCE_REVISED')
+      return {taskId,status:/** @type {const} */('cancelled')}
+    need(header.state==='running'&&header.leaseUntil===leaseUntil)
+    await domains.autonomy.failTask(worldId,taskId,{attempt,leaseUntil},'MEMORY_GENERATION_FAILED')
+    const after=await domains.autonomy.taskHeader(worldId,taskId)
+    need(after?.state==='failed'&&after.attempt===attempt&&after.leaseUntil===0&&after.resultMemoryCount===0&&after.resultEventCount===0)
+    return {taskId,status:/** @type {const} */('failed')}
+  })
+}
 /** Actual summary through the trusted injected completion client. Transport is
  * outside SQLite; stale/provider failure cannot publish memory.
  * @param {Base & {scope:Scope,options:Options,signal:AbortSignal,completion:typeof import('./aiClient.js').completeChat}} input */
@@ -208,48 +277,27 @@ export async function executeKanataP7SqliteSummary(input){
   input.assertOwner();if(input.signal.aborted)throw Object.assign(Error('ABORTED'),{code:'ABORTED'})
   const prepared=await beginKanataP7SqliteSummary(input)
   if(!prepared)return {status:'not-needed'}
-  const {pin}=prepared,{worldId,conversationId,instanceId,taskId,attempt,leaseUntil}=pin
+  const {pin}=prepared,{conversationId,taskId}=pin
   const assertLive=()=>{input.assertOwner();if(input.signal.aborted)throw Object.assign(Error('ABORTED'),{code:'ABORTED'})}
   /** @type {string|null} */
   let pendingAttemptId=null
   /** @type {string|null} */
   let successfulAttemptId=null
-  /** @param {Tx} tx @param {string} id @param {'pending'|'succeeded'|'failed'} status */
-  const usageProof=async(tx,id,status)=>{
-    const rows=await tx.query(usageQueries[0],[worldId,id]),row=rows[0]
-    need(rows.length===1&&row.conversation_id===conversationId&&row.instance_id===instanceId&&row.turn_id===taskId&&row.purpose==='summary'&&row.status===status)
-  }
   try{
     const response=await input.completion({messages:prepared.prompt,stream:false,maxTokens:2048,signal:input.signal,
-      async beforeTransport(){assertLive();const pending=pendingAttemptId;if(!pending)throw refused();await pinned(input,async(tx,scoped)=>{await verify(tx,scoped,input,prepared);await usageProof(tx,pending,'pending')});assertLive()},
+      async beforeTransport(){assertLive();const pending=pendingAttemptId;if(!pending)throw refused();await verifyKanataP7SqliteSummaryDispatch({...input,prepared,pendingAttemptId:pending});assertLive()},
       async onAttempt(usage){
         input.assertOwner()
-        await pinned(input,async(tx,scoped)=>{
-          const domains=createKanataSqliteDomains(scoped,input.tools)
-          if(usage.status==='pending'){
-            assertLive();need(pendingAttemptId===null&&successfulAttemptId===null&&validId(usage.id))
-            const {header}=await verify(tx,scoped,input,prepared)
-            if(!header)throw refused()
-            need((await tx.query(pendingSql,[worldId,conversationId,taskId,header.notBefore])).length===0
-              &&(await tx.query(usageQueries[0],[worldId,usage.id])).length===0)
-          }else{
-            need(pendingAttemptId===usage.id&&(usage.status==='succeeded'||usage.status==='failed'))
-            await usageProof(tx,usage.id,'pending')
-          }
-          await domains.usage.record({...usage,worldId,conversationId,instanceId,turnId:taskId,purpose:'summary'})
-          await usageProof(tx,usage.id,usage.status)
-        })
+        if(usage.status==='pending'){assertLive();need(pendingAttemptId===null&&successfulAttemptId===null&&validId(usage.id))}
+        else need(pendingAttemptId===usage.id&&(usage.status==='succeeded'||usage.status==='failed'))
+        await recordKanataP7SqliteSummaryAttempt({...input,prepared,usage})
         if(usage.status==='pending')pendingAttemptId=usage.id
         else{pendingAttemptId=null;if(usage.status==='succeeded')successfulAttemptId=usage.id}
       },
     })
     assertLive()
-    const saved=await pinned(input,async(tx,scoped)=>{
-      const {header}=await verify(tx,scoped,input,prepared);if(!header)throw refused()
-      need((await tx.query(pendingSql,[worldId,conversationId,taskId,header.notBefore])).length===0&&validId(response.attemptId)&&response.attemptId===successfulAttemptId&&pendingAttemptId===null)
-      await usageProof(tx,response.attemptId,'succeeded')
-      assertLive();return settleKanataP7NativeSummary({pin,response:response.content,operation:scoped,assertOwner:assertLive,tools:input.tools})
-    })
+    need(validId(response.attemptId)&&response.attemptId===successfulAttemptId&&pendingAttemptId===null)
+    const saved=await finishKanataP7SqliteSummary({...input,prepared,attemptId:response.attemptId,response:response.content,assertOwner:assertLive})
     assertLive()
     if(saved.state!=='succeeded')return {status:/** @type {const} */('failed'),taskId}
     try{
@@ -265,12 +313,7 @@ export async function executeKanataP7SqliteSummary(input){
   }catch(error){
     // Revoke means no write. A real unresolved pending attempt must not be
     // fabricated as failed or followed by another provider call.
-    await pinned(input,async(tx,scoped)=>{
-      const domains=createKanataSqliteDomains(scoped,input.tools),header=await domains.autonomy.taskHeader(worldId,taskId)
-      if(header?.state==='running'&&header.attempt===attempt&&header.leaseUntil===leaseUntil
-        &&(await tx.query(pendingSql,[worldId,conversationId,taskId,header.notBefore])).length===0)
-        await domains.autonomy.failTask(worldId,taskId,{attempt,leaseUntil},'MEMORY_GENERATION_FAILED')
-    }).catch(()=>{})
+    await failKanataP7SqliteSummary({...input,prepared}).catch(()=>{})
     throw error
   }
 }

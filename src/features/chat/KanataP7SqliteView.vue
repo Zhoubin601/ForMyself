@@ -247,7 +247,9 @@ onBeforeUnmount(clear)
           <p>选择角色</p>
           <button v-for="actor in summaryActors" :key="actor.id" type="button" data-test="p7-summary-actor" :data-role-id="actor.id"
             :aria-pressed="summaryActor === actor.id" :disabled="summaryBusy || summaryResult?.status==='unconfirmed'"
-            @click="summaryActor=actor.id">{{ actor.name }}</button>
+            @click="summaryActor=actor.id">
+            {{ actor.name }}
+          </button>
         </div>
         <button v-if="summaryCursor!==null" data-test="p7-summary-more" type="button" :disabled="summaryBusy" @click="loadSummaryMembers(true)">更多角色</button>
         <button v-if="summaryResult?.status!=='unconfirmed'" data-test="p7-summary-confirm" type="button" :disabled="summaryBusy || !summaryActor" @click="runSummary">确认整理</button>

@@ -5,7 +5,7 @@ set -euo pipefail
 # within their own dedicated disposable emulator. Default remains all cases.
 suite="${1:-all}"
 [[ "$#" -le 1 ]]
-case "$suite" in all|fresh|fresh-rollback|fresh-initial|fresh-initial-rollback|legacy|directory-create|preset-seed|social-scene|social-scene-stale) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
+case "$suite" in all|fresh|fresh-rollback|fresh-initial|fresh-initial-rollback|legacy|directory-create|preset-seed|social-scene|social-scene-stale|summary-actual|summary-actual-stale) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
 
 results="$PWD/p7-ordinary-fence-results"
 mkdir -p "$results"
@@ -488,7 +488,7 @@ case "$suite" in
     fresh) fresh_scenarios=(normal pre-head-interrupt) ;;
     fresh-rollback|fresh-initial-rollback) fresh_scenarios=(pre-head-rollback) ;;
     fresh-initial|directory-create) fresh_scenarios=(pre-head-interrupt) ;;
-    preset-seed|social-scene|social-scene-stale) fresh_scenarios=(pre-head-preset) ;;
+    preset-seed|social-scene|social-scene-stale|summary-actual|summary-actual-stale) fresh_scenarios=(pre-head-preset) ;;
     all) fresh_scenarios=(normal pre-head-interrupt pre-head-rollback pre-head-preset) ;;
 esac
 for scenario in "${fresh_scenarios[@]}"; do
@@ -546,6 +546,51 @@ for scenario in "${fresh_scenarios[@]}"; do
             grep -Fxq "INSTRUMENTATION_STATUS: ordinaryPresetDb=$seed_db" "$results/preset-cold.txt"
             grep -Fxq "INSTRUMENTATION_STATUS: ordinaryPresetExactUi=true" "$results/preset-cold.txt"
             echo "P7_SIGNED_DEFAULT_PRESET_COLD_VERIFIED"
+            if [[ "$suite" == summary-actual || "$suite" == summary-actual-stale ]]; then
+                summary_stale=false
+                if [[ "$suite" == summary-actual-stale ]]; then summary_stale=true; fi
+                previous_summary_pid="$preset_cold_pid"
+                summary_db="$seed_db"
+                summary_actor="" summary_conversation="" summary_prior_task="" summary_prior_memory="" summary_task="" summary_memory="" summary_changed=""
+                for summary_cold in false true; do
+                    adb shell am force-stop "$app.test"
+                    adb shell am force-stop "$app"
+                    log="$results/preset-actual-summary-$summary_cold.txt"
+                    summary_args=()
+                    if [[ "$summary_cold" == true ]]; then
+                        summary_args=(-e p7ActualSummaryActor "$summary_actor" -e p7ActualSummaryConversation "$summary_conversation" -e p7ActualSummaryPriorTask "$summary_prior_task" -e p7ActualSummaryPriorMemory "$summary_prior_memory" -e p7ActualSummaryTask "$summary_task" -e p7ActualSummaryMemory "$summary_memory" -e p7ActualSummaryChanged "$summary_changed")
+                    fi
+                    klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryPresetActualSummaryStagesAndCold "$log" -e p7PriorFixturePid "$previous_summary_pid" -e p7PresetSeedWorld "$seed_world" -e p7ActualSummaryDb "$summary_db" -e p7ActualSummaryCold "$summary_cold" -e p7ActualSummaryStale "$summary_stale" "${summary_args[@]}"
+                    next_summary_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActualSummaryPid=\([0-9]*\)$/\1/p' "$log")"
+                    next_summary_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActualSummaryDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                    next_summary_actor="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActualSummaryActor=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_summary_conversation="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActualSummaryConversation=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_summary_prior_task="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActualSummaryPriorTask=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_summary_prior_memory="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActualSummaryPriorMemory=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_summary_task="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActualSummaryTask=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_summary_memory="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActualSummaryMemory=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_summary_changed="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActualSummaryChanged=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    [[ "$next_summary_pid" =~ ^[0-9]+$ && "$next_summary_pid" != "$previous_summary_pid" && "$next_summary_db" =~ ^[0-9a-f]{64}$ ]]
+                    [[ -n "$next_summary_actor" && -n "$next_summary_conversation" && -n "$next_summary_prior_task" && -n "$next_summary_prior_memory" && -n "$next_summary_task" && -n "$next_summary_memory" && -n "$next_summary_changed" && "$next_summary_prior_task" != "$next_summary_task" ]]
+                    if [[ "$summary_stale" == true ]]; then [[ "$next_summary_memory" == none && "$next_summary_changed" != none ]]; else [[ "$next_summary_memory" != none && "$next_summary_changed" == none ]]; fi
+                    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryActualSummaryCold=$summary_cold" "$log"
+                    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryActualSummaryStale=$summary_stale" "$log"
+                    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryActualSummaryVerified=true" "$log"
+                    if [[ "$summary_cold" == true ]]; then
+                        [[ "$next_summary_db" == "$summary_db" && "$next_summary_actor" == "$summary_actor" && "$next_summary_conversation" == "$summary_conversation" && "$next_summary_prior_task" == "$summary_prior_task" && "$next_summary_prior_memory" == "$summary_prior_memory" && "$next_summary_task" == "$summary_task" && "$next_summary_memory" == "$summary_memory" && "$next_summary_changed" == "$summary_changed" ]]
+                    else
+                        [[ "$next_summary_db" != "$summary_db" ]]
+                    fi
+                    previous_summary_pid="$next_summary_pid"
+                    summary_db="$next_summary_db"
+                    summary_actor="$next_summary_actor" summary_conversation="$next_summary_conversation"
+                    summary_prior_task="$next_summary_prior_task" summary_prior_memory="$next_summary_prior_memory"
+                    summary_task="$next_summary_task" summary_memory="$next_summary_memory" summary_changed="$next_summary_changed"
+                done
+                if [[ "$summary_stale" == true ]]; then echo "P7_SIGNED_ACTUAL_SUMMARY_SOURCE_REVISED_COLD_VERIFIED"; else echo "P7_SIGNED_ACTUAL_SUMMARY_STAGES_COLD_VERIFIED"; fi
+                exit 0
+            fi
+
             if [[ "$suite" == social-scene || "$suite" == social-scene-stale ]]; then
                 social_stale=false
                 if [[ "$suite" == social-scene-stale ]]; then social_stale=true; fi

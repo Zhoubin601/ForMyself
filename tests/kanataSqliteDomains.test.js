@@ -2985,3 +2985,136 @@ test('actual SQLite summary view cancellation before dispatch settles known pend
   assert.equal(db.prepare("SELECT status FROM usage_events WHERE purpose='summary' AND conversation_id=?").get(scope.conversationId).status,'failed')
   assert.equal(db.prepare('SELECT count(*) AS n FROM memories WHERE conversation_id=?').get(scope.conversationId).n,0)
 })
+
+const observedSummaryStages={direct:{},asset:{}}
+let actualSummaryAssetFolder
+test.after(async()=>{if(actualSummaryAssetFolder){const {rmSync}=await import('node:fs');rmSync(actualSummaryAssetFolder,{recursive:true,force:true})}})
+for(const assetMode of (process.env.P7_TRACE_SUMMARY_STAGE==='1'?[false]:[false,true]))for(const mode of ['success','large','grant','invalid','stale','revised'])test('actual native summary stages plan real sources and settle without replay '+mode+' '+(assetMode?'asset':'direct'),async t=>{
+  const observed=observedSummaryStages[assetMode?'asset':'direct']
+  const {runKanataP7NativeSummaryStage}=await import('../src/application/kanataP7NativeSummaryStage.js')
+  const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+  const {db,domains,messages,operation,summaryScope:scope,state,insert}=await freshSummaryConversation(t)
+  if(mode==='revised'&&process.env.P7_TRACE_SUMMARY_STAGE==='1')t.after(()=>console.log('P7_NATIVE_SUMMARY_TRACE '+JSON.stringify(observed)))
+  if(mode==='revised'&&assetMode)t.after(async()=>{const {SUMMARY_ACTUAL_STATEMENTS}=await import('../scripts/kanata-native-summary-actual-statements.mjs');assert.deepEqual(observedSummaryStages.direct,SUMMARY_ACTUAL_STATEMENTS);assert.deepEqual(observedSummaryStages.asset,SUMMARY_ACTUAL_STATEMENTS)})
+  const count=mode==='large'?120:30
+  const key=n=>'native-summary-source-'+(mode==='large'?'x'.repeat(80)+'-':'')+String(n).padStart(3,'0')
+  let lifeSources
+  if(mode==='grant'){
+    const old=await domains.autonomy.getGrant(scope.worldId,scope.instanceId,'todo')
+    const grant=await domains.autonomy.setGrant(scope.worldId,scope.instanceId,'todo',old?.revision??null,{read:true,remember:true,share:true})
+    lifeSources=[{grantId:grant.id,revision:grant.revision,instanceId:scope.instanceId,moduleId:'todo',fingerprint:'d'.repeat(64)}]
+  }
+  for(let n=0;n<count;n++)await insert(key(n),'原生摘要合成来源 '+n,state.now-1000+n,lifeSources&&n===3?{lifeSources}:{})
+  let seq=0,owner=true,failCommit=false
+  const durable={transaction:fn=>operation.transaction(async tx=>{const receipt=await fn(tx);if(failCommit)throw Error('injected-summary-commit');return receipt})}
+  let asset,catalog,manifest,vm,stageKey=0
+  if(assetMode){
+    const {mkdtempSync}=await import('node:fs'),{tmpdir}=await import('node:os'),{join}=await import('node:path')
+    if(!actualSummaryAssetFolder){
+      const {execFileSync}=await import('node:child_process')
+      actualSummaryAssetFolder=mkdtempSync(join(tmpdir(),'p7-native-summary-actual-'))
+      execFileSync(process.execPath,['scripts/build-kanata-sqlite-catalog.mjs',actualSummaryAssetFolder])
+      execFileSync(process.execPath,['scripts/build-kanata-native-reply-asset.mjs',actualSummaryAssetFolder])
+    }
+    vm=await import('node:vm');asset=readFileSync(join(actualSummaryAssetFolder,'kanata-sqlite-native-summary-actual.js'),'utf8')
+    catalog=JSON.parse(readFileSync(join(actualSummaryAssetFolder,'kanata-sqlite-catalog.json'),'utf8')).statements
+    manifest=JSON.parse(readFileSync(join(actualSummaryAssetFolder,'kanata-sqlite-native-summary-actual-statements.json'),'utf8'))
+    const {SUMMARY_ACTUAL_STATEMENTS}=await import('../scripts/kanata-native-summary-actual-statements.mjs')
+    assert.deepEqual(manifest,SUMMARY_ACTUAL_STATEMENTS)
+    for(const stage of Object.keys(manifest))for(const [hash,mode] of Object.entries(manifest[stage])){
+      assert.equal(catalog[hash]?.mode,mode);assert.equal(catalog[hash]?.phase,'business')
+      if(['prepare','dispatch','outcome'].includes(stage)&&mode!=='query')assert.match(catalog[hash].sql,/^(CREATE TEMP TABLE IF NOT EXISTS kanata_task_read_signature|DELETE FROM temp\.kanata_task_read_signature|INSERT INTO temp\.kanata_task_read_signature)/)
+    }
+  }
+  const business=()=>JSON.stringify(['background_tasks','task_sources','task_result_memories','messages','memories','memory_sources','usage_events'].map(table=>db.prepare('SELECT * FROM '+table+' ORDER BY rowid').all()))
+  const run=async request=>{
+    const readOnly=['prepare','dispatch','outcome'].includes(request.stage),before=readOnly?business():null
+    const seen=observed[request.stage]??={}
+    state.observeRows=sql=>{seen[sha256Text(sql)]='query'}
+    state.observeWrites=sql=>{seen[sha256Text(sql)]=/^\s*(CREATE|DROP)/i.test(sql)?'ddl':'write'}
+    try{
+      if(!assetMode)return await runKanataP7NativeSummaryStage({request,operation:durable,assertOwner:()=>assert.ok(owner,'OWNER_EXPIRED'),now:state.now,id:()=>`native-summary-generated-${++seq}`})
+      return await durable.transaction(async()=>new Promise((resolve,reject)=>{
+        const timeout=setTimeout(()=>reject(Error('actual summary stage asset timeout')),10000)
+        const ok=value=>JSON.stringify({ok:true,value})
+        const scope={key:'c0e333f2-1c0e-4a24-9294-'+String(++stageKey).padStart(12,'0'),now:state.now,request}
+        const bridge={invoke(raw){
+          const req=JSON.parse(raw)
+          try{
+            if(req.op==='scope')return ok(scope)
+            if(req.op==='fail'){clearTimeout(timeout);reject(Object.assign(Error(req.code),{code:req.code}));return ok(null)}
+            if(req.op==='finish'){clearTimeout(timeout);resolve(req.receipt);return ok(null)}
+            if(!owner)return '{"ok":false}'
+            if(req.op==='current')return ok(null)
+            const entry=catalog[req.id],mode=manifest[request.stage]?.[req.id]
+            assert.ok(entry&&mode&&entry.arity===req.args.length,request.stage+' unexpected '+req.id)
+            seen[req.id]=mode
+            if(req.op==='query'){assert.equal(mode,'query');return ok(db.prepare(entry.sql).all(...req.args))}
+            assert.equal(req.op,'execute')
+            if(mode==='ddl'){assert.equal(req.args.length,0);db.exec(entry.sql);return ok({affectedRows:0})}
+            assert.equal(mode,'write');return ok({affectedRows:Number(db.prepare(entry.sql).run(...req.args).changes)})
+          }catch(e){clearTimeout(timeout);reject(e);return '{"ok":false}'}
+        }}
+        vm.runInNewContext(asset,{window:{P7SummaryActual:bridge},TextEncoder,TextDecoder})
+      }))
+    }finally{state.observeRows=undefined;state.observeWrites=undefined;if(readOnly)assert.equal(business(),before)}
+  }
+  const begin=await run({stage:'begin',...scope})
+  assert.equal(begin.status,'ready')
+  const bound=begin.state,taskId=bound.prepared.pin.taskId
+  const call=(stage,fields={})=>run({stage,state:bound,...fields})
+  owner=false;await assert.rejects(call('prepare'),/OWNER_EXPIRED|P7_NATIVE_ACTUAL_SUMMARY_REFUSED/);owner=true
+  const prepared=await call('prepare')
+  assert.equal(prepared.taskId,taskId)
+  const source=JSON.parse(prepared.messages[1].content)
+  const selectedCount=mode==='large'?80:18
+  assert.equal(source.length,selectedCount);assert.equal(source[0].id,key(count-12-selectedCount));assert.equal(source.at(-1).id,key(count-13))
+  await assert.rejects(call('outcome'),/P7_SQLITE_SUMMARY_REFUSED|P7_NATIVE_ACTUAL_SUMMARY_REFUSED/)
+  let pending,dispatch,calls=0
+  const completion=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid',apiKey:'synthetic',model:'fixture'}),async()=>{
+    calls++;assert.equal(db.isTransaction,false);assert.ok(dispatch?.dispatchReceipt)
+    return new Response(JSON.stringify({choices:[{message:{content:mode==='invalid'?'invalid JSON':'{"summary":"原生实际选源合成摘要"}'},finish_reason:'stop'}],usage:{prompt_tokens:30,completion_tokens:8}}),{headers:{'content-type':'application/json'}})
+  })
+  const responsePromise=completion({messages:prepared.messages,signal:new AbortController().signal,stream:false,maxTokens:2048,
+    async beforeTransport(){dispatch=await call('dispatch',{attemptId:pending.id});assert.equal(dispatch.status,'ready')},
+    async onAttempt(attempt){
+      if(attempt.status==='pending'){
+        pending=attempt;assert.equal((await call('pending',{attempt})).status,'pending')
+        await assert.rejects(call('pending',{attempt}),/P7_SQLITE_SUMMARY_REFUSED|P7_NATIVE_ACTUAL_SUMMARY_REFUSED/)
+        await assert.rejects(call('fail'),/P7_SQLITE_SUMMARY_REFUSED|P7_NATIVE_ACTUAL_SUMMARY_REFUSED/)
+        if(mode==='stale')db.prepare('UPDATE messages SET content=?,revision=revision+1 WHERE world_id=? AND id=?').run('变更摘要来源',scope.worldId,'native-summary-source-005')
+        if(mode==='revised')await messages.revise({worldId:scope.worldId,conversationId:scope.conversationId},'native-summary-source-005',1,{content:'真实修订取消摘要来源',deleted:false})
+      }else{
+        if(attempt.status==='succeeded')await assert.rejects(call('settle',{attempt}),/P7_NATIVE_ACTUAL_SUMMARY_REFUSED/)
+        const terminal=await call('settle',{attempt,...(dispatch&&{dispatchReceipt:dispatch.dispatchReceipt})})
+        assert.equal(terminal.status,attempt.status)
+      }
+    }
+  })
+  if(mode==='stale'||mode==='revised'){
+    await assert.rejects(responsePromise,/P7_SQLITE_SUMMARY_REFUSED|P7_NATIVE_ACTUAL_SUMMARY_REFUSED/)
+    assert.equal(calls,0);assert.equal((await call('fail')).status,mode==='revised'?'cancelled':'failed')
+    assert.equal((await domains.autonomy.taskHeader(scope.worldId,taskId)).state,mode==='revised'?'cancelled':'failed')
+    assert.equal(db.prepare('SELECT status FROM usage_events WHERE turn_id=?').get(taskId).status,'failed')
+    if(mode!=='revised')await assert.rejects(call('fail'),/P7_SQLITE_SUMMARY_REFUSED|P7_NATIVE_ACTUAL_SUMMARY_REFUSED/)
+    assert.equal(db.prepare('SELECT count(*) AS n FROM memories WHERE conversation_id=?').get(scope.conversationId).n,0)
+    return
+  }
+  const response=await responsePromise
+  assert.equal(calls,1)
+  failCommit=true;await assert.rejects(call('complete',{attemptId:response.attemptId,response:response.content}),/injected-summary-commit/);failCommit=false
+  assert.equal(db.prepare('SELECT count(*) AS n FROM memories WHERE conversation_id=?').get(scope.conversationId).n,0)
+  const completed=await call('complete',{attemptId:response.attemptId,response:response.content})
+  assert.equal(completed.state,mode==='invalid'?'failed':'succeeded')
+  if(mode==='invalid'){
+    assert.equal(db.prepare('SELECT count(*) AS n FROM memories WHERE conversation_id=?').get(scope.conversationId).n,0)
+    await assert.rejects(call('outcome'),/P7_SQLITE_SUMMARY_REFUSED|P7_NATIVE_ACTUAL_SUMMARY_REFUSED/)
+  }else{
+    state.now+=180000
+    const proof=await call('outcome')
+    assert.equal(proof.summary,'原生实际选源合成摘要');assert.equal(proof.sourceCount,selectedCount)
+    assert.equal((await run({stage:'begin',...scope})).status,'not-needed')
+    await assert.rejects(call('complete',{attemptId:response.attemptId,response:response.content}),/P7_SQLITE_SUMMARY_REFUSED|P7_NATIVE_ACTUAL_SUMMARY_REFUSED/)
+  }
+  assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE conversation_id=?').get(scope.conversationId).n,count)
+})

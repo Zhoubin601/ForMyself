@@ -771,3 +771,13 @@ SQLite revocation-v4 在既有事件、效果及基线的版本证明之外，�
 每物理请求在独立 SQLite 事务中记录当前任务 pending、传输前复核 exact 来源与正文/策略/owner/lease，传输不持 SQLite 事务；真实终态按本次 attempt 独立记账，授权/正文变化后禁止提交文本；确认成功仅实际既有摘要 settlement 持久保存一条私有 L2，原有正文及以前摘要保持。独立同 owner、同角色同会话只读 outcome 根据成功任务唯一 memory、精确来源版本和当前授权读取真实摘要，不凭请求成功猜测；回执丢失不重新提交。失败、过期 pending、取消等明确收敛，锁定/撤权无授权时不写。已归档原文保持可独立读回，不自动重新送入模型。
 
 实际受保护隔离 P7 SQLite 页面已增加同会话角色选择（有界成员读取）、显式确认及独立摘要回执核对；切换会话取消旧请求且不显示迟到内容，原文保留。账本结算由当前认证 owner 持有，即使 UI 切换也能记录已知的终态；账号或会话失效不允许执行旧消费者。真实 provider 不在云端测试调用，主机仅注入离线传输；普通生产 Android 依然不开放 SQLite writer、正式 provider 或 KPB1 0x0001。候选 Android 运行态和签名普通完整验收仍需独立执行。
+
+### P7 原生实际摘要分阶段资产（候选，尚无签名普通宿主注册）
+
+将实际 SQLite 摘要 begin／verifyDispatch／recordAttempt／finish／fail／outcome 作为共享实现，原隔离页面和新 `kanataP7NativeSummaryStage` 重用同一真实选源与持久任务逻辑；原一条指定来源的签名 fixture 保留作独立证据。新资产由受信原生 worker 才可持有 exact owner、任务 lease、访问范围和实际 prompt 签名，真正 pending 和 dispatch 证明先于合成传输，终态计量即使来源变化也能记下，不代表文本可提交；实际既有摘要 settlement 一次提交后独立读取同任务唯一记忆和原始来源，不重放。非法响应/权限撤回后失败收敛不写新摘要，不抹除原文和先前成果。固定八阶段语句，prepare/dispatch/outcome 只允许 SQLite task read integrity 临时表操作及固定只读 SQL，主业务表不发生写入。无 renderer 命令、网络与 provider；仍需接入单次 native session 及 Android 冷读证据，不扩大生产权限。
+
+### P7 原生实际摘要的独立冷测与真实来源修订收敛（签名候选）
+
+`KanataP7NativeActualSummarySession` 在签名 worker 持有确切 owner／world／conversation／actor／task／lease、实际选源 prompt、一次性 dispatch 与可信离线响应，不将任意 prompt、路径、SQL 或 provider 授权交给 renderer。固定 manifest 仅八阶段；prepare/dispatch/outcome 允许精确 task read integrity 临时表操作，主业务 DB 摘要必须不变。真实来源修订产生的原任务 `cancelled / SOURCE_REVISED` 是权威终态，重新认证后结算已知未调用的 pending 失败，不把 cancelled 覆写成失败或重新开始旧任务。仍允许未修订的同一来源在实际失败且无未决计量时按真实策略重试。
+
+独立 Android lane `summary-actual` 与 `summary-actual-stale`：签名新默认世界、实际 authenticated native SEND_MESSAGE 持久化24条及后续6条合成原文；原生真实选源首次12条、第二次18条，实际候选摘要两次独立 pending/dispatch/离线合成 JSON/settlement/只读结果复核。成功链保留先前有效摘要和全部30条原文；失效链在 pending 后通过真实原生历史修订更改仅第二次覆盖的来源，实际任务取消、dispatch 拒绝并关闭旧 worker；重新认证同一 owner 记载明确失败计量与已取消任务，不生成第二份摘要，先前摘要仍 active，真实审计保留被修订原文。独立第二 PID 同库/HEAD 冷读，核对两次任务、精确源引用、唯一 L2 结果、真实计量、原文和审计；不调用真实 provider、不开放正式发行，实际 Android CI 编译与运行仍待验证。原一次性单来源摘要专项独立保留。

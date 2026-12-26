@@ -49,6 +49,10 @@ on:
       - 'android/app/src/main/java/**/KanataP7NativeSocialStage.java'
       - 'src/application/kanataSqliteSocialContext.js'
       - 'src/application/kanataP7SqliteSummaryPlan.js'
+      - 'src/application/kanataP7NativeSummaryStage*.js'
+      - 'android/app/src/main/java/**/KanataP7NativeActualSummarySession.java'
+      - 'android/app/src/main/java/**/KanataP7NativeActualSummaryStage.java'
+      - 'scripts/kanata-native-summary-actual-statements.mjs'
       - 'src/application/kanataP7NativeCandidateEvent*.js'
       - 'android/app/src/main/java/**/KanataP7NativeCandidateEvent.java'
       - 'android/app/src/main/java/**/KanataP7NativeCandidateReview.java'
@@ -106,7 +110,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [fresh, fresh-rollback, fresh-initial, fresh-initial-rollback, legacy, directory-create, preset-seed, social-scene, social-scene-stale]
+        suite: [fresh, fresh-rollback, fresh-initial, fresh-initial-rollback, legacy, directory-create, preset-seed, social-scene, social-scene-stale, summary-actual, summary-actual-stale]
     steps:
       - uses: actions/checkout@v4
         with:

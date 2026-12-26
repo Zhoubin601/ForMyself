@@ -156,3 +156,13 @@ const socialScene=await build({
 if(socialScene.outputFiles.length!==1)throw new Error('Expected one native social-scene asset')
 await writeFile(join(output,'kanata-sqlite-native-social-scene.js'),socialScene.outputFiles[0].contents)
 await writeFile(join(output,'kanata-sqlite-native-social-scene-statements.json'),JSON.stringify(SOCIAL_SCENE_STATEMENTS))
+
+// Native-owned actual summary planning stages (no provider or renderer).
+const {SUMMARY_ACTUAL_STATEMENTS}=await import('./kanata-native-summary-actual-statements.mjs')
+const summaryActual=await build({
+  entryPoints:['src/application/kanataP7NativeSummaryStageAsset.js'],
+  bundle:true,platform:'browser',format:'iife',write:false,target:'chrome100',
+})
+if(summaryActual.outputFiles.length!==1)throw new Error('Expected one native actual-summary stage asset')
+await writeFile(join(output,'kanata-sqlite-native-summary-actual.js'),summaryActual.outputFiles[0].contents)
+await writeFile(join(output,'kanata-sqlite-native-summary-actual-statements.json'),JSON.stringify(SUMMARY_ACTUAL_STATEMENTS))
