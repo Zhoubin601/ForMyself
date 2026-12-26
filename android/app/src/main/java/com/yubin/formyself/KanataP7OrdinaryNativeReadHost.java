@@ -62,6 +62,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
 
     private KanataP7NativeEventReview.State eventReview;
     private KanataP7NativeCandidateReview.State candidateReview;
+    private KanataP7NativeMemoryReviewState memoryReview;
 
     private final boolean commandMode;
     private final long sqliteEpoch, writerEpoch;
@@ -195,6 +196,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                 if (live.get() && !result.isCancelled()) {
                     if(!KanataP7NativeChatCommand.isWorldEventReview(request))eventReview=null;
                     if(!KanataP7NativeChatCommand.isCandidateEventReview(request))candidateReview=null;
+                    if(!KanataP7NativeChatCommand.isMemoryReview(request))memoryReview=null;
                     if((reminderPlan!=null||weightPlan!=null||additionalPlan!=null||recurringPlan!=null||aggregatePlan!=null)&&!KanataP7NativeChatCommand.isLifeCall(request))
                         throw new IllegalStateException("P7_ROLE_REMINDER_PENDING");
                     if(groupSelected!=null&&!KanataP7NativeChatCommand.isGroupReply(request)
@@ -217,6 +219,8 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                         Map<String,Object> response=(Map<String,Object>)freshSession.execute(request);
                         if(!workerCurrent()||response==null)throw new IllegalStateException("P7_PRESET_ROUTE_REFUSED");
                         value=response;
+                    }else if(KanataP7NativeChatCommand.isMemoryReview(request)){
+                        value=executeMemoryReview(request);
                     }else if(request.kind()==KanataP7NativeChatCommand.Kind.RUN_ACTUAL_SOCIAL_WORLD){
                         if(!commandMode||!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null)
                             throw new IllegalStateException("P7_NATIVE_SOCIAL_DRIVER_REFUSED");
@@ -1328,8 +1332,53 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
         try{postReplyOrganizers.offer(new KanataP7PostReplyOrganizerQueue.Scope(world,conversation,source,actor,reply));}
         catch(IllegalArgumentException|IllegalStateException refused){postReplyOrganizers.clear();android.util.Log.w("P7Organizer","post-reply scope refused");}
     }
+    private Map<String,Object> executeMemoryReview(KanataP7NativeChatCommand.Request request)throws Exception{
+        if(!commandMode||!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null)
+            throw new IllegalStateException("P7_NATIVE_MEMORY_REVIEW_REFUSED");
+        final long deadline=commandDeadline;
+        java.util.function.BooleanSupplier current=()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline;
+        var scope=new KanataP7NativeMemoryReviewState.Scope(request.worldId(),request.conversationId(),request.text());
+        var session=replySession();
+        if(request.kind()==KanataP7NativeChatCommand.Kind.LIST_MEMORY_CANDIDATES){
+            memoryReview=null;
+            var result=KanataP7NativeMemoryReviewStage.read(context,testAssets,session,KanataP7NativeMemoryReviewState.listRequest(scope,request.cursor()),current);
+            return Map.of("state","OK","data",KanataP7NativeMemoryReviewState.listed(result.receipt(),scope,request.cursor()));
+        }
+        if(request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_MEMORY_CANDIDATE_OUTCOME){
+            memoryReview=null;
+            var result=KanataP7NativeMemoryReviewStage.read(context,testAssets,session,KanataP7NativeMemoryReviewState.inspectRequest(scope,request.cursor()),current);
+            return Map.of("state","OK","data",KanataP7NativeMemoryReviewState.inspected(result.receipt(),scope,request.cursor()));
+        }
+        if(request.kind()==KanataP7NativeChatCommand.Kind.PREVIEW_MEMORY_CANDIDATE){
+            memoryReview=null;
+            var result=KanataP7NativeMemoryReviewStage.read(context,testAssets,session,KanataP7NativeMemoryReviewState.previewRequest(scope,request.cursor(),request.expectedRevision()),current);
+            memoryReview=KanataP7NativeMemoryReviewState.begin(result.receipt(),scope,request.cursor(),request.expectedRevision(),result.issuedMonotonic());
+            return Map.of("state","OK","data",memoryReview.wire());
+        }
+        var review=memoryReview;
+        if(review==null||!review.matches(scope,request.cursor(),request.payload(),android.os.SystemClock.elapsedRealtime()))
+            throw new IllegalStateException("P7_NATIVE_MEMORY_REVIEW_REFUSED");
+        if(request.kind()==KanataP7NativeChatCommand.Kind.NEXT_MEMORY_CANDIDATE){
+            var result=KanataP7NativeMemoryReviewStage.read(context,testAssets,session,review.nextRequest(android.os.SystemClock.elapsedRealtime()),current);
+            review.nextRecorded(result.receipt(),android.os.SystemClock.elapsedRealtime());return Map.of("state","OK","data",review.wire());
+        }
+        memoryReview=null;
+        if(request.kind()==KanataP7NativeChatCommand.Kind.CANCEL_MEMORY_CANDIDATE)
+            return Map.of("state","OK","data",Map.of("worldId",scope.world(),"conversationId",scope.conversation(),"instanceId",scope.actor(),"memoryId",request.cursor(),"ticket",request.payload(),"status","cancelled"));
+        if(request.kind()!=KanataP7NativeChatCommand.Kind.CONFIRM_MEMORY_CANDIDATE)
+            throw new IllegalStateException("P7_NATIVE_MEMORY_REVIEW_REFUSED");
+        String decision=request.expectedRevision()==1?"adopt":"dismiss";
+        var write=new KanataP7NativeMemoryReviewStage.Write(review.confirmRequest(decision,android.os.SystemClock.elapsedRealtime()),()->current.getAsBoolean()&&review.current(android.os.SystemClock.elapsedRealtime()));
+        session.executeScopedWriteRehearsal(testAssets,write);
+        var committed=review.result(write.result().receipt(),"confirm");
+        var outcome=KanataP7NativeMemoryReviewStage.read(context,testAssets,session,review.outcomeRequest(),current);
+        var verified=review.result(outcome.receipt(),"outcome");
+        if(!current.getAsBoolean()||!committed.equals(verified))throw new IllegalStateException("P7_NATIVE_MEMORY_REVIEW_REFUSED");
+        return Map.of("state","OK","data",verified);
+    }
+
     private void releaseWorkerSession() {
-        eventReview=null;candidateReview=null;postReplyOrganizers.clear();
+        eventReview=null;candidateReview=null;memoryReview=null;postReplyOrganizers.clear();
         replyPlan = null; replyTicket = null; replyDeadline = 0;
         fullReply=null;pendingProvider=null;lastProvider=null;replyDispatchChecked=null;replyDispatchedAttempt=null;providerAttempts=0;
         clearReminder();

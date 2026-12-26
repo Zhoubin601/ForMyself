@@ -3716,3 +3716,115 @@ for(const assetMode of (process.env.P7_TRACE_ACTUAL_CONTACT==='1'?[false]:[false
   assert.equal((await run({stage:'plan',worldId})).status,'not-needed')
   assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE turn_id=?').get(taskId).n,1)
 })
+
+const nativeReviewObserved={direct:{},asset:{}}
+let nativeReviewAssets
+test.after(async()=>{if(nativeReviewAssets){const {rmSync}=await import('node:fs');rmSync(nativeReviewAssets,{recursive:true,force:true})}})
+for(const assetMode of (process.env.P7_TRACE_NATIVE_MEMORY_REVIEW==='1'?[false]:[false,true]))for(const mode of ['adopt','dismiss','conflict','stale','revoked','paged','scope'])test('actual native memory candidate management '+mode+' '+(assetMode?'asset':'direct'),async t=>{
+  const observed=nativeReviewObserved[assetMode?'asset':'direct']
+  if(mode==='scope'&&process.env.P7_TRACE_NATIVE_MEMORY_REVIEW==='1')t.after(()=>console.log('P7_NATIVE_MEMORY_REVIEW_TRACE '+JSON.stringify(observed)))
+  if(mode==='scope'&&assetMode)t.after(async()=>{const {MEMORY_REVIEW_STATEMENTS}=await import('../scripts/kanata-native-memory-review-statements.mjs');assert.deepEqual(nativeReviewObserved.direct,MEMORY_REVIEW_STATEMENTS);assert.deepEqual(nativeReviewObserved.asset,MEMORY_REVIEW_STATEMENTS)})
+  const {runKanataP7NativeMemoryReview}=await import('../src/application/kanataP7NativeMemoryReview.js')
+  const {db,domains,operation,summaryScope:scope,state,insert,fixture}=await freshSummaryConversation(t)
+  let grant,fields={}
+  if(mode==='revoked'){
+    const old=await domains.autonomy.getGrant(scope.worldId,scope.instanceId,'todo')
+    grant=await domains.autonomy.setGrant(scope.worldId,scope.instanceId,'todo',old?.revision??null,{read:true,remember:true,share:false})
+    fields={lifeSources:[{grantId:grant.id,revision:grant.revision,instanceId:scope.instanceId,moduleId:'todo',fingerprint:'a'.repeat(64)}]}
+  }
+  await insert('native-review-original','用户原始正文必须保留',state.now-100,fields)
+  const base={worldId:scope.worldId,conversationId:scope.conversationId,ownerType:'character',ownerId:scope.instanceId,layer:'L3',
+    key:'候选管理合成事实',status:'candidate',revision:1,visibility:'private',sourceRefs:[{messageId:'native-review-original',revision:1}],knownBy:[scope.instanceId]}
+  if(['conflict','stale','paged'].includes(mode)){
+    const count=mode==='paged'?51:1
+    for(let n=0;n<count;n++)await domains.memories.save({...base,id:'review-old-'+String(n).padStart(3,'0'),status:'active',content:'不同旧候选 '+n},null)
+  }
+  const id='review-current'
+  await domains.memories.save({...base,id,content:'原生候选管理实际合成内容'},null)
+  let seq=0,owner=true,stageKey=0,asset,catalog,manifest,vm
+  if(assetMode){
+    const {mkdtempSync}=await import('node:fs'),{tmpdir}=await import('node:os'),{join}=await import('node:path')
+    if(!nativeReviewAssets){
+      const {execFileSync}=await import('node:child_process')
+      nativeReviewAssets=mkdtempSync(join(tmpdir(),'p7-native-memory-review-'))
+      execFileSync(process.execPath,['scripts/build-kanata-sqlite-catalog.mjs',nativeReviewAssets])
+      execFileSync(process.execPath,['scripts/build-kanata-native-reply-asset.mjs',nativeReviewAssets])
+    }
+    vm=await import('node:vm');asset=readFileSync(join(nativeReviewAssets,'kanata-sqlite-native-memory-review.js'),'utf8')
+    catalog=JSON.parse(readFileSync(join(nativeReviewAssets,'kanata-sqlite-catalog.json'),'utf8')).statements
+    manifest=JSON.parse(readFileSync(join(nativeReviewAssets,'kanata-sqlite-native-memory-review-statements.json'),'utf8'))
+    const {MEMORY_REVIEW_STATEMENTS}=await import('../scripts/kanata-native-memory-review-statements.mjs');assert.deepEqual(manifest,MEMORY_REVIEW_STATEMENTS)
+    for(const [name,statements] of Object.entries(manifest))for(const [hash,kind] of Object.entries(statements)){
+      assert.equal(catalog[hash]?.phase,'business');assert.equal(catalog[hash]?.mode,kind);if(name!=='confirm')assert.equal(kind,'query')
+    }
+  }
+  const snapshot=()=>JSON.stringify(['messages','memories','memory_sources','memory_links'].map(table=>db.prepare('SELECT * FROM '+table+' ORDER BY rowid').all()))
+  const run=async request=>{
+    const before=request.stage==='confirm'?null:snapshot(),seen=observed[request.stage]??={}
+    state.observeRows=sql=>seen[sha256Text(sql)]='query'
+    state.observeWrites=sql=>seen[sha256Text(sql)]=/^\s*(CREATE|DROP)/i.test(sql)?'ddl':'write'
+    try{
+      if(!assetMode)return await runKanataP7NativeMemoryReview({request,operation,assertOwner:()=>assert(owner,'OWNER_EXPIRED'),now:state.now,id:()=> 'memory-review-'+(++seq)})
+      return await operation.transaction(async()=>new Promise((resolve,reject)=>{
+        const timeout=setTimeout(()=>reject(Error('native memory review asset timeout')),10000)
+        const ok=value=>JSON.stringify({ok:true,value})
+        const assetScope={key:'c0e333f2-1c0e-4a24-9294-'+String(++stageKey).padStart(12,'0'),now:state.now,request}
+        const bridge={invoke(raw){const req=JSON.parse(raw);try{
+          if(req.op==='scope')return ok(assetScope)
+          if(req.op==='fail'){clearTimeout(timeout);reject(Error(req.code));return ok(null)}
+          if(req.op==='finish'){clearTimeout(timeout);resolve(req.receipt);return ok(null)}
+          if(!owner)return '{"ok":false}'
+          if(req.op==='current')return ok(null)
+          const entry=catalog[req.id],kind=manifest[request.stage]?.[req.id]
+          assert.ok(entry&&kind&&entry.arity===req.args.length,request.stage+' unexpected '+req.id)
+          seen[req.id]=kind
+          if(req.op==='query'){assert.equal(kind,'query');return ok(db.prepare(entry.sql).all(...req.args))}
+          assert.equal(req.op,'execute');assert.equal(kind,'write')
+          return ok({affectedRows:Number(db.prepare(entry.sql).run(...req.args).changes)})
+        }catch(error){clearTimeout(timeout);reject(error);return '{"ok":false}'}}}
+        vm.runInNewContext(asset,{window:{P7MemoryReview:bridge},TextEncoder,TextDecoder})
+      }))
+    }finally{state.observeRows=undefined;state.observeWrites=undefined;if(before!==null)assert.equal(snapshot(),before)}
+  }
+  if(mode==='scope'){
+    const other=fixture.instances.find(row=>row.worldId===scope.worldId&&row.id!==scope.instanceId)
+    assert.ok(other)
+    await assert.rejects(run({stage:'list',scope:{...scope,instanceId:other.id}}),/P7_NATIVE_MEMORY_REVIEW_REFUSED|CONTEXT_DENIED/)
+    await assert.rejects(run({stage:'preview',scope:{...scope,worldId:'other-world'},id,revision:1}),/REFUSED|WORLD_NOT_FOUND/)
+    owner=false;await assert.rejects(run({stage:'list',scope}),/OWNER_EXPIRED|REFUSED/);return
+  }
+  let page=await run({stage:'list',scope}),listed=[...page.entries]
+  while(page.cursor){page=await run({stage:'list',scope,after:page.cursor});listed.push(...page.entries)}
+  assert.ok(listed.some(row=>row.id===id&&row.sourceCount===1))
+  const preview=await run({stage:'preview',scope,id,revision:1})
+  assert.equal(preview.root.content,'原生候选管理实际合成内容');assert.equal(preview.root.sourceCount,1)
+  const plan=preview.state
+  let conflicts=[...preview.entries],cursor=preview.cursor
+  while(cursor){const next=await run({stage:'next',state:plan,after:cursor});conflicts.push(...next.entries);cursor=next.cursor}
+  assert.equal(conflicts.length,mode==='paged'?51:['stale','conflict'].includes(mode)?1:0)
+  if(mode==='stale'){
+    db.prepare('UPDATE memories SET revision=revision+1 WHERE id=?').run('review-old-000')
+    const beforeFailed=snapshot();await assert.rejects(run({stage:'confirm',state:plan,decision:'adopt'}),/REFUSED|CONFLICT_PREVIEW_STALE/);assert.equal(snapshot(),beforeFailed)
+  }else if(mode==='revoked'){
+    await domains.autonomy.setGrant(scope.worldId,scope.instanceId,'todo',grant.revision,{read:true,remember:false,share:false})
+    const afterRevoked=snapshot();await assert.rejects(run({stage:'confirm',state:plan,decision:'adopt'}),/REFUSED|LIFE_PERMISSION_DENIED|CONTEXT_DENIED/);assert.equal(snapshot(),afterRevoked)
+  }else{
+    const decision=mode==='dismiss'?'dismiss':'adopt',expected=decision==='adopt'?'active':'deleted'
+    const result=await run({stage:'confirm',state:plan,decision})
+    assert.equal(result.status,expected);assert.equal(result.revision,2);assert.equal(result.sourceCount,1)
+    const saved=db.prepare('SELECT confidence,content FROM memories WHERE id=?').get(id)
+    if(decision==='adopt')assert.equal(saved.confidence,'confirmed')
+    else assert.equal(saved.content,'（已删除的记忆内容）')
+    assert.deepEqual(await run({stage:'outcome',state:plan,decision}),{...result,stage:'outcome'})
+    assert.deepEqual(await run({stage:'inspect',scope,id}),{stage:'inspect',scope,id,revision:2,status:expected,sourceCount:1,confirmed:decision==='adopt',redacted:decision==='dismiss'})
+    await assert.rejects(run({stage:'confirm',state:plan,decision}),/REFUSED|CONTEXT_DENIED/)
+    if(mode==='conflict'||mode==='paged')assert.equal(db.prepare("SELECT count(*) AS n FROM memories WHERE world_id=? AND id LIKE 'review-old-%' AND status='stale'").get(scope.worldId).n,mode==='paged'?51:1)
+  }
+  assert.equal(db.prepare('SELECT content FROM messages WHERE id=?').get('native-review-original').content,'用户原始正文必须保留')
+  assert.equal(db.prepare('SELECT count(*) AS n FROM memory_sources WHERE memory_id=?').get(id).n,1)
+  if(mode==='stale'||mode==='revoked'){
+    const current=mode==='revoked'?'stale':'candidate'
+    assert.equal(db.prepare('SELECT status FROM memories WHERE id=?').get(id).status,current)
+    const inspected=await run({stage:'inspect',scope,id});assert.equal(inspected.status,current);assert.equal(inspected.confirmed,false);assert.equal(inspected.redacted,false)
+  }
+})

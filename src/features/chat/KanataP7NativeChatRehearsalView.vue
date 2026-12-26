@@ -192,6 +192,10 @@ const validTimingWait=computed(()=>Number.isSafeInteger(timingWait.value)&&timin
 let deferredTimer
 let dueTimer
 const dueEnabled=ref(false)
+const memoryCandidatePage=shallowRef(null)
+const memoryReviewPage=shallowRef(null)
+const memoryReviewDecision=ref(null)
+const memoryReviewUncertain=shallowRef(null),memoryReviewChecked=shallowRef(null)
 const contactEnabled=ref(false)
 const socialEnabled=ref(false)
 const postReplyOrganizerEnabled=ref(false)
@@ -398,7 +402,7 @@ function clearData() {
   clearWorldActivity()
   clearActivityEditor()
   clearDeferred()
-  dueEnabled.value=false;contactEnabled.value=false;socialEnabled.value=false;postReplyOrganizerEnabled.value=false;clearDueTimer();nativeDueConsumer.reset();nativeContactConsumer.reset();nativeSocialConsumer.reset()
+  dueEnabled.value=false;contactEnabled.value=false;socialEnabled.value=false;postReplyOrganizerEnabled.value=false;clearDueTimer();nativeDueConsumer.reset();nativeContactConsumer.reset();nativeSocialConsumer.reset();clearMemoryReviewEditor()
   providerAbort?.abort()
   providerAbort = undefined
   epoch++
@@ -672,10 +676,11 @@ async function unlock() {
   } finally { if (current()) busy.value = false }
 }
 
-async function perform(work,keepEventReview=false,keepCandidateReview=false) {
+async function perform(work,keepEventReview=false,keepCandidateReview=false,keepMemoryReview=false) {
   if (!unlocked.value || busy.value || !foreground.value || disposed) return
   if(!keepEventReview)clearEventReviewEditor()
   if(!keepCandidateReview)clearCandidateReviewEditor()
+  if(!keepMemoryReview)clearMemoryReviewEditor()
   const ticket = ++epoch
   const current = () => !disposed && foreground.value && ticket === epoch
   busy.value = true
@@ -1262,6 +1267,113 @@ function runActualOrganizer(kind){
       receipt.status==='not-needed'?label+'当前无需执行。':receipt.status==='failed'?label+'未完成，不自动重试。':
         label+'已保存并由原生核对，共 '+receipt.resultCount+' 项（封闭离线验收）。'
   })
+}
+function clearMemoryReviewEditor(){
+  memoryCandidatePage.value=null;memoryReviewPage.value=null;memoryReviewDecision.value=null;memoryReviewChecked.value=null
+}
+function memoryCandidateScope(){
+  const projection=activityProjection.value
+  if(!world.value||!conversation.value||projection?.world.worldId!==world.value||!projection.actor)return null
+  return {worldId:world.value,conversationId:conversation.value,instanceId:projection.actor.id}
+}
+function sameMemoryScope(a,b){
+  return a&&b&&a.worldId===b.worldId&&a.conversationId===b.conversationId&&a.instanceId===b.instanceId
+}
+function memoryReviewCommand(type,page,fields={}){
+  const {worldId,conversationId,instanceId,memoryId,ticket}=page
+  return {type,worldId,conversationId,instanceId,memoryId,ticket,...fields}
+}
+async function loadMemoryCandidates(more=false){
+  const scope=memoryCandidateScope(),old=memoryCandidatePage.value
+  if(!scope||!ready.value||busy.value||uncertain.value||directoryUncertain.value||memoryReviewUncertain.value||more&&(!sameMemoryScope(old,scope)||!old.cursor))return
+  memoryReviewPage.value=null;memoryReviewDecision.value=null
+  return perform(async current=>{
+    const page=await nativeSession.execute('chat',{type:'listMemoryCandidates',...scope,...(more&&{cursor:old.cursor})})
+    if(!current())return
+    if(!sameMemoryScope(page,scope))throw Error('P7_MEMORY_REVIEW_SCOPE')
+    memoryCandidatePage.value=page
+  },false,false,true)
+}
+async function previewMemoryCandidate(entry){
+  const scope=memoryCandidateScope(),list=memoryCandidatePage.value
+  if(!sameMemoryScope(scope,list)||!list.entries.some(row=>row.id===entry.id&&row.revision===entry.revision)||busy.value||uncertain.value||directoryUncertain.value||memoryReviewUncertain.value)return
+  memoryReviewPage.value=null;memoryReviewDecision.value=null
+  return perform(async current=>{
+    const page=await nativeSession.execute('chat',{type:'previewMemoryCandidate',...scope,memoryId:entry.id,revision:entry.revision})
+    if(!current())return
+    if(!sameMemoryScope(page,scope)||page.memoryId!==entry.id||page.revision!==entry.revision)throw Error('P7_MEMORY_REVIEW_SCOPE')
+    memoryReviewPage.value=page
+  },false,false,true)
+}
+async function nextMemoryConflictPage(){
+  const old=memoryReviewPage.value
+  if(!old?.more||busy.value||directoryUncertain.value||memoryReviewDecision.value)return
+  return perform(async current=>{
+    const page=await nativeSession.execute('chat',memoryReviewCommand('nextMemoryCandidate',old))
+    if(!current())return
+    if(!sameMemoryScope(page,old)||page.memoryId!==old.memoryId||page.ticket!==old.ticket||page.revision!==old.revision
+      ||page.reviewedCount!==old.reviewedCount+page.entries.length||page.conflictCount!==old.conflictCount||JSON.stringify(page.root)!==JSON.stringify(old.root))
+      throw Error('P7_MEMORY_REVIEW_SCOPE')
+    memoryReviewPage.value=page
+  },false,false,true)
+}
+async function cancelMemoryCandidate(){
+  const old=memoryReviewPage.value
+  if(!old||busy.value)return
+  return perform(async current=>{
+    const result=await nativeSession.execute('chat',memoryReviewCommand('cancelMemoryCandidate',old))
+    if(current()&&result.status==='cancelled'){memoryReviewPage.value=null;memoryReviewDecision.value=null}
+  },false,false,true)
+}
+function chooseMemoryDecision(decision){
+  if(!memoryReviewPage.value||memoryReviewPage.value.more||busy.value||uncertain.value||directoryUncertain.value)return
+  memoryReviewDecision.value=decision
+}
+async function confirmMemoryCandidate(){
+  const old=memoryReviewPage.value,decision=memoryReviewDecision.value
+  if(!old||old.more||!['adopt','dismiss'].includes(decision)||busy.value||uncertain.value||directoryUncertain.value||memoryReviewUncertain.value)return
+  return perform(async current=>{
+    try{
+      memoryReviewUncertain.value={worldId:old.worldId,conversationId:old.conversationId,instanceId:old.instanceId,memoryId:old.memoryId,revision:old.revision,sourceCount:old.root.sourceCount,decision}
+      memoryReviewChecked.value=null
+      const result=await nativeSession.execute('chat',memoryReviewCommand('confirmMemoryCandidate',old,{decision}))
+      if(!current())return
+      if(result.revision!==old.revision+1||result.sourceCount!==old.root.sourceCount||result.status!==(decision==='adopt'?'active':'deleted'))throw Error('P7_MEMORY_REVIEW_UNCONFIRMED')
+      memoryReviewPage.value=null;memoryReviewDecision.value=null
+      const scope=memoryCandidateScope()
+      if(!sameMemoryScope(scope,old))throw Error('P7_MEMORY_REVIEW_SCOPE')
+      const page=await nativeSession.execute('chat',{type:'listMemoryCandidates',...scope})
+      if(current()){
+        if(!sameMemoryScope(page,scope)||page.entries.some(row=>row.id===old.memoryId))throw Error('P7_MEMORY_REVIEW_UNCONFIRMED')
+        memoryCandidatePage.value=page;memoryReviewUncertain.value=null;memoryReviewChecked.value=null;status.value=decision==='adopt'?'候选记忆已采用并独立读回。':'候选记忆已舍弃并独立读回，原始消息保留。'
+      }
+    }catch{
+      if(current()){lock();status.value='候选记忆处理结果未确认，请重新认证核对，不会重复提交。'}
+    }
+  },false,false,true)
+}
+async function inspectUncertainMemoryReview(){
+  const pending=memoryReviewUncertain.value,scope=memoryCandidateScope()
+  if(!pending||!sameMemoryScope(scope,pending)||busy.value||!unlocked.value)return
+  return perform(async current=>{
+    const result=await nativeSession.execute('chat',{type:'inspectMemoryCandidateOutcome',...scope,memoryId:pending.memoryId})
+    if(!current())return
+    if(!sameMemoryScope(result,pending)||result.memoryId!==pending.memoryId)throw Error('P7_MEMORY_REVIEW_SCOPE')
+    const expected=pending.decision==='adopt'?'active':'deleted'
+    const known=result.status===expected&&result.revision===pending.revision+1&&result.sourceCount===pending.sourceCount
+      &&(expected==='active'?result.confirmed:result.redacted)
+    if(known){
+      memoryReviewUncertain.value=null;memoryReviewChecked.value=null;status.value='已核实上次候选记忆处理成功，无需重试。'
+    }else if(result.status==='candidate'&&result.revision===pending.revision&&result.sourceCount===pending.sourceCount){
+      memoryReviewUncertain.value=null;memoryReviewChecked.value=null;status.value='已核实上次候选处理未提交，不会自动重试。'
+    }else{
+      memoryReviewChecked.value=result;status.value='候选记忆已发生其他变化，请核对状态后明确确认，不会重试。'
+    }
+  },false,false,true)
+}
+function acknowledgeMemoryReviewOutcome(){
+  if(!memoryReviewUncertain.value||!memoryReviewChecked.value||!sameMemoryScope(memoryCandidateScope(),memoryReviewUncertain.value)||busy.value)return
+  memoryReviewUncertain.value=null;memoryReviewChecked.value=null;status.value='已核对候选记忆当前状态。'
 }
 function inspectActivityCommand(worldId,actorId){
   return actorId?{type:'inspectActorActivity',worldId,actorId}:{type:'inspectWorldActivity',worldId}
@@ -1925,6 +2037,15 @@ onBeforeUnmount(() => {
     <p v-if="portableStatus" data-test="p7-native-backup-status" role="status">{{ portableStatus }}</p>
     <p v-if="directoryUncertain" role="alert">上次目录写入结果未确认，重新解锁并核对实际世界、会话或配置，不会自动重试。 <button v-if="unlocked" data-test="p7-native-directory-review" :disabled="busy || (Boolean(groupPolicyUncertainScope) && !groupPolicyReviewed) || (Boolean(timingUncertainScope) && !timingReviewed) || (Boolean(activityUncertainScope) && !activityReviewed) || (Boolean(scheduleUncertainScope) && !scheduleReviewed) || (Boolean(policyUncertainScope) && !policyReviewed) || (Boolean(manualWindowPending) && !manualWindowReviewed) || (Boolean(eventReviewPending) && !eventReviewReviewed) || (Boolean(candidateReviewPending) && !candidateReviewReviewed)" @click="acknowledgeDirectory">已核对目录和配置</button></p>
     <p v-if="uncertain" role="alert">上次保存结果未确认，请先核对会话记录，勿重复提交。</p>
+    <p v-if="memoryReviewUncertain" data-test="p7-native-memory-review-uncertain" role="alert">
+      候选记忆处理结果未确认，请重新认证并返回相同世界、会话和角色核对，不会重复提交。
+      <button v-if="unlocked && sameMemoryScope(memoryCandidateScope(),memoryReviewUncertain)" data-test="p7-native-memory-review-inspect" :disabled="busy" @click="inspectUncertainMemoryReview">核对上次候选处理</button>
+      <template v-if="memoryReviewChecked && sameMemoryScope(memoryCandidateScope(),memoryReviewUncertain)">
+        当前状态 {{ memoryReviewChecked.status }} · v{{ memoryReviewChecked.revision }} · {{ memoryReviewChecked.sourceCount }} 条来源
+        <button data-test="p7-native-memory-review-ack" :disabled="busy" @click="acknowledgeMemoryReviewOutcome">已核对当前状态</button>
+      </template>
+    </p>
+
     <button
       v-if="unlocked" data-test="p7-native-due-foreground" type="button" :aria-pressed="dueEnabled"
       :disabled="busy || uncertain || directoryUncertain" @click="toggleDue"
@@ -2133,6 +2254,35 @@ onBeforeUnmount(() => {
             <button :disabled="busy" @click="eventReviewConfirm=false">返回预览</button>
           </div>
           <button data-test="p7-native-event-review-cancel" :disabled="busy" @click="cancelEventReview">取消历史操作</button>
+        </section>
+      </section>
+      <section v-if="world && ready && conversation && activityProjection?.world.worldId===world && activityProjection?.actor" aria-label="原生候选记忆">
+        <button data-test="p7-native-memory-candidates" :disabled="busy || uncertain || directoryUncertain || Boolean(memoryReviewUncertain)" @click="loadMemoryCandidates()">查看当前角色候选记忆</button>
+        <section v-if="memoryCandidatePage" data-test="p7-native-memory-candidate-list" aria-label="当前角色候选记忆">
+          <p v-if="!memoryCandidatePage.entries.length">这页没有可管理的候选记忆。</p>
+          <ul>
+            <li v-for="entry in memoryCandidatePage.entries" :key="entry.id">
+              <button data-test="p7-native-memory-candidate" :data-id="entry.id" :disabled="busy || directoryUncertain" @click="previewMemoryCandidate(entry)">{{ entry.key }} · {{ entry.sourceCount }} 条来源</button>
+            </li>
+          </ul>
+          <button v-if="memoryCandidatePage.cursor" data-test="p7-native-memory-candidates-next" :disabled="busy || directoryUncertain" @click="loadMemoryCandidates(true)">下一页候选</button>
+        </section>
+        <section v-if="memoryReviewPage" data-test="p7-native-memory-review" aria-label="候选记忆与冲突核对">
+          <p>{{ memoryReviewPage.root.key }} · v{{ memoryReviewPage.revision }} · {{ memoryReviewPage.root.sourceCount }} 条来源</p>
+          <p data-test="p7-native-memory-review-content">{{ memoryReviewPage.root.content }}</p>
+          <p>未解决关联 {{ memoryReviewPage.conflictCount }} 条；已查看 {{ memoryReviewPage.reviewedCount }} 条。采用将按核对版本处理冲突，原始消息不会被删除。</p>
+          <ul><li v-for="item in memoryReviewPage.entries" :key="item.id">{{ item.id }} · {{ item.status }} · v{{ item.revision }}{{ item.resolved?' · 已处理':'' }}</li></ul>
+          <button v-if="memoryReviewPage.more" data-test="p7-native-memory-review-next" :disabled="busy || directoryUncertain" @click="nextMemoryConflictPage">下一页冲突</button>
+          <template v-else-if="!memoryReviewDecision">
+            <button data-test="p7-native-memory-adopt" :disabled="busy || directoryUncertain" @click="chooseMemoryDecision('adopt')">采用候选</button>
+            <button data-test="p7-native-memory-dismiss" :disabled="busy || directoryUncertain" @click="chooseMemoryDecision('dismiss')">舍弃候选</button>
+          </template>
+          <div v-if="memoryReviewDecision" role="group" aria-label="确认候选记忆处理">
+            <p>{{ memoryReviewDecision==='adopt'?'确认采用候选，并按已核对冲突收敛。':'确认舍弃这条候选内容，保留原始消息和来源。' }}</p>
+            <button data-test="p7-native-memory-review-confirm" :disabled="busy || directoryUncertain" @click="confirmMemoryCandidate">确认处理</button>
+            <button :disabled="busy" @click="memoryReviewDecision=null">返回核对</button>
+          </div>
+          <button data-test="p7-native-memory-review-cancel" :disabled="busy" @click="cancelMemoryCandidate">取消核对</button>
         </section>
       </section>
       <section v-if="world && ready" aria-label="原生整理封闭验收">

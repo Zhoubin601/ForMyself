@@ -186,3 +186,13 @@ const contactActual=await build({
 if(contactActual.outputFiles.length!==1)throw new Error('Expected one native actual-contact stage asset')
 await writeFile(join(output,'kanata-sqlite-native-contact-actual.js'),contactActual.outputFiles[0].contents)
 await writeFile(join(output,'kanata-sqlite-native-contact-actual-statements.json'),JSON.stringify(CONTACT_ACTUAL_STATEMENTS))
+
+// Actual signed protected L3 candidate review: bounded pages and exact native plan.
+const {MEMORY_REVIEW_STATEMENTS}=await import('./kanata-native-memory-review-statements.mjs')
+const memoryReview=await build({
+  entryPoints:['src/application/kanataP7NativeMemoryReviewAsset.js'],
+  bundle:true,platform:'browser',format:'iife',write:false,target:'chrome100',
+})
+if(memoryReview.outputFiles.length!==1)throw new Error('Expected one native memory-review stage asset')
+await writeFile(join(output,'kanata-sqlite-native-memory-review.js'),memoryReview.outputFiles[0].contents)
+await writeFile(join(output,'kanata-sqlite-native-memory-review-statements.json'),JSON.stringify(MEMORY_REVIEW_STATEMENTS))

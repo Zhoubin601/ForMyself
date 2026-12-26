@@ -974,3 +974,28 @@ test('social world receipt accepts one native rule window and daily scene count,
     await assert.rejects(adapter.execute('chat',{...command,...extra}),/UNAVAILABLE/)
   assert.equal(calls,1)
 })
+
+test('native L3 candidate review strictly retains opaque ticket and never accepts renderer plan or owner',async()=>{
+  const scope={worldId:'w',conversationId:'c',instanceId:'a'}
+  const memoryId='m',ticket='12345678-1234-4234-8234-123456789abc'
+  const root={id:memoryId,key:'key',content:'content',layer:'L3',status:'candidate',revision:1,sourceCount:1}
+  const preview={...scope,memoryId,ticket,revision:1,root,entries:[],conflictCount:0,reviewedCount:0,more:false}
+  const calls=[]
+  const adapter=createKanataP7NativeChatSession({async adopt(){return live()},async execute({command}){
+    calls.push(command)
+    if(command.type==='listMemoryCandidates')return ok({...scope,entries:[{id:memoryId,key:'key',revision:1,sourceCount:1}]})
+    if(command.type==='previewMemoryCandidate')return ok(preview)
+    if(command.type==='confirmMemoryCandidate')return ok({...scope,memoryId,ticket,revision:2,sourceCount:1,status:'active'})
+    if(command.type==='inspectMemoryCandidateOutcome')return ok({...scope,memoryId,revision:2,sourceCount:1,status:'active',confirmed:true,redacted:false})
+    throw Error('unexpected')
+  }})
+  adapter.resume();assert.equal(await adapter.adopt('chat'),true)
+  assert.equal((await adapter.execute('chat',{type:'listMemoryCandidates',...scope})).entries[0].id,memoryId)
+  assert.deepEqual(await adapter.execute('chat',{type:'previewMemoryCandidate',...scope,memoryId,revision:1}),preview)
+  const confirm={type:'confirmMemoryCandidate',...scope,memoryId,ticket,decision:'adopt'}
+  for(const extra of [{state:{}},{plan:{}},{signature:'fake'},{ownerId:'fake'},{revision:1},{content:'overwrite'}])
+    await assert.rejects(adapter.execute('chat',{...confirm,...extra}),/UNAVAILABLE/)
+  assert.equal((await adapter.execute('chat',confirm)).status,'active')
+  assert.equal((await adapter.execute('chat',{type:'inspectMemoryCandidateOutcome',...scope,memoryId})).confirmed,true)
+  assert.equal(calls.length,4)
+})

@@ -5,7 +5,7 @@ set -euo pipefail
 # within their own dedicated disposable emulator. Default remains all cases.
 suite="${1:-all}"
 [[ "$#" -le 1 ]]
-case "$suite" in all|fresh|fresh-rollback|fresh-initial|fresh-initial-rollback|legacy|directory-create|preset-seed|social-scene|social-scene-stale|summary-actual|summary-actual-stale|memory-actual|memory-actual-stale|due-foreground|contact-actual|contact-actual-revoked|contact-ui-granted|contact-ui-denied|postreply-auto|social-ui-actual|social-ui-zero) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
+case "$suite" in all|fresh|fresh-rollback|fresh-initial|fresh-initial-rollback|legacy|directory-create|preset-seed|social-scene|social-scene-stale|summary-actual|summary-actual-stale|memory-actual|memory-actual-stale|due-foreground|contact-actual|contact-actual-revoked|contact-ui-granted|contact-ui-denied|postreply-auto|social-ui-actual|social-ui-zero|memory-review-adopt|memory-review-dismiss) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
 
 results="$PWD/p7-ordinary-fence-results"
 mkdir -p "$results"
@@ -488,7 +488,7 @@ case "$suite" in
     fresh) fresh_scenarios=(normal pre-head-interrupt) ;;
     fresh-rollback|fresh-initial-rollback) fresh_scenarios=(pre-head-rollback) ;;
     fresh-initial|directory-create) fresh_scenarios=(pre-head-interrupt) ;;
-    preset-seed|social-scene|social-scene-stale|summary-actual|summary-actual-stale|memory-actual|memory-actual-stale|due-foreground|contact-actual|contact-actual-revoked|contact-ui-granted|contact-ui-denied|postreply-auto|social-ui-actual|social-ui-zero) fresh_scenarios=(pre-head-preset) ;;
+    preset-seed|social-scene|social-scene-stale|summary-actual|summary-actual-stale|memory-actual|memory-actual-stale|due-foreground|contact-actual|contact-actual-revoked|contact-ui-granted|contact-ui-denied|postreply-auto|social-ui-actual|social-ui-zero|memory-review-adopt|memory-review-dismiss) fresh_scenarios=(pre-head-preset) ;;
     all) fresh_scenarios=(normal pre-head-interrupt pre-head-rollback pre-head-preset) ;;
 esac
 for scenario in "${fresh_scenarios[@]}"; do
@@ -679,7 +679,7 @@ for scenario in "${fresh_scenarios[@]}"; do
                 exit 0
             fi
 
-            if [[ "$suite" == postreply-auto ]]; then
+            if [[ "$suite" == postreply-auto || "$suite" == memory-review-adopt || "$suite" == memory-review-dismiss ]]; then
                 post_pid="$preset_cold_pid" post_db="$seed_db" post_conversation="" post_actor="" post_source="" post_reply="" post_summary="" post_memory=""
                 post_pids="$preset_cold_pid"
                 for post_phase in seed reply read; do
@@ -712,6 +712,27 @@ for scenario in "${fresh_scenarios[@]}"; do
                     post_pids="$post_pids $next_pid"; post_pid="$next_pid" post_db="$next_db" post_conversation="$next_conversation" post_actor="$next_actor" post_source="$next_source" post_reply="$next_reply" post_summary="$next_summary" post_memory="$next_memory"
                 done
                 echo "P7_SIGNED_POST_REPLY_AUTOMATIC_SUMMARY_AND_MEMORY_COLD_VERIFIED"
+                if [[ "$suite" == postreply-auto ]]; then exit 0; fi
+                memory_dismiss=false; if [[ "$suite" == memory-review-dismiss ]]; then memory_dismiss=true; fi
+                review_pid="$post_pid" review_db="$post_db" review_id="" review_pids="$post_pids"
+                for review_cold in false true; do
+                    adb shell am force-stop "$app.test"
+                    adb shell am force-stop "$app"
+                    log="$results/preset-memory-review-$review_cold.txt"
+                    review_args=()
+                    if [[ "$review_cold" == true ]]; then review_args=(-e p7MemoryReviewId "$review_id"); fi
+                    klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryPresetMemoryReviewAndCold "$log" -e p7PriorFixturePid "$review_pid" -e p7PresetSeedWorld "$seed_world" -e p7PostReplyConversation "$post_conversation" -e p7PostReplyActor "$post_actor" -e p7PostReplyMemory "$post_memory" -e p7MemoryReviewDb "$review_db" -e p7MemoryReviewCold "$review_cold" -e p7MemoryReviewDismiss "$memory_dismiss" "${review_args[@]}"
+                    next_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryMemoryReviewPid=\([0-9]*\)$/\1/p' "$log")"
+                    next_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryMemoryReviewDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                    next_id="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryMemoryReviewId=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    [[ "$next_pid" =~ ^[1-9][0-9]*$ && " $review_pids " != *" $next_pid "* && "$next_db" =~ ^[0-9a-f]{64}$ && -n "$next_id" ]]
+                    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryMemoryReviewCold=$review_cold" "$log"
+                    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryMemoryReviewDismiss=$memory_dismiss" "$log"
+                    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryMemoryReviewVerified=true" "$log"
+                    if [[ "$review_cold" == true ]]; then [[ "$next_db" == "$review_db" && "$next_id" == "$review_id" ]]; else [[ "$next_db" != "$review_db" ]]; fi
+                    review_pids="$review_pids $next_pid"; review_pid="$next_pid" review_db="$next_db" review_id="$next_id"
+                done
+                echo "P7_SIGNED_NATIVE_MEMORY_CANDIDATE_REVIEW_COLD_VERIFIED dismissed=$memory_dismiss"
                 exit 0
             fi
 
