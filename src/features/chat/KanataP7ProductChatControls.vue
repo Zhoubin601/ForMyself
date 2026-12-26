@@ -5,20 +5,21 @@ const emit=defineEmits(['busy','changed'])
 const busy=ref(false),messageId=ref(''),record=shallowRef(null),text=ref(''),deleting=ref(false),notice=ref(''),group=shallowRef(null)
 const maxSpeakers=ref(1),maxMessages=ref(1)
 const organizers=shallowRef([]),organizerCursor=ref(null),organizerActor=ref(''),organizerOpen=ref(false),organizerResult=shallowRef(null)
+const memoryList=shallowRef(null),memoryReview=shallowRef(null),memoryDecision=ref('')
 let generation=0,disposed=false
 const enabled=computed(()=>!disposed&&!props.disabled&&props.store.isDataLoaded&&!!props.store.bindings?.messageControls&&!!props.worldId&&!!props.conversationId)
 const editable=computed(()=>props.messages.filter(row=>row.role==='user'&&!row.truncated))
-function setBusy(v){busy.value=v;emit('busy',v)}
-function clear(){generation++;messageId.value='';record.value=null;text.value='';deleting.value=false;group.value=null;organizers.value=[];organizerCursor.value=null;organizerActor.value='';organizerOpen.value=false;organizerResult.value=null;notice.value='';setBusy(false)}
+function setBusy(v){busy.value=v;emit('busy',v||!!memoryReview.value)}
+function clear(){generation++;messageId.value='';record.value=null;text.value='';deleting.value=false;group.value=null;organizers.value=[];organizerCursor.value=null;organizerActor.value='';organizerOpen.value=false;organizerResult.value=null;memoryList.value=null;memoryReview.value=null;memoryDecision.value='';notice.value='';setBusy(false)}
 watch(()=>[props.store.bindings,props.worldId,props.conversationId],clear,{flush:'sync'})
 onBeforeUnmount(()=>{disposed=true;clear()})
 function capture(){
   const token=generation,bindings=props.store.bindings,scope={worldId:props.worldId,conversationId:props.conversationId}
   const current=()=>!disposed&&token===generation&&props.store.isDataLoaded&&bindings===props.store.bindings&&scope.worldId===props.worldId&&scope.conversationId===props.conversationId
-  return {api:bindings.messageControls,scope,current,guard:()=>{if(!current())throw Error('P7_CHAT_CONTROL_STALE')}}
+  return {api:bindings.messageControls,settings:bindings.settings,scope,current,guard:()=>{if(!current())throw Error('P7_CHAT_CONTROL_STALE')}}
 }
 async function inspect(){
-  if(!enabled.value||busy.value||!editable.value.some(row=>row.id===messageId.value))return
+  if(!enabled.value||busy.value||memoryReview.value||!editable.value.some(row=>row.id===messageId.value))return
   const t=capture(),id=messageId.value;setBusy(true);record.value=null;notice.value=''
   try{
     const value=await t.api.inspect(t.scope,id,t.guard);t.guard()
@@ -28,7 +29,7 @@ async function inspect(){
   finally{if(t.current())setBusy(false)}
 }
 async function save(){
-  if(!enabled.value||busy.value||!record.value||record.value.messageId!==messageId.value)return
+  if(!enabled.value||busy.value||memoryReview.value||!record.value||record.value.messageId!==messageId.value)return
   if(!deleting.value&&(!text.value.trim()||text.value.length>4000||text.value===record.value.content))return
   const t=capture(),id=messageId.value,revision=record.value.revision;setBusy(true);notice.value=''
   try{
@@ -39,7 +40,7 @@ async function save(){
   finally{if(t.current())setBusy(false)}
 }
 async function inspectGroup(){
-  if(!enabled.value||busy.value)return
+  if(!enabled.value||busy.value||memoryReview.value)return
   const t=capture();setBusy(true);notice.value='';group.value=null
   try{
     const kind=await t.api.kind(t.scope,t.guard);t.guard()
@@ -50,7 +51,7 @@ async function inspectGroup(){
   finally{if(t.current())setBusy(false)}
 }
 async function loadOrganizers(more=false){
-  if(!enabled.value||busy.value||more&&organizerCursor.value===null)return
+  if(!enabled.value||busy.value||memoryReview.value||more&&organizerCursor.value===null)return
   const t=capture();setBusy(true);notice.value=''
   try{
     if(!more){organizerActor.value='';organizers.value=[];organizerResult.value=null;organizerOpen.value=true}
@@ -60,7 +61,7 @@ async function loadOrganizers(more=false){
   finally{if(t.current())setBusy(false)}
 }
 async function organize(kind){
-  if(!enabled.value||busy.value||!organizers.value.some(x=>x.id===organizerActor.value))return
+  if(!enabled.value||busy.value||memoryReview.value||!organizers.value.some(x=>x.id===organizerActor.value))return
   const t=capture(),actor=organizerActor.value;setBusy(true);notice.value='';organizerResult.value=null
   try{
     const result=await t.api.organize(t.scope,actor,kind,t.guard);t.guard()
@@ -69,8 +70,43 @@ async function organize(kind){
   }catch{if(t.current())notice.value='整理结果未确认，请重新核对，不会自动重试。'}
   finally{if(t.current())setBusy(false)}
 }
+async function memoryAction(action){
+  if(!enabled.value||busy.value||!organizerActor.value)return
+  const t=capture(),actor=organizerActor.value
+  setBusy(true);notice.value=''
+  const scope={...t.scope,instanceId:actor}
+  const guard=()=>{t.guard();if(actor!==organizerActor.value)throw Error('P7_MEMORY_SCOPE_CHANGED')}
+  try{await action(command=>t.settings.execute({...command,...scope},guard),guard)}
+  catch{if(t.current()){memoryReview.value=null;memoryDecision.value='';notice.value='候选处理未确认，请先重新读取，不会自动重试。'}}
+  finally{if(t.current())setBusy(false)}
+}
+function loadMemory(more=false){return memoryAction(async(send,g)=>{
+  if(memoryReview.value)return
+  const previous=more?memoryList.value:null
+  if(more&&!previous?.cursor)return
+  const page=await send({type:'listMemoryCandidates',...(more&&{cursor:previous.cursor})});g()
+  memoryList.value={...page,entries:previous?[...previous.entries,...page.entries]:page.entries}
+})}
+function previewMemory(entry){return memoryAction(async(send,g)=>{
+  if(memoryReview.value||!memoryList.value?.entries.some(e=>e.id===entry.id&&e.revision===entry.revision))return
+  const review=await send({type:'previewMemoryCandidate',memoryId:entry.id,revision:entry.revision});g()
+  memoryReview.value=review;memoryDecision.value=''
+})}
+function nextMemory(){return memoryAction(async(send,g)=>{
+  const r=memoryReview.value;if(!r?.more)return
+  const page=await send({type:'nextMemoryCandidate',memoryId:r.memoryId,ticket:r.ticket});g()
+  if(page.entries.some(e=>r.entries.some(old=>old.id===e.id)))throw Error('P7_MEMORY_PAGE_DUPLICATE')
+  memoryReview.value={...page,entries:[...r.entries,...page.entries]}
+})}
+function finishMemory(cancel=false){return memoryAction(async(send,g)=>{
+  const r=memoryReview.value;if(!r||(!cancel&&(r.more||!['adopt','dismiss'].includes(memoryDecision.value))))return
+  const decision=memoryDecision.value
+  memoryReview.value=null;memoryDecision.value=''
+  const result=await send({type:cancel?'cancelMemoryCandidate':'confirmMemoryCandidate',memoryId:r.memoryId,ticket:r.ticket,...(!cancel&&{decision})});g()
+  if(!cancel){memoryList.value=null;notice.value=result.status==='active'?'候选已采用，原始消息保留。':'候选已舍弃，原始消息保留。'}
+})}
 async function saveGroup(){
-  if(!enabled.value||busy.value||!group.value||!Number.isSafeInteger(maxSpeakers.value)||!Number.isSafeInteger(maxMessages.value)
+  if(!enabled.value||busy.value||memoryReview.value||!group.value||!Number.isSafeInteger(maxSpeakers.value)||!Number.isSafeInteger(maxMessages.value)
     ||maxSpeakers.value<1||maxSpeakers.value>8||maxMessages.value<maxSpeakers.value||maxMessages.value>32
     ||maxSpeakers.value===group.value.maxSpeakers&&maxMessages.value===group.value.maxMessages)return
   const t=capture(),prior=group.value;setBusy(true);notice.value=''
@@ -103,11 +139,26 @@ async function saveGroup(){
     <button type="button" :disabled="!enabled||busy" @click="loadOrganizers()">整理原文与候选记忆</button>
     <fieldset v-if="organizerOpen" :disabled="!enabled||busy">
       <legend>选择当前会话有权整理的角色</legend>
-      <select v-model="organizerActor"><option value="">请选择</option><option v-for="a in organizers" :key="a.id" :value="a.id">{{ a.title }}</option></select>
+      <select v-model="organizerActor" :disabled="!!memoryReview" @change="memoryList=null;memoryDecision=''"><option value="">请选择</option><option v-for="a in organizers" :key="a.id" :value="a.id">{{ a.title }}</option></select>
       <button v-if="organizerCursor!==null" type="button" @click="loadOrganizers(true)">更多角色</button>
       <button type="button" :disabled="!organizerActor" @click="organize('summary')">用已配置 AI 整理摘要</button>
       <button type="button" :disabled="!organizerActor" @click="organize('memory')">用已配置 AI 提取候选记忆</button>
       <p v-if="organizerResult">本次整理项数：{{ organizerResult.resultCount }}</p>
+      <button type="button" :disabled="!organizerActor||!!memoryReview" @click="loadMemory()">查看候选记忆</button>
+      <ul v-if="memoryList"><li v-for="entry in memoryList.entries" :key="entry.id"><button type="button" :disabled="!!memoryReview" @click="previewMemory(entry)">{{ entry.key }} · {{ entry.sourceCount }} 条来源</button></li></ul>
+      <button v-if="memoryList?.cursor" type="button" :disabled="!!memoryReview" @click="loadMemory(true)">更多候选</button>
+      <div v-if="memoryReview">
+        <p>{{ memoryReview.root.key }}：{{ memoryReview.root.content }}</p>
+        <p>原文来源 {{ memoryReview.root.sourceCount }} 条，冲突 {{ memoryReview.conflictCount }} 条，已核对 {{ memoryReview.reviewedCount }} 条。</p>
+        <ul><li v-for="item in memoryReview.entries" :key="item.id">{{ item.id }} · {{ item.status }}</li></ul>
+        <button v-if="memoryReview.more" type="button" @click="nextMemory">继续核对冲突</button>
+        <template v-else>
+          <label><input v-model="memoryDecision" type="radio" value="adopt">采用候选</label>
+          <label><input v-model="memoryDecision" type="radio" value="dismiss">舍弃候选</label>
+          <button type="button" :disabled="!memoryDecision" @click="finishMemory()">确认处理</button>
+        </template>
+        <button type="button" @click="finishMemory(true)">取消核对</button>
+      </div>
     </fieldset>
     <p v-if="notice" role="status">{{ notice }}</p>
   </section>

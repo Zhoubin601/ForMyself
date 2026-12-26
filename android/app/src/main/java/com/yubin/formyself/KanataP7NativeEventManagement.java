@@ -200,7 +200,7 @@ final class KanataP7NativeEventManagement {
         guard.check();return new Result(null,new Commit(action.world,action.event,action.prior.ticket(),plan.revokeCount(),wantReview,replacement,after.revision));
     }
     static Map<String,Object> inspectOutcome(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,KanataP7NativeChatCommand.Request request)throws Exception{
-        need(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&request!=null&&request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_WORLD_EVENT_REVIEW_OUTCOME
+        need((BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||BuildConfig.DEBUG&&BuildConfig.KANATA_PRODUCT_INTEGRATION)&&request!=null&&request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_WORLD_EVENT_REVIEW_OUTCOME
             &&request.payload()==null&&request.expectedRevision()>=1&&request.expectedRevision()<MAX);
         String world=request.worldId(),event=request.conversationId(),ticket=KanataP7NativeEventReview.ticket(request.text());
         boolean correction="correct".equals(request.cursor());need(correction||"revoke".equals(request.cursor()));
@@ -246,7 +246,7 @@ final class KanataP7NativeEventManagement {
         }
     }
     private static Result executePinned(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,Action action)throws Exception{
-        need(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&context!=null&&"com.yubin.formyself".equals(context.getPackageName())
+        need((BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||KanataP7NativeChatPlugin.productBuild(context))&&context!=null&&"com.yubin.formyself".equals(context.getPackageName())
             &&action!=null&&!db.isReadOnly()&&db.inTransaction());
         KanataP7NativeWorldActivityView.identity(KanataP7NativeWorldActivityViewSql.bindForEventReview(db,catalog,guard),guard::check,action.world);
         guard.check();var before=root(db,catalog,action.world,action.event);need(!before.status.equals("revoked")&&before.revision<MAX

@@ -149,3 +149,18 @@ organizer="$app.KanataP7ProductEnrollmentUiTest#productOrganizerMissingProviderK
 adb shell am instrument -w -r -e class "$organizer" -e p7DisposableProductEmulator true "$runner" | tee "$out/product-organizer-no-provider.txt"
 grep -q 'OK (1 test)' "$out/product-organizer-no-provider.txt"
 grep -q 'productOrganizerOriginalsAndUsagePreserved=true' "$out/product-organizer-no-provider.txt"
+
+adb shell am force-stop "$app"
+history="$app.KanataP7ProductEnrollmentUiTest#productHistoryCorrectionAndCold"
+adb shell am instrument -w -r -e class "$history" -e p7DisposableProductEmulator true "$runner" | tee "$out/product-history.txt"
+grep -q 'OK (1 test)' "$out/product-history.txt"
+grep -q 'productHistoryVerified=true' "$out/product-history.txt"
+history_value(){ sed -n "s/^INSTRUMENTATION_STATUS: $1=//p" "$out/product-history.txt" | tr -d '\r' | tail -1; }
+hpid=$(history_value productHistoryPid);hworld=$(history_value productEventWorld);hevent=$(history_value productEventId);hrev=$(history_value productEventRevision)
+[[ "$hpid" =~ ^[0-9]+$ && "$hworld" =~ ^[A-Za-z0-9._:-]+$ && "$hevent" =~ ^[A-Za-z0-9._:-]+$ && "$hrev" =~ ^[0-9]+$ ]]
+adb shell am force-stop "$app"
+adb shell am instrument -w -r -e class "$history" -e p7DisposableProductEmulator true -e p7ProductCold true \
+  -e p7ProductPriorPid "$hpid" -e p7ProductEventWorld "$hworld" -e p7ProductEventId "$hevent" -e p7ProductEventRevision "$hrev" "$runner" | tee "$out/product-history-cold.txt"
+grep -q 'OK (1 test)' "$out/product-history-cold.txt"
+grep -q 'productHistoryCold=true' "$out/product-history-cold.txt"
+grep -q 'productHistoryVerified=true' "$out/product-history-cold.txt"

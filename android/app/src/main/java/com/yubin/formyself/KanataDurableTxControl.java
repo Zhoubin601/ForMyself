@@ -3024,7 +3024,9 @@ public final class KanataDurableTxControl {
                        &&!(write instanceof KanataP7NativeCardImportRehearsal.Write)
                        &&!(write instanceof KanataP7NativeWeightInsight.Write)&&!(write instanceof KanataP7NativeAdditionalLifeInsight.Write)
                        &&!(write instanceof KanataP7NativeRecurringLifeInsight.Write)&&!(write instanceof KanataP7NativeAggregateLifeInsight.Write)
-                       &&!(write instanceof KanataP7NativeActualSummaryStage.Write)&&!(write instanceof KanataP7NativeActualMemoryStage.Write)))throw refused();
+                       &&!(write instanceof KanataP7NativeActualSummaryStage.Write)&&!(write instanceof KanataP7NativeActualMemoryStage.Write)
+                       &&!(write instanceof KanataP7NativeMemoryReviewStage.Write)&&!(write instanceof KanataP7NativeCandidateEvent.Write)
+                       &&!(write instanceof KanataP7NativeEventManagement.Write)))throw refused();
             operate(null,(db,catalog,guard)->{write.record(context,db,catalog,guard);return Boolean.TRUE;},write.current(),write);
         }
         private Object operate(RotatedConversationSession.BackupRead read,ProductWrite write,java.util.function.BooleanSupplier valid)throws Exception{

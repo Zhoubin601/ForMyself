@@ -104,7 +104,10 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
       const settingsKinds=new Set(['inspectLifeBinding','setLifeBinding','setLifeGrant','listActors','listWorlds',
         'inspectUsageTotals','runProductLifeInsight','runProductRuleWorld','inspectWorldActivity','inspectActorActivity','setWorldActivity','setActorActivity',
         'inspectWorldPolicy','setWorldPolicy','listActorSchedules','inspectActorSchedule','createActorSchedule','editActorSchedule',
-        'deleteActorSchedule','listWorldActivity','inspectPrivateActivityScene','inspectGroupActivityLink'])
+        'deleteActorSchedule','listWorldActivity','inspectPrivateActivityScene','inspectGroupActivityLink','previewCandidateEvent',
+        'confirmCandidateEvent','cancelCandidateEvent','inspectCandidateEventOutcome','previewWorldEventReview','nextWorldEventReview',
+        'confirmWorldEventReview','cancelWorldEventReview','inspectWorldEventReviewOutcome','listMemoryCandidates','previewMemoryCandidate',
+        'nextMemoryCandidate','confirmMemoryCandidate','cancelMemoryCandidate','inspectMemoryCandidateOutcome'])
       base.settings=Object.freeze({execute:(command,guard)=>{
         if(!settingsKinds.has(command?.type))return Promise.reject(denied())
         return request(command,guard)

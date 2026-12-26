@@ -95,3 +95,6 @@
 
 ### App-owned 原文摘要与候选记忆整理（12-26）
 [真实 native organizer 配置模型接入](android-app-owned-organizer-20261226.md)：Vue13、Node51、native165 全通过，product APK 实编；真实 Android 无 provider 失败保全试验和正向模型证据仍待。
+
+### App-owned 候选记忆与历史因果审核（12-26）
+[产品记忆候选、事件确认/撤销/更正接入](android-app-owned-history-review-20261226.md)：Vue23、Node57、native165全通过，product双 APK 实编；实际历史更正冷读与候选记忆正向待 Android。

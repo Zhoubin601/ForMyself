@@ -107,7 +107,7 @@ final class KanataP7NativeCandidateEvent {
         }
     }
     private static void base(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,String world)throws Exception{
-        need(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&context!=null&&"com.yubin.formyself".equals(context.getPackageName())
+        need((BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||KanataP7NativeChatPlugin.productBuild(context))&&context!=null&&"com.yubin.formyself".equals(context.getPackageName())
             &&db!=null&&db.isOpen()&&(db.isReadOnly()||db.inTransaction()));
         KanataP7NativeWorldActivityView.identity(KanataP7NativeWorldActivityViewSql.bindForEventReview(db,catalog,guard),guard::check,world);
         guard.check();

@@ -8,12 +8,13 @@ const activity=shallowRef(null),activityDraft=ref(null),policy=shallowRef(null),
 const busy=ref(false),notice=ref(''),open=ref(false),insight=shallowRef(null)
 const ruleEnabled=ref(false),ruleStatus=ref('')
 const eventPage=shallowRef(null),eventDetail=shallowRef(null),eventMode=ref('ordinary'),godConfirm=ref(false)
+const eventReview=shallowRef(null),eventReviewKind=ref(''),eventDecision=ref(''),correctEvent=ref(false),correctSummary=ref('')
 let ruleTimer=null,ruleConsumer=null,ruleEpoch=0
 const modules=[['home','首页'],['mood','心情'],['weight','体重'],['savings','储蓄'],['schedule','日程'],['todo','待办'],['reports','报告']]
 const enabled=computed(()=>props.store.isDataLoaded&&!!props.store.bindings?.settings&&!props.disabled)
 let generation=0,disposed=false
-function setBusy(v){busy.value=v;emit('busy',v)}
-function clear(){generation++;binding.value=null;grant.value=null;roleWorld.value='';roleWorlds.value=[];roleActors.value=[];roleCursor.value=null;worldCursor.value=null;activity.value=null;activityDraft.value=null;policy.value=null;policyDraft.value=null;actor.value='';activityActors.value=[];activityCursor.value=null;usage.value=null;insight.value=null;eventPage.value=null;eventDetail.value=null;eventMode.value='ordinary';godConfirm.value=false;notice.value='';setBusy(false)}
+function setBusy(v){busy.value=v;emit('busy',v||!!eventReview.value)}
+function clear(){generation++;binding.value=null;grant.value=null;roleWorld.value='';roleWorlds.value=[];roleActors.value=[];roleCursor.value=null;worldCursor.value=null;activity.value=null;activityDraft.value=null;policy.value=null;policyDraft.value=null;actor.value='';activityActors.value=[];activityCursor.value=null;usage.value=null;insight.value=null;eventPage.value=null;eventDetail.value=null;eventMode.value='ordinary';godConfirm.value=false;eventReview.value=null;eventReviewKind.value='';eventDecision.value='';correctEvent.value=false;correctSummary.value='';notice.value='';setBusy(false)}
 watch(()=>[props.store.bindings,props.worldId],clear,{flush:'sync'})
 function stopRules(){
   ruleEpoch++;ruleEnabled.value=false
@@ -40,7 +41,7 @@ function toggleRules(){
   async function tick(){
     if(!current())return
     try{
-      if(!props.disabled&&!busy.value&&!props.store.sendInProgress&&!props.store.pendingSource&&!props.store.hintBlocked){
+      if(!props.disabled&&!busy.value&&!eventReview.value&&!props.store.sendInProgress&&!props.store.pendingSource&&!props.store.hintBlocked){
         const result=await consumer.run({current});guard()
         if(result?.windows)ruleStatus.value='前台规则已完成一窗，新增 '+result.ruleEvents+' 条规则事件。'
       }
@@ -55,11 +56,11 @@ function capture(){
   const guard=()=>{if(!current())throw Error('P7_SETTING_SCOPE_CHANGED')}
   return {worldId:w,current,guard,request:command=>owner.settings.execute(command,guard)}
 }
-async function perform(action){
-  if(!enabled.value||busy.value)return
+async function perform(action,review=false){
+  if(!enabled.value||busy.value||eventReview.value&&!review)return
   const t=capture();setBusy(true);notice.value=''
   try{await action(t);t.guard()}
-  catch{if(t.current()){binding.value=null;grant.value=null;activity.value=null;activityDraft.value=null;policy.value=null;policyDraft.value=null;notice.value='结果未确认，请重新读取当前状态；不会自动重试。'}}
+  catch{if(t.current()){binding.value=null;grant.value=null;activity.value=null;activityDraft.value=null;policy.value=null;policyDraft.value=null;eventReview.value=null;eventReviewKind.value='';notice.value='结果未确认，请重新读取当前状态；不会自动重试。'}}
   finally{if(t.current())setBusy(false)}
 }
 function accept(row){binding.value=row;grant.value=row.role?{read:row.read,remember:row.remember,share:row.share}:null}
@@ -126,6 +127,7 @@ function runInsight(){return perform(async t=>{
   if(result.status!=='succeeded')notice.value='未生成分析。请确认角色授权、数据和模型设置，不会自动重试。'
 })}
 function readEvents(mode='ordinary',more=false){
+  if(eventReview.value)return
   if(mode==='god'&&eventMode.value!=='god'&&!godConfirm.value){godConfirm.value=true;return}
   return perform(async t=>{
     if(!t.worldId)return
@@ -139,9 +141,35 @@ function readEvents(mode='ordinary',more=false){
   })
 }
 function inspectEvent(row){return perform(async t=>{
-  if(eventMode.value!=='god'||!eventPage.value?.entries.some(e=>e.id===row.id&&(e.privateScene||e.groupScene)))return
+  if(eventReview.value||eventMode.value!=='god'||!eventPage.value?.entries.some(e=>e.id===row.id&&(e.privateScene||e.groupScene)))return
   eventDetail.value=await t.request({type:row.groupScene?'inspectGroupActivityLink':'inspectPrivateActivityScene',worldId:t.worldId,mode:'god',eventId:row.id});t.guard()
 })}
+function previewEvent(row){return perform(async t=>{
+  if(eventReview.value||eventMode.value!=='god'||!eventPage.value?.entries.some(e=>e.id===row.id&&e.revision===row.revision)||row.status==='revoked')return
+  const candidate=row.status==='candidate'
+  eventDetail.value=null;eventReviewKind.value=candidate?'candidate':'history';eventDecision.value='';correctEvent.value=false;correctSummary.value=''
+  eventReview.value=await t.request({type:candidate?'previewCandidateEvent':'previewWorldEventReview',mode:'god',worldId:t.worldId,eventId:row.id,...(candidate&&{revision:row.revision})});t.guard()
+})}
+function nextEventReview(){return perform(async t=>{
+  const r=eventReview.value;if(eventReviewKind.value!=='history'||!r?.more)return
+  const page=await t.request({type:'nextWorldEventReview',mode:'god',worldId:t.worldId,eventId:r.eventId,ticket:r.ticket});t.guard()
+  if(page.entries.some(e=>r.entries.some(old=>old.id===e.id)))throw Error('P7_EVENT_REVIEW_DUPLICATE')
+  eventReview.value={...page,entries:[...r.entries,...page.entries]}
+},true)}
+function finishEventReview(cancel=false){return perform(async t=>{
+  const r=eventReview.value,kind=eventReviewKind.value;if(!r||!kind)return
+  if(!cancel&&kind==='history'&&(r.more||r.uncertainCount>0&&!eventDecision.value||correctEvent.value&&!correctSummary.value.trim()))return
+  const candidate=kind==='candidate',type=candidate?(cancel?'cancelCandidateEvent':'confirmCandidateEvent'):(cancel?'cancelWorldEventReview':'confirmWorldEventReview')
+  const fields=!candidate&&!cancel?{...(eventDecision.value&&{decision:eventDecision.value}),...(correctEvent.value&&{summary:correctSummary.value.trim()})}:{}
+  // Consume the local confirmation before sending. Lost response requires
+  // fetching current state, never resubmitting the same review.
+  eventReview.value=null;eventReviewKind.value=''
+  await t.request({type,mode:'god',worldId:t.worldId,eventId:r.eventId,ticket:r.ticket,...fields});t.guard()
+  if(!cancel){
+    eventPage.value=await t.request({type:'listWorldActivity',mode:'god',worldId:t.worldId});t.guard()
+    notice.value='活动处理已提交并重新读取。'
+  }
+},true)}
 function inspectUsage(){return perform(async t=>{usage.value=await t.request({type:'inspectUsageTotals'});t.guard()})}
 </script>
 <template>
@@ -203,10 +231,32 @@ function inspectUsage(){return perform(async t=>{usage.value=await t.request({ty
         <ol v-if="eventPage">
           <li v-for="row in eventPage.entries" :key="row.id"><p>{{ row.summary }}</p><small>{{ row.status }} · {{ row.visibility }}</small>
             <button v-if="eventMode==='god'&&(row.privateScene||row.groupScene)" type="button" :disabled="!enabled||busy" @click="inspectEvent(row)">查看活动详情</button>
+            <button v-if="eventMode==='god'&&row.status!=='revoked'" type="button" :disabled="!enabled||busy||!!eventReview" @click="previewEvent(row)">{{ row.status==='candidate'?'核对候选事件':'核对历史影响' }}</button>
           </li>
         </ol>
         <button v-if="eventPage?.before!==undefined" type="button" :disabled="!enabled||busy" @click="readEvents(eventMode,true)">更早活动</button>
         <pre v-if="eventDetail&&eventMode==='god'">{{ JSON.stringify(eventDetail,null,2) }}</pre>
+        <fieldset v-if="eventReview" :disabled="!enabled||busy">
+          <legend>{{ eventReviewKind==='candidate'?'候选事件确认':'历史撤销/更正影响' }}</legend>
+          <template v-if="eventReviewKind==='candidate'">
+            <p>{{ eventReview.projection.summary }}</p>
+            <ul><li v-for="(effect,i) in eventReview.projection.effects" :key="i">{{ effect.targetType }} · {{ effect.path }} · {{ effect.operation }} {{ effect.value }}</li></ul>
+            <button type="button" @click="finishEventReview()">确认提交候选事件</button>
+          </template>
+          <template v-else>
+            <p>撤销 {{ eventReview.revokeCount }} 项，需核对 {{ eventReview.uncertainCount }} 项；已查看 {{ eventReview.reviewedCount }} 项。</p>
+            <ul><li v-for="row in eventReview.entries" :key="row.id">{{ row.id }} · {{ row.disposition }} · {{ row.status }}</li></ul>
+            <button v-if="eventReview.more" type="button" @click="nextEventReview">继续核对因果后继</button>
+            <template v-else>
+              <label v-if="eventReview.uncertainCount"><input v-model="eventDecision" type="radio" value="keep-independent">保留不确定后继</label>
+              <label v-if="eventReview.uncertainCount"><input v-model="eventDecision" type="radio" value="mark-needs-review">标记待核对</label>
+              <label><input v-model="correctEvent" type="checkbox">以新事件更正原历史</label>
+              <textarea v-if="correctEvent" v-model="correctSummary" maxlength="2000" aria-label="更正事件说明" />
+              <button type="button" :disabled="(eventReview.uncertainCount&&!eventDecision)||(correctEvent&&!correctSummary.trim())" @click="finishEventReview()">{{ correctEvent?'确认更正':'确认撤销' }}</button>
+            </template>
+          </template>
+          <button type="button" @click="finishEventReview(true)">取消核对</button>
+        </fieldset>
       </template>
       <button type="button" :disabled="!enabled||busy" @click="inspectUsage">读取用量统计</button>
       <details v-if="usage"><summary>用量明细</summary><pre>{{ JSON.stringify(usage,null,2) }}</pre></details>

@@ -566,4 +566,52 @@ public class KanataP7ProductEnrollmentUiTest {
         var report=new android.os.Bundle();report.putString("productOrganizerOriginalsAndUsagePreserved","true");instr.sendStatus(0,report);
     }
 
+    @Test public void productHistoryCorrectionAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();var c=instr.getTargetContext();
+        assertTrue("true".equals(args.getString("p7DisposableProductEmulator")));assertTrue(KanataP7NativeChatPlugin.productBuild(c));
+        assertEquals(34,android.os.Build.VERSION.SDK_INT);assertTrue(android.os.Build.PRODUCT.startsWith("sdk_gphone"));
+        boolean cold="true".equals(args.getString("p7ProductCold"));if(cold)assertNotEquals(Integer.parseInt(args.getString("p7ProductPriorPid")),Process.myPid());
+        var worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+        try{
+            var proof=worker.submit(()->{
+                KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+                KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+                KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+                char[] secret="字🙂-product-rotated-only".toCharArray();
+                try(var session=KanataDurableTxControl.openAppOwnedProductSession(c,secret,se,we,()->true)){
+                    assertNotNull(session);
+                    String[] ids=cold?new String[]{args.getString("p7ProductEventWorld"),args.getString("p7ProductEventId")}:
+                        (String[])session.backup((db,g)->{
+                            g.check();try(var row=db.rawQuery("SELECT world_id,id FROM world_events WHERE status='committed' ORDER BY id LIMIT 1",new Object[0])){
+                                assertTrue(row.moveToFirst());return new String[]{row.getString(0),row.getString(1)};
+                            }
+                        });
+                    long originalRevision=cold?Long.parseLong(args.getString("p7ProductEventRevision")):
+                        (Long)session.backup((db,g)->{g.check();try(var row=db.rawQuery("SELECT revision FROM world_events WHERE world_id=? AND id=?",ids)){assertTrue(row.moveToFirst());return row.getLong(0);}});
+                    if(!cold){
+                        var preview=new KanataP7NativeEventManagement.Write(new KanataP7NativeEventManagement.Action(ids[0],ids[1],true,null,null,null),()->true);
+                        session.executeScopedWriteRehearsal(c.getApplicationContext(),preview);
+                        var state=KanataP7NativeEventReview.first(preview.result().page(),java.util.UUID.randomUUID().toString(),SystemClock.elapsedRealtime()+120000);
+                        while(!state.complete()){
+                            var more=new KanataP7NativeEventManagement.Write(new KanataP7NativeEventManagement.Action(ids[0],ids[1],true,state,null,null),()->true);
+                            session.executeScopedWriteRehearsal(c.getApplicationContext(),more);state=KanataP7NativeEventReview.next(state,more.result().page());
+                        }
+                        assertEquals(originalRevision,state.plan().rootRevision());
+                        String decision=state.plan().uncertainCount()>0?"mark-needs-review":null;
+                        var confirm=new KanataP7NativeEventManagement.Write(new KanataP7NativeEventManagement.Action(ids[0],ids[1],false,state,decision,"P7 产品历史更正合成"),()->true);
+                        session.executeScopedWriteRehearsal(c.getApplicationContext(),confirm);
+                        assertNotNull(confirm.result().commit().replacementId());
+                    }
+                    boolean verified=(Boolean)session.backup((db,g)->{g.check();try(var row=db.rawQuery("SELECT status,revision FROM world_events WHERE world_id=? AND id=?",ids)){
+                        assertTrue(row.moveToFirst());assertEquals("revoked",row.getString(0));assertEquals(originalRevision+1,row.getLong(1));return Boolean.TRUE;
+                    }});
+                    assertTrue(verified);return new String[]{ids[0],ids[1],String.valueOf(originalRevision)};
+                }finally{java.util.Arrays.fill(secret,'\0');}
+            }).get(120,TimeUnit.SECONDS);
+            var report=new android.os.Bundle();report.putString("productHistoryPid",String.valueOf(Process.myPid()));
+            report.putString("productHistoryCold",String.valueOf(cold));report.putString("productHistoryVerified","true");
+            report.putString("productEventWorld",proof[0]);report.putString("productEventId",proof[1]);report.putString("productEventRevision",proof[2]);instr.sendStatus(0,report);
+        }finally{worker.shutdownNow();}
+    }
+
 }

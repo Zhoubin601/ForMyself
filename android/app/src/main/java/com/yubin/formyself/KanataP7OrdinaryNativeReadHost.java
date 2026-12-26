@@ -229,6 +229,9 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                     if(productMode){
                         if(productSession==null||!productSession.owns(context,testAssets))throw new IllegalStateException("P7_PRODUCT_NATIVE_COMMAND_UNAVAILABLE");
                         if(KanataP7NativeChatCommand.isConfiguredProductProvider(request))value=executeProductProvider(request,nativeReceipt);
+                        else if(KanataP7NativeChatCommand.isMemoryReview(request))value=executeMemoryReview(request);
+                        else if(KanataP7NativeChatCommand.isCandidateEventReview(request))value=executeCandidateEventReview(request);
+                        else if(KanataP7NativeChatCommand.isWorldEventReview(request))value=executeWorldEventReview(request);
                         else if(request.kind()==KanataP7NativeChatCommand.Kind.RUN_ACTUAL_ORGANIZER){
                             if(!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null||preparedSource!=null)
                                 throw new IllegalStateException("P7_PRODUCT_ORGANIZER_REFUSED");

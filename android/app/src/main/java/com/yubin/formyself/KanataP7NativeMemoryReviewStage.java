@@ -47,8 +47,8 @@ final class KanataP7NativeMemoryReviewStage {
         return new Result(mono,result);
     }
     static Result read(Context context,Context assets,KanataDurableTxControl.NativeReplySession worker,JSONObject request,BooleanSupplier current)throws Exception{
-        need(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&current.getAsBoolean()&&!"confirm".equals(request.getString("stage")));
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        need(current.getAsBoolean()&&!"confirm".equals(request.getString("stage")));
+        KanataP7NativeReplyContextRehearsal.requireBusiness(context,assets,worker);
         var result=(Result)worker.backup((db,guard)->{
             try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
                 var catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
