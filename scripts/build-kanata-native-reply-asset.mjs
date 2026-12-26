@@ -136,3 +136,13 @@ if(eventManagement.outputFiles.length!==1)throw new Error('Expected one native e
 await writeFile(join(output,'kanata-sqlite-native-event-management.js'),eventManagement.outputFiles[0].contents)
 await writeFile(join(output,'kanata-sqlite-native-event-management-statements.json'),JSON.stringify(EVENT_MANAGEMENT_STATEMENTS))
 await writeFile(join(output,'kanata-sqlite-native-event-management-preview-statements.json'),JSON.stringify(EVENT_MANAGEMENT_PREVIEW_STATEMENTS))
+
+// Detached candidate event confirmation (signed worker registration separately).
+const {CANDIDATE_EVENT_PREVIEW_STATEMENTS,CANDIDATE_EVENT_CONFIRM_STATEMENTS,CANDIDATE_EVENT_OUTCOME_STATEMENTS}=await import('./kanata-native-candidate-event-statements.mjs')
+const candidateEvent=await build({
+  entryPoints:['src/application/kanataP7NativeCandidateEventAsset.js'],
+  bundle:true,platform:'browser',format:'iife',write:false,target:'chrome100',
+})
+if(candidateEvent.outputFiles.length!==1)throw new Error('Expected one native candidate event asset')
+await writeFile(join(output,'kanata-sqlite-native-candidate-event.js'),candidateEvent.outputFiles[0].contents)
+await writeFile(join(output,'kanata-sqlite-native-candidate-event-statements.json'),JSON.stringify({preview:CANDIDATE_EVENT_PREVIEW_STATEMENTS,confirm:CANDIDATE_EVENT_CONFIRM_STATEMENTS,outcome:CANDIDATE_EVENT_OUTCOME_STATEMENTS}))

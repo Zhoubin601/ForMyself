@@ -34,6 +34,7 @@ import { eventQueries, eventWrites } from '../src/features/chat/storage/sqlite/k
 import { autonomyQueries, autonomyWrites } from '../src/features/chat/storage/sqlite/kanataAutonomyRepository.js'
 import { virtualScheduleControlQueries,virtualScheduleControlWrites } from '../src/features/chat/storage/sqlite/kanataVirtualScheduleControl.js'
 import {worldPolicyControlQueries,worldPolicyControlWrites} from '../src/features/chat/storage/sqlite/kanataWorldPolicyControl.js'
+import {candidateEventPreviewSql,candidateEventActorSql,candidateEventRelationshipSql,candidateEventAuditSql,candidateEventEffectCountSql} from '../src/application/kanataP7NativeCandidateEvent.js'
 import {eventManagementReplacementProof,eventManagementAuditProof,eventManagementOutcomeAuditProof,eventManagementOutcomeReplacementProof} from '../src/application/kanataP7NativeEventManagement.js'
 import {manualWindowProof} from '../src/application/kanataP7NativeManualWindow.js'
 import {taskReadDdl,taskReadQueries,taskReadWrites} from '../src/features/chat/storage/sqlite/kanataTaskRead.js'
@@ -115,7 +116,7 @@ add('query', 'business', [...Object.values(messageQueries), ...Object.values(con
 add('write', 'business', [...Object.values(messageWrites), ...Object.values(conversationWrites),
   ...Object.values(dependentWrites), ...Object.values(updateEffectValue), ...Object.values(deferredReplyWrites), ...historyArchiveWrites])
 add('query', 'business', [...taskReadQueries, ...eventPlanQueries, ...effectAuditStorageQueries, ...effectAuditQueries, ...arrayOrderQueries, ...eventWorldSignatureQueries, receiptQuery, ...worldQueries, ...characterQueries, ...lorebookQueries, ...provenanceQueries,
-  ...memoryQueries, ...eventReadQueries, ...eventSnapshotQueries, ...eventQueries, ...eventRevocationQueries, ...autonomyQueries, ...virtualScheduleControlQueries, ...worldPolicyControlQueries, manualWindowProof, eventManagementReplacementProof,eventManagementAuditProof,eventManagementOutcomeAuditProof,eventManagementOutcomeReplacementProof, ...usageQueries, ...chatViewQueries, ...managementViewQueries, ...bindingQueries])
+  ...memoryQueries, ...eventReadQueries, ...eventSnapshotQueries, ...eventQueries, ...eventRevocationQueries, ...autonomyQueries, ...virtualScheduleControlQueries, ...worldPolicyControlQueries, manualWindowProof, eventManagementReplacementProof,eventManagementAuditProof,eventManagementOutcomeAuditProof,eventManagementOutcomeReplacementProof,candidateEventPreviewSql,candidateEventActorSql,candidateEventRelationshipSql,candidateEventAuditSql,candidateEventEffectCountSql, ...usageQueries, ...chatViewQueries, ...managementViewQueries, ...bindingQueries])
 add('write', 'business', [...taskReadWrites, ...effectAuditStorageWrites, ...eventPlanWrites, receiptWrite, ...worldWrites, ...characterWrites, ...lorebookWrites, ...memoryWrites,
   ...eventSnapshotWrites, ...eventWrites, ...eventRevocationWrites, ...autonomyWrites, ...virtualScheduleControlWrites, ...worldPolicyControlWrites, ...usageWrites, ...bindingWrites])
 if (process.argv.includes('--synthetic')) {

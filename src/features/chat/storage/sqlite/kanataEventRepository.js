@@ -375,7 +375,7 @@ async function* storedCharacters(tx, worldId, id) {
 }
 
 /** @param {Tx} tx @param {Pick<Event,'id'|'worldId'|'kind'|'action'>} event @param {Tools} tools */
-async function calculateEffects(tx, event, tools) {
+export async function calculateEffects(tx, event, tools) {
   const { worldId, id, action } = event
   const relationships = []
   const instances = []

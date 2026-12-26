@@ -737,3 +737,7 @@ SQLite revocation-v4 在既有事件、效果及基线的版本证明之外，�
 ### P7 签名 Android 历史影响预览、单次提交与冷读回执（候选）
 
 签名普通原生宿主以明确上帝管理操作进入历史影响预览，固定当前 owner／world／event，将 revocation-v4 plan、键集游标、累计查看数保留在 native worker。只返回 30 条元数据及一次 ticket，未看完所有范围不能提交；页面隐藏、锁定、切世界、其它命令和过期使票据失效。renderer 不传 plan、signature、SQL 或时钟。预览仅执行固定 32 个查询或 TEMP 计划语句；确认固定 72 个目录语句，使用已核对计划、一次原生 ticket 对应的持久幂等记录。实际确认后独立核对 root 版本/状态、准确 revocation audit 及可选新候选的 replaces_event_id；丢回执不重试，重新认证后仅可依据 exact ticket、world/event/原版本核对持久回执及审计，未找到不宣称回滚。保留原生验收签名、写者护栏、真实生产禁止及原 P7 签核门槛；实际 Android 两进程专项待 CI。
+
+### P7 候选事件确认的规则预览基础（尚未原生注册）
+
+历史修正的新记录仍为候选。复用 M5 既有 calculateEffects 和 commitAcknowledged，先从当前 owner SQLite 候选真实行投影说明、类型、动作目标及固定规则操作，绑定每个目标当前版本及当前字段值（显示的是规则操作，不把可能被独立历史效果重放覆盖的结果当成最终预测）。确认时同一事务复核完整预览、来源授权与期望版本，任何变更拒绝旧确认。实际原事件版本推进、审计及效果数量独立核对，已确认不重复提交；原有 deterministic command receipt 支持独立读取。主机 detached 资产按 preview / confirm / outcome 固定语句清单运行，预览/结果只查询；未接通 Android 原生宿主或产品入口。
