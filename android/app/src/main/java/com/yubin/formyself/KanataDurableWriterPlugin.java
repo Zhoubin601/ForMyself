@@ -87,7 +87,7 @@ public final class KanataDurableWriterPlugin extends Plugin {
                             "preference:exclusive-set:" + key,
                             CAPACITOR_STORAGE_GROUP,
                             false,
-                            editor -> editor.putString(key, value));
+                            editor -> editor.putString(key, KanataP7ProviderSettingsBinding.checkWrite(getContext(),key,value)));
                 } else {
                     KanataDurableWriterCoordinator.commitSharedPreferencesUnderFence(
                             getContext(),
@@ -95,7 +95,7 @@ public final class KanataDurableWriterPlugin extends Plugin {
                             "preference:set:" + key,
                             CAPACITOR_STORAGE_GROUP,
                             false,
-                            editor -> editor.putString(key, value));
+                            editor -> editor.putString(key, KanataP7ProviderSettingsBinding.checkWrite(getContext(),key,value)));
                 }
                 call.resolve();
             } catch (Exception e) {
@@ -128,7 +128,7 @@ public final class KanataDurableWriterPlugin extends Plugin {
                             "preference:exclusive-remove:" + key,
                             CAPACITOR_STORAGE_GROUP,
                             false,
-                            editor -> editor.remove(key));
+                            editor -> { KanataP7ProviderSettingsBinding.checkWrite(getContext(),key,null); editor.remove(key); });
                 } else {
                     KanataDurableWriterCoordinator.commitSharedPreferencesUnderFence(
                             getContext(),
@@ -136,12 +136,24 @@ public final class KanataDurableWriterPlugin extends Plugin {
                             "preference:remove:" + key,
                             CAPACITOR_STORAGE_GROUP,
                             false,
-                            editor -> editor.remove(key));
+                            editor -> { KanataP7ProviderSettingsBinding.checkWrite(getContext(),key,null); editor.remove(key); });
                 }
                 call.resolve();
             } catch (Exception e) {
                 call.reject(e.getMessage(), extractCode(e));
             }
+        });
+    }
+
+    /** Fixed opaque AI credential reference only; no generic alias/key/plaintext. */
+    @PluginMethod
+    public void getAiCredentialReference(PluginCall call) {
+        if(call.getData().length()!=0){call.reject("P7_PROVIDER_CONFIG_BINDING_REFUSED","P7_PROVIDER_CONFIG_BINDING_REFUSED");return;}
+        WORKER.execute(()->{
+            try{
+                String reference=KanataP7ProviderSettingsBinding.credentialReference(getContext());
+                JSObject out=new JSObject();out.put("credentialRef",reference==null?JSObject.NULL:reference);call.resolve(out);
+            }catch(Exception denied){call.reject("P7_PROVIDER_CONFIG_BINDING_REFUSED","P7_PROVIDER_CONFIG_BINDING_REFUSED");}
         });
     }
 

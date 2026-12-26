@@ -1040,7 +1040,17 @@ for scenario in "${fresh_scenarios[@]}"; do
 
 
 
-            if [[ "$suite" == preset-seed ]]; then exit 0; fi
+            if [[ "$suite" == preset-seed ]]; then
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/preset-provider-credential.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryProviderCredentialTest run_case signedExistingProviderCredentialScope "$log" -e p7PriorFixturePid "$previous_candidate_pid" -e p7PresetSeedWorld "$seed_world" -e p7ProviderCredentialBeforeDb "$candidate_db"
+                provider_credential_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryProviderCredentialPid=\([0-9]*\)$/\1/p' "$log")"
+                [[ "$provider_credential_pid" =~ ^[1-9][0-9]*$ && "$provider_credential_pid" != "$previous_candidate_pid" ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryProviderCredentialDb=$candidate_db" "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryProviderCredentialVerified=true' "$log"
+                exit 0
+            fi
             continue
         fi
         run_case ordinaryWriterPreparationFourthProcessRefusalAndReadback "$results/publish-$scenario-writer-prepared.txt" -e p7PriorFixturePid "$resumed_pid"

@@ -62,6 +62,32 @@ export function createSecureCredentials({
     }
   }
 
+  // Opaque ciphertext identity only, on the existing fixed native AI slot.
+  // Non-Android or older bridges retain legacy behavior without a P7 grant.
+  const readAiCredentialReference=async()=>{
+    const writer=resolveNativeWriter()
+    if(!writer||typeof writer.getAiCredentialReference!=='function')return null
+    const result=await writer.getAiCredentialReference()
+    const reference=result?.credentialRef
+    if(reference!==null&&(typeof reference!=='string'||!/^[a-f0-9]{64}$/.test(reference)))throw Error('AI_PROVIDER_REFERENCE_INVALID')
+    return reference
+  }
+  const readApiKey=async()=>{
+    nativeOnly()
+    if (!(await biometric.isCredentialsSaved({ server: API_KEY_CREDENTIAL })).isSaved) return ''
+    const credentials=await biometric.getCredentials({ server: API_KEY_CREDENTIAL })
+    if(credentials?.username!==USERNAME||typeof credentials.password!=='string')throw Error('INVALID_API_KEY_CREDENTIAL')
+    return credentials.password
+  }
+  const readApiKeyBinding=async()=>{
+    nativeOnly()
+    const before=await readAiCredentialReference()
+    const key=await readApiKey()
+    const after=await readAiCredentialReference()
+    if(before!==after)throw Error('AI_PROVIDER_REFERENCE_REVISED')
+    return {key,credentialRef:after}
+  }
+
   return {
     isNative,
     async storeMasterPassword(password, leaseOrToken = null) {
@@ -103,29 +129,24 @@ export function createSecureCredentials({
     async storeApiKey(apiKey, leaseOrToken = null) {
       nativeOnly()
       const value = String(apiKey || '')
-      await withCredentialWriteBarrier('api_key', leaseOrToken, async () => {
+      return withCredentialWriteBarrier('api_key', leaseOrToken, async () => {
         await biometric.setCredentials({
           username: USERNAME,
           password: value,
           server: API_KEY_CREDENTIAL,
           accessControl: AccessControl.NONE
         })
+        const before=await readAiCredentialReference()
         const stored = await biometric.getCredentials({ server: API_KEY_CREDENTIAL })
-        if (stored?.username !== USERNAME || stored.password !== value) {
+        const after=await readAiCredentialReference()
+        if (stored?.username !== USERNAME || stored.password !== value || before!==after) {
           throw new Error('API_KEY_WRITE_VERIFICATION_FAILED')
         }
+        return after
       })
     },
-    async getApiKey() {
-      nativeOnly()
-      // A failed existence check is a read failure, not an absent credential.
-      if (!(await biometric.isCredentialsSaved({ server: API_KEY_CREDENTIAL })).isSaved) return ''
-      const credentials = await biometric.getCredentials({ server: API_KEY_CREDENTIAL })
-      if (credentials?.username !== USERNAME || typeof credentials.password !== 'string') {
-        throw new Error('INVALID_API_KEY_CREDENTIAL')
-      }
-      return credentials.password
-    },
+    getApiKey:readApiKey,
+    getApiKeyBinding:readApiKeyBinding,
     hasApiKey: () => isSaved(API_KEY_CREDENTIAL)
   }
 }

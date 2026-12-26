@@ -12,6 +12,7 @@ import { Capacitor } from '@capacitor/core'
 import { preferenceStorage as Preferences } from '../platform/storage/preferences.js'
 import { STORAGE_KEYS } from '../platform/storage/keys.js'
 import { secureCredentials } from '../platform/security/secureCredentials.js'
+import { readNativeProviderRevision, nextNativeProviderSettings } from '../platform/ai/providerSettingsRevision.js'
 import { normalizeAutoLockDelay } from '../services/autoLockPolicy.js'
 import { normalizeSecuritySettings } from '../services/securitySettings.js'
 import {
@@ -59,6 +60,8 @@ export const useSettingsStore = defineStore('settings', () => {
   let applyingApiKey = false
   let aiSettingsReady = false
   let aiProviderLoaded = false
+  let aiProviderRevision = 0
+  let applyingAiProviderSettings = false
   let aiSettingsLoadPromise = null
   const autoLockDelaySeconds = ref(0)
   const requireAppUnlock = ref(true)
@@ -210,12 +213,18 @@ export const useSettingsStore = defineStore('settings', () => {
     applyingApiKey = true
     try { aiApiKey.value = value } finally { applyingApiKey = false }
   }
-  const queueAiProviderWrite = () => {
+  const nativeProviderValue = (url,model,credentialRef=null) => {
+    const value=nextNativeProviderSettings(aiProviderRevision,url,model)
+    aiProviderRevision=value.revision
+    return JSON.stringify({...value,credentialRef:typeof credentialRef==='string'&&/^[a-f0-9]{64}$/.test(credentialRef)?credentialRef:null})
+  }
+  const queueAiProviderWrite = (credentialRef=null) => {
     // Preserve legacy credentials until native migration/readback succeeds.
-    if (!aiSettingsReady) return
-    const value = { url: aiProviderUrl.value, model: aiModel.value }
-    if (!Capacitor.isNativePlatform()) value.key = aiApiKey.value
-    queuePreferenceWrite(STORAGE_KEYS.aiProviderSettings, JSON.stringify(value))
+    if (!aiSettingsReady || applyingAiProviderSettings || !isDataLoaded.value || restoreState.blocked || !writerAdmission.isOpen()) return
+    const value = Capacitor.isNativePlatform()
+      ? nativeProviderValue(aiProviderUrl.value,aiModel.value,typeof credentialRef==='string'&&/^[a-f0-9]{64}$/.test(credentialRef)?credentialRef:null)
+      : JSON.stringify({ url:aiProviderUrl.value, model:aiModel.value, key:aiApiKey.value })
+    queuePreferenceWrite(STORAGE_KEYS.aiProviderSettings, value)
   }
   const loadAiSettings = () => {
     if (aiSettingsLoadPromise) return aiSettingsLoadPromise
@@ -229,6 +238,7 @@ export const useSettingsStore = defineStore('settings', () => {
         ])
         const current = JSON.parse(aiRes.value || '{}')
         const legacy = JSON.parse(legacyRes.value || '{}')
+        if(Capacitor.isNativePlatform())aiProviderRevision=Math.max(aiProviderRevision,readNativeProviderRevision(current))
         if (!aiProviderLoaded) {
           aiProviderUrl.value = current.url || legacy.url || aiProviderUrl.value
           aiModel.value = current.model || legacy.model || aiModel.value
@@ -236,17 +246,19 @@ export const useSettingsStore = defineStore('settings', () => {
         }
         let key = current.key || legacy.key || ''
         if (Capacitor.isNativePlatform()) {
-          const storedKey = await secureCredentials.getApiKey()
+          const stored=await secureCredentials.getApiKeyBinding()
+          const storedKey=stored.key
+          let credentialRef=stored.credentialRef
           if (!restoreState.blocked && writerAdmission.isOpen()) {
             await writerAdmission.withBatchLease(
               { scope: 'settings', label: 'migrateAiSettings' },
               async lease => {
-                if (!storedKey && key) await secureCredentials.storeApiKey(key, lease)
+                if (!storedKey && key) credentialRef=await secureCredentials.storeApiKey(key, lease)
                 else key = storedKey
                 // Never discard the legacy copy before a successful read or verified migration.
                 await Preferences.set({
                   key: STORAGE_KEYS.aiProviderSettings,
-                  value: JSON.stringify({ url: aiProviderUrl.value, model: aiModel.value })
+                  value: nativeProviderValue(aiProviderUrl.value,aiModel.value,credentialRef)
                 }, lease)
                 if (legacyRes.value) await Preferences.remove({ key: STORAGE_KEYS.legacyAiSettings }, lease)
               },
@@ -271,7 +283,11 @@ export const useSettingsStore = defineStore('settings', () => {
     if (aiSettingsLoadPromise) await aiSettingsLoadPromise
     if (!aiSettingsReady) throw new Error('API Key 读取失败，请先重试读取')
     await flushApiKeyWrite()
-    queueAiProviderWrite()
+    if(Capacitor.isNativePlatform()){
+      const binding=await secureCredentials.getApiKeyBinding()
+      if(binding.key!==aiApiKey.value||pendingApiKey!==null||apiKeyWritePromise)throw Error('AI_PROVIDER_REFERENCE_REVISED')
+      queueAiProviderWrite(binding.credentialRef)
+    }else queueAiProviderWrite()
     await flushPreferenceWrite(STORAGE_KEYS.aiProviderSettings)
   }
   const retryApiKeyStorage = async () => {
@@ -387,7 +403,7 @@ export const useSettingsStore = defineStore('settings', () => {
   }, { deep: true })
   watch([aiProviderUrl, aiModel], queueAiProviderWrite, { flush: 'sync' })
   watch(aiApiKey, value => {
-    if (applyingApiKey || !aiSettingsReady) return
+    if (applyingApiKey || applyingAiProviderSettings || !aiSettingsReady) return
     if (Capacitor.isNativePlatform()) queueApiKeyWrite(value)
     else queueAiProviderWrite()
   }, { flush: 'sync' })
@@ -497,65 +513,73 @@ export const useSettingsStore = defineStore('settings', () => {
     return writerAdmission.withBatchLease(
       { scope: 'settings', label: 'restoreBackupSnapshot' },
       async lease => {
-        if (aiSettingsLoadPromise) await aiSettingsLoadPromise
-        if (Capacitor.isNativePlatform()) {
-          await flushApiKeyWriteInternal(lease)
-          await secureCredentials.storeApiKey(backup.ai.key, lease)
-        }
-        commonNotes.value = backup.commonNotes
-        bannerSettings.value = backup.banner
-        customBg.value = backup.customBg
-        backgroundEffects.value = backup.backgroundEffects
-        componentTransparency.value = backup.componentTransparency
-        warmHomePausedAt.value = backup.warmHomePausedAt
-        warmHomeEnabled.value = backup.warmHomeEnabled
-        themeSettings.value = backup.theme
-        aiProviderUrl.value = backup.ai.url
-        applyLoadedApiKey(backup.ai.key)
-        aiSettingsReady = true
-        apiKeyStorageStatus.value = Capacitor.isNativePlatform() ? (backup.ai.key ? 'saved' : 'empty') : 'ready'
-        aiModel.value = backup.ai.model
-        autoLockDelaySeconds.value = backup.autoLockDelaySeconds
-        requireAppUnlock.value = backup.requireAppUnlock
-        notificationSettings.value = backup.notificationSettings
-        notificationAiContent.value = backup.notificationAiContent
-        updateHealthSettings(backup.health)
-        cachedQuote.value = backup.homeCache.cachedQuote
-        dataFingerprint.value = backup.homeCache.dataFingerprint
-        lastEncouragement.value = backup.homeCache.lastEncouragement
+        const wasApplyingProvider=applyingAiProviderSettings
+        applyingAiProviderSettings=true
+        try {
+          if (aiSettingsLoadPromise) await aiSettingsLoadPromise
+          await flushPreferenceWriteInternal(STORAGE_KEYS.aiProviderSettings,lease)
+          let credentialRef=null
+          if (Capacitor.isNativePlatform()) {
+            const saved=await Preferences.get({key:STORAGE_KEYS.aiProviderSettings})
+            aiProviderRevision=Math.max(aiProviderRevision,readNativeProviderRevision(JSON.parse(saved.value||'{}')))
+            await flushApiKeyWriteInternal(lease)
+            credentialRef=await secureCredentials.storeApiKey(backup.ai.key, lease)
+          }
+          commonNotes.value = backup.commonNotes
+          bannerSettings.value = backup.banner
+          customBg.value = backup.customBg
+          backgroundEffects.value = backup.backgroundEffects
+          componentTransparency.value = backup.componentTransparency
+          warmHomePausedAt.value = backup.warmHomePausedAt
+          warmHomeEnabled.value = backup.warmHomeEnabled
+          themeSettings.value = backup.theme
+          aiProviderUrl.value = backup.ai.url
+          applyLoadedApiKey(backup.ai.key)
+          aiSettingsReady = true
+          apiKeyStorageStatus.value = Capacitor.isNativePlatform() ? (backup.ai.key ? 'saved' : 'empty') : 'ready'
+          aiModel.value = backup.ai.model
+          autoLockDelaySeconds.value = backup.autoLockDelaySeconds
+          requireAppUnlock.value = backup.requireAppUnlock
+          notificationSettings.value = backup.notificationSettings
+          notificationAiContent.value = backup.notificationAiContent
+          updateHealthSettings(backup.health)
+          cachedQuote.value = backup.homeCache.cachedQuote
+          dataFingerprint.value = backup.homeCache.dataFingerprint
+          lastEncouragement.value = backup.homeCache.lastEncouragement
 
-        const writes = [
-          Preferences.set({ key: STORAGE_KEYS.backgroundEffects, value: JSON.stringify(backup.backgroundEffects) }, lease),
-          Preferences.set({ key: STORAGE_KEYS.componentTransparency, value: JSON.stringify(backup.componentTransparency) }, lease),
-          Preferences.set({ key: STORAGE_KEYS.warmHomeEnabled, value: JSON.stringify({ enabled: backup.warmHomeEnabled, pausedAt: backup.warmHomePausedAt }) }, lease),
-          Preferences.set({ key: STORAGE_KEYS.commonNotes, value: JSON.stringify(backup.commonNotes) }, lease),
-          Preferences.set({ key: STORAGE_KEYS.bannerSettings, value: JSON.stringify(backup.banner) }, lease),
-          Preferences.set({ key: STORAGE_KEYS.themeSettings, value: JSON.stringify(backup.theme) }, lease),
-          Preferences.set({
-            key: STORAGE_KEYS.aiProviderSettings,
-            value: JSON.stringify(Capacitor.isNativePlatform()
-              ? { url: backup.ai.url, model: backup.ai.model }
-              : backup.ai)
-          }, lease),
-          Preferences.set({
-            key: STORAGE_KEYS.securitySettings,
-            value: JSON.stringify({ requireAppUnlock: backup.requireAppUnlock, autoLockDelaySeconds: backup.autoLockDelaySeconds })
-          }, lease),
-          Preferences.set({ key: STORAGE_KEYS.notificationSettings, value: JSON.stringify(backup.notificationSettings) }, lease),
-          Preferences.set({ key: STORAGE_KEYS.notificationAiContent, value: JSON.stringify(backup.notificationAiContent) }, lease),
-          Preferences.set({ key: STORAGE_KEYS.healthSettings, value: JSON.stringify(backup.health) }, lease),
-          Preferences.set({ key: STORAGE_KEYS.homeCache, value: JSON.stringify(backup.homeCache) }, lease)
-        ]
-        if (backup.customBg) {
-          writes.push(Preferences.set({ key: STORAGE_KEYS.customBackground, value: backup.customBg }, lease))
-        } else {
-          writes.push(Preferences.remove({ key: STORAGE_KEYS.customBackground }, lease))
-        }
-        await Promise.all(writes)
-        if (Capacitor.isNativePlatform()) {
-          await Preferences.remove({ key: STORAGE_KEYS.legacyAiSettings }, lease)
-        }
-        return backup
+          const writes = [
+            Preferences.set({ key: STORAGE_KEYS.backgroundEffects, value: JSON.stringify(backup.backgroundEffects) }, lease),
+            Preferences.set({ key: STORAGE_KEYS.componentTransparency, value: JSON.stringify(backup.componentTransparency) }, lease),
+            Preferences.set({ key: STORAGE_KEYS.warmHomeEnabled, value: JSON.stringify({ enabled: backup.warmHomeEnabled, pausedAt: backup.warmHomePausedAt }) }, lease),
+            Preferences.set({ key: STORAGE_KEYS.commonNotes, value: JSON.stringify(backup.commonNotes) }, lease),
+            Preferences.set({ key: STORAGE_KEYS.bannerSettings, value: JSON.stringify(backup.banner) }, lease),
+            Preferences.set({ key: STORAGE_KEYS.themeSettings, value: JSON.stringify(backup.theme) }, lease),
+            Preferences.set({
+              key: STORAGE_KEYS.aiProviderSettings,
+              value: Capacitor.isNativePlatform()
+                ? nativeProviderValue(backup.ai.url,backup.ai.model,credentialRef)
+                : JSON.stringify(backup.ai)
+            }, lease),
+            Preferences.set({
+              key: STORAGE_KEYS.securitySettings,
+              value: JSON.stringify({ requireAppUnlock: backup.requireAppUnlock, autoLockDelaySeconds: backup.autoLockDelaySeconds })
+            }, lease),
+            Preferences.set({ key: STORAGE_KEYS.notificationSettings, value: JSON.stringify(backup.notificationSettings) }, lease),
+            Preferences.set({ key: STORAGE_KEYS.notificationAiContent, value: JSON.stringify(backup.notificationAiContent) }, lease),
+            Preferences.set({ key: STORAGE_KEYS.healthSettings, value: JSON.stringify(backup.health) }, lease),
+            Preferences.set({ key: STORAGE_KEYS.homeCache, value: JSON.stringify(backup.homeCache) }, lease)
+          ]
+          if (backup.customBg) {
+            writes.push(Preferences.set({ key: STORAGE_KEYS.customBackground, value: backup.customBg }, lease))
+          } else {
+            writes.push(Preferences.remove({ key: STORAGE_KEYS.customBackground }, lease))
+          }
+          await Promise.all(writes)
+          if (Capacitor.isNativePlatform()) {
+            await Preferences.remove({ key: STORAGE_KEYS.legacyAiSettings }, lease)
+          }
+          return backup
+        } finally { applyingAiProviderSettings=wasApplyingProvider }
       },
     )
   }

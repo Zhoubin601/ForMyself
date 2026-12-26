@@ -854,3 +854,12 @@ runActualOrganizer 只接受 kind 与明确经过认证的 scope ID，世界/会
 
 
 迁移 command catalog 同步从 signed-only 生成器拆出独立纯 canonical builder；只含固定 SQL/ID/arity 与表名占位，不含任何迁移源资料、凭据或 fixture driver。旧 signed fixture builder 仍以原 M5 catalog 和 55/105 条原生接口投影的真实 SQLite import 作为交叉检查；app、companion、旧版同源生成器产物必须逐字节匹配。原生迁移 stage、候选重新核对、恢复/改密不同路径的实际业务表计数均使用 app 自有 catalog 经 signed companion 512 KiB 内相同字节验证，涉及新目标目录/复制/意图的路径在开始写入前先核对。现有正式身份、原始数据保护、写入/恢复/改密门禁保持不变。签名 APK preflight 和单一未签名 release 静态库存检查现在同时输出 schema、preset、migration catalog 三个 SHA256，继续拒绝真实 fixture 和 portable reference catalog。仅候选资产解耦，不代表正式迁移或 KPB1 发行已获批准。
+
+
+#### P7 现有 AI 凭据与配置的配对准备
+
+沿用现有 Settings、NativeBiometric AndroidKeyStore 及固定 `com.yubin.formyself.ai-api-key.v1` slot，不创建第二套密钥，也不读取其他 slot。Native provider settings 增加安装本地严格单调整数 revision（备份不导出、不从旧备份恢复旧 revision）及 opaque credentialRef；未版本化旧配置只在原成功安全凭据迁移/读回后才升级。URL/model 自动保存为未绑定（null reference，不授权 native 传输）；显式保存等待现有串行 key 写/读回，或迁移/恢复成功时，在相同安全槽两次 ciphertext identity 核对间读取凭据，再保存该 exact ref。写入仍使用已有 native durable writer fence，native 只返回固定 slot 加密帧摘要，不返回 key；提交配置时原生再次核对 expected ref 与当前加密帧，不将新 key 绑定到旧 URL，拒绝降低 revision/不同同版本、拒绝移除已版本化记录的隐式回退。Web 旧配置流程不变。恢复先 drain 旧配置/凭据写，显式保留/推进安装 revision，禁止迟到覆盖；legacy 错误保持原数据。
+
+新的签名普通候选 `KanataP7NativeProviderCredentialSource` 仅从既有固定配置、固定 NativeBiometric 加密用户名/密码帧与已经存在的 AndroidKeyStore alias 读取，严格当前随机 IV 的 GCM tag 和用户名、现有单调配置 revision、显式 ref 配对。拒绝固定 IV legacy fallback、缺 key、错误 tag、混合配置、跨 scope/change、未绑定和撤权；不会创建/修复/删除旧秘钥，也不暴露给 renderer。Native borrow 一次有界 key byte[]，只传给当前仍有效的原生 transport callback，回执或异常立即擦除。当前候选只能 signed ordinary isolated rehearsal，正式 native transport/可信 worker composition 尚未开放。既有未迁移旧格式只拒绝 native route，不自动重加密或销毁旧数据。
+
+新增单个 preset-seed signed lane 末端实机环境专项：同一实际 SQLCipher worker 独立认证、只读核对 dataset/world、只在原 slot 确认空时生成隔离合成 test key/frame，实际 AndroidKeyStore 正常读回、配置 ABA、同明文重新加密 credentialRef 变化、混合配对拒绝及撤权，清除仅测试临时材料并核对 DB/HEAD 不变。未实际运行 Android，不发外部 provider 或读取真实用户 key。主机 JDK 仅使用人工合成 AES key/frame 和实际擦除断言。

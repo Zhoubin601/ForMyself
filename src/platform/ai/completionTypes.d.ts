@@ -29,3 +29,8 @@ export interface NativeConfiguredCompletionOptions {
   /** Native transport resolves the opaque reference and must never return the key. */
   transport: (binding: NativeCompletionBinding, attemptId: string, input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 }
+
+/** Installation-local provider record. Null means intentionally unbound (no native transport). */
+export interface NativeProviderSettingsRecord {
+  url: string; model: string; revision: number; credentialRef: string | null
+}

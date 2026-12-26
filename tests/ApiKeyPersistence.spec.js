@@ -113,6 +113,48 @@ describe('API Key persistence and recovery', () => {
     expect((await boot()).aiApiKey).toBe(marker)
   })
 
+  it('native durable provider revision advances across ABA, reload and restore without exporting the key or revision', async () => {
+    seedKey()
+    const initial=await boot()
+    const read=()=>JSON.parse(state.preferences.get(STORAGE_KEYS.aiProviderSettings))
+    const before=read()
+    expect(before.revision).toBeGreaterThan(0)
+    initial.aiModel='different-config'
+    await initial.saveAiSettings()
+    const changed=read()
+    expect(changed.revision).toBeGreaterThan(before.revision)
+    initial.aiModel=before.model
+    await initial.saveAiSettings()
+    const returned=read()
+    expect(returned.model).toBe(before.model)
+    expect(returned.revision).toBeGreaterThan(changed.revision)
+    expect(returned).not.toHaveProperty('key')
+    const reloaded=await boot()
+    expect(read().revision).toBeGreaterThan(returned.revision)
+    const snapshot=reloaded.getBackupSnapshot()
+    expect(snapshot.ai).not.toHaveProperty('revision')
+    reloaded.aiModel='queued-before-restore'
+    await reloaded.restoreBackupSnapshot(snapshot)
+    await reloaded.flushPendingSettingsWrites()
+    const restored=read()
+    expect(restored.model).toBe(snapshot.ai.model)
+    expect(restored.revision).toBeGreaterThan(returned.revision)
+    expect(storedKey()).toBe(marker)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(read()).toEqual(restored)
+  })
+
+  it('malformed native provider revision fails closed without replacing legacy credential or config',async()=>{
+    seedKey()
+    const original=JSON.stringify({url:'https://example.invalid',model:'fixture',revision:-1})
+    state.preferences.set(STORAGE_KEYS.aiProviderSettings,original)
+    const store=await boot()
+    expect(store.apiKeyStorageStatus).toBe('load-error')
+    expect(state.preferences.get(STORAGE_KEYS.aiProviderSettings)).toBe(original)
+    expect(storedKey()).toBe(marker)
+    expect(state.setCredentials).not.toHaveBeenCalled()
+  })
+
   it('does not write credentials when only provider/model change, even after a read error', async () => {
     seedKey()
     state.readFailure = true
@@ -293,6 +335,17 @@ describe('API Key persistence and recovery', () => {
     const reloaded = await boot()
     expect(reloaded.aiApiKey).toBe(marker)
     expect(reloaded.aiModel).toBe('synthetic-web-model')
+  })
+
+  it('provider ciphertext reference must remain exact across secure readback',async()=>{
+    const old='a'.repeat(64),changed='b'.repeat(64)
+    let references=[old,changed]
+    const adapter=createSecureCredentials({isNative:()=>true,
+      nativeWriter:{getAiCredentialReference:async()=>({credentialRef:references.shift()})},
+      biometric:{isCredentialsSaved:async()=>({isSaved:true}),getCredentials:async()=>({username:'formyself',password:marker})}})
+    await expect(adapter.getApiKeyBinding()).rejects.toThrow('AI_PROVIDER_REFERENCE_REVISED')
+    references=[changed,changed]
+    expect(await adapter.getApiKeyBinding()).toEqual({key:marker,credentialRef:changed})
   })
 
   it('API key existence-check failures propagate from the credential adapter', async () => {
