@@ -10,48 +10,20 @@ const validHint=x=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).sor
   &&validId(x.worldId)&&validId(x.conversationId)&&uuid4(x.messageId)
 const sameHint=(a,b)=>validHint(a)&&validHint(b)&&a.worldId===b.worldId&&a.conversationId===b.conversationId&&a.messageId===b.messageId
 
-// Signed-only recovery hint. No text/password/key, no write authority. A
-// malformed or unavailable metadata store refuses source writes, not reads.
-// Production needs separately reviewed native durable receipt ownership.
-export function createSignedNativeSourceHintPort(storage){
-  const key='kanata_p7_signed_pending_source_hint_v1'
-  return Object.freeze({
-    load(){const value=storage.getItem(key);return value===null?null:JSON.parse(value)},
-    save(hint){storage.setItem(key,JSON.stringify(hint))},
-    clear(){storage.removeItem(key)},
-  })
-}
-
 /**
  * Candidate adapter for the existing shared product SQLite view. Native owns
  * the actual password prompt and scope receipt; no old Auth, SQL key, write
  * authority or provider is available here. It does not register any plugin.
  */
-export function createKanataP7NativeSharedReadStore(transport,{sourceHintPort=null}={}){
+export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandidate=false}={}){
   if(typeof transport?.adopt!=='function'||typeof transport.execute!=='function'||typeof transport.revoke!=='function')throw denied()
   const store=shallowReactive({isDataLoaded:false,bindings:null,foreground:false,unlocking:false,revoked:false,
-    pendingSource:null,hintBlocked:false,sourceWriteCandidate:sourceHintPort!==null})
-  if(sourceHintPort!==null){
-    try{
-      if(typeof sourceHintPort.load!=='function'||typeof sourceHintPort.save!=='function'||typeof sourceHintPort.clear!=='function')throw denied()
-      const hint=sourceHintPort.load()
-      if(hint!==null&&!validHint(hint))throw denied()
-      if(hint!==null)store.pendingSource=Object.freeze({...hint})
-    }catch{store.hintBlocked=true}
-  }
-  function persistHint(hint){
-    if(store.hintBlocked||store.pendingSource||!validHint(hint))throw denied()
-    try{
-      if(sourceHintPort.load()!==null)throw denied()
-      sourceHintPort.save(hint)
-      if(!sameHint(sourceHintPort.load(),hint))throw denied()
-      store.pendingSource=Object.freeze({...hint})
-    }catch{store.hintBlocked=true;throw denied()}
-  }
+    pendingSource:null,hintBlocked:false,sourceWriteCandidate:sourceWriteCandidate===true})
   function clearHint(hint){
     if(!sameHint(store.pendingSource,hint))throw denied()
-    try{if(!sameHint(sourceHintPort.load(),hint))throw denied();sourceHintPort.clear();if(sourceHintPort.load()!==null)throw denied();store.pendingSource=null}
-    catch{store.hintBlocked=true;throw uncertain(hint.messageId)}
+    // The native authenticated inspect operation already cleared its
+    // durable journal only after finding the exact source in the active DB.
+    store.pendingSource=null
   }
   let disposed=false,owner={},adopting=null,queue=Promise.resolve(),retiring=Promise.resolve(),inspectPending=null
   const session=createKanataP7NativeChatSession({
@@ -123,7 +95,7 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceHintPort=nu
         return {messages:page.messages.map(row=>({id:row.id,role:row.role,content:row.text,...(row.truncated&&{truncated:true})})),hasMore:page.hasMore===true}
       },
     }
-    if(sourceHintPort!==null){
+    if(sourceWriteCandidate===true){
       let active=null,operation=null
       const live=()=>current(token)&&store.isDataLoaded
       inspectPending=async()=>{
@@ -159,9 +131,9 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceHintPort=nu
             const reserved=await request({type:'prepareSourceSend',...scope,text},guard)
             guard()
             hint=Object.freeze({...scope,messageId:reserved.messageId})
-            // Must positively write the opaque recovery hint before native
-            // mutation. Loss of this metadata can never authorize a write.
-            persistHint(hint)
+            // In-memory display only; the native owner now fsyncs an
+            // authenticated recovery record before it permits the SQL write.
+            store.pendingSource=hint
             const receipt=await request({type:'commitSourceSend',...scope,ticket:reserved.ticket},guard,()=>{dispatched=true})
             guard()
             if(receipt.messageId!==hint.messageId)throw uncertain(hint.messageId)
@@ -171,7 +143,7 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceHintPort=nu
             clearHint(hint)
           }catch(error){
             // If prepare/persistence was interrupted without dispatch, revoke
-            // reservation; only clear a positively saved hint if no commit was
+            // reservation; only clear the display hint if no commit was
             // physically dispatched by this renderer.
             if(hint&&!dispatched&&sameHint(store.pendingSource,hint)){
               try{clearHint(hint)}catch{/* keep opaque unresolved hint */}
@@ -198,7 +170,7 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceHintPort=nu
       if(store.isDataLoaded)return true
       if(adopting)return adopting
       const token=owner
-      store.unlocking=true;store.revoked=false
+      store.unlocking=true;store.revoked=false;store.hintBlocked=false
       const work=Promise.resolve().then(async()=>{
         // Retiring failure does not permit a newer adopt, and there is no
         // automatic retry after an interrupted native operation.
@@ -206,6 +178,13 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceHintPort=nu
         if(!current(token))return false
         const ready=await session.adopt('chat')
         if(!current(token)||!ready)return false
+        if(sourceWriteCandidate===true){
+          let pending
+          try{pending=await session.execute('chat',{type:'inspectPendingSourceSend'})}
+          catch{if(current(token)){lock();store.hintBlocked=true}return false}
+          if(!current(token))return false
+          store.pendingSource=pending.status==='pending'?Object.freeze({worldId:pending.worldId,conversationId:pending.conversationId,messageId:pending.messageId}):null
+        }
         store.bindings=bindingsFor(token)
         store.isDataLoaded=true
         return true

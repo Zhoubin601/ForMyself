@@ -47,3 +47,6 @@
 
 ### 共享产品源消息保存候选（12-26）
 [实际原生 source save 与失联精确核对界面](android-shared-source-send-candidate-20261226.md)：同一产品 composer、native 预留+commit+inspect、不自动重发、签名非内容恢复提示。Node53/53、Vue44/44、native158/158，实际 APK构建；真实 Android commit 后丢确认、重载及冷独立106条验收待 CI。正式 durable receipt、native product provider 和生产权限仍需接入。
+
+### 原生耐久发送恢复记录（12-26）
+[共享发送 native 持久化候选及实编证据](android-native-durable-source-hint-20261226.md)：取代 renderer localStorage，认证记录先于 SQL commit，独立认证后只按精确 ID 核对。Node55/55、Vue13/13、native160/160、两 signed APK 和未签名 release 实编验证；真实 Android native hint 恢复/冷读仍待，正式模型与发行权限仍未打开。

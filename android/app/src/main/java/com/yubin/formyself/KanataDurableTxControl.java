@@ -2435,6 +2435,109 @@ public final class KanataDurableTxControl {
         return result;
     }
 
+    // Signed-only durable metadata for an unresolved source save. This is
+    // intentionally not ordinary storage authority, a journal of user text,
+    // nor a new key. The existing authenticated control lock serializes it
+    // with signed mutations. A changed generation never reuses this hint.
+    private static final String NATIVE_SOURCE_HINT_FILE=".kanata-p7-native-source-hint.v1";
+    private static final String NATIVE_SOURCE_HINT_PURPOSE="p7-native-source-hint";
+    private static final int NATIVE_SOURCE_HINT_LIMIT=8192;
+    private record NativeSourceHintContext(File file,InstallationRegistry installation,
+            KanataP7NativeSourceHintRecord.Binding binding){}
+    private static NativeSourceHintContext nativeSourceHintContext(Context context,Context assets,
+            StableControlLock lock,String dataset)throws Exception{
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        File root=defaultControlRoot(context).getCanonicalFile();
+        if(!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||context.isDeviceProtectedStorage()
+                ||!isP7CredentialControlLockCurrent(root,lock))throw new IOException("P7_SOURCE_HINT_REFUSED");
+        var state=probeLocked(context,root,AndroidKeyStoreBackend.INSTANCE,FaultInjector.NONE);
+        if(!state.initialized||!state.blocked||state.headRecord==null||state.installation==null
+                ||!Set.of(ORDINARY_ACTIVE_REASON,LEGACY_MIGRATION_REASON,MIGRATED_ROTATION_FINALIZED_REASON,
+                    MIGRATED_RESTORE_FINALIZED,REPEAT_RESTORE_FINALIZED,FRESH_RESTORE_FINALIZED,FRESH_ROTATION_FINALIZED).contains(state.reasonCode))
+            throw new IOException("P7_SOURCE_HINT_REFUSED");
+        var head=state.headRecord;
+        GenerationRegistration previous=head.previousGeneration,target=head.targetGeneration;
+        var active=previous!=null&&head.activeGenerationId.equals(previous.generationId)?previous:
+                target!=null&&head.activeGenerationId.equals(target.generationId)?target:null;
+        if(active==null||active.absent||!dataset.equals(active.datasetIdentity))
+            throw new IOException("P7_SOURCE_HINT_DATASET_REFUSED");
+        File rawDir=context.getNoBackupFilesDir();
+        if(rawDir==null||context.getDataDir()==null)throw new IOException("P7_SOURCE_HINT_DIRECTORY_REFUSED");
+        File dir=rawDir.getCanonicalFile();
+        if(!"no_backup".equals(dir.getName())||!dir.getParentFile().equals(context.getDataDir().getCanonicalFile())
+                ||!OsConstants.S_ISDIR(lstatMode(dir)))throw new IOException("P7_SOURCE_HINT_DIRECTORY_REFUSED");
+        String[] names=dir.list();
+        if(names==null)throw new IOException("P7_SOURCE_HINT_DIRECTORY_REFUSED");
+        for(String name:names)if(name.startsWith(NATIVE_SOURCE_HINT_FILE+".")&&name.endsWith(".tmp"))
+            throw new IOException("P7_SOURCE_HINT_UNCONFIRMED");
+        var binding=new KanataP7NativeSourceHintRecord.Binding(state.installation.installationId,
+                head.recordDigest,active.generationId,dataset);
+        return new NativeSourceHintContext(new File(dir,NATIVE_SOURCE_HINT_FILE),state.installation,binding);
+    }
+    private static boolean sameSourceHintStat(StructStat a,StructStat b){
+        return OsConstants.S_ISREG(b.st_mode)&&a.st_dev==b.st_dev&&a.st_ino==b.st_ino
+                &&a.st_uid==b.st_uid&&b.st_uid==android.os.Process.myUid()&&b.st_nlink==1
+                &&a.st_size==b.st_size&&a.st_mtime==b.st_mtime&&a.st_ctime==b.st_ctime;
+    }
+    private static byte[] readPinnedNativeSourceHint(File file)throws Exception{
+        var stat=Os.lstat(file.getPath());
+        if(!sameSourceHintStat(stat,stat)||stat.st_size<=0||stat.st_size>NATIVE_SOURCE_HINT_LIMIT)
+            throw new IOException("P7_SOURCE_HINT_FILE_REFUSED");
+        java.io.FileDescriptor fd=null;
+        byte[] raw=new byte[(int)stat.st_size];boolean returned=false;
+        try{
+            fd=Os.open(file.getPath(),OsConstants.O_RDONLY|OsConstants.O_NOFOLLOW|OsConstants.O_NONBLOCK,0);
+            if(!sameSourceHintStat(stat,Os.fstat(fd)))throw new IOException("P7_SOURCE_HINT_FILE_CHANGED");
+            int offset=0;
+            while(offset<raw.length){int n=Os.read(fd,raw,offset,raw.length-offset);if(n<=0)throw new IOException("P7_SOURCE_HINT_FILE_CHANGED");offset+=n;}
+            if(Os.read(fd,new byte[1],0,1)!=0||!sameSourceHintStat(stat,Os.fstat(fd))||!sameSourceHintStat(stat,Os.lstat(file.getPath())))
+                throw new IOException("P7_SOURCE_HINT_FILE_CHANGED");
+            returned=true;return raw;
+        }finally{if(fd!=null)try{Os.close(fd);}catch(Exception ignored){}if(!returned)Arrays.fill(raw,(byte)0);}
+    }
+    static KanataP7NativeSourceHintRecord.Hint readNativeSourceHintLocked(Context context,Context assets,
+            StableControlLock lock,String dataset)throws Exception{
+        var c=nativeSourceHintContext(context,assets,lock,dataset);
+        if(lstatMode(c.file())==0)return null;
+        byte[] raw=readPinnedNativeSourceHint(c.file());
+        try{
+            JSONObject canonical=verifyAuthenticatedEnvelopeBytes(raw,AndroidKeyStoreBackend.INSTANCE,FaultInjector.NONE,
+                    c.installation().hmacKeyAlias,c.installation().installationId,NATIVE_SOURCE_HINT_PURPOSE);
+            var record=KanataP7NativeSourceHintRecord.parse(canonical,c.binding());
+            byte[] expected=buildAuthenticatedEnvelope(AndroidKeyStoreBackend.INSTANCE,FaultInjector.NONE,
+                    c.installation().hmacKeyAlias,c.installation().installationId,NATIVE_SOURCE_HINT_PURPOSE,
+                    KanataP7NativeSourceHintRecord.canonical(record));
+            try{if(!MessageDigest.isEqual(raw,expected))throw new IOException("P7_SOURCE_HINT_NONCANONICAL");}
+            finally{Arrays.fill(expected,(byte)0);}
+            if(!isP7CredentialControlLockCurrent(defaultControlRoot(context).getCanonicalFile(),lock))
+                throw new IOException("P7_SOURCE_HINT_LOCK_CHANGED");
+            return record.hint();
+        }finally{Arrays.fill(raw,(byte)0);}
+    }
+    static void persistNativeSourceHintLocked(Context context,Context assets,StableControlLock lock,
+            String dataset,KanataP7NativeSourceHintRecord.Hint hint)throws Exception{
+        var c=nativeSourceHintContext(context,assets,lock,dataset);
+        if(hint==null||lstatMode(c.file())!=0)throw new IOException("P7_SOURCE_HINT_ALREADY_PENDING");
+        var record=new KanataP7NativeSourceHintRecord.Record(c.binding(),hint);
+        byte[] raw=buildAuthenticatedEnvelope(AndroidKeyStoreBackend.INSTANCE,FaultInjector.NONE,
+                c.installation().hmacKeyAlias,c.installation().installationId,NATIVE_SOURCE_HINT_PURPOSE,
+                KanataP7NativeSourceHintRecord.canonical(record));
+        try{
+            if(raw.length>NATIVE_SOURCE_HINT_LIMIT)throw new IOException("P7_SOURCE_HINT_FILE_REFUSED");
+            writeAtomicDurableVerified(c.file(),raw,"p7-native-source-hint",FaultInjector.NONE);
+            if(!hint.equals(readNativeSourceHintLocked(context,assets,lock,dataset)))throw new IOException("P7_SOURCE_HINT_UNCONFIRMED");
+        }finally{Arrays.fill(raw,(byte)0);}
+    }
+    // Only the signed native owner may call after positive exact SQL readback.
+    static void clearNativeSourceHintLocked(Context context,Context assets,StableControlLock lock,
+            String dataset,KanataP7NativeSourceHintRecord.Hint expected)throws Exception{
+        var c=nativeSourceHintContext(context,assets,lock,dataset);
+        if(expected==null||!expected.equals(readNativeSourceHintLocked(context,assets,lock,dataset)))
+            throw new IOException("P7_SOURCE_HINT_CHANGED");
+        if(!c.file().delete())throw new IOException("P7_SOURCE_HINT_UNCONFIRMED");fsyncDirectoryStrict(c.file().getParentFile());
+        if(readNativeSourceHintLocked(context,assets,lock,dataset)!=null)throw new IOException("P7_SOURCE_HINT_UNCONFIRMED");
+    }
+
     // Durable migrated session admission is separate from one-shot fixture calls.
     // One native foreground authorization owns a worker-bound derived key; no
     // password survives open(), no lock is held across UI callbacks.

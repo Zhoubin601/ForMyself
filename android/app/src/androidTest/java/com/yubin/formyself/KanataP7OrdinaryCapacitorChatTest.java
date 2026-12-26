@@ -6700,16 +6700,19 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 // The signed fault mode discards only the renderer receipt
                 // after the actual native transaction; an opaque hint survives.
                 waitDom(ui,control("p7-shared-source-pending")+"&&"+control("p7-shared-native-unlock"));
-                String encoded=eval(ui,"localStorage.getItem('kanata_p7_signed_pending_source_hint_v1')");
-                // evaluateJavascript string result is JSON quoted.
-                Object raw=new org.json.JSONTokener(encoded).nextValue();
-                var hint=new JSONObject((String)raw);
-                assertEquals(3,hint.length());assertEquals(world,hint.getString("worldId"));assertEquals(conversation,hint.getString("conversationId"));
-                messageId=hint.getString("messageId");assertTrue(messageId.matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"));assertFalse(hint.toString().contains(text));
+                String encoded=eval(ui,control("p7-shared-source-pending")+".dataset.pendingMessageId");
+                messageId=(String)new org.json.JSONTokener(encoded).nextValue();
+                assertTrue(messageId.matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"));
+                assertEquals("null",eval(ui,"localStorage.getItem('kanata_p7_signed_pending_source_hint_v1')"));
+                // Renderer has no persisted hint; a new document begins
+                // with no pending display, then native authenticated journal
+                // readback restores exactly the original opaque source ID.
                 eval(ui,"location.reload()");
-                waitDom(ui,control("p7-shared-source-pending")+"&&"+control("p7-shared-native-unlock")+"&&!"+control("p7-shared-native-unlock")+".disabled");
+                waitDom(ui,control("p7-shared-native-unlock")+"&&!"+control("p7-shared-native-unlock")+".disabled");
+                assertEquals("false",eval(ui,"Boolean("+control("p7-shared-source-pending")+")"));
                 clickControl(ui,"p7-shared-native-unlock");enterDialog(password);
                 waitDom(ui,control("p7-shared-native-reconcile")+"&&!"+control("p7-shared-native-reconcile")+".disabled");
+                assertEquals(JSONObject.quote(messageId),eval(ui,control("p7-shared-source-pending")+".dataset.pendingMessageId"));
                 clickControl(ui,"p7-shared-native-reconcile");
                 waitDom(ui,"!"+control("p7-shared-source-pending")+"&&document.body.innerText.includes('已在同一原生会话找到源消息，不需要重复发送。')");
                 waitDom(ui,worldButton);eval(ui,worldButton+".click()");waitDom(ui,conversationButton);eval(ui,conversationButton+".click()");
@@ -6745,7 +6748,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         var proof=new android.os.Bundle();proof.putString("ordinarySharedSourcePid",String.valueOf(Process.myPid()));
         proof.putString("ordinarySharedSourceCold",String.valueOf(cold));proof.putString("ordinarySharedSourceId",messageId);
         proof.putString("ordinarySharedSourceHead",head);proof.putString("ordinarySharedSourceDb",hash);
-        proof.putString("ordinarySharedSourcePreserved",sourceDigest);proof.putString("ordinarySharedSourceExactlyOnce","true");
+        proof.putString("ordinarySharedSourcePreserved",sourceDigest);proof.putString("ordinarySharedSourceExactlyOnce","true");if(!cold)proof.putString("ordinarySharedSourceNativeHintRecovered","true");
         instr.sendStatus(0,proof);
     }
 

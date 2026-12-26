@@ -199,7 +199,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                 if (live.get() && !result.isCancelled()) {
                     if(preparedSource!=null&&!java.util.Set.of(KanataP7NativeChatCommand.Kind.COMMIT_SOURCE_SEND,
                             KanataP7NativeChatCommand.Kind.CANCEL_SOURCE_SEND,KanataP7NativeChatCommand.Kind.INSPECT_SOURCE_SEND,
-                            KanataP7NativeChatCommand.Kind.READ_CONVERSATION).contains(request.kind()))
+                            KanataP7NativeChatCommand.Kind.INSPECT_PENDING_SOURCE_SEND,KanataP7NativeChatCommand.Kind.READ_CONVERSATION).contains(request.kind()))
                         throw new IllegalStateException("P7_PREPARED_SOURCE_PENDING");
                     if(!KanataP7NativeChatCommand.isWorldEventReview(request))eventReview=null;
                     if(!KanataP7NativeChatCommand.isCandidateEventReview(request))candidateReview=null;
@@ -511,54 +511,87 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
         reminderPending=null;reminderLast=null;reminderAttempts=0;
     }
 
+    private String nativeSourceDataset(KanataDurableTxControl.NativeReplySession elected)throws Exception{
+        return (String)elected.backup((db,guard)->{
+            guard.check();if(!db.isReadOnly())throw new IllegalStateException("P7_SOURCE_HINT_REFUSED");
+            try(var row=db.rawQuery("SELECT user_id FROM dataset_metadata WHERE singleton=1",new Object[0])){
+                if(!row.moveToFirst())throw new IllegalStateException("P7_SOURCE_HINT_REFUSED");
+                String dataset=row.getString(0);
+                if(dataset==null||row.moveToNext())throw new IllegalStateException("P7_SOURCE_HINT_REFUSED");
+                guard.check();return dataset;
+            }
+        });
+    }
+
     private Map<String,Object> executePreparedSourceSend(KanataP7NativeChatCommand.Request request)throws Exception{
         if(!commandMode||!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null
                 ||reminderPlan!=null||weightPlan!=null||additionalPlan!=null||recurringPlan!=null||aggregatePlan!=null)
             throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
         var elected=replySession();
         String world=request.worldId(),conversation=request.conversationId();
-        if(request.kind()==KanataP7NativeChatCommand.Kind.PREPARE_SOURCE_SEND){
-            if(preparedSource!=null)throw new IllegalStateException("P7_PREPARED_SOURCE_PENDING");
-            long deadline=Math.min(commandDeadline,android.os.SystemClock.elapsedRealtime()+60_000L);
-            if(deadline<=android.os.SystemClock.elapsedRealtime())throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
-            var candidate=(KanataP7NativePreparedSourceSave.Plan)elected.backup((db,guard)->{
-                try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
-                    var catalog=new JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
-                    return KanataP7NativePreparedSourceSave.prepare(KanataP7NativeTurnSqlTransaction.observe(db,catalog),guard,world,conversation,request.text(),deadline);
-                }
-            });
-            if(!workerCurrent()||candidate==null||android.os.SystemClock.elapsedRealtime()>=deadline)
+        var root=KanataDurableTxControl.defaultControlRoot(context).getCanonicalFile();
+        // The same signed control lock spans journal admission and the existing
+        // synchronous native mutation; inner session calls are same-thread
+        // reentrant. No native lock is retained across renderer callbacks.
+        try(var lock=KanataDurableTxControl.acquireExistingControlLock(root)){
+            String dataset=nativeSourceDataset(elected);
+            var pending=KanataDurableTxControl.readNativeSourceHintLocked(context,testAssets,lock,dataset);
+            if(request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_PENDING_SOURCE_SEND){
+                if(!workerCurrent())throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
+                return Map.of("state","OK","data",pending==null?Map.of("status","none"):
+                    Map.of("status","pending","worldId",pending.world(),"conversationId",pending.conversation(),"messageId",pending.messageId()));
+            }
+            if(request.kind()==KanataP7NativeChatCommand.Kind.PREPARE_SOURCE_SEND){
+                if(preparedSource!=null||pending!=null)throw new IllegalStateException("P7_PREPARED_SOURCE_PENDING");
+                long deadline=Math.min(commandDeadline,android.os.SystemClock.elapsedRealtime()+60_000L);
+                if(deadline<=android.os.SystemClock.elapsedRealtime())throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
+                var candidate=(KanataP7NativePreparedSourceSave.Plan)elected.backup((db,guard)->{
+                    try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                        var catalog=new JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+                        return KanataP7NativePreparedSourceSave.prepare(KanataP7NativeTurnSqlTransaction.observe(db,catalog),guard,world,conversation,request.text(),deadline);
+                    }
+                });
+                if(!workerCurrent()||candidate==null||android.os.SystemClock.elapsedRealtime()>=deadline)
+                    throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
+                preparedSource=candidate;
+                return Map.of("state","OK","data",KanataP7NativePreparedSourceSave.receipt(candidate,true));
+            }
+            if(request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_SOURCE_SEND){
+                String source=request.text();
+                var hint=new KanataP7NativeSourceHintRecord.Hint(world,conversation,source);
+                var existing=(Boolean)elected.backup((db,guard)->{
+                    try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                        var catalog=new JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+                        return KanataP7NativeTurnWrite.inspectPreparedSource(KanataP7NativeTurnSqlTransaction.observe(db,catalog),guard,world,conversation,source);
+                    }
+                });
+                if(!workerCurrent())throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
+                if(Boolean.TRUE.equals(existing)&&hint.equals(pending))
+                    KanataDurableTxControl.clearNativeSourceHintLocked(context,testAssets,lock,dataset,hint);
+                if(!workerCurrent())throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
+                return Map.of("state","OK","data",Map.of("worldId",world,"conversationId",conversation,"messageId",source,
+                        "status",Boolean.TRUE.equals(existing)?"present":"unconfirmed"));
+            }
+            var plan=preparedSource;
+            if(plan==null||!plan.ticket().equals(request.text())||!plan.turn().world().equals(world)||!plan.turn().conversation().equals(conversation))
                 throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
-            preparedSource=candidate;
-            return Map.of("state","OK","data",KanataP7NativePreparedSourceSave.receipt(candidate,true));
+            preparedSource=null;
+            if(request.kind()==KanataP7NativeChatCommand.Kind.CANCEL_SOURCE_SEND)
+                return Map.of("state","OK","data",Map.of("worldId",world,"conversationId",conversation,"ticket",plan.ticket(),"status","cancelled"));
+            if(pending!=null||request.kind()!=KanataP7NativeChatCommand.Kind.COMMIT_SOURCE_SEND||android.os.SystemClock.elapsedRealtime()>=plan.deadline())
+                throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
+            java.util.function.BooleanSupplier current=()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<plan.deadline();
+            var hint=new KanataP7NativeSourceHintRecord.Hint(world,conversation,plan.turn().source());
+            if(!current.getAsBoolean())throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
+            // The native authenticated, fsynced recovery record must be
+            // established before the actual SQL write. It is retained even if
+            // the write result is ambiguous or the process exits.
+            KanataDurableTxControl.persistNativeSourceHintLocked(context,testAssets,lock,dataset,hint);
+            if(!current.getAsBoolean())throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
+            elected.executeScopedWriteRehearsal(testAssets,new KanataP7NativePreparedSourceSave.Write(plan,current));
+            if(!current.getAsBoolean())throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
+            return Map.of("state","OK","data",KanataP7NativePreparedSourceSave.receipt(plan,false));
         }
-        if(request.kind()==KanataP7NativeChatCommand.Kind.INSPECT_SOURCE_SEND){
-            String source=request.text();
-            var existing=(Boolean)elected.backup((db,guard)->{
-                try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
-                    var catalog=new JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
-                    return KanataP7NativeTurnWrite.inspectPreparedSource(KanataP7NativeTurnSqlTransaction.observe(db,catalog),guard,world,conversation,source);
-                }
-            });
-            if(!workerCurrent())throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
-            return Map.of("state","OK","data",Map.of("worldId",world,"conversationId",conversation,"messageId",source,
-                    "status",Boolean.TRUE.equals(existing)?"present":"unconfirmed"));
-        }
-        var plan=preparedSource;
-        if(plan==null||!plan.ticket().equals(request.text())||!plan.turn().world().equals(world)||!plan.turn().conversation().equals(conversation))
-            throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
-        // Consume before any real write. No automatic re-commit even if write
-        // result or renderer acknowledgment is lost. The reservation disclosed
-        // the native-generated source ID for independent exact readback.
-        preparedSource=null;
-        if(request.kind()==KanataP7NativeChatCommand.Kind.CANCEL_SOURCE_SEND)
-            return Map.of("state","OK","data",Map.of("worldId",world,"conversationId",conversation,"ticket",plan.ticket(),"status","cancelled"));
-        if(request.kind()!=KanataP7NativeChatCommand.Kind.COMMIT_SOURCE_SEND||android.os.SystemClock.elapsedRealtime()>=plan.deadline())
-            throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
-        java.util.function.BooleanSupplier current=()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<plan.deadline();
-        elected.executeScopedWriteRehearsal(testAssets,new KanataP7NativePreparedSourceSave.Write(plan,current));
-        if(!current.getAsBoolean())throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
-        return Map.of("state","OK","data",KanataP7NativePreparedSourceSave.receipt(plan,false));
     }
 
     private Map<String,Object> executeWeightInsight(KanataP7NativeChatCommand.Request request)throws Exception{

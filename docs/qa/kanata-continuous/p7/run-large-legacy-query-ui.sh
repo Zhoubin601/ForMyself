@@ -79,7 +79,7 @@ if [[ "$mode" == prepared-source ]];then
         np="$(mark ordinarySharedSourcePid "$log")";nd="$(mark ordinarySharedSourceDb "$log")";ni="$(mark ordinarySharedSourceId "$log")"
         [[ "$np" =~ ^[1-9][0-9]*$ && "$np" != "$prior" && "$nd" =~ ^[0-9a-f]{64}$ && "$ni" =~ ^[0-9a-f-]{36}$ ]]
         [[ "$(mark ordinarySharedSourceCold "$log")" == "$cold" && "$(mark ordinarySharedSourceHead "$log")" == "$head" && "$(mark ordinarySharedSourcePreserved "$log")" == "$source" && "$(mark ordinarySharedSourceExactlyOnce "$log")" == true ]]
-        if [[ "$cold" == true ]];then [[ "$nd" == "$db" && "$ni" == "$source_id" ]];else [[ "$nd" != "$db" ]];fi
+        if [[ "$cold" == true ]];then [[ "$nd" == "$db" && "$ni" == "$source_id" ]];else [[ "$nd" != "$db" && "$(mark ordinarySharedSourceNativeHintRecovered "$log")" == true ]];fi
         prior="$np";db="$nd";source_id="$ni"
     done
     echo P7_SIGNED_PREPARED_SOURCE_EXACTLY_ONCE_COLD_VERIFIED
