@@ -60,6 +60,17 @@ public final class KanataP7NativeReplyContextRehearsal {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host,assets);
     }
 
+    // Actual product path requires the app-owned authenticated SQLite worker.
+    // Keep the companion-only fixture methods unchanged.
+    static void requireBusiness(Context host,Context assets,KanataDurableTxControl.NativeReplySession session)throws Exception{
+        if(session instanceof KanataDurableTxControl.ProductActiveConversationSession product){
+            if(!product.owns(host,assets))throw refused();
+        }else requireRehearsal(host,assets);
+    }
+    private static void requirePinnedBusiness(Context host,Context assets)throws Exception{
+        if(!(KanataP7NativeChatPlugin.productBuild(host)&&host.getApplicationContext()==assets))requireRehearsal(host,assets);
+    }
+
     // Same signed offline computation can be owned by the actual foreground
     // native host's single worker. No InstrumentationRegistry dependency in
     // application code. Never synchronously wait from Android's main thread.
@@ -117,7 +128,7 @@ public final class KanataP7NativeReplyContextRehearsal {
 
     static UiPrepared prepareUi(Context host,Context assets,KanataDurableTxControl.NativeReplySession session,
                                 String world,String conversation,String source,KanataP7NativeDeferredReply.Claim claim)throws Exception{
-        requireRehearsal(host,assets);
+        requireBusiness(host,assets,session);
         if(session==null)throw refused();
         var plan=session.preparePrivateReply(world,conversation,source,claim);
         String script;
@@ -142,7 +153,7 @@ public final class KanataP7NativeReplyContextRehearsal {
     static void recordUiUsage(Context host,Context assets,KanataDurableTxControl.NativeReplySession session,
                               UiPrepared prepared,KanataP7NativeProviderAttempt.Attempt before,
                               KanataP7NativeProviderAttempt.Attempt attempt)throws Exception{
-        requireRehearsal(host,assets);
+        requireBusiness(host,assets,session);
         if(session==null||prepared==null||prepared.plan()==null||attempt==null||before!=null||!"pending".equals(attempt.status()))throw refused();
         JSONObject catalog;
         try(var in=host.getAssets().open("kanata-sqlite-catalog.json")){
@@ -159,7 +170,7 @@ public final class KanataP7NativeReplyContextRehearsal {
     // authenticated, pinned read-only DB after persistence and before transport.
     static boolean verifyUiDispatch(Context host,Context assets,KanataDurableTxControl.NativeReplySession session,
                                     UiPrepared prepared,KanataP7NativeProviderAttempt.Attempt pending)throws Exception{
-        requireRehearsal(host,assets);
+        requireBusiness(host,assets,session);
         if(session==null||prepared==null||pending==null||prepared.plan()==null||prepared.proof()==null)throw refused();
         String script;JSONObject catalog;
         try(var in=host.getAssets().open("kanata-sqlite-native-reply.js")){script=new String(in.readAllBytes(),StandardCharsets.UTF_8);}
@@ -195,7 +206,7 @@ public final class KanataP7NativeReplyContextRehearsal {
     // password, fingerprint, scope substitutions, or raw key are accepted here.
     static Proof commitUi(Context host,Context assets,KanataDurableTxControl.NativeReplySession session,
                           UiPrepared prepared,String responseContent)throws Exception{
-        requireRehearsal(host,assets);
+        requireBusiness(host,assets,session);
         if(session==null||prepared==null||prepared.proof()==null||prepared.plan()==null||
                 prepared.proof().promptMessages()==null)throw refused();
         KanataP7NativeChatCommand.requireText(responseContent,4000);
@@ -226,7 +237,7 @@ public final class KanataP7NativeReplyContextRehearsal {
     }
     static GroupProof readGroupPlan(Context host,Context assets,KanataDurableTxControl.NativeReplySession session,
                                     String world,String conversation,String source,KanataP7NativeDeferredReply.Claim claim)throws Exception{
-        requireRehearsal(host,assets);
+        requireBusiness(host,assets,session);
         if(session==null)throw refused();
         String script;
         JSONObject catalog;
@@ -309,14 +320,14 @@ public final class KanataP7NativeReplyContextRehearsal {
     // The read returns a bounded prompt but is not a provider or write grant.
     static GroupRolePrepared prepareGroupRole(Context host,Context assets,KanataDurableTxControl.NativeReplySession session,
                                                GroupRoleRequest role)throws Exception{
-        requireRehearsal(host,assets);
+        requireBusiness(host,assets,session);
         JSONObject catalog;try(var in=host.getAssets().open("kanata-sqlite-catalog.json")){catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));}
         return (GroupRolePrepared)session.backup((db,guard)->runGroupRole(host,db,catalog,guard,role,null,null));
     }
 
     static boolean verifyGroupDispatch(Context host,Context assets,KanataDurableTxControl.NativeReplySession session,
                                        GroupRolePrepared prepared,KanataP7NativeProviderAttempt.Attempt pending)throws Exception{
-        requireRehearsal(host,assets);
+        requireBusiness(host,assets,session);
         if(session==null||prepared==null||pending==null)throw refused();
         JSONObject catalog;try(var in=host.getAssets().open("kanata-sqlite-catalog.json")){catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));}
         var selected=prepared.request().selected();
@@ -336,7 +347,7 @@ public final class KanataP7NativeReplyContextRehearsal {
 
     static GroupRoleReceipt commitGroupRolePinned(Context host,Context assets,SQLiteDatabase db,JSONObject catalog,
                                                    KanataP7NativeTurnWrite.Guard guard,GroupRoleWrite write)throws Exception{
-        requireRehearsal(host,assets);
+        requirePinnedBusiness(host,assets);
         if(write==null||write.prepared()==null||write.attempt()!=null||write.before()!=null||!db.inTransaction()||db.isReadOnly())throw refused();
         KanataP7NativeChatCommand.requireText(write.response(),4000);
         var result=(GroupRoleReceipt)runGroupRole(host,db,catalog,guard,write.prepared().request(),write.prepared().fingerprint(),write.response());
@@ -351,7 +362,7 @@ public final class KanataP7NativeReplyContextRehearsal {
 
     static Object recordGroupRoleUsagePinned(Context host,Context assets,SQLiteDatabase db,JSONObject catalog,
                                              KanataP7NativeTurnWrite.Guard guard,GroupRoleWrite write)throws Exception{
-        requireRehearsal(host,assets);
+        requirePinnedBusiness(host,assets);
         if(write==null||write.prepared()==null||write.response()!=null||write.attempt()==null||!db.inTransaction()||db.isReadOnly())throw refused();
         var prepared=write.prepared();
         // New pending requires the exact current group proof. A terminal

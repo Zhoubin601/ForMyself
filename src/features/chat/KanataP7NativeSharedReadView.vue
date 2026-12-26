@@ -6,7 +6,7 @@ import KanataP7SqliteView from './KanataP7SqliteView.vue'
 import SettingsView from '../../components/SettingsView.vue'
 import { createKanataP7NativeActiveSettings } from '../../application/kanataP7NativeActiveSettings.js'
 import { createKanataP7NativeSharedReadStore } from '../../application/kanataP7NativeSharedReadStore.js'
-import { createSignedNativeReplyFixtureCompletion } from '../../platform/ai/signedNativeReplyFixtureCompletion.js'
+import { createSignedNativeReplyFixtureCompletion,createProductNativeReplyCompletion } from '../../platform/ai/signedNativeReplyFixtureCompletion.js'
 import { observeKanataP7NativeChatActivity } from '../../application/kanataP7NativeChatHost.js'
 
 const props=defineProps({productIntegration:{type:Boolean,default:false}})
@@ -30,7 +30,7 @@ const controller=createKanataP7NativeSharedReadStore({
     return result
   },
   revoke:()=>bridge.revoke({}),
-},{sourceWriteCandidate:writeCandidate,...(replyCandidate?{completeForPrepared:createSignedNativeReplyFixtureCompletion}:{})})
+},{sourceWriteCandidate:writeCandidate,...(props.productIntegration?{completeForPrepared:createProductNativeReplyCompletion}:replyCandidate?{completeForPrepared:createSignedNativeReplyFixtureCompletion}:{})})
 const {store}=controller
 const settingsOpen=ref(false)
 const settings=!props.productIntegration&&writeCandidate?createKanataP7NativeActiveSettings({
@@ -105,7 +105,7 @@ onBeforeUnmount(()=>{
 <template>
   <main data-test="p7-native-shared-read-view">
     <h1>彼方 · 原生会话</h1>
-    <p v-if="productIntegration">应用原生 Auth 与既有正式 SQLite 库接入候选：读取与源消息保存，回复及设置尚未开放。</p>
+    <p v-if="productIntegration">应用原生 Auth 与既有正式 SQLite 库接入候选：读取、源消息保存与原生配置模型回复；正式备份改密仍待接入。</p>
     <p v-else-if="replyCandidate">签名源消息与离线模型协议候选，不进行真实模型调用或开启正式发行。</p>
     <p v-else-if="writeCandidate">签名源消息保存候选：不调用模型，不生成回复，也不开放正式发行。</p>
     <p v-else>使用现有 SQLite 产品视图只读核对。此候选没有正式写入和模型调用权限。</p>

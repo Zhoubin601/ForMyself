@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createSignedNativeReplyFixtureCompletion } from '../src/platform/ai/signedNativeReplyFixtureCompletion.js'
+import { createSignedNativeReplyFixtureCompletion,createProductNativeReplyCompletion } from '../src/platform/ai/signedNativeReplyFixtureCompletion.js'
 
 const runtime={endpoint:'https://p7-provider.invalid/v1/chat/completions',model:'p7-offline-rehearsal',sessionId:'lease',scopeId:'scope',
   authEpoch:3,configurationRevision:5,credentialRef:'opaque',credentialStatus:'saved'}
@@ -27,4 +27,23 @@ for(const mode of ['success','revised','revoked','wrong-attempt'])test('signed n
     beforeTransport:async()=>{if(mode==='revoked')live=false;return pending}})
   if(mode==='success'){const result=await promise;assert.deepEqual(result,{content:'native fixture',attemptId:pending});assert.equal(dispatch,1);assert.equal(settled,'succeeded')}
   else{await assert.rejects(promise);assert.equal(dispatch,mode==='wrong-attempt'?1:0);assert.notEqual(settled,'succeeded')}
+})
+
+test('product configured transport uses actual response status through the same protocol without forwarding a key or prompt to the bridge',async()=>{
+  const configured={...runtime,endpoint:'https://example.test/v1/chat/completions',model:'configured-model'}
+  let pending,attempts=[],dispatched=0
+  const complete=createProductNativeReplyCompletion({...scope,current:()=>true,execute:async(module,command)=>{
+    assert.equal(module,'chat')
+    if(command.type==='readConfiguredNativeReplyRuntime')return {...scope,runtime:configured}
+    assert.equal(command.type,'dispatchConfiguredNativeReplyProvider')
+    assert.deepEqual(Object.keys(command).sort(),['attemptId','bindingJson','conversationId','ticket','type','worldId'])
+    assert.equal(command.attemptId,pending);dispatched++
+    return {...scope,exchange:{attemptId:pending,status:200,errorCode:'',contentType:'application/json',
+      body:JSON.stringify({choices:[{message:{content:'configured reply'},finish_reason:'stop'}],usage:{prompt_tokens:11,completion_tokens:3}})}}
+  }})
+  const result=await complete({messages:[{role:'user',content:'synthetic'}],stream:false,signal:new AbortController().signal,
+    onAttempt:async attempt=>{attempts.push(attempt);if(attempt.status==='pending')pending=attempt.id},beforeTransport:async()=>pending})
+  assert.equal(result.content,'configured reply');assert.equal(dispatched,1)
+  assert.deepEqual(attempts.map(a=>a.status),['pending','succeeded'])
+  assert.ok(attempts[1].usage)
 })

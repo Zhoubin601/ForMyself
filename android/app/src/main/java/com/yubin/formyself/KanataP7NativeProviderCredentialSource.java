@@ -34,14 +34,25 @@ final class KanataP7NativeProviderCredentialSource {
 
     private final Context context,companion;
     private final Guard guard;
-    private KanataP7NativeProviderCredentialSource(Context context,Context companion,Guard guard){
-        this.context=context;this.companion=companion;this.guard=guard;
+    private final KanataDurableTxControl.ProductActiveConversationSession product;
+    private KanataP7NativeProviderCredentialSource(Context context,Context companion,Guard guard,KanataDurableTxControl.ProductActiveConversationSession product){
+        this.context=context;this.companion=companion;this.guard=guard;this.product=product;
     }
 
     static KanataP7NativeProviderCredentialSource forOrdinaryRehearsal(Context context,Context companion,Guard guard)throws Exception{
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,companion);
         need(guard!=null);
-        return new KanataP7NativeProviderCredentialSource(context,companion,guard);
+        return new KanataP7NativeProviderCredentialSource(context,companion,guard,null);
+    }
+
+    static KanataP7NativeProviderCredentialSource forProductIntegration(Context context,Context assets,
+            KanataDurableTxControl.ProductActiveConversationSession session,Guard guard)throws Exception{
+        need(session!=null&&session.owns(context,assets)&&guard!=null);
+        return new KanataP7NativeProviderCredentialSource(context,assets,guard,session);
+    }
+    private void requireIdentity()throws Exception{
+        if(product!=null)need(product.owns(context,companion));
+        else KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,companion);
     }
 
     private static IllegalStateException refused(){return new IllegalStateException("P7_PROVIDER_CREDENTIAL_REFUSED");}
@@ -76,7 +87,7 @@ final class KanataP7NativeProviderCredentialSource {
     }
 
     private Snapshot observe()throws Exception{
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,companion);
+        requireIdentity();
         Scope scope=guard.requireCurrent();need(scope!=null);
         var preferences=context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,Context.MODE_PRIVATE);
         var secure=context.getSharedPreferences(GROUP,Context.MODE_PRIVATE);

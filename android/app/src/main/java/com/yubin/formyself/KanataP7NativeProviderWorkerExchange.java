@@ -21,7 +21,7 @@ final class KanataP7NativeProviderWorkerExchange {
             KanataP7NativeProviderRequestPlan.Binding binding,KanataP7NativeProviderCredentialSource credentials,
             BooleanSupplier live,KanataP7NativeProviderExchange.Transport transport,KanataP7NativeProviderExchange.Cancellation cancel,
             KanataP7NativeProviderExchange.Sink sink,long timeoutMs)throws Exception{
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host,companion);
+        KanataP7NativeReplyContextRehearsal.requireBusiness(host,companion,session);
         need(session!=null&&pending!=null&&credentials!=null&&live!=null&&live.getAsBoolean()&&credentials.current(binding));
         Proof proof=()->KanataP7NativeReplyContextRehearsal.verifyUiDispatch(host,companion,session,prepared,pending);
         need(proof.verify());
@@ -36,7 +36,7 @@ final class KanataP7NativeProviderWorkerExchange {
             KanataP7NativeProviderRequestPlan.Binding binding,KanataP7NativeProviderCredentialSource credentials,
             BooleanSupplier live,KanataP7NativeProviderExchange.Transport transport,KanataP7NativeProviderExchange.Cancellation cancel,
             KanataP7NativeProviderExchange.Sink sink,long timeoutMs)throws Exception{
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host,companion);
+        KanataP7NativeReplyContextRehearsal.requireBusiness(host,companion,session);
         need(session!=null&&pending!=null&&credentials!=null&&live!=null&&live.getAsBoolean()&&credentials.current(binding));
         Proof proof=()->KanataP7NativeReplyContextRehearsal.verifyGroupDispatch(host,companion,session,prepared,pending);
         need(proof.verify());

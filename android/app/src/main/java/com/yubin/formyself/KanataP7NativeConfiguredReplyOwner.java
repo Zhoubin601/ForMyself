@@ -22,7 +22,7 @@ final class KanataP7NativeConfiguredReplyOwner implements AutoCloseable {
     private final BooleanSupplier live;
     private KanataP7NativeProviderTerminal.Receipt terminal;
     private boolean closed;
-    record Result(int status,String contentType,String bodySha256,KanataP7NativeProviderTerminal.Receipt receipt){
+    record Result(int status,String contentType,String bodySha256,KanataP7NativeProviderTerminal.Receipt receipt,String body,String physicalError){
         @Override public String toString(){return "P7NativeConfiguredResult[redacted]";}
     }
     private static void need(boolean ok){if(!ok)throw new IllegalStateException("P7_CONFIGURED_PROVIDER_OWNER_REFUSED");}
@@ -36,14 +36,17 @@ final class KanataP7NativeConfiguredReplyOwner implements AutoCloseable {
     KanataP7NativeConfiguredReplyOwner(Context context,Context companion,
             KanataDurableTxControl.NativeReplySession session,String ticket,String lease,long revision,
             String scope,BooleanSupplier live)throws Exception{
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,companion);
+        KanataP7NativeReplyContextRehearsal.requireBusiness(context,companion,session);
         need(session!=null&&ticket!=null&&lease!=null&&live!=null&&live.getAsBoolean());
         this.ticket=ticket;this.live=live;
-        credentials=KanataP7NativeProviderCredentialSource.forOrdinaryRehearsal(context,companion,()->{
+        boolean product=session instanceof KanataDurableTxControl.ProductActiveConversationSession;
+        KanataP7NativeProviderCredentialSource.Guard credentialGuard=()->{
             need(!closed&&live.getAsBoolean());
+            if(session instanceof KanataDurableTxControl.ProductActiveConversationSession elected)
+                return elected.providerScope(lease,scope,revision);
             var root=KanataDurableTxControl.defaultControlRoot(context);
             var before=KanataDurableTxControl.probe(context,root,null,null);
-            need(active(before));
+            need(product?KanataDurableTxControl.isAppOwnedProductReady(context,before):active(before));
             String dataset=(String)session.backup((db,guard)->{
                 guard.check();need(db.isReadOnly());
                 try(var row=db.rawQuery("SELECT user_id FROM dataset_metadata WHERE singleton=1",new Object[0])){
@@ -51,13 +54,16 @@ final class KanataP7NativeConfiguredReplyOwner implements AutoCloseable {
                 }
             });
             var after=KanataDurableTxControl.probe(context,root,null,null);
-            need(!closed&&live.getAsBoolean()&&active(after)
+            need(!closed&&live.getAsBoolean()&&(product?KanataDurableTxControl.isAppOwnedProductReady(context,after):active(after))
                     &&before.installation.installationId.equals(after.installation.installationId)
                     &&before.headRecord.recordDigest.equals(after.headRecord.recordDigest)
                     &&before.headRecord.activeGenerationId.equals(after.headRecord.activeGenerationId));
             return new KanataP7NativeProviderCredentialSource.Scope(before.installation.installationId,
                     before.headRecord.activeGenerationId,dataset,lease,scope,revision);
-        });
+        };
+        credentials=product?KanataP7NativeProviderCredentialSource.forProductIntegration(context,companion,
+                (KanataDurableTxControl.ProductActiveConversationSession)session,credentialGuard):
+                KanataP7NativeProviderCredentialSource.forOrdinaryRehearsal(context,companion,credentialGuard);
         binding=credentials.readRuntime();gate=new KanataP7NativeProviderRequestPlan.Gate(binding);
     }
     Map<String,Object> runtime(String expectedTicket)throws Exception{
@@ -108,7 +114,8 @@ final class KanataP7NativeConfiguredReplyOwner implements AutoCloseable {
                         observed.reason(),physicalError,observed.usage(),observed.outputBytes());
                 need(live.getAsBoolean()&&credentials.current(binding));
                 terminal=observed;
-                return new Result(status[0],type[0],hex(java.security.MessageDigest.getInstance("SHA-256").digest(body)),terminal);
+                return new Result(status[0],type[0],hex(java.security.MessageDigest.getInstance("SHA-256").digest(body)),terminal,
+                        session instanceof KanataDurableTxControl.ProductActiveConversationSession?new String(body,java.nio.charset.StandardCharsets.UTF_8):"",physicalError);
             }finally{Arrays.fill(body,(byte)0);}
         }finally{Arrays.fill(collected,(byte)0);}
     }

@@ -2563,6 +2563,9 @@ public final class KanataDurableTxControl {
         if(!KanataP7NativeChatPlugin.productBuild(context)||state==null||state.installation==null
                 ||!context.getPackageName().equals(state.installation.packageName)||state.headRecord==null
                 ||!KanataP7ProductActivePolicy.ready(state.initialized,state.blocked,state.recoveryAction,state.reasonCode,state.headRecord.state))return null;
+        try{
+            if(KanataP7SettingsStorageRoute.hasUnfinishedEnrollment(context.getNoBackupFilesDir()))return null;
+        }catch(Exception refused){return null;}
         var head=state.headRecord;
         if(head.activeGenerationId==null||head.activeGenerationId.isEmpty())return null;
         var prev=head.previousGeneration;var target=head.targetGeneration;
@@ -2635,11 +2638,30 @@ public final class KanataDurableTxControl {
         private final java.util.function.BooleanSupplier foreground;
         private final Thread worker=Thread.currentThread();
         private boolean closed,inOperation;
+        private KanataP7NativePrivateReply.Plan privatePlan;
+        @FunctionalInterface private interface ProductWrite {
+            Object run(net.zetetic.database.sqlcipher.SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception;
+        }
+        boolean owns(Context host,Context assets){
+            return current()&&host!=null&&host.getApplicationContext()==context&&assets==context&&KanataP7NativeChatPlugin.productBuild(context);
+        }
         private ProductActiveConversationSession(Context c,File r,ProductReadyPin p,
                 KanataP7PersistedAuthProbe.VerifiedSlotObservation a,long se,long we,byte[] k,
                 java.util.function.BooleanSupplier fg){context=c;root=r;pin=p;auth=a;sqliteEpoch=se;writerEpoch=we;kek=k;foreground=fg;}
         private IOException refused(){return new IOException("P7_PRODUCT_ACTIVE_SESSION_REFUSED");}
         private boolean current(){return !closed&&Thread.currentThread()==worker&&foreground.getAsBoolean()&&auth.stillCurrentFor(context);}
+        KanataP7NativeProviderCredentialSource.Scope providerScope(String lease,String scope,long revision)throws Exception{
+            // The same immutable native Auth/active dataset pin was verified
+            // on session open and is rechecked in each SQL operation. During
+            // network streaming, recheck its durable authority without opening
+            // a fresh SQLCipher connection for every network chunk.
+            if(!current()||inOperation)throw refused();
+            try(var lock=acquireExistingControlLock(root)){
+                if(!pin.same(observeProductReadyLocked(context,root,lock,sqliteEpoch,writerEpoch,this::current)))throw refused();
+                return new KanataP7NativeProviderCredentialSource.Scope(pin.install.installationId,pin.registration.generationId,
+                        pin.registration.datasetIdentity,lease,scope,revision);
+            }
+        }
         static boolean supported(KanataP7NativeChatCommand.Request request){
             return request!=null&&(KanataP7NativeChatCommand.isPreparedSourceSend(request)||Set.of(
                     KanataP7NativeChatCommand.Kind.LIST_WORLDS,KanataP7NativeChatCommand.Kind.LIST_CONVERSATIONS,
@@ -2658,22 +2680,20 @@ public final class KanataDurableTxControl {
             }
         }
         @Override public Object backup(RotatedConversationSession.BackupRead exporter)throws Exception{
-            if(exporter==null)throw refused();return operate(exporter,null);
+            if(exporter==null)throw refused();return operate(exporter,null,()->true);
         }
         @Override public Object backupPinned(String expectedHead,String expectedDb,RotatedConversationSession.BackupRead exporter)throws Exception{
             return backup(pinBackup(pin.head.recordDigest,generationDbFile(root,pin.registration.generationId),expectedHead,expectedDb,exporter));
         }
         @Override public void executeScopedWriteRehearsal(Context assets,KanataP7NativeScopedWrite write)throws Exception{
-            // Only the existing product source-save operation is admitted in
-            // this phase; signed synthetic behaviors and unsupported reply/
-            // restore/rotation cannot be activated by a renderer.
-            if(assets!=context||!(write instanceof KanataP7NativePreparedSourceSave.Write))throw refused();
-            operate(null,write);
+            if(!owns(context,assets)||write==null||!scopedWriteAllowed(write,privatePlan)
+                    ||(!(write instanceof KanataP7NativePreparedSourceSave.Write)&&!(write instanceof KanataP7NativeTerminalReplyUsage.Write)))throw refused();
+            operate(null,(db,catalog,guard)->{write.record(context,db,catalog,guard);return Boolean.TRUE;},write.current());
         }
-        private Object operate(RotatedConversationSession.BackupRead read,KanataP7NativeScopedWrite write)throws Exception{
+        private Object operate(RotatedConversationSession.BackupRead read,ProductWrite write,java.util.function.BooleanSupplier valid)throws Exception{
             if(!current()||inOperation||(read==null)==(write==null))throw refused();
             inOperation=true;byte[] dek=null,raw=null;boolean writing=write!=null;
-            java.util.function.BooleanSupplier alive=()->current()&&(!writing||write.current().getAsBoolean());
+            java.util.function.BooleanSupplier alive=()->current()&&valid.getAsBoolean();
             try(var lock=acquireExistingControlLock(root)){
                 if(!pin.same(observeProductReadyLocked(context,root,lock,sqliteEpoch,writerEpoch,alive)))throw refused();
                 File file=generationDbFile(root,pin.registration.generationId),env=generationEnvelopeFile(root,pin.registration.generationId);
@@ -2699,7 +2719,7 @@ public final class KanataDurableTxControl {
                     if(!writing){result=read.export(db,guard);guard.check();}
                     else{
                         db.beginTransaction();
-                        try{guard.check();write.record(context,db,productCatalog(),guard);guard.check();db.setTransactionSuccessful();result=Boolean.TRUE;}
+                        try{guard.check();result=write.run(db,productCatalog(),guard);guard.check();db.setTransactionSuccessful();}
                         finally{db.endTransaction();}
                     }
                 }
@@ -2708,14 +2728,34 @@ public final class KanataDurableTxControl {
             }catch(Exception|LinkageError failure){close();throw failure;}
             finally{inOperation=false;if(dek!=null)Arrays.fill(dek,(byte)0);if(raw!=null)Arrays.fill(raw,(byte)0);}
         }
-        @Override public KanataP7NativePrivateReply.Plan preparePrivateReply(String w,String c,String s,KanataP7NativeDeferredReply.Claim claim)throws Exception{throw refused();}
+        @Override public KanataP7NativePrivateReply.Plan preparePrivateReply(String w,String c,String source,KanataP7NativeDeferredReply.Claim claim)throws Exception{
+            if(!current()||privatePlan!=null||claim!=null)throw refused();
+            privatePlan=(KanataP7NativePrivateReply.Plan)backup((db,guard)->KanataP7NativePrivateReply.prepare(
+                    KanataP7NativeTurnSqlTransaction.observe(db,productCatalog()),guard,w,c,source,null));
+            return privatePlan;
+        }
         @Override public KanataP7NativePrivateReply.Receipt commitPrivateReply(KanataP7NativePrivateReply.Plan plan)throws Exception{throw refused();}
-        @Override public Object commitFullReplyRehearsal(KanataP7NativePrivateReply.Plan plan,RotatedConversationSession.FullReplyWrite write)throws Exception{throw refused();}
-        @Override public Object writeFullReplyUsageRehearsal(KanataP7NativePrivateReply.Plan plan,RotatedConversationSession.FullReplyWrite write)throws Exception{throw refused();}
-        @Override public Object executeGroupRoleRehearsal(Context assets,KanataP7NativeReplyContextRehearsal.GroupRoleWrite write)throws Exception{throw refused();}
+        private Object applyReply(KanataP7NativePrivateReply.Plan plan,RotatedConversationSession.FullReplyWrite write,boolean commit)throws Exception{
+            if(!current()||plan==null||privatePlan!=plan||write==null)throw refused();
+            if(commit)privatePlan=null;
+            return operate(null,(db,catalog,guard)->{
+                var actual=KanataP7NativePrivateReply.prepare(KanataP7NativeTurnSqlTransaction.bind(db,catalog),guard,
+                        plan.world(),plan.conversation(),plan.source(),null);
+                if(!plan.equals(actual))throw refused();
+                return write.commit(db,guard,plan);
+            },()->true);
+        }
+        @Override public Object commitFullReplyRehearsal(KanataP7NativePrivateReply.Plan plan,RotatedConversationSession.FullReplyWrite write)throws Exception{return applyReply(plan,write,true);}
+        @Override public Object writeFullReplyUsageRehearsal(KanataP7NativePrivateReply.Plan plan,RotatedConversationSession.FullReplyWrite write)throws Exception{return applyReply(plan,write,false);}
+        @Override public Object executeGroupRoleRehearsal(Context assets,KanataP7NativeReplyContextRehearsal.GroupRoleWrite write)throws Exception{
+            if(!owns(context,assets)||privatePlan!=null||write==null)throw refused();
+            return operate(null,(db,catalog,guard)->write.attempt()!=null?
+                    KanataP7NativeReplyContextRehearsal.recordGroupRoleUsagePinned(context,assets,db,catalog,guard,write):
+                    KanataP7NativeReplyContextRehearsal.commitGroupRolePinned(context,assets,db,catalog,guard,write),()->true);
+        }
         @Override public void close(){
             if(Thread.currentThread()!=worker)throw new IllegalStateException("P7_PRODUCT_SESSION_WRONG_WORKER");
-            if(!closed){closed=true;Arrays.fill(kek,(byte)0);}
+            if(!closed){closed=true;privatePlan=null;Arrays.fill(kek,(byte)0);}
         }
     }
 

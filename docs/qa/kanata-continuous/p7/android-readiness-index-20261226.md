@@ -59,3 +59,6 @@
 
 ### 应用自身正式 M6 READY Auth/活动库（12-26）
 [实际 product-integration 构建、native Auth/活动库 pin 与源写候选](android-app-owned-ready-authority-20261226.md)：区别测试 companion 的正式 M6 已完成状态，普通 app 自己的原生密码与 writer/HEAD fence；显式内部 debug 实编 native165/165。无旧库 fallback、无公开发行、无真实 Android 数据验收。产品回复/恢复改密和首次建库迁移仍需打通。
+
+### App-owned 实际配置模型回复接入（12-26）
+[正式 READY native session 接入现有真实 provider/单聊群聊代码](android-app-owned-configured-reply-20261226.md)：Node83/83、Vue87/87，普通内部 product、签名回归、公开未签名 release 三路实编且原生165/165；实际模型未调用、无 Android runtime 新证据。下一步正式首次建库、迁移、模型设置与恢复改密。

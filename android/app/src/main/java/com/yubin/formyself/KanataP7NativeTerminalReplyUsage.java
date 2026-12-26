@@ -22,7 +22,7 @@ final class KanataP7NativeTerminalReplyUsage {
         KanataP7NativePrivateReply.Plan plan(){return plan;}
         @Override public java.util.function.BooleanSupplier current(){return current;}
         @Override public void record(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception{
-            if(!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||context==null||!"com.yubin.formyself".equals(context.getPackageName())
+            if((!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&!KanataP7NativeChatPlugin.productBuild(context))||context==null||!"com.yubin.formyself".equals(context.getPackageName())
                     ||!current.getAsBoolean()||db.isReadOnly()||!db.inTransaction())throw refused();
             guard.check();KanataP7NativeProviderAttempt.record(db,catalog,guard,plan,before,after);guard.check();
         }

@@ -47,6 +47,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
     private String replyDispatchChecked,replyDispatchedAttempt;
     private int providerAttempts;
     private KanataP7SignedProviderUiFixture providerUiFixture;
+    private KanataP7NativeConfiguredReplyOwner productProvider;
     // Separate worker-only ticket for a role reminder; no conversation
     // message, raw life record or memory is persisted by this ceremony.
     private KanataP7NativeRoleReminder.Plan reminderPlan;
@@ -214,6 +215,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                         throw new IllegalStateException("P7_ROLE_REMINDER_PENDING");
                     if(groupSelected!=null&&!KanataP7NativeChatCommand.isGroupReply(request)
                             &&!KanataP7NativeChatCommand.isProviderUiFixture(request)
+                            &&!(productMode&&KanataP7NativeChatCommand.isConfiguredProductProvider(request))
                             &&request.kind()!=KanataP7NativeChatCommand.Kind.READ_CONVERSATION
                             &&request.kind()!=KanataP7NativeChatCommand.Kind.FINISH_DEFERRED_GROUP_FAILURE)
                         throw new IllegalStateException("P7_GROUP_REPLY_PENDING");
@@ -225,13 +227,21 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                     if(KanataP7NativeChatCommand.isDirectoryMutation(request)&&(replyPlan!=null||fullReply!=null))
                         throw new IllegalStateException("P7_DIRECTORY_REPLY_PENDING");
                     if(productMode){
-                        if(productSession==null||!KanataDurableTxControl.ProductActiveConversationSession.supported(request))
-                            throw new IllegalStateException("P7_PRODUCT_NATIVE_COMMAND_UNAVAILABLE");
-                        if(KanataP7NativeChatCommand.isPreparedSourceSend(request))value=executePreparedSourceSend(request);
-                        else {
-                            @SuppressWarnings("unchecked")
-                            Map<String,Object> response=(Map<String,Object>)productSession.readCommand(request);
-                            value=response;
+                        if(productSession==null||!productSession.owns(context,testAssets))throw new IllegalStateException("P7_PRODUCT_NATIVE_COMMAND_UNAVAILABLE");
+                        if(KanataP7NativeChatCommand.isConfiguredProductProvider(request))value=executeProductProvider(request,nativeReceipt);
+                        else if(java.util.Set.of(KanataP7NativeChatCommand.Kind.PREPARE_FULL_REPLY,KanataP7NativeChatCommand.Kind.RECORD_FULL_REPLY_ATTEMPT,
+                                KanataP7NativeChatCommand.Kind.VERIFY_FULL_REPLY_DISPATCH,KanataP7NativeChatCommand.Kind.COMMIT_FULL_REPLY).contains(request.kind()))
+                            value=executeFullReply(request);
+                        else if(KanataP7NativeChatCommand.isGroupReply(request))value=executeGroupReply(request);
+                        else{
+                            if(!KanataDurableTxControl.ProductActiveConversationSession.supported(request))
+                                throw new IllegalStateException("P7_PRODUCT_NATIVE_COMMAND_UNAVAILABLE");
+                            if(KanataP7NativeChatCommand.isPreparedSourceSend(request))value=executePreparedSourceSend(request);
+                            else {
+                                @SuppressWarnings("unchecked")
+                                Map<String,Object> response=(Map<String,Object>)productSession.readCommand(request);
+                                value=response;
+                            }
                         }
                     }else if(KanataP7NativeChatCommand.isPreparedSourceSend(request)){
                         value=executePreparedSourceSend(request);
@@ -1156,8 +1166,48 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
         return Map.of("state","OK","data",Map.of("worldId",request.worldId(),"conversationId",request.conversationId(),"exchange",result));
     }
 
+    // Only an authenticated actual app worker can select the configured HTTPS
+    // transport. No renderer key, endpoint override, fixture substitute or
+    // implicit network call is admitted. The user send owns this one attempt.
+    private Map<String,Object> executeProductProvider(KanataP7NativeChatCommand.Request request,Map<String,Object> nativeReceipt)throws Exception{
+        if(!productMode||productSession==null||!productSession.owns(context,testAssets)||!exactlyOneReplySession()
+                ||nativeReceipt==null||!workerCurrent()||replyTicket==null||!replyTicket.equals(request.text())
+                ||android.os.SystemClock.elapsedRealtime()>=replyDeadline||(fullReply==null)==(groupPrepared==null))
+            throw new IllegalStateException("P7_CONFIGURED_PRODUCT_PROVIDER_REFUSED");
+        final boolean group=groupPrepared!=null;
+        if(group?(groupSelected==null||groupSelected.deferredClaim()!=null||!groupSelected.world().equals(request.worldId())
+                ||!groupSelected.conversation().equals(request.conversationId())):(fullReply.plan().deferredClaim()!=null
+                ||!fullReply.plan().world().equals(request.worldId())||!fullReply.plan().conversation().equals(request.conversationId())))
+            throw new IllegalStateException("P7_CONFIGURED_PRODUCT_PROVIDER_REFUSED");
+        final long deadline=replyDeadline;final String ticket=replyTicket;
+        if(request.kind()==KanataP7NativeChatCommand.Kind.READ_CONFIGURED_NATIVE_REPLY_RUNTIME){
+            if(productProvider==null){
+                if(pendingProvider!=null||lastProvider!=null||providerAttempts!=0)throw new IllegalStateException("P7_CONFIGURED_PRODUCT_PROVIDER_REFUSED");
+                String scope=group?KanataP7NativeProviderRequestSource.groupScope(groupPrepared):KanataP7NativeProviderRequestSource.privateScope(fullReply);
+                productProvider=new KanataP7NativeConfiguredReplyOwner(context,testAssets,productSession,ticket,
+                        (String)nativeReceipt.get("lease"),(Long)nativeReceipt.get("revision"),scope,
+                        ()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline&&ticket.equals(replyTicket));
+            }
+            var runtime=productProvider.runtime(ticket);
+            String host=java.net.URI.create((String)runtime.get("endpoint")).getHost();
+            if(host==null||host.endsWith(".invalid")||"p7-offline-rehearsal".equals(runtime.get("model")))
+                throw new IllegalStateException("P7_CONFIGURED_PRODUCT_PROVIDER_REFUSED");
+            return Map.of("state","OK","data",Map.of("worldId",request.worldId(),"conversationId",request.conversationId(),"runtime",runtime));
+        }
+        if(productProvider==null||pendingProvider==null||!pendingProvider.id().equals(request.cursor())
+                ||!request.cursor().equals(replyDispatchedAttempt))throw new IllegalStateException("P7_CONFIGURED_PRODUCT_PROVIDER_REFUSED");
+        long remaining=Math.min(120_000L,deadline-android.os.SystemClock.elapsedRealtime());
+        if(remaining<=0)throw new IllegalStateException("P7_CONFIGURED_PRODUCT_PROVIDER_REFUSED");
+        var actual=productProvider.dispatch(context,testAssets,productSession,ticket,request.payload(),request.cursor(),
+                fullReply,groupPrepared,pendingProvider,lastProvider,new KanataP7NativeOkHttpTransport(),remaining);
+        return Map.of("state","OK","data",Map.of("worldId",request.worldId(),"conversationId",request.conversationId(),
+                "exchange",Map.of("attemptId",request.cursor(),"status",actual.status(),"contentType",actual.contentType(),
+                        "body",actual.body(),"errorCode",actual.physicalError())));
+    }
+
     private void clearProviderUiFixture(){
         if(providerUiFixture!=null){providerUiFixture.close();providerUiFixture=null;}
+        if(productProvider!=null){productProvider.close();productProvider=null;}
     }
 
     private Map<String,Object> executeFullReply(KanataP7NativeChatCommand.Request request)throws Exception{
@@ -1190,7 +1240,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                 KanataP7NativeReplyContextRehearsal.recordUiUsage(context,testAssets,replySession,fullReply,null,attempt);
                 pendingProvider=attempt;replyDispatchChecked=null;replyDispatchedAttempt=null;providerAttempts++;
             }else{
-                if(!terminalReplyReceiptAllowed(attempt)||providerUiFixture!=null&&!providerUiFixture.permitsTerminal(attempt))throw new IllegalStateException("P7_PROVIDER_ATTEMPT_REFUSED");
+                if(!terminalReplyReceiptAllowed(attempt)||providerUiFixture!=null&&!providerUiFixture.permitsTerminal(attempt)||productMode&&(productProvider==null||!productProvider.permitsTerminal(attempt)))throw new IllegalStateException("P7_PROVIDER_ATTEMPT_REFUSED");
                 final long deadline=replyDeadline;
                 replySession.executeScopedWriteRehearsal(testAssets,new KanataP7NativeTerminalReplyUsage.Write(fullReply.plan(),pendingProvider,attempt,
                     ()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline));
@@ -1202,7 +1252,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
         }
         if(request.kind()!=KanataP7NativeChatCommand.Kind.COMMIT_FULL_REPLY||pendingProvider!=null||lastProvider==null
                 ||!"succeeded".equals(lastProvider.status()))throw new IllegalStateException("P7_FULL_REPLY_REFUSED");
-        if(providerUiFixture!=null&&!providerUiFixture.permitsCommit(request.payload()))throw new IllegalStateException("P7_SIGNED_PROVIDER_UI_REFUSED");
+        if(providerUiFixture!=null&&!providerUiFixture.permitsCommit(request.payload())||productMode&&(productProvider==null||!productProvider.permitsCommit(request.payload())))throw new IllegalStateException("P7_SIGNED_PROVIDER_UI_REFUSED");
         clearProviderUiFixture();
         var prepared=fullReply;
         fullReply=null;replyTicket=null;replyDeadline=0;lastProvider=null;replyDispatchChecked=null;replyDispatchedAttempt=null;providerAttempts=0;
@@ -1252,7 +1302,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                 recordGroupRoleUsage(new KanataP7NativeReplyContextRehearsal.GroupRoleWrite(groupPrepared,null,null,attempt));
                 pendingProvider=attempt;replyDispatchChecked=null;replyDispatchedAttempt=null;providerAttempts++;
             }else{
-                if(!terminalReplyReceiptAllowed(attempt)||providerUiFixture!=null&&!providerUiFixture.permitsTerminal(attempt))throw new IllegalStateException("P7_GROUP_USAGE_REFUSED");
+                if(!terminalReplyReceiptAllowed(attempt)||providerUiFixture!=null&&!providerUiFixture.permitsTerminal(attempt)||productMode&&(productProvider==null||!productProvider.permitsTerminal(attempt)))throw new IllegalStateException("P7_GROUP_USAGE_REFUSED");
                 recordGroupRoleUsage(new KanataP7NativeReplyContextRehearsal.GroupRoleWrite(groupPrepared,null,pendingProvider,attempt));
                 pendingProvider=null;lastProvider=attempt;
             }
@@ -1262,7 +1312,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
         }
         if(request.kind()!=KanataP7NativeChatCommand.Kind.COMMIT_GROUP_REPLY||pendingProvider!=null||lastProvider==null||!"succeeded".equals(lastProvider.status()))
             throw new IllegalStateException("P7_GROUP_REPLY_REFUSED");
-        if(providerUiFixture!=null&&!providerUiFixture.permitsCommit(request.payload()))throw new IllegalStateException("P7_SIGNED_PROVIDER_UI_REFUSED");
+        if(providerUiFixture!=null&&!providerUiFixture.permitsCommit(request.payload())||productMode&&(productProvider==null||!productProvider.permitsCommit(request.payload())))throw new IllegalStateException("P7_SIGNED_PROVIDER_UI_REFUSED");
         clearProviderUiFixture();
         var prepared=groupPrepared;groupPrepared=null;replyTicket=null;replyDeadline=0;lastProvider=null;replyDispatchChecked=null;replyDispatchedAttempt=null;providerAttempts=0;
         var write=new KanataP7NativeReplyContextRehearsal.GroupRoleWrite(prepared,request.payload());
