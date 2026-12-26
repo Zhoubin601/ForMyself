@@ -9,6 +9,7 @@ import {createKanataP7NativeSocialConsumer} from '../../application/kanataP7Nati
 import {runKanataP7NativePostReplyOrganizers} from '../../application/kanataP7NativePostReplyOrganizers.js'
 import { observeKanataP7NativeChatActivity } from '../../application/kanataP7NativeChatHost.js'
 import { createDetailedCompletion } from '../../platform/ai/completion.js'
+import {createSignedNativeReplyFixtureCompletion} from '../../platform/ai/signedNativeReplyFixtureCompletion.js'
 import { runKanataP7NativeFullReply, runKanataP7NativeGroupReply, runKanataP7NativeDeferredReply, runKanataP7NativeDeferredGroupReply } from '../../application/kanataP7NativeFullReply.js'
 import { runKanataP7NativeRoleReminder } from '../../application/kanataP7NativeRoleReminder.js'
 import { runKanataP7NativeWeightInsight, runKanataP7NativeAdditionalLifeInsight, runKanataP7NativeRecurringLifeInsight, runKanataP7NativeAggregateLifeInsight } from '../../application/kanataP7NativeWeightInsight.js'
@@ -1975,7 +1976,7 @@ async function generateAggregateLifeInsight(){
   })
 }
 
-async function fullReply(group=false) {
+async function fullReply(group=false,nativeFixture=false) {
   if(group?!canGroupReply.value:!canSyntheticReply.value)return
   const worldId=world.value,conversationId=conversation.value,sourceId=latestUserSource.value
   await perform(async current=>{
@@ -1983,8 +1984,9 @@ async function fullReply(group=false) {
     providerAbort=controller
     try {
       const outcome=await (group?runKanataP7NativeGroupReply:runKanataP7NativeFullReply)({
-        execute:nativeSession.execute,complete:offlineCompletion,scope:{worldId,conversationId,sourceId},
-        signal:controller.signal,current,
+        execute:nativeSession.execute,complete:offlineCompletion,
+        ...(nativeFixture?{completeForPrepared:prepared=>createSignedNativeReplyFixtureCompletion({execute:nativeSession.execute,worldId,conversationId,ticket:prepared.ticket,current})}:{}),
+        scope:{worldId,conversationId,sourceId},signal:controller.signal,current,
         beforeCommit:()=>{
           uncertain.value=true
           uncertainScope={worldId,conversationId}
@@ -2005,7 +2007,7 @@ async function fullReply(group=false) {
       uncertainScope=null
       uncertainMessageId=null
       reviewed.value=false
-      status.value=group?'群聊离线模型回复及用量已保存并读回。':'完整上下文离线模型回复及用量已保存并读回。'
+      status.value=nativeFixture?'原生传输离线回复及用量已保存并读回。':group?'群聊离线模型回复及用量已保存并读回。':'完整上下文离线模型回复及用量已保存并读回。'
       await postReplyOrganizers(current,{worldId,conversationId,sourceId})
     }finally{
       if(providerAbort===controller)providerAbort=undefined
@@ -2474,6 +2476,8 @@ onBeforeUnmount(() => {
         <button v-if="conversationKind==='private'" data-test="p7-native-synthetic-reply" :disabled="!canSyntheticReply" @click="syntheticReply">单角色合成回复（验收）</button>
         <button v-if="conversationKind==='private'" data-test="p7-native-full-reply" :disabled="!canSyntheticReply" @click="fullReply(false)">完整上下文离线回复（验收）</button>
         <button v-if="conversationKind==='group' && ready" data-test="p7-native-group-full-reply" :disabled="!canGroupReply" @click="fullReply(true)">群聊完整上下文离线回复（验收）</button>
+        <button v-if="conversationKind==='private' && freshLimited" data-test="p7-native-provider-fixture" :disabled="!canSyntheticReply" @click="fullReply(false,true)">原生传输离线专项（验收）</button>
+        <button v-if="conversationKind==='group' && freshLimited" data-test="p7-native-group-provider-fixture" :disabled="!canGroupReply" @click="fullReply(true,true)">群聊原生传输离线专项（验收）</button>
         <button v-if="uncertain" :disabled="busy" @click="chooseConversation(conversation)">核对记录</button>
         <button v-if="uncertain && reviewed && uncertainScope?.worldId === world && uncertainScope?.conversationId === conversation"
           :disabled="busy" @click="acknowledgeReview">确认已核对，不重发上一条</button>

@@ -3,7 +3,7 @@ import { splitKanataBubbles } from '../features/chat/domain/kanataConversation.j
 // Shared application-level provider orchestration. It cannot authorize native
 // access: callers must supply an already authenticated, lifecycle-fenced session.
 // Deliberately no default provider, endpoint, key, legacy storage or retry path.
-/** @param {{execute: (module: string, command: unknown) => Promise<any>, complete: (options: import('../platform/ai/completionTypes').CompletionOptions) => Promise<{content:string,attemptId:string}>, scope: {worldId:string,conversationId:string,sourceId:string}, signal: AbortSignal, current: ()=>boolean, beforeCommit: ()=>void, onReceipt: (id:string)=>void}} options */
+/** @param {{execute: (module: string, command: unknown) => Promise<any>, complete: (options: import('../platform/ai/completionTypes').CompletionOptions) => Promise<{content:string,attemptId:string}>, completeForPrepared?: (prepared: any) => (options: import('../platform/ai/completionTypes').CompletionOptions) => Promise<{content:string,attemptId:string}>, scope: {worldId:string,conversationId:string,sourceId:string}, signal: AbortSignal, current: ()=>boolean, beforeCommit: ()=>void, onReceipt: (id:string)=>void}} options */
 export async function runKanataP7NativeFullReply(options) {
   const {page,verified}=await runOne(options,false)
   return {page,verified}
@@ -58,7 +58,7 @@ async function runGroup(options,deferred=false,immediate=false){
   throw Error('P7_NATIVE_GROUP_ORDER')
 }
 
-async function runOne({ execute, complete, scope, signal, current, beforeCommit, onReceipt }, group, checkPrepared=()=>{}, deferred=false,immediate=false,first=true) {
+async function runOne({ execute, complete, completeForPrepared, scope, signal, current, beforeCommit, onReceipt }, group, checkPrepared=()=>{}, deferred=false,immediate=false,first=true) {
   const { worldId, conversationId, sourceId } = scope
   const bound = { worldId, conversationId }
   const check = () => {
@@ -80,7 +80,8 @@ async function runOne({ execute, complete, scope, signal, current, beforeCommit,
   const seen = new Set()
   let commitDispatched=false
   try{
-  const result = await complete({ messages: prepared.messages, signal, stream: true,
+  const completion=completeForPrepared?completeForPrepared(prepared):complete
+  const result = await completion({ messages: prepared.messages, signal, stream: true,
     beforeTransport:async()=>{
       check()
       if(refused||recording||!pending||succeeded||dispatchChecked!==null)throw Object.assign(Error('P7_PROVIDER_USAGE_REFUSED'),{code:'P7_PROVIDER_USAGE_REFUSED'})

@@ -999,3 +999,31 @@ test('native L3 candidate review strictly retains opaque ticket and never accept
   assert.equal((await adapter.execute('chat',{type:'inspectMemoryCandidateOutcome',...scope,memoryId})).confirmed,true)
   assert.equal(calls.length,4)
 })
+
+test('signed reply provider fixture accepts only opaque runtime and exact bounded exchange',async()=>{
+  const ticket='00000000-0000-4000-8000-000000000001'
+  const attemptId='attempt-00000000-0000-4000-8000-000000000002'
+  const scope={worldId:'w',conversationId:'c',ticket}
+  const runtime={sessionId:'fixture-1',scopeId:'scope',authEpoch:1,configurationRevision:1,credentialRef:'ref',
+    credentialStatus:'saved',endpoint:'https://p7-provider.invalid/v1/chat/completions',model:'p7-offline-rehearsal'}
+  for(const variant of ['ok','raw-key','different-attempt','oversize']){
+    let calls=0
+    const adapter=createKanataP7NativeChatSession({adopt:async()=>live(),execute:async({command})=>{
+      calls++
+      if(command.type==='readNativeReplyProviderRuntime')return ok({worldId:'w',conversationId:'c',runtime:variant==='raw-key'?{...runtime,apiKey:'synthetic'}:runtime})
+      assert.deepEqual(Object.keys(command).sort(),['attemptId','bindingJson','conversationId','ticket','type','worldId'])
+      return ok({worldId:'w',conversationId:'c',exchange:{attemptId:variant==='different-attempt'?'wrong':attemptId,
+        body:variant==='oversize'?'X'.repeat(4097):'{}',contentType:'application/json'}})
+    }})
+    adapter.resume();assert.equal(await adapter.adopt('chat'),true)
+    const read={type:'readNativeReplyProviderRuntime',...scope}
+    const dispatch={type:'dispatchNativeReplyProviderFixture',...scope,attemptId,bindingJson:'{}'}
+    await assert.rejects(adapter.execute('chat',{...dispatch,url:'https://p7-provider.invalid'}),/UNAVAILABLE/)
+    assert.equal(calls,0)
+    if(variant==='raw-key'){await assert.rejects(adapter.execute('chat',read),/UNAVAILABLE/);continue}
+    assert.deepEqual((await adapter.execute('chat',read)).runtime,runtime)
+    if(variant==='ok')assert.equal((await adapter.execute('chat',dispatch)).exchange.attemptId,attemptId)
+    else await assert.rejects(adapter.execute('chat',dispatch),/UNAVAILABLE/)
+    assert.equal(calls,2)
+  }
+})

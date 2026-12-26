@@ -873,3 +873,10 @@ runActualOrganizer 只接受 kind 与明确经过认证的 scope ID，世界/会
 Host-only `scripts/verify-kanata-native-provider-loopback.sh` 使用官方 Maven 固定 SHA256 校验的客户端依赖、临时本地 TLS 证书，仅访问 127.0.0.1，验证 Cookie/Referer 不携带、正常 SSE、302 拒绝、503 Retry-After 不自动重发、响应上限、取消。正常与拒绝均核对实际服务器请求次数，初始超限样本的测试断言已纠正为 TLS 分片最后一块整体拒绝而非假定正好交付 2 MiB，实际 2 MiB 上限不变。仓库 Java JUnit 测试保留纯 mock transport 与真实 native 许可/擦除/取消断言。Quality Kanata Android 套件增加该独立 host-only 回归。
 
 签名 ordinary provider credential lane 在只读安全槽核验后再添加真实合成私聊：当前原生 SQLite worker 真实发送/准备、持久 pending、实际 prompt/许可复核、绑定旧安全槽、调用 native WorkerExchange（实际 transport port 注入离线合成模型）、真实 terminal usage 和 SQLite 回复提交；另一个独立 PID 精确同库/HEAD、原始消息及回复和用量读回，恢复仅测试临时 provider prefs/alias。该 lane 未声明外部模型或正式发行接通；实际 Android 执行和生产 native Auth/bridge 仍需证据。此云端可安装官方 SDK 并真实编译验证，KVM 不可用，Android 模拟器/ARM 真机证据独立。
+
+### P7 签名隔离原生传输 UI 候选（非发行授权）
+
+- 私聊/群聊原生传输专项为独立显式按钮，仅签名演练的新库前台原生会话可用。原有 JS 离线演练仍为独立路径，原生专项不允许失败后回退到该路径。实际生产 Auth、后台、旧库迁移/恢复路由和真实提供商未开放。
+- Native worker 捕获 main-thread 原生认证回执，自有 SQLite 读租约、durable HEAD、installation、generation、dataset、world/conversation/source/speaker 的精确指纹及保留 ticket。readNativeReplyProviderRuntime 只返回 opaque binding。dispatchNativeReplyProviderFixture 仅接受同一 ticket、attemptId 和精确 binding；渲染器不能决定物理 URL、API key、headers、prompt 或动态 SQL。已有 AndroidKeyStore 安全槽只验证/借用，配置固定为不可联网的 .invalid 演练端点和合成凭据。
+- Native retained proof + pending ledger + one-use Gate + zeroized slot borrower 必须经过明确的回执顺序；确定性本地端口返回有界协议响应，无真实模型调用。只有 native 确认传输证据与一致的用量/内容时才允许最终写入；关闭会话时撤销 Gate。保留不确定结果不重播。
+- Node 专项覆盖参数、绑定修订、撤权、伪造 attempt、凭据/超长响应拒绝。新增 signed private UI 流程在 preset-seed 后独立进程完成来源保存、原生回复、真实 SQLite 用量、冷启动精确读回及数据库/HEAD 比对；这是待运行测试，不是执行通过证明。群聊专项尚缺实际签名 UI 运行证据。

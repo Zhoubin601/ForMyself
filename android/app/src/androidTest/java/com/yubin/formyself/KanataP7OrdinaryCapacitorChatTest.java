@@ -6236,6 +6236,114 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         instr.sendStatus(0,status);
     }
 
+    private static String signedProviderUiFrame(javax.crypto.SecretKey key,byte[] value)throws Exception{
+        var cipher=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,key);
+        byte[] iv=cipher.getIV(),encrypted=cipher.doFinal(value),frame=java.util.Arrays.copyOf(iv,iv.length+encrypted.length);
+        assertEquals(12,iv.length);System.arraycopy(encrypted,0,frame,iv.length,encrypted.length);
+        return android.util.Base64.encodeToString(frame,android.util.Base64.DEFAULT);
+    }
+
+    private static AutoCloseable signedProviderUiCredential(android.content.Context context)throws Exception{
+        final String alias="com.yubin.formyself.ai-api-key.v1",configName="my_ai_provider_settings_v1";
+        var secure=context.getSharedPreferences("NativeBiometricSharedPreferences",android.content.Context.MODE_PRIVATE);
+        var settings=context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,android.content.Context.MODE_PRIVATE);
+        var keys=java.security.KeyStore.getInstance("AndroidKeyStore");keys.load(null);
+        assertFalse(keys.containsAlias(alias));assertFalse(secure.contains(alias+"-username"));assertFalse(secure.contains(alias+"-password"));
+        String original=settings.getString(configName,null);boolean existed=settings.contains(configName);
+        AutoCloseable cleanup=()->{
+            assertTrue(secure.edit().remove(alias+"-username").remove(alias+"-password").commit());
+            if(keys.containsAlias(alias))keys.deleteEntry(alias);
+            var edit=settings.edit();if(existed)edit.putString(configName,original);else edit.remove(configName);
+            assertTrue(edit.commit());
+        };
+        try{
+            var generator=javax.crypto.KeyGenerator.getInstance(android.security.keystore.KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore");
+            generator.init(new android.security.keystore.KeyGenParameterSpec.Builder(alias,
+                android.security.keystore.KeyProperties.PURPOSE_ENCRYPT|android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE).build());
+            var key=generator.generateKey();
+            assertTrue(secure.edit().putString(alias+"-username",signedProviderUiFrame(key,"formyself".getBytes(StandardCharsets.US_ASCII)))
+                .putString(alias+"-password",signedProviderUiFrame(key,"synthetic-provider-ui-only".getBytes(StandardCharsets.US_ASCII))).commit());
+            long revision=(original==null?0:KanataP7ProviderSettingsBinding.revision(new JSONObject(original)))+1;
+            var config=new JSONObject().put("url","https://p7-provider.invalid/v1/").put("model","p7-offline-rehearsal")
+                .put("revision",revision).put("credentialRef",KanataP7ProviderSettingsBinding.credentialReference(context)).toString();
+            assertTrue(settings.edit().putString(configName,KanataP7ProviderSettingsBinding.checkWrite(context,configName,config)).commit());
+            return cleanup;
+        }catch(Exception|AssertionError failed){cleanup.close();throw failed;}
+    }
+
+    @Test public void ordinarySignedNativeProviderUiAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        var context=instr.getTargetContext();KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,instr.getContext());
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        final boolean cold="true".equals(args.getString("p7NativeProviderUiCold"));
+        final String world=args.getString("p7PresetSeedWorld"),conversation=args.getString("p7ProviderConversation");
+        final String password="Synthetic-P7-ordinary-stage-4681",sourceText="原生传输 UI 专项合成输入",replyText=KanataP7SignedProviderUiFixture.REPLY;
+        var root=KanataDurableTxControl.defaultControlRoot(context);var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        var dbFile=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String oldHash=KanataDurableTxControl.sha256FileHex(dbFile);assertEquals(args.getString("p7NativeProviderUiBeforeDb"),oldHash);
+        String sourceId,replyId,coldReply=null;
+        if(cold){
+            KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+            KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+            KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+            char[] pwd=password.toCharArray();
+            try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,instr.getContext(),pwd,se,we,()->true)){
+                coldReply=(String)session.backup((db,guard)->{
+                    guard.check();assertTrue(db.isReadOnly());String source,turn,reply;
+                    try(var row=db.rawQuery("SELECT id,turn_id FROM messages WHERE world_id=? AND conversation_id=? AND role='user' AND content=?",
+                            new Object[]{world,conversation,sourceText})){
+                        assertTrue(row.moveToFirst());source=row.getString(0);turn=row.getString(1);assertFalse(row.moveToNext());
+                        assertEquals(args.getString("p7NativeProviderUiSource"),source);
+                    }
+                    try(var row=db.rawQuery("SELECT id,turn_id,reply_to_revision FROM messages WHERE world_id=? AND conversation_id=? AND role='assistant' AND reply_to_message_id=? AND content=?",
+                            new Object[]{world,conversation,source,replyText})){
+                        assertTrue(row.moveToFirst());reply=row.getString(0);assertEquals(turn,row.getString(1));
+                        assertEquals(1,row.getInt(2));assertFalse(row.moveToNext());assertEquals(args.getString("p7NativeProviderUiReply"),reply);
+                    }
+                    try(var row=db.rawQuery("SELECT status,model,prompt_tokens,completion_tokens,instance_id,finished_at FROM usage_events WHERE world_id=? AND conversation_id=? AND turn_id=?",
+                            new Object[]{world,conversation,turn})){
+                        assertTrue(row.moveToFirst());assertEquals("succeeded",row.getString(0));assertEquals("p7-offline-rehearsal",row.getString(1));
+                        assertEquals(12,row.getInt(2));assertEquals(4,row.getInt(3));assertFalse(row.isNull(4));assertFalse(row.isNull(5));assertFalse(row.moveToNext());
+                    }
+                    guard.check();return reply;
+                });
+            }finally{java.util.Arrays.fill(pwd,'\0');}
+        }
+        try(var credential=cold?(AutoCloseable)()->{}:signedProviderUiCredential(context);
+            var ui=ActivityScenario.launch(MainActivity.class)){
+            waitDom(ui,control("p7-native-chat-rehearsal"));
+            clickControl(ui,"p7-native-chat-unlock");enterDialog(password);
+            choose(ui,"p7-native-world",world);choose(ui,"p7-native-conversation",conversation);
+            waitDom(ui,control("p7-native-draft")+"&&!"+control("p7-native-draft")+".disabled");
+            String sources=uiRowsWith(sourceText),responses=uiRowsWith(replyText);
+            if(!cold){
+                assertEquals("0",eval(ui,sources+".length"));assertEquals("0",eval(ui,responses+".length"));
+                eval(ui,"(function(){const el="+control("p7-native-draft")+";el.value="+JSONObject.quote(sourceText)
+                    +";el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                clickControl(ui,"p7-native-save");waitDom(ui,sources+".length===1");
+                clickControl(ui,"p7-native-provider-fixture");waitDom(ui,responses+".length===1");
+            }else waitDom(ui,sources+".length===1&&"+responses+".length===1");
+            sourceId=uiRowId(ui,sources+"[0]");replyId=uiRowId(ui,responses+"[0]");
+            assertEquals("1",eval(ui,sources+".length"));assertEquals("1",eval(ui,responses+".length"));
+            if(cold){assertEquals(args.getString("p7NativeProviderUiSource"),sourceId);assertEquals(coldReply,replyId);}
+            waitDom(ui,control("p7-native-provider-fixture")+".disabled");
+        }
+        var after=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
+        String hash=KanataDurableTxControl.sha256FileHex(dbFile);
+        if(cold)assertEquals(oldHash,hash);else assertNotEquals(oldHash,hash);
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var marker=new android.os.Bundle();marker.putString("ordinaryNativeProviderUiPid",String.valueOf(Process.myPid()));
+        marker.putString("ordinaryNativeProviderUiCold",String.valueOf(cold));marker.putString("ordinaryNativeProviderUiDb",hash);
+        marker.putString("ordinaryNativeProviderUiSource",sourceId);marker.putString("ordinaryNativeProviderUiReply",replyId);
+        if(cold)marker.putString("ordinaryNativeProviderUiUsageVerified","true");instr.sendStatus(0,marker);
+    }
+
     private static KanataP7NativeActualContactStage.Result actualContactStage(KanataDurableTxControl.OrdinaryActiveConversationSession worker,
         android.content.Context assets,JSONObject request,java.util.function.BooleanSupplier current)throws Exception{
         var write=new KanataP7NativeActualContactStage.Write(request,current);worker.executeScopedWriteRehearsal(assets,write);return write.result();

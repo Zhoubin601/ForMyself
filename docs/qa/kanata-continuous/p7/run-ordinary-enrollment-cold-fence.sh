@@ -1062,6 +1062,26 @@ for scenario in "${fresh_scenarios[@]}"; do
                 [[ "$provider_cold_pid" =~ ^[1-9][0-9]*$ && "$provider_cold_pid" != "$provider_credential_pid" ]]
                 grep -Fxq "INSTRUMENTATION_STATUS: ordinaryProviderCredentialDb=$provider_db" "$log"
                 grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryNativeProviderColdVerified=true' "$log"
+                ui_source=none;ui_reply=none;ui_db="$provider_db";ui_prior="$provider_cold_pid"
+                for ui_cold in false true; do
+                    adb shell am force-stop "$app.test"
+                    adb shell am force-stop "$app"
+                    log="$results/preset-native-provider-ui-$ui_cold.txt"
+                    klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinarySignedNativeProviderUiAndCold "$log" -e p7PriorFixturePid "$ui_prior" -e p7PresetSeedWorld "$seed_world" -e p7ProviderConversation "$provider_conversation" -e p7NativeProviderUiCold "$ui_cold" -e p7NativeProviderUiBeforeDb "$ui_db" -e p7NativeProviderUiSource "$ui_source" -e p7NativeProviderUiReply "$ui_reply"
+                    ui_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeProviderUiPid=\([0-9]*\)$/\1/p' "$log")"
+                    next_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeProviderUiDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                    next_source="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeProviderUiSource=\([0-9a-f-]*\)$/\1/p' "$log")"
+                    next_reply="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeProviderUiReply=\(message-batch-[0-9a-f-]*-0\)$/\1/p' "$log")"
+                    [[ "$ui_pid" =~ ^[1-9][0-9]*$ && "$ui_pid" != "$ui_prior" && "$next_db" =~ ^[0-9a-f]{64}$ && "$next_source" =~ ^[0-9a-f-]{36}$ && "$next_reply" =~ ^message-batch-[0-9a-f-]{36}-0$ ]]
+                    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryNativeProviderUiCold=$ui_cold" "$log"
+                    if [[ "$ui_cold" == true ]];then
+                        [[ "$ui_db" == "$next_db" && "$ui_source" == "$next_source" && "$ui_reply" == "$next_reply" ]]
+                        grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryNativeProviderUiUsageVerified=true' "$log"
+                    else
+                        [[ "$ui_db" != "$next_db" ]]
+                    fi
+                    ui_prior="$ui_pid";ui_db="$next_db";ui_source="$next_source";ui_reply="$next_reply"
+                done
                 exit 0
             fi
             continue

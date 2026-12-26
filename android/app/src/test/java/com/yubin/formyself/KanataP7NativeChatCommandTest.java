@@ -210,4 +210,20 @@ public final class KanataP7NativeChatCommandTest {
             assertThrows(IllegalArgumentException.class,()->KanataP7NativeChatCommand.parse(forged));
         }
     }
+
+    @Test public void signedNativeProviderUiCommandsCarryOnlyOpaqueBindingAndExactAttempt(){
+        String ticket="00000000-0000-4000-8000-000000000001",attempt="attempt-00000000-0000-4000-8000-000000000002";
+        var runtime=Map.of("type","readNativeReplyProviderRuntime","worldId","w","conversationId","c","ticket",ticket);
+        var read=KanataP7NativeChatCommand.parse(runtime);
+        assertTrue(KanataP7NativeChatCommand.isProviderUiFixture(read));assertEquals(ticket,read.text());
+        var dispatch=Map.of("type","dispatchNativeReplyProviderFixture","worldId","w","conversationId","c","ticket",ticket,"attemptId",attempt,"bindingJson","{}");
+        var parsed=KanataP7NativeChatCommand.parse(dispatch);
+        assertEquals(KanataP7NativeChatCommand.Kind.DISPATCH_NATIVE_REPLY_PROVIDER_FIXTURE,parsed.kind());
+        assertEquals(attempt,parsed.cursor());assertEquals("{}",parsed.payload());
+        for(String key:new String[]{"url","body","apiKey","headers","sessionId","model"}){
+            var forged=new java.util.HashMap<String,Object>(dispatch);forged.put(key,"synthetic");assertInvalid(forged);
+        }
+        var oversized=new java.util.HashMap<String,Object>(dispatch);oversized.put("bindingJson","x".repeat(1025));assertInvalid(oversized);
+        var invalid=new java.util.HashMap<String,Object>(dispatch);invalid.put("attemptId","not-a-receipt");assertInvalid(invalid);
+    }
 }
