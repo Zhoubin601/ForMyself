@@ -751,3 +751,7 @@ SQLite revocation-v4 在既有事件、效果及基线的版本证明之外，�
 - 原有 SQLite 自主执行器改为共享 `kanataSqliteSocialContext.js`，不另写角色上下文模型。固定实际任务、owner、世界、顺序、两角色和真实收件人；共享事件、记忆、历史须对全部收件人可见，自有角色设定与同伴仅名称分别投影；每次 pending 入账、实际传输前以及接收结果和最终提交前复核真实 lease、策略、角色授权和先前上下文签名。实际回复来源及 life grants 由已核验的上下文生成，模型不可自行带入。
 - beginSocial 需要当前实际计划的完整投影，不接受仅签名相等但地点或活动被替换的输入；运行中以实际任务绑定的场景、收件人及当前日程活动再次核对原计划，同地点换活动也会拒绝旧上下文。最终事务同时核对计划、世界与策略版本；不跨网络调用持有 SQLite 事务。
 - 主机合成传输只使用现有 detailed completion 及注入的离线响应，验证两次独立 pending/settled usage、第二角色准确看到第一角色结果、全部回复一次事务写入，普通视角不可见私密场景。不涉及真实模型、真实用户数据或签名原生 provider 授权；原生逐阶段持久票据与 Android 实际冷读仍需独立验证。
+
+### P7 自主交流的原生分阶段执行器资产（未原生注册）
+
+新增 `kanataP7NativeSocialScene` 及独立 detached asset，仅为签名 native worker 的候选。begin 从可信时钟、当前世界版本与补算水位及实际 SQLite 自主计划建立 running task；prepare 逐阶段重读真实上下文和此前接受的两角色顺序／签名／已结算使用记录；pending 在传输前持久化使用记录，dispatch 再核对真实当前权限和精确上下文，settle 只记载真实终态，即使场景在传输中变化也不丢账、不代表文本可提交。仅 accept 构造由实际上下文决定的来源，complete 同一事务提交两条角色回复及关联事件；outcome 独立只读核对任务、原生确切两角色内容和使用记录、事件及消息来源，即使原 lease 已到期也只读、不重发。每个阶段仅固定声明 SQL；prepare/dispatch/accept 的临时表写仅在 SQLite temp 数据库，outcome 无写；pending 限定当前任务起始时间和现有合适索引，不全量扫描使用记录。本资产不注册任何 renderer 命令、真实 provider、生产存储授权。native 宿主仍须持有不可替换的 state/prefix、一次性 dispatch 回执和可信完成内容，并通过 Android 运行态与独立冷读才可扩大证据。

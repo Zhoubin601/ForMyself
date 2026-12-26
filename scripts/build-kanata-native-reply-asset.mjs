@@ -146,3 +146,13 @@ const candidateEvent=await build({
 if(candidateEvent.outputFiles.length!==1)throw new Error('Expected one native candidate event asset')
 await writeFile(join(output,'kanata-sqlite-native-candidate-event.js'),candidateEvent.outputFiles[0].contents)
 await writeFile(join(output,'kanata-sqlite-native-candidate-event-statements.json'),JSON.stringify({preview:CANDIDATE_EVENT_PREVIEW_STATEMENTS,confirm:CANDIDATE_EVENT_CONFIRM_STATEMENTS,outcome:CANDIDATE_EVENT_OUTCOME_STATEMENTS}))
+
+// Separate signed social scene stage candidate, with no provider transport.
+const {SOCIAL_SCENE_STATEMENTS}=await import('./kanata-native-social-scene-statements.mjs')
+const socialScene=await build({
+  entryPoints:['src/application/kanataP7NativeSocialSceneAsset.js'],
+  bundle:true,platform:'browser',format:'iife',write:false,target:'chrome100',
+})
+if(socialScene.outputFiles.length!==1)throw new Error('Expected one native social-scene asset')
+await writeFile(join(output,'kanata-sqlite-native-social-scene.js'),socialScene.outputFiles[0].contents)
+await writeFile(join(output,'kanata-sqlite-native-social-scene-statements.json'),JSON.stringify(SOCIAL_SCENE_STATEMENTS))

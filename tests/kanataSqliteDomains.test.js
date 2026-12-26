@@ -2547,3 +2547,219 @@ test('shared actual social completion uses separate durable usage attempts and e
   assert.deepEqual((await cold.events.userActivityPrivateScene(worldId,'god',saved.eventId)).entries.map(row=>row.content),seen)
   await assert.rejects(()=>cold.events.userActivityPrivateScene(worldId,'ordinary',saved.eventId),/EVENT_ACTIVITY_SCENE_DENIED/)
 })
+
+const observedNativeSocialStages={direct:{},asset:{}}
+let nativeSocialAssetFolder
+test.after(async()=>{if(nativeSocialAssetFolder){const {rmSync}=await import('node:fs');rmSync(nativeSocialAssetFolder,{recursive:true,force:true})}})
+for(const assetMode of (process.env.P7_TRACE_SOCIAL_STAGE==='1'?[false]:[false,true]))for(const mode of ['private','group','stale-during','stale-before'])test('native-owned social scene stages use actual SQL/lease/pending/dispatch/lineage '+mode+' '+(assetMode?'asset':'direct'),async t=>{
+  const observed=observedNativeSocialStages[assetMode?'asset':'direct']
+  const group=mode==='group',staleDuringTransport=mode==='stale-during',staleBeforeTransport=mode==='stale-before'
+  if(staleBeforeTransport&&process.env.P7_TRACE_SOCIAL_STAGE==='1')t.after(()=>console.log('P7_SOCIAL_STAGE_TRACE '+JSON.stringify(observed)))
+  if(staleBeforeTransport&&assetMode&&!process.env.P7_TRACE_SOCIAL_STAGE)t.after(async()=>{const {SOCIAL_SCENE_STATEMENTS}=await import('../scripts/kanata-native-social-scene-statements.mjs');assert.deepEqual(observedNativeSocialStages.asset,SOCIAL_SCENE_STATEMENTS);assert.deepEqual(observedNativeSocialStages.direct,SOCIAL_SCENE_STATEMENTS)})
+  const {runKanataP7NativeSocialScene,nativeSocialSceneQueries}=await import('../src/application/kanataP7NativeSocialScene.js')
+  const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+  const {db,domains,messages,scope,state,operation}=await setup(t)
+  const {worldId,instanceId}=scope
+  const actorB=db.prepare("SELECT id FROM character_instances WHERE world_id=? AND id<>? ORDER BY id LIMIT 1").get(worldId,instanceId).id
+  state.now=Date.UTC(2026,10,16,2,0,0)
+  const cfg=await domains.autonomy.readConfig(worldId)
+  await domains.autonomy.setActivity(worldId,cfg.world.revision,{autonomyEnabled:true,proactiveEnabled:false,notificationsEnabled:false},state.now)
+  const cfg2=await domains.autonomy.readConfig(worldId)
+  await domains.autonomy.configure(worldId,cfg2.world.revision,{
+    policy:{...cfg2.policy,dailyDialogueLimit:2,maxCatchUpHours:6,freedom:'standard',quietStartMinute:0,quietEndMinute:0,socialChannel:group?'group':'private'},
+    instanceFlags:[{id:instanceId,autonomyEnabled:true,proactiveEnabled:false},{id:actorB,autonomyEnabled:true,proactiveEnabled:false}],
+    schedules:[{id:'stage-sched-a',worldId,instanceId,days:[1],startMinute:0,endMinute:1439,location:'合成资料室',activity:'阅读',resting:false,revision:1},
+      {id:'stage-sched-b',worldId,instanceId:actorB,days:[1],startMinute:0,endMinute:1439,location:'合成资料室',activity:'整理',resting:false,revision:1}]
+  },state.now)
+  if(group){
+    const groupId=(await domains.conversations.createGroup(worldId,{title:'合成群聊',instanceIds:[instanceId,actorB]},{id:'0-native-social-group',commandId:'native-social-group-create'})).id
+    const identity=(await domains.worlds.get(worldId)).identity
+    await messages.insert({id:'stage-group-history',worldId,conversationId:groupId,role:'user',senderType:'user',senderId:identity.id,senderNameSnapshot:identity.displayName,content:'合成群聊历史',createdAt:state.now-3600000,revision:1,status:'complete',turnId:'stage-group-old-turn',batchId:'stage-group-old-turn'})
+  }
+  for(const actor of [instanceId,actorB]){
+    const grant=await domains.autonomy.getGrant(worldId,actor,'todo')
+    await domains.autonomy.setGrant(worldId,actor,'todo',grant?.revision??null,{read:true,remember:true,share:true})
+  }
+  const grant=await domains.autonomy.getGrant(worldId,instanceId,'todo')
+  const sharedLife={grantId:grant.id,revision:grant.revision,moduleId:'todo',instanceId,fingerprint:'a'.repeat(64)}
+  const publicEvent=await domains.events.proposeAcknowledged({worldId,participantIds:[instanceId,actorB],sourceRefs:[],causedByEventIds:[],visibility:'public',
+    summary:'合成公开共同事件带来源',effectiveAt:state.now-1000,causality:'explicit',kind:'note',action:{instanceId},lifeSources:[sharedLife]},'stage-public-event')
+  await domains.events.commitAcknowledged(worldId,publicEvent.id,1)
+  await domains.memories.save({id:'stage-shared',worldId,ownerType:'character',ownerId:instanceId,layer:'L2',key:'stage-shared',
+    content:'合成资料室共享内容',sourceRefs:[],status:'active',revision:1,visibility:'participants',knownBy:[instanceId,actorB],confidence:'confirmed',lifeSources:[sharedLife]},null)
+  if(group)await domains.memories.save({id:'stage-public',worldId,ownerType:'world',ownerId:worldId,layer:'L2',key:'stage-public',content:'合成资料室公开资料',sourceRefs:[],status:'active',revision:1,visibility:'public',knownBy:[],confidence:'confirmed'},null)
+  await domains.memories.save({id:'stage-private',worldId,ownerType:'character',ownerId:instanceId,layer:'L2',key:'stage-private',
+    content:'合成资料室禁止泄露',sourceRefs:[],status:'active',revision:1,visibility:'private',knownBy:[instanceId],confidence:'confirmed'},null)
+  state.now+=35*60000
+  const win=await domains.autonomy.plan(worldId,state.now)
+  await domains.autonomy.completeWindow(win,state.now)
+  const world=(await domains.worlds.get(worldId)).world
+  let i=0,owner=true,failCommit=false
+  const guardedOperation={transaction:fn=>operation.transaction(async tx=>{const value=await fn(tx);if(failCommit)throw Error('injected-stage-commit');return value})}
+  let asset,catalog,manifest,vm,stageKey=0
+  if(assetMode){
+    const {mkdtempSync}=await import('node:fs'),{tmpdir}=await import('node:os'),{join}=await import('node:path')
+    if(!nativeSocialAssetFolder){
+      const {execFileSync}=await import('node:child_process')
+      nativeSocialAssetFolder=mkdtempSync(join(tmpdir(),'p7-social-stage-'))
+      execFileSync(process.execPath,['scripts/build-kanata-sqlite-catalog.mjs',nativeSocialAssetFolder])
+      execFileSync(process.execPath,['scripts/build-kanata-native-reply-asset.mjs',nativeSocialAssetFolder])
+    }
+    vm=await import('node:vm')
+    asset=readFileSync(join(nativeSocialAssetFolder,'kanata-sqlite-native-social-scene.js'),'utf8')
+    catalog=JSON.parse(readFileSync(join(nativeSocialAssetFolder,'kanata-sqlite-catalog.json'),'utf8')).statements
+    manifest=JSON.parse(readFileSync(join(nativeSocialAssetFolder,'kanata-sqlite-native-social-scene-statements.json'),'utf8'))
+    const {SOCIAL_SCENE_STATEMENTS}=await import('../scripts/kanata-native-social-scene-statements.mjs')
+    assert.deepEqual(manifest,SOCIAL_SCENE_STATEMENTS)
+    for(const stage of Object.keys(manifest))for(const [hash,mode] of Object.entries(manifest[stage])){
+      assert.equal(catalog[hash]?.mode,mode);assert.equal(catalog[hash]?.phase,'business')
+      if(stage==='outcome')assert.equal(mode,'query')
+      if(['prepare','dispatch','accept'].includes(stage)&&mode!=='query')assert.match(catalog[hash].sql,/^(CREATE TEMP TABLE|DELETE FROM temp\.|INSERT INTO temp\.)/)
+    }
+  }
+  const businessSnapshot=()=>JSON.stringify(['background_tasks','task_sources','task_result_events','messages','message_life_sources','world_events','event_sources','event_life_sources','memories','usage_events'].map(table=>db.prepare('SELECT * FROM '+table+' ORDER BY rowid').all()))
+  const run=async request=>{
+    const readOnly=['prepare','dispatch','accept','outcome'].includes(request.stage)
+    const before=readOnly?businessSnapshot():null
+    const seen=observed[request.stage]??={}
+    state.observeRows=sql=>{seen[sha256Text(sql)]='query'}
+    state.observeWrites=sql=>{seen[sha256Text(sql)]=/^\s*(CREATE|DROP)/i.test(sql)?'ddl':'write'}
+    try{
+      if(!assetMode)return await runKanataP7NativeSocialScene({request,operation:guardedOperation,assertOwner:()=>assert.ok(owner,'OWNER_EXPIRED'),now:state.now,id:()=>`native-social-${++i}`})
+      return await guardedOperation.transaction(async()=>new Promise((resolve,reject)=>{
+        const timeout=setTimeout(()=>reject(Error('social stage asset timeout')),10000)
+        const ok=value=>JSON.stringify({ok:true,value})
+        const scope={key:'c0e333f2-1c0e-4a24-9294-'+String(++stageKey).padStart(12,'0'),now:state.now,request}
+        const bridge={invoke(raw){
+          const req=JSON.parse(raw)
+          try{
+            if(req.op==='scope')return ok(scope)
+            if(req.op==='fail'){clearTimeout(timeout);reject(Error(req.code));return ok(null)}
+            if(req.op==='finish'){clearTimeout(timeout);resolve(req.receipt);return ok(null)}
+            if(!owner)return '{"ok":false}'
+            if(req.op==='current')return ok(null)
+            const entry=catalog[req.id],mode=manifest[request.stage]?.[req.id]
+            assert.ok(entry&&mode&&entry.arity===req.args.length,request.stage+' unexpected '+req.id)
+            seen[req.id]=mode
+            if(req.op==='query'){assert.equal(mode,'query');return ok(db.prepare(entry.sql).all(...req.args))}
+            assert.equal(req.op,'execute')
+            if(mode==='ddl'){assert.equal(req.args.length,0);db.exec(entry.sql);return ok({affectedRows:0})}
+            assert.equal(mode,'write')
+            return ok({affectedRows:Number(db.prepare(entry.sql).run(...req.args).changes)})
+          }catch(e){clearTimeout(timeout);reject(e);return '{"ok":false}'}
+        }}
+        vm.runInNewContext(asset,{window:{P7SocialScene:bridge},TextEncoder,TextDecoder})
+      }))
+    }finally{state.observeRows=undefined;state.observeWrites=undefined;if(readOnly)assert.equal(businessSnapshot(),before)}
+  }
+  await assert.rejects(()=>run({stage:'begin',worldId,worldRevision:world.revision+1,watermark:world.lastSimulatedAt}),/P7_NATIVE_SOCIAL_SCENE_REFUSED/)
+  const begin=await run({stage:'begin',worldId,worldRevision:world.revision,watermark:world.lastSimulatedAt})
+  assert.equal(begin.status,'ready')
+  const bound=begin.state,taskId=bound.begun.task.id,conversationId=bound.begun.task.conversationId
+  const queryPlan=db.prepare('EXPLAIN QUERY PLAN '+nativeSocialSceneQueries.OUTSTANDING).all(worldId,conversationId,taskId,instanceId,bound.begun.task.notBefore)
+  assert.match(queryPlan.map(r=>r.detail).join(' '),/SEARCH .*USING INDEX usage_(conversation|instance)_time/)
+  const prefix=[],call=(stage,fields={})=>run({stage,state:bound,prefix:[...prefix],...fields})
+  await assert.rejects(call('complete'),/P7_NATIVE_SOCIAL_SCENE_REFUSED/)
+  const foreign=db.prepare('SELECT id FROM worlds WHERE id<>? LIMIT 1').get(worldId).id
+  await assert.rejects(run({stage:'prepare',state:{...bound,worldId:foreign},prefix:[]}),/P7_NATIVE_SOCIAL_SCENE_REFUSED/)
+  owner=false
+  await assert.rejects(call('prepare'),/OWNER_EXPIRED|P7_NATIVE_SOCIAL_SCENE_REFUSED/)
+  owner=true
+  let fetches=0
+  const outgoing=[]
+  for(const speakerId of bound.plan.social.participantIds){
+    const preparation=await call('prepare')
+    assert.equal(preparation.speakerId,speakerId)
+    assert.equal(preparation.index,prefix.length)
+    const contextDigest=preparation.contextDigest
+    const prompt=preparation.messages.map(m=>m.content).join('\n')
+    assert.match(prompt,/合成公开共同事件带来源/)
+    if(group){assert.match(prompt,/合成资料室公开资料/);assert.match(prompt,/合成群聊历史/);assert.doesNotMatch(prompt,/合成资料室共享内容/)}
+    else assert.match(prompt,/合成资料室共享内容/)
+    assert.doesNotMatch(prompt,/禁止泄露/)
+    assert.equal(prompt.includes('真实路径离线第一句'),prefix.length===1)
+    const attemptScope={speakerId,contextDigest}
+    await assert.rejects(call('dispatch',{...attemptScope,attemptId:'missing-attempt'}),/P7_NATIVE_SOCIAL_SCENE_REFUSED/)
+    let pending,dispatch
+    const completion=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid',apiKey:'synthetic',model:'fixture'}),async()=>{
+      assert.equal(db.isTransaction,false)
+      assert.ok(dispatch?.dispatchReceipt)
+      assert.equal(db.prepare("SELECT status FROM usage_events WHERE world_id=? AND id=?").get(worldId,pending.id).status,'pending')
+      assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE turn_id=?').get(taskId).n,0)
+      fetches++
+      if(staleDuringTransport)db.prepare("UPDATE memories SET content=?,revision=revision+1 WHERE id=?").run('变化的资料室记忆','stage-shared')
+      const content=prefix.length===0?'真实路径离线第一句':'真实路径离线第二句'
+      outgoing.push(content)
+      return new Response(JSON.stringify({choices:[{message:{content},finish_reason:'stop'}],usage:{prompt_tokens:12,completion_tokens:3}}),{headers:{'content-type':'application/json'}})
+    })
+    const responsePromise=completion({messages:preparation.messages,signal:new AbortController().signal,stream:false,maxTokens:400,
+      async beforeTransport(){
+        assert.ok(pending)
+        await assert.rejects(call('dispatch',{...attemptScope,contextDigest:'0'.repeat(64),attemptId:pending.id}),/P7_NATIVE_SOCIAL_SCENE_REFUSED/)
+        dispatch=await call('dispatch',{...attemptScope,attemptId:pending.id})
+        assert.equal(dispatch.status,'ready')
+      },
+      async onAttempt(attempt){
+        if(attempt.status==='pending'){
+          pending=attempt
+          const admitted=await call('pending',{...attemptScope,attempt});assert.equal(admitted.status,'pending')
+          await assert.rejects(call('pending',{...attemptScope,attempt}),/P7_NATIVE_SOCIAL_SCENE_REFUSED/)
+          await assert.rejects(call('accept',{...attemptScope,attemptId:pending.id,content:'未完成'}),/P7_NATIVE_SOCIAL_SCENE_REFUSED/)
+          if(staleBeforeTransport)db.prepare("UPDATE memories SET content=?,revision=revision+1 WHERE id=?").run('改变资料室共享内容','stage-shared')
+        }else{
+          if(staleBeforeTransport){
+            assert.equal(attempt.status,'failed')
+            assert.equal((await call('settle',{...attemptScope,attempt})).status,'failed')
+            return
+          }
+          assert.equal(attempt.status,'succeeded')
+          await assert.rejects(call('settle',{...attemptScope,attempt}),/P7_NATIVE_SOCIAL_SCENE_REFUSED/)
+          assert.equal((await call('settle',{...attemptScope,attempt,dispatchReceipt:dispatch.dispatchReceipt})).status,'succeeded')
+        }
+      },
+    })
+    if(staleBeforeTransport){
+      await assert.rejects(responsePromise)
+      assert.equal(fetches,0)
+      assert.equal(db.prepare("SELECT status FROM usage_events WHERE id=?").get(pending.id).status,'failed')
+      assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE turn_id=?').get(taskId).n,0)
+      return
+    }
+    const response=await responsePromise
+    assert.equal(db.prepare("SELECT status FROM usage_events WHERE id=?").get(pending.id).status,'succeeded')
+    if(staleDuringTransport){
+      await assert.rejects(call('accept',{...attemptScope,attemptId:pending.id,content:response.content}),/P7_NATIVE_SOCIAL_SCENE_REFUSED|STALE_CONTEXT/)
+      assert.equal(fetches,1)
+      assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE turn_id=?').get(taskId).n,0)
+      return
+    }
+    const accepted=await call('accept',{...attemptScope,attemptId:pending.id,content:response.content})
+    prefix.push(accepted.accepted)
+  }
+  assert.equal(fetches,2)
+  await assert.rejects(call('outcome'),/P7_NATIVE_SOCIAL_SCENE_REFUSED/)
+  failCommit=true
+  await assert.rejects(call('complete'),/injected-stage-commit/)
+  failCommit=false
+  assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE turn_id=?').get(taskId).n,0)
+  const saved=await call('complete')
+  assert.equal(saved.status,'succeeded')
+  assert.equal(saved.conversationId,conversationId)
+  if(group){
+    assert.equal((await domains.events.userActivityGroup(worldId,'god',saved.eventId)).conversationId,conversationId)
+    assert.deepEqual(db.prepare('SELECT content FROM messages WHERE turn_id=? ORDER BY rowid').all(taskId).map(row=>row.content),outgoing)
+  }else{
+    const actual=await domains.events.userActivityPrivateScene(worldId,'god',saved.eventId)
+    assert.deepEqual(actual.entries.map(row=>row.content),outgoing)
+  }
+  assert.equal(db.prepare('SELECT count(*) AS n FROM message_life_sources WHERE world_id=? AND message_id IN (SELECT id FROM messages WHERE turn_id=?) AND grant_id=?').get(worldId,taskId,grant.id).n,2)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM event_life_sources WHERE world_id=? AND event_id=? AND grant_id=?').get(worldId,saved.eventId,grant.id).n,1)
+  await assert.rejects(call('complete'),/SOCIAL_RESULT_INVALID|P7_NATIVE_SOCIAL_SCENE_REFUSED/)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE turn_id=?').get(taskId).n,2)
+  state.now+=180000 // original running lease expired: do not replay, but inspect exact receipt
+  const outcome=await call('outcome')
+  assert.equal(outcome.eventId,saved.eventId);assert.equal(outcome.messageIds.length,2)
+  const altered=[{...prefix[0],content:'伪造结果'},prefix[1]]
+  await assert.rejects(run({stage:'outcome',state:bound,prefix:altered}),/P7_NATIVE_SOCIAL_SCENE_REFUSED/)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE turn_id=?').get(taskId).n,2)
+})
