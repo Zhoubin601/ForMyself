@@ -4,6 +4,7 @@ import { registerPlugin } from '@capacitor/core'
 import { App } from '@capacitor/app'
 import KanataP7SqliteView from './KanataP7SqliteView.vue'
 import { createKanataP7NativeSharedReadStore } from '../../application/kanataP7NativeSharedReadStore.js'
+import { createSignedNativeReplyFixtureCompletion } from '../../platform/ai/signedNativeReplyFixtureCompletion.js'
 import { observeKanataP7NativeChatActivity } from '../../application/kanataP7NativeChatHost.js'
 
 const bridge=registerPlugin('KanataP7NativeChat')
@@ -11,6 +12,7 @@ const bridge=registerPlugin('KanataP7NativeChat')
 // Opaque recovery hints are not storage authority or chat content.
 const parameters=new URLSearchParams(globalThis.location.search)
 const writeCandidate=parameters.get('p7NativeSharedWrite')==='1'
+const replyCandidate=writeCandidate&&parameters.get('p7NativeSharedReply')==='1'
 // Signed disposable fixture only: exercise lost renderer acknowledgement
 // after the actual native save, never fake a write or enable production.
 let dropCommitReceipt=writeCandidate&&parameters.get('p7DropSourceCommitReceipt')==='1'
@@ -25,7 +27,7 @@ const controller=createKanataP7NativeSharedReadStore({
     return result
   },
   revoke:()=>bridge.revoke({}),
-},{sourceWriteCandidate:writeCandidate})
+},{sourceWriteCandidate:writeCandidate,...(replyCandidate?{completeForPrepared:createSignedNativeReplyFixtureCompletion}:{})})
 const {store}=controller
 const status=ref('')
 let stop
@@ -50,7 +52,7 @@ async function reconcilePending(){
 async function leave(){
   try{await controller.lock()}catch{status.value='未确认会话已关闭，请重新检查。';return}
   const url=new URL(window.location.href)
-  url.searchParams.delete('p7NativeSharedRead');url.searchParams.delete('p7NativeSharedWrite');url.searchParams.delete('p7DropSourceCommitReceipt')
+  url.searchParams.delete('p7NativeSharedRead');url.searchParams.delete('p7NativeSharedWrite');url.searchParams.delete('p7NativeSharedReply');url.searchParams.delete('p7DropSourceCommitReceipt')
   window.location.replace(url.href)
 }
 onMounted(()=>{
@@ -65,7 +67,8 @@ onBeforeUnmount(()=>{
 <template>
   <main data-test="p7-native-shared-read-view">
     <h1>彼方 · 原生会话</h1>
-    <p v-if="writeCandidate">签名源消息保存候选：不调用模型，不生成回复，也不开放正式发行。</p>
+    <p v-if="replyCandidate">签名源消息与离线模型协议候选，不进行真实模型调用或开启正式发行。</p>
+    <p v-else-if="writeCandidate">签名源消息保存候选：不调用模型，不生成回复，也不开放正式发行。</p>
     <p v-else>使用现有 SQLite 产品视图只读核对。此候选没有正式写入和模型调用权限。</p>
     <p v-if="store.hintBlocked" role="alert">待核对记录不可验证，已禁止新发送。</p>
     <section v-if="store.pendingSource" data-test="p7-shared-source-pending" :data-pending-message-id="store.pendingSource.messageId" role="alert">

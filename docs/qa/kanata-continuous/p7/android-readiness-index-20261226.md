@@ -50,3 +50,6 @@
 
 ### 原生耐久发送恢复记录（12-26）
 [共享发送 native 持久化候选及实编证据](android-native-durable-source-hint-20261226.md)：取代 renderer localStorage，认证记录先于 SQL commit，独立认证后只按精确 ID 核对。Node55/55、Vue13/13、native160/160、两 signed APK 和未签名 release 实编验证；真实 Android native hint 恢复/冷读仍待，正式模型与发行权限仍未打开。
+
+### 同一共享 composer 的既有原生回复接入（12-26）
+[原生 configured owner、完整 reply orchestration 与签名构建](android-shared-native-provider-candidate-20261226.md)：Node31/31、Vue73/73、native163/163，签名 app + companion 与未签名 release 实编通过；既有真实 Android UI/cold 专项改用共享 composer，运行待验。全量回归尚待收敛；真实模型和普通发行 authority 未打开，不计 P7 PASS。

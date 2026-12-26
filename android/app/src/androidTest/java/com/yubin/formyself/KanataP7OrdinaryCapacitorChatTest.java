@@ -6794,22 +6794,28 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         }
         try(var credential=cold?(AutoCloseable)()->{}:signedProviderUiCredential(context);
             var ui=ActivityScenario.launch(MainActivity.class)){
-            waitDom(ui,control("p7-native-chat-rehearsal"));
-            clickControl(ui,"p7-native-chat-unlock");enterDialog(password);
-            choose(ui,"p7-native-world",world);choose(ui,"p7-native-conversation",conversation);
-            waitDom(ui,control("p7-native-draft")+"&&!"+control("p7-native-draft")+".disabled");
-            String sources=uiRowsWith(sourceText),responses=uiRowsWith(replyText);
+            eval(ui,"(()=>{const u=new URL(location.href);u.searchParams.set('p7NativeSharedRead','1');u.searchParams.set('p7NativeSharedWrite','1');u.searchParams.set('p7NativeSharedReply','1');location.replace(u.href)})()");
+            waitDom(ui,control("p7-shared-native-unlock")+"&&!"+control("p7-shared-native-unlock")+".disabled");
+            clickControl(ui,"p7-shared-native-unlock");enterDialog(password);
+            String worldButton="Array.from(document.querySelectorAll('[data-test=p7-shared-world]')).find(e=>e.dataset.worldId==="+JSONObject.quote(world)+")";
+            waitDom(ui,worldButton);eval(ui,worldButton+".click()");
+            String conversationButton="Array.from(document.querySelectorAll('[data-test=p7-shared-conversation]')).find(e=>e.dataset.conversationId==="+JSONObject.quote(conversation)+")";
+            waitDom(ui,conversationButton);eval(ui,conversationButton+".click()");
+            String input=control("kanata-p7-send-textarea");
+            waitDom(ui,input+"&&!"+input+".disabled");
+            String sources="Array.from(document.querySelectorAll('[data-test=p7-shared-message]')).filter(e=>e.innerText.includes("+JSONObject.quote(sourceText)+"))";
+            String responses="Array.from(document.querySelectorAll('[data-test=p7-shared-message]')).filter(e=>e.innerText.includes("+JSONObject.quote(replyText)+"))";
             if(!cold){
                 assertEquals("0",eval(ui,sources+".length"));assertEquals("0",eval(ui,responses+".length"));
-                eval(ui,"(function(){const el="+control("p7-native-draft")+";el.value="+JSONObject.quote(sourceText)
-                    +";el.dispatchEvent(new Event('input',{bubbles:true}));})()");
-                clickControl(ui,"p7-native-save");waitDom(ui,sources+".length===1");
-                clickControl(ui,"p7-native-provider-fixture");waitDom(ui,responses+".length===1");
-            }else waitDom(ui,sources+".length===1&&"+responses+".length===1");
-            sourceId=uiRowId(ui,sources+"[0]");replyId=uiRowId(ui,responses+"[0]");
-            assertEquals("1",eval(ui,sources+".length"));assertEquals("1",eval(ui,responses+".length"));
+                eval(ui,"(()=>{const e="+input+";e.value="+JSONObject.quote(sourceText)+";e.dispatchEvent(new Event('input',{bubbles:true}));})()");
+                eval(ui,control("kanata-p7-send-form")+".requestSubmit()");
+            }
+            waitDom(ui,sources+".length===1&&"+responses+".length===1");
+            sourceId=(String)new org.json.JSONTokener(eval(ui,sources+"[0].dataset.messageId")).nextValue();
+            replyId=(String)new org.json.JSONTokener(eval(ui,responses+"[0].dataset.messageId")).nextValue();
+            assertNotEquals(sourceId,replyId);
             if(cold){assertEquals(args.getString("p7NativeProviderUiSource"),sourceId);assertEquals(coldReply,replyId);}
-            waitDom(ui,control("p7-native-provider-fixture")+".disabled");
+            clickControl(ui,"p7-shared-native-lock");
         }
         var after=KanataDurableTxControl.probe(context,root,null,null);
         assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);

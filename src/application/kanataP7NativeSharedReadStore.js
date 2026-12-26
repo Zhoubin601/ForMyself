@@ -1,5 +1,6 @@
 import { shallowReactive } from 'vue'
 import { createKanataP7NativeChatSession } from './kanataP7NativeChatSession.js'
+import { runKanataP7NativeFullReply,runKanataP7NativeGroupReply } from './kanataP7NativeFullReply.js'
 
 const denied=()=>Object.assign(Error('P7_SHARED_NATIVE_READ_UNAVAILABLE'),{code:'P7_SHARED_NATIVE_READ_UNAVAILABLE'})
 const validId=value=>typeof value==='string'&&value.length>0&&value.length<=128
@@ -15,7 +16,7 @@ const sameHint=(a,b)=>validHint(a)&&validHint(b)&&a.worldId===b.worldId&&a.conve
  * the actual password prompt and scope receipt; no old Auth, SQL key, write
  * authority or provider is available here. It does not register any plugin.
  */
-export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandidate=false}={}){
+export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandidate=false,completeForPrepared=null}={}){
   if(typeof transport?.adopt!=='function'||typeof transport.execute!=='function'||typeof transport.revoke!=='function')throw denied()
   const store=shallowReactive({isDataLoaded:false,bindings:null,foreground:false,unlocking:false,revoked:false,
     pendingSource:null,hintBlocked:false,sourceWriteCandidate:sourceWriteCandidate===true})
@@ -125,7 +126,8 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
           if(input?.timing!=='immediate'||typeof input.text!=='string'||!input.text.trim()||input.text.length>4000)throw denied()
           const scope=active,ticket={},text=input.text.trim()
           operation=ticket
-          let hint,dispatched=false
+          let hint,dispatched=false,sourceConfirmed=false
+          let controller
           const guard=()=>{if(!live()||active!==scope||operation!==ticket)throw denied()}
           try{
             const reserved=await request({type:'prepareSourceSend',...scope,text},guard)
@@ -141,7 +143,32 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
             guard()
             if(proof.status!=='present')throw uncertain(hint.messageId)
             clearHint(hint)
+            sourceConfirmed=true
+            if(typeof completeForPrepared==='function'){
+              const kind=await request({type:'inspectConversationKind',...scope},guard)
+              if(!['private','group'].includes(kind.kind))throw denied()
+              controller=new AbortController()
+              const execute=(module,command)=>{
+                if(module!=='chat')throw denied()
+                return request(command,guard)
+              }
+              const stillCurrent=()=>live()&&active===scope&&operation===ticket
+              const outcome=await (kind.kind==='group'?runKanataP7NativeGroupReply:runKanataP7NativeFullReply)({
+                execute,
+                complete:()=>Promise.reject(denied()),
+                completeForPrepared:prepared=>completeForPrepared({execute,...scope,ticket:prepared.ticket,current:stillCurrent}),
+                scope:{...scope,sourceId:hint.messageId},
+                current:stillCurrent,signal:controller.signal,beforeCommit:guard,onReceipt:guard,
+              })
+              guard()
+              if(!outcome.verified)throw denied()
+              return
+            }
           }catch(error){
+            if(sourceConfirmed){
+              if(live())lock()
+              throw Object.assign(Error('P7_SOURCE_SAVED_REPLY_UNCONFIRMED'),{sourceSaved:true,messageId:hint.messageId})
+            }
             // If prepare/persistence was interrupted without dispatch, revoke
             // reservation; only clear the display hint if no commit was
             // physically dispatched by this renderer.
@@ -151,7 +178,7 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
             if(live())lock()
             if(dispatched||store.pendingSource)throw uncertain(hint?.messageId)
             throw error
-          }finally{if(operation===ticket)operation=null}
+          }finally{controller?.abort();if(operation===ticket)operation=null}
           // Existing shared product UI distinguishes a saved source from an
           // absent reply. No simulated or real provider is called here.
           throw Object.assign(Error('P7_SOURCE_SAVED_WITHOUT_REPLY'),{sourceSaved:true,messageId:hint.messageId})

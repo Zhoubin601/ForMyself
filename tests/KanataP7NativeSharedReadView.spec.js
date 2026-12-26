@@ -189,3 +189,58 @@ describe('explicit signed source-only shared writer backed by native durable rec
     expect(controller.store.pendingSource).toEqual(other)
   })
 })
+
+describe('shared composer uses existing native provider orchestration',()=>{
+  const replyId='00000000-0000-4000-8000-000000000014'
+  const attemptId='attempt-00000000-0000-4000-8000-000000000015'
+  function replyPort(fail=false){
+    const p=writerPort(),original=p.native.execute.getMockImplementation()
+    let committed=false
+    p.native.execute.mockImplementation(async input=>{
+      const {command}=input
+      if(command.type==='inspectConversationKind')return ok({...sourceScope,kind:'private'})
+      if(command.type==='prepareFullReply')return ok({...sourceScope,sourceId,ticket:sourceTicket,messages:[{role:'system',content:'fixture'},{role:'user',content:'synthetic source'}]})
+      if(command.type==='recordFullReplyAttempt'){
+        const attempt=JSON.parse(command.attemptJson)
+        return ok({...sourceScope,attemptId:attempt.id,status:attempt.status})
+      }
+      if(command.type==='verifyFullReplyDispatch')return ok({...sourceScope,attemptId,status:'ready'})
+      if(command.type==='commitFullReply'){
+        committed=true
+        if(fail)throw Error('reply acknowledgement missing')
+        return ok({...sourceScope,sourceId,messageId:replyId})
+      }
+      if(command.type==='readConversation'&&committed)return ok({...sourceScope,messages:[{id:replyId,role:'assistant',text:'complete'},{id:sourceId,role:'user',text:'synthetic source'}]})
+      return original(input)
+    })
+    return p
+  }
+  const completeForPrepared=()=>async({onAttempt,beforeTransport})=>{
+    await onAttempt({id:attemptId,status:'pending'})
+    await beforeTransport()
+    await onAttempt({id:attemptId,status:'succeeded'})
+    return {content:'complete',attemptId}
+  }
+  it('same send awaits existing native source, provider accounting, reply and exact readback',async()=>{
+    const p=replyPort()
+    controller=createKanataP7NativeSharedReadStore(p.native,{sourceWriteCandidate:true,completeForPrepared})
+    controller.setForeground(true);await controller.unlock()
+    const chat=controller.store.bindings.chat;chat.activate(sourceScope)
+    await chat.send(sourceScope.conversationId,{text:'synthetic source',timing:'immediate'})
+    expect(p.native.execute.mock.calls.map(([x])=>x.command.type)).toEqual([
+      'inspectPendingSourceSend','prepareSourceSend','commitSourceSend','inspectSourceSend','inspectConversationKind',
+      'prepareFullReply','recordFullReplyAttempt','verifyFullReplyDispatch','recordFullReplyAttempt','commitFullReply','readConversation'])
+    expect(controller.store.pendingSource).toBeNull()
+  })
+  it('missing reply acknowledgement preserves the confirmed source, revokes and never retries',async()=>{
+    const p=replyPort(true)
+    controller=createKanataP7NativeSharedReadStore(p.native,{sourceWriteCandidate:true,completeForPrepared})
+    controller.setForeground(true);await controller.unlock()
+    const chat=controller.store.bindings.chat;chat.activate(sourceScope)
+    await expect(chat.send(sourceScope.conversationId,{text:'synthetic source',timing:'immediate'})).rejects.toMatchObject({sourceSaved:true,messageId:sourceId})
+    expect(p.saved).toBe(true);expect(controller.store.pendingSource).toBeNull()
+    expect(controller.store.isDataLoaded).toBe(false)
+    expect(p.native.execute.mock.calls.filter(([x])=>x.command.type==='commitSourceSend')).toHaveLength(1)
+    expect(p.native.execute.mock.calls.filter(([x])=>x.command.type==='commitFullReply')).toHaveLength(1)
+  })
+})
