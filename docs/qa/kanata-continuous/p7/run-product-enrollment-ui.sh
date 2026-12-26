@@ -164,3 +164,9 @@ adb shell am instrument -w -r -e class "$history" -e p7DisposableProductEmulator
 grep -q 'OK (1 test)' "$out/product-history-cold.txt"
 grep -q 'productHistoryCold=true' "$out/product-history-cold.txt"
 grep -q 'productHistoryVerified=true' "$out/product-history-cold.txt"
+
+adb shell am force-stop "$app"
+autonomous="$app.KanataP7ProductEnrollmentUiTest#productDisabledAutonomyAndContactNoDispatch"
+adb shell am instrument -w -r -e class "$autonomous" -e p7DisposableProductEmulator true "$runner" | tee "$out/product-autonomy-contact-disabled.txt"
+grep -q 'OK (1 test)' "$out/product-autonomy-contact-disabled.txt"
+grep -q 'productAutonomyContactDisabledNoDispatch=true' "$out/product-autonomy-contact-disabled.txt"

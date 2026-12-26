@@ -98,3 +98,6 @@
 
 ### App-owned 候选记忆与历史因果审核（12-26）
 [产品记忆候选、事件确认/撤销/更正接入](android-app-owned-history-review-20261226.md)：Vue23、Node57、native165全通过，product双 APK 实编；实际历史更正冷读与候选记忆正向待 Android。
+
+### App-owned 自治交流、主动联系和通知（12-26）
+[实际配置模型社会流程与 OS 通知](android-app-owned-autonomous-contact-20261226.md)：Vue13、Node52、native165全通过，product双 APK 实编；正向 Android/真实 provider 与权限证据待验。

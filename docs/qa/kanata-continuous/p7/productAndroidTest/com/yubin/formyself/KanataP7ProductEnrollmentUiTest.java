@@ -614,4 +614,35 @@ public class KanataP7ProductEnrollmentUiTest {
         }finally{worker.shutdownNow();}
     }
 
+    @Test public void productDisabledAutonomyAndContactNoDispatch()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();var c=instr.getTargetContext();
+        assertTrue("true".equals(args.getString("p7DisposableProductEmulator")));assertTrue(KanataP7NativeChatPlugin.productBuild(c));
+        assertEquals(34,android.os.Build.VERSION.SDK_INT);assertTrue(android.os.Build.PRODUCT.startsWith("sdk_gphone"));
+        var worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+        try{
+            assertEquals(Boolean.TRUE,worker.submit(()->{
+                KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+                KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+                KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+                char[] secret="字🙂-product-rotated-only".toCharArray();
+                try(var session=KanataDurableTxControl.openAppOwnedProductSession(c,secret,se,we,()->true)){
+                    assertNotNull(session);
+                    String world=(String)session.backup((db,g)->{g.check();try(var row=db.rawQuery(
+                        "SELECT id FROM worlds WHERE autonomy_enabled=0 AND proactive_enabled=0 AND notifications_enabled=0 AND coalesce(archived,0)=0 ORDER BY id LIMIT 1",new Object[0])){assertTrue(row.moveToFirst());return row.getString(0);}});
+                    long[] before=(long[])session.backup((db,g)->{g.check();try(var row=db.rawQuery(
+                        "SELECT (SELECT count(*) FROM messages),(SELECT count(*) FROM usage_events),(SELECT count(*) FROM world_events)",new Object[0])){assertTrue(row.moveToFirst());return new long[]{row.getLong(0),row.getLong(1),row.getLong(2)};}});
+                    var social=KanataP7NativeSocialDriver.product(c,c.getApplicationContext(),session,"product-social-noop",1,()->true,SystemClock.elapsedRealtime()+60_000).run(world);
+                    assertEquals("not-needed",social.status());assertEquals(0,social.windows());assertEquals(0,social.socialScenes());
+                    var contact=KanataP7NativeActualOrganizerDriver.product(c,c.getApplicationContext(),session,KanataP7NativeActualOrganizerDriver.Kind.CONTACT,
+                            "product-contact-noop",1,()->true,SystemClock.elapsedRealtime()+60_000).run(world,null,null);
+                    assertEquals("not-needed",contact.status());assertEquals(0,contact.resultCount());
+                    long[] after=(long[])session.backup((db,g)->{g.check();try(var row=db.rawQuery(
+                        "SELECT (SELECT count(*) FROM messages),(SELECT count(*) FROM usage_events),(SELECT count(*) FROM world_events)",new Object[0])){assertTrue(row.moveToFirst());return new long[]{row.getLong(0),row.getLong(1),row.getLong(2)};}});
+                    assertArrayEquals(before,after);return Boolean.TRUE;
+                }finally{java.util.Arrays.fill(secret,'\0');}
+            }).get(120,TimeUnit.SECONDS));
+        }finally{worker.shutdownNow();}
+        var report=new android.os.Bundle();report.putString("productAutonomyContactDisabledNoDispatch","true");instr.sendStatus(0,report);
+    }
+
 }

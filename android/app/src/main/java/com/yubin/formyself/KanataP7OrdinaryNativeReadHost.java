@@ -232,6 +232,14 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                         else if(KanataP7NativeChatCommand.isMemoryReview(request))value=executeMemoryReview(request);
                         else if(KanataP7NativeChatCommand.isCandidateEventReview(request))value=executeCandidateEventReview(request);
                         else if(KanataP7NativeChatCommand.isWorldEventReview(request))value=executeWorldEventReview(request);
+                        else if(request.kind()==KanataP7NativeChatCommand.Kind.RUN_ACTUAL_SOCIAL_WORLD){
+                            if(!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null||preparedSource!=null)
+                                throw new IllegalStateException("P7_PRODUCT_SOCIAL_REFUSED");
+                            final long deadline=commandDeadline;
+                            var driver=KanataP7NativeSocialDriver.product(context,testAssets,productSession,(String)nativeReceipt.get("lease"),
+                                    (Long)nativeReceipt.get("revision"),()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline,deadline);
+                            value=Map.of("state","OK","data",driver.run(request.worldId()).wire());
+                        }
                         else if(request.kind()==KanataP7NativeChatCommand.Kind.RUN_ACTUAL_ORGANIZER){
                             if(!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null||preparedSource!=null)
                                 throw new IllegalStateException("P7_PRODUCT_ORGANIZER_REFUSED");
@@ -239,6 +247,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                             var kind=switch(request.text()){
                                 case "summary"->KanataP7NativeActualOrganizerDriver.Kind.SUMMARY;
                                 case "memory"->KanataP7NativeActualOrganizerDriver.Kind.MEMORY;
+                                case "contact"->KanataP7NativeActualOrganizerDriver.Kind.CONTACT;
                                 default->throw new IllegalStateException("P7_PRODUCT_ORGANIZER_REFUSED");
                             };
                             var owner=KanataP7NativeActualOrganizerDriver.product(context,testAssets,productSession,kind,

@@ -22,6 +22,7 @@ final class KanataP7NativeSocialSession {
     private Phase phase=Phase.OPEN;
     private String digest,attempt,dispatchProof,content,event;
     private String preparedMessages;
+    private String productModel;private boolean productOfficial;
     private KanataP7NativeSocialSession(String world,String owner,String task,String conversation,String state,List<String> speakers,long deadline){
         this.world=world;this.owner=owner;this.task=task;this.conversation=conversation;this.state=state;
         this.speakers=List.copyOf(speakers);this.deadline=deadline;
@@ -84,9 +85,13 @@ final class KanataP7NativeSocialSession {
         }
         preparedMessages=messages.toString();phase=Phase.PREPARED;
     }
+    void bindProductProvider(String model,boolean official,long now)throws Exception{
+        require(Phase.PREPARED,now);need(productModel==null&&model!=null&&model.matches("[a-zA-Z0-9._:/-]{1,100}")&&!model.startsWith("p7-native-"));
+        productModel=model;productOfficial=official;
+    }
     private void attemptScope(JSONObject dto,String expected)throws Exception{
         exact(dto,"id","model","officialProvider","startedAt","finishedAt","transport","status","errorCode","finishReason","usage","estimatedInputTokens","estimatedOutputTokens");
-        need(MODEL.equals(text(dto,"model",100))&&Boolean.FALSE.equals(dto.get("officialProvider"))&&"json".equals(text(dto,"transport",8))
+        need((productModel==null?MODEL:productModel).equals(text(dto,"model",100))&&Boolean.valueOf(productModel!=null&&productOfficial).equals(dto.get("officialProvider"))&&"json".equals(text(dto,"transport",8))
             &&expected.equals(text(dto,"status",12)));
         id(dto,"id",200);num(dto,"startedAt",0,MAX);num(dto,"estimatedInputTokens",0,128000);num(dto,"estimatedOutputTokens",0,1024*1024);
     }
@@ -136,7 +141,7 @@ final class KanataP7NativeSocialSession {
         require(Phase.ACCEPT_SENT,now);exact(receipt,"stage","accepted");need("accept".equals(text(receipt,"stage",12)));
         var row=receipt.getJSONObject("accepted");exact(row,"speakerId","contextDigest","attemptId","content");
         need(speaker().equals(id(row,"speakerId",200))&&attempt.equals(id(row,"attemptId",200))&&digest.equals(digest(row,"contextDigest"))&&content.equals(text(row,"content",4000)));
-        prefix.add(row.toString());content=null;attempt=null;digest=null;dispatchProof=null;phase=Phase.OPEN;
+        prefix.add(row.toString());content=null;attempt=null;digest=null;dispatchProof=null;productModel=null;productOfficial=false;phase=Phase.OPEN;
     }
     JSONObject fail()throws Exception{
         need(phase==Phase.OPEN||phase==Phase.PREPARE_SENT||phase==Phase.PREPARED||phase==Phase.FAILED_ACCOUNTED

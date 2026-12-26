@@ -21,7 +21,7 @@ final class KanataP7NativeActualContactNotification {
         return null;
     }
     static String deliver(Context context,int id,BooleanSupplier live)throws Exception{
-        if(!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||context==null||!"com.yubin.formyself".equals(context.getPackageName())
+        if((!BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&!KanataP7NativeChatPlugin.productBuild(context))||context==null||!"com.yubin.formyself".equals(context.getPackageName())
                 ||id<910000000||id>=911000000||!live.getAsBoolean())throw new IllegalStateException("P7_CONTACT_NOTIFICATION_REFUSED");
         var manager=context.getSystemService(NotificationManager.class);
         if(manager==null)return "failed";

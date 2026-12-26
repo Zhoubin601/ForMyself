@@ -44,7 +44,7 @@ final class KanataP7NativeActualOrganizerDriver {
     }
     static KanataP7NativeActualOrganizerDriver product(Context context,Context assets,KanataDurableTxControl.ProductActiveConversationSession worker,
             Kind kind,String lease,long revision,BooleanSupplier current,long deadline)throws Exception{
-        need(worker!=null&&worker.owns(context,assets)&&current!=null&&current.getAsBoolean()&&kind!=Kind.CONTACT&&lease!=null);
+        need(worker!=null&&worker.owns(context,assets)&&current!=null&&current.getAsBoolean()&&kind!=null&&lease!=null);
         ProductFactory factory=(world,conversation,actor,live)->{
             String scope=KanataP7NativeProviderRequestPlan.scopeId("organizer",kind.name(),
                     KanataDurableTxControl.sha256Hex(world.getBytes(StandardCharsets.UTF_8)),
@@ -52,7 +52,8 @@ final class KanataP7NativeActualOrganizerDriver {
                     KanataDurableTxControl.sha256Hex(actor.getBytes(StandardCharsets.UTF_8)));
             return new KanataP7NativeProductExchange(context,assets,worker,lease,revision,scope,live);
         };
-        return new KanataP7NativeActualOrganizerDriver(kind,transaction(assets,worker,kind),current,null,null,factory,deadline);
+        return new KanataP7NativeActualOrganizerDriver(kind,transaction(assets,worker,kind),current,null,
+                (id,live)->KanataP7NativeActualContactNotification.deliver(context,id,live),factory,deadline);
     }
     private static Transaction transaction(Context assets,KanataDurableTxControl.NativeReplySession worker,Kind kind){
         return (request,live)->{
@@ -148,7 +149,7 @@ final class KanataP7NativeActualOrganizerDriver {
             try{
                 if(productExchange!=null){
                     long remaining=Math.min(120000L,productDeadline-SystemClock.elapsedRealtime());need(remaining>0);
-                    var actual=productExchange.dispatch(pending,admitted,KanataP7NativeProviderRequestPlan.Purpose.ORGANIZER,remaining);
+                    var actual=productExchange.dispatch(pending,admitted,kind==Kind.CONTACT?KanataP7NativeProviderRequestPlan.Purpose.REMINDER:KanataP7NativeProviderRequestPlan.Purpose.ORGANIZER,remaining);
                     physicalSuccess=actual.succeeded();response=actual.response();terminal=actual.terminal();
                 }else{
                     response=transport.complete(kind,admitted);

@@ -1,12 +1,16 @@
 <script setup>
 import {computed,onBeforeUnmount,ref,shallowRef,watch} from 'vue'
 import {createKanataP7NativeWorldConsumer} from '../../application/kanataP7NativeWorldConsumer.js'
+import {createKanataP7NativeSocialConsumer} from '../../application/kanataP7NativeSocialConsumer.js'
+import {createKanataP7NativeContactConsumer} from '../../application/kanataP7NativeContactConsumer.js'
 const props=defineProps({store:{type:Object,required:true},worldId:{type:String,default:''},disabled:Boolean})
 const emit=defineEmits(['busy'])
 const moduleId=ref('home'),binding=shallowRef(null),grant=ref(null),roleWorld=ref(''),roleWorlds=shallowRef([]),roleActors=shallowRef([]),roleCursor=ref(null),worldCursor=ref(null)
 const activity=shallowRef(null),activityDraft=ref(null),policy=shallowRef(null),policyDraft=ref(null),actor=ref(''),activityActors=shallowRef([]),activityCursor=ref(null),usage=shallowRef(null)
 const busy=ref(false),notice=ref(''),open=ref(false),insight=shallowRef(null)
 const ruleEnabled=ref(false),ruleStatus=ref('')
+const socialMode=ref(false),contactEnabled=ref(false),contactStatus=ref('')
+let contactTimer=null,contactConsumer=null,contactEpoch=0,foregroundRun=false
 const eventPage=shallowRef(null),eventDetail=shallowRef(null),eventMode=ref('ordinary'),godConfirm=ref(false)
 const eventReview=shallowRef(null),eventReviewKind=ref(''),eventDecision=ref(''),correctEvent=ref(false),correctSummary=ref('')
 let ruleTimer=null,ruleConsumer=null,ruleEpoch=0
@@ -21,16 +25,26 @@ function stopRules(){
   if(ruleTimer!==null){clearTimeout(ruleTimer);ruleTimer=null}
   ruleConsumer?.reset();ruleConsumer=null
 }
-watch(()=>[props.store.bindings,props.store.isDataLoaded,props.store.foreground],stopRules,{flush:'sync'})
-onBeforeUnmount(()=>{disposed=true;stopRules();clear()})
-function toggleRules(){
-  if(ruleEnabled.value){stopRules();ruleStatus.value='前台规则已停止。';return}
+function stopContact(){
+  contactEpoch++;contactEnabled.value=false
+  if(contactTimer!==null){clearTimeout(contactTimer);contactTimer=null}
+  contactConsumer?.reset();contactConsumer=null
+}
+watch(()=>[props.store.bindings,props.store.isDataLoaded,props.store.foreground],()=>{stopRules();stopContact()},{flush:'sync'})
+onBeforeUnmount(()=>{disposed=true;stopRules();stopContact();clear()})
+function toggleRules(includeSocial=false){
+  if(ruleEnabled.value){
+    const stop=props.store.bindings?.settings?.stopForeground,active=foregroundRun
+    stopRules();ruleStatus.value='前台规则已停止。'
+    if(active){stopContact();void stop?.()}
+    return
+  }
   if(!enabled.value||!props.store.foreground||busy.value)return
   const owner=props.store.bindings,token=++ruleEpoch
   const current=()=>!disposed&&ruleEnabled.value&&ruleEpoch===token&&props.store.bindings===owner&&props.store.isDataLoaded&&props.store.foreground
   const guard=()=>{if(!current())throw Error('P7_RULE_OWNER_CHANGED')}
-  ruleEnabled.value=true;ruleStatus.value='零场世界前台规则已启用；不会调用模型。'
-  const consumer=createKanataP7NativeWorldConsumer({
+  ruleEnabled.value=true;socialMode.value=includeSocial;ruleStatus.value=includeSocial?'前台自治启用：按世界/角色开关和预算使用已配置模型。':'零场世界前台规则已启用；不会调用模型。'
+  const consumer=includeSocial?createKanataP7NativeSocialConsumer({execute:(_module,command)=>owner.settings.execute(command,guard)}):createKanataP7NativeWorldConsumer({
     execute:(_module,command)=>owner.settings.execute(command,guard),
     command:worldId=>({type:'runProductRuleWorld',worldId}),
     code:'P7_PRODUCT_RULE_WORLD',
@@ -41,14 +55,44 @@ function toggleRules(){
   async function tick(){
     if(!current())return
     try{
-      if(!props.disabled&&!busy.value&&!eventReview.value&&!props.store.sendInProgress&&!props.store.pendingSource&&!props.store.hintBlocked){
-        const result=await consumer.run({current});guard()
-        if(result?.windows)ruleStatus.value='前台规则已完成一窗，新增 '+result.ruleEvents+' 条规则事件。'
+      if(!props.disabled&&!busy.value&&!foregroundRun&&!eventReview.value&&!props.store.sendInProgress&&!props.store.pendingSource&&!props.store.hintBlocked){
+        foregroundRun=true;setBusy(true)
+        try{
+          const result=await consumer.run({current});guard()
+          if(result?.windows)ruleStatus.value='已完成一窗，新增 '+result.ruleEvents+' 条规则事件'+(includeSocial?'，实际交流 '+result.socialScenes+' 场。':'。')
+        }finally{foregroundRun=false;setBusy(false)}
       }
     }catch{if(current()){stopRules();ruleStatus.value='规则结果未确认，已停止，不重复执行。'}return}
     if(current())ruleTimer=setTimeout(tick,30_000)
   }
   ruleTimer=setTimeout(tick,0)
+}
+function toggleContact(){
+  if(contactEnabled.value){
+    const stop=props.store.bindings?.settings?.stopForeground,active=foregroundRun
+    stopContact();contactStatus.value='前台主动联系已停止。'
+    if(active){stopRules();void stop?.()}
+    return
+  }
+  if(!enabled.value||!props.store.foreground||busy.value)return
+  const owner=props.store.bindings,token=++contactEpoch
+  const current=()=>!disposed&&contactEnabled.value&&contactEpoch===token&&props.store.bindings===owner&&props.store.isDataLoaded&&props.store.foreground
+  const guard=()=>{if(!current())throw Error('P7_CONTACT_OWNER_CHANGED')}
+  contactEnabled.value=true;contactStatus.value='前台主动联系启用：按独立开关、真实时间及通知系统授权执行。'
+  const consumer=createKanataP7NativeContactConsumer({execute:(_module,command)=>owner.settings.execute(command,guard)})
+  contactConsumer=consumer
+  async function tick(){
+    if(!current())return
+    try{
+      if(!props.disabled&&!busy.value&&!foregroundRun&&!eventReview.value&&!props.store.sendInProgress&&!props.store.pendingSource&&!props.store.hintBlocked){
+        foregroundRun=true;setBusy(true)
+        try{const result=await consumer.run({current});guard();if(result?.status==='completed')contactStatus.value='原生主动消息已保存并核对。'}
+        finally{foregroundRun=false;setBusy(false)}
+      }
+    }catch{if(current()){stopContact();contactStatus.value='主动联系结果未确认，已停止，不重复发送。'}return}
+    if(current())contactTimer=setTimeout(tick,30_000)
+  }
+  contactTimer=setTimeout(tick,0)
 }
 function capture(){
   const token=generation,owner=props.store.bindings,w=props.worldId
@@ -176,8 +220,11 @@ function inspectUsage(){return perform(async t=>{usage.value=await t.request({ty
   <section v-if="store.bindings?.settings" aria-label="角色授权和活动设置" :aria-busy="busy">
     <button type="button" :disabled="!enabled||busy" @click="open=!open">{{ open?'关闭角色与活动设置':'角色与活动设置' }}</button>
     <div v-if="open">
-      <button type="button" :disabled="!enabled||busy&&!ruleEnabled" :aria-pressed="ruleEnabled" @click="toggleRules">{{ ruleEnabled?'停止零场世界前台规则':'启用零场世界前台规则' }}</button>
-      <p v-if="ruleStatus" role="status">{{ ruleStatus }}</p>
+      <button v-if="!ruleEnabled" type="button" :disabled="!enabled||busy" @click="toggleRules(false)">启用零场世界前台规则（不调用模型）</button>
+      <button v-if="!ruleEnabled" type="button" :disabled="!enabled||busy" @click="toggleRules(true)">启用自主交流（按开关使用已配置 AI）</button>
+      <button v-if="ruleEnabled" type="button" @click="toggleRules(false)">{{ socialMode?'停止自主交流':'停止零场世界前台规则' }}</button>
+      <button type="button" :disabled="!contactEnabled&&(!enabled||busy)" :aria-pressed="contactEnabled" @click="toggleContact">{{ contactEnabled?'停止主动联系':'启用主动联系（按授权使用已配置 AI）' }}</button>
+      <p v-if="ruleStatus" role="status">{{ ruleStatus }}</p><p v-if="contactStatus" role="status">{{ contactStatus }}</p>
       <h3>生活角色与授权</h3>
       <select v-model="moduleId" :disabled="!enabled||busy" @change="changeModule">
         <option v-for="[id,label] in modules" :key="id" :value="id">{{ label }}</option>
@@ -223,7 +270,7 @@ function inspectUsage(){return perform(async t=>{usage.value=await t.request({ty
           <label>交流方式<select v-model="policyDraft.socialChannel"><option value="private">私聊</option><option value="group">群聊</option></select></label>
           <button type="button" @click="savePolicy">保存策略</button>
         </fieldset>
-        <p>零场世界可运行确定性规则，不产生模型对话；其他自主模型及系统通知仍待产品接入。</p>
+        <p>自治、主动联系、通知开关独立。只有前台启用的流程可调用配置模型；关闭后不重发之前的消息。</p>
         <h3>世界活动</h3>
         <button type="button" :disabled="!enabled||busy" @click="readEvents('ordinary')">普通视角</button>
         <button type="button" :disabled="!enabled||busy" @click="readEvents('god')">{{ godConfirm?'确认查看上帝视角':'上帝视角' }}</button>

@@ -102,13 +102,13 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
       // Native catalog-backed directory mutations. The caller gets validated
       // bounded receipts; creation never retries an ambiguous response.
       const settingsKinds=new Set(['inspectLifeBinding','setLifeBinding','setLifeGrant','listActors','listWorlds',
-        'inspectUsageTotals','runProductLifeInsight','runProductRuleWorld','inspectWorldActivity','inspectActorActivity','setWorldActivity','setActorActivity',
+        'inspectUsageTotals','runProductLifeInsight','runProductRuleWorld','runActualSocialWorld','runActualOrganizer','inspectWorldActivity','inspectActorActivity','setWorldActivity','setActorActivity',
         'inspectWorldPolicy','setWorldPolicy','listActorSchedules','inspectActorSchedule','createActorSchedule','editActorSchedule',
         'deleteActorSchedule','listWorldActivity','inspectPrivateActivityScene','inspectGroupActivityLink','previewCandidateEvent',
         'confirmCandidateEvent','cancelCandidateEvent','inspectCandidateEventOutcome','previewWorldEventReview','nextWorldEventReview',
         'confirmWorldEventReview','cancelWorldEventReview','inspectWorldEventReviewOutcome','listMemoryCandidates','previewMemoryCandidate',
         'nextMemoryCandidate','confirmMemoryCandidate','cancelMemoryCandidate','inspectMemoryCandidateOutcome'])
-      base.settings=Object.freeze({execute:(command,guard)=>{
+      base.settings=Object.freeze({stopForeground:()=>lock(),execute:(command,guard)=>{
         if(!settingsKinds.has(command?.type))return Promise.reject(denied())
         return request(command,guard)
       }})
