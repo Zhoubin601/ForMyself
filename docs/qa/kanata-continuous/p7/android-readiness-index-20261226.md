@@ -89,3 +89,6 @@
 
 ### App-owned 七个生活模块原生配置模型分析（12-26）
 [用户显式触发、权限核验、原生 provider 和用量闭环](android-app-owned-life-insight-20261226.md)：Node69、Vue13、native165全部通过，product双 APK 实编；真实 Android 及配置模型正向证据仍待。
+
+### App-owned 零场规则前台与普通/上帝视角（12-26）
+[真实规则窗口/活动读接口接入](android-app-owned-rule-world-20261226.md)：Node51、Vue14、native165全部通过，实际 product双 APK 实编；零场正向与 Android 真实活动证据待 CI。

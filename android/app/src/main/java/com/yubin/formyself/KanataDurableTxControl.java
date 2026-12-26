@@ -2907,6 +2907,7 @@ public final class KanataDurableTxControl {
                     ||KanataP7NativeChatCommand.isWorldPolicyControl(request)||KanataP7NativeChatCommand.isScheduleControl(request)
                     ||KanataP7NativeChatCommand.isWorldActivityView(request)||Set.of(
                     KanataP7NativeChatCommand.Kind.INSPECT_LIFE_BINDING,KanataP7NativeChatCommand.Kind.INSPECT_USAGE_TOTALS,
+                    KanataP7NativeChatCommand.Kind.RUN_PRODUCT_RULE_WORLD,
                     KanataP7NativeChatCommand.Kind.LIST_WORLDS,KanataP7NativeChatCommand.Kind.LIST_CONVERSATIONS,
                     KanataP7NativeChatCommand.Kind.LIST_CARDS,KanataP7NativeChatCommand.Kind.LIST_ACTORS,
                     KanataP7NativeChatCommand.Kind.READ_CONVERSATION,KanataP7NativeChatCommand.Kind.INSPECT_CONVERSATION_KIND,
@@ -2921,6 +2922,20 @@ public final class KanataDurableTxControl {
         }
         Object readCommand(KanataP7NativeChatCommand.Request request)throws Exception{
             if(!supported(request)||KanataP7NativeChatCommand.isPreparedSourceSend(request))throw refused();
+            if(request.kind()==KanataP7NativeChatCommand.Kind.RUN_PRODUCT_RULE_WORLD){
+                if(privatePlan!=null)throw refused();
+                return operate(null,(db,catalog,guard)->{
+                    var policy=KanataP7NativeWorldPolicy.read(KanataP7NativeWorldPolicySql.bind(db,catalog,guard),guard::check,request.worldId());
+                    var world=policy.world();
+                    if(!world.autonomy()||policy.fields().daily()!=0)return Map.of("state","OK","data",Map.of("worldId",world.id(),"status","not-needed","windows",0,"ruleEvents",0));
+                    var exact=KanataP7NativeChatCommand.parse(Map.of("type","advanceManualWindow","worldId",world.id(),
+                            "worldRevision",world.revision(),"watermark",world.watermark()));
+                    var write=new KanataP7NativeManualWindow.Write(exact,this::current);
+                    write.record(context,db,catalog,guard);var receipt=write.receipt();
+                    return Map.of("state","OK","data",Map.of("worldId",world.id(),"status",receipt.windows()>0?"completed":"not-needed",
+                            "windows",receipt.windows(),"ruleEvents",receipt.events()));
+                },this::current);
+            }
             if(KanataP7NativeChatCommand.isRoleControl(request)){
                 if(privatePlan!=null)throw refused();var write=new KanataP7NativeRoleControls.Write(request,this::current);
                 return operate(null,(db,catalog,guard)->{write.record(context,db,catalog,guard);return Map.of("state","OK","data",write.receipt());},this::current);

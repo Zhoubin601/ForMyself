@@ -137,3 +137,9 @@ insight="$app.KanataP7ProductEnrollmentUiTest#productLifeInsightWithoutProviderR
 adb shell am instrument -w -r -e class "$insight" -e p7DisposableProductEmulator true "$runner" | tee "$out/product-life-no-provider.txt"
 grep -q 'OK (1 test)' "$out/product-life-no-provider.txt"
 grep -q 'productLifeNoProviderNoAttempt=true' "$out/product-life-no-provider.txt"
+
+adb shell am force-stop "$app"
+rule="$app.KanataP7ProductEnrollmentUiTest#productRuleWorldNeverDispatchesModel"
+adb shell am instrument -w -r -e class "$rule" -e p7DisposableProductEmulator true "$runner" | tee "$out/product-rule-no-model.txt"
+grep -q 'OK (1 test)' "$out/product-rule-no-model.txt"
+grep -q 'productRuleDisabledNoAttempt=true' "$out/product-rule-no-model.txt"

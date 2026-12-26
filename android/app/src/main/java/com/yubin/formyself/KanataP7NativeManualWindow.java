@@ -160,7 +160,7 @@ final class KanataP7NativeManualWindow {
     }
     private static Receipt commitPinned(Context context,SQLiteDatabase db,JSONObject catalog,
             KanataP7NativeTurnWrite.Guard guard,KanataP7NativeChatCommand.Request request)throws Exception{
-        need(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&context!=null&&"com.yubin.formyself".equals(context.getPackageName())
+        need((BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||KanataP7NativeChatPlugin.productBuild(context))&&context!=null&&"com.yubin.formyself".equals(context.getPackageName())
             &&request!=null&&request.kind()==KanataP7NativeChatCommand.Kind.ADVANCE_MANUAL_WINDOW&&request.conversationId()==null
             &&request.cursor()==null&&request.payload()==null&&request.expectedRevision()>=1&&!db.isReadOnly()&&db.inTransaction());
         guard.check();

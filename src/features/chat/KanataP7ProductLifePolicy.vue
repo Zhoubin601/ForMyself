@@ -1,17 +1,54 @@
 <script setup>
 import {computed,onBeforeUnmount,ref,shallowRef,watch} from 'vue'
+import {createKanataP7NativeWorldConsumer} from '../../application/kanataP7NativeWorldConsumer.js'
 const props=defineProps({store:{type:Object,required:true},worldId:{type:String,default:''},disabled:Boolean})
 const emit=defineEmits(['busy'])
 const moduleId=ref('home'),binding=shallowRef(null),grant=ref(null),roleWorld=ref(''),roleWorlds=shallowRef([]),roleActors=shallowRef([]),roleCursor=ref(null),worldCursor=ref(null)
 const activity=shallowRef(null),activityDraft=ref(null),policy=shallowRef(null),policyDraft=ref(null),actor=ref(''),activityActors=shallowRef([]),activityCursor=ref(null),usage=shallowRef(null)
 const busy=ref(false),notice=ref(''),open=ref(false),insight=shallowRef(null)
+const ruleEnabled=ref(false),ruleStatus=ref('')
+const eventPage=shallowRef(null),eventDetail=shallowRef(null),eventMode=ref('ordinary'),godConfirm=ref(false)
+let ruleTimer=null,ruleConsumer=null,ruleEpoch=0
 const modules=[['home','首页'],['mood','心情'],['weight','体重'],['savings','储蓄'],['schedule','日程'],['todo','待办'],['reports','报告']]
 const enabled=computed(()=>props.store.isDataLoaded&&!!props.store.bindings?.settings&&!props.disabled)
 let generation=0,disposed=false
 function setBusy(v){busy.value=v;emit('busy',v)}
-function clear(){generation++;binding.value=null;grant.value=null;roleWorld.value='';roleWorlds.value=[];roleActors.value=[];roleCursor.value=null;worldCursor.value=null;activity.value=null;activityDraft.value=null;policy.value=null;policyDraft.value=null;actor.value='';activityActors.value=[];activityCursor.value=null;usage.value=null;insight.value=null;notice.value='';setBusy(false)}
+function clear(){generation++;binding.value=null;grant.value=null;roleWorld.value='';roleWorlds.value=[];roleActors.value=[];roleCursor.value=null;worldCursor.value=null;activity.value=null;activityDraft.value=null;policy.value=null;policyDraft.value=null;actor.value='';activityActors.value=[];activityCursor.value=null;usage.value=null;insight.value=null;eventPage.value=null;eventDetail.value=null;eventMode.value='ordinary';godConfirm.value=false;notice.value='';setBusy(false)}
 watch(()=>[props.store.bindings,props.worldId],clear,{flush:'sync'})
-onBeforeUnmount(()=>{disposed=true;clear()})
+function stopRules(){
+  ruleEpoch++;ruleEnabled.value=false
+  if(ruleTimer!==null){clearTimeout(ruleTimer);ruleTimer=null}
+  ruleConsumer?.reset();ruleConsumer=null
+}
+watch(()=>[props.store.bindings,props.store.isDataLoaded,props.store.foreground],stopRules,{flush:'sync'})
+onBeforeUnmount(()=>{disposed=true;stopRules();clear()})
+function toggleRules(){
+  if(ruleEnabled.value){stopRules();ruleStatus.value='前台规则已停止。';return}
+  if(!enabled.value||!props.store.foreground||busy.value)return
+  const owner=props.store.bindings,token=++ruleEpoch
+  const current=()=>!disposed&&ruleEnabled.value&&ruleEpoch===token&&props.store.bindings===owner&&props.store.isDataLoaded&&props.store.foreground
+  const guard=()=>{if(!current())throw Error('P7_RULE_OWNER_CHANGED')}
+  ruleEnabled.value=true;ruleStatus.value='零场世界前台规则已启用；不会调用模型。'
+  const consumer=createKanataP7NativeWorldConsumer({
+    execute:(_module,command)=>owner.settings.execute(command,guard),
+    command:worldId=>({type:'runProductRuleWorld',worldId}),
+    code:'P7_PRODUCT_RULE_WORLD',
+    verify:(worldId,r)=>r?.worldId===worldId&&['completed','not-needed'].includes(r.status)&&Number.isSafeInteger(r.windows)&&r.windows>=0&&r.windows<=1
+       &&Number.isSafeInteger(r.ruleEvents)&&r.ruleEvents>=0&&r.ruleEvents<=16&&(r.windows!==0||r.ruleEvents===0),
+  })
+  ruleConsumer=consumer
+  async function tick(){
+    if(!current())return
+    try{
+      if(!props.disabled&&!busy.value&&!props.store.sendInProgress&&!props.store.pendingSource&&!props.store.hintBlocked){
+        const result=await consumer.run({current});guard()
+        if(result?.windows)ruleStatus.value='前台规则已完成一窗，新增 '+result.ruleEvents+' 条规则事件。'
+      }
+    }catch{if(current()){stopRules();ruleStatus.value='规则结果未确认，已停止，不重复执行。'}return}
+    if(current())ruleTimer=setTimeout(tick,30_000)
+  }
+  ruleTimer=setTimeout(tick,0)
+}
 function capture(){
   const token=generation,owner=props.store.bindings,w=props.worldId
   const current=()=>!disposed&&token===generation&&owner===props.store.bindings&&props.store.isDataLoaded&&w===props.worldId
@@ -88,12 +125,31 @@ function runInsight(){return perform(async t=>{
   insight.value=result
   if(result.status!=='succeeded')notice.value='未生成分析。请确认角色授权、数据和模型设置，不会自动重试。'
 })}
+function readEvents(mode='ordinary',more=false){
+  if(mode==='god'&&eventMode.value!=='god'&&!godConfirm.value){godConfirm.value=true;return}
+  return perform(async t=>{
+    if(!t.worldId)return
+    const prior=more?eventPage.value:null
+    if(more&&(!prior||prior.mode!==mode||prior.worldId!==t.worldId||prior.before===undefined))return
+    eventMode.value=mode;godConfirm.value=false;eventDetail.value=null
+    if(!more)eventPage.value=null
+    const page=await t.request({type:'listWorldActivity',worldId:t.worldId,mode,...(more&&{before:prior.before})});t.guard()
+    if(prior&&page.entries.some(row=>prior.entries.some(old=>old.id===row.id)))throw Error('P7_EVENT_PAGE_DUPLICATE')
+    eventPage.value={...page,entries:prior?[...prior.entries,...page.entries]:page.entries}
+  })
+}
+function inspectEvent(row){return perform(async t=>{
+  if(eventMode.value!=='god'||!eventPage.value?.entries.some(e=>e.id===row.id&&(e.privateScene||e.groupScene)))return
+  eventDetail.value=await t.request({type:row.groupScene?'inspectGroupActivityLink':'inspectPrivateActivityScene',worldId:t.worldId,mode:'god',eventId:row.id});t.guard()
+})}
 function inspectUsage(){return perform(async t=>{usage.value=await t.request({type:'inspectUsageTotals'});t.guard()})}
 </script>
 <template>
   <section v-if="store.bindings?.settings" aria-label="角色授权和活动设置" :aria-busy="busy">
     <button type="button" :disabled="!enabled||busy" @click="open=!open">{{ open?'关闭角色与活动设置':'角色与活动设置' }}</button>
     <div v-if="open">
+      <button type="button" :disabled="!enabled||busy&&!ruleEnabled" :aria-pressed="ruleEnabled" @click="toggleRules">{{ ruleEnabled?'停止零场世界前台规则':'启用零场世界前台规则' }}</button>
+      <p v-if="ruleStatus" role="status">{{ ruleStatus }}</p>
       <h3>生活角色与授权</h3>
       <select v-model="moduleId" :disabled="!enabled||busy" @change="changeModule">
         <option v-for="[id,label] in modules" :key="id" :value="id">{{ label }}</option>
@@ -139,7 +195,18 @@ function inspectUsage(){return perform(async t=>{usage.value=await t.request({ty
           <label>交流方式<select v-model="policyDraft.socialChannel"><option value="private">私聊</option><option value="group">群聊</option></select></label>
           <button type="button" @click="savePolicy">保存策略</button>
         </fieldset>
-        <p>当前接入配置与授权读写；自主前台执行仍须完整产品接入和验收。</p>
+        <p>零场世界可运行确定性规则，不产生模型对话；其他自主模型及系统通知仍待产品接入。</p>
+        <h3>世界活动</h3>
+        <button type="button" :disabled="!enabled||busy" @click="readEvents('ordinary')">普通视角</button>
+        <button type="button" :disabled="!enabled||busy" @click="readEvents('god')">{{ godConfirm?'确认查看上帝视角':'上帝视角' }}</button>
+        <button v-if="godConfirm" type="button" :disabled="busy" @click="godConfirm=false">取消</button>
+        <ol v-if="eventPage">
+          <li v-for="row in eventPage.entries" :key="row.id"><p>{{ row.summary }}</p><small>{{ row.status }} · {{ row.visibility }}</small>
+            <button v-if="eventMode==='god'&&(row.privateScene||row.groupScene)" type="button" :disabled="!enabled||busy" @click="inspectEvent(row)">查看活动详情</button>
+          </li>
+        </ol>
+        <button v-if="eventPage?.before!==undefined" type="button" :disabled="!enabled||busy" @click="readEvents(eventMode,true)">更早活动</button>
+        <pre v-if="eventDetail&&eventMode==='god'">{{ JSON.stringify(eventDetail,null,2) }}</pre>
       </template>
       <button type="button" :disabled="!enabled||busy" @click="inspectUsage">读取用量统计</button>
       <details v-if="usage"><summary>用量明细</summary><pre>{{ JSON.stringify(usage,null,2) }}</pre></details>
