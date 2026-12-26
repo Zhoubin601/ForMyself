@@ -34,7 +34,7 @@ const controller=createKanataP7NativeSharedReadStore({
 const {store}=controller
 const settingsOpen=ref(false)
 const settings=writeCandidate?createKanataP7NativeActiveSettings({
-  bridge,portable:!props.productIntegration&&Capacitor.isPluginAvailable('KanataP7NativePortableSettings')?registerPlugin('KanataP7NativePortableSettings'):null,
+  bridge,portable:Capacitor.isPluginAvailable('KanataP7NativePortableSettings')?registerPlugin('KanataP7NativePortableSettings'):null,
   retireChat:()=>controller.lock(),
 }):null
 watch(()=>[store.foreground,settingsOpen.value],([foreground,open])=>settings?.setForeground(foreground&&open),{flush:'sync'})
@@ -94,7 +94,7 @@ async function checkProductReady(){
     const result=await bridge.probe({})
     if(token===probeEpoch&&store.foreground&&result&&Object.keys(result).length===1){
       productReady.value=result.state==='PRODUCT_READY'
-      productPhase.value=['PRODUCT_READY','PRODUCT_FRESH_AVAILABLE','PRODUCT_ENROLLMENT_FINALIZE','PRODUCT_LEGACY_MIGRATION_AVAILABLE','PRODUCT_LEGACY_CANDIDATE_PRESENT','PRODUCT_LEGACY_FINALIZE','PRODUCT_ROTATION_RECOVER_PREVIOUS','PRODUCT_ROTATION_RECOVER_TARGET'].includes(result.state)?result.state:'BLOCKED'
+      productPhase.value=['PRODUCT_READY','PRODUCT_FRESH_AVAILABLE','PRODUCT_ENROLLMENT_FINALIZE','PRODUCT_LEGACY_MIGRATION_AVAILABLE','PRODUCT_LEGACY_CANDIDATE_PRESENT','PRODUCT_LEGACY_FINALIZE','PRODUCT_ROTATION_RECOVER_PREVIOUS','PRODUCT_ROTATION_RECOVER_TARGET','PRODUCT_RESTORE_PREPARED','PRODUCT_RESTORE_DECIDED','PRODUCT_RESTORE_RECOVER_PREVIOUS'].includes(result.state)?result.state:'BLOCKED'
     }
   }catch{if(token===probeEpoch)productReady.value=false}
   finally{if(token===probeEpoch)productProbing.value=false}

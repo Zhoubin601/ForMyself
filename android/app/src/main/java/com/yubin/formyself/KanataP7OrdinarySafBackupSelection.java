@@ -34,7 +34,8 @@ final class KanataP7OrdinarySafBackupSelection implements DefaultLifecycleObserv
     private final Context testAssets;
     private final File spool;
     private final String predecessor, databaseHash, spoolHash, filename, pickerPackage;
-    private final long bytes;
+    private final long bytes,maxBytes;
+    private final KanataP7ProductionPortableProfile.Limits productProfile;
     private final AtomicBoolean live = new AtomicBoolean(true);
     private final AtomicBoolean foreground = new AtomicBoolean(true);
     private final AtomicBoolean invalidated = new AtomicBoolean(false);
@@ -45,18 +46,35 @@ final class KanataP7OrdinarySafBackupSelection implements DefaultLifecycleObserv
     private ActivityResultLauncher<Intent> launcher;
 
     private KanataP7OrdinarySafBackupSelection(MainActivity host, Context assets, File spool, long bytes,
-            String predecessor, String databaseHash, String spoolHash, String filename, String pickerPackage) {
+            String predecessor, String databaseHash, String spoolHash, String filename, String pickerPackage,
+            KanataP7ProductionPortableProfile.Limits productProfile) {
         this.host = host; this.testAssets = assets; this.spool = spool; this.bytes = bytes;
         this.predecessor = predecessor; this.databaseHash = databaseHash; this.spoolHash = spoolHash;
-        this.filename = filename; this.pickerPackage = pickerPackage;
+        this.filename = filename; this.pickerPackage = pickerPackage;this.productProfile=productProfile;
+        maxBytes=productProfile==null?MAX_BYTES:productProfile.packageBytes();
     }
 
     static KanataP7OrdinarySafBackupSelection launch(MainActivity host, Context assets, File spool,
             long bytes, String predecessor, String databaseHash, String spoolHash) throws Exception {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host, assets);
-        if (!KanataP7NativeChatPlugin.rehearsalBuild(host) || Looper.myLooper() != Looper.getMainLooper()
+        return launchInternal(host,assets,spool,bytes,predecessor,databaseHash,spoolHash,null);
+    }
+
+    /** Product-only OS transfer from a private, already fully authenticated
+     * production spool. No synthetic gate/codec, URI or caller profile. */
+    static KanataP7OrdinarySafBackupSelection launchProduct(MainActivity host,File spool,long bytes,
+            String predecessor,String databaseHash,String spoolHash)throws Exception{
+        if(!KanataP7NativeChatPlugin.productBuild(host))throw refused();
+        var profile=KanataP7ProductionPortableProfile.requireApproved();
+        return launchInternal(host,host.getApplicationContext(),spool,bytes,predecessor,databaseHash,spoolHash,profile);
+    }
+
+    private static KanataP7OrdinarySafBackupSelection launchInternal(MainActivity host,Context assets,File spool,long bytes,
+            String predecessor,String databaseHash,String spoolHash,KanataP7ProductionPortableProfile.Limits profile)throws Exception{
+        if ((profile==null?!KanataP7NativeChatPlugin.rehearsalBuild(host):!KanataP7NativeChatPlugin.productBuild(host))
+                || Looper.myLooper() != Looper.getMainLooper()
                 || host.getLifecycle().getCurrentState() != Lifecycle.State.RESUMED
-                || !digest(predecessor) || !digest(databaseHash) || !digest(spoolHash) || bytes < 1 || bytes > MAX_BYTES)
+                || !digest(predecessor) || !digest(databaseHash) || !digest(spoolHash) || bytes < 1 || bytes > (profile==null?MAX_BYTES:profile.packageBytes()))
             throw refused();
         if (spool == null || !java.nio.file.Files.isRegularFile(spool.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
             throw refused();
@@ -65,7 +83,8 @@ final class KanataP7OrdinarySafBackupSelection implements DefaultLifecycleObserv
                 || !"current.kpb1".equals(expected.getName())
                 || !("ordinary-p7-active-backup-rehearsal".equals(parent.getName())
                     || parent.getName().matches("p7-native-backup-[0-9a-f-]{36}"))) throw refused();
-        String filename = "p7-ordinary-backup-" + UUID.randomUUID() + ".kpb1";
+        if(profile!=null)KanataP7ProductionPortableProfile.verifyFile(expected,profile);
+        String filename = (profile==null?"p7-ordinary-backup-":"kanata-backup-") + UUID.randomUUID() + ".kpb1";
         var intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, filename).addFlags(GRANTS)
                 .putExtra(DocumentsContract.EXTRA_INITIAL_URI,
@@ -77,7 +96,7 @@ final class KanataP7OrdinarySafBackupSelection implements DefaultLifecycleObserv
                 || (resolved.activityInfo.applicationInfo.flags
                     & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0) throw refused();
         var owner = new KanataP7OrdinarySafBackupSelection(host, assets, expected.getCanonicalFile(), bytes,
-                predecessor, databaseHash, spoolHash, filename, pkg);
+                predecessor, databaseHash, spoolHash, filename, pkg,profile);
         host.getLifecycle().addObserver(owner);
         try {
             owner.launcher = host.getActivityResultRegistry().register("p7-ordinary-backup-" + UUID.randomUUID(),
@@ -127,14 +146,16 @@ final class KanataP7OrdinarySafBackupSelection implements DefaultLifecycleObserv
         if (!current(uri, sqliteEpoch, writerEpoch)) throw refused();
         var root = KanataDurableTxControl.defaultControlRoot(host);
         var state = KanataDurableTxControl.probe(host, root, null, null);
-        if (!KanataDurableTxControl.isPortableBackupRehearsal(host, testAssets, state)
-                || !predecessor.equals(state.headRecord.recordDigest)
+        boolean product=productProfile!=null;
+        if(product)KanataP7ProductionPortableProfile.verifyFile(spool,productProfile);
+        if (!(product?KanataDurableTxControl.isAppOwnedProductReady(host,state):KanataDurableTxControl.isPortableBackupRehearsal(host, testAssets, state))
+                || state.headRecord==null||!predecessor.equals(state.headRecord.recordDigest)
                 || !databaseHash.equals(KanataDurableTxControl.sha256FileHex(
                         KanataDurableTxControl.generationDbFile(root, state.headRecord.activeGenerationId)))) throw refused();
         // The first-generation path reauthenticates against its sealed native
         // Auth frame in openPortableBackupRehearsal, not a legacy preference.
         // Legacy-derived paths retain their independent verifier check.
-        if (!KanataDurableTxControl.isOrdinaryActiveBackupRehearsal(host,testAssets,state)
+        if (!product&&!KanataDurableTxControl.isOrdinaryActiveBackupRehearsal(host,testAssets,state)
                 && !KanataDurableTxControl.isFreshRestoredBackupRehearsal(host,testAssets,state)
                 && !KanataDurableTxControl.isFreshRotatedBackupRehearsal(host,testAssets,state)
                 && !KanataDurableTxControl.isRepeatRestoredBackupRehearsal(host,testAssets,state)) {
@@ -142,7 +163,9 @@ final class KanataP7OrdinarySafBackupSelection implements DefaultLifecycleObserv
             String verifier = KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
             if (!KanataP7PersistedAuthProbe.verifyValue(verifier, password)) throw new IOException("P7_BACKUP_AUTH");
         }
-        try (var session = KanataDurableTxControl.openPortableBackupRehearsal(host, testAssets, state, password,
+        try (KanataDurableTxControl.NativeReplySession session = product
+                ? KanataDurableTxControl.openAppOwnedProductSession(host.getApplicationContext(),password,sqliteEpoch,writerEpoch,()->current(uri,sqliteEpoch,writerEpoch))
+                : KanataDurableTxControl.openPortableBackupRehearsal(host, testAssets, state, password,
                         sqliteEpoch, writerEpoch, () -> current(uri, sqliteEpoch, writerEpoch))) {
             if (session == null || !claimed.compareAndSet(false, true)) throw refused();
             return (KanataP7SealedDocumentTransfer.Outcome) session.backupPinned(predecessor, databaseHash, (db, fence) -> {
@@ -162,7 +185,8 @@ final class KanataP7OrdinarySafBackupSelection implements DefaultLifecycleObserv
                 if (!java.nio.file.Files.isRegularFile(spool.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
                         || !spool.getCanonicalFile().equals(spool.getAbsoluteFile())
                         || spool.length() != bytes) throw refused();
-                var seal = new KanataP7SealedDocumentTransfer.Seal(bytes, decodeHash(spoolHash), MAX_BYTES);
+                if(product)KanataP7ProductionPortableProfile.verifyFile(spool,productProfile);
+                var seal = new KanataP7SealedDocumentTransfer.Seal(bytes, decodeHash(spoolHash), maxBytes);
                 var outcome = KanataP7SealedDocumentTransfer.copy(new FileInputStream(spool), seal,
                         new KanataP7SealedDocumentTransfer.Transport() {
                             @Override public OutputStream openOutput() throws IOException {

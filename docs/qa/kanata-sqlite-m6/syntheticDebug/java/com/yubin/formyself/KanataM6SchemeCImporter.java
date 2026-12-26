@@ -142,8 +142,8 @@ public final class KanataM6SchemeCImporter {
         final int plainLen;
         final int cipherLen;
 
-        FrameHeader(byte[] b) {
-            KanataKpb1FrameHeader parsed = KanataM6PortableCrypto.decodeBoundedFrameHeader(b);
+        FrameHeader(byte[] b,int frameBytes) {
+            KanataKpb1FrameHeader parsed = KanataM6PortableCrypto.decodeBoundedFrameHeader(b,frameBytes);
             this.streamId = parsed.streamId;
             this.type = parsed.type;
             this.flags = parsed.flags;
@@ -1002,6 +1002,24 @@ public final class KanataM6SchemeCImporter {
             boolean allowOverwriteExistingTarget,
             ImportHooks hooks,
             String explicitImportTaskId) throws Exception {
+        if(BuildConfig.KANATA_PRODUCT_INTEGRATION)throw new IOException("P7_SYNTHETIC_CODEC_REFUSED");
+        return importWithCredential(source,password,catalog,workDir,targetDbFile,targetRawKey,cancelled,
+                allowOverwriteExistingTarget,hooks,explicitImportTaskId,KanataM6PortableCrypto.syntheticLimits());
+    }
+    static ImportResult importApprovedProduct(InputStream source,char[] password,KanataM6PortableCatalog catalog,File workDir,
+            File targetDbFile,byte[] targetRawKey,AtomicBoolean cancelled,KanataM6PortableCrypto.Limits limits)throws Exception{
+        var approved=KanataP7ProductionPortableProfile.requireApproved();
+        if(!BuildConfig.KANATA_PRODUCT_INTEGRATION||limits.profileId()!=KanataM6PortableCrypto.PRODUCTION_PROFILE
+                ||limits.iterations()!=approved.iterations()||limits.frameBytes()!=approved.frameBytes()
+                ||limits.dataFrames()!=approved.dataFrames()||limits.dataBytes()!=approved.dataBytes()||limits.packageBytes()!=approved.packageBytes()
+                ||limits.textBytes()!=approved.textBytes()||limits.rowBytes()!=approved.rowBytes()||limits.businessRows()!=approved.businessRows())
+            throw new IOException("P7_PRODUCTION_CODEC_REFUSED");
+        return importWithCredential(source,password==null?null:java.nio.CharBuffer.wrap(password),catalog,workDir,targetDbFile,targetRawKey,
+                cancelled,false,null,null,limits);
+    }
+    private static ImportResult importWithCredential(InputStream source,CharSequence password,KanataM6PortableCatalog catalog,
+            File workDir,File targetDbFile,byte[] targetRawKey,AtomicBoolean cancelled,boolean allowOverwriteExistingTarget,
+            ImportHooks hooks,String explicitImportTaskId,KanataM6PortableCrypto.Limits limits)throws Exception{
         String importTaskId = sanitizeImportTaskId(explicitImportTaskId);
         File targetAbs = targetDbFile.getAbsoluteFile();
         File targetParent = targetAbs.getParentFile();
@@ -1068,12 +1086,12 @@ public final class KanataM6SchemeCImporter {
             KanataM6PortableCrypto.requirePortable(
                     format == KanataM6PortableCrypto.FORMAT_VERSION
                             && suite == KanataM6PortableCrypto.CIPHER_SUITE
-                            && profile == KanataM6PortableCrypto.SYNTHETIC_PROFILE
+                            && profile == limits.profileId()
                             && hdrFlags == 0
-                            && iter == KanataM6PortableCrypto.SYNTHETIC_ITERATIONS
+                            && iter == limits.iterations()
                             && scope == KanataM6PortableCrypto.SCOPE_KANATA_SINGLE
                             && payload == KanataM6PortableCrypto.PAYLOAD_LOGICAL_V1
-                            && frameLimit == KanataM6PortableCrypto.FRAME_LIMIT
+                            && frameLimit == limits.frameBytes()
                             && reservedZero,
                     KanataM6PortableCrypto.ERR_UNSUPPORTED_FORMAT, "header");
             if (hooks != null) hooks.afterHeaderAccepted();
@@ -1126,7 +1144,7 @@ public final class KanataM6SchemeCImporter {
 
             // 2. Authenticate MANIFEST
             byte[] mfHdrBytes = reader.readExact(KanataM6PortableCrypto.FRAME_HEADER_SIZE);
-            FrameHeader mf = new FrameHeader(mfHdrBytes);
+            FrameHeader mf = new FrameHeader(mfHdrBytes,limits.frameBytes());
             KanataM6PortableCrypto.requirePortable(
                     mf.streamId == KanataM6PortableCrypto.STREAM_CONTROL
                             && mf.type == KanataM6PortableCrypto.FRAME_MANIFEST
@@ -1187,7 +1205,7 @@ public final class KanataM6SchemeCImporter {
             if (hooks != null) hooks.afterStagingTransactionBegan();
 
             // 4. Stream-decrypt DATA frames and feed bounded logical stream decoder
-            logicalDecoder = new LogicalStreamDecoder(catalog, stageDb);
+            logicalDecoder = new LogicalStreamDecoder(catalog, stageDb,limits);
             int dataFrameCount = 0;
             long totalPlaintextBytes = 0L;
             long totalCiphertextBytes = 0L;
@@ -1197,7 +1215,7 @@ public final class KanataM6SchemeCImporter {
 
             while (!seenFinal) {
                 byte[] dhBytes = reader.readExact(KanataM6PortableCrypto.FRAME_HEADER_SIZE);
-                FrameHeader df = new FrameHeader(dhBytes);
+                FrameHeader df = new FrameHeader(dhBytes,limits.frameBytes());
                 KanataM6PortableCrypto.requirePortable(
                         df.streamId == KanataM6PortableCrypto.STREAM_DATA
                                 && df.type == KanataM6PortableCrypto.FRAME_DATA
@@ -1205,21 +1223,21 @@ public final class KanataM6SchemeCImporter {
                                 && (df.flags == KanataM6PortableCrypto.FLAG_CONTINUE || df.flags == KanataM6PortableCrypto.FLAG_FINAL),
                         KanataM6PortableCrypto.ERR_INVALID_CONTAINER, "data-frame-header");
                 if (df.flags == KanataM6PortableCrypto.FLAG_CONTINUE) {
-                    KanataM6PortableCrypto.requirePortable(df.plainLen == KanataM6PortableCrypto.FRAME_LIMIT,
+                    KanataM6PortableCrypto.requirePortable(df.plainLen == limits.frameBytes(),
                             KanataM6PortableCrypto.ERR_INVALID_CONTAINER, "data-frame-full-len");
                 } else {
                     KanataM6PortableCrypto.requirePortable(df.plainLen >= 1,
                             KanataM6PortableCrypto.ERR_INVALID_CONTAINER, "data-frame-empty-final");
                 }
                 KanataM6PortableCrypto.requirePortable(
-                        dataFrameCount < KanataM6PortableCrypto.MAX_DATA_FRAMES,
+                        dataFrameCount < limits.dataFrames(),
                         KanataM6PortableCrypto.ERR_RESOURCE_LIMIT, "data-frame-count");
                 totalPlaintextBytes += df.plainLen;
                 totalCiphertextBytes += df.cipherLen;
                 totalPackageBytes += KanataM6PortableCrypto.FRAME_HEADER_SIZE + df.cipherLen;
                 KanataM6PortableCrypto.requirePortable(
-                        totalPlaintextBytes <= KanataM6PortableCrypto.MAX_DATA_PLAINTEXT_BYTES
-                                && totalPackageBytes <= KanataM6PortableCrypto.MAX_PACKAGE_BYTES,
+                        totalPlaintextBytes <= limits.dataBytes()
+                                && totalPackageBytes <= limits.packageBytes(),
                         KanataM6PortableCrypto.ERR_RESOURCE_LIMIT, "package-size");
 
                 byte[] dfCipher = reader.readExact(df.cipherLen);
@@ -1248,7 +1266,7 @@ public final class KanataM6SchemeCImporter {
 
             // 5. Authenticate FOOTER and verify exact EOF
             byte[] fhBytes = reader.readExact(KanataM6PortableCrypto.FRAME_HEADER_SIZE);
-            FrameHeader ff = new FrameHeader(fhBytes);
+            FrameHeader ff = new FrameHeader(fhBytes,limits.frameBytes());
             KanataM6PortableCrypto.requirePortable(
                     ff.streamId == KanataM6PortableCrypto.STREAM_CONTROL
                             && ff.type == KanataM6PortableCrypto.FRAME_FOOTER
@@ -1257,7 +1275,7 @@ public final class KanataM6SchemeCImporter {
                             && ff.plainLen == KanataM6PortableCrypto.FOOTER_SIZE,
                     KanataM6PortableCrypto.ERR_INVALID_CONTAINER, "footer-frame-header");
             totalPackageBytes += KanataM6PortableCrypto.FRAME_HEADER_SIZE + ff.cipherLen;
-            KanataM6PortableCrypto.requirePortable(totalPackageBytes <= KanataM6PortableCrypto.MAX_PACKAGE_BYTES,
+            KanataM6PortableCrypto.requirePortable(totalPackageBytes <= limits.packageBytes(),
                     KanataM6PortableCrypto.ERR_RESOURCE_LIMIT, "package-size");
             byte[] ffCipher = reader.readExact(ff.cipherLen);
             byte[] ffPlain = KanataM6PortableCrypto.aesGcmDecrypt(
@@ -1322,9 +1340,9 @@ public final class KanataM6SchemeCImporter {
                     SQLiteDatabase.OPEN_READWRITE | SQLiteDatabase.CREATE_IF_NECESSARY | SQLiteDatabase.NO_LOCALIZED_COLLATORS,
                     (d, e) -> {}, null);
             catalog.initSchema(targetStageDb, 5, false);
-            installStagedRowsIntoTarget(catalog, stageDb, targetStageDb);
+            installStagedRowsIntoTarget(catalog, stageDb, targetStageDb,limits);
             if (hooks != null) hooks.afterInstallBeforeVerify(targetStageDb);
-            verifyTargetDatabase(catalog, targetStageDb, footerById);
+            verifyTargetDatabase(catalog, targetStageDb, footerById,limits);
 
             // Checkpoint TRUNCATE and close staging DB cleanly so targetStageFile is self-contained without sidecars
             try (Cursor ck = targetStageDb.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", new Object[0])) {
@@ -1488,7 +1506,7 @@ public final class KanataM6SchemeCImporter {
     private static void installStagedRowsIntoTarget(
             KanataM6PortableCatalog catalog,
             SQLiteDatabase stageDb,
-            SQLiteDatabase targetDb) throws Exception {
+            SQLiteDatabase targetDb,KanataM6PortableCrypto.Limits limits) throws Exception {
         List<Object[]> deferredReplies = new ArrayList<>();
         List<Object[]> deferredTasks = new ArrayList<>();
 
@@ -1546,7 +1564,7 @@ public final class KanataM6SchemeCImporter {
                                     copied += take;
                                 }
                             }
-                            decoded = decodeBodyValues(tableDef, body);
+                            decoded = decodeBodyValues(tableDef, body,limits);
                             stmt.clearBindings();
                             for (int i = 0; i < cols.size(); i++) {
                                 String cname = cols.get(i).name;
@@ -1631,7 +1649,7 @@ public final class KanataM6SchemeCImporter {
     private static void verifyTargetDatabase(
             KanataM6PortableCatalog catalog,
             SQLiteDatabase targetDb,
-            Map<Integer, KanataM6SchemeCExporter.Verifier> footerById) throws Exception {
+            Map<Integer, KanataM6SchemeCExporter.Verifier> footerById,KanataM6PortableCrypto.Limits limits) throws Exception {
         // 1. Metadata & schema fingerprint checks
         String userVersion = KanataM6SnapshotOwner.scalar(targetDb, "PRAGMA user_version");
         KanataM6PortableCrypto.requirePortable(
@@ -1734,7 +1752,7 @@ public final class KanataM6SchemeCImporter {
             try (Cursor c = targetDb.rawQuery(sql, new Object[0])) {
                 while (c.moveToNext()) {
                     KanataM6BoundedRowReader.EncodedRow row = KanataM6BoundedRowReader.readAndEncodeCurrentRow(
-                            targetDb, c, td, false, true);
+                            targetDb, c, td, false, true,null,limits);
                     try {
                         KanataM6PortableCrypto.writeU32BE(lenBuf, 0, row.bodyLen);
                         tblSha.update(lenBuf);
@@ -1771,7 +1789,7 @@ public final class KanataM6SchemeCImporter {
         else stmt.bindString(idx, (String) val);
     }
 
-    private static Object[] decodeBodyValues(KanataM6PortableCatalog.TableDef tableDef, byte[] body) {
+    private static Object[] decodeBodyValues(KanataM6PortableCatalog.TableDef tableDef, byte[] body,KanataM6PortableCrypto.Limits limits) {
         int off = tableDef.hasOrdinal ? 8 : 0;
         Object[] out = new Object[tableDef.columns.size()];
         boolean success = false;
@@ -1810,11 +1828,11 @@ public final class KanataM6SchemeCImporter {
                             KanataM6PortableCrypto.ERR_INVALID_LOGICAL, "col-text-len-trunc");
                     long len = KanataM6PortableCrypto.readU32BE(body, off);
                     off += 4;
-                    KanataM6PortableCrypto.requirePortable(len <= KanataM6PortableCrypto.MAX_TEXT_FIELD_BYTES,
+                    KanataM6PortableCrypto.requirePortable(len <= limits.textBytes(),
                             KanataM6PortableCrypto.ERR_RESOURCE_LIMIT, "col-text-limit");
                     KanataM6PortableCrypto.requirePortable(off + len <= body.length,
                             KanataM6PortableCrypto.ERR_INVALID_LOGICAL, "col-text-trunc");
-                    KanataM6PortableCrypto.decodeStrictUtf8(body, off, (int) len, "col-text");
+                    KanataM6PortableCrypto.decodeStrictUtf8(body, off, (int) len, "col-text",limits.textBytes());
                     byte[] utf8 = Arrays.copyOfRange(body, off, off + (int) len);
                     off += (int) len;
                     out[i] = utf8;
@@ -1840,6 +1858,7 @@ public final class KanataM6SchemeCImporter {
 
         private final KanataM6PortableCatalog catalog;
         private final SQLiteDatabase stageDb;
+        private final KanataM6PortableCrypto.Limits limits;
         private final SQLiteStatement insertStageStmt;
         private final byte[] smallBuf = new byte[10];
         private final byte[] rowLenBytes = new byte[4];
@@ -1864,8 +1883,8 @@ public final class KanataM6SchemeCImporter {
         private byte[][] prevPkText;
         private long[] prevPkNum;
 
-        LogicalStreamDecoder(KanataM6PortableCatalog catalog, SQLiteDatabase stageDb) {
-            this.catalog = catalog;
+        LogicalStreamDecoder(KanataM6PortableCatalog catalog, SQLiteDatabase stageDb,KanataM6PortableCrypto.Limits limits) {
+            this.limits=limits;this.catalog = catalog;
             this.stageDb = stageDb;
             this.insertStageStmt = stageDb.compileStatement(
                     "INSERT INTO staged_rows(table_id, seq, body) VALUES(?, ?, ?)");
@@ -1897,8 +1916,8 @@ public final class KanataM6SchemeCImporter {
                         KanataM6PortableCrypto.requirePortable(tableId == expected.tableId,
                                 KanataM6PortableCrypto.ERR_INVALID_LOGICAL, "table-order");
                         KanataM6PortableCrypto.requirePortable(
-                                rowCount >= 0 && rowCount <= KanataM6PortableCrypto.MAX_BUSINESS_ROWS
-                                        && totalBusinessRows + rowCount <= KanataM6PortableCrypto.MAX_BUSINESS_ROWS,
+                                rowCount >= 0 && rowCount <= limits.businessRows()
+                                        && totalBusinessRows + rowCount <= limits.businessRows(),
                                 KanataM6PortableCrypto.ERR_RESOURCE_LIMIT, "business-row-count");
                         totalBusinessRows += rowCount;
                         currentTable = expected;
@@ -1924,7 +1943,7 @@ public final class KanataM6SchemeCImporter {
                         }
                     } else {
                         long bodyLen = KanataM6PortableCrypto.readU32BE(smallBuf, 0);
-                        KanataM6PortableCrypto.requirePortable(bodyLen <= KanataM6PortableCrypto.MAX_ROW_BODY_BYTES,
+                        KanataM6PortableCrypto.requirePortable(bodyLen <= limits.rowBytes(),
                                 KanataM6PortableCrypto.ERR_RESOURCE_LIMIT, "row-body-size");
                         KanataM6PortableCrypto.requirePortable(bodyLen >= 1,
                                 KanataM6PortableCrypto.ERR_INVALID_LOGICAL, "row-body-empty");
@@ -2023,11 +2042,11 @@ public final class KanataM6SchemeCImporter {
                                 KanataM6PortableCrypto.ERR_INVALID_LOGICAL, "col-text-len-trunc");
                         long len = KanataM6PortableCrypto.readU32BE(body, off);
                         off += 4;
-                        KanataM6PortableCrypto.requirePortable(len <= KanataM6PortableCrypto.MAX_TEXT_FIELD_BYTES,
+                        KanataM6PortableCrypto.requirePortable(len <= limits.textBytes(),
                                 KanataM6PortableCrypto.ERR_RESOURCE_LIMIT, "col-text-limit");
                         KanataM6PortableCrypto.requirePortable(off + len <= body.length,
                                 KanataM6PortableCrypto.ERR_INVALID_LOGICAL, "col-text-trunc");
-                        String decoded = KanataM6PortableCrypto.decodeStrictUtf8(body, off, (int) len, "col:" + col.name);
+                        String decoded = KanataM6PortableCrypto.decodeStrictUtf8(body, off, (int) len, "col:" + col.name,limits.textBytes());
                         KanataM6BoundedRowReader.validateJsonColumn(col.name, decoded);
                         if (col.pk > 0 || (tableDef.hasOrdinal && "world_id".equals(col.name))) {
                             rawTextCols[i] = Arrays.copyOfRange(body, off, off + (int) len);

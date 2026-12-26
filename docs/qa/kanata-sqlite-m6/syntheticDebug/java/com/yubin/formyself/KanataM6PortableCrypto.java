@@ -78,6 +78,22 @@ public final class KanataM6PortableCrypto {
     public static final String ERR_CANCELLED = "CANCELLED";
     public static final String ERR_ARRAY_ORDER_INCOMPLETE = "ARRAY_ORDER_INCOMPLETE";
 
+    // One operation-local exact tuple; no frame/header may select its own
+    // resource limits. Synthetic and reviewed production paths explicitly
+    // pass their own tuple. Password encoding and protocol widths stay fixed.
+    record Limits(int profileId,int iterations,int frameBytes,int dataFrames,long dataBytes,long packageBytes,
+            int textBytes,int rowBytes,long businessRows){
+        Limits{
+            if((profileId!=SYNTHETIC_PROFILE&&profileId!=PRODUCTION_PROFILE)||iterations<=0||frameBytes<FOOTER_SIZE
+                    ||frameBytes>Integer.MAX_VALUE-TAG_SIZE||dataFrames<=0||dataBytes<=0||dataBytes>(long)frameBytes*dataFrames
+                    ||packageBytes<=dataBytes||packageBytes-dataBytes>(long)dataFrames*(FRAME_HEADER_SIZE+TAG_SIZE)+PREFIX_SIZE+MANIFEST_SIZE+FOOTER_SIZE+2L*(FRAME_HEADER_SIZE+TAG_SIZE)
+                    ||textBytes<=0||rowBytes<textBytes||rowBytes>Integer.MAX_VALUE-16||businessRows<=0||businessRows>MAX_ORDINAL)
+                throw new IllegalArgumentException("KPB1_PROFILE_LIMITS");
+        }
+    }
+    static Limits syntheticLimits(){return new Limits(SYNTHETIC_PROFILE,SYNTHETIC_ITERATIONS,FRAME_LIMIT,MAX_DATA_FRAMES,
+            MAX_DATA_PLAINTEXT_BYTES,MAX_PACKAGE_BYTES,MAX_TEXT_FIELD_BYTES,MAX_ROW_BODY_BYTES,MAX_BUSINESS_ROWS);}
+
     private static final SecureRandom RNG = new SecureRandom();
 
     public static final class PortableException extends RuntimeException {
@@ -101,9 +117,10 @@ public final class KanataM6PortableCrypto {
         if (!ok) throw new PortableException(code, stage);
     }
 
-    static KanataKpb1FrameHeader decodeBoundedFrameHeader(byte[] raw) {
+    static KanataKpb1FrameHeader decodeBoundedFrameHeader(byte[] raw) {return decodeBoundedFrameHeader(raw,FRAME_LIMIT);}
+    static KanataKpb1FrameHeader decodeBoundedFrameHeader(byte[] raw,int frameBytes) {
         try {
-            return KanataKpb1FrameHeader.parse(raw, FRAME_LIMIT);
+            return KanataKpb1FrameHeader.parse(raw, frameBytes);
         } catch (KanataKpb1FrameHeader.Rejected failure) {
             switch (failure.error) {
                 case FRAME_LIMIT: throw new PortableException(ERR_RESOURCE_LIMIT, "frame-limit");
@@ -330,10 +347,11 @@ public final class KanataM6PortableCrypto {
      * out-of-range code points (> U+10FFFF), and truncated/stray continuation bytes.
      * Avoids Android ICU CharsetDecoder which strips leading UTF-8 BOM (EF BB BF) at stream offset 0.
      */
-    public static String decodeStrictUtf8(byte[] bytes, int offset, int length, String stage) {
-        requirePortable(bytes != null && offset >= 0 && length >= 0 && offset + length <= bytes.length,
+    public static String decodeStrictUtf8(byte[] bytes, int offset, int length, String stage) {return decodeStrictUtf8(bytes,offset,length,stage,MAX_TEXT_FIELD_BYTES);}
+    static String decodeStrictUtf8(byte[] bytes,int offset,int length,String stage,int maxTextBytes) {
+        requirePortable(bytes != null && offset >= 0 && length >= 0 && offset <= bytes.length - length,
                 ERR_INVALID_LOGICAL, stage);
-        requirePortable(length <= MAX_TEXT_FIELD_BYTES, ERR_RESOURCE_LIMIT, stage);
+        requirePortable(length <= maxTextBytes, ERR_RESOURCE_LIMIT, stage);
         char[] out = new char[length];
         int charPos = 0;
         int i = offset;

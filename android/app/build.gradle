@@ -26,7 +26,7 @@ def kanataCatalog = layout.buildDirectory.dir('generated/kanataSqlite/assets')
 def kanataRepository = rootProject.projectDir.parentFile
 def kanataP7BootstrapAssets = layout.buildDirectory.dir('generated/kanataP7Bootstrap/assets')
 def kanataP7PortableCatalogAssets = layout.buildDirectory.dir('generated/kanataP7PortableCatalog/assets')
-if (kanataP7Synthetic.get()) {
+if (kanataP7Synthetic.get() || kanataProductIntegration.get()) {
     tasks.register('packageKanataP7PortableCatalog', Exec) {
         workingDir kanataRepository
         inputs.files new File(kanataRepository, 'scripts/package-kanata-p7-portable-catalog.mjs'),
@@ -40,7 +40,7 @@ if (kanataP7Synthetic.get()) {
 // Reuse only the reference reader implementation in the isolated P7 TEST APK.
 def kanataP7ReferenceReader = layout.buildDirectory.dir('generated/kanataP7ReferenceReader/androidTestJava')
 def kanataP7ReferenceFixture = layout.buildDirectory.dir('generated/kanataP7ReferenceReader/androidTestAssets')
-if (kanataP7Synthetic.get() || kanataOrdinaryEnrollmentRehearsal.get()) {
+if (kanataP7Synthetic.get() || kanataOrdinaryEnrollmentRehearsal.get() || kanataProductIntegration.get()) {
     tasks.register('copyKanataP7ReferenceReader', Sync) {
         from(new File(kanataRepository, 'docs/qa/kanata-sqlite-m6/syntheticDebug/java')) {
             include 'com/yubin/formyself/KanataM6StagingRestoreEngine.java',
@@ -59,6 +59,18 @@ if (kanataP7Synthetic.get() || kanataOrdinaryEnrollmentRehearsal.get()) {
             include 'kanata-portable-catalog-v1.json', 'node_interop_populated.json', 'node_interop_populated.kpb1'
         }
         into kanataP7ReferenceFixture
+    }
+}
+def kanataProductPortableEntry=layout.buildDirectory.dir('generated/kanataProductPortableEntry/debugJava')
+if(kanataProductIntegration.get()){
+    tasks.register('copyKanataProductPortableEntry',Sync){
+        from(new File(kanataRepository,'docs/qa/kanata-continuous/p7/ordinaryDebug/java')){
+            include 'com/yubin/formyself/KanataP7OrdinaryPortableBackupFlow.java',
+                'com/yubin/formyself/KanataP7OrdinaryPortableRestoreFlow.java',
+                'com/yubin/formyself/KanataP7OrdinaryPortableRehearsalCodec.java',
+                'com/yubin/formyself/KanataP7NativePortableSettingsPlugin.java'
+        }
+        into kanataProductPortableEntry
     }
 }
 def kanataP7NotificationTestAssets = layout.buildDirectory.dir('generated/kanataP7NotificationFixture/androidTestAssets')
@@ -255,6 +267,9 @@ android {
         main.assets.srcDir kanataP7MigrationCatalogAssets
         main.assets.srcDir kanataAppMigrationDriverAssets
         if (kanataProductIntegration.get()) {
+            debug.assets.srcDir kanataP7PortableCatalogAssets
+            debug.java.srcDir kanataP7ReferenceReader
+            debug.java.srcDir kanataProductPortableEntry
             androidTest.java.srcDirs = [new File(kanataRepository, 'docs/qa/kanata-continuous/p7/productAndroidTest')]
             androidTest.assets.srcDirs = [kanataProductMigrationInputAssets]
         } else {
@@ -331,8 +346,11 @@ androidComponents {
 }
 
 tasks.named('preBuild').configure { dependsOn(generateKanataSqliteCatalog, generateKanataNativeReply, generateKanataP7Bootstrap, generateKanataP7Preset, generateKanataP7MigrationCatalog, generateKanataAppMigrationDriver) }
-if (kanataP7Synthetic.get()) tasks.named('preBuild').configure {
+if (kanataP7Synthetic.get() || kanataProductIntegration.get()) tasks.named('preBuild').configure {
     dependsOn(tasks.named('packageKanataP7PortableCatalog'))
+}
+if(kanataProductIntegration.get()) tasks.named('preBuild').configure{
+    dependsOn(tasks.named('copyKanataP7ReferenceReader'),tasks.named('copyKanataProductPortableEntry'))
 }
 if (kanataOrdinaryEnrollmentRehearsal.get()) tasks.named('preBuild').configure {
     dependsOn(tasks.named('generateKanataP7SendFixture'), tasks.named('generateKanataP7LegacyMigrationFixture'),

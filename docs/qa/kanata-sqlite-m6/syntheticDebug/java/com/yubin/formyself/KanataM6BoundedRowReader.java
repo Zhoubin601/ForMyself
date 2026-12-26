@@ -128,6 +128,10 @@ public final class KanataM6BoundedRowReader {
             boolean applyTaskPolicy,
             boolean validateJson,
             BufferObserver observer) {
+        return readAndEncodeCurrentRow(roDb,cursor,tableDef,applyTaskPolicy,validateJson,observer,KanataM6PortableCrypto.syntheticLimits());
+    }
+    static EncodedRow readAndEncodeCurrentRow(SQLiteDatabase roDb,Cursor cursor,KanataM6PortableCatalog.TableDef tableDef,
+            boolean applyTaskPolicy,boolean validateJson,BufferObserver observer,KanataM6PortableCrypto.Limits limits) {
         List<KanataM6PortableCatalog.ColumnDef> cols = tableDef.columns;
         int colCount = cols.size();
 
@@ -150,7 +154,7 @@ public final class KanataM6BoundedRowReader {
                 } else {
                     long byteLen = cursor.getLong(lenIdx);
                     KanataM6PortableCrypto.requirePortable(
-                            byteLen >= 0 && byteLen <= KanataM6PortableCrypto.MAX_TEXT_FIELD_BYTES,
+                            byteLen >= 0 && byteLen <= limits.textBytes(),
                             KanataM6PortableCrypto.ERR_RESOURCE_LIMIT,
                             "col-text-limit:" + tableDef.name + "." + c.name);
                     textLens[i] = (int) byteLen;
@@ -168,7 +172,7 @@ public final class KanataM6BoundedRowReader {
                 }
             }
             KanataM6PortableCrypto.requirePortable(
-                    computedBodyBytes <= KanataM6PortableCrypto.MAX_ROW_BODY_BYTES,
+                    computedBodyBytes <= limits.rowBytes(),
                     KanataM6PortableCrypto.ERR_RESOURCE_LIMIT,
                     "row-body-size:" + tableDef.name);
         }
@@ -276,7 +280,7 @@ public final class KanataM6BoundedRowReader {
                 if (pk.type == KanataM6PortableCatalog.ColType.TEXT) {
                     byte[] b = colInlineBytes[pk.cid];
                     pkTextBytes[p] = b;
-                    pkBindArgs[p] = KanataM6PortableCrypto.decodeStrictUtf8(b, "pk:" + pk.name);
+                    pkBindArgs[p] = KanataM6PortableCrypto.decodeStrictUtf8(b,0,b.length,"pk:" + pk.name,limits.textBytes());
                 } else {
                     pkNumericValues[p] = colIntValues[pk.cid];
                     pkBindArgs[p] = colIntValues[pk.cid];
@@ -315,7 +319,7 @@ public final class KanataM6BoundedRowReader {
                     if (!hasLargeText[i]) {
                         byte[] raw = colInlineBytes[i];
                         // Validate strict UTF-8 & optional JSON shape without mutating raw bytes
-                        String decoded = KanataM6PortableCrypto.decodeStrictUtf8(raw, "col:" + tableDef.name + "." + c.name);
+                        String decoded = KanataM6PortableCrypto.decodeStrictUtf8(raw,0,raw.length,"col:" + tableDef.name + "." + c.name,limits.textBytes());
                         if (validateJson) validateJsonColumn(c.name, decoded);
                         System.arraycopy(raw, 0, body, outPos, len);
                         outPos += len;
@@ -349,7 +353,7 @@ public final class KanataM6BoundedRowReader {
                         }
                         // Validate strict UTF-8 on the bounded slice (<= 2 MiB) without extra 2 MiB copy
                         String decoded = KanataM6PortableCrypto.decodeStrictUtf8(
-                                body, outPos, len, "col:" + tableDef.name + "." + c.name);
+                                body, outPos, len, "col:" + tableDef.name + "." + c.name,limits.textBytes());
                         if (validateJson) validateJsonColumn(c.name, decoded);
                         outPos += len;
                     }

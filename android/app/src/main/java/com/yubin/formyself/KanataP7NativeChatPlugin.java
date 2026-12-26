@@ -139,7 +139,8 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                         var root = KanataDurableTxControl.defaultControlRoot(main);
                         var state = KanataDurableTxControl.probe(main, root, null, null);
                         if(productBuild(main)){
-                            String recovery=KanataP7ProductRotationRunner.recoveryPhase(main,state);
+                            String recovery=KanataDurableTxControl.productPortableRestorePhase(main,state);
+                            if(recovery.isEmpty())recovery=KanataP7ProductRotationRunner.recoveryPhase(main,state);
                             status=!recovery.isEmpty()?recovery:KanataDurableTxControl.isAppOwnedProductReady(main,state)?"PRODUCT_READY":
                                     KanataDurableTxControl.isProductEnrollmentFinalizable(main,state)?"PRODUCT_ENROLLMENT_FINALIZE":
                                     KanataDurableTxControl.productMigrationFinalizable(main,state)?"PRODUCT_LEGACY_FINALIZE":
@@ -235,6 +236,7 @@ public final class KanataP7NativeChatPlugin extends Plugin {
 
     @PluginMethod public void restoreRecovery(PluginCall call) {
         MainActivity main = activity();
+        if(main!=null&&productBuild(main)){productRestoreRecovery(main,call);return;}
         if (main == null) { call.reject(DENIED); return; }
         main.runOnUiThread(() -> {
             if (!current(main) || call.getData().length() != 0 || pending != null || host != null || recovery != null || vault!=null || (retiringVault!=null&&!retiringVault.isDrained())) {
@@ -251,6 +253,64 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                     else call.resolve(new JSObject().put("state", state));
                 }));
             } catch (Exception | LinkageError refused) { rejectPending(call, started); }
+        });
+    }
+
+    private void productRestoreRecovery(MainActivity main,PluginCall call){
+        main.runOnUiThread(()->{
+            if(!productBuild(main)||!KanataP7ProductionPortableProfile.available()||call.getData().length()!=0||!current(main)
+                    ||pending!=null||host!=null||enrollment!=null||legacyMigration!=null||rotation!=null||vault!=null||recovery!=null){
+                call.reject(DENIED);return;
+            }
+            long started=++epoch;pending=call;
+            final var retired=retiringHost;final var retiredRotation=retiringRotation;final var retiredVault=retiringVault;
+            java.util.function.BooleanSupplier live=()->!destroyed&&epoch==started&&!main.isFinishing()&&!main.isDestroyed()
+                    &&main.getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED);
+            java.util.function.Consumer<String> finish=value->main.runOnUiThread(()->{
+                if(pending!=call||epoch!=started)return;
+                pending=null;if(!live.getAsBoolean())call.reject(DENIED);else call.resolve(new JSObject().put("state",value));
+            });
+            try{preflight.execute(()->{
+                try{
+                    if(retired!=null)retired.awaitDrained(60,java.util.concurrent.TimeUnit.SECONDS);
+                    if(retiredRotation!=null)retiredRotation.awaitDrained();if(retiredVault!=null)retiredVault.awaitDrained();
+                    if(!live.getAsBoolean())throw new java.io.IOException(DENIED);
+                    var context=main.getApplicationContext();
+                    var state=KanataDurableTxControl.probe(context,KanataDurableTxControl.defaultControlRoot(context),null,null);
+                    String phase=KanataDurableTxControl.productPortableRestorePhase(context,state);
+                    if(phase.isEmpty()||state.headRecord==null)throw new java.io.IOException(DENIED);
+                    String expected=state.headRecord.recordDigest;
+                    java.util.function.Consumer<Boolean> authenticate=target->{
+                        if(!live.getAsBoolean()){finish.accept("RECOVERY_PENDING");return;}
+                        KanataNativePasswordDialog.show(main,target?"验证主密码，确认启用所选备份":"验证主密码，核对恢复状态",borrowed->{
+                            if(!live.getAsBoolean()){finish.accept("RECOVERY_PENDING");return;}
+                            char[] owned=borrowed.clone();
+                            try{preflight.execute(()->{
+                                try{
+                                    KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+                                    KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+                                    KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+                                    finish.accept(KanataDurableTxControl.confirmProductPortableRestore(context,owned,expected,target,se,we,live));
+                                }catch(Exception|LinkageError denied){finish.accept("RECOVERY_PENDING");}
+                                finally{java.util.Arrays.fill(owned,'\0');}
+                            });}catch(RuntimeException denied){java.util.Arrays.fill(owned,'\0');finish.accept("RECOVERY_PENDING");}
+                        },()->finish.accept("CANCELLED"));
+                    };
+                    main.runOnUiThread(()->{
+                        if(!live.getAsBoolean()){finish.accept("RECOVERY_PENDING");return;}
+                        if("PRODUCT_RESTORE_PREPARED".equals(phase)){
+                            var choose=new android.app.AlertDialog.Builder(main).setTitle("恢复已准备，尚未切换")
+                                    .setMessage("确认启用已核验备份，或保留当前原库。两者都需主密码。")
+                                    .setPositiveButton("启用备份",(d,w)->authenticate.accept(true))
+                                    .setNeutralButton("保留原库",(d,w)->authenticate.accept(false))
+                                    .setNegativeButton("暂不处理",(d,w)->finish.accept("CANCELLED"))
+                                    .setOnCancelListener(d->finish.accept("CANCELLED")).create();
+                            if(choose.getWindow()!=null)choose.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                            choose.show();
+                        }else authenticate.accept(false);
+                    });
+                }catch(Exception|LinkageError denied){finish.accept("RECOVERY_PENDING");}
+            });}catch(RuntimeException denied){finish.accept("RECOVERY_PENDING");}
         });
     }
 

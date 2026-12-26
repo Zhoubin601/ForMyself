@@ -22,7 +22,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(KanataRuntimeCapabilityPlugin.class);
         if (KanataP7NativeChatPlugin.rehearsalBuild(this)||KanataP7NativeChatPlugin.productBuild(this))
             registerPlugin(KanataP7NativeChatPlugin.class);
-        if (KanataP7NativeChatPlugin.rehearsalBuild(this)) {
+        if (KanataP7NativeChatPlugin.rehearsalBuild(this)||KanataP7NativeChatPlugin.productBuild(this)) {
             try {
                 registerPlugin(Class.forName("com.yubin.formyself.KanataP7NativePortableSettingsPlugin")
                         .asSubclass(com.getcapacitor.Plugin.class));

@@ -19,6 +19,15 @@ public final class KanataM6N03KdfProgressHostTest {
         for(int i=0;i<salt.length;i++)salt[i]=(byte)(i+1);
         int iterations=KanataM6PortableCrypto.SYNTHETIC_ITERATIONS;
         need(iterations==600000,"unexpected synthetic profile");
+        var tuple=KanataM6PortableCrypto.syntheticLimits();
+        need(tuple.profileId()==0xff01&&tuple.iterations()==600000&&tuple.frameBytes()==65536
+                &&tuple.dataFrames()==65536&&tuple.dataBytes()==4294967296L&&tuple.packageBytes()==4297328980L
+                &&tuple.textBytes()==2097152&&tuple.rowBytes()==4194304&&tuple.businessRows()==16777216L,
+                "synthetic wire/resource tuple drift");
+        boolean invalidTuple=false;
+        try{new KanataM6PortableCrypto.Limits(0x0001,600000,65536,1,65537,70000,1024,2048,1);}
+        catch(IllegalArgumentException expected){invalidTuple=true;}
+        need(invalidTuple,"impossible frame capacity accepted");
         try{
             long started=System.nanoTime();
             KanataM6PortableCrypto.pbkdf2HmacSha256ZeroAllocInto(password,salt,iterations,32,new AtomicBoolean(false),plain);

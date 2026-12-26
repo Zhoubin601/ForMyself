@@ -23,6 +23,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class KanataP7OrdinaryPortableRestoreFlow implements DefaultLifecycleObserver, AutoCloseable {
     private final MainActivity activity;
     private final Context assets;
+    private final KanataP7NativeChatPlugin.CardAdmission admission;
+    private final boolean product;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AtomicBoolean live = new AtomicBoolean(true), cancelled = new AtomicBoolean(false);
@@ -35,31 +37,42 @@ final class KanataP7OrdinaryPortableRestoreFlow implements DefaultLifecycleObser
     private boolean picked;
     private long sqliteEpoch, writerEpoch;
 
-    private KanataP7OrdinaryPortableRestoreFlow(MainActivity activity, Context assets) {
-        this.activity = activity; this.assets = assets;
+    private KanataP7OrdinaryPortableRestoreFlow(MainActivity activity, Context assets,KanataP7NativeChatPlugin.CardAdmission admission) {
+        this.activity = activity; this.assets = assets;this.admission=admission;this.product=admission!=null;
     }
 
     static KanataP7OrdinaryPortableRestoreFlow start(MainActivity activity, Context assets) throws Exception {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(activity, assets);
         if (!KanataP7NativeChatPlugin.rehearsalBuild(activity) || Looper.myLooper() != Looper.getMainLooper()
                 || activity.getLifecycle().getCurrentState() != Lifecycle.State.RESUMED) throw denied();
-        var flow = new KanataP7OrdinaryPortableRestoreFlow(activity, assets);
+        var flow = new KanataP7OrdinaryPortableRestoreFlow(activity, assets,null);
         activity.getLifecycle().addObserver(flow);
         flow.worker.execute(flow::preflight);
         return flow;
     }
 
+    static KanataP7OrdinaryPortableRestoreFlow startProduct(MainActivity activity,KanataP7NativeChatPlugin.CardAdmission admission)throws Exception{
+        if(!KanataP7NativeChatPlugin.productBuild(activity)||admission==null||!admission.active()
+                ||Looper.myLooper()!=Looper.getMainLooper()||activity.getLifecycle().getCurrentState()!=Lifecycle.State.RESUMED)throw denied();
+        KanataP7ProductionPortableProfile.requireApproved();
+        var flow=new KanataP7OrdinaryPortableRestoreFlow(activity,activity.getApplicationContext(),admission);
+        activity.getLifecycle().addObserver(flow);flow.worker.execute(flow::preflight);return flow;
+    }
+    void awaitDrained()throws Exception{if(!worker.awaitTermination(60,java.util.concurrent.TimeUnit.SECONDS))throw denied();}
+    private boolean ownerLive(){return live.get()&&(!product||admission.active());}
+
     CompletableFuture<String> result() { return result.copy(); }
     private static IOException denied() { return new IOException("P7_NATIVE_RESTORE_UNAVAILABLE"); }
     private boolean foreground() {
-        return Looper.myLooper() == Looper.getMainLooper() && live.get() && !activity.isFinishing()
+        return Looper.myLooper() == Looper.getMainLooper() && ownerLive() && !activity.isFinishing()
                 && !activity.isDestroyed() && activity.getLifecycle().getCurrentState() == Lifecycle.State.RESUMED;
     }
 
     private void preflight() {
         try {
+            if(product){admission.awaitDrained();KanataP7ProductionPortableProfile.requireApproved();}
             var state = KanataDurableTxControl.probe(activity, KanataDurableTxControl.defaultControlRoot(activity), null, null);
-            if (!KanataDurableTxControl.isPortableRestoreRehearsal(activity, assets, state) || !live.get()) throw denied();
+            if (!(product?KanataDurableTxControl.isAppOwnedProductReady(activity,state):KanataDurableTxControl.isPortableRestoreRehearsal(activity, assets, state)) || !ownerLive()) throw denied();
             String expected = state.headRecord.recordDigest;
             KanataSqlitePlugin.closeAdmission();
             long sqlite = KanataSqlitePlugin.getAdmissionBarrierEpoch();
@@ -79,7 +92,7 @@ final class KanataP7OrdinaryPortableRestoreFlow implements DefaultLifecycleObser
         if (!foreground()) { finish(null); return; }
         try {
             phase = "PICKER";
-            picker = KanataP7OrdinarySafRestoreSelection.launch(activity, assets, expected);
+            picker = product?KanataP7OrdinarySafRestoreSelection.launchProduct(activity,expected):KanataP7OrdinarySafRestoreSelection.launch(activity, assets, expected);
             picker.selectedNativeDocument().whenComplete((ok, error) -> main.post(() -> {
                 if (!live.get()) return;
                 if (error != null || !Boolean.TRUE.equals(ok)) { finish(null); return; }
@@ -121,8 +134,18 @@ final class KanataP7OrdinaryPortableRestoreFlow implements DefaultLifecycleObser
     private void stage(char[] master, char[] backup) {
         String outcome = null;
         try {
-            if (!live.get()) throw denied();
-            var prepared = picker.stageSelected(master, sqliteEpoch, writerEpoch, (input, target, raw) -> {
+            if (!ownerLive()) throw denied();
+            var prepared = product?picker.stageSelectedProduct(master,sqliteEpoch,writerEpoch,(session,input,bytes,hash,profile,owner)->
+                    session.prepareProductPortableRestore(master,input,bytes,hash,profile,(sealed,target,raw,approved)->{
+                        var work=Files.createTempDirectory(activity.getCacheDir().toPath(),"p7-product-native-codec-");
+                        try{
+                            if(!owner.getAsBoolean())throw denied();
+                            var decoded=KanataP7OrdinaryPortableRehearsalCodec.decodeProduct(assets,sealed,backup,work.toFile(),target,raw,cancelled,approved);
+                            return new KanataDurableTxControl.ProductRestoreDecodeProof(decoded.transcriptHex,decoded.footerVerifiers.size());
+                        }finally{
+                            try(var files=Files.walk(work)){for(var path:files.sorted(Comparator.reverseOrder()).collect(java.util.stream.Collectors.toList()))Files.deleteIfExists(path);}
+                        }
+                    })):picker.stageSelected(master, sqliteEpoch, writerEpoch, (input, target, raw) -> {
                 var work = Files.createTempDirectory(activity.getCacheDir().toPath(), "p7-native-codec-");
                 try {
                     var decoded = KanataP7OrdinaryPortableRehearsalCodec.decode(activity, assets, input, backup,

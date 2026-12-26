@@ -1084,19 +1084,19 @@ public final class KanataM6SchemeCExporter {
         }
     }
 
-    private static byte[] encodePublicHeader(byte[] salt, byte[] backupId) {
+    private static byte[] encodePublicHeader(byte[] salt, byte[] backupId,KanataM6PortableCrypto.Limits limits) {
         byte[] h = new byte[KanataM6PortableCrypto.HEADER_SIZE];
         System.arraycopy(KanataM6PortableCrypto.MAGIC, 0, h, 0, 8);
         KanataM6PortableCrypto.writeU16BE(h, 8, KanataM6PortableCrypto.FORMAT_VERSION);
         KanataM6PortableCrypto.writeU16BE(h, 10, KanataM6PortableCrypto.CIPHER_SUITE);
-        KanataM6PortableCrypto.writeU16BE(h, 12, KanataM6PortableCrypto.SYNTHETIC_PROFILE);
+        KanataM6PortableCrypto.writeU16BE(h, 12, limits.profileId());
         KanataM6PortableCrypto.writeU16BE(h, 14, 0);
-        KanataM6PortableCrypto.writeU32BE(h, 16, KanataM6PortableCrypto.SYNTHETIC_ITERATIONS);
+        KanataM6PortableCrypto.writeU32BE(h, 16, limits.iterations());
         System.arraycopy(salt, 0, h, 20, 16);
         System.arraycopy(backupId, 0, h, 36, 16);
         h[52] = (byte) KanataM6PortableCrypto.SCOPE_KANATA_SINGLE;
         h[53] = (byte) KanataM6PortableCrypto.PAYLOAD_LOGICAL_V1;
-        KanataM6PortableCrypto.writeU32BE(h, 54, KanataM6PortableCrypto.FRAME_LIMIT);
+        KanataM6PortableCrypto.writeU32BE(h, 54, limits.frameBytes());
         return h;
     }
 
@@ -1215,6 +1215,26 @@ public final class KanataM6SchemeCExporter {
             KanataM6PortableCatalog catalog, File spoolDir, File finalTargetFile,
             ExportMaterial explicitMaterial, CancellationSignal cancelSignal, AtomicBoolean cancelled,
             SpoolHooks hooks, String explicitTaskId) throws Exception {
+        if(BuildConfig.KANATA_PRODUCT_INTEGRATION)throw new java.io.IOException("P7_SYNTHETIC_CODEC_REFUSED");
+        return exportFromSnapshot(source,password,catalog,spoolDir,finalTargetFile,explicitMaterial,cancelSignal,cancelled,hooks,explicitTaskId,KanataM6PortableCrypto.syntheticLimits());
+    }
+    static ExportMetrics exportApprovedProduct(SQLiteDatabase db,char[] password,KanataM6PortableCatalog catalog,
+            File spoolDir,File finalTargetFile,CancellationSignal cancelSignal,AtomicBoolean cancelled,SpoolHooks hooks,
+            KanataM6PortableCrypto.Limits limits)throws Exception{
+        var approved=KanataP7ProductionPortableProfile.requireApproved();
+        if(!BuildConfig.KANATA_PRODUCT_INTEGRATION||limits.profileId()!=KanataM6PortableCrypto.PRODUCTION_PROFILE
+                ||limits.iterations()!=approved.iterations()||limits.frameBytes()!=approved.frameBytes()
+                ||limits.dataFrames()!=approved.dataFrames()||limits.dataBytes()!=approved.dataBytes()||limits.packageBytes()!=approved.packageBytes()
+                ||limits.textBytes()!=approved.textBytes()||limits.rowBytes()!=approved.rowBytes()||limits.businessRows()!=approved.businessRows())
+            throw new java.io.IOException("P7_PRODUCTION_CODEC_REFUSED");
+        return exportFromSnapshot(()->KanataM6SnapshotOwner.pinBorrowedReadOnly(db,catalog,cancelSignal,cancelled),
+                password==null?null:java.nio.CharBuffer.wrap(password),catalog,spoolDir,finalTargetFile,
+                null,cancelSignal,cancelled,hooks,null,limits);
+    }
+    private static ExportMetrics exportFromSnapshot(SnapshotSource source, CharSequence password,
+            KanataM6PortableCatalog catalog, File spoolDir, File finalTargetFile,
+            ExportMaterial explicitMaterial, CancellationSignal cancelSignal, AtomicBoolean cancelled,
+            SpoolHooks hooks, String explicitTaskId,KanataM6PortableCrypto.Limits limits) throws Exception {
         long tTotalStart = SystemClock.elapsedRealtimeNanos();
         String taskId = sanitizeTaskId(explicitTaskId);
         ExportMetrics m = new ExportMetrics();
@@ -1314,7 +1334,7 @@ public final class KanataM6SchemeCExporter {
             }
             baseKek = new byte[KanataM6PortableCrypto.KEY_SIZE];
             if (hooks != null) hooks.onSensitiveBufferAllocated("baseKek", baseKek);
-            outPlain = new byte[KanataM6PortableCrypto.FRAME_LIMIT];
+            outPlain = new byte[limits.frameBytes()];
             if (hooks != null) hooks.onSensitiveBufferAllocated("outPlain", outPlain);
 
             try (KanataM6SnapshotOwner.PinnedSnapshot snap = source.acquire()) {
@@ -1326,11 +1346,11 @@ public final class KanataM6SchemeCExporter {
                 // 1. KDF + Key Derivation
                 if (hooks != null) hooks.beforeKdf();
                 long tKdfStart = SystemClock.elapsedRealtimeNanos();
-                byte[] header = encodePublicHeader(mat.salt, mat.backupId);
+                byte[] header = encodePublicHeader(mat.salt, mat.backupId,limits);
                 byte[] kekSalt = KanataM6PortableCrypto.concat(
                         "KPB1/KEK\0".getBytes(StandardCharsets.US_ASCII), mat.salt, mat.backupId);
                 KanataM6PortableCrypto.pbkdf2HmacSha256ZeroAllocInto(
-                        pwBytes, kekSalt, KanataM6PortableCrypto.SYNTHETIC_ITERATIONS,
+                        pwBytes, kekSalt, limits.iterations(),
                         KanataM6PortableCrypto.KEY_SIZE, cancelled, baseKek,
                         hooks != null ? hooks::onKdfProgress : null);
                 KanataM6PortableCrypto.zeroize(pwBytes);
@@ -1448,7 +1468,7 @@ public final class KanataM6SchemeCExporter {
                     void emitFrame(byte[] plainBuf, int plainLen, int flags) throws IOException {
                         KanataM6PortableCrypto.checkCancelled(cancelled);
                         KanataM6PortableCrypto.requirePortable(
-                                dfCountRef[0] < KanataM6PortableCrypto.MAX_DATA_FRAMES,
+                                dfCountRef[0] < limits.dataFrames(),
                                 KanataM6PortableCrypto.ERR_RESOURCE_LIMIT, "data-frame-count");
                         long idx = dfCountRef[0];
                         int cipherLen = plainLen + KanataM6PortableCrypto.TAG_SIZE;
@@ -1456,8 +1476,8 @@ public final class KanataM6SchemeCExporter {
                         totalCipherRef[0] += cipherLen;
                         totalPkgRef[0] += KanataM6PortableCrypto.FRAME_HEADER_SIZE + cipherLen;
                         KanataM6PortableCrypto.requirePortable(
-                                totalPlainRef[0] <= KanataM6PortableCrypto.MAX_DATA_PLAINTEXT_BYTES
-                                        && totalPkgRef[0] <= KanataM6PortableCrypto.MAX_PACKAGE_BYTES,
+                                totalPlainRef[0] <= limits.dataBytes()
+                                        && totalPkgRef[0] <= limits.packageBytes(),
                                 KanataM6PortableCrypto.ERR_RESOURCE_LIMIT, "package-size");
 
                         byte[] fh = encodeFrameHeader(
@@ -1526,12 +1546,12 @@ public final class KanataM6SchemeCExporter {
                     void append(byte[] src, int srcOff, int len) throws IOException {
                         int pos = 0;
                         while (pos < len) {
-                            int avail = KanataM6PortableCrypto.FRAME_LIMIT - off;
+                            int avail = limits.frameBytes() - off;
                             int take = Math.min(avail, len - pos);
                             System.arraycopy(src, srcOff + pos, finalOutPlain, off, take);
                             off += take;
                             pos += take;
-                            if (off == KanataM6PortableCrypto.FRAME_LIMIT) {
+                            if (off == limits.frameBytes()) {
                                 pipeline.pushChunk(finalOutPlain, off);
                                 Arrays.fill(finalOutPlain, 0, off, (byte) 0);
                                 off = 0;
@@ -1560,7 +1580,7 @@ public final class KanataM6SchemeCExporter {
                     long expectedCount = Long.parseLong(KanataM6SnapshotOwner.scalar(snap.roDb, countSql));
                     totalBusinessRows += expectedCount;
                     KanataM6PortableCrypto.requirePortable(
-                            totalBusinessRows <= KanataM6PortableCrypto.MAX_BUSINESS_ROWS,
+                            totalBusinessRows <= limits.businessRows(),
                             KanataM6PortableCrypto.ERR_RESOURCE_LIMIT, "business-row-count");
 
                     KanataM6PortableCrypto.writeU16BE(tableHeader, 0, tableDef.tableId);
@@ -1592,7 +1612,7 @@ public final class KanataM6SchemeCExporter {
 
                                 long tRow0 = SystemClock.elapsedRealtimeNanos();
                                 try (KanataM6BoundedRowReader.EncodedRow row = KanataM6BoundedRowReader.readAndEncodeCurrentRow(
-                                        snap.roDb, c, tableDef, true, true, rowBufferObserver)) {
+                                        snap.roDb, c, tableDef, true, true, rowBufferObserver,limits)) {
                                     dbReadNs += SystemClock.elapsedRealtimeNanos() - tRow0;
                                     if (hooks != null) hooks.afterRowEncoded(tableDef.tableId, row);
 
@@ -1655,7 +1675,7 @@ public final class KanataM6SchemeCExporter {
                                 if (hooks != null) hooks.afterDbRead(derDef.tableId, rowCount);
                                 long tr0 = SystemClock.elapsedRealtimeNanos();
                                 try (KanataM6BoundedRowReader.EncodedRow row = KanataM6BoundedRowReader.readAndEncodeCurrentRow(
-                                        snap.roDb, c, derDef, true, true, rowBufferObserver)) {
+                                        snap.roDb, c, derDef, true, true, rowBufferObserver,limits)) {
                                     dbReadNs += SystemClock.elapsedRealtimeNanos() - tr0;
                                     if (hooks != null) hooks.afterRowEncoded(derDef.tableId, row);
                                     tracker.accept(row);
@@ -1713,7 +1733,7 @@ public final class KanataM6SchemeCExporter {
                 KanataM6PortableCrypto.zeroize(footerPlain);
                 totalPkgRef[0] += ffHeader.length + ffCipher.length;
                 KanataM6PortableCrypto.requirePortable(
-                        totalPkgRef[0] <= KanataM6PortableCrypto.MAX_PACKAGE_BYTES,
+                        totalPkgRef[0] <= limits.packageBytes(),
                         KanataM6PortableCrypto.ERR_RESOURCE_LIMIT, "package-size");
 
                 writer.write(ffHeader);

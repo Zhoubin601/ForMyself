@@ -5,10 +5,13 @@ import { shallowReactive } from 'vue'
 const READY=new Set(['REHEARSAL_READY','REHEARSAL_FRESH_READY','REHEARSAL_FRESH_RESTORED_READY','REHEARSAL_FRESH_ROTATED_READY','REHEARSAL_REPEAT_RESTORED_READY'])
 const IMPORT_READY=new Set(['REHEARSAL_READY','REHEARSAL_FRESH_READY'])
 const FRESH_ROTATABLE=new Set(['REHEARSAL_FRESH_READY','REHEARSAL_FRESH_RESTORED_READY','PRODUCT_READY'])
-const RESTORE=new Set(['REHEARSAL_RESTORE_PREPARED','REHEARSAL_RESTORE_DECIDED'])
+const RESTORE=new Set(['REHEARSAL_RESTORE_PREPARED','REHEARSAL_RESTORE_DECIDED','PRODUCT_RESTORE_PREPARED','PRODUCT_RESTORE_DECIDED','PRODUCT_RESTORE_RECOVER_PREVIOUS'])
 const ROTATION=new Set(['REHEARSAL_ROTATION_STAGED','REHEARSAL_ROTATION_PREPARED','REHEARSAL_ROTATION_DECIDED','PRODUCT_ROTATION_RECOVER_PREVIOUS','PRODUCT_ROTATION_RECOVER_TARGET'])
 const PHASE_TEXT=Object.freeze({
   PRODUCT_READY:'本地 SQLite 已核对，可原生修改主密码。',
+  PRODUCT_RESTORE_PREPARED:'备份已经准备，尚未切换原库；需原生确认。',
+  PRODUCT_RESTORE_DECIDED:'恢复方向已确定，请使用当前主密码继续核对。',
+  PRODUCT_RESTORE_RECOVER_PREVIOUS:'恢复待核对；尚未提交的恢复将保留原库。',
   PRODUCT_ROTATION_RECOVER_PREVIOUS:'未决改密需用旧密码确认回退或完成恢复。',
   PRODUCT_ROTATION_RECOVER_TARGET:'改密方向已确定，请使用新密码继续。',
   REHEARSAL_ROTATION_STAGED:'新密码候选已封存，尚未改变当前密码。',
@@ -27,8 +30,8 @@ export function createKanataP7NativeActiveSettings({bridge,portable,retireChat})
   let disposed=false,epoch=0,work=null
   const current=token=>!disposed&&state.foreground&&epoch===token
   const can=kind=>!disposed&&state.foreground&&!state.busy&&(
-    kind==='export'?READY.has(state.phase)&&typeof portable?.createBackup==='function':
-    kind==='import'?IMPORT_READY.has(state.phase)&&state.importAvailable===true:
+    kind==='export'?(READY.has(state.phase)||state.phase==='PRODUCT_READY'&&state.importAvailable)&&typeof portable?.createBackup==='function':
+    kind==='import'?(IMPORT_READY.has(state.phase)||state.phase==='PRODUCT_READY')&&state.importAvailable===true:
     kind==='restore'?RESTORE.has(state.phase):
     kind==='rotate'?FRESH_ROTATABLE.has(state.phase)||ROTATION.has(state.phase):false)
   async function probe(){
@@ -41,7 +44,7 @@ export function createKanataP7NativeActiveSettings({bridge,portable,retireChat})
       const phase=exactState(await bridge.probe({}))
       if(!current(token))return false
       state.phase=phase
-      if(IMPORT_READY.has(phase)&&typeof portable?.probe==='function'){
+      if((IMPORT_READY.has(phase)||phase==='PRODUCT_READY')&&typeof portable?.probe==='function'){
         const result=await portable.probe({})
         if(current(token))state.importAvailable=exactState(result)==='IMPORT_AVAILABLE'
       }
@@ -64,7 +67,7 @@ export function createKanataP7NativeActiveSettings({bridge,portable,retireChat})
         if(!disposed){
           const receipt=exactState(result)
           state.notice=kind==='export'&&receipt==='VERIFIED'?'备份已导出，读回验证成功。':
-            kind==='import'&&receipt==='PREPARED'?'备份已验证并准备恢复；尚未切换当前库。':kind==='rotate'&&receipt==='COMPLETED'?'主密码更新与 Auth/Vault/SQLite 核验完成。':'操作已返回，请核对原生状态。'
+            kind==='import'&&receipt==='PREPARED'?'备份已验证并准备恢复；尚未切换当前库。':kind==='rotate'&&receipt==='COMPLETED'?'主密码更新与 Auth/Vault/SQLite 核验完成。':kind==='restore'&&receipt==='RESTORE_COMPLETED'?'恢复完成，原生 Auth/Vault 和新库均已核对。':kind==='restore'&&receipt==='RESTORE_ROLLED_BACK'?'恢复已回退，原库和原主密码保留。':'操作已返回，请核对原生状态。'
         }
         return true
       }catch{if(!disposed)state.notice=kind==='export'?'备份未确认成功，请检查所选文件。':'操作结果未确认，请先核对，不会自动重试。';return false}

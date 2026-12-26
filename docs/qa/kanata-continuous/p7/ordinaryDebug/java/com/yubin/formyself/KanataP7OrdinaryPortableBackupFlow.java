@@ -24,6 +24,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class KanataP7OrdinaryPortableBackupFlow implements DefaultLifecycleObserver, AutoCloseable {
     private final MainActivity activity;
     private final Context assets;
+    private final KanataP7NativeChatPlugin.CardAdmission admission;
+    private final boolean product;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final AtomicBoolean live = new AtomicBoolean(true);
@@ -40,33 +42,47 @@ final class KanataP7OrdinaryPortableBackupFlow implements DefaultLifecycleObserv
     private long sqliteEpoch, writerEpoch;
     private String head, dbHash;
 
-    private KanataP7OrdinaryPortableBackupFlow(MainActivity activity, Context assets) {
-        this.activity = activity; this.assets = assets;
+    private KanataP7OrdinaryPortableBackupFlow(MainActivity activity, Context assets,KanataP7NativeChatPlugin.CardAdmission admission) {
+        this.activity = activity; this.assets = assets;this.admission=admission;this.product=admission!=null;
     }
 
     static KanataP7OrdinaryPortableBackupFlow start(MainActivity activity, Context assets) throws Exception {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(activity, assets);
         if (!KanataP7NativeChatPlugin.rehearsalBuild(activity) || Looper.myLooper() != Looper.getMainLooper()
                 || activity.getLifecycle().getCurrentState() != Lifecycle.State.RESUMED) throw denied();
-        var flow = new KanataP7OrdinaryPortableBackupFlow(activity, assets);
+        var flow = new KanataP7OrdinaryPortableBackupFlow(activity, assets,null);
         activity.getLifecycle().addObserver(flow);
         flow.worker.execute(flow::preflight);
         return flow;
     }
 
+    static KanataP7OrdinaryPortableBackupFlow startProduct(MainActivity activity,KanataP7NativeChatPlugin.CardAdmission admission)throws Exception{
+        if(!KanataP7NativeChatPlugin.productBuild(activity)||admission==null||!admission.active()
+                ||Looper.myLooper()!=Looper.getMainLooper()||activity.getLifecycle().getCurrentState()!=Lifecycle.State.RESUMED)throw denied();
+        KanataP7ProductionPortableProfile.requireApproved();
+        var flow=new KanataP7OrdinaryPortableBackupFlow(activity,activity.getApplicationContext(),admission);
+        activity.getLifecycle().addObserver(flow);flow.worker.execute(flow::preflight);return flow;
+    }
+    void awaitDrained()throws Exception{if(!worker.awaitTermination(60,java.util.concurrent.TimeUnit.SECONDS))throw denied();}
+    private boolean ownerLive(){return live.get()&&(!product||admission.active());}
+    private boolean portableReady(KanataDurableTxControl.AuthoritativeState state)throws Exception{
+        return product?KanataDurableTxControl.isAppOwnedProductReady(activity,state):KanataDurableTxControl.isPortableBackupRehearsal(activity,assets,state);
+    }
+
     CompletableFuture<String> result() { return result.copy(); }
 
     private boolean foreground() {
-        return Looper.myLooper() == Looper.getMainLooper() && live.get() && !activity.isFinishing()
+        return Looper.myLooper() == Looper.getMainLooper() && ownerLive() && !activity.isFinishing()
                 && !activity.isDestroyed() && activity.getLifecycle().getCurrentState() == Lifecycle.State.RESUMED;
     }
     private static IOException denied() { return new IOException("P7_NATIVE_BACKUP_UNAVAILABLE"); }
 
     private void preflight() {
         try {
+            if(product){admission.awaitDrained();KanataP7ProductionPortableProfile.requireApproved();}
             var root = KanataDurableTxControl.defaultControlRoot(activity);
             var state = KanataDurableTxControl.probe(activity, root, null, null);
-            if (!KanataDurableTxControl.isPortableBackupRehearsal(activity, assets, state) || !live.get()) throw denied();
+            if (!portableReady(state) || !ownerLive()) throw denied();
             String observedHead = state.headRecord.recordDigest;
             String observedDb = KanataDurableTxControl.sha256FileHex(
                     KanataDurableTxControl.generationDbFile(root, state.headRecord.activeGenerationId));
@@ -130,20 +146,23 @@ final class KanataP7OrdinaryPortableBackupFlow implements DefaultLifecycleObserv
         long bytes = 0;
         String hash = null;
         try {
-            if (!live.get()) throw denied();
+            if (!ownerLive()) throw denied();
             var root = KanataDurableTxControl.defaultControlRoot(activity);
             var state = KanataDurableTxControl.probe(activity, root, null, null);
-            if (!state.blocked || state.headRecord == null || !head.equals(state.headRecord.recordDigest)
-                    || !KanataDurableTxControl.isPortableBackupRehearsal(activity, assets, state)
+            if (state.headRecord == null || !head.equals(state.headRecord.recordDigest)
+                    || !portableReady(state)
                     || !dbHash.equals(KanataDurableTxControl.sha256FileHex(
                             KanataDurableTxControl.generationDbFile(root, state.headRecord.activeGenerationId)))) throw denied();
             directory = new File(activity.getNoBackupFilesDir(), "p7-native-backup-" + UUID.randomUUID());
             if (!directory.mkdir()) throw denied();
             spool = new File(directory, "current.kpb1");
-            try (var session = KanataDurableTxControl.openPortableBackupRehearsal(activity, assets, state,
-                    master, sqliteEpoch, writerEpoch, live::get)) {
+            try (KanataDurableTxControl.NativeReplySession session = product
+                    ?KanataDurableTxControl.openAppOwnedProductSession(assets,master,sqliteEpoch,writerEpoch,this::ownerLive)
+                    :KanataDurableTxControl.openPortableBackupRehearsal(activity, assets, state,master,sqliteEpoch,writerEpoch,this::ownerLive)) {
                 if (session == null) throw denied();
-                var metrics = KanataP7OrdinaryPortableRehearsalCodec.exportPinned(activity, assets, session, backup, directory, spool, cancelled, head, dbHash);
+                var metrics = product?KanataP7OrdinaryPortableRehearsalCodec.exportProduct(assets,
+                        (KanataDurableTxControl.ProductActiveConversationSession)session,backup,directory,spool,cancelled,head,dbHash)
+                        :KanataP7OrdinaryPortableRehearsalCodec.exportPinned(activity, assets, session, backup, directory, spool, cancelled, head, dbHash);
                 if (!"COMMITTED".equals(metrics.commitState) || metrics.finalFileBytes <= 0
                         || metrics.verifiers.size() != 50 || !metrics.packageSha256Hex.equals(KanataDurableTxControl.sha256FileHex(spool))) throw denied();
                 bytes = metrics.finalFileBytes;
@@ -166,7 +185,7 @@ final class KanataP7OrdinaryPortableBackupFlow implements DefaultLifecycleObserv
         if (!foreground()) { finish(null); return; }
         try {
             phase = "PICKER";
-            picker = KanataP7OrdinarySafBackupSelection.launch(activity, assets, spool, bytes, head, dbHash, hash);
+            picker = product?KanataP7OrdinarySafBackupSelection.launchProduct(activity,spool,bytes,head,dbHash,hash):KanataP7OrdinarySafBackupSelection.launch(activity, assets, spool, bytes, head, dbHash, hash);
             picker.selectedNativeDocument().whenComplete((ok, error) -> main.post(() -> {
                 if (!live.get()) return;
                 if (error != null || !Boolean.TRUE.equals(ok)) { finish(null); return; }
@@ -193,7 +212,7 @@ final class KanataP7OrdinaryPortableBackupFlow implements DefaultLifecycleObserv
     private void transfer(char[] master) {
         String outcome = null;
         try {
-            if (live.get() && picker.complete(master, sqliteEpoch, writerEpoch) == KanataP7SealedDocumentTransfer.Outcome.VERIFIED)
+            if (ownerLive() && picker.complete(master, sqliteEpoch, writerEpoch) == KanataP7SealedDocumentTransfer.Outcome.VERIFIED)
                 outcome = "VERIFIED";
         } catch (Exception | LinkageError refused) { /* Not verified; never retry automatically. */ }
         finally {

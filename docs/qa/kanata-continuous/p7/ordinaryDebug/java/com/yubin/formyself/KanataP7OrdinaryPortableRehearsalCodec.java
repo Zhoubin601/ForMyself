@@ -52,6 +52,34 @@ final class KanataP7OrdinaryPortableRehearsalCodec {
                 ? session.backup(exporter) : session.backupPinned(expectedHead, expectedDb, exporter));
     }
 
+    private static KanataM6PortableCrypto.Limits productLimits(KanataP7ProductionPortableProfile.Limits profile)throws Exception{
+        if(profile!=KanataP7ProductionPortableProfile.requireApproved())throw new IOException("P7_PRODUCTION_PROFILE_REFUSED");
+        return new KanataM6PortableCrypto.Limits(KanataM6PortableCrypto.PRODUCTION_PROFILE,profile.iterations(),profile.frameBytes(),
+                profile.dataFrames(),profile.dataBytes(),profile.packageBytes(),profile.textBytes(),profile.rowBytes(),profile.businessRows());
+    }
+    static KanataM6SchemeCExporter.ExportMetrics exportProduct(Context context,KanataDurableTxControl.ProductActiveConversationSession session,
+            char[] backupPassword,File spoolDir,File sealedFile,AtomicBoolean cancelled,String head,String dbHash)throws Exception{
+        if(!KanataP7NativeChatPlugin.productBuild(context)||session==null||!session.owns(context,context)||backupPassword==null
+                ||head==null||dbHash==null)throw new IOException("P7_PRODUCT_CODEC_UNAVAILABLE");
+        var profile=KanataP7ProductionPortableProfile.requireApproved();var limits=productLimits(profile);
+        var catalog=KanataM6PortableCatalog.load(context);
+        var metrics=(KanataM6SchemeCExporter.ExportMetrics)session.backupPinned(head,dbHash,(db,fence)->{
+            if(!db.isReadOnly())throw new IOException("P7_BACKUP_SOURCE_NOT_READ_ONLY");guard(fence);
+            return KanataM6SchemeCExporter.exportApprovedProduct(db,backupPassword,catalog,spoolDir,sealedFile,
+                    new CancellationSignal(),cancelled,new KanataM6SchemeCExporter.SpoolHooks(){
+                @Override public void beforeKdf()throws IOException{guard(fence);}
+                @Override public void beforeSpoolWrite(long offset,byte[] bytes)throws IOException{guard(fence);}
+                @Override public void beforeAtomicCommit(File staged,File output)throws IOException{guard(fence);}
+            },limits);
+        });
+        KanataP7ProductionPortableProfile.verifyFile(sealedFile,profile);return metrics;
+    }
+    static KanataM6SchemeCImporter.ImportResult decodeProduct(Context context,InputStream input,char[] backupPassword,File work,
+            File target,byte[] rawKey,AtomicBoolean cancelled,KanataP7ProductionPortableProfile.Limits profile)throws Exception{
+        if(!KanataP7NativeChatPlugin.productBuild(context)||backupPassword==null)throw new IOException("P7_PRODUCT_CODEC_UNAVAILABLE");
+        return KanataM6SchemeCImporter.importApprovedProduct(input,backupPassword,KanataM6PortableCatalog.load(context),work,target,rawKey,cancelled,productLimits(profile));
+    }
+
     static KanataM6SchemeCImporter.ImportResult decode(Context context, Context assets,
             InputStream input, char[] backupPassword, File work, File target, byte[] rawKey,
             AtomicBoolean cancelled) throws Exception {

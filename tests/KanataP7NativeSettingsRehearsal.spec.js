@@ -195,3 +195,40 @@ describe('existing product Settings uses native active-store operations',()=>{
     }finally{controls.dispose();view.unmount()}
   })
 })
+
+it('app-owned product keeps portable commands unavailable until the native approved profile and active store agree',async()=>{
+  mocked.chat.probe.mockResolvedValue({state:'PRODUCT_READY'})
+  mocked.portable.probe.mockResolvedValue({state:'PRODUCTION_PROFILE_UNAPPROVED'})
+  const controls=createKanataP7NativeActiveSettings({bridge:mocked.chat,portable:mocked.portable,retireChat:async()=>{}})
+  try{
+    controls.setForeground(true);await flushPromises()
+    expect(mocked.portable.probe).toHaveBeenCalledWith({})
+    expect(controls.state.phase).toBe('PRODUCT_READY')
+    expect(controls.can('rotate')).toBe(true)
+    expect(controls.can('export')).toBe(false)
+    expect(controls.can('import')).toBe(false)
+    expect(await controls.run('export')).toBe(false)
+    expect(await controls.run('import')).toBe(false)
+    expect(mocked.portable.createBackup).not.toHaveBeenCalled()
+    expect(mocked.portable.prepareRestore).not.toHaveBeenCalled()
+  }finally{controls.dispose()}
+})
+
+it('app-owned prepared restore permits only native recovery, never renderer selection or resend',async()=>{
+  mocked.chat.probe.mockResolvedValue({state:'PRODUCT_RESTORE_PREPARED'})
+  mocked.chat.restoreRecovery.mockImplementation(async()=>{
+    mocked.chat.probe.mockResolvedValue({state:'PRODUCT_READY'});return {state:'RESTORE_COMPLETED'}
+  })
+  mocked.portable.probe.mockResolvedValue({state:'PRODUCTION_PROFILE_UNAPPROVED'})
+  const controls=createKanataP7NativeActiveSettings({bridge:mocked.chat,portable:mocked.portable,retireChat:async()=>{}})
+  try{
+    controls.setForeground(true);await flushPromises()
+    expect(controls.can('restore')).toBe(true)
+    expect(controls.can('rotate')).toBe(false)
+    expect(controls.can('export')).toBe(false)
+    expect(await controls.run('restore')).toBe(true);await flushPromises()
+    expect(mocked.chat.restoreRecovery).toHaveBeenCalledExactlyOnceWith({})
+    expect(controls.state.notice).toContain('恢复完成')
+    expect(controls.can('restore')).toBe(false)
+  }finally{controls.dispose()}
+})

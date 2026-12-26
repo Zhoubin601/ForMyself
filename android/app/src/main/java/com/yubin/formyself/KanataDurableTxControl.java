@@ -2791,7 +2791,7 @@ public final class KanataDurableTxControl {
                 ||!KanataP7ProductActivePolicy.ready(state.initialized,state.blocked,state.recoveryAction,state.reasonCode,state.headRecord.state))return null;
         try{
             if(!allowEnrollmentIntent&&KanataP7SettingsStorageRoute.hasUnfinishedEnrollment(context.getNoBackupFilesDir()))return null;
-            if(productRotationPayloadPending(context,state))return null;
+            if(productRotationPayloadPending(context,state)||productRestoreMarkerPresent(context))return null;
         }catch(Exception refused){return null;}
         var head=state.headRecord;
         if(head.activeGenerationId==null||head.activeGenerationId.isEmpty())return null;
@@ -2866,6 +2866,186 @@ public final class KanataDurableTxControl {
             File file=productProviderIntent(context);
             return lstatMode(file)!=0||lstatMode(new File(file.getPath()+".tmp"))!=0;
         }catch(Exception denied){return true;}
+    }
+
+    // Actual installation restore lane. The approved profile is independent
+    // of this state machine; it is deliberately unavailable until ARM review.
+    private static final String PRODUCT_RESTORE_MARKER=".p7-product-portable-restore.v1";
+    private static final String PRODUCT_RESTORE_PURPOSE="p7-product-portable-restore";
+    private static File productRestoreMarker(Context context)throws Exception{
+        return new File(defaultControlRoot(context).getCanonicalFile(),PRODUCT_RESTORE_MARKER);
+    }
+    static boolean productRestoreMarkerPresent(Context context){
+        try{File marker=productRestoreMarker(context);return lstatMode(marker)!=0||lstatMode(new File(marker.getPath()+".tmp"))!=0;}
+        catch(Exception denied){return true;}
+    }
+    record ProductRestoreDecodeProof(String transcript,int verifierCount){}
+    interface ProductPortableDecoder {
+        ProductRestoreDecodeProof decode(java.io.InputStream input,File target,byte[] rawKey,
+                KanataP7ProductionPortableProfile.Limits approved)throws Exception;
+    }
+    private static String productRestorePreferencesDigest(Context context)throws Exception{
+        File prefs=new File(new File(context.getDataDir().getCanonicalFile(),"shared_prefs"),"CapacitorStorage.xml");
+        var pin=P7CredentialFilePin.capture(prefs);String digest=sha256FileHex(prefs);
+        if(!pin.equals(P7CredentialFilePin.capture(prefs))||lstatMode(new File(prefs.getPath()+".bak"))!=0||lstatMode(new File(prefs.getPath()+".new"))!=0)
+            throw new IOException("P7_PRODUCT_RESTORE_PREFERENCES_CHANGED");
+        return digest;
+    }
+    private record ProductRestoreStage(String predecessor,String txn,String owner,long epoch,String credential,String preferencesDigest,
+            long previousVersion,long targetVersion,GenerationRegistration previous,GenerationRegistration target,
+            String markerDigest,P7CredentialFilePin markerPin){}
+    private static ProductRestoreStage readProductRestoreStage(Context context,InstallationRegistry install)throws Exception{
+        var profile=KanataP7ProductionPortableProfile.requireApproved();File marker=productRestoreMarker(context);
+        if(lstatMode(marker)==0||lstatMode(new File(marker.getPath()+".tmp"))!=0)throw new IOException("P7_PRODUCT_RESTORE_MARKER");
+        var pin=P7CredentialFilePin.capture(marker);String digest=sha256FileHex(marker);
+        var body=readAndVerifyAuthenticatedEnvelope(marker,AndroidKeyStoreBackend.INSTANCE,FaultInjector.NONE,
+                install.hmacKeyAlias,install.installationId,PRODUCT_RESTORE_PURPOSE);
+        if(body.length()!=16||!"p7-product-portable-restore-v1".equals(body.getString("format"))
+                ||!install.installationId.equals(body.getString("installation"))||!profile.reviewDigest().equals(body.getString("profile"))
+                ||!body.getString("predecessor").matches("[a-f0-9]{64}")||!body.getString("credential").matches("[a-f0-9]{64}")
+                ||!body.getString("preferencesDigest").matches("[a-f0-9]{64}")
+                ||!body.getString("sourceHash").matches("[a-f0-9]{64}")||!body.getString("transcript").matches("[a-f0-9]{64}")
+                ||body.getLong("sourceBytes")<64||body.getLong("sourceBytes")>profile.packageBytes()
+                ||!body.getString("txn").matches("txn-[a-f0-9-]{36}")||!body.getString("owner").matches("native-product-restore-[a-f0-9-]{36}")
+                ||body.getLong("epoch")<1||!pin.equals(P7CredentialFilePin.capture(marker))||!digest.equals(sha256FileHex(marker)))
+            throw new IOException("P7_PRODUCT_RESTORE_MARKER");
+        long pv=body.getLong("previousVersion"),tv=body.getLong("targetVersion");
+        var previous=GenerationRegistration.fromJson(body.getJSONObject("previous"));
+        var target=GenerationRegistration.fromJson(body.getJSONObject("target"));
+        if((pv!=1&&pv!=2)||(tv!=1&&tv!=2)||previous==null||target==null||previous.absent||target.absent
+                ||previous.generationId.equals(target.generationId)||!previous.datasetIdentity.equals(target.datasetIdentity)
+                ||!previous.schemaFingerprint.equals(target.schemaFingerprint)||!previous.cipherProfile.equals(target.cipherProfile)
+                ||!previous.kekBindingDomain.equals(target.kekBindingDomain)||previous.tableCount!=target.tableCount)
+            throw new IOException("P7_PRODUCT_RESTORE_MARKER");
+        return new ProductRestoreStage(body.getString("predecessor"),body.getString("txn"),body.getString("owner"),body.getLong("epoch"),
+                body.getString("credential"),body.getString("preferencesDigest"),pv,tv,previous,target,digest,pin);
+    }
+    private static boolean productRestoreHead(ControlRecord h,ProductRestoreStage stage){
+        if(h==null)return false;
+        if(h.recordDigest.equals(stage.predecessor))return STATE_FINALIZED.equals(h.state)&&stage.previous.generationId.equals(h.activeGenerationId);
+        if(!stage.txn.equals(h.txnId)||!stage.owner.equals(h.ownerId)||stage.epoch!=h.epoch
+                ||!KanataP7RestoreRecoveryPlan.KIND.equals(h.kind)||!KanataP7RestoreRecoveryPlan.SCOPE.equals(h.scope)
+                ||!h.participants.equals(java.util.List.of("kanata-sqlite"))||!stage.target.dbSha256Hex.equals(h.inputDigest)
+                ||!sameGenerationRegistration(stage.previous,h.previousGeneration))return false;
+        if(STATE_GATE.equals(h.state))return DIR_NONE.equals(h.decisionDirection)&&stage.previous.generationId.equals(h.activeGenerationId);
+        return h.abortOnly?(h.targetGeneration==null||h.targetGeneration.absent)&&!DIR_TARGET.equals(h.decisionDirection):sameGenerationRegistration(stage.target,h.targetGeneration);
+    }
+    private static void verifyProductRestoredGeneration(File root,GenerationRegistration gen,char[] password,long version)throws Exception{
+        verifyGenerationMaterialsOnDisk(root,gen);
+        File file=generationDbFile(root,gen.generationId),env=generationEnvelopeFile(root,gen.generationId);
+        requireProductSidecarFree(file,env);
+        var header=KanataKeyEnvelope.readHeader(new android.util.AtomicFile(env));byte[] kek=null,dek=null,raw=null;
+        try{
+            kek=KanataP7NativeCredentialKdf.derive(password,header.getString("salt"));dek=KanataKeyEnvelope.unwrap(kek,header);
+            raw=KanataKeyEnvelope.rawSqlCipherKey(dek);
+            System.loadLibrary("sqlcipher");
+            try(var db=net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(file.getPath(),raw,null,
+                    net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY|net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS,(d,e)->{},null)){
+                if(!db.isReadOnly())throw new IOException("P7_PRODUCT_RESTORE_READBACK");
+                verifyMigratedLiveDataset(db,gen.datasetIdentity,version);
+            }
+        }finally{for(byte[] value:new byte[][]{kek,dek,raw})if(value!=null)Arrays.fill(value,(byte)0);}
+        requireProductSidecarFree(file,env);verifyGenerationMaterialsOnDisk(root,gen);
+    }
+
+    // Advisory only: no capability is issued by probing a staged restore.
+    static String productPortableRestorePhase(Context context,AuthoritativeState state){
+        if(!KanataP7NativeChatPlugin.productBuild(context)||!productRestoreMarkerPresent(context)
+                ||state==null||state.installation==null||state.headRecord==null)return "";
+        try{
+            File root=defaultControlRoot(context).getCanonicalFile();
+            try(var lock=acquireExistingControlLock(root)){
+                var now=probeLocked(context,root,AndroidKeyStoreBackend.INSTANCE,FaultInjector.NONE);
+                if(now.headRecord==null||!state.headRecord.recordDigest.equals(now.headRecord.recordDigest))return "";
+                var stage=readProductRestoreStage(context,now.installation);
+                if(!productRestoreHead(now.headRecord,stage))return "";
+                if(STATE_PREPARED.equals(now.headRecord.state)&&!now.headRecord.abortOnly)return "PRODUCT_RESTORE_PREPARED";
+                if(STATE_DECISION.equals(now.headRecord.state))return "PRODUCT_RESTORE_DECIDED";
+                return "PRODUCT_RESTORE_RECOVER_PREVIOUS";
+            }
+        }catch(Exception denied){return "";}
+    }
+    // Native confirmation only: a target decision may be selected only from
+    // exact PREPARED. Interrupted GATE or pre-GATE state is rollback-only;
+    // an existing decision is irreversible. Both existing Auth/Vault slots
+    // must remain exactly unchanged, and old database files are retained.
+    static String confirmProductPortableRestore(Context context,char[] master,String expectedHead,boolean targetConsent,
+            long se,long we,java.util.function.BooleanSupplier live)throws Exception{
+        KanataP7ProductionPortableProfile.requireApproved();
+        if(!KanataP7NativeChatPlugin.productBuild(context)||android.os.Looper.myLooper()==android.os.Looper.getMainLooper()
+                ||live==null||!live.getAsBoolean()||expectedHead==null||!expectedHead.matches("[a-f0-9]{64}"))
+            throw new IOException("P7_PRODUCT_RESTORE_OWNER");
+        var auth=KanataP7PersistedAuthProbe.observeProductIntegration(context,master);
+        if(auth==null||!KanataP7PreviousVaultReplayProbe.decryptsExistingSlots(context,master))throw new IOException("P7_PRODUCT_RESTORE_AUTH");
+        File root=defaultControlRoot(context).getCanonicalFile(),marker=productRestoreMarker(context);
+        var keys=AndroidKeyStoreBackend.INSTANCE;
+        try(var lock=acquireExistingControlLock(root)){
+            var initial=probeLocked(context,root,keys,FaultInjector.NONE);
+            if(initial.headRecord==null||initial.installation==null||!expectedHead.equals(initial.headRecord.recordDigest))throw new IOException("P7_PRODUCT_RESTORE_CHANGED");
+            var stage=readProductRestoreStage(context,initial.installation);var head=initial.headRecord;
+            if(!productRestoreHead(head,stage)||targetConsent&&(!STATE_PREPARED.equals(head.state)||head.abortOnly))
+                throw new IOException("P7_PRODUCT_RESTORE_DECISION_REFUSED");
+            var guard=new FaultInjector(){
+                @Override public void beforeRename(String label)throws IOException{check();}
+                void check()throws IOException{
+                    try{
+                        if(!live.getAsBoolean()||!auth.stillCurrentFor(context)||!isP7CredentialControlLockCurrent(root,lock)
+                                ||!KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(se)||!KanataDurableWriterCoordinator.isClosedAndDrainedAt(we)
+                                ||!stage.markerPin.equals(P7CredentialFilePin.capture(marker))||!stage.markerDigest.equals(sha256FileHex(marker))
+                                ||!stage.credential.equals(KanataP7PreviousCredentialBinding.capture(context,initial.installation.installationId,stage.txn))
+                                ||!stage.preferencesDigest.equals(productRestorePreferencesDigest(context)))
+                            throw new IOException("P7_PRODUCT_RESTORE_REVOKED");
+                        var slots=KanataP7PreviousVaultReplayProbe.productSlots(context.getSharedPreferences(
+                                KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,Context.MODE_PRIVATE).getAll());
+                        if(!KanataP7PersistedAuthProbe.productVaultMatchesDisk(context,slots))throw new IOException("P7_PRODUCT_RESTORE_CREDENTIAL_CHANGED");
+                    }catch(Exception refused){throw new IOException("P7_PRODUCT_RESTORE_REVOKED",refused);}
+                }
+            };
+            guard.check();
+            if(head.recordDigest.equals(stage.predecessor)){
+                verifyProductRestoredGeneration(root,stage.previous,master,stage.previousVersion);
+                guard.check();if(!marker.delete())throw new IOException("P7_PRODUCT_RESTORE_MARKER");fsyncDirectoryStrict(root);
+                if(productRestoreMarkerPresent(context)||!isAppOwnedProductReady(context,probeLocked(context,root,keys,FaultInjector.NONE)))
+                    throw new IOException("P7_PRODUCT_RESTORE_CHANGED");
+                return "RESTORE_ROLLED_BACK";
+            }
+            if(STATE_GATE.equals(head.state)){
+                verifyProductRestoredGeneration(root,stage.previous,master,stage.previousVersion);
+                guard.check();
+                head=compareAndSetTransition(context,root,stage.txn,stage.owner,stage.epoch,head.sequence,head.recordDigest,STATE_PREPARED,
+                        DIR_NONE,true,head.preparedDigest,stage.previous,null,stage.previous.generationId,stage.target.dbSha256Hex,"","",
+                        null,null,null,false,0L,keys,guard);
+            }
+            if(STATE_PREPARED.equals(head.state)){
+                boolean takeTarget=targetConsent&&!head.abortOnly;
+                var chosen=takeTarget?stage.target:stage.previous;
+                verifyProductRestoredGeneration(root,chosen,master,takeTarget?stage.targetVersion:stage.previousVersion);
+                guard.check();
+                head=compareAndSetTransition(context,root,stage.txn,stage.owner,stage.epoch,head.sequence,head.recordDigest,STATE_DECISION,
+                        takeTarget?DIR_TARGET:DIR_PREVIOUS,head.abortOnly,head.preparedDigest,null,null,chosen.generationId,null,null,"",
+                        null,null,null,false,0L,keys,guard);
+            }
+            boolean chosenTarget=DIR_TARGET.equals(head.decisionDirection);
+            if(!chosenTarget&&!DIR_PREVIOUS.equals(head.decisionDirection)||chosenTarget&&head.abortOnly)
+                throw new IOException("P7_PRODUCT_RESTORE_DECISION_REFUSED");
+            var chosen=chosenTarget?stage.target:stage.previous;long version=chosenTarget?stage.targetVersion:stage.previousVersion;
+            if(STATE_DECISION.equals(head.state)){
+                verifyProductRestoredGeneration(root,chosen,master,version);guard.check();
+                recordDecisionGenerationVerified(context,root,head,chosen,keys);guard.check();
+                assertDecisionGenerationVerified(context,root,head,keys);
+                head=compareAndSetTransition(context,root,stage.txn,stage.owner,stage.epoch,head.sequence,head.recordDigest,STATE_FINALIZED,
+                        head.decisionDirection,head.abortOnly,head.preparedDigest,null,null,chosen.generationId,null,null,"",null,null,null,false,0L,keys,guard);
+            }
+            var now=probeLocked(context,root,keys,FaultInjector.NONE);
+            if(now.headRecord==null||!head.recordDigest.equals(now.headRecord.recordDigest)||!STATE_FINALIZED.equals(head.state)
+                    ||!productRestoreHead(head,stage)||!chosen.generationId.equals(head.activeGenerationId)
+                    ||now.blocked||!"READY".equals(now.recoveryAction))throw new IOException("P7_PRODUCT_RESTORE_FINALIZE");
+            verifyProductRestoredGeneration(root,chosen,master,version);guard.check();
+            if(!marker.delete())throw new IOException("P7_PRODUCT_RESTORE_MARKER");fsyncDirectoryStrict(root);
+            if(productRestoreMarkerPresent(context)||!isAppOwnedProductReady(context,probeLocked(context,root,keys,FaultInjector.NONE)))
+                throw new IOException("P7_PRODUCT_RESTORE_FINALIZE");
+            return chosenTarget?"RESTORE_COMPLETED":"RESTORE_ROLLED_BACK";
+        }
     }
 
     static final class ProductActiveConversationSession implements NativeReplySession {
@@ -3107,6 +3287,111 @@ public final class KanataDurableTxControl {
                     KanataP7NativeReplyContextRehearsal.recordGroupRoleUsagePinned(context,assets,db,catalog,guard,write):
                     KanataP7NativeReplyContextRehearsal.commitGroupRolePinned(context,assets,db,catalog,guard,write),()->true);
         }
+        // Only trusted native SAF + an approved complete decoder can enter.
+        // Prepare creates and verifies an unpublished encrypted generation,
+        // then publishes GATE/PREPARED, never the target decision.
+        ControlRecord prepareProductPortableRestore(char[] master,java.io.InputStream source,long bytes,String expectedHash,
+                KanataP7ProductionPortableProfile.Limits profile,ProductPortableDecoder decoder)throws Exception{
+            if(profile!=KanataP7ProductionPortableProfile.requireApproved()||!current()||inOperation||privatePlan!=null
+                    ||source==null||decoder==null||bytes<64||bytes>profile.packageBytes()||expectedHash==null||!expectedHash.matches("[a-f0-9]{64}")
+                    ||productProviderIntentPresent(context)||productRestoreMarkerPresent(context))throw refused();
+            if(!KanataP7PersistedAuthProbe.verifyValue(KanataP7PersistedAuthProbe.stableSlotFromSnapshot(context.getSharedPreferences(
+                    KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,Context.MODE_PRIVATE).getAll()),master))throw refused();
+            var tables=KanataP7LegacyMigrationCatalogAsset.ordinary(context,context).getJSONObject("expectedCounts");
+            long previousRows=(Long)backup((db,guard)->{guard.check();return restoreBusinessCount(db,tables);});
+            long previousVersion=datasetVersion;
+            inOperation=true;
+            try(var lock=acquireExistingControlLock(root)){
+                if(!pin.same(observeProductReadyLocked(context,root,lock,sqliteEpoch,writerEpoch,this::current))
+                        ||readNativeSourceHintLocked(context,context,lock,pin.registration.datasetIdentity)!=null)throw refused();
+                var predecessor=pin.head;var prior=pin.registration;
+                File oldDb=generationDbFile(root,prior.generationId),oldEnv=generationEnvelopeFile(root,prior.generationId);
+                requireProductSidecarFree(oldDb,oldEnv);
+                var oldPin=P7CredentialFilePin.capture(oldDb);String oldDigest=sha256FileHex(oldDb);
+                fsyncExistingFile(oldDb,"p7-product-restore-previous",FaultInjector.NONE);fsyncDirectoryStrict(oldDb.getParentFile());
+                if(!oldPin.equals(P7CredentialFilePin.capture(oldDb)))throw refused();
+                var previous=new GenerationRegistration(prior.generationId,false,prior.relativeDir,oldDigest,prior.envelopeSha256Hex,
+                        prior.schemaFingerprint,prior.cipherProfile,prior.kekBindingDomain,prior.datasetIdentity,previousRows,prior.tableCount);
+                String txn="txn-"+java.util.UUID.randomUUID(),owner="native-product-restore-"+java.util.UUID.randomUUID();
+                String credentials=KanataP7PreviousCredentialBinding.capture(context,pin.install.installationId,txn);
+                String preferencesDigest=productRestorePreferencesDigest(context);
+                if(credentials==null||predecessor.epoch==Long.MAX_VALUE)throw refused();
+                var expectedHeadFile=new java.util.concurrent.atomic.AtomicReference<>(pin.headDigest);
+                var stageMarkerPin=new java.util.concurrent.atomic.AtomicReference<P7CredentialFilePin>();
+                var stageMarkerDigest=new java.util.concurrent.atomic.AtomicReference<String>();
+                var sourceGuard=(KanataP7BoundedDocumentInput.OwnerGuard)()->{
+                    try{
+                        if(!current()||!isP7CredentialControlLockCurrent(root,lock)
+                                ||!expectedHeadFile.get().equals(sha256Hex(readBoundedFile(new File(root,HEAD_FILE_NAME),MAX_CONTROL_FILE_BYTES)))
+                                ||!pin.installationDigest.equals(sha256Hex(readBoundedFile(new File(root,INSTALLATION_FILE_NAME),MAX_CONTROL_FILE_BYTES)))
+                                ||!KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)
+                                ||!KanataDurableWriterCoordinator.isClosedAndDrainedAt(writerEpoch)
+                                ||!oldPin.equals(P7CredentialFilePin.capture(oldDb))||!pin.envelope.equals(P7CredentialFilePin.capture(oldEnv))
+                                ||!credentials.equals(KanataP7PreviousCredentialBinding.capture(context,pin.install.installationId,txn))
+                                ||stageMarkerPin.get()!=null&&(!stageMarkerPin.get().equals(P7CredentialFilePin.capture(productRestoreMarker(context)))
+                                    ||!stageMarkerDigest.get().equals(sha256FileHex(productRestoreMarker(context)))))
+                            throw refused();
+                    }catch(Exception denied){throw new IOException("P7_PRODUCT_RESTORE_REVOKED",denied);}
+                };
+                sourceGuard.assertCurrent();
+                String targetId="gen-"+java.util.UUID.randomUUID();File targetDir=generationDir(root,targetId);
+                java.nio.file.Files.createDirectory(targetDir.toPath());
+                byte[] newKek=null,newDek=null,raw=null,borrowed=null;long targetRows,targetVersion;ProductRestoreDecodeProof decoded;
+                try{
+                    var header=KanataKeyEnvelope.newHeader();newKek=KanataP7NativeCredentialKdf.derive(master,header.getString("salt"));
+                    newDek=KanataKeyEnvelope.create(new android.util.AtomicFile(generationEnvelopeFile(root,targetId)),header,newKek);
+                    raw=KanataKeyEnvelope.rawSqlCipherKey(newDek);borrowed=raw.clone();
+                    try(var sealed=new KanataP7RestoreSourceSeal(source,bytes,sourceGuard)){
+                        decoded=decoder.decode(sealed,generationDbFile(root,targetId),borrowed,profile);
+                        if(decoded==null||decoded.verifierCount()!=50||decoded.transcript()==null||!decoded.transcript().matches("[a-f0-9]{64}")
+                                ||!sealed.finish().matches(expectedHash,bytes))throw refused();
+                    }
+                    sourceGuard.assertCurrent();
+                    try(var db=net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(generationDbFile(root,targetId).getPath(),raw,null,
+                            net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY|net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS,(d,e)->{},null)){
+                        try(var row=db.rawQuery("SELECT user_id,data_version FROM dataset_metadata WHERE singleton=1",new Object[0])){
+                            if(!row.moveToFirst()||!prior.datasetIdentity.equals(row.getString(0)))throw refused();
+                            targetVersion=row.getLong(1);if((targetVersion!=1&&targetVersion!=2)||row.moveToNext())throw refused();
+                        }
+                        verifyMigratedLiveDataset(db,prior.datasetIdentity,targetVersion);targetRows=restoreBusinessCount(db,tables);
+                    }
+                }finally{for(byte[] secret:new byte[][]{newKek,newDek,raw,borrowed})if(secret!=null)Arrays.fill(secret,(byte)0);}
+                var target=new GenerationRegistration(targetId,false,"generations/"+targetId,
+                        sha256FileHex(generationDbFile(root,targetId)),sha256FileHex(generationEnvelopeFile(root,targetId)),
+                        prior.schemaFingerprint,prior.cipherProfile,prior.kekBindingDomain,prior.datasetIdentity,targetRows,prior.tableCount);
+                var guard=new FaultInjector(){@Override public void beforeRename(String label)throws IOException{
+                    sourceGuard.assertCurrent();try{if(!preferencesDigest.equals(productRestorePreferencesDigest(context)))throw refused();}
+                    catch(Exception failure){throw new IOException("P7_PRODUCT_RESTORE_PREFERENCES_CHANGED",failure);}}};
+                sealGenerationDirectory(root,target,guard);
+                verifyProductRestoredGeneration(root,target,master,targetVersion);
+                sourceGuard.assertCurrent();
+                var before=probeLocked(context,root,AndroidKeyStoreBackend.INSTANCE,FaultInjector.NONE);
+                if(before.headRecord==null||!predecessor.recordDigest.equals(before.headRecord.recordDigest)||productRestoreMarkerPresent(context))throw refused();
+                verifyGenerationMaterialsOnDisk(root,previous);
+                var marker=new JSONObject().put("format","p7-product-portable-restore-v1").put("installation",pin.install.installationId)
+                        .put("profile",profile.reviewDigest()).put("predecessor",predecessor.recordDigest).put("txn",txn).put("owner",owner)
+                        .put("epoch",predecessor.epoch+1).put("credential",credentials).put("preferencesDigest",preferencesDigest).put("previousVersion",previousVersion).put("targetVersion",targetVersion)
+                        .put("previous",previous.toJson()).put("target",target.toJson()).put("sourceHash",expectedHash).put("sourceBytes",bytes)
+                        .put("transcript",decoded.transcript());
+                byte[] encoded=buildAuthenticatedEnvelope(AndroidKeyStoreBackend.INSTANCE,guard,pin.install.hmacKeyAlias,pin.install.installationId,PRODUCT_RESTORE_PURPOSE,marker);
+                try{writeAtomicDurableVerified(productRestoreMarker(context),encoded,"p7-product-restore-marker",guard);}
+                finally{Arrays.fill(encoded,(byte)0);}
+                stageMarkerDigest.set(sha256FileHex(productRestoreMarker(context)));stageMarkerPin.set(P7CredentialFilePin.capture(productRestoreMarker(context)));
+                sourceGuard.assertCurrent();
+                var gate=compareAndSetTransition(context,root,txn,owner,predecessor.epoch+1,predecessor.sequence,predecessor.recordDigest,
+                        STATE_GATE,DIR_NONE,false,"",previous,null,previous.generationId,target.dbSha256Hex,"","",
+                        KanataP7RestoreRecoveryPlan.KIND,KanataP7RestoreRecoveryPlan.SCOPE,java.util.List.of("kanata-sqlite"),false,0L,AndroidKeyStoreBackend.INSTANCE,guard);
+                expectedHeadFile.set(sha256Hex(readBoundedFile(new File(root,HEAD_FILE_NAME),MAX_CONTROL_FILE_BYTES)));sourceGuard.assertCurrent();
+                var prepared=compareAndSetTransition(context,root,txn,owner,gate.epoch,gate.sequence,gate.recordDigest,STATE_PREPARED,
+                        DIR_NONE,false,gate.preparedDigest,previous,target,previous.generationId,target.dbSha256Hex,"","",null,null,null,
+                        false,0L,AndroidKeyStoreBackend.INSTANCE,guard);
+                var after=probeLocked(context,root,AndroidKeyStoreBackend.INSTANCE,FaultInjector.NONE);
+                if(after.headRecord==null||!prepared.recordDigest.equals(after.headRecord.recordDigest)||!after.blocked
+                        ||!"BLOCKED_ROLLBACK_PREPARED".equals(after.recoveryAction))throw refused();
+                return prepared;
+            }finally{inOperation=false;close();}
+        }
+
         RotationHeadBinding beginProductRotationGate()throws Exception{
             if(!current()||inOperation||privatePlan!=null||productProviderIntentPresent(context))throw refused();
             try(var lock=acquireExistingControlLock(root)){
