@@ -107,3 +107,6 @@
 
 ### App-owned 密码库实际接入（12-26）
 [实际 Auth、SQLite 与现有双槽密码库](android-app-owned-password-vault-20261226.md)：原生 165/165、双 APK 实编；原始记录保留、实际冷读及生物识别 Android 实跑仍待。
+
+### App-owned 回复结束后自动整理（12-26）
+[真实原生已提交回复凭据驱动自动摘要和记忆](android-app-owned-post-reply-organizers-20261226.md)：Node66、Vue25、native165、typecheck、双 APK 通过；完整实际 Android 调度和模型证据待验。

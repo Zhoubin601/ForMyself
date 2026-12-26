@@ -2,6 +2,7 @@ import { shallowReactive } from 'vue'
 import { createKanataP7NativeChatSession } from './kanataP7NativeChatSession.js'
 import { runKanataP7NativeFullReply,runKanataP7NativeGroupReply } from './kanataP7NativeFullReply.js'
 import {createKanataP7NativeDueConsumer} from './kanataP7NativeDueConsumer.js'
+import {runKanataP7NativePostReplyOrganizers} from './kanataP7NativePostReplyOrganizers.js'
 
 const denied=()=>Object.assign(Error('P7_SHARED_NATIVE_READ_UNAVAILABLE'),{code:'P7_SHARED_NATIVE_READ_UNAVAILABLE'})
 const validId=value=>typeof value==='string'&&value.length>0&&value.length<=128
@@ -20,7 +21,7 @@ const sameHint=(a,b)=>validHint(a)&&validHint(b)&&a.worldId===b.worldId&&a.conve
 export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandidate=false,completeForPrepared=null,productPreset=false}={}){
   if(typeof transport?.adopt!=='function'||typeof transport.execute!=='function'||typeof transport.revoke!=='function')throw denied()
   const store=shallowReactive({isDataLoaded:false,bindings:null,foreground:false,unlocking:false,revoked:false,
-    pendingSource:null,hintBlocked:false,sendInProgress:false,dueEnabled:false,dueVersion:0,sourceWriteCandidate:sourceWriteCandidate===true})
+    pendingSource:null,hintBlocked:false,sendInProgress:false,dueEnabled:false,dueVersion:0,organizerNotice:'',sourceWriteCandidate:sourceWriteCandidate===true})
   function clearHint(hint){
     if(!sameHint(store.pendingSource,hint))throw denied()
     // The native authenticated inspect operation already cleared its
@@ -145,6 +146,18 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
         createGroup:(worldId,title,actorIds,guard)=>request({type:'createGroup',worldId,title,actorIds},guard),
       })
     }
+    async function afterReplyOrganizers(execute,scope,current){
+      if(productPreset!==true||!current())return
+      try{
+        const result=await runKanataP7NativePostReplyOrganizers({execute,scope,current})
+        if(current())store.organizerNotice=result.failed?'回复已保存；整理未全部成功，原文仍保留。':''
+      }catch{
+        // The source/reply was already independently verified. Never report
+        // it as an ambiguous send or replay it for organizer failure.
+        if(store.foreground&&!disposed)store.organizerNotice='回复已保存；整理结果未确认，请重新解锁核对。'
+        if(current())void lock()
+      }
+    }
     if(productPreset===true&&typeof completeForPrepared==='function'){
       const ready=()=>current(token)&&store.isDataLoaded&&store.dueEnabled&&dueAbort!==null&&!dueAbort.signal.aborted
       const guard=()=>{if(!ready())throw denied()}
@@ -156,7 +169,7 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
         if(!store.sendInProgress&&!store.pendingSource&&!store.hintBlocked){
           dueActive=true;store.sendInProgress=true
           try{
-            const result=await consumer.run({signal:dueAbort.signal,current:ready,beforeCommit:guard,onVerified:()=>{store.dueVersion++}})
+            const result=await consumer.run({signal:dueAbort.signal,current:ready,beforeCommit:guard,onVerified:()=>{store.dueVersion++},afterVerified:scope=>afterReplyOrganizers(execute,scope,ready)})
             guard();if(result.succeeded||result.failed)store.dueVersion++
           }catch{if(ready()){stopDue();lock();store.revoked=true}return}
           finally{dueActive=false;if(current(token))store.sendInProgress=false}
@@ -240,6 +253,7 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
               })
               guard()
               if(!outcome.verified)throw denied()
+              await afterReplyOrganizers(execute,{...scope,sourceId:hint.messageId},stillCurrent)
               return
             }
           }catch(error){

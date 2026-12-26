@@ -167,6 +167,7 @@ onBeforeUnmount(()=>{
       <p>消息保存结果尚未确认。请先核对，避免重复发送。</p>
       <button data-test="p7-shared-native-reconcile" type="button" :disabled="!store.isDataLoaded || store.hintBlocked || checking" @click="reconcilePending">核对源消息</button>
     </section>
+    <p v-if="store.organizerNotice" role="status">{{store.organizerNotice}}</p>
     <p v-if="status || store.revoked" role="status">{{ store.revoked ? '会话已失效，请重新原生认证，不会回退旧存储。' : status }}</p>
     <p v-if="productIntegration && !productReady && !store.isDataLoaded" role="status">{{productPhase==='PRODUCT_FRESH_AVAILABLE'?'本地库尚未建立，请创建原生主密码。':productPhase==='PRODUCT_ENROLLMENT_FINALIZE'?'首次建库待确认，请在原生窗口继续。':productPhase==='PRODUCT_LEGACY_MIGRATION_AVAILABLE'?'检测到旧加密库，请创建并核验迁移候选，原库保留。':productPhase==='PRODUCT_LEGACY_CANDIDATE_PRESENT'?'迁移候选待验证和发布，请再次原生认证。':productPhase==='PRODUCT_LEGACY_FINALIZE'?'迁移已发布待确认，请原生核验并完成启用。':'现有正式 SQLite 状态未确认，不会使用旧存储。'}}</p>
     <button v-if="productIntegration && ['PRODUCT_FRESH_AVAILABLE','PRODUCT_ENROLLMENT_FINALIZE','PRODUCT_LEGACY_MIGRATION_AVAILABLE','PRODUCT_LEGACY_CANDIDATE_PRESENT','PRODUCT_LEGACY_FINALIZE'].includes(productPhase)" data-test="p7-product-enroll-fresh" type="button" :disabled="freshBusy || productProbing || !store.foreground" @click="enrollProduct">{{productPhase==='PRODUCT_FRESH_AVAILABLE'?'创建本地 SQLite 库':productPhase==='PRODUCT_ENROLLMENT_FINALIZE'?'继续完成建库':productPhase==='PRODUCT_LEGACY_MIGRATION_AVAILABLE'?'迁移旧库':productPhase==='PRODUCT_LEGACY_CANDIDATE_PRESENT'?'验证并发布迁移':'确认启用已迁移库'}}</button>

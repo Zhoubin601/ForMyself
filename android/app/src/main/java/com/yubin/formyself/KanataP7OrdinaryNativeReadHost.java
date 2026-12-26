@@ -251,6 +251,30 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                                     (Long)nativeReceipt.get("revision"),()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline,deadline);
                             value=Map.of("state","OK","data",driver.run(request.worldId()).wire());
                         }
+                        else if(request.kind()==KanataP7NativeChatCommand.Kind.RUN_POST_REPLY_ORGANIZERS){
+                            if(!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null||preparedSource!=null)
+                                throw new IllegalStateException("P7_PRODUCT_POST_REPLY_REFUSED");
+                            final long deadline=commandDeadline;
+                            var claim=postReplyOrganizers.take(request.worldId(),request.conversationId(),request.text());
+                            int summary=0,memory=0;String status="not-needed";
+                            if(claim.scope()!=null){
+                                var scope=claim.scope();
+                                java.util.function.BooleanSupplier current=()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline;
+                                var summaryDriver=KanataP7NativeActualOrganizerDriver.product(context,testAssets,productSession,
+                                        KanataP7NativeActualOrganizerDriver.Kind.SUMMARY_AUTO,(String)nativeReceipt.get("lease"),
+                                        (Long)nativeReceipt.get("revision"),current,deadline);
+                                var summaryReceipt=summaryDriver.run(scope.world(),scope.conversation(),scope.actor());summary=summaryReceipt.resultCount();
+                                if(!current.getAsBoolean())throw new IllegalStateException("P7_PRODUCT_POST_REPLY_REFUSED");
+                                var memoryDriver=KanataP7NativeActualOrganizerDriver.product(context,testAssets,productSession,
+                                        KanataP7NativeActualOrganizerDriver.Kind.MEMORY,(String)nativeReceipt.get("lease"),
+                                        (Long)nativeReceipt.get("revision"),current,deadline);
+                                var memoryReceipt=memoryDriver.run(scope.world(),scope.conversation(),scope.actor());memory=memoryReceipt.resultCount();
+                                status="failed".equals(summaryReceipt.status())||"failed".equals(memoryReceipt.status())?"failed":summary+memory>0?"completed":"not-needed";
+                            }
+                            if(!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_PRODUCT_POST_REPLY_REFUSED");
+                            value=Map.of("state","OK","data",Map.of("worldId",request.worldId(),"conversationId",request.conversationId(),"sourceId",request.text(),
+                                    "status",status,"summaryCount",summary,"memoryCount",memory,"remaining",claim.remaining()));
+                        }
                         else if(request.kind()==KanataP7NativeChatCommand.Kind.RUN_ACTUAL_ORGANIZER){
                             if(!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null||preparedSource!=null)
                                 throw new IllegalStateException("P7_PRODUCT_ORGANIZER_REFUSED");
