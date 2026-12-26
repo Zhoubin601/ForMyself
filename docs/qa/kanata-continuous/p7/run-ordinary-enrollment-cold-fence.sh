@@ -519,6 +519,21 @@ if [[ "$suite" == fresh-initial || "$suite" == all ]];then
         enrollment_prior="$enrollment_pid";enrollment_head="$new_head";enrollment_db="$new_db"
     done
     echo "P7_SIGNED_NATIVE_DOUBLE_CONFIRM_ENROLLMENT_COLD_VERIFIED"
+    for activation_cold in false true;do
+        adb shell am force-stop "$app.test"
+        adb shell am force-stop "$app"
+        log="$results/native-ui-empty-activation-$activation_cold.txt"
+        klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryAppNativeEmptyActivationAndCold "$log" -e p7PriorFixturePid "$enrollment_prior" -e p7AppActivationCold "$activation_cold" -e p7AppActivationHead "$enrollment_head" -e p7AppActivationDb "$enrollment_db"
+        activation_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAppActivationPid=\([0-9]*\)$/\1/p' "$log")"
+        activation_head="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAppActivationHead=\([0-9a-f]*\)$/\1/p' "$log")"
+        activation_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAppActivationDb=\([0-9a-f]*\)$/\1/p' "$log")"
+        [[ "$activation_pid" =~ ^[1-9][0-9]*$ && "$activation_pid" != "$enrollment_prior" && "$activation_head" == "$enrollment_head" && "$activation_db" =~ ^[0-9a-f]{64}$ ]]
+        grep -Fxq "INSTRUMENTATION_STATUS: ordinaryAppActivationCold=$activation_cold" "$log"
+        grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryAppActivationVeto=true' "$log"
+        if [[ "$activation_cold" == true ]];then [[ "$activation_db" == "$enrollment_db" ]];fi
+        enrollment_prior="$activation_pid";enrollment_db="$activation_db"
+    done
+    echo "P7_SIGNED_NATIVE_EMPTY_ACTIVATION_AND_COLD_VERIFIED"
 fi
 
 # Existing no-HEAD results remain in the log directory. Start each independent

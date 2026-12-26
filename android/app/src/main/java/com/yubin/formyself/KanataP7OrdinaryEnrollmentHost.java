@@ -62,6 +62,51 @@ final class KanataP7OrdinaryEnrollmentHost implements AutoCloseable,Application.
         var result=new KanataP7OrdinaryEnrollmentHost(host,companion);
         try{result.firstPrompt();return result;}catch(Exception denied){result.close();throw denied;}
     }
+    static KanataP7OrdinaryEnrollmentHost startActivation(MainActivity host,Context companion)throws Exception{
+        var result=new KanataP7OrdinaryEnrollmentHost(host,companion);
+        try{result.activationPrompt();return result;}catch(Exception denied){result.close();throw denied;}
+    }
+    private void activationPrompt(){
+        need(foreground());
+        dialog=KanataNativePasswordDialog.show(activity,"验证主密码，启用空 SQLite 库（验收）",borrowed->{
+            if(!foreground()||borrowed.length<4||borrowed.length>1024){finish("CANCELLED");return;}
+            char[] owned=borrowed.clone();submitted=true;
+            try{worker.execute(()->activateEmpty(owned));}catch(RuntimeException denied){
+                Arrays.fill(owned,'\0');drained.complete(null);finish("BLOCKED");
+            }
+        },()->finish("CANCELLED"));
+    }
+    private void activateEmpty(char[] password){
+        String status="BLOCKED";
+        try{
+            need(live.get());
+            var root=KanataDurableTxControl.defaultControlRoot(context);
+            var initial=KanataDurableTxControl.probe(context,root,null,null);
+            need(initial.blocked&&initial.headRecord!=null&&java.util.Set.of("P7_ORDINARY_REHEARSAL_VETO","P7_ORDINARY_WRITER_PREPARED_VETO").contains(initial.reasonCode));
+            KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+            KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+            KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+            need(live.get());
+            var pinned=KanataDurableTxControl.probe(context,root,null,null);
+            need(pinned.blocked&&pinned.headRecord!=null&&initial.reasonCode.equals(pinned.reasonCode)
+                &&initial.headRecord.recordDigest.equals(pinned.headRecord.recordDigest));
+            if("P7_ORDINARY_REHEARSAL_VETO".equals(pinned.reasonCode)){
+                need(KanataDurableTxControl.prepareOrdinaryWriterRehearsal(context,companion,password,se,we,live::get));
+            }
+            need(live.get());
+            Object result=KanataDurableTxControl.runOrdinaryActiveRehearsal(context,companion,password,se,we,live::get,
+                    KanataDurableTxControl.OrdinaryActiveRehearsalAction.ACTIVATE_EMPTY,null,null);
+            need(Boolean.TRUE.equals(result)&&live.get());
+            var active=KanataDurableTxControl.probe(context,root,null,null);
+            need(active.blocked&&"P7_ORDINARY_ACTIVE_REHEARSAL_VETO".equals(active.reasonCode)
+                    &&active.headRecord!=null&&initial.headRecord.recordDigest.equals(active.headRecord.recordDigest));
+            status="ACTIVE";
+        }catch(Exception|LinkageError denied){/* Any partially persisted state remains vetoed; probe before deliberate reauth. */}
+        finally{
+            Arrays.fill(password,'\0');drained.complete(null);String answer=status;
+            activity.runOnUiThread(()->finish(answer));
+        }
+    }
     private void firstPrompt(){
         need(foreground());
         dialog=KanataNativePasswordDialog.show(activity,"创建本地主密码",borrowed->{

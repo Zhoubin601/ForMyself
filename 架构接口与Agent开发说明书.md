@@ -894,3 +894,9 @@ Host-only `scripts/verify-kanata-native-provider-loopback.sh` 使用官方 Maven
 - 两个独立 native 安全输入窗口，取消/错配/过短/前台撤权不授予凭据；第一份和最终借用副本归原生所有并清除。真实 KDF、app canonical schema、加密 SQLCipher candidate、Auth frame 与 durable HEAD 仍走既有精确签名演练阶段，不重构缺失真实资料。
 - 用户原生确认的 live consent 在 intent 前、关键 durable rename/commit 前及结果返回前复核；若中断导致结果不明确，保持现有 durable write veto，不删除 sentinel、不自动重播。页面只读 probe 区分 fresh-available、sealed、blocked；封存仍不允许普通写入，独立正确密码认证冷读和后续生产 writer authority 另行验收。
 - 新 signed UI 流程要求取消、错误双确认不生成身份/HEAD/sentinel；成功后不同 PID 使用正确与错误密码核验相同 DB/HEAD，同时普通 writer veto 保留。编写/编译的测试不能作为实际执行证据。正式发行默认不注册此 rehearsal 插件。
+
+### P7 封存空库的明确原生认证启用候选
+
+- 封存 HEAD / writer-prepared marker 与 active rehearsal marker 是不同阶段。显式原生启用按钮只在 native probe 证实封存或准备阶段时显示，空参数 Capacitor 调用不会传入密码、路径、世代或写权限；原生密码窗口重新借用并清理凭据。
+- 重新认证、双写者 drain、锁与精确当前 HEAD 验证后，signed-only worker 写入独立 HMAC writer-preparation 记录并调用既有 ACTIVATE_EMPTY 原生逻辑；真实 SQLCipher 空库检查和 active marker 仍受 native foreground fence 限制。不导入合成角色/消息、不自动 adopt、不自动初始化默认预设。普通写入 veto 仍保留，只能经已验证签名验收宿主单独解锁。
+- 错密码或撤权保留原库/当前 durable 阶段；失去回执只读 probe，禁止自动重新提交。新验收接续双确认封存的独立进程：错密码无 prep/active marker，正确密码启用，再独立冷读确认 dataset、world/conversation/message 均为空、DB/HEAD 一致、实际 native UI 可解锁与显示明确预设选项。仍需真实 signed Android 运行，非生产开放或 P7 签核。

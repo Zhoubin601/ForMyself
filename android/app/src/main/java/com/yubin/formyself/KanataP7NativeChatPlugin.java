@@ -125,6 +125,7 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                                 case "P7_ORDINARY_FIRSTGEN_RESTORE_FINALIZED_VETO" ->
                                     KanataDurableTxControl.isFinalizedFreshRestoreRehearsal(main,assets)?"REHEARSAL_FRESH_RESTORED_READY":"BLOCKED";
                                 case "P7_ORDINARY_REHEARSAL_VETO" -> "REHEARSAL_FRESH_SEALED";
+                                case "P7_ORDINARY_WRITER_PREPARED_VETO" -> "REHEARSAL_FRESH_WRITER_PREPARED";
                                 case "P7_ORDINARY_ACTIVE_REHEARSAL_VETO" ->
                                     KanataDurableTxControl.isActiveOrdinaryConversationRehearsal(main, assets) ? "REHEARSAL_FRESH_READY" : "BLOCKED";
                                 case "P7_ORDINARY_LEGACY_MIGRATION_VETO" ->
@@ -150,7 +151,9 @@ public final class KanataP7NativeChatPlugin extends Plugin {
         });
     }
 
-    @PluginMethod public void enrollFresh(PluginCall call){
+    @PluginMethod public void enrollFresh(PluginCall call){enrollmentOperation(call,false);}
+    @PluginMethod public void activateFresh(PluginCall call){enrollmentOperation(call,true);}
+    private void enrollmentOperation(PluginCall call,boolean activation){
         MainActivity main=activity();
         if(main==null||call.getData().length()!=0){call.reject(DENIED);return;}
         main.runOnUiThread(()->{
@@ -158,7 +161,8 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                     ||retiringHost!=null||retiringRotation!=null||retiringVault!=null){call.reject(DENIED);return;}
             final long started=++epoch;pending=call;
             try{
-                var bound=KanataP7OrdinaryEnrollmentHost.start(main,signedTestAssets(main));
+                Context assets=signedTestAssets(main);
+                var bound=activation?KanataP7OrdinaryEnrollmentHost.startActivation(main,assets):KanataP7OrdinaryEnrollmentHost.start(main,assets);
                 enrollment=bound;
                 bound.result().whenComplete((state,error)->main.runOnUiThread(()->{
                     if(pending!=call||epoch!=started||enrollment!=bound)return;

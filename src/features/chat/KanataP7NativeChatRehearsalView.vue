@@ -461,7 +461,7 @@ async function probe() {
     if (!current()) return
     const state = reply && Object.keys(reply).length === 1 ? reply.state : 'BLOCKED'
     freshEnrollmentAvailable.value=state==='REHEARSAL_FRESH_ENROLLMENT_AVAILABLE'
-    freshEnrollmentSealed.value=state==='REHEARSAL_FRESH_SEALED'
+    freshEnrollmentSealed.value=['REHEARSAL_FRESH_SEALED','REHEARSAL_FRESH_WRITER_PREPARED'].includes(state)
     freshLimited.value = state === 'REHEARSAL_FRESH_READY'
     vaultReady.value = ['REHEARSAL_FRESH_READY', 'REHEARSAL_FRESH_ROTATED_READY', 'REHEARSAL_REPEAT_RESTORED_READY'].includes(state)
     freshRestoredLimited.value = ['REHEARSAL_FRESH_RESTORED_READY', 'REHEARSAL_FRESH_ROTATED_READY', 'REHEARSAL_REPEAT_RESTORED_READY'].includes(state)
@@ -470,6 +470,7 @@ async function probe() {
     rotationReady.value = ['REHEARSAL_FRESH_READY', 'REHEARSAL_FRESH_RESTORED_READY'].includes(state)
     rotationState.value = ['REHEARSAL_ROTATION_STAGED', 'REHEARSAL_ROTATION_PREPARED', 'REHEARSAL_ROTATION_DECIDED'].includes(state) ? state : ''
     status.value = freshEnrollmentAvailable.value ? '全新本地库：请在 Android 原生窗口创建并确认主密码。'
+      : state==='REHEARSAL_FRESH_WRITER_PREPARED' ? '空库 writer 已准备，需重新原生认证完成验收启用。'
       : freshEnrollmentSealed.value ? '首次建库已安全封存，普通写入仍关闭，待独立冷启动认证核验。'
       : state === 'REHEARSAL_REPEAT_RESTORED_READY' ? '再次恢复后的原生会话：请使用当前有效密码解锁。'
       : state === 'REHEARSAL_FRESH_ROTATED_READY' ? '改密后的原生会话：请使用当前有效密码解锁。'
@@ -511,6 +512,24 @@ async function enrollFresh(){
   await probe()
   if(cancelled&&freshEnrollmentAvailable.value&&foreground.value)status.value='未创建本地库：已取消或两次密码不一致。'
 }
+
+async function activateFresh(){
+  if(!freshEnrollmentSealed.value||!foreground.value||disposed||busy.value||portableBusy.value)return
+  const ticket=++epoch,current=()=>!disposed&&foreground.value&&ticket===epoch
+  busy.value=true;freshEnrollmentSealed.value=false
+  try{
+    await revocation
+    if(!current())return
+    await bridge.activateFresh({})
+  }catch{/* Never retry an ambiguous native state transition. */}
+  finally{if(current())busy.value=false}
+  if(current()){
+    await probe()
+    if(freshEnrollmentSealed.value&&foreground.value&&!disposed&&!busy.value)
+      status.value='空库尚未启用，已保留当前状态；请重新原生认证核对。'
+  }
+}
+
 
 
 function setForeground(active) {
@@ -2101,6 +2120,7 @@ onBeforeUnmount(() => {
       <button v-if="recoveryState" data-test="p7-native-restore-recover" :disabled="busy || portableBusy || !foreground" @click="resolveRestore">恢复处理</button>
       <button v-else-if="rotationState" data-test="p7-native-rotation" :disabled="busy || portableBusy || !foreground" @click="rotatePassword">继续原生改密</button>
       <button v-else-if="freshEnrollmentAvailable" data-test="p7-native-fresh-enroll" :disabled="busy || portableBusy || !foreground" @click="enrollFresh">创建本地 SQLite 库（验收）</button>
+      <button v-else-if="freshEnrollmentSealed" data-test="p7-native-fresh-activate" :disabled="busy || portableBusy || !foreground" @click="activateFresh">原生认证启用空库（验收）</button>
       <button v-else-if="!ready" data-test="p7-native-chat-probe" :disabled="busy || portableBusy || !foreground" @click="retryProbe">重试检查</button>
       <button v-else data-test="p7-native-chat-unlock" :disabled="busy || portableBusy" @click="unlock">原生密码解锁</button>
       <button v-if="vaultReady && ready" data-test="p7-native-vault-editor" :disabled="busy || portableBusy || !foreground" @click="editVault(false)">新增密码记录（原生验收）</button>

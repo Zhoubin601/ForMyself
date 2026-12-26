@@ -7409,25 +7409,31 @@ public final class KanataDurableTxControl {
 
     static boolean prepareOrdinaryWriterRehearsal(Context context, Context testAssets, char[] password,
             long sqliteEpoch, long writerEpoch) throws Exception {
-        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context, testAssets);
+        return prepareOrdinaryWriterRehearsal(context,testAssets,password,sqliteEpoch,writerEpoch,()->true);
+    }
+
+    static boolean prepareOrdinaryWriterRehearsal(Context context,Context testAssets,char[] password,
+            long sqliteEpoch,long writerEpoch,java.util.function.BooleanSupplier foreground)throws Exception{
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,testAssets);
+        if(foreground==null||!foreground.getAsBoolean())return false;
         var root = defaultControlRoot(context).getCanonicalFile();
         var keys = AndroidKeyStoreBackend.INSTANCE;
         OrdinaryResumeClaim claim;
         try (var lock = acquireExistingControlLock(root)) {
             claim = observeOrdinaryWriterPreparationLocked(context, root, lock, sqliteEpoch, writerEpoch, keys);
-            if (claim == null) return false;
+            if (claim == null || !foreground.getAsBoolean()) return false;
         }
         // Fresh native credential and actual sealed SQLCipher integrity, not a prior receipt.
-        if (!verifyOrdinaryEnrollmentRehearsal(context, testAssets, password)) return false;
+        if (!foreground.getAsBoolean()||!verifyOrdinaryEnrollmentRehearsal(context, testAssets, password)||!foreground.getAsBoolean()) return false;
         try (var lock = acquireExistingControlLock(root)) {
-            if (!claim.same(observeOrdinaryWriterPreparationLocked(context, root, lock, sqliteEpoch, writerEpoch, keys)))
+            if (!foreground.getAsBoolean()||!claim.same(observeOrdinaryWriterPreparationLocked(context, root, lock, sqliteEpoch, writerEpoch, keys)))
                 return false;
             var body = ordinaryWriterPreparationBody(context, root, claim.record, claim);
             var fence = new FaultInjector() {
                 @Override public void beforeRename(String label) throws IOException {
                     if ("ordinary-writer-preparation".equals(label)) {
                         try {
-                            if (!claim.same(observeOrdinaryWriterPreparationLocked(context, root, lock,
+                            if (!foreground.getAsBoolean()||!claim.same(observeOrdinaryWriterPreparationLocked(context, root, lock,
                                     sqliteEpoch, writerEpoch, keys))) throw new IOException("P7_WRITER_PREP_CHANGED");
                         } catch (Exception refused) { throw new IOException("P7_WRITER_PREP_CHANGED", refused); }
                     }
@@ -7438,7 +7444,7 @@ public final class KanataDurableTxControl {
                             claim.install.installationId, ORDINARY_WRITER_PURPOSE, body),
                     "ordinary-writer-preparation", fence);
             var state = probeLocked(context, root, keys, FaultInjector.NONE);
-            return state.blocked && ORDINARY_WRITER_REASON.equals(state.reasonCode)
+            return foreground.getAsBoolean() && state.blocked && ORDINARY_WRITER_REASON.equals(state.reasonCode)
                     && state.headRecord != null && claim.record.recordDigest.equals(state.headRecord.recordDigest)
                     && isP7CredentialControlLockCurrent(root, lock)
                     && KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(sqliteEpoch)

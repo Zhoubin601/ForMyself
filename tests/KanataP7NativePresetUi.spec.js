@@ -1,7 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { beforeEach, expect, it, vi } from 'vitest'
 import NativeView from '../src/features/chat/KanataP7NativeChatRehearsalView.vue'
-const mocked=vi.hoisted(()=>({chat:{probe:vi.fn(),enrollFresh:vi.fn(),adopt:vi.fn(),execute:vi.fn(),revoke:vi.fn()},app:{addListener:vi.fn(),getState:vi.fn()}}))
+const mocked=vi.hoisted(()=>({chat:{probe:vi.fn(),enrollFresh:vi.fn(),activateFresh:vi.fn(),adopt:vi.fn(),execute:vi.fn(),revoke:vi.fn()},app:{addListener:vi.fn(),getState:vi.fn()}}))
 vi.mock('@capacitor/core',()=>({Capacitor:{isPluginAvailable:()=>false},registerPlugin:()=>mocked.chat}))
 vi.mock('@capacitor/app',()=>({App:mocked.app}))
 const button=name=>`[data-test=p7-native-${name}]`
@@ -138,5 +138,20 @@ it.each(['SEALED','CANCELLED','lost'])('fresh native enrollment %s sends no pass
       expect(view.find(button('chat-unlock')).exists()).toBe(false)
       expect(view.text()).toContain('首次建库已安全封存')
     }
+  }finally{view.unmount()}
+})
+
+it.each(['REHEARSAL_FRESH_SEALED','REHEARSAL_FRESH_WRITER_PREPARED'])('explicit native empty activation for %s uses no renderer credentials or automatic adopt',async state=>{
+  mocked.chat.probe.mockResolvedValueOnce({state}).mockResolvedValue({state:'REHEARSAL_FRESH_READY'})
+  mocked.chat.activateFresh.mockResolvedValue({state:'ACTIVE'})
+  const view=mount(NativeView)
+  try{
+    await flushPromises();expect(view.find(button('fresh-activate')).exists()).toBe(true)
+    expect(mocked.chat.activateFresh).not.toHaveBeenCalled()
+    await view.get(button('fresh-activate')).trigger('click');await flushPromises()
+    expect(mocked.chat.activateFresh.mock.calls).toEqual([[{}]])
+    expect(mocked.chat.adopt).not.toHaveBeenCalled();expect(mocked.chat.execute).not.toHaveBeenCalled()
+    expect(view.find(button('fresh-activate')).exists()).toBe(false)
+    expect(view.find(button('chat-unlock')).exists()).toBe(true)
   }finally{view.unmount()}
 })

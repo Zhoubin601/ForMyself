@@ -6307,6 +6307,78 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         proof.putString("ordinaryAppEnrollmentDb",hash);proof.putString("ordinaryAppEnrollmentVeto","true");instr.sendStatus(0,proof);
     }
 
+    private static void waitNativeEmptyActivation(ActivityScenario<MainActivity> ui)throws Exception{
+        long deadline=android.os.SystemClock.elapsedRealtime()+180_000;
+        while(android.os.SystemClock.elapsedRealtime()<deadline){
+            if("true".equals(eval(ui,"Boolean("+control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled)")))return;
+            if("true".equals(eval(ui,"Boolean("+control("p7-native-fresh-activate")+"&&!"+control("p7-native-fresh-activate")+".disabled)")))throw new AssertionError("P7_NATIVE_ACTIVATION_REFUSED");
+            Thread.sleep(200);
+        }
+        throw new AssertionError("P7_NATIVE_ACTIVATION_RUNTIME_WATCHDOG_NO_RESULT");
+    }
+
+    @Test public void ordinaryAppNativeEmptyActivationAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        var context=instr.getTargetContext();var companion=instr.getContext();
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,companion);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        final boolean cold="true".equals(args.getString("p7AppActivationCold"));
+        final String password="Synthetic-P7-ordinary-ui-enrollment";
+        var root=KanataDurableTxControl.defaultControlRoot(context);
+        var before=KanataDurableTxControl.probe(context,root,null,null);
+        assertTrue(before.blocked);
+        assertEquals(cold?"P7_ORDINARY_ACTIVE_REHEARSAL_VETO":"P7_ORDINARY_REHEARSAL_VETO",before.reasonCode);
+        var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String oldHash=KanataDurableTxControl.sha256FileHex(file),head=before.headRecord.recordDigest;
+        assertEquals(args.getString("p7AppActivationHead"),head);assertEquals(args.getString("p7AppActivationDb"),oldHash);
+        if(!cold){
+            try(var ui=ActivityScenario.launch(MainActivity.class)){
+                clickControl(ui,"p7-native-fresh-activate");enterDialog("wrong-native-synthetic-activation");
+                waitDom(ui,control("p7-native-fresh-activate")+"&&!"+control("p7-native-fresh-activate")+".disabled");
+                assertFalse(new java.io.File(root,"ordinary-writer-preparation.v1").exists());
+                assertFalse(new java.io.File(root,"ordinary-writer-active.v1").exists());
+                assertEquals(oldHash,KanataDurableTxControl.sha256FileHex(file));
+                assertEquals(head,KanataDurableTxControl.probe(context,root,null,null).headRecord.recordDigest);
+                clickControl(ui,"p7-native-fresh-activate");enterDialog(password);waitNativeEmptyActivation(ui);
+            }
+        }else{
+            KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+            KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+            KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+            char[] correct=password.toCharArray(),wrong="wrong-synthetic-activation".toCharArray();
+            try{
+                assertNull(KanataDurableTxControl.openOrdinaryActiveConversationSession(context,companion,wrong,se,we,()->true));
+                try(var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,companion,correct,se,we,()->true)){
+                    assertNotNull(session);
+                    assertEquals(Boolean.TRUE,session.backup((db,guard)->{
+                        guard.check();assertTrue(db.isReadOnly());
+                        try(var row=db.rawQuery("SELECT user_id FROM dataset_metadata WHERE singleton=1",new Object[0])){
+                            assertTrue(row.moveToFirst());assertEquals(before.headRecord.previousGeneration.datasetIdentity,row.getString(0));assertFalse(row.moveToNext());
+                        }
+                        for(String table:new String[]{"worlds","conversations","messages"})try(var row=db.rawQuery("SELECT count(*) FROM "+table,new Object[0])){
+                            assertTrue(row.moveToFirst());assertEquals(0,row.getLong(0));assertFalse(row.moveToNext());
+                        }
+                        guard.check();return Boolean.TRUE;
+                    }));
+                }
+            }finally{java.util.Arrays.fill(correct,'\0');java.util.Arrays.fill(wrong,'\0');}
+            try(var ui=ActivityScenario.launch(MainActivity.class)){
+                clickControl(ui,"p7-native-chat-unlock");enterDialog(password);
+                waitDom(ui,control("p7-native-preset-start")+"&&!"+control("p7-native-preset-start")+".disabled");
+                assertEquals("0",eval(ui,"document.querySelectorAll('[data-test=p7-native-world]').length"));
+            }
+        }
+        var after=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",after.reasonCode);assertTrue(after.blocked);
+        assertEquals(head,after.headRecord.recordDigest);
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        String hash=KanataDurableTxControl.sha256FileHex(file);if(cold)assertEquals(oldHash,hash);
+        var proof=new android.os.Bundle();proof.putString("ordinaryAppActivationPid",String.valueOf(Process.myPid()));
+        proof.putString("ordinaryAppActivationCold",String.valueOf(cold));proof.putString("ordinaryAppActivationHead",head);proof.putString("ordinaryAppActivationDb",hash);
+        proof.putString("ordinaryAppActivationVeto","true");instr.sendStatus(0,proof);
+    }
+
     private static String signedProviderUiFrame(javax.crypto.SecretKey key,byte[] value)throws Exception{
         var cipher=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,key);
