@@ -2422,3 +2422,128 @@ for(const afterPending of [false,true])test('P7 SQLite autonomous scene checks a
   assert.equal(fetches,0);assert.equal(db.prepare("SELECT count(*) AS n FROM usage_events WHERE purpose='world'").get().n,before+(afterPending?1:0))
   if(afterPending)assert.equal(db.prepare("SELECT status FROM usage_events WHERE purpose='world' ORDER BY started_at DESC LIMIT 1").get().status,'failed')
 })
+
+test('shared social context lease preserves both actors’ visibility and fails closed before transport when a proof changes',async t=>{
+  const {createKanataSocialContextLease}=await import('../src/application/kanataSqliteSocialContext.js')
+  const {db,domains,messages,scope,state}=await setup(t)
+  const {worldId,instanceId}=scope
+  const actorB=db.prepare("SELECT id FROM character_instances WHERE world_id=? AND id<>? ORDER BY id LIMIT 1").get(worldId,instanceId).id
+  state.now=Date.UTC(2026,10,16,2,0,0)
+  const cfg=await domains.autonomy.readConfig(worldId)
+  await domains.autonomy.setActivity(worldId,cfg.world.revision,{autonomyEnabled:true,proactiveEnabled:false,notificationsEnabled:false},state.now)
+  const cfg2=await domains.autonomy.readConfig(worldId)
+  await domains.autonomy.configure(worldId,cfg2.world.revision,{
+    policy:{...cfg2.policy,dailyDialogueLimit:2,maxCatchUpHours:6,freedom:'standard',quietStartMinute:0,quietEndMinute:0,socialChannel:'private'},
+    instanceFlags:[{id:instanceId,autonomyEnabled:true,proactiveEnabled:false},{id:actorB,autonomyEnabled:true,proactiveEnabled:false}],
+    schedules:[{id:'lease-sched-a',worldId,instanceId,days:[1],startMinute:0,endMinute:1439,location:'合成资料室',activity:'阅读',resting:false,revision:1},
+      {id:'lease-sched-b',worldId,instanceId:actorB,days:[1],startMinute:0,endMinute:1439,location:'合成资料室',activity:'整理',resting:false,revision:1}]
+  },state.now)
+  await domains.memories.save({id:'lease-shared',worldId,ownerType:'character',ownerId:instanceId,layer:'L2',key:'lease-shared',
+    content:'合成资料室共同记忆',sourceRefs:[],status:'active',revision:1,visibility:'participants',knownBy:[instanceId,actorB],confidence:'confirmed'},null)
+  await domains.memories.save({id:'lease-private',worldId,ownerType:'character',ownerId:instanceId,layer:'L2',key:'lease-private',
+    content:'合成资料室禁止共享秘密',sourceRefs:[],status:'active',revision:1,visibility:'private',knownBy:[instanceId],confidence:'confirmed'},null)
+  const privateConv=await domains.autonomy.actorPrivateConversation(worldId,instanceId)
+  const identity=(await domains.worlds.get(worldId)).identity
+  await messages.insert({id:'lease-private-chat',worldId,conversationId:privateConv,role:'user',senderType:'user',senderId:identity.id,senderNameSnapshot:identity.displayName,content:'独立私聊绝不能跨场景',createdAt:state.now-1000,revision:1,status:'complete',turnId:'lease-private-turn',batchId:'lease-private-turn'})
+  state.now+=35*60000
+  const window=await domains.autonomy.plan(worldId,state.now)
+  await domains.autonomy.completeWindow(window,state.now)
+  const plan=await domains.autonomy.planSocial(worldId,state.now)
+  assert.ok(plan)
+  await assert.rejects(domains.autonomy.beginSocial({...plan,activities:{...plan.activities,[plan.social.participantIds[0]]:'不同活动'}},state.now),/SOCIAL_PLAN_STALE/)
+  await assert.rejects(domains.autonomy.beginSocial({...plan,social:{...plan.social,location:'伪造地点'}},state.now),/SOCIAL_PLAN_STALE/)
+  const begun=await domains.autonomy.beginSocial(plan,state.now)
+  let active=true
+  const assertActive=()=>assert.ok(active,'OWNER_REVOKED')
+  const candidate={withDomains:async(opts,fn)=>{opts.assertOwner?.();return fn(domains)},withRepositories:async(opts,fn)=>{opts.assertOwner?.();return fn(messages)}}
+  const replies=[]
+  const authority=await createKanataSocialContextLease({candidate,assertActive,clock:()=>state.now,worldId,plan,begun,replies})
+  const [first,second]=plan.social.participantIds
+  const before=db.prepare("SELECT count(*) AS n FROM messages").get().n
+  await assert.rejects(authority.prepare(second),/SOCIAL_CONVERSATION_DENIED/)
+  const a=await authority.prepare(first)
+  const prompt=a.messages.map(m=>String(m.content)).join('\n')
+  assert.match(prompt,/合成资料室共同记忆/)
+  assert.doesNotMatch(prompt,/禁止共享秘密|独立私聊绝不能跨场景/)
+  await assert.rejects(authority.prepare(first),/SOCIAL_CONVERSATION_DENIED/)
+  await authority.verifyPrepared()
+  await assert.rejects(authority.acceptReply(second,'越权结果'),/SOCIAL_RESULT_INVALID/)
+  await authority.acceptReply(first,'合成第一句')
+  assert.ok(replies[0].lineage.memoryIds.includes('lease-shared'))
+  assert.ok(!replies[0].lineage.memoryIds.includes('lease-private'))
+  const b=await authority.prepare(second)
+  const peerPrompt=b.messages.map(m=>String(m.content)).join('\n')
+  assert.match(peerPrompt,/合成资料室共同记忆/)
+  assert.match(peerPrompt,/合成第一句/)
+  assert.doesNotMatch(peerPrompt,/禁止共享秘密|独立私聊绝不能跨场景/)
+  assert.equal(db.prepare("SELECT count(*) AS n FROM messages").get().n,before)
+  await authority.verifyPrepared()
+  active=false
+  await assert.rejects(authority.verifyPrepared(),/OWNER_REVOKED/)
+  active=true
+  const schedule=db.prepare("SELECT id,activity FROM virtual_schedules WHERE world_id=? AND instance_id=?").get(worldId,first)
+  db.prepare("UPDATE virtual_schedules SET activity=? WHERE id=?").run('同地点更换活动',schedule.id)
+  await assert.rejects(authority.verifyPrepared(),/SOCIAL_SCENE_EXPIRED/)
+  db.prepare("UPDATE virtual_schedules SET activity=? WHERE id=?").run(schedule.activity,schedule.id)
+  await authority.verifyPrepared()
+  db.prepare("UPDATE memories SET content=?, revision=revision+1 WHERE id=?").run('修订合成资料室共同记忆','lease-shared')
+  await assert.rejects(authority.verifyPrepared(),/STALE_CONTEXT/)
+  assert.equal(db.prepare("SELECT count(*) AS n FROM messages").get().n,before)
+  // Neither a rejected lease nor any prompt read performed a social commit.
+  assert.equal(db.prepare("SELECT state FROM background_tasks WHERE id=?").get(begun.task.id).state,'running')
+  await domains.autonomy.failTask(worldId,begun.task.id,begun.lease,'SOCIAL_GENERATION_FAILED')
+})
+
+test('shared actual social completion uses separate durable usage attempts and exact two-speaker readback without transport inside SQLite transactions',async t=>{
+  const {executeKanataSocialScene}=await import('../src/application/kanataSqliteSocialContext.js')
+  const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+  const {db,domains,messages,scope,state,operation}=await setup(t)
+  const {worldId,instanceId}=scope
+  const actorB=db.prepare("SELECT id FROM character_instances WHERE world_id=? AND id<>? ORDER BY id LIMIT 1").get(worldId,instanceId).id
+  state.now=Date.UTC(2026,10,16,2,0,0)
+  const cfg=await domains.autonomy.readConfig(worldId)
+  await domains.autonomy.setActivity(worldId,cfg.world.revision,{autonomyEnabled:true,proactiveEnabled:false,notificationsEnabled:false},state.now)
+  const cfg2=await domains.autonomy.readConfig(worldId)
+  await domains.autonomy.configure(worldId,cfg2.world.revision,{
+    policy:{...cfg2.policy,dailyDialogueLimit:2,maxCatchUpHours:6,freedom:'standard',quietStartMinute:0,quietEndMinute:0,socialChannel:'private'},
+    instanceFlags:[{id:instanceId,autonomyEnabled:true,proactiveEnabled:false},{id:actorB,autonomyEnabled:true,proactiveEnabled:false}],
+    schedules:[{id:'scene-sched-a',worldId,instanceId,days:[1],startMinute:0,endMinute:1439,location:'合成阅览室',activity:'阅读',resting:false,revision:1},
+      {id:'scene-sched-b',worldId,instanceId:actorB,days:[1],startMinute:0,endMinute:1439,location:'合成阅览室',activity:'整理',resting:false,revision:1}]
+  },state.now)
+  state.now+=35*60000
+  const win=await domains.autonomy.plan(worldId,state.now)
+  await domains.autonomy.completeWindow(win,state.now)
+  const plan=await domains.autonomy.planSocial(worldId,state.now)
+  assert.ok(plan)
+  const begun=await domains.autonomy.beginSocial(plan,state.now)
+  const candidate={withDomains:async(opts,fn)=>{opts.assertOwner?.();return fn(domains)},withRepositories:async(opts,fn)=>{opts.assertOwner?.();return fn(messages)}}
+  const seen=[]
+  const completion=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid',model:'fixture',apiKey:'synthetic'}),async(_url,options)=>{
+    assert.equal(db.isTransaction,false)
+    const request=JSON.parse(options.body)
+    const prompt=request.messages.map(m=>m.content).join('\n')
+    assert.match(prompt,/合成阅览室/)
+    assert.equal(prompt.includes('合成离线第一句'),seen.length===1)
+    const pending=db.prepare("SELECT instance_id,status FROM usage_events WHERE turn_id=? ORDER BY rowid").all(begun.task.id)
+    assert.equal(pending.length,seen.length+1)
+    assert.equal(pending.at(-1).status,'pending')
+    assert.equal(pending.at(-1).instance_id,plan.social.participantIds[seen.length])
+    const reply=seen.length===0?'合成离线第一句':'合成离线第二句'
+    assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE turn_id=?').get(begun.task.id).n,0)
+    seen.push(reply)
+    return new Response(JSON.stringify({choices:[{message:{content:reply},finish_reason:'stop'}],usage:{prompt_tokens:12,completion_tokens:3}}),{headers:{'content-type':'application/json'}})
+  })
+  const saved=await executeKanataSocialScene({candidate,assertActive:()=>{},clock:()=>state.now,worldId,plan,begun,completion,signal:new AbortController().signal})
+  assert.equal(saved.task.state,'succeeded')
+  assert.deepEqual(seen,['合成离线第一句','合成离线第二句'])
+  const actual=await domains.events.userActivityPrivateScene(worldId,'god',saved.eventId)
+  assert.deepEqual(actual.entries.map(row=>row.content),seen)
+  const usage=db.prepare("SELECT instance_id,status,prompt_tokens,completion_tokens FROM usage_events WHERE turn_id=? ORDER BY rowid").all(begun.task.id)
+  assert.deepEqual(usage.map(row=>row.instance_id),plan.social.participantIds)
+  assert.ok(usage.every(row=>row.status==='succeeded'))
+  assert.ok(usage.every(row=>row.prompt_tokens===12&&row.completion_tokens===3))
+  // Independently create read repositories over the same actual DB.
+  const cold=createKanataSqliteDomains(operation,{clock:()=>state.now,id:()=>{throw Error('read must not allocate IDs')}})
+  assert.deepEqual((await cold.events.userActivityPrivateScene(worldId,'god',saved.eventId)).entries.map(row=>row.content),seen)
+  await assert.rejects(()=>cold.events.userActivityPrivateScene(worldId,'ordinary',saved.eventId),/EVENT_ACTIVITY_SCENE_DENIED/)
+})

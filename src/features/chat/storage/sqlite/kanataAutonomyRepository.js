@@ -289,15 +289,41 @@ async function requireSocialAttempt(tx,worldId,taskId,lease,now){
   const recipients=[]
   for await(const row of visitRows(tx,convCharMembersSql,[worldId,conversationId],['participant_id']))recipients.push(String(row.participant_id))
   need(social.participantIds.every(id=>recipients.includes(id))&&(isGroup||recipients.length===2),'SOCIAL_CONVERSATION_DENIED')
-  const actorNames=new Map()
+  const actorNames=new Map(),activities=new Map()
   for(const actorId of social.participantIds){
     const [actor]=await tx.query(actorNameSql,[worldId,actorId])
     const [loc]=await tx.query(actorLocation,[worldId,actorId])
     const [slot]=await tx.query(activeSchedule,[worldId,actorId,day,minute,minute])
     need(actor?.autonomy_enabled===1&&loc?.location===social.location&&slot?.location===social.location&&slot?.resting===0,'SOCIAL_LOCATION_CHANGED')
     actorNames.set(actorId,String(actor.name))
+    activities.set(actorId,String(slot.activity))
   }
-  return {current,social,conversationId,world,recipients,isGroup,actorNames}
+  return {current,social,conversationId,world,recipients,isGroup,actorNames,activities}
+}
+
+/** @param {NonNullable<Task['social']>} left @param {NonNullable<Task['social']>} right */
+function sameSocialScene(left,right){
+  return left.windowTaskId===right.windowTaskId&&left.date===right.date
+    &&left.location===right.location&&left.effectiveAt===right.effectiveAt
+    &&left.participantIds.length===right.participantIds.length
+    &&left.participantIds.every((id,index)=>id===right.participantIds[index])
+}
+/** @param {NonNullable<Awaited<ReturnType<typeof readSocialPlan>>>} left
+ * @param {NonNullable<Awaited<ReturnType<typeof readSocialPlan>>>} right */
+function sameSocialPlan(left,right){
+  return left.worldId===right.worldId&&left.signature===right.signature&&left.conversationId===right.conversationId
+    &&left.idempotencyKey===right.idempotencyKey&&sameSocialScene(left.social,right.social)
+    &&Object.keys(left.activities).length===Object.keys(right.activities).length
+    &&left.social.participantIds.every(id=>left.activities[id]===right.activities[id])
+}
+
+/** @param {Awaited<ReturnType<typeof requireSocialAttempt>>} live
+ * @param {NonNullable<Awaited<ReturnType<typeof readSocialPlan>>>} plan */
+function requireExactSocialPlan(live,plan){
+  need(live.current.worldId===plan.worldId&&live.current.idempotencyKey===plan.idempotencyKey
+    &&sameSocialScene(live.social,plan.social)
+    &&(live.isGroup?live.conversationId===plan.conversationId:plan.conversationId===undefined)
+    &&live.social.participantIds.every(id=>live.activities.get(id)===plan.activities[id]),'SOCIAL_SCENE_EXPIRED')
 }
 
 /** @param {Tx} tx @param {Task} dto */
@@ -757,7 +783,7 @@ export function createKanataAutonomyRepository(operation, tools) {
     beginSocial: (plan, now) => operation.transaction(async tx => {
       await assertWritableWorld(tx, plan.worldId)
       const current = await readSocialPlan(tx, plan.worldId, now)
-      need(current && current.signature === plan.signature, 'SOCIAL_PLAN_STALE')
+      need(current && sameSocialPlan(current,plan), 'SOCIAL_PLAN_STALE')
       let conversationId = plan.conversationId
       if (!conversationId) {
         const [existing] = await tx.query(findSocialCharChatSql, [plan.worldId, plan.social.participantIds[0], plan.social.participantIds[1]])
@@ -781,19 +807,22 @@ export function createKanataAutonomyRepository(operation, tools) {
       return { task: header, lease: { attempt: header.attempt, leaseUntil: header.leaseUntil } }
     }),
     /** @param {string} worldId @param {string} taskId @param {Lease} lease @param {number} now
-     * @param {{lifeSources:import('../../domain/kanataTypes').LifeSource[],lineage?:{memoryIds?:readonly string[],messageIds?:readonly string[],eventIds?:readonly string[]}}[]} prior */
-    verifySocialAttempt: (worldId,taskId,lease,now,prior)=>operation.transaction(async tx=>{
+     * @param {{lifeSources:import('../../domain/kanataTypes').LifeSource[],lineage?:{memoryIds?:readonly string[],messageIds?:readonly string[],eventIds?:readonly string[]}}[]} prior
+     * @param {NonNullable<Awaited<ReturnType<typeof readSocialPlan>>>} [expectedPlan] */
+    verifySocialAttempt: (worldId,taskId,lease,now,prior,expectedPlan)=>operation.transaction(async tx=>{
       const admission=await requireSocialAttempt(tx,worldId,taskId,lease,now)
+      if(expectedPlan)requireExactSocialPlan(admission,expectedPlan)
       for(const reply of prior)await resolveLineageSources(tx,worldId,admission.recipients,admission.isGroup,reply.lineage,reply.lifeSources)
       return admission.recipients
     }),
     /** @param {string} worldId @param {string} taskId @param {Lease} lease
      * @param {{speakerId:string,content:string,lifeSources:import('../../domain/kanataTypes').LifeSource[],lineage?:{memoryIds?:readonly string[],messageIds?:readonly string[],eventIds?:readonly string[]}}[]} replies @param {number} now
-     * @param {{recipients:readonly string[],worldRevision:number,policyRevision:number}} [expected] */
+     * @param {{recipients:readonly string[],worldRevision:number,policyRevision:number,plan?:NonNullable<Awaited<ReturnType<typeof readSocialPlan>>>}} [expected] */
     completeSocial: (worldId, taskId, lease, replies, now, expected) => operation.transaction(async tx => {
       await assertWritableWorld(tx, worldId)
       if(expected){
         const admitted=await requireSocialAttempt(tx,worldId,taskId,lease,now)
+        if(expected.plan)requireExactSocialPlan(admitted,expected.plan)
         const policyRow=await policy.read(tx,[worldId])
         const currentPolicy=kanataAutonomyPolicy({autonomyPolicies:policyRow?[policyRow]:[]},worldId)
         need(admitted.world.revision===expected.worldRevision&&currentPolicy.revision===expected.policyRevision
