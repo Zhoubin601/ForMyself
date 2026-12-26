@@ -261,7 +261,7 @@ public final class KanataP7NativeReplyContextRehearsal {
     // provider, prompt or writer capability is exposed to the renderer.
     static GroupProof timingGroupPlanPinned(Context host,Context assets,SQLiteDatabase db,JSONObject catalog,
                                             KanataP7NativeTurnWrite.Guard guard,String world,String conversation,String source)throws Exception{
-        requireRehearsal(host,assets);
+        if(!(KanataP7NativeChatPlugin.productBuild(host)&&host.getApplicationContext()==assets))requireRehearsal(host,assets);
         if(db==null||db.isReadOnly()||!db.inTransaction())throw refused();
         var group=groupScope(db,guard,catalog,world,conversation,source,source,null);
         String script;try(var in=host.getAssets().open("kanata-sqlite-native-reply.js")){script=new String(in.readAllBytes(),StandardCharsets.UTF_8);}

@@ -246,6 +246,7 @@ async function sendCurrent(text) {
   }
 }
 
+watch(()=>props.store.dueVersion,()=>{if(props.store.isDataLoaded&&selectedConversation.value)void selectConversation(selectedConversation.value)})
 watch(summaryActor,()=>{summaryResult.value=null;summaryNotice.value=''},{flush:'sync'})
 watch(() => [props.store.bindings, props.store.isDataLoaded, props.isVisible], () => {
   clear()
@@ -259,6 +260,8 @@ onBeforeUnmount(clear)
     <div class="kanata-panel">
       <h2>彼方 · SQLite 世界</h2>
       <p>世界、会话和消息使用当前 SQLite 库。</p>
+      <button v-if="store.bindings?.due" type="button" :disabled="!store.isDataLoaded" @click="store.dueEnabled?store.bindings.due.stop():store.bindings.due.start()">{{ store.dueEnabled?'停止前台等待回复':'启动前台等待回复' }}</button>
+      <p v-if="store.dueEnabled">已启用前台等待回复；到期且权限和原始消息仍有效时使用配置模型。</p>
       <p v-if="message" role="alert">{{ message }}</p>
       <button v-if="message" type="button" @click="readWorlds()">重试读取世界</button>
       <p v-else-if="!busy && !worlds.length" role="status">新库中暂无世界。</p>

@@ -2,10 +2,10 @@
 // Test-only signed rehearsal orchestration. Native SQLite owns due time, claim,
 // source, lease, and commits. No second native session or provider.
 import {runKanataP7NativeDeferredReply,runKanataP7NativeDeferredGroupReply} from './kanataP7NativeFullReply.js'
-/** @typedef {Pick<Parameters<typeof runKanataP7NativeDeferredReply>[0],'execute'|'complete'>} ReplyDependencies */
+/** @typedef {Pick<Parameters<typeof runKanataP7NativeDeferredReply>[0],'execute'|'complete'|'completeForPrepared'>} ReplyDependencies */
 /** @typedef {{worldId:string,conversationId:string}} Scope */
 /** @param {ReplyDependencies & {selected:(scope:Scope)=>boolean}} options */
-export function createKanataP7NativeDueConsumer({execute,complete,selected}){
+export function createKanataP7NativeDueConsumer({execute,complete,completeForPrepared,selected}){
   /** @type {Scope|null} */
   let cursor=null
   let running=false
@@ -37,7 +37,7 @@ export function createKanataP7NativeDueConsumer({execute,complete,selected}){
           if(!['private','group'].includes(capability.kind))throw Error('P7_NATIVE_DUE_SCOPE_REFUSED')
           const group=capability.kind==='group'
           const response=await (group?runKanataP7NativeDeferredGroupReply:runKanataP7NativeDeferredReply)({
-            execute,complete,scope:{...scope,sourceId:task.sourceId},signal,current,
+            execute,complete,...(completeForPrepared&&{completeForPrepared}),scope:{...scope,sourceId:task.sourceId},signal,current,
             beforeCommit:()=>beforeCommit(scope),onReceipt:()=>{},
           })
           assertCurrent()

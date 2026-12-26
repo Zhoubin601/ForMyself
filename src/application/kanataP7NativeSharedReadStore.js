@@ -1,6 +1,7 @@
 import { shallowReactive } from 'vue'
 import { createKanataP7NativeChatSession } from './kanataP7NativeChatSession.js'
 import { runKanataP7NativeFullReply,runKanataP7NativeGroupReply } from './kanataP7NativeFullReply.js'
+import {createKanataP7NativeDueConsumer} from './kanataP7NativeDueConsumer.js'
 
 const denied=()=>Object.assign(Error('P7_SHARED_NATIVE_READ_UNAVAILABLE'),{code:'P7_SHARED_NATIVE_READ_UNAVAILABLE'})
 const validId=value=>typeof value==='string'&&value.length>0&&value.length<=128
@@ -19,7 +20,7 @@ const sameHint=(a,b)=>validHint(a)&&validHint(b)&&a.worldId===b.worldId&&a.conve
 export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandidate=false,completeForPrepared=null,productPreset=false}={}){
   if(typeof transport?.adopt!=='function'||typeof transport.execute!=='function'||typeof transport.revoke!=='function')throw denied()
   const store=shallowReactive({isDataLoaded:false,bindings:null,foreground:false,unlocking:false,revoked:false,
-    pendingSource:null,hintBlocked:false,sendInProgress:false,sourceWriteCandidate:sourceWriteCandidate===true})
+    pendingSource:null,hintBlocked:false,sendInProgress:false,dueEnabled:false,dueVersion:0,sourceWriteCandidate:sourceWriteCandidate===true})
   function clearHint(hint){
     if(!sameHint(store.pendingSource,hint))throw denied()
     // The native authenticated inspect operation already cleared its
@@ -27,12 +28,15 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
     store.pendingSource=null
   }
   let disposed=false,owner={},adopting=null,queue=Promise.resolve(),retiring=Promise.resolve(),inspectPending=null
+  let dueTimer=null,dueAbort=null,dueActive=false
+  function stopDue(){store.dueEnabled=false;if(dueTimer!==null){clearTimeout(dueTimer);dueTimer=null}dueAbort?.abort();dueAbort=null}
   const session=createKanataP7NativeChatSession({
     async adopt(){await retiring;return transport.adopt()},
     execute:input=>transport.execute(input),
   })
   const current=token=>!disposed&&store.foreground&&owner===token
   function retire(){
+    stopDue()
     owner={};store.isDataLoaded=false;store.bindings=null;store.unlocking=false;store.sendInProgress=false
     adopting=null;inspectPending=null;queue=Promise.resolve();session.suspend()
     // Preserve drain order even if a previously mounted native view existed.
@@ -119,6 +123,10 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
         kind:(scope,guard)=>request({type:'inspectConversationKind',...scope},guard),
         inspectGroup:(scope,guard)=>request({type:'inspectGroupLimits',...scope},guard),
         setGroup:(scope,expectedRevision,maxSpeakers,maxMessages,guard)=>request({type:'setGroupLimits',...scope,expectedRevision,maxSpeakers,maxMessages},guard),
+        inspectTiming:(scope,guard)=>request({type:'inspectReplyTiming',...scope},guard),
+        setTiming:(scope,expectedRevision,enabled,waitMs,guard)=>request({type:'setReplyTiming',...scope,expectedRevision,enabled,waitMs},guard),
+        inspectDeferred:(scope,guard)=>request({type:'inspectDeferredReply',...scope},guard),
+        cancelDeferred:(scope,sourceId,guard)=>request({type:'cancelDeferredReply',...scope,sourceId},guard),
         listActors:(worldId,cursor,guard)=>request({type:'listActors',worldId,...pageCursor(cursor)},guard),
         organize:(scope,instanceId,kind,guard)=>{
           if(!['summary','memory'].includes(kind))return Promise.reject(denied())
@@ -135,6 +143,29 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
         listActors:(worldId,cursor,guard)=>request({type:'listActors',worldId,...pageCursor(cursor)},guard),
         attachCard:(worldId,cardId,versionId,guard)=>request({type:'attachCard',worldId,cardId,versionId},guard),
         createGroup:(worldId,title,actorIds,guard)=>request({type:'createGroup',worldId,title,actorIds},guard),
+      })
+    }
+    if(productPreset===true&&typeof completeForPrepared==='function'){
+      const ready=()=>current(token)&&store.isDataLoaded&&store.dueEnabled&&dueAbort!==null&&!dueAbort.signal.aborted
+      const guard=()=>{if(!ready())throw denied()}
+      const execute=(module,command)=>{if(module!=='chat')throw denied();return request(command,guard)}
+      const consumer=createKanataP7NativeDueConsumer({execute,complete:()=>Promise.reject(denied()),selected:()=>false,
+        completeForPrepared:prepared=>completeForPrepared({execute,worldId:prepared.worldId,conversationId:prepared.conversationId,ticket:prepared.ticket,current:ready})})
+      async function dueTick(){
+        if(!ready())return
+        if(!store.sendInProgress&&!store.pendingSource&&!store.hintBlocked){
+          dueActive=true;store.sendInProgress=true
+          try{
+            const result=await consumer.run({signal:dueAbort.signal,current:ready,beforeCommit:guard,onVerified:()=>{store.dueVersion++}})
+            guard();if(result.succeeded||result.failed)store.dueVersion++
+          }catch{if(ready()){stopDue();lock();store.revoked=true}return}
+          finally{dueActive=false;if(current(token))store.sendInProgress=false}
+        }
+        if(ready())dueTimer=setTimeout(dueTick,2000)
+      }
+      base.due=Object.freeze({
+        start(){if(!current(token)||!store.isDataLoaded||store.dueEnabled)return;dueAbort=new AbortController();store.dueEnabled=true;dueTimer=setTimeout(dueTick,0)},
+        stop(){const active=dueActive;stopDue();consumer.reset();if(active)return lock()},
       })
     }
     if(sourceWriteCandidate===true){
@@ -185,6 +216,12 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
             if(proof.status!=='present')throw uncertain(hint.messageId)
             clearHint(hint)
             sourceConfirmed=true
+            if(productPreset===true){
+              const task=await request({type:'inspectDeferredReply',...scope},guard)
+              guard()
+              if(task.status==='pending'&&task.sourceId===hint.messageId){base.due?.start();return}
+              if(task.status==='pending'||task.status==='running')throw denied()
+            }
             if(typeof completeForPrepared==='function'){
               const kind=await request({type:'inspectConversationKind',...scope},guard)
               if(!['private','group'].includes(kind.kind))throw denied()

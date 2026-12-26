@@ -30,6 +30,8 @@ final class KanataP7NativePreparedSourceSave {
             var receipt=KanataP7NativeTurnWrite.save(KanataP7NativeTurnSqlTransaction.bind(db,catalog),guard,plan.turn());
             if(!plan.turn().source().equals(receipt.sourceId())||receipt.sourceRevision()!=1||receipt.pendingId()!=null)
                 throw new IllegalStateException("P7_PREPARED_SOURCE_REFUSED");
+            if(KanataP7NativeChatPlugin.productBuild(context))
+                KanataP7NativeReplyTiming.schedulePreparedProduct(context,db,catalog,guard,plan.turn(),receipt);
             guard.check();
         }
     }

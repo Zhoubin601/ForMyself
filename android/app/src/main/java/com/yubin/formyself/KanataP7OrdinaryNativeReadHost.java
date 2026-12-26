@@ -222,13 +222,24 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                     if(fullReply!=null&&fullReply.plan().deferredClaim()!=null&&!java.util.Set.of(
                             KanataP7NativeChatCommand.Kind.RECORD_FULL_REPLY_ATTEMPT,KanataP7NativeChatCommand.Kind.VERIFY_FULL_REPLY_DISPATCH,
                             KanataP7NativeChatCommand.Kind.COMMIT_FULL_REPLY,KanataP7NativeChatCommand.Kind.FINISH_DEFERRED_FAILURE,
-                            KanataP7NativeChatCommand.Kind.READ_CONVERSATION).contains(request.kind()))
+                            KanataP7NativeChatCommand.Kind.READ_CONVERSATION).contains(request.kind())
+                            &&!(productMode&&KanataP7NativeChatCommand.isConfiguredProductProvider(request)))
                         throw new IllegalStateException("P7_DEFERRED_REPLY_REFUSED");
                     if(KanataP7NativeChatCommand.isDirectoryMutation(request)&&(replyPlan!=null||fullReply!=null))
                         throw new IllegalStateException("P7_DIRECTORY_REPLY_PENDING");
                     if(productMode){
                         if(productSession==null||!productSession.owns(context,testAssets))throw new IllegalStateException("P7_PRODUCT_NATIVE_COMMAND_UNAVAILABLE");
                         if(KanataP7NativeChatCommand.isConfiguredProductProvider(request))value=executeProductProvider(request,nativeReceipt);
+                        else if(KanataP7NativeChatCommand.isReplyTiming(request)){
+                            if(request.kind()==KanataP7NativeChatCommand.Kind.SEND_CONFIGURED_MESSAGE||replyPlan!=null||fullReply!=null||groupSelected!=null)
+                                throw new IllegalStateException("P7_PRODUCT_REPLY_TIMING_REFUSED");
+                            value=executeReplyTiming(request);
+                        }else if(KanataP7NativeChatCommand.isDeferredCommand(request)){
+                            if(request.kind()==KanataP7NativeChatCommand.Kind.SEND_DEFERRED_MESSAGE||replyPlan!=null
+                                ||groupSelected!=null&&request.kind()!=KanataP7NativeChatCommand.Kind.FINISH_DEFERRED_GROUP_FAILURE)
+                                throw new IllegalStateException("P7_PRODUCT_DEFERRED_REFUSED");
+                            value=executeDeferred(request);
+                        }
                         else if(KanataP7NativeChatCommand.isMemoryReview(request))value=executeMemoryReview(request);
                         else if(KanataP7NativeChatCommand.isCandidateEventReview(request))value=executeCandidateEventReview(request);
                         else if(KanataP7NativeChatCommand.isWorldEventReview(request))value=executeWorldEventReview(request);
@@ -1078,7 +1089,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                     ||!conversation.equals(groupSelected.conversation()))throw new IllegalStateException("P7_DEFERRED_REPLY_REFUSED");
             var selected=groupSelected;
             session.executeScopedWriteRehearsal(testAssets,new KanataP7NativeDeferredReply.GroupFailureWrite(selected,current));
-            groupSelected=null;groupPrepared=null;groupPrefix.clear();replyTicket=null;replyDeadline=0;lastProvider=null;pendingProvider=null;
+            groupSelected=null;groupPrepared=null;groupPrefix.clear();replyTicket=null;replyDeadline=0;lastProvider=null;pendingProvider=null;clearProviderUiFixture();
             replyDispatchChecked=null;replyDispatchedAttempt=null;providerAttempts=0;
             if(!current.getAsBoolean())throw new IllegalStateException("P7_DEFERRED_REPLY_REFUSED");
             return Map.of("state","OK","data",Map.of("worldId",world,"conversationId",conversation,"sourceId",selected.source(),
@@ -1090,7 +1101,7 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                 throw new IllegalStateException("P7_DEFERRED_REPLY_REFUSED");
             var plan=fullReply.plan();
             session.executeScopedWriteRehearsal(testAssets,new KanataP7NativeDeferredReply.FailureWrite(plan,current));
-            fullReply=null;replyTicket=null;replyDeadline=0;lastProvider=null;pendingProvider=null;replyDispatchChecked=null;replyDispatchedAttempt=null;providerAttempts=0;
+            fullReply=null;replyTicket=null;replyDeadline=0;lastProvider=null;pendingProvider=null;replyDispatchChecked=null;replyDispatchedAttempt=null;providerAttempts=0;clearProviderUiFixture();
             if(!current.getAsBoolean())throw new IllegalStateException("P7_DEFERRED_REPLY_REFUSED");
             return Map.of("state","OK","data",Map.of("worldId",world,"conversationId",conversation,"sourceId",plan.source(),"status",plan.deferredClaim().immediate()?"cancelled":"failed"));
         }
@@ -1209,9 +1220,9 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                 ||android.os.SystemClock.elapsedRealtime()>=replyDeadline||(fullReply==null)==(groupPrepared==null))
             throw new IllegalStateException("P7_CONFIGURED_PRODUCT_PROVIDER_REFUSED");
         final boolean group=groupPrepared!=null;
-        if(group?(groupSelected==null||groupSelected.deferredClaim()!=null||!groupSelected.world().equals(request.worldId())
-                ||!groupSelected.conversation().equals(request.conversationId())):(fullReply.plan().deferredClaim()!=null
-                ||!fullReply.plan().world().equals(request.worldId())||!fullReply.plan().conversation().equals(request.conversationId())))
+        if(group?(groupSelected==null||!groupSelected.world().equals(request.worldId())
+                ||!groupSelected.conversation().equals(request.conversationId())):(!fullReply.plan().world().equals(request.worldId())
+                ||!fullReply.plan().conversation().equals(request.conversationId())))
             throw new IllegalStateException("P7_CONFIGURED_PRODUCT_PROVIDER_REFUSED");
         final long deadline=replyDeadline;final String ticket=replyTicket;
         if(request.kind()==KanataP7NativeChatCommand.Kind.READ_CONFIGURED_NATIVE_REPLY_RUNTIME){

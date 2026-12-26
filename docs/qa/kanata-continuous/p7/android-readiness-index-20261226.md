@@ -101,3 +101,6 @@
 
 ### App-owned 自治交流、主动联系和通知（12-26）
 [实际配置模型社会流程与 OS 通知](android-app-owned-autonomous-contact-20261226.md)：Vue13、Node52、native165全通过，product双 APK 实编；正向 Android/真实 provider 与权限证据待验。
+
+### App-owned 延迟回复（12-26）
+[原生时序、待处理回复、前台消费](android-app-owned-deferred-reply-20261226.md)：Node65、Vue25、native165、typecheck、双 APK 构建通过；真实 Android 延迟回复仍待验。

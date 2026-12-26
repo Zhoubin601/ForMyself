@@ -40,7 +40,7 @@ final class KanataP7NativeReplyTiming {
     // Same owner join and exact overview as group limits, preserving all
     // unrelated fields for both private and group configured sends.
     static Settings read(SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard,String world,String conversation)throws Exception{
-        need(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&db!=null&&db.isOpen()&&(db.isReadOnly()||db.inTransaction()));
+        need((BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||BuildConfig.DEBUG&&BuildConfig.KANATA_PRODUCT_INTEGRATION)&&db!=null&&db.isOpen()&&(db.isReadOnly()||db.inTransaction()));
         KanataP7NativeTurnWrite.context(KanataP7NativeTurnSqlTransaction.observe(db,catalog),guard,world,conversation);
         try(var owner=db.rawQuery(checked(catalog,KanataP7NativeGroupLimits.OWNER,"query",1),new Object[]{world})){
             need(owner.moveToFirst()&&owner.getString(0)!=null&&!owner.moveToNext());
@@ -130,6 +130,26 @@ final class KanataP7NativeReplyTiming {
         need(actor!=null&&actor.get("id") instanceof String);
         return selectedDelay(db,catalog,guard,settings,zone,java.util.List.of((String)actor.get("id")),now);
     }
+    // Prepared source reservation has already assigned the native ID and
+    // written the durable source hint. Respect actual configured timing
+    // within the exact same source transaction, never a renderer delay.
+    static KanataP7NativeTurnWrite.Receipt schedulePreparedProduct(Context context,SQLiteDatabase db,JSONObject catalog,
+            KanataP7NativeTurnWrite.Guard guard,KanataP7NativeTurnWrite.Turn turn,KanataP7NativeTurnWrite.Receipt saved)throws Exception{
+        need(KanataP7NativeChatPlugin.productBuild(context)&&db.inTransaction()&&!db.isReadOnly()&&saved.pendingId()==null&&turn.source().equals(saved.sourceId()));
+        var settings=read(db,catalog,guard,turn.world(),turn.conversation());long now=System.currentTimeMillis(),delay=0;
+        if("private".equals(settings.kind()))delay=privateDelay(db,catalog,guard,turn.world(),turn.conversation(),now);
+        else{
+            need("group".equals(settings.kind()));
+            String zone=enabledZone(db,catalog,guard,settings);
+            if(zone!=null){
+                var chosen=KanataP7NativeReplyContextRehearsal.timingGroupPlanPinned(context,context.getApplicationContext(),db,catalog,guard,turn.world(),turn.conversation(),saved.sourceId());
+                delay=selectedDelay(db,catalog,guard,settings,zone,chosen.speakers(),now);
+            }
+        }
+        if(delay>0)saved=KanataP7NativeTurnWrite.scheduleFreshExisting(KanataP7NativeTurnSqlTransaction.bind(db,catalog),guard,turn.world(),turn.conversation(),saved,delay,now);
+        need((saved.pendingId()!=null)==(delay>0));guard.check();return saved;
+    }
+
     // A new source's wait decision and persistence share the same authenticated
     // native SQLite transaction; no renderer can supply busy flags or clock.
     record SourceReceipt(KanataP7NativeTurnWrite.Receipt source,boolean deferred){}

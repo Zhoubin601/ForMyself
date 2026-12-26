@@ -247,7 +247,7 @@ final class KanataP7NativeDeferredReply {
         KanataP7NativePrivateReply.Plan plan(){return plan;}
         @Override public java.util.function.BooleanSupplier current(){return current;}
         @Override public void record(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception{
-            need(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&context!=null&&"com.yubin.formyself".equals(context.getPackageName())&&current.getAsBoolean());
+            need((BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||KanataP7NativeChatPlugin.productBuild(context))&&context!=null&&"com.yubin.formyself".equals(context.getPackageName())&&current.getAsBoolean());
             finish(KanataP7NativeTurnSqlTransaction.bind(db,catalog),guard,plan.deferredClaim(),false,null);
         }
     }
@@ -260,7 +260,7 @@ final class KanataP7NativeDeferredReply {
         }
         @Override public java.util.function.BooleanSupplier current(){return current;}
         @Override public void record(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception{
-            need(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&context!=null&&"com.yubin.formyself".equals(context.getPackageName())&&current.getAsBoolean());
+            need((BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||KanataP7NativeChatPlugin.productBuild(context))&&context!=null&&"com.yubin.formyself".equals(context.getPackageName())&&current.getAsBoolean());
             finish(KanataP7NativeTurnSqlTransaction.bind(db,catalog),guard,selected.deferredClaim(),false,null);
         }
     }
@@ -274,7 +274,7 @@ final class KanataP7NativeDeferredReply {
         }
         @Override public java.util.function.BooleanSupplier current(){return current;}
         @Override public void record(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception{
-            need(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&context!=null&&"com.yubin.formyself".equals(context.getPackageName())&&current.getAsBoolean());
+            need((BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||KanataP7NativeChatPlugin.productBuild(context))&&context!=null&&"com.yubin.formyself".equals(context.getPackageName())&&current.getAsBoolean());
             var tx=KanataP7NativeTurnSqlTransaction.bind(db,catalog);
             long now=System.currentTimeMillis();
             need(expected.equals(inspect(tx,guard,world,conversation))&&expected.checkAt()<=now);
@@ -318,7 +318,7 @@ final class KanataP7NativeDeferredReply {
         }
         @Override public java.util.function.BooleanSupplier current(){return current;}
         @Override public void record(Context context,SQLiteDatabase db,JSONObject catalog,KanataP7NativeTurnWrite.Guard guard)throws Exception{
-            need(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&context!=null&&"com.yubin.formyself".equals(context.getPackageName())&&!applied&&current.getAsBoolean());
+            need((BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL||KanataP7NativeChatPlugin.productBuild(context))&&context!=null&&"com.yubin.formyself".equals(context.getPackageName())&&!applied&&current.getAsBoolean());
             var tx=KanataP7NativeTurnSqlTransaction.bind(db,catalog);
             switch(action){
                 case CLAIM -> claimed=claim(tx,guard,expected,System.currentTimeMillis());

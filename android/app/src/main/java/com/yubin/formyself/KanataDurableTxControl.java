@@ -3027,8 +3027,12 @@ public final class KanataDurableTxControl {
                        &&!(write instanceof KanataP7NativeActualSummaryStage.Write)&&!(write instanceof KanataP7NativeActualMemoryStage.Write)
                        &&!(write instanceof KanataP7NativeMemoryReviewStage.Write)&&!(write instanceof KanataP7NativeCandidateEvent.Write)
                        &&!(write instanceof KanataP7NativeEventManagement.Write)&&!(write instanceof KanataP7NativeManualWindow.Write)
-                       &&!(write instanceof KanataP7NativeSocialStage.Write)&&!(write instanceof KanataP7NativeActualContactStage.Write)))throw refused();
+                       &&!(write instanceof KanataP7NativeSocialStage.Write)&&!(write instanceof KanataP7NativeActualContactStage.Write)
+                       &&!(write instanceof KanataP7NativeReplyTiming.Write)&&!(write instanceof KanataP7NativeDeferredReply.ActionWrite)
+                       &&!(write instanceof KanataP7NativeDeferredReply.ExpireWrite)&&!(write instanceof KanataP7NativeDeferredReply.FailureWrite)
+                       &&!(write instanceof KanataP7NativeDeferredReply.GroupFailureWrite)))throw refused();
             operate(null,(db,catalog,guard)->{write.record(context,db,catalog,guard);return Boolean.TRUE;},write.current(),write);
+            if(write instanceof KanataP7NativeDeferredReply.FailureWrite)privatePlan=null;
         }
         private Object operate(RotatedConversationSession.BackupRead read,ProductWrite write,java.util.function.BooleanSupplier valid)throws Exception{
             return operate(read,write,valid,null);
@@ -3079,9 +3083,9 @@ public final class KanataDurableTxControl {
             finally{inOperation=false;if(dek!=null)Arrays.fill(dek,(byte)0);if(raw!=null)Arrays.fill(raw,(byte)0);}
         }
         @Override public KanataP7NativePrivateReply.Plan preparePrivateReply(String w,String c,String source,KanataP7NativeDeferredReply.Claim claim)throws Exception{
-            if(!current()||privatePlan!=null||claim!=null)throw refused();
+            if(!current()||privatePlan!=null)throw refused();
             privatePlan=(KanataP7NativePrivateReply.Plan)backup((db,guard)->KanataP7NativePrivateReply.prepare(
-                    KanataP7NativeTurnSqlTransaction.observe(db,productCatalog()),guard,w,c,source,null));
+                    KanataP7NativeTurnSqlTransaction.observe(db,productCatalog()),guard,w,c,source,claim));
             return privatePlan;
         }
         @Override public KanataP7NativePrivateReply.Receipt commitPrivateReply(KanataP7NativePrivateReply.Plan plan)throws Exception{throw refused();}
@@ -3090,7 +3094,7 @@ public final class KanataDurableTxControl {
             if(commit)privatePlan=null;
             return operate(null,(db,catalog,guard)->{
                 var actual=KanataP7NativePrivateReply.prepare(KanataP7NativeTurnSqlTransaction.bind(db,catalog),guard,
-                        plan.world(),plan.conversation(),plan.source(),null);
+                        plan.world(),plan.conversation(),plan.source(),plan.deferredClaim());
                 if(!plan.equals(actual))throw refused();
                 return write.commit(db,guard,plan);
             },()->true);
