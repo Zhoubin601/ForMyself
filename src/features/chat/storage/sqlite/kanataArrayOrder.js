@@ -3,7 +3,7 @@ import { validateId } from '../../domain/kanataValidation.js'
 import { requireSqliteValue as need, pageLimit, safeInteger } from './kanataRepositoryValues.js'
 import { KANATA_ARRAY_TABLES, arrayOrderMissing } from './kanataSchemaArrayOrder.js'
 
-const orderRequired = `WITH scope(world) AS (VALUES(?)) SELECT 1 AS missing FROM scope WHERE ${arrayOrderMissing('scope.world')} LIMIT 1`
+export const orderRequired = `WITH scope(world) AS (VALUES(?)) SELECT 1 AS missing FROM scope WHERE ${arrayOrderMissing('scope.world')} LIMIT 1`
 const pages = KANATA_ARRAY_TABLES.map(({ order }) =>
   `SELECT entity_id AS id,ordinal FROM ${order} WHERE world_id=? AND ordinal>? ORDER BY ordinal LIMIT ?`)
 export const arrayOrderQueries = Object.freeze([orderRequired, ...pages])

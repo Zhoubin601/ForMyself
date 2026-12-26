@@ -1657,6 +1657,21 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 assertEquals("false",eval(ui,"Boolean("+control("p7-native-manual-window-result")+")"));
                 assertEquals(original,KanataDurableTxControl.sha256FileHex(file));
             }
+            // Signed real WebView route: no role event is visible in ordinary mode,
+            // explicit management reveals exactly the rule events without writing.
+            String beforeView=KanataDurableTxControl.sha256FileHex(file);
+            String panel=control("p7-native-world-events-panel"),rowSelector="[data-test=p7-native-world-event]";
+            clickControl(ui,"p7-native-world-events");waitDom(ui,panel+"&&"+panel+".dataset.mode==='ordinary'");
+            assertEquals("0",eval(ui,"document.querySelectorAll('"+rowSelector+"').length"));
+            clickControl(ui,"p7-native-world-events-god");
+            assertEquals("0",eval(ui,"document.querySelectorAll('"+rowSelector+"').length"));
+            clickControl(ui,"p7-native-world-events-god-confirm");
+            waitDom(ui,panel+"&&"+panel+".dataset.mode==='god'");
+            assertEquals(Long.toString(events),eval(ui,"document.querySelectorAll('"+rowSelector+"').length"));
+            assertEquals("0",eval(ui,"document.querySelectorAll('[data-test=p7-native-activity-private-scene],[data-test=p7-native-activity-group-link]').length"));
+            clickControl(ui,"p7-native-world-events-ordinary");waitDom(ui,panel+"&&"+panel+".dataset.mode==='ordinary'");
+            assertEquals("0",eval(ui,"document.querySelectorAll('"+rowSelector+"').length"));
+            assertEquals(beforeView,KanataDurableTxControl.sha256FileHex(file));
             clickControl(ui,"p7-native-usage-inspect");waitDom(ui,control("p7-native-usage-summary")+"&&"+control("p7-native-usage-summary")+".getAttribute('data-count')==='0'");
             clickControl(ui,"p7-native-chat-lock");waitDom(ui,control("p7-native-chat-unlock")+"&&!"+control("p7-native-chat-unlock")+".disabled");
             if(!cold){
@@ -1710,7 +1725,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         var marker=new android.os.Bundle();marker.putString("ordinaryManualWindowPid",String.valueOf(Process.myPid()));marker.putString("ordinaryManualWindowCold",String.valueOf(cold));
         marker.putString("ordinaryManualWindowAnchor",String.valueOf(anchor));marker.putString("ordinaryManualWindowWatermark",String.valueOf(watermark));
         marker.putString("ordinaryManualWindowEvents",String.valueOf(events));marker.putString("ordinaryManualWindowSkipped",String.valueOf(skipped));marker.putString("ordinaryManualWindowDb",committed);
-        marker.putString("ordinaryManualWindowVerified","true");instr.sendStatus(0,marker);
+        marker.putString("ordinaryManualWindowVerified","true");marker.putString("ordinaryWorldActivityUiVerified","true");instr.sendStatus(0,marker);
     }
 
     @Test public void ordinaryFreshCreateWorldAndCold()throws Exception{
@@ -3942,6 +3957,32 @@ public final class KanataP7OrdinaryCapacitorChatTest {
                 if(proof!=null)assertEquals(proof,result.proof());
                 assertEquals(unchanged,result.unchanged());
                 session.backup((db,guard)->{
+                    // Exercise the same signed native query adapter, not an additional
+                    // duplicate event model. Each phase includes actual SQLite reads.
+                    try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                        var catalog=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+                        for(String mode:java.util.List.of("ordinary","god")){
+                            var page=KanataP7NativeWorldActivityViewSql.execute(db,catalog,guard,
+                                KanataP7NativeChatCommand.parse(java.util.Map.of("type","listWorldActivity","worldId",world,"mode",mode)));
+                            var entries=(java.util.List<?>)page.get("entries");
+                            var ids=new java.util.HashSet<String>();
+                            for(Object raw:entries){
+                                var row=(java.util.Map<?,?>)raw;ids.add((String)row.get("id"));
+                                if(mode.equals("ordinary")){assertEquals(false,row.get("privateScene"));assertEquals(false,row.get("groupScene"));}
+                            }
+                            assertTrue(ids.contains(result.proof().publicId()));assertTrue(ids.contains(result.proof().memberId()));
+                            assertEquals(mode.equals("god"),ids.contains(result.proof().hiddenId()));
+                        }
+                        String type=request.channel().equals("private")?"inspectPrivateActivityScene":"inspectGroupActivityLink";
+                        var command=KanataP7NativeChatCommand.parse(java.util.Map.of("type",type,"worldId",world,"mode","god","eventId",result.proof().sceneId()));
+                        if(request.deleted())assertThrows(IllegalStateException.class,()->KanataP7NativeWorldActivityViewSql.execute(db,catalog,guard,command));
+                        else{
+                            var data=KanataP7NativeWorldActivityViewSql.execute(db,catalog,guard,command);
+                            assertEquals(result.proof().sceneId(),data.get("eventId"));
+                            if(request.channel().equals("private"))assertEquals(2,((java.util.List<?>)data.get("entries")).size());
+                            else assertEquals(result.proof().conversationId(),data.get("conversationId"));
+                        }
+                    }
                     guard.check();KanataP7NativeActivityRehearsal.verifyProof(db,request,participants,result.proof(),request.deleted());
                     assertEquals(unchanged,KanataP7NativeActivityRehearsal.unchangedDigest(db,participants));
                     guard.check();return true;
@@ -3957,7 +3998,7 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryActivityPublic",result.proof().publicId());marker.putString("ordinaryActivityMember",result.proof().memberId());
         marker.putString("ordinaryActivityHidden",result.proof().hiddenId());marker.putString("ordinaryActivityScene",result.proof().sceneId());
         marker.putString("ordinaryActivityMessage",result.proof().messageId());marker.putString("ordinaryActivityConversation",result.proof().conversationId());
-        marker.putString("ordinaryActivityProjectionAndDeletion","true");
+        marker.putString("ordinaryActivityProjectionAndDeletion","true");marker.putString("ordinaryWorldActivityNativeQueryVerified","true");
         marker.putString("ordinaryActivityUsageCount",String.valueOf(result.usageCount()));instr.sendStatus(0,marker);
     }
 

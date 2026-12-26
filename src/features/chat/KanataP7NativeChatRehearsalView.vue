@@ -205,7 +205,44 @@ const canSyntheticReply = computed(() => unlocked.value && !busy.value && !uncer
 const canGroupReply = computed(() => ready.value && unlocked.value && !busy.value && !uncertain.value && !directoryUncertain.value
   && conversationKind.value==='group' && !deferredBlocksImmediate.value && Boolean(world.value && conversation.value && latestUserSource.value))
 
+const worldEvents=shallowRef(null),viewMode=ref('ordinary'),godConfirm=ref(false),activityDetail=shallowRef(null),activityGroupLink=shallowRef(null)
+function clearWorldActivity(){
+  worldEvents.value=null;viewMode.value='ordinary';godConfirm.value=false;activityDetail.value=null;activityGroupLink.value=null
+}
+async function openWorldActivity(mode='ordinary',more=false){
+  if(!world.value||!ready.value||busy.value||uncertain.value||directoryUncertain.value)return
+  if(mode==='god'&&viewMode.value!=='god'&&!godConfirm.value)return
+  const worldId=world.value, previous=more?worldEvents.value:null
+  if(more&&(!previous||previous.mode!==mode||previous.worldId!==worldId||previous.before===undefined))return
+  godConfirm.value=false;activityDetail.value=null;activityGroupLink.value=null
+  if(!more)worldEvents.value=null
+  viewMode.value=mode
+  return perform(async current=>{
+    const page=await nativeSession.execute('chat',{type:'listWorldActivity',worldId,mode,...(more&&{before:previous.before})})
+    if(!current()||world.value!==worldId||viewMode.value!==mode)return
+    if(previous&&page.entries.some(row=>previous.entries.some(old=>old.id===row.id)))throw Error('P7_ACTIVITY_PAGE_DUPLICATE')
+    worldEvents.value={...page,entries:previous?[...previous.entries,...page.entries]:page.entries}
+  })
+}
+async function inspectActivityEvent(event,group=false){
+  if(!worldEvents.value||viewMode.value!=='god'||busy.value||uncertain.value||directoryUncertain.value
+    ||worldEvents.value.worldId!==world.value||worldEvents.value.mode!=='god'
+    ||!worldEvents.value.entries.some(row=>row.id===event.id&&(group?row.groupScene:row.privateScene)))return
+  const worldId=world.value
+  activityDetail.value=null;activityGroupLink.value=null
+  return perform(async current=>{
+    const result=await nativeSession.execute('chat',{type:group?'inspectGroupActivityLink':'inspectPrivateActivityScene',worldId,mode:'god',eventId:event.id})
+    if(!current()||world.value!==worldId||viewMode.value!=='god')return
+    if(group)activityGroupLink.value=result;else activityDetail.value=result
+  })
+}
+function enterActivityGroup(){
+  const link=activityGroupLink.value
+  if(!link||viewMode.value!=='god'||link.worldId!==world.value||busy.value||uncertain.value||directoryUncertain.value)return
+  chooseConversation(link.conversationId)
+}
 function clearData() {
+  clearWorldActivity()
   clearActivityEditor()
   clearDeferred()
   providerAbort?.abort()
@@ -752,6 +789,7 @@ function moreWorlds() {
 
 function chooseWorld(id) {
   return perform(async current => {
+    clearWorldActivity()
     clearActivityEditor()
     clearTitleEdit()
     clearMessageEdit()
@@ -786,6 +824,7 @@ function moreConversations() {
 }
 
 function chooseConversation(id) {
+  clearWorldActivity()
   clearActivityEditor()
   clearTitleEdit()
   clearMessageEdit()
@@ -1725,6 +1764,30 @@ onBeforeUnmount(() => {
         @click="inspectTitle(true)">修改世界名称</button>
       <button v-if="conversation" data-test="p7-native-conversation-rename" :disabled="busy || uncertain || directoryUncertain"
         @click="inspectTitle(false)">修改会话名称</button>
+      <button v-if="world && ready" data-test="p7-native-world-events" :disabled="busy || uncertain || directoryUncertain" @click="openWorldActivity()">世界动态</button>
+      <section v-if="worldEvents" aria-label="当前世界动态" data-test="p7-native-world-events-panel" :data-mode="viewMode">
+        <p>{{ viewMode==='god'?'上帝视角：仅供本人查看，不会把隐藏信息传给角色。':'普通视角：仅显示公开事件或本人参与的事件。' }}</p>
+        <button v-if="viewMode==='ordinary'" data-test="p7-native-world-events-god" :disabled="busy || uncertain || directoryUncertain" @click="godConfirm=true">上帝视角</button>
+        <div v-if="godConfirm" role="group" aria-label="确认查看隐藏事件">
+          <p>确认后可查看本世界隐藏事件和符合条件的私密场景，不改变角色自身知情范围。</p>
+          <button data-test="p7-native-world-events-god-confirm" :disabled="busy || directoryUncertain" @click="openWorldActivity('god')">确认查看</button>
+          <button :disabled="busy" @click="godConfirm=false">取消</button>
+        </div>
+        <button v-if="viewMode==='god'" data-test="p7-native-world-events-ordinary" :disabled="busy || uncertain || directoryUncertain" @click="openWorldActivity()">返回普通视角</button>
+        <p v-if="!worldEvents.entries.length">没有可见事件。</p>
+        <article v-for="event in worldEvents.entries" :key="event.id" data-test="p7-native-world-event" :data-id="event.id">
+          <p>{{ event.summary }}{{ event.truncated?'…':'' }}</p>
+          <small>{{ event.status }} · {{ event.visibility }}</small>
+          <button v-if="viewMode==='god' && event.privateScene" data-test="p7-native-activity-private-scene" :disabled="busy || uncertain || directoryUncertain" @click="inspectActivityEvent(event)">查看私密场景</button>
+          <button v-if="viewMode==='god' && event.groupScene" data-test="p7-native-activity-group-link" :disabled="busy || uncertain || directoryUncertain" @click="inspectActivityEvent(event,true)">核验关联群聊</button>
+        </article>
+        <button v-if="worldEvents.before!==undefined" data-test="p7-native-world-events-more" :disabled="busy || uncertain || directoryUncertain" @click="openWorldActivity(viewMode,true)">更多事件</button>
+        <div v-if="viewMode==='god' && activityDetail" data-test="p7-native-world-event-scene">
+          <p v-for="entry in activityDetail.entries" :key="entry.id">{{ entry.senderName }}：{{ entry.content }}</p>
+          <button @click="activityDetail=null">关闭场景</button>
+        </div>
+        <button v-if="viewMode==='god' && activityGroupLink" data-test="p7-native-world-event-enter-group" :disabled="busy || uncertain || directoryUncertain" @click="enterActivityGroup">进入已核验的群聊</button>
+      </section>
       <button v-if="world && ready" data-test="p7-native-activity-controls" :disabled="busy || uncertain || (directoryUncertain && activityUncertainScope?.command.worldId!==world)" @click="openActivityControls()">世界与角色活动开关</button>
       <section v-if="activityProjection && activityDraft" aria-label="自主活动开关" data-test="p7-native-activity-editor" :data-world-revision="activityProjection.world.worldRevision" :data-actor-id="activityProjection.actor?.id" :data-watermark="activityProjection.world.lastSimulatedAt">
         <p>三个世界开关相互独立；角色开关只影响当前世界的所选角色。本验收入口只保存配置，不调用模型或发送系统通知。</p>

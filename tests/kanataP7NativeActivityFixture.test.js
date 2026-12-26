@@ -15,6 +15,52 @@ import { createKanataConversationRepository } from '../src/features/chat/storage
 import { createKanataUsageRepository } from '../src/features/chat/storage/sqlite/kanataUsageRepository.js'
 import { runKanataP7NativeActivityFixture } from '../src/application/kanataP7NativeActivityFixture.js'
 
+import { ownerActivityIdentity,ownerActivityQueries,ownerPrivateScene,ownerPrivateSceneMessages,ownerGroupScene,createKanataEventRepository } from '../src/features/chat/storage/sqlite/kanataEventRepository.js'
+import { orderRequired } from '../src/features/chat/storage/sqlite/kanataArrayOrder.js'
+
+const sqlSource=readFileSync('android/app/src/main/java/com/yubin/formyself/KanataP7NativeWorldActivityView.java','utf8')
+const nativeSql=Object.fromEntries([...sqlSource.matchAll(/^ {8}([A-Z_]+)\(((?:"(?:[^"\\]|\\.)*"\s*(?:\+\s*)?)+),(\d+)\)[,;]/gm)].map(match=>[
+  match[1],{sql:[...match[2].matchAll(/"(?:[^"\\]|\\.)*"/g)].map(part=>JSON.parse(part[0])).join(''),arity:Number(match[3])}]))
+const expected={OWNER:[ownerActivityIdentity,1],ORDER:[orderRequired,1],ORDINARY:[ownerActivityQueries.ordinary,3],
+  GOD:[ownerActivityQueries.god,3],PRIVATE_SCENE:[ownerPrivateScene,2],GROUP_SCENE:[ownerGroupScene,3],SCENE_MESSAGES:[ownerPrivateSceneMessages,4]}
+test('native world activity uses exact seven shared business queries',()=>{
+  assert.deepEqual(nativeSql,Object.fromEntries(Object.entries(expected).map(([key,[sql,arity]])=>[key,{sql,arity}])))
+})
+async function verifyNativeActivity(db,operation,tools,worldId,otherWorldId,seed,deleted){
+  const before=JSON.stringify(db.prepare('SELECT * FROM world_events ORDER BY rowid').all())
+  const query=(mode,...args)=>db.prepare(nativeSql[mode].sql).all(...args)
+  const owner=query('OWNER',worldId);assert.equal(owner.length,1)
+  assert.equal(query('ORDER',worldId).length,0)
+  const eventRepo=createKanataEventRepository(operation,tools)
+  for(const mode of ['ordinary','god']){
+    const rows=query(mode.toUpperCase(),worldId,owner[0].id,null)
+    const page=await eventRepo.userActivityPage(worldId,mode)
+    const entries=rows.slice(0,30).map(row=>({id:row.id,status:row.status,visibility:row.visibility,effectiveAt:row.effective_at,revision:row.revision,
+      summary:Array.from(row.preview).slice(0,2000).join(''),truncated:Array.from(row.preview).length>2000,privateScene:row.private_scene===1,groupScene:row.group_scene===1}))
+    assert.deepEqual(entries,page.entries)
+    assert.ok(entries.some(row=>row.id===seed.proof.publicId));assert.ok(entries.some(row=>row.id===seed.proof.memberId))
+    assert.equal(entries.some(row=>row.id===seed.proof.hiddenId),mode==='god')
+    if(mode==='ordinary')assert.ok(entries.every(row=>!row.privateScene&&!row.groupScene))
+  }
+  const sceneMode=seed.channel==='group'?'GROUP_SCENE':'PRIVATE_SCENE'
+  const args=seed.channel==='group'?[worldId,owner[0].id,seed.proof.sceneId]:[worldId,seed.proof.sceneId]
+  const tasks=query(sceneMode,...args)
+  if(deleted){
+    // Shared message revision marks the dependent event needsReview; its
+    // committed-scene query now returns zero rows, before reading messages.
+    assert.equal(tasks.length,0)
+    assert.ok((await eventRepo.userActivityPage(worldId,'god')).entries.some(row=>row.id===seed.proof.sceneId&&!row.privateScene&&!row.groupScene))
+  }else{
+    assert.equal(tasks.length,1)
+    const rows=query('SCENE_MESSAGES',worldId,seed.proof.sceneId,tasks[0].id,tasks[0].conversation_id)
+    assert.equal(rows.length,2);assert.ok(rows.some(row=>row.id===seed.proof.messageId))
+  }
+  assert.equal(query('PRIVATE_SCENE',otherWorldId,seed.proof.sceneId).length,0)
+  assert.equal(query('GROUP_SCENE',otherWorldId,owner[0].id,seed.proof.sceneId).length,0)
+  assert.equal(JSON.stringify(db.prepare('SELECT * FROM world_events ORDER BY rowid').all()),before)
+  assert.equal(query('OWNER','missing-world').length,0)
+}
+
 const observations={direct:new Map(),asset:new Map()}
 for(const assetMode of [false,true])for(const existing of [true,false])for(const channel of ['private','group'])test('P7 activity actual social scene, scoped visibility, cold read and deleted refusal, policy '+existing+' '+channel+' '+(assetMode?'exact asset':'direct'),async t=>{
   const all=observations[assetMode?'asset':'direct']
@@ -126,16 +172,20 @@ for(const assetMode of [false,true])for(const existing of [true,false])for(const
   assert.ok(Math.abs(totals.actualCost.minimumCny-(3*.04+16*2+7*8)/2e6)<1e-12)
   assert.ok(Math.abs(totals.estimatedCost.maximumCny-11*2/1e6)<1e-12)
   const next={...request,proof:seed.proof}
+  await verifyNativeActivity(db,operation,tools,worldId,otherWorldId,seed,false)
   const persisted=snapshot();db.close();db=new DatabaseSync(file);db.exec('PRAGMA foreign_keys=ON')
   assert.equal(snapshot(),persisted)
   assert.deepEqual(await call({...next,stage:'read'}),{...seed,stage:'read'})
+  await verifyNativeActivity(db,operation,tools,worldId,otherWorldId,seed,false)
   assert.equal(snapshot(),persisted)
   const deleted=await call({...next,stage:'delete'})
   assert.equal(deleted.deleted,true)
   assert.equal(db.prepare('SELECT deleted FROM messages WHERE id=?').get(seed.proof.messageId).deleted,1)
+  await verifyNativeActivity(db,operation,tools,worldId,otherWorldId,seed,true)
   const after=snapshot();db.close();db=new DatabaseSync(file);db.exec('PRAGMA foreign_keys=ON')
   assert.equal(snapshot(),after)
   assert.deepEqual(await call({...next,stage:'deleted-read'}),{...deleted,stage:'deleted-read'})
+  await verifyNativeActivity(db,operation,tools,worldId,otherWorldId,seed,true)
   assert.equal(snapshot(),after);assert.equal(others(),otherBefore)
   if(prior){
     assert.equal(db.prepare('SELECT deleted FROM messages WHERE id=?').get(prior.messageId).deleted,1)

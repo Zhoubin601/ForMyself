@@ -33,7 +33,7 @@ const contextCandidates = `WITH scope(world,actor,group_mode,before_id) AS (VALU
   ORDER BY o.ordinal DESC LIMIT 50`
 // Owner-facing projection only. Character/group context always uses its own
 // participant and provenance checks; it never consumes this management view.
-const ownerActivityIdentity = `SELECT i.id FROM worlds w JOIN world_identities i
+export const ownerActivityIdentity = `SELECT i.id FROM worlds w JOIN world_identities i
   ON i.world_id=w.id AND i.id=w.identity_id JOIN dataset_metadata d
   ON d.singleton=1 AND d.user_id=i.user_id WHERE w.id=?`
 // Never let an unrelated conversation ID select private history. Resolve the
@@ -43,7 +43,7 @@ const privateSceneJoin = `FROM task_result_events r JOIN background_tasks t ON t
   WHERE r.world_id=e.world_id AND r.event_id=e.id AND e.status='committed'
     AND t.kind='world' AND t.state='succeeded' AND json_type(t.metadata_json,'$.social')='object'
     AND c.type='character'`
-const ownerPrivateScene = `SELECT t.id,t.conversation_id FROM world_events e JOIN task_result_events r
+export const ownerPrivateScene = `SELECT t.id,t.conversation_id FROM world_events e JOIN task_result_events r
   ON r.world_id=e.world_id AND r.event_id=e.id
   JOIN background_tasks t ON t.world_id=r.world_id AND t.id=r.task_id
   JOIN conversations c ON c.world_id=t.world_id AND c.id=t.conversation_id
@@ -57,7 +57,7 @@ const groupSceneJoin = `FROM task_result_events r JOIN background_tasks t ON t.w
   WHERE r.world_id=e.world_id AND r.event_id=e.id AND e.status='committed'
     AND t.kind='world' AND t.state='succeeded' AND json_type(t.metadata_json,'$.social')='object'
     AND c.type='group' AND p.kind='user' AND p.participant_id=scope.identity`
-const ownerGroupScene = `WITH scope(world,identity,event) AS (VALUES(?,?,?))
+export const ownerGroupScene = `WITH scope(world,identity,event) AS (VALUES(?,?,?))
   SELECT t.id,t.conversation_id FROM scope JOIN world_events e ON e.world_id=scope.world AND e.id=scope.event
   JOIN task_result_events r ON r.world_id=e.world_id AND r.event_id=e.id
   JOIN background_tasks t ON t.world_id=r.world_id AND t.id=r.task_id
@@ -66,7 +66,7 @@ const ownerGroupScene = `WITH scope(world,identity,event) AS (VALUES(?,?,?))
   WHERE e.status='committed' AND t.kind='world' AND t.state='succeeded'
     AND json_type(t.metadata_json,'$.social')='object' AND c.type='group'
     AND p.kind='user' AND p.participant_id=scope.identity LIMIT 2`
-const ownerPrivateSceneMessages = `SELECT m.id,substr(m.sender_name_snapshot,1,257) AS sender_name_snapshot,substr(m.content,1,4001) AS preview,m.created_at
+export const ownerPrivateSceneMessages = `SELECT m.id,substr(m.sender_name_snapshot,1,257) AS sender_name_snapshot,substr(m.content,1,4001) AS preview,m.created_at
   FROM event_sources s JOIN messages m ON m.world_id=s.world_id AND m.id=s.message_id AND m.revision=s.message_revision
   JOIN task_sources ts ON ts.world_id=s.world_id AND ts.message_id=s.message_id AND ts.message_revision=s.message_revision
   WHERE s.world_id=? AND s.event_id=? AND ts.task_id=? AND m.conversation_id=?
@@ -82,7 +82,7 @@ const ownerActivityQuery = (/** @type {boolean} */ management) => `WITH scope(wo
   WHERE (scope.before_ordinal IS NULL OR o.ordinal<scope.before_ordinal)
     ${management ? '' : "AND (e.visibility='public' OR EXISTS(SELECT 1 FROM event_participants p WHERE p.world_id=e.world_id AND p.event_id=e.id AND p.participant_id=scope.identity))"}
   ORDER BY o.ordinal DESC LIMIT 31`
-const ownerActivityQueries = {ordinary:ownerActivityQuery(false),god:ownerActivityQuery(true)}
+export const ownerActivityQueries = {ordinary:ownerActivityQuery(false),god:ownerActivityQuery(true)}
 const contextBody = 'SELECT id,summary,effective_at,revision FROM world_events WHERE world_id=? AND id=?'
 const eventMembership = 'SELECT 1 FROM event_participants WHERE world_id=? AND event_id=? AND participant_id=?'
 const targetEvents = `SELECT DISTINCT f.event_id FROM world_effects f JOIN world_events e ON e.world_id=f.world_id AND e.id=f.event_id

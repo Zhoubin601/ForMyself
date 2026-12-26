@@ -218,6 +218,19 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                             KanataP7NativeChatCommand.isAdditionalLifeInsight(request)?executeAdditionalLifeInsight(request):
                             KanataP7NativeChatCommand.isRecurringLifeInsight(request)?executeRecurringLifeInsight(request):
                             KanataP7NativeChatCommand.isAggregateLifeInsight(request)?executeAggregateLifeInsight(request):executeLifeReminder(request);
+                    }else if(KanataP7NativeChatCommand.isWorldActivityView(request)){
+                        if(!commandMode||!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null)
+                            throw new IllegalStateException("P7_WORLD_ACTIVITY_VIEW_REFUSED");
+                        final long deadline=commandDeadline;
+                        @SuppressWarnings("unchecked")
+                        Map<String,Object> data=(Map<String,Object>)replySession().backup((db,guard)->{
+                            try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                                var catalog=new org.json.JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+                                return KanataP7NativeWorldActivityViewSql.execute(db,catalog,guard,request);
+                            }
+                        });
+                        if(data==null||!workerCurrent()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IllegalStateException("P7_WORLD_ACTIVITY_VIEW_REFUSED");
+                        value=Map.of("state","OK","data",data);
                     }else if(request.kind()==KanataP7NativeChatCommand.Kind.ADVANCE_MANUAL_WINDOW){
                         if(!commandMode||!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null)
                             throw new IllegalStateException("P7_MANUAL_WINDOW_REFUSED");

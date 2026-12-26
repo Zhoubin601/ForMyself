@@ -823,3 +823,28 @@ test('explicit native manual rule window exact scope, bounded metadata and lost 
   await assert.rejects(a.execute('chat',cmd),/UNAVAILABLE/)
   assert.equal(seen.length,2)
 })
+
+test('world activity command scope, exact ordinary visibility and god-only scene receipts',async()=>{
+  const command={type:'listWorldActivity',worldId:'world-1',mode:'ordinary'}
+  const row={id:'event-1',status:'committed',visibility:'public',effectiveAt:100,revision:1,summary:'visible',truncated:false,privateScene:false,groupScene:false}
+  const scene={type:'inspectPrivateActivityScene',worldId:'world-1',mode:'god',eventId:'event-1'}
+  const link={...scene,type:'inspectGroupActivityLink'}
+  let result={worldId:'world-1',mode:'ordinary',entries:[row]},calls=0
+  const adapter=createKanataP7NativeChatSession({async adopt(){return live()},async execute(){calls++;return ok(result)}})
+  adapter.resume();assert.equal(await adapter.adopt('chat'),true)
+  assert.deepEqual(await adapter.execute('chat',command),result)
+  for(const invalid of [{...scene,mode:'ordinary'},{...link,mode:'ordinary'},{...command,before:-1},{...command,mode:'all'},{...scene,conversationId:'secret'},{...command,role:'admin'}]){
+    const before=calls;await assert.rejects(adapter.execute('chat',invalid),/UNAVAILABLE/);assert.equal(calls,before)
+  }
+  for(const invalid of [{...result,mode:'god'},{...result,worldId:'other'},{...result,before:0},{...result,entries:[{...row,privateScene:true}]},{...result,entries:[row,row]},{...result,entries:[{...row,summary:'x'.repeat(2001)}]}]){
+    result=invalid;await assert.rejects(adapter.execute('chat',command),/UNAVAILABLE/);adapter.resume();assert.equal(await adapter.adopt('chat'),true)
+  }
+  const msg={id:'m1',senderName:'role',content:'private',createdAt:1}
+  result={worldId:'world-1',mode:'god',eventId:'event-1',entries:[msg,{...msg,id:'m2'}]}
+  assert.deepEqual(await adapter.execute('chat',scene),result)
+  result={...result,entries:[msg,msg]};await assert.rejects(adapter.execute('chat',scene),/UNAVAILABLE/)
+  adapter.resume();assert.equal(await adapter.adopt('chat'),true)
+  result={worldId:'world-1',mode:'god',eventId:'event-1',conversationId:'group-1'}
+  assert.deepEqual(await adapter.execute('chat',link),result)
+  result={...result,eventId:'other'};await assert.rejects(adapter.execute('chat',link),/UNAVAILABLE/)
+})

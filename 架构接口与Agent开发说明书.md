@@ -725,3 +725,7 @@ revise/setStatus返回KanataMessageWriteReceipt（仅id/revision）。事务内�
 确定性手动规则补算：签名普通会话中显式确认“现在有限补算”最多六个已结束的半小时窗口，每个窗口单独持久事务，不把未确认回执自动重发。advanceManualWindow 仅接收世界 ID、已读 world revision 和 watermark，无 renderer 时间、SQL、事件正文、角色选择或 provider 权限；原生当前 Auth owner、HEAD、worker lease 与无未决 reply/role 计划保持限制；原生时钟计算实际截止，worker 内复用 createKanataAutonomyRepository.plan/completeWindow，最多八角色每窗口移动/休息，旧时间按既有三小时/策略更小上限显式跳过。私有 detached WebView 的 app asset 仅用 47 条经直接和实际 bundle 多场景逐字 catalog 审计的 statement，禁止网络、外部导航和 file/content 访问。原生独立计算预期窗口、验证 world policy/revision/watermark、唯一任务 key、零来源/记忆/social 链、已提交 move/rest 私有事件关系和 exact count（无相关全库扫描）；无到期窗口零写入，不改变模型用量。每次成功返回固定非正文计数，再读原生水位；中断/回执不明立即停止后续窗口，重新认证只核对原 world 当前水位，不自动继续，需用户明确确认。
 
 Android signed preset-seed 在此前世界策略冷 proof 后追加独立两个 PID 的实际界面测试：仅签名 disposable instrumentation 的不可由 renderer 调用 FixtureSeed 辅助，精确合成单世界、五角色、零历史/任务、固定已验 policy/schedule/actor 下，用已认证 writer 将指定虚拟日程改为全天休息，再将测试水位设到原生时钟之前的固定 24 个窗口；无任意时钟/目标水位参数，不用于正式数据或生产。随后真实界面取消、确认最多六窗口、旧请求拒绝，第二进程独立验证精确任务 key/水位/跳过时间/已提交私有移动与休息事件计数、无消息/用量/授权、原生 HEAD 与冷读 DB SHA 不变、无自动离线执行，实际 Android CI 待验。不是生产主动交流、通知、自动调度或者 N-03 真机通过。
+
+### P7 签名隔离 Android 世界动态只读入口（候选，非生产授权）
+
+普通视角每页最多 30 条，仅查询公开事件或本人参与事件，查询 SQL 不读取其他私密事件；上帝视角须在当前世界明确确认，分页及关联链接固定 world/mode/event 范围，不改变角色上下文。私密场景只读当前已提交社会任务关联的两条有效来源消息；群聊跳转还须当前本人为成员。消息修订、删除、过期或跨世界均拒绝关联读取。退出世界、锁定、切后台立即清空本次上帝视角内容。复用七条原有签名业务查询，不增加写权限、真实模型调用、自动通知或生产放行。

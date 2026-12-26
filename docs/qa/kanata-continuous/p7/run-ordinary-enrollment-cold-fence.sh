@@ -630,6 +630,7 @@ for scenario in "${fresh_scenarios[@]}"; do
                 [[ "$next_manual_anchor" =~ ^[0-9]+$ && "$next_manual_watermark" =~ ^[0-9]+$ && "$next_manual_events" =~ ^[0-9]+$ && "$next_manual_skipped" =~ ^[0-9]+$ ]]
                 grep -Fxq "INSTRUMENTATION_STATUS: ordinaryManualWindowCold=$manual_cold" "$log"
                 grep -Fxq "INSTRUMENTATION_STATUS: ordinaryManualWindowVerified=true" "$log"
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryWorldActivityUiVerified=true" "$log"
                 if [[ "$manual_cold" == true ]]; then
                     [[ "$next_manual_db" == "$manual_db" && "$next_manual_anchor" == "$manual_anchor" && "$next_manual_watermark" == "$manual_watermark" && "$next_manual_events" == "$manual_events" && "$next_manual_skipped" == "$manual_skipped" ]]
                 else [[ "$next_manual_db" != "$manual_db" ]]; fi
@@ -1252,6 +1253,7 @@ for scenario in "${fresh_scenarios[@]}"; do
                 if [[ "$activity_preserved" != none ]]; then [[ "$obs_unchanged" == "$activity_preserved" ]]; fi
                 activity_preserved="$obs_unchanged"
                 grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryActivityProjectionAndDeletion=true' "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryWorldActivityNativeQueryVerified=true' "$log"
                 obs_usage="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActivityUsageCount=\([0-9]*\)$/\1/p' "$log")"
                 [[ "$obs_usage" =~ ^[1-9][0-9]*$ ]]
                 if [[ "$activity_usage" != none ]]; then [[ "$obs_usage" == "$activity_usage" ]]; fi
