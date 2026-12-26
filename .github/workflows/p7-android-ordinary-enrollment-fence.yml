@@ -53,6 +53,10 @@ on:
       - 'android/app/src/main/java/**/KanataP7NativeActualSummarySession.java'
       - 'android/app/src/main/java/**/KanataP7NativeActualSummaryStage.java'
       - 'scripts/kanata-native-summary-actual-statements.mjs'
+      - 'scripts/kanata-native-memory-actual-statements.mjs'
+      - 'src/application/kanataP7SqliteMemoryPlan.js'
+      - 'src/application/kanataP7NativeMemoryStage*.js'
+      - 'android/app/src/main/java/**/KanataP7NativeActualMemoryStage.java'
       - 'src/application/kanataP7NativeCandidateEvent*.js'
       - 'android/app/src/main/java/**/KanataP7NativeCandidateEvent.java'
       - 'android/app/src/main/java/**/KanataP7NativeCandidateReview.java'
@@ -110,7 +114,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [fresh, fresh-rollback, fresh-initial, fresh-initial-rollback, legacy, directory-create, preset-seed, social-scene, social-scene-stale, summary-actual, summary-actual-stale]
+        suite: [fresh, fresh-rollback, fresh-initial, fresh-initial-rollback, legacy, directory-create, preset-seed, social-scene, social-scene-stale, summary-actual, summary-actual-stale, memory-actual, memory-actual-stale]
     steps:
       - uses: actions/checkout@v4
         with:

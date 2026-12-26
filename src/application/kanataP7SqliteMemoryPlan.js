@@ -124,13 +124,13 @@ async function actualPlan(tx,operation,scope,options,tools){
   }
   const prompt=buildKanataMemoryPrompt({kind:'memory',messages})
   need(new TextEncoder().encode(prompt.map(m=>m.content).join('\n')).length<=MAX_BODY)
-  const signature=sha256Text(JSON.stringify({scope,options,policy,sourceRefs,prompt}))
+  const signature=sha256Text(JSON.stringify({scope:{worldId,conversationId,instanceId},options:{automatic:options.automatic,force:options.force},policy,sourceRefs,prompt}))
   return {scope,options,sourceRefs,idempotencyKey,sourceRevision:Math.max(...sourceRefs.map(ref=>ref.revision)),prompt,signature,existing}
 }
 /** @param {Base & {scope:Scope,options:Options}} input */
 export function previewKanataP7SqliteMemory(input){return pinned(input,(tx,operation)=>actualPlan(tx,operation,input.scope,input.options,input.tools))}
 /** @param {Base & {scope:Scope,options:Options}} input */
-async function begin(input){
+export async function beginKanataP7SqliteMemory(input){
   return pinned(input,async(tx,operation)=>{
     const plan=await actualPlan(tx,operation,input.scope,input.options,input.tools)
     if(!plan)return null
@@ -152,25 +152,25 @@ async function begin(input){
     const task=await domains.autonomy.claim(worldId,taskId,now,now+120000)
     need(task.kind==='memory'&&task.state==='running'&&task.conversationId===conversationId&&task.instanceId===instanceId&&task.sourceCount===plan.sourceRefs.length)
     await proveTaskSources(domains,worldId,taskId,plan.sourceRefs)
-    return {pin:{worldId,conversationId,instanceId,taskId,attempt:task.attempt,leaseUntil:task.leaseUntil},plan}
+    return {pin:{worldId,conversationId,instanceId,taskId,attempt:task.attempt,leaseUntil:task.leaseUntil},signature:plan.signature,options:plan.options,prompt:plan.prompt}
   })
 }
-/** @typedef {NonNullable<Awaited<ReturnType<typeof begin>>>} Prepared */
+/** @typedef {NonNullable<Awaited<ReturnType<typeof beginKanataP7SqliteMemory>>>} Prepared */
 /** @param {Tx} tx @param {Operation} operation @param {Base} base @param {Prepared} prepared */
 async function verify(tx,operation,base,prepared){
-  const {pin,plan}=prepared
-  const current=await actualPlan(tx,operation,plan.scope,plan.options,base.tools)
+  const {pin,options,signature,prompt}=prepared
+  const current=await actualPlan(tx,operation,{worldId:pin.worldId,conversationId:pin.conversationId,instanceId:pin.instanceId},options,base.tools)
   if(!current)throw refused()
-  need(current.signature===plan.signature&&JSON.stringify(current.prompt)===JSON.stringify(plan.prompt)&&base.tools.clock()<pin.leaseUntil)
+  need(current.signature===signature&&JSON.stringify(current.prompt)===JSON.stringify(prompt)&&base.tools.clock()<pin.leaseUntil)
   const domains=createKanataSqliteDomains(operation,base.tools),header=await domains.autonomy.taskHeader(pin.worldId,pin.taskId)
   need(header?.kind==='memory'&&header.state==='running'&&header.attempt===pin.attempt&&header.leaseUntil===pin.leaseUntil
     &&header.conversationId===pin.conversationId&&header.instanceId===pin.instanceId&&current?.existing?.id===pin.taskId
-    &&header.sourceCount===plan.sourceRefs.length)
-  await proveTaskSources(domains,pin.worldId,pin.taskId,plan.sourceRefs)
-  return {domains,header:/** @type {NonNullable<typeof header>} */(header)}
+    &&header.sourceCount===current.sourceRefs.length)
+  await proveTaskSources(domains,pin.worldId,pin.taskId,current.sourceRefs)
+  return {domains,header:/** @type {NonNullable<typeof header>} */(header),plan:current}
 }
 /** @param {Base} base @param {Prepared} prepared @param {Attempt} usage */
-function record(base,prepared,usage){
+export function recordKanataP7SqliteMemoryAttempt(base,prepared,usage){
   const {pin}=prepared
   return pinned(base,async(tx,operation)=>{
     const domains=createKanataSqliteDomains(operation,base.tools)
@@ -181,10 +181,11 @@ function record(base,prepared,usage){
     }else await usageProof(tx,pin,usage.id,'pending','memory')
     await domains.usage.record({...usage,worldId:pin.worldId,conversationId:pin.conversationId,instanceId:pin.instanceId,turnId:pin.taskId,purpose:'memory'})
     await usageProof(tx,pin,usage.id,usage.status,'memory')
+    return {taskId:pin.taskId,attemptId:usage.id,status:usage.status}
   })
 }
 /** @param {Base} base @param {Prepared} prepared @param {string} errorCode */
-function fail(base,prepared,errorCode){
+export function failKanataP7SqliteMemory(base,prepared,errorCode='MEMORY_GENERATION_FAILED'){
   const {pin}=prepared
   return pinned(base,async(tx,operation)=>{
     const domains=createKanataSqliteDomains(operation,base.tools),header=await domains.autonomy.taskHeader(pin.worldId,pin.taskId)
@@ -192,9 +193,10 @@ function fail(base,prepared,errorCode){
       &&header.resultMemoryCount===0&&header.resultEventCount===0)
     if(!header)throw refused()
     need((await tx.query(pendingSql,[pin.worldId,pin.conversationId,pin.taskId,header.notBefore])).length===0)
-    if(header.state==='cancelled'&&header.leaseUntil===0&&header.errorCode==='SOURCE_REVISED')return
+    if(header.state==='cancelled'&&header.leaseUntil===0&&header.errorCode==='SOURCE_REVISED')return {taskId:pin.taskId,status:'cancelled'}
     need(header.state==='running'&&header.leaseUntil===pin.leaseUntil)
     await domains.autonomy.failTask(pin.worldId,pin.taskId,{attempt:pin.attempt,leaseUntil:pin.leaseUntil},errorCode)
+    return {taskId:pin.taskId,status:'failed'}
   })
 }
 /** Independent exact source/result readback, including empty candidate sets.
@@ -222,60 +224,83 @@ export function readKanataP7SqliteMemoryOutcome(input){
     return {status:/** @type {const} */('succeeded'),taskId:input.taskId,memoryCount:results.ids.length}
   })
 }
+/** @param {Base} base @param {Prepared} prepared @param {string} [pendingAttemptId] */
+export function verifyKanataP7SqliteMemoryDispatch(base,prepared,pendingAttemptId){
+  return pinned(base,async(tx,operation)=>{
+    await verify(tx,operation,base,prepared)
+    if(pendingAttemptId!==undefined)await usageProof(tx,prepared.pin,pendingAttemptId,'pending','memory')
+    return {taskId:prepared.pin.taskId,signature:prepared.signature}
+  })
+}
+/** @param {Base} base @param {Prepared} prepared @param {string} attemptId @param {string} response */
+export function finishKanataP7SqliteMemory(base,prepared,attemptId,response){
+  const {pin}=prepared
+  return pinned(base,async(tx,operation)=>{
+    const {header,domains,plan}=await verify(tx,operation,base,prepared)
+    need((await tx.query(pendingSql,[pin.worldId,pin.conversationId,pin.taskId,header.notBefore])).length===0)
+    await usageProof(tx,pin,attemptId,'succeeded','memory')
+    /** @type {import('../features/chat/domain/kanataTypes').Memory[]} */
+    const drafts=[]
+    const unique=new Set()
+    try{
+      for(const item of parseKanataMemoryTaskResponse('memory',pin.conversationId,response)){
+        if(!item||typeof item.key!=='string'||!item.key.trim()||item.key.length>200||typeof item.content!=='string'||!item.content.trim()||item.content.length>4000)
+          throw Object.assign(Error('INVALID_MEMORY_RESPONSE'),{code:'INVALID_MEMORY_RESPONSE'})
+        const key=JSON.stringify([item.key,item.content].map(text=>text.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase()))
+        if(unique.has(key))continue;unique.add(key)
+        drafts.push({id:base.tools.id(),worldId:pin.worldId,ownerType:'character',ownerId:pin.instanceId,
+          layer:'L3',key:item.key,content:item.content,sourceRefs:plan.sourceRefs,status:'candidate',revision:1,visibility:'private',
+          knownBy:[pin.instanceId],conversationId:pin.conversationId,generationKey:plan.idempotencyKey,
+          confidence:['statement','inference','joke'].includes(item.confidence)?item.confidence:'inference'})
+      }
+    }catch(error){
+      const code=error&&typeof error==='object'&&'code' in error?error.code:null
+      if(code!=='INVALID_MEMORY_RESPONSE'&&code!=='MEMORY_RESPONSE_TOO_LARGE')throw error
+      const failed=await domains.autonomy.finish(pin.worldId,pin.taskId,{attempt:pin.attempt,leaseUntil:pin.leaseUntil},{status:'failed',errorCode:code})
+      need(failed.state==='failed'&&failed.resultMemoryCount===0&&failed.resultEventCount===0)
+      return {taskId:pin.taskId,attempt:pin.attempt,state:'failed',errorCode:code}
+    }
+    const saved=await domains.autonomy.finish(pin.worldId,pin.taskId,{attempt:pin.attempt,leaseUntil:pin.leaseUntil},{status:'succeeded',events:[],memories:drafts})
+    need(saved.state==='succeeded'&&saved.leaseUntil===0&&saved.resultEventCount===0&&saved.resultMemoryCount<=drafts.length)
+    return {taskId:pin.taskId,attempt:pin.attempt,state:'succeeded',errorCode:null}
+  })
+}
 /** @param {Base & {scope:Scope,options:Options,signal:AbortSignal,completion:typeof import('./aiClient.js').completeChat}} input */
 export async function executeKanataP7SqliteMemory(input){
   const assertLive=()=>{input.assertOwner();need(!input.signal.aborted)}
   assertLive()
-  const prepared=await begin(input);if(!prepared)return {status:/** @type {const} */('not-needed')}
-  const {pin,plan}=prepared
+  const prepared=await beginKanataP7SqliteMemory(input);if(!prepared)return {status:/** @type {const} */('not-needed')}
+  const {pin}=prepared
   /** @type {string|null} */ let pendingId=null
   /** @type {string|null} */ let succeededId=null
   try{
-    const response=await input.completion({messages:plan.prompt,stream:false,maxTokens:2048,signal:input.signal,
+    const response=await input.completion({messages:prepared.prompt,stream:false,maxTokens:2048,signal:input.signal,
       async beforeTransport(){
         assertLive();if(!pendingId)throw refused();const id=pendingId
-        await pinned(input,async(tx,operation)=>{await verify(tx,operation,input,prepared);await usageProof(tx,pin,id,'pending','memory')})
+        await verifyKanataP7SqliteMemoryDispatch(input,prepared,id)
         assertLive()
       },
       async onAttempt(usage){
         input.assertOwner()
         if(usage.status==='pending'){assertLive();need(!pendingId&&!succeededId&&validId(usage.id))}
         else need(pendingId===usage.id&&(usage.status==='succeeded'||usage.status==='failed'))
-        await record(input,prepared,usage)
+        await recordKanataP7SqliteMemoryAttempt(input,prepared,usage)
         if(usage.status==='pending')pendingId=usage.id
         else{pendingId=null;if(usage.status==='succeeded')succeededId=usage.id}
       }})
     assertLive();need(validId(response.attemptId)&&response.attemptId===succeededId&&!pendingId)
-    const raw=parseKanataMemoryTaskResponse('memory',pin.conversationId,response.content)
-    /** @type {import('../features/chat/domain/kanataTypes').Memory[]} */
-    const drafts=[]
-    const unique=new Set()
-    for(const item of raw){
-      need(item&&typeof item.key==='string'&&item.key.trim()&&item.key.length<=200&&typeof item.content==='string'&&item.content.trim()&&item.content.length<=4000)
-      const key=JSON.stringify([item.key,item.content].map(text=>text.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase()))
-      if(unique.has(key))continue;unique.add(key)
-      drafts.push({id:input.tools.id(),worldId:pin.worldId,ownerType:'character',ownerId:pin.instanceId,
-        layer:'L3',key:item.key,content:item.content,sourceRefs:plan.sourceRefs,status:'candidate',revision:1,visibility:'private',
-        knownBy:[pin.instanceId],conversationId:pin.conversationId,generationKey:plan.idempotencyKey,
-        confidence:['statement','inference','joke'].includes(item.confidence)?item.confidence:'inference'})
-    }
-    const saved=await pinned({...input,assertOwner:assertLive},async(tx,operation)=>{
-      const {header,domains}=await verify(tx,operation,input,prepared)
-      need((await tx.query(pendingSql,[pin.worldId,pin.conversationId,pin.taskId,header.notBefore])).length===0)
-      await usageProof(tx,pin,/** @type {string} */(response.attemptId),'succeeded','memory')
-      return domains.autonomy.finish(pin.worldId,pin.taskId,{attempt:pin.attempt,leaseUntil:pin.leaseUntil},{status:'succeeded',events:[],memories:drafts})
-    })
-    need(saved.state==='succeeded'&&saved.leaseUntil===0&&saved.resultEventCount===0&&saved.resultMemoryCount<=drafts.length)
+    const saved=await finishKanataP7SqliteMemory({...input,assertOwner:assertLive},prepared,/** @type {string} */(response.attemptId),response.content)
+    if(saved.state==='failed')throw Object.assign(Error(saved.errorCode??'MEMORY_GENERATION_FAILED'),{code:saved.errorCode})
     try{
       const proof=await readKanataP7SqliteMemoryOutcome({...input,taskId:pin.taskId})
-      assertLive();need(proof.memoryCount===saved.resultMemoryCount);return proof
+      assertLive();return proof
     }catch{
       assertLive();return {status:/** @type {const} */('unconfirmed'),taskId:pin.taskId}
     }
   }catch(error){
     const raw=error&&typeof error==='object'&&'code' in error?error.code:null
     const code=raw==='INVALID_MEMORY_RESPONSE'||raw==='MEMORY_RESPONSE_TOO_LARGE'?raw:'MEMORY_GENERATION_FAILED'
-    await fail(input,prepared,code).catch(()=>{})
+    await failKanataP7SqliteMemory(input,prepared,code).catch(()=>{})
     throw error
   }
 }

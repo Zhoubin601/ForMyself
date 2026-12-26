@@ -5,7 +5,7 @@ set -euo pipefail
 # within their own dedicated disposable emulator. Default remains all cases.
 suite="${1:-all}"
 [[ "$#" -le 1 ]]
-case "$suite" in all|fresh|fresh-rollback|fresh-initial|fresh-initial-rollback|legacy|directory-create|preset-seed|social-scene|social-scene-stale|summary-actual|summary-actual-stale) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
+case "$suite" in all|fresh|fresh-rollback|fresh-initial|fresh-initial-rollback|legacy|directory-create|preset-seed|social-scene|social-scene-stale|summary-actual|summary-actual-stale|memory-actual|memory-actual-stale) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
 
 results="$PWD/p7-ordinary-fence-results"
 mkdir -p "$results"
@@ -488,7 +488,7 @@ case "$suite" in
     fresh) fresh_scenarios=(normal pre-head-interrupt) ;;
     fresh-rollback|fresh-initial-rollback) fresh_scenarios=(pre-head-rollback) ;;
     fresh-initial|directory-create) fresh_scenarios=(pre-head-interrupt) ;;
-    preset-seed|social-scene|social-scene-stale|summary-actual|summary-actual-stale) fresh_scenarios=(pre-head-preset) ;;
+    preset-seed|social-scene|social-scene-stale|summary-actual|summary-actual-stale|memory-actual|memory-actual-stale) fresh_scenarios=(pre-head-preset) ;;
     all) fresh_scenarios=(normal pre-head-interrupt pre-head-rollback pre-head-preset) ;;
 esac
 for scenario in "${fresh_scenarios[@]}"; do
@@ -588,6 +588,51 @@ for scenario in "${fresh_scenarios[@]}"; do
                     summary_task="$next_summary_task" summary_memory="$next_summary_memory" summary_changed="$next_summary_changed"
                 done
                 if [[ "$summary_stale" == true ]]; then echo "P7_SIGNED_ACTUAL_SUMMARY_SOURCE_REVISED_COLD_VERIFIED"; else echo "P7_SIGNED_ACTUAL_SUMMARY_STAGES_COLD_VERIFIED"; fi
+                exit 0
+            fi
+
+            if [[ "$suite" == memory-actual || "$suite" == memory-actual-stale ]]; then
+                memory_stale=false
+                if [[ "$suite" == memory-actual-stale ]]; then memory_stale=true; fi
+                previous_memory_pid="$preset_cold_pid"
+                memory_db="$seed_db"
+                memory_actor="" memory_conversation="" memory_prior_task="" memory_prior_memory="" memory_task="" memory_memory="" memory_changed=""
+                for memory_cold in false true; do
+                    adb shell am force-stop "$app.test"
+                    adb shell am force-stop "$app"
+                    log="$results/preset-actual-memory-$memory_cold.txt"
+                    memory_args=()
+                    if [[ "$memory_cold" == true ]]; then
+                        memory_args=(-e p7ActualMemoryActor "$memory_actor" -e p7ActualMemoryConversation "$memory_conversation" -e p7ActualMemoryPriorTask "$memory_prior_task" -e p7ActualMemoryPriorMemory "$memory_prior_memory" -e p7ActualMemoryTask "$memory_task" -e p7ActualMemoryMemory "$memory_memory" -e p7ActualMemoryChanged "$memory_changed")
+                    fi
+                    klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryPresetActualMemoryStagesAndCold "$log" -e p7PriorFixturePid "$previous_memory_pid" -e p7PresetSeedWorld "$seed_world" -e p7ActualMemoryDb "$memory_db" -e p7ActualMemoryCold "$memory_cold" -e p7ActualMemoryStale "$memory_stale" "${memory_args[@]}"
+                    next_memory_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActualMemoryPid=\([0-9]*\)$/\1/p' "$log")"
+                    next_memory_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActualMemoryDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                    next_memory_actor="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActualMemoryActor=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_memory_conversation="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActualMemoryConversation=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_memory_prior_task="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActualMemoryPriorTask=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_memory_prior_memory="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActualMemoryPriorMemory=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_memory_task="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActualMemoryTask=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_memory_memory="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActualMemoryMemory=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_memory_changed="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryActualMemoryChanged=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    [[ "$next_memory_pid" =~ ^[0-9]+$ && "$next_memory_pid" != "$previous_memory_pid" && "$next_memory_db" =~ ^[0-9a-f]{64}$ ]]
+                    [[ -n "$next_memory_actor" && -n "$next_memory_conversation" && -n "$next_memory_prior_task" && -n "$next_memory_prior_memory" && -n "$next_memory_task" && -n "$next_memory_memory" && -n "$next_memory_changed" && "$next_memory_prior_task" != "$next_memory_task" ]]
+                    if [[ "$memory_stale" == true ]]; then [[ "$next_memory_memory" == none && "$next_memory_changed" != none ]]; else [[ "$next_memory_memory" != none && "$next_memory_changed" == none ]]; fi
+                    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryActualMemoryCold=$memory_cold" "$log"
+                    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryActualMemoryStale=$memory_stale" "$log"
+                    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryActualMemoryVerified=true" "$log"
+                    if [[ "$memory_cold" == true ]]; then
+                        [[ "$next_memory_db" == "$memory_db" && "$next_memory_actor" == "$memory_actor" && "$next_memory_conversation" == "$memory_conversation" && "$next_memory_prior_task" == "$memory_prior_task" && "$next_memory_prior_memory" == "$memory_prior_memory" && "$next_memory_task" == "$memory_task" && "$next_memory_memory" == "$memory_memory" && "$next_memory_changed" == "$memory_changed" ]]
+                    else
+                        [[ "$next_memory_db" != "$memory_db" ]]
+                    fi
+                    previous_memory_pid="$next_memory_pid"
+                    memory_db="$next_memory_db"
+                    memory_actor="$next_memory_actor" memory_conversation="$next_memory_conversation"
+                    memory_prior_task="$next_memory_prior_task" memory_prior_memory="$next_memory_prior_memory"
+                    memory_task="$next_memory_task" memory_memory="$next_memory_memory" memory_changed="$next_memory_changed"
+                done
+                if [[ "$memory_stale" == true ]]; then echo "P7_SIGNED_ACTUAL_MEMORY_SOURCE_REVISED_COLD_VERIFIED"; else echo "P7_SIGNED_ACTUAL_MEMORY_STAGES_COLD_VERIFIED"; fi
                 exit 0
             fi
 

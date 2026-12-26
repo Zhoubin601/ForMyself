@@ -20,18 +20,18 @@ function need(ok){if(!ok)throw refused()}
 /** @param {unknown} n */
 const safe=n=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0
 const ownerSql='SELECT user_id FROM dataset_metadata WHERE singleton=1'
-/** @param {Attempt} dto */
-function attemptShape(dto){
-  need(dto&&Object.keys(dto).sort().join(',')==='errorCode,estimatedInputTokens,estimatedOutputTokens,finishReason,finishedAt,id,model,officialProvider,startedAt,status,transport,usage')
-  need(validId(dto.id)&&dto.transport==='json'&&/^[a-zA-Z0-9._:/-]{1,100}$/.test(dto.model)
+/** @param {Attempt} dto @param {(ok:unknown)=>void} [assert] */
+export function attemptShape(dto,assert=need){
+  assert(dto&&Object.keys(dto).sort().join(',')==='errorCode,estimatedInputTokens,estimatedOutputTokens,finishReason,finishedAt,id,model,officialProvider,startedAt,status,transport,usage')
+  assert(validId(dto.id)&&dto.transport==='json'&&/^[a-zA-Z0-9._:/-]{1,100}$/.test(dto.model)
     &&typeof dto.officialProvider==='boolean'&&safe(dto.startedAt)&&safe(dto.estimatedInputTokens)&&dto.estimatedInputTokens<=128000
     &&safe(dto.estimatedOutputTokens)&&dto.estimatedOutputTokens<=1024*1024&&typeof dto.finishReason==='string'&&dto.finishReason.length<=128
     &&typeof dto.errorCode==='string'&&dto.errorCode.length<=128)
-  if(dto.status==='pending')need(dto.finishedAt===null&&dto.usage===null&&dto.errorCode===''&&dto.finishReason===''&&dto.estimatedOutputTokens===0)
+  if(dto.status==='pending')assert(dto.finishedAt===null&&dto.usage===null&&dto.errorCode===''&&dto.finishReason===''&&dto.estimatedOutputTokens===0)
   else{
-    need(['succeeded','failed'].includes(dto.status)&&safe(dto.finishedAt)&&Number(dto.finishedAt)>=dto.startedAt
+    assert(['succeeded','failed'].includes(dto.status)&&safe(dto.finishedAt)&&Number(dto.finishedAt)>=dto.startedAt
       &&(dto.status==='failed'?dto.errorCode.length>0:dto.errorCode===''))
-    if(dto.usage!==null)need(Object.keys(dto.usage).sort().join(',')==='cacheHitTokens,completionTokens,promptTokens'
+    if(dto.usage!==null)assert(Object.keys(dto.usage).sort().join(',')==='cacheHitTokens,completionTokens,promptTokens'
       &&safe(dto.usage.promptTokens)&&safe(dto.usage.completionTokens)&&(dto.usage.cacheHitTokens===null||safe(dto.usage.cacheHitTokens)))
   }
 }

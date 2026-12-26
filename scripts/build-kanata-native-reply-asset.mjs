@@ -166,3 +166,13 @@ const summaryActual=await build({
 if(summaryActual.outputFiles.length!==1)throw new Error('Expected one native actual-summary stage asset')
 await writeFile(join(output,'kanata-sqlite-native-summary-actual.js'),summaryActual.outputFiles[0].contents)
 await writeFile(join(output,'kanata-sqlite-native-summary-actual-statements.json'),JSON.stringify(SUMMARY_ACTUAL_STATEMENTS))
+
+// Native-owned actual L3 memory planning stages, separate from summary.
+const {MEMORY_ACTUAL_STATEMENTS}=await import('./kanata-native-memory-actual-statements.mjs')
+const memoryActual=await build({
+  entryPoints:['src/application/kanataP7NativeMemoryStageAsset.js'],
+  bundle:true,platform:'browser',format:'iife',write:false,target:'chrome100',
+})
+if(memoryActual.outputFiles.length!==1)throw new Error('Expected one native actual-memory stage asset')
+await writeFile(join(output,'kanata-sqlite-native-memory-actual.js'),memoryActual.outputFiles[0].contents)
+await writeFile(join(output,'kanata-sqlite-native-memory-actual-statements.json'),JSON.stringify(MEMORY_ACTUAL_STATEMENTS))
