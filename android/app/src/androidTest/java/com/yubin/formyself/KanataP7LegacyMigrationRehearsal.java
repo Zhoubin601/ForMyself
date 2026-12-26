@@ -92,6 +92,19 @@ public final class KanataP7LegacyMigrationRehearsal {
         }
     }
 
+    static void seedInputsOnly(Context host,int count)throws Exception{
+        if(count!=55&&count!=105)throw new IllegalArgumentException("P7_FIXTURE_COUNT");
+        Context test=InstrumentationRegistry.getInstrumentation().getContext();
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(host,test);
+        String fixture;
+        try(var in=test.getAssets().open(count==55?"kanata-p7-legacy-migration-v1.json":"kanata-p7-legacy-migration-v1-105.json")){
+            fixture=new String(in.readAllBytes(),StandardCharsets.UTF_8);
+        }
+        var bridge=new Bridge(host,test,null);
+        try{bridge.seed(new JSONObject(fixture));}
+        finally{if(bridge.password!=null)Arrays.fill(bridge.password,'\0');}
+    }
+
     private static void verifyCanonicalExtensions() throws Exception {
         var row = new JSONObject("{\"id\":\"m\",\"content\":\"hello\",\"lifeSources\":[],\"unknown\":{\"b\":[null,false,1.0],\"a\":\"🚀\"}}");
         String expected = KanataP7MigrationJsonFingerprint.legacyMessageExtensions(row);
@@ -121,7 +134,7 @@ public final class KanataP7LegacyMigrationRehearsal {
         Bridge(Context host, Context test, ExecutorService worker) {
             this.host = host; this.test = test; this.worker = worker;
         }
-        void setup(JSONObject fixture, int count) throws Exception {
+        void seed(JSONObject fixture)throws Exception{
             assertEquals("kanata-p7-legacy-migration-v1", fixture.getString("format"));
             var root = KanataDurableTxControl.defaultControlRoot(host);
             var dir = host.getFilesDir().toPath().resolve("formyself");
@@ -149,6 +162,12 @@ public final class KanataP7LegacyMigrationRehearsal {
                     .putString("my_password_vault_categories_encrypted", fixture.getString("rotationVaultCategories")).commit());
             assertTrue(KanataP7PersistedAuthProbe.verifyValue(
                     KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll()), password));
+        }
+        void setup(JSONObject fixture,int count)throws Exception{
+            seed(fixture);
+            var root=KanataDurableTxControl.defaultControlRoot(host);
+            var prefs=host.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,Context.MODE_PRIVATE);
+            String verifier=KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
             KanataSqlitePlugin.closeAdmission();
             long sqliteEpoch = KanataSqlitePlugin.getAdmissionBarrierEpoch();
             KanataDurableWriterCoordinator.closeAdmission();

@@ -900,3 +900,10 @@ Host-only `scripts/verify-kanata-native-provider-loopback.sh` 使用官方 Maven
 - 封存 HEAD / writer-prepared marker 与 active rehearsal marker 是不同阶段。显式原生启用按钮只在 native probe 证实封存或准备阶段时显示，空参数 Capacitor 调用不会传入密码、路径、世代或写权限；原生密码窗口重新借用并清理凭据。
 - 重新认证、双写者 drain、锁与精确当前 HEAD 验证后，signed-only worker 写入独立 HMAC writer-preparation 记录并调用既有 ACTIVATE_EMPTY 原生逻辑；真实 SQLCipher 空库检查和 active marker 仍受 native foreground fence 限制。不导入合成角色/消息、不自动 adopt、不自动初始化默认预设。普通写入 veto 仍保留，只能经已验证签名验收宿主单独解锁。
 - 错密码或撤权保留原库/当前 durable 阶段；失去回执只读 probe，禁止自动重新提交。新验收接续双确认封存的独立进程：错密码无 prep/active marker，正确密码启用，再独立冷读确认 dataset、world/conversation/message 均为空、DB/HEAD 一致、实际 native UI 可解锁与显示明确预设选项。仍需真实 signed Android 运行，非生产开放或 P7 签核。
+
+### P7 签名 App 旧库迁移原生界面候选（两次独立认证）
+
+- 旧库入口不使用 renderer 传入的文件路径、旧主密码、世代、SQL 或发布参数。原生只读 advisory 区分来源存在/候选存在/发布后仍 veto；旧库 candidate 存在不是认证成功。仅 signed ordinary API34 disposable 路由，旧资料来源使用当前实际 canonical 私有加密文件和固定 archive 目录，当前实现沿用 2 MiB 单源、10 archive、200 消息的隔离验收边界，不能据此宣称十万条生产迁移。
+- 第一次原生密码认证后，原生 owner 在独立 worker 关闭并排空两个 writer、控制锁、精确旧 Auth verifier、旧库恢复 inventory 和每份真实源 pin，运行 App 自有 detached M5 importer。封存后原 source 和 candidate 保持原样，未生成普通 HEAD、installation 或 generations，不授予普通写入。失焦/撤权后中断；未确认的 candidate 保留，不自动覆盖。
+- 第二次明确原生认证切换时，以同一 worker、旧 Auth、重新 KDF、源 bytes 和 candidate HMAC/SQLCipher 读回重新认证，再复用既有 signed-only migration publication；真实源、旧 archive、vault slots 和 candidate receipt 保留，永久普通 writer veto 不清除。切换后仍需另行认证 migrated-active marker。
+- 新签名 UI lane 对实际合成 105 条旧库按独立 PID 分三步：错密码不产生 candidate/HEAD，正确封存；错密码不发布，正确切换；第三个进程 native Auth 和完整源/target/receipt/DB/HEAD 核验，保留原库。原 fault 注入和 app-owned driver 独立 cold lanes 保留。主机组件和 SDK 编译不是 Android 实际执行。

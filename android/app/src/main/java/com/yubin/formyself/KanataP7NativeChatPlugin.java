@@ -28,6 +28,7 @@ public final class KanataP7NativeChatPlugin extends Plugin {
     private KanataP7OrdinaryNativeReadHost host;
     private KanataP7OrdinaryNativeReadHost retiringHost;
     private KanataP7OrdinaryEnrollmentHost enrollment,retiringEnrollment;
+    private KanataP7OrdinaryLegacyMigrationHost legacyMigration,retiringLegacyMigration;
     private PluginCall pending;
     private KanataP7OrdinaryRestoreRecoveryHost recovery;
     private KanataP7OrdinaryRotationCeremonyHost rotation,retiringRotation;
@@ -82,7 +83,7 @@ public final class KanataP7NativeChatPlugin extends Plugin {
     }
 
     private boolean current(MainActivity main) {
-        if (destroyed || cardAdmission!=null || retiringEnrollment!=null&&!retiringEnrollment.drained() || main == null || main != activity() || !rehearsalBuild(main)
+        if (destroyed || cardAdmission!=null || retiringEnrollment!=null&&!retiringEnrollment.drained() || retiringLegacyMigration!=null&&!retiringLegacyMigration.drained() || main == null || main != activity() || !rehearsalBuild(main)
                 || main.isDestroyed() || main.isFinishing()
                 || !main.getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED)) return false;
         String url = getBridge().getWebView().getUrl();
@@ -129,7 +130,7 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                                 case "P7_ORDINARY_ACTIVE_REHEARSAL_VETO" ->
                                     KanataDurableTxControl.isActiveOrdinaryConversationRehearsal(main, assets) ? "REHEARSAL_FRESH_READY" : "BLOCKED";
                                 case "P7_ORDINARY_LEGACY_MIGRATION_VETO" ->
-                                    KanataDurableTxControl.isActiveMigratedConversationRehearsal(main, assets) ? "REHEARSAL_READY" : "BLOCKED";
+                                    KanataDurableTxControl.isActiveMigratedConversationRehearsal(main, assets) ? "REHEARSAL_READY" : "REHEARSAL_LEGACY_PUBLISHED";
                                 case "P7_ORDINARY_FIRSTGEN_ROTATION_STAGED_VETO" -> "REHEARSAL_ROTATION_STAGED";
                                 case "P7_ORDINARY_FIRSTGEN_ROTATION_PREPARED_VETO" -> "REHEARSAL_ROTATION_PREPARED";
                                 case "P7_ORDINARY_FIRSTGEN_ROTATION_DECIDED_VETO" -> "REHEARSAL_ROTATION_DECIDED";
@@ -139,6 +140,10 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                             };
                         }else if(state.headRecord==null&&KanataP7OrdinaryEnrollmentHost.advisoryFresh(main,assets)){
                             status="REHEARSAL_FRESH_ENROLLMENT_AVAILABLE";
+                        }else if(state.headRecord==null&&KanataP7OrdinaryLegacyMigrationHost.available(main,assets,false)){
+                            status="REHEARSAL_LEGACY_MIGRATION_AVAILABLE";
+                        }else if(state.headRecord==null&&KanataP7OrdinaryLegacyMigrationHost.available(main,assets,true)){
+                            status="REHEARSAL_LEGACY_CANDIDATE_PRESENT";
                         }
                     } catch (Exception | LinkageError refused) { status = "BLOCKED"; }
                     final String positive = status;
@@ -167,6 +172,28 @@ public final class KanataP7NativeChatPlugin extends Plugin {
                 bound.result().whenComplete((state,error)->main.runOnUiThread(()->{
                     if(pending!=call||epoch!=started||enrollment!=bound)return;
                     pending=null;enrollment=null;retiringEnrollment=bound;
+                    if(error!=null||state==null||!current(main)){call.reject(DENIED);return;}
+                    call.resolve(new JSObject().put("state",state));
+                }));
+            }catch(Exception|LinkageError denied){rejectPending(call,started);}
+        });
+    }
+
+    @PluginMethod public void stageLegacyMigration(PluginCall call){legacyMigrationOperation(call,false);}
+    @PluginMethod public void publishLegacyMigration(PluginCall call){legacyMigrationOperation(call,true);}
+    private void legacyMigrationOperation(PluginCall call,boolean publish){
+        MainActivity main=activity();
+        if(main==null||call.getData().length()!=0){call.reject(DENIED);return;}
+        main.runOnUiThread(()->{
+            if(!current(main)||pending!=null||host!=null||enrollment!=null||legacyMigration!=null||recovery!=null||rotation!=null||vault!=null
+                    ||retiringHost!=null||retiringRotation!=null||retiringVault!=null){call.reject(DENIED);return;}
+            final long started=++epoch;pending=call;
+            try{
+                var bound=KanataP7OrdinaryLegacyMigrationHost.start(main,signedTestAssets(main),publish);
+                legacyMigration=bound;
+                bound.result().whenComplete((state,error)->main.runOnUiThread(()->{
+                    if(pending!=call||epoch!=started||legacyMigration!=bound)return;
+                    pending=null;legacyMigration=null;retiringLegacyMigration=bound;
                     if(error!=null||state==null||!current(main)){call.reject(DENIED);return;}
                     call.resolve(new JSObject().put("state",state));
                 }));
@@ -362,6 +389,8 @@ public final class KanataP7NativeChatPlugin extends Plugin {
     private void revokeNow() {
         ++epoch;
         var awaiting = pending; pending = null;
+        var migrating=legacyMigration;legacyMigration=null;
+        if(migrating!=null){retiringLegacyMigration=migrating;migrating.close();}
         var enrolling=enrollment;enrollment=null;
         if(enrolling!=null){retiringEnrollment=enrolling;enrolling.close();}
         var restore = recovery; recovery = null;

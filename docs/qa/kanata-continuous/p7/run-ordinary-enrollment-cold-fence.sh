@@ -2581,4 +2581,33 @@ app_driver_cold="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryNativeLegacyDynami
 [[ "$app_driver_cold" =~ ^[1-9][0-9]*$ && "$app_driver_cold" != "$app_driver_pid" ]]
 echo "P7_SIGNED_APP_LEGACY_DRIVER_COLD_VERIFIED"
 
+# Native existing-store UI: real old source and secure prompt, separate
+# stage, publication and cold readback processes. Original data retained.
+adb shell am force-stop "$app.test"
+adb shell am force-stop "$app"
+adb shell pm clear "$app" | tr -d '\r' | grep -Fxq Success
+legacy_ui_prior="$app_driver_cold";legacy_ui_source=none;legacy_ui_receipt=none;legacy_ui_head=none;legacy_ui_db=none
+for legacy_ui_phase in stage publish cold;do
+    adb shell am force-stop "$app.test"
+    adb shell am force-stop "$app"
+    log="$results/legacy-app-ui-$legacy_ui_phase.txt"
+    klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryAppLegacyMigrationUiStagePublishCold "$log" -e p7PriorFixturePid "$legacy_ui_prior" -e p7LegacyUiPhase "$legacy_ui_phase" -e p7LegacyUiSource "$legacy_ui_source" -e p7LegacyUiReceipt "$legacy_ui_receipt" -e p7LegacyUiHead "$legacy_ui_head" -e p7LegacyUiDb "$legacy_ui_db"
+    next_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAppLegacyUiPid=\([0-9]*\)$/\1/p' "$log")"
+    next_source="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAppLegacyUiSource=\([0-9a-f]*\)$/\1/p' "$log")"
+    next_receipt="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAppLegacyUiReceipt=\([0-9a-f]*\)$/\1/p' "$log")"
+    next_head="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAppLegacyUiHead=\([a-z0-9]*\)$/\1/p' "$log")"
+    next_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryAppLegacyUiDb=\([a-z0-9]*\)$/\1/p' "$log")"
+    [[ "$next_pid" =~ ^[1-9][0-9]*$ && "$next_pid" != "$legacy_ui_prior" && "$next_source" =~ ^[0-9a-f]{64}$ && "$next_receipt" =~ ^[0-9a-f]{64}$ ]]
+    grep -Fxq "INSTRUMENTATION_STATUS: ordinaryAppLegacyUiPhase=$legacy_ui_phase" "$log"
+    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryAppLegacyUiSourcePreserved=true' "$log"
+    if [[ "$legacy_ui_phase" == stage ]];then [[ "$next_head" == none && "$next_db" == none ]]
+    else
+        [[ "$next_source" == "$legacy_ui_source" && "$next_receipt" == "$legacy_ui_receipt" && "$next_head" =~ ^[0-9a-f]{64}$ && "$next_db" =~ ^[0-9a-f]{64}$ ]]
+        if [[ "$legacy_ui_phase" == cold ]];then [[ "$next_head" == "$legacy_ui_head" && "$next_db" == "$legacy_ui_db" ]];fi
+    fi
+    legacy_ui_prior="$next_pid";legacy_ui_source="$next_source";legacy_ui_receipt="$next_receipt";legacy_ui_head="$next_head";legacy_ui_db="$next_db"
+done
+echo "P7_SIGNED_NATIVE_LEGACY_UI_STAGE_PUBLISH_COLD_VERIFIED"
+
+
 echo "P7_CI_LEGACY_SUITE_COMPLETE"

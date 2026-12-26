@@ -6379,6 +6379,113 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         proof.putString("ordinaryAppActivationVeto","true");instr.sendStatus(0,proof);
     }
 
+    private static String legacyUiSourceDigest(android.content.Context context)throws Exception{
+        var folder=new java.io.File(context.getFilesDir(),"formyself");
+        var material=new StringBuilder(KanataDurableTxControl.sha256FileHex(new java.io.File(folder,"kanata-v1.enc")));
+        var pages=new java.io.File(folder,"kanata-pages-v1").listFiles();
+        assertNotNull(pages);java.util.Arrays.sort(pages,java.util.Comparator.comparing(java.io.File::getName));
+        for(var entry:pages){assertTrue(entry.getName().matches("[a-f0-9]{64}\\.enc"));material.append(':').append(entry.getName()).append(':').append(KanataDurableTxControl.sha256FileHex(entry));}
+        var prefs=context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,android.content.Context.MODE_PRIVATE);
+        for(String key:new String[]{"my_master_password_verifier_v1","my_password_vault_encrypted","my_password_vault_categories_encrypted"}){
+            String value=prefs.getString(key,null);assertNotNull(value);material.append(':').append(value.length()).append(':').append(value);
+        }
+        var digest=java.security.MessageDigest.getInstance("SHA-256").digest(material.toString().getBytes(StandardCharsets.UTF_8));
+        StringBuilder output=new StringBuilder(64);for(byte value:digest)output.append(String.format(java.util.Locale.ROOT,"%02x",value&255));
+        return output.toString();
+    }
+
+    private static void waitLegacyUiStage(ActivityScenario<MainActivity> ui,boolean publish)throws Exception{
+        long deadline=android.os.SystemClock.elapsedRealtime()+420_000;
+        String target=publish?"document.body.innerText.includes('旧库迁移已发布验收 HEAD')":"Boolean("+control("p7-native-legacy-publish")+"&&!"+control("p7-native-legacy-publish")+".disabled)";
+        while(android.os.SystemClock.elapsedRealtime()<deadline){
+            if("true".equals(eval(ui,"Boolean("+target+")")))return;
+            Thread.sleep(250);
+        }
+        throw new AssertionError("P7_NATIVE_LEGACY_UI_WATCHDOG_NO_CONFIRMED_RESULT");
+    }
+
+    @Test public void ordinaryAppLegacyMigrationUiStagePublishCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        var context=instr.getTargetContext();var test=instr.getContext();KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,test);
+        final String phase=args.getString("p7LegacyUiPhase"),password="字🙂-test-only";
+        assertTrue(java.util.Set.of("stage","publish","cold").contains(phase));
+        var root=KanataDurableTxControl.defaultControlRoot(context);
+        var candidate=KanataP7LegacyMigrationCandidate.root(context);
+        var receipt=new java.io.File(candidate,"candidate-receipt.json");
+        var marker=new java.io.File(context.getNoBackupFilesDir(),KanataP7SettingsStorageRoute.ORDINARY_ENROLLMENT_INTENT);
+        if("stage".equals(phase))KanataP7LegacyMigrationRehearsal.seedInputsOnly(context,105);
+        else assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        String sourceHash=legacyUiSourceDigest(context),receiptHash=null,head="none",dbHash="none";
+        if(!"stage".equals(phase)){
+            assertEquals(args.getString("p7LegacyUiSource"),sourceHash);
+            receiptHash=KanataDurableTxControl.sha256FileHex(receipt);assertEquals(args.getString("p7LegacyUiReceipt"),receiptHash);
+        }
+        if("stage".equals(phase)){
+            assertTrue(KanataP7OrdinaryLegacyMigrationHost.available(context,test,false));
+            try(var ui=ActivityScenario.launch(MainActivity.class)){
+                clickControl(ui,"p7-native-legacy-stage");enterDialog("wrong-synthetic-legacy-password");
+                waitDom(ui,control("p7-native-legacy-stage")+"&&!"+control("p7-native-legacy-stage")+".disabled");
+                assertFalse(candidate.exists());assertFalse(marker.exists());assertEquals(sourceHash,legacyUiSourceDigest(context));
+                clickControl(ui,"p7-native-legacy-stage");enterDialog(password);waitLegacyUiStage(ui,false);
+            }
+            assertTrue(receipt.isFile());receiptHash=KanataDurableTxControl.sha256FileHex(receipt);
+            assertFalse(new java.io.File(root,"head.json").exists());assertFalse(new java.io.File(root,"installation.json").exists());
+            assertFalse(new java.io.File(root,"generations").exists());assertFalse(marker.exists());
+        }else if("publish".equals(phase)){
+            assertTrue(KanataP7OrdinaryLegacyMigrationHost.available(context,test,true));
+            try(var ui=ActivityScenario.launch(MainActivity.class)){
+                clickControl(ui,"p7-native-legacy-publish");enterDialog("wrong-synthetic-legacy-password");
+                waitDom(ui,control("p7-native-legacy-publish")+"&&!"+control("p7-native-legacy-publish")+".disabled");
+                assertFalse(marker.exists());assertFalse(new java.io.File(root,"head.json").exists());
+                assertEquals(receiptHash,KanataDurableTxControl.sha256FileHex(receipt));
+                clickControl(ui,"p7-native-legacy-publish");enterDialog(password);waitLegacyUiStage(ui,true);
+            }
+        }else{
+            var before=KanataDurableTxControl.probe(context,root,null,null);
+            assertEquals("P7_ORDINARY_LEGACY_MIGRATION_VETO",before.reasonCode);
+            assertEquals(args.getString("p7LegacyUiHead"),before.headRecord.recordDigest);
+            var prefs=context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,android.content.Context.MODE_PRIVATE);
+            String verifier=KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
+            char[] nativePassword=password.toCharArray(),wrong="wrong-synthetic-legacy-password".toCharArray();
+            String salt=KanataP7LegacyMigrationCandidate.readSaltForKdf(context,test);
+            byte[] kek=KanataP7NativeCredentialKdf.derive(nativePassword,salt);
+            try{
+                KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+                KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+                KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+                try(var lock=KanataDurableTxControl.acquireExistingControlLock(root)){
+                    Runnable guard=()->{
+                        assertTrue(KanataSqlitePlugin.isSqliteAdmissionClosedAndDrainedAt(se));
+                        assertTrue(KanataDurableWriterCoordinator.isClosedAndDrainedAt(we));
+                        assertEquals(verifier,KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll()));
+                        try{var stat=android.system.Os.lstat(lock.lockFile.getPath());assertEquals(lock.dev,stat.st_dev);assertEquals(lock.ino,stat.st_ino);}
+                        catch(Exception denied){throw new AssertionError("P7_LEGACY_UI_LOCK_REFUSED");}
+                    };
+                    var snapshot=KanataP7LegacyMigrationSnapshot.open(new KanataP7LegacyMigrationSource(context,guard,2*1024*1024),nativePassword,10,200);
+                    assertEquals(105,snapshot.activeCount()+snapshot.archivedCount());
+                    var claim=KanataP7LegacyMigrationCandidate.reopenAfterPublication(context,test,lock,snapshot,
+                            KanataP7LegacyMigrationCandidate.authDigest(verifier),salt,kek,guard);
+                    assertThrows(Exception.class,()->KanataDurableTxControl.verifyPublishedOrdinaryLegacyMigrationRehearsal(context,test,lock,se,we,claim,verifier,wrong,kek,guard));
+                    KanataDurableTxControl.verifyPublishedOrdinaryLegacyMigrationRehearsal(context,test,lock,se,we,claim,verifier,nativePassword,kek,guard);
+                }
+            }finally{java.util.Arrays.fill(nativePassword,'\0');java.util.Arrays.fill(wrong,'\0');java.util.Arrays.fill(kek,(byte)0);}
+        }
+        if(!"stage".equals(phase)){
+            var state=KanataDurableTxControl.probe(context,root,null,null);
+            assertTrue(state.blocked);assertEquals("P7_ORDINARY_LEGACY_MIGRATION_VETO",state.reasonCode);
+            assertTrue(marker.isFile());head=state.headRecord.recordDigest;
+            dbHash=KanataDurableTxControl.sha256FileHex(KanataDurableTxControl.generationDbFile(root,state.headRecord.activeGenerationId));
+            if("cold".equals(phase)){assertEquals(args.getString("p7LegacyUiHead"),head);assertEquals(args.getString("p7LegacyUiDb"),dbHash);}
+            assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        }
+        assertEquals(sourceHash,legacyUiSourceDigest(context));assertEquals(receiptHash,KanataDurableTxControl.sha256FileHex(receipt));
+        var proof=new android.os.Bundle();proof.putString("ordinaryAppLegacyUiPid",String.valueOf(Process.myPid()));
+        proof.putString("ordinaryAppLegacyUiPhase",phase);proof.putString("ordinaryAppLegacyUiSource",sourceHash);
+        proof.putString("ordinaryAppLegacyUiReceipt",receiptHash);proof.putString("ordinaryAppLegacyUiHead",head);proof.putString("ordinaryAppLegacyUiDb",dbHash);
+        proof.putString("ordinaryAppLegacyUiSourcePreserved","true");instr.sendStatus(0,proof);
+    }
+
     private static String signedProviderUiFrame(javax.crypto.SecretKey key,byte[] value)throws Exception{
         var cipher=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,key);

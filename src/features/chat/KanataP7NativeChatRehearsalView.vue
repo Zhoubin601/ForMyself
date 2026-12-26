@@ -35,6 +35,7 @@ const ready = ref(false)
 // On the fresh-generation route only directory, read and source save are admitted.
 const freshLimited = ref(false)
 const freshEnrollmentAvailable=ref(false),freshEnrollmentSealed=ref(false)
+const legacyMigrationAvailable=ref(false),legacyCandidatePresent=ref(false),legacyPublished=ref(false)
 const freshRestoredLimited = ref(false)
 const recoveryState = ref('')
 const rotationState = ref('')
@@ -412,6 +413,7 @@ function clearData() {
   ready.value = false
   freshLimited.value = false
   freshEnrollmentAvailable.value=false;freshEnrollmentSealed.value=false
+  legacyMigrationAvailable.value=false;legacyCandidatePresent.value=false;legacyPublished.value=false
   freshRestoredLimited.value = false
   portableImportReady.value = false
   recoveryState.value = ''
@@ -462,6 +464,9 @@ async function probe() {
     const state = reply && Object.keys(reply).length === 1 ? reply.state : 'BLOCKED'
     freshEnrollmentAvailable.value=state==='REHEARSAL_FRESH_ENROLLMENT_AVAILABLE'
     freshEnrollmentSealed.value=['REHEARSAL_FRESH_SEALED','REHEARSAL_FRESH_WRITER_PREPARED'].includes(state)
+    legacyMigrationAvailable.value=state==='REHEARSAL_LEGACY_MIGRATION_AVAILABLE'
+    legacyCandidatePresent.value=state==='REHEARSAL_LEGACY_CANDIDATE_PRESENT'
+    legacyPublished.value=state==='REHEARSAL_LEGACY_PUBLISHED'
     freshLimited.value = state === 'REHEARSAL_FRESH_READY'
     vaultReady.value = ['REHEARSAL_FRESH_READY', 'REHEARSAL_FRESH_ROTATED_READY', 'REHEARSAL_REPEAT_RESTORED_READY'].includes(state)
     freshRestoredLimited.value = ['REHEARSAL_FRESH_RESTORED_READY', 'REHEARSAL_FRESH_ROTATED_READY', 'REHEARSAL_REPEAT_RESTORED_READY'].includes(state)
@@ -470,6 +475,9 @@ async function probe() {
     rotationReady.value = ['REHEARSAL_FRESH_READY', 'REHEARSAL_FRESH_RESTORED_READY'].includes(state)
     rotationState.value = ['REHEARSAL_ROTATION_STAGED', 'REHEARSAL_ROTATION_PREPARED', 'REHEARSAL_ROTATION_DECIDED'].includes(state) ? state : ''
     status.value = freshEnrollmentAvailable.value ? '全新本地库：请在 Android 原生窗口创建并确认主密码。'
+      : legacyMigrationAvailable.value ? '检测到旧加密库，请原生认证并封存迁移候选；原库不会删除。'
+      : legacyCandidatePresent.value ? '存在未决旧库迁移候选，需独立原生认证完整核验后才能切换。'
+      : legacyPublished.value ? '旧库迁移已发布验收 HEAD，普通写入仍关闭，原库保留。'
       : state==='REHEARSAL_FRESH_WRITER_PREPARED' ? '空库 writer 已准备，需重新原生认证完成验收启用。'
       : freshEnrollmentSealed.value ? '首次建库已安全封存，普通写入仍关闭，待独立冷启动认证核验。'
       : state === 'REHEARSAL_REPEAT_RESTORED_READY' ? '再次恢复后的原生会话：请使用当前有效密码解锁。'
@@ -529,6 +537,21 @@ async function activateFresh(){
       status.value='空库尚未启用，已保留当前状态；请重新原生认证核对。'
   }
 }
+
+async function runLegacyMigration(publish=false){
+  if(!(publish?legacyCandidatePresent.value:legacyMigrationAvailable.value)||!foreground.value||disposed||busy.value||portableBusy.value)return
+  const ticket=++epoch,current=()=>!disposed&&foreground.value&&ticket===epoch
+  busy.value=true;legacyMigrationAvailable.value=false;legacyCandidatePresent.value=false
+  try{
+    await revocation
+    if(!current())return
+    if(publish)await bridge.publishLegacyMigration({})
+    else await bridge.stageLegacyMigration({})
+  }catch{/* The native stage may be ambiguous; only read-only probe. */}
+  finally{if(current())busy.value=false}
+  if(current())await probe()
+}
+
 
 
 
@@ -2119,6 +2142,8 @@ onBeforeUnmount(() => {
     <template v-if="!unlocked">
       <button v-if="recoveryState" data-test="p7-native-restore-recover" :disabled="busy || portableBusy || !foreground" @click="resolveRestore">恢复处理</button>
       <button v-else-if="rotationState" data-test="p7-native-rotation" :disabled="busy || portableBusy || !foreground" @click="rotatePassword">继续原生改密</button>
+      <button v-else-if="legacyMigrationAvailable" data-test="p7-native-legacy-stage" :disabled="busy || portableBusy || !foreground" @click="runLegacyMigration(false)">原生认证封存迁移候选（验收）</button>
+      <button v-else-if="legacyCandidatePresent" data-test="p7-native-legacy-publish" :disabled="busy || portableBusy || !foreground" @click="runLegacyMigration(true)">重新认证并确认迁移切换（验收）</button>
       <button v-else-if="freshEnrollmentAvailable" data-test="p7-native-fresh-enroll" :disabled="busy || portableBusy || !foreground" @click="enrollFresh">创建本地 SQLite 库（验收）</button>
       <button v-else-if="freshEnrollmentSealed" data-test="p7-native-fresh-activate" :disabled="busy || portableBusy || !foreground" @click="activateFresh">原生认证启用空库（验收）</button>
       <button v-else-if="!ready" data-test="p7-native-chat-probe" :disabled="busy || portableBusy || !foreground" @click="retryProbe">重试检查</button>
