@@ -1047,8 +1047,21 @@ for scenario in "${fresh_scenarios[@]}"; do
                 klass=com.yubin.formyself.KanataP7OrdinaryProviderCredentialTest run_case signedExistingProviderCredentialScope "$log" -e p7PriorFixturePid "$previous_candidate_pid" -e p7PresetSeedWorld "$seed_world" -e p7ProviderCredentialBeforeDb "$candidate_db"
                 provider_credential_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryProviderCredentialPid=\([0-9]*\)$/\1/p' "$log")"
                 [[ "$provider_credential_pid" =~ ^[1-9][0-9]*$ && "$provider_credential_pid" != "$previous_candidate_pid" ]]
-                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryProviderCredentialDb=$candidate_db" "$log"
+                provider_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryProviderCredentialDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                provider_conversation="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryProviderConversation=\([a-zA-Z0-9._:-]*\)$/\1/p' "$log")"
+                provider_source="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryProviderSource=\([a-zA-Z0-9._:-]*\)$/\1/p' "$log")"
+                provider_reply="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryProviderReply=\([a-zA-Z0-9._:-]*\)$/\1/p' "$log")"
+                provider_attempt="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryProviderAttempt=\([a-zA-Z0-9._:-]*\)$/\1/p' "$log")"
+                [[ "$provider_db" =~ ^[0-9a-f]{64}$ && "$provider_db" != "$candidate_db" && -n "$provider_conversation" && -n "$provider_source" && -n "$provider_reply" && "$provider_attempt" =~ ^attempt-[0-9a-f-]{36}$ ]]
                 grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryProviderCredentialVerified=true' "$log"
+                adb shell am force-stop "$app.test"
+                adb shell am force-stop "$app"
+                log="$results/preset-provider-exchange-cold.txt"
+                klass=com.yubin.formyself.KanataP7OrdinaryProviderCredentialTest run_case signedNativeProviderExchangeCold "$log" -e p7PriorFixturePid "$provider_credential_pid" -e p7PresetSeedWorld "$seed_world" -e p7ProviderCredentialBeforeDb "$provider_db" -e p7ProviderConversation "$provider_conversation" -e p7ProviderSource "$provider_source" -e p7ProviderReply "$provider_reply" -e p7ProviderAttempt "$provider_attempt"
+                provider_cold_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinaryProviderCredentialPid=\([0-9]*\)$/\1/p' "$log")"
+                [[ "$provider_cold_pid" =~ ^[1-9][0-9]*$ && "$provider_cold_pid" != "$provider_credential_pid" ]]
+                grep -Fxq "INSTRUMENTATION_STATUS: ordinaryProviderCredentialDb=$provider_db" "$log"
+                grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryNativeProviderColdVerified=true' "$log"
                 exit 0
             fi
             continue

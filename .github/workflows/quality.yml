@@ -46,6 +46,9 @@ jobs:
       - run: npm ci
       - name: Native P7 directory transaction host regression
         run: node docs/qa/kanata-continuous/p7/host-native-directory/host-directory-sqlite.mjs
+      - name: P7 native HTTPS isolation and cancellation on loopback only
+        if: github.ref == 'refs/heads/Kanata'
+        run: bash scripts/verify-kanata-native-provider-loopback.sh
       - run: npm run build
       - run: node node_modules/playwright-core/cli.js install android
       - run: npx cap sync android

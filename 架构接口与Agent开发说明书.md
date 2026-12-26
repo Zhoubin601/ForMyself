@@ -863,3 +863,13 @@ runActualOrganizer 只接受 kind 与明确经过认证的 scope ID，世界/会
 新的签名普通候选 `KanataP7NativeProviderCredentialSource` 仅从既有固定配置、固定 NativeBiometric 加密用户名/密码帧与已经存在的 AndroidKeyStore alias 读取，严格当前随机 IV 的 GCM tag 和用户名、现有单调配置 revision、显式 ref 配对。拒绝固定 IV legacy fallback、缺 key、错误 tag、混合配置、跨 scope/change、未绑定和撤权；不会创建/修复/删除旧秘钥，也不暴露给 renderer。Native borrow 一次有界 key byte[]，只传给当前仍有效的原生 transport callback，回执或异常立即擦除。当前候选只能 signed ordinary isolated rehearsal，正式 native transport/可信 worker composition 尚未开放。既有未迁移旧格式只拒绝 native route，不自动重加密或销毁旧数据。
 
 新增单个 preset-seed signed lane 末端实机环境专项：同一实际 SQLCipher worker 独立认证、只读核对 dataset/world、只在原 slot 确认空时生成隔离合成 test key/frame，实际 AndroidKeyStore 正常读回、配置 ABA、同明文重新加密 credentialRef 变化、混合配对拒绝及撤权，清除仅测试临时材料并核对 DB/HEAD 不变。未实际运行 Android，不发外部 provider 或读取真实用户 key。主机 JDK 仅使用人工合成 AES key/frame 和实际擦除断言。
+
+#### P7 原生 HTTPS 实体传输及当前会话组装候选
+
+`KanataP7NativeProviderExchange` 接收同一个 native scope 的单次 permit、实际 pending、当前绑定、现有配对安全槽的一次性 native borrower、取消对象及分块 sink；原生 worker 保留全部请求材料，界面不传任意 HTTP body/header、URL、Key 或凭据别名。只有现有 native proof 复核后才消费；实际调用前再校验真实 SQLite durable pending/保留 prompt 与 Auth/凭据配对。Key 在响应头/内容交给 sink 前擦除，payload bytes 在实体调用开完响应头后擦除，错误响应 body 不向调用方释放；最多 2 MiB（溢出整块拒绝）、每块最多 8192，锁/撤权/取消即关闭并不重做，时间上限沿现有 completion。终止/持久提交仍须真实 native receipt 和独立 scope/内容检查，禁止将不完整内容当回复。
+
+`KanataP7NativeOkHttpTransport` 新增固定 OkHttp 4.12.0 依赖用于隔离 Android/Capacitor 全局 WebView CookieHandler；NO_COOKIES，无 cache、proxy/authenticator、重定向及自动网络重试，实体请求 one-shot body 与一次 network interceptor。默认平台 TLS 验证不降低，无真实 provider 请求或生产入口注册。现有 JavaScript 完成协议仍负责真实终态/用量解释，后续生产 bridge 必须安全流式回送原生分块及传输错误，不得回退到 web fetch 或重复请求。
+
+Host-only `scripts/verify-kanata-native-provider-loopback.sh` 使用官方 Maven 固定 SHA256 校验的客户端依赖、临时本地 TLS 证书，仅访问 127.0.0.1，验证 Cookie/Referer 不携带、正常 SSE、302 拒绝、503 Retry-After 不自动重发、响应上限、取消。正常与拒绝均核对实际服务器请求次数，初始超限样本的测试断言已纠正为 TLS 分片最后一块整体拒绝而非假定正好交付 2 MiB，实际 2 MiB 上限不变。仓库 Java JUnit 测试保留纯 mock transport 与真实 native 许可/擦除/取消断言。Quality Kanata Android 套件增加该独立 host-only 回归。
+
+签名 ordinary provider credential lane 在只读安全槽核验后再添加真实合成私聊：当前原生 SQLite worker 真实发送/准备、持久 pending、实际 prompt/许可复核、绑定旧安全槽、调用 native WorkerExchange（实际 transport port 注入离线合成模型）、真实 terminal usage 和 SQLite 回复提交；另一个独立 PID 精确同库/HEAD、原始消息及回复和用量读回，恢复仅测试临时 provider prefs/alias。该 lane 未声明外部模型或正式发行接通；实际 Android 执行和生产 native Auth/bridge 仍需证据。此云端可安装官方 SDK 并真实编译验证，KVM 不可用，Android 模拟器/ARM 真机证据独立。

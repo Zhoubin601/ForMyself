@@ -117,6 +117,12 @@ final class KanataP7NativeProviderCredentialSource {
         }catch(Exception failure){throw refused();}
     }
 
+    /** Fast metadata recheck after the exact same verified credential was pinned.
+     * No decryption, generation, or renderer-facing result. */
+    boolean current(KanataP7NativeProviderRequestPlan.Binding expected){
+        try{return expected!=null&&expected.equals(observe().binding());}catch(Exception denied){return false;}
+    }
+
     /** Native transport's one-use accessor. No JavaScript credential result. */
     <T>T withKey(KanataP7NativeProviderRequestPlan.Binding expected,KanataP7NativeProviderCredentialFrame.NativeKeyUse<T> task)throws Exception{
         final Snapshot snapshot;
