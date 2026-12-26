@@ -29,3 +29,6 @@
 
 ### 签名旧库来源传输（12-26）
 [来源分块传输、精确 digest 与实际构建证据](android-migration-source-framing-20261226.md)。确认合法来源 JSON 的嵌套转义可能超过原传输上界；现保留 signed 来源限额，采用有界 64 KiB 块与一次性 native ticket，14/14 主机、155/155 原生和签名/unsigned 构建通过。真实签名运行及生产规模仍待，不提前签核。
+
+### 签名迁移 SQL 跨页读回（12-26）
+[真实主机 SQLite 溢出反例及查询分组修复](android-migration-query-framing-20261226.md)：两个分别低于 2 MiB 的加密源页在旧 50 行读回中聚合超过 2 MiB。新固定 catalog 分组保留小查询快通道、64 KiB 帧和绑定的事务；16/16 主机（含完整 52 条导入）、155/155 原生构建回归。实际 Android 大结果的独立运行仍待。

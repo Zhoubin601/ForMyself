@@ -101,12 +101,17 @@ public final class KanataP7AppLegacyMigrationDriver {
         private final CompletableFuture<String> outcome=new CompletableFuture<>();
         private byte[] sourceBytes;
         private String sourceTicket;
-        private int sourceCursor;
+        private int sourceCursor,sourceQueryCount;
+        private JSONArray queryRows;
+        private String queryTicket;
+        private int queryOffset;
         private static final int CHUNK=64*1024;
+        private static final int QUERY_GROUP_TARGET=1024*1024;
+        private static final int QUERY_GROUP_MAX=4*1024*1024;
         Bridge(Context host,ExecutorService worker,KanataP7LegacyMigrationSnapshot source,KanataP7LegacyMigrationStage stage,char[] password,Runnable fence,Runnable revoke){
             this.host=host;this.worker=worker;this.source=source;this.stage=stage;this.password=password.clone();this.fence=fence;this.revoke=revoke;
         }
-        void wipe(){Arrays.fill(password,'\0');clearSource();}
+        synchronized void wipe(){Arrays.fill(password,'\0');clearSource();clearQuery();}
         @JavascriptInterface public String invoke(String input){
             if(input==null||input.length()>MAX||!active.get()||outcome.isDone())return refusal();
             try{return worker.submit(()->dispatch(new JSONObject(input))).get(30,TimeUnit.SECONDS);}
@@ -135,10 +140,16 @@ public final class KanataP7AppLegacyMigrationDriver {
         }
         private synchronized void clearSource(){
             if(sourceBytes!=null)Arrays.fill(sourceBytes,(byte)0);
-            sourceBytes=null;sourceTicket=null;sourceCursor=0;
+            sourceBytes=null;sourceTicket=null;sourceCursor=0;sourceQueryCount=0;
+        }
+        private synchronized void clearQuery(){
+            queryRows=null;queryTicket=null;queryOffset=0;
         }
         private synchronized JSONObject openSource(byte[] bytes,JSONObject metadata)throws Exception{
-            need(sourceBytes==null&&sourceTicket==null&&bytes!=null&&bytes.length>0&&bytes.length<=MAX);
+            return openFrame(bytes,metadata,MAX);
+        }
+        private synchronized JSONObject openFrame(byte[] bytes,JSONObject metadata,int bound)throws Exception{
+            need(sourceBytes==null&&sourceTicket==null&&bytes!=null&&bytes.length>0&&bytes.length<=bound);
             current();String ticket=java.util.UUID.randomUUID().toString();
             var response=metadata.put("ticket",ticket).put("bytes",bytes.length).put("sha256",digest(bytes));
             current();sourceBytes=bytes;sourceTicket=ticket;sourceCursor=0;return response;
@@ -148,12 +159,68 @@ public final class KanataP7AppLegacyMigrationDriver {
         }
         private static int exactInt(JSONObject request,String name)throws Exception{
             Object value=request.get(name);need(value instanceof Integer||value instanceof Long);
-            long n=((Number)value).longValue();need(n>=0&&n<=MAX);return (int)n;
+            long n=((Number)value).longValue();need(n>=0&&n<=QUERY_GROUP_MAX);return (int)n;
+        }
+        private synchronized void requireQueryTicket(JSONObject request)throws Exception{
+            need(queryRows!=null&&queryTicket!=null&&queryTicket.equals(request.get("ticket")));
+        }
+        private synchronized String queryResult(JSONArray rows)throws Exception{
+            need(sourceBytes==null&&queryRows==null&&rows.length()<=1025);
+            // Estimate UTF-8 bytes conservatively before creating the old
+            // whole response; small fixed-catalog queries keep the fast path.
+            long estimated=32;
+            for(int i=0;i<rows.length()&&estimated<=MAX;i++){
+                byte[] encoded=rows.getJSONObject(i).toString().getBytes(StandardCharsets.UTF_8);
+                try{estimated+=encoded.length+1L;}finally{Arrays.fill(encoded,(byte)0);}
+            }
+            current();
+            if(estimated<=MAX)return ok(rows);
+            need(rows.length()>0);
+            queryTicket=java.util.UUID.randomUUID().toString();queryRows=rows;queryOffset=0;
+            return ok(new JSONObject().put("framed",true).put("ticket",queryTicket).put("count",rows.length()));
+        }
+        private synchronized String nextQueryFrame(JSONObject request)throws Exception{
+            exact(request,"op","ticket","offset");requireQueryTicket(request);
+            int offset=exactInt(request,"offset");
+            need(sourceBytes==null&&offset==queryOffset&&offset<queryRows.length());
+            var selected=new java.util.ArrayList<byte[]>();
+            int total=2; // Brackets plus row separators.
+            byte[] bytes=null;boolean transferred=false;
+            try{
+                while(offset+selected.size()<queryRows.length()){
+                    byte[] row=queryRows.getJSONObject(offset+selected.size()).toString().getBytes(StandardCharsets.UTF_8);
+                    boolean kept=false;
+                    try{
+                        // Separately bounded source files retain their original
+                        // limits. A single normalized SQL row can expand when
+                        // its extension JSON is escaped for readback.
+                        long projected=total+(selected.isEmpty()?0:1L)+row.length;
+                        need(!selected.isEmpty()||projected<=QUERY_GROUP_MAX);
+                        if(!selected.isEmpty()&&projected>QUERY_GROUP_TARGET)break;
+                        total=(int)projected;selected.add(row);kept=true;
+                    }finally{if(!kept)Arrays.fill(row,(byte)0);}
+                }
+                need(!selected.isEmpty()&&total<=QUERY_GROUP_MAX);
+                bytes=new byte[total];int at=0;bytes[at++]='[';
+                for(int i=0;i<selected.size();i++){
+                    if(i>0)bytes[at++]=',';
+                    byte[] row=selected.get(i);System.arraycopy(row,0,bytes,at,row.length);at+=row.length;
+                }
+                bytes[at++]=']';need(at==total);
+                int count=selected.size();
+                var metadata=new JSONObject().put("queryTicket",queryTicket).put("offset",offset).put("count",count);
+                var receipt=openFrame(bytes,metadata,QUERY_GROUP_MAX);
+                sourceQueryCount=count;transferred=true;return ok(receipt);
+            }finally{
+                for(byte[] row:selected)Arrays.fill(row,(byte)0);
+                if(!transferred&&bytes!=null)Arrays.fill(bytes,(byte)0);
+            }
         }
         private String dispatch(JSONObject request)throws Exception{
             current();
             Object raw=request.get("op");need(raw instanceof String);
             if(sourceBytes!=null)need(Set.of("source-chunk","source-finish","source-cancel","current","fail").contains(raw));
+            else if(queryRows!=null)need(Set.of("query-next","query-finish","query-cancel","current","fail").contains(raw));
             switch((String)raw){
                 case "current":exact(request,"op");return ok(JSONObject.NULL);
                 case "header-open":{
@@ -186,10 +253,22 @@ public final class KanataP7AppLegacyMigrationDriver {
                     }
                 }
                 case "source-finish":{
-                    synchronized(this){exact(request,"op","ticket");requireTicket(request);need(sourceCursor==sourceBytes.length);clearSource();return ok(JSONObject.NULL);}
+                    synchronized(this){
+                        exact(request,"op","ticket");requireTicket(request);need(sourceCursor==sourceBytes.length);
+                        int completed=sourceQueryCount;
+                        if(completed>0){need(queryRows!=null&&queryOffset+completed<=queryRows.length());for(int i=0;i<completed;i++)queryRows.put(queryOffset+i,JSONObject.NULL);queryOffset+=completed;}
+                        clearSource();return ok(JSONObject.NULL);
+                    }
                 }
                 case "source-cancel":{
                     synchronized(this){exact(request,"op","ticket");requireTicket(request);clearSource();return ok(JSONObject.NULL);}
+                }
+                case "query-next":return nextQueryFrame(request);
+                case "query-finish":{
+                    synchronized(this){exact(request,"op","ticket");requireQueryTicket(request);need(sourceBytes==null&&queryOffset==queryRows.length());clearQuery();return ok(JSONObject.NULL);}
+                }
+                case "query-cancel":{
+                    synchronized(this){exact(request,"op","ticket");requireQueryTicket(request);need(sourceBytes==null);clearQuery();return ok(JSONObject.NULL);}
                 }
                 case "verify-source":exact(request,"op");source.verifyAll();current();return ok(new JSONObject().put("primaryFingerprint",source.primaryFingerprint()).put("archiveCount",source.archiveKeys().size()));
                 case "begin":exact(request,"op");stage.begin();return ok(JSONObject.NULL);
@@ -197,7 +276,7 @@ public final class KanataP7AppLegacyMigrationDriver {
                 case "rollback":exact(request,"op");stage.rollback();return ok(JSONObject.NULL);
                 case "query":case "execute":{
                     exact(request,"op","id","args");String id=hash(request,"id");Object args=request.get("args");need(args instanceof JSONArray);
-                    return ok("query".equals(raw)?stage.query(id,(JSONArray)args):stage.execute(id,(JSONArray)args));
+                    return "query".equals(raw)?queryResult(stage.query(id,(JSONArray)args)):ok(stage.execute(id,(JSONArray)args));
                 }
                 case "finish":{
                     exact(request,"op","sourceFingerprint","counts","verifiedTableCount");

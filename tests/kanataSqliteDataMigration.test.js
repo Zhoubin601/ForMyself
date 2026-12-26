@@ -410,14 +410,37 @@ test('app-owned detached migration code uses only fixed catalog IDs and seals ex
   const {runKanataAppLegacyMigrationDriver}=await import('../src/features/chat/storage/sqlite/kanataAppLegacyMigrationDriver.js')
   const {buildP7MigrationCatalog}=await import('../scripts/build-kanata-p7-migration-catalog.mjs')
   const catalog=buildP7MigrationCatalog()
-  for(const mode of ['success','source-revised','batch-refused']){
+  for(const mode of ['success','large-query','source-revised','batch-refused']){
     const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON')
     try{
-      const fixture=syntheticSource()
+      let fixture=syntheticSource()
+      let pages=[{descriptor:fixture.descriptor,rows:fixture.archiveMessages}]
+      if(mode==='large-query'){
+        const {encryptPassphraseAes}=await import('../src/shared/crypto/passphraseAes.js')
+        const data=kanataSqliteFixture(),worldId=data.worlds[0].id,conversationId=data.conversations[0].id
+        data.version=2
+        pages=[]
+        for(let p=0;p<2;p++){
+          const rows=Array.from({length:25},(_,i)=>({
+            ...data.messages[0],id:'large-archive-'+p+'-'+i,createdAt:100+p*25+i,revision:1,
+            content:'x'.repeat(44000),turnId:'large-turn-'+p+'-'+i,batchId:'large-batch-'+p+'-'+i,
+          }))
+          const plaintext=JSON.stringify({type:'kanata-message-page',version:1,worldId,conversationId,messages:rows})
+          const wire=encryptPassphraseAes(plaintext,'synthetic-only-password')
+          assert.ok(Buffer.byteLength(wire)<2*1024*1024)
+          const descriptor={version:1,key:sha256Text(wire),bytes:wire.length,worldId,conversationId,index:createArchiveIndex(rows),
+            messages:rows.map(({id,revision,createdAt})=>({id,revision,createdAt}))}
+          validateArchivePage(JSON.parse(plaintext),descriptor)
+          pages.push({descriptor,rows})
+        }
+        data.messageArchives=pages.map(p=>p.descriptor)
+        const validated=validateKanataData(data)
+        fixture={data:validated,before:JSON.stringify(validated)}
+      }
       const primaryFingerprint=sha256Text('app-native-source-'+mode)
       const original=fixture.before
-      let verified=0,inserted=0,finished=0,failed=0,active=false,frame=null
-      const ticket='00000000-0000-4000-8000-000000000001'
+      let verified=0,inserted=0,finished=0,failed=0,active=false,frame=null,queryRows=null,queryOffset=0,framedReads=0
+      const ticket='00000000-0000-4000-8000-000000000001',queryTicket='00000000-0000-4000-8000-000000000002'
       const open=(json,meta)=>{assert.equal(frame,null);const bytes=Buffer.from(json);frame={bytes,offset:0};return {...meta,ticket,bytes:bytes.length,sha256:sha256Text(json)}}
       const operations=[]
       const invoke=input=>{
@@ -426,19 +449,30 @@ test('app-owned detached migration code uses only fixed catalog IDs and seals ex
         const ok=value=>JSON.stringify({ok:true,value})
         switch(op){
           case 'current':return ok(null)
-          case 'header-open':return ok(open(JSON.stringify(fixture.data),{primaryFingerprint,dataset:fixture.data.userId,version:fixture.data.version,archiveCount:1}))
-          case 'archive-open':
-            assert.equal(message.key,fixture.descriptor.key)
-            return ok(open(JSON.stringify({type:'kanata-message-page',version:1,worldId:fixture.descriptor.worldId,conversationId:fixture.descriptor.conversationId,messages:fixture.archiveMessages}),{primaryFingerprint,key:message.key}))
+          case 'header-open':return ok(open(JSON.stringify(fixture.data),{primaryFingerprint,dataset:fixture.data.userId,version:fixture.data.version,archiveCount:pages.length}))
+          case 'archive-open':{
+            const page=pages.find(p=>p.descriptor.key===message.key);assert.ok(page)
+            return ok(open(JSON.stringify({type:'kanata-message-page',version:1,worldId:page.descriptor.worldId,conversationId:page.descriptor.conversationId,messages:page.rows}),{primaryFingerprint,key:message.key}))
+          }
           case 'source-chunk':{
             assert.equal(message.ticket,ticket);assert.equal(message.offset,frame.offset);assert.ok(message.length>0&&message.length<=65536)
             const result={ticket,offset:frame.offset,data:frame.bytes.subarray(frame.offset,frame.offset+message.length).toString('base64')}
             frame.offset+=message.length;return ok(result)
           }
           case 'source-finish':
-            assert.equal(message.ticket,ticket);assert.equal(frame.offset,frame.bytes.length);frame=null;return ok(null)
+            assert.equal(message.ticket,ticket);assert.equal(frame.offset,frame.bytes.length);queryOffset+=frame.queryCount??0;frame=null;return ok(null)
           case 'source-cancel':assert.equal(message.ticket,ticket);frame=null;return ok(null)
-          case 'verify-source':return ok({primaryFingerprint:mode==='source-revised'&&++verified>=3?sha256Text('revised'):primaryFingerprint,archiveCount:1})
+          case 'query-next':{
+            assert.equal(message.ticket,queryTicket);assert.equal(message.offset,queryOffset)
+            const rows=queryRows.slice(queryOffset,queryOffset+10)
+            const receipt=open(JSON.stringify(rows),{queryTicket,offset:queryOffset,count:rows.length})
+            frame.queryCount=rows.length;return ok(receipt)
+          }
+          case 'query-finish':
+            assert.equal(message.ticket,queryTicket);assert.equal(queryOffset,queryRows.length)
+            queryRows=null;queryOffset=0;return ok(null)
+          case 'query-cancel':queryRows=null;queryOffset=0;frame=null;return ok(null)
+          case 'verify-source':return ok({primaryFingerprint:mode==='source-revised'&&++verified>=3?sha256Text('revised'):primaryFingerprint,archiveCount:pages.length})
           case 'begin':assert.equal(active,false);db.exec('BEGIN IMMEDIATE');active=true;return ok(null)
           case 'commit':assert.equal(active,true);db.exec('COMMIT');active=false;return ok(null)
           case 'rollback':if(active){db.exec('ROLLBACK');active=false}return ok(null)
@@ -447,7 +481,13 @@ test('app-owned detached migration code uses only fixed catalog IDs and seals ex
             assert.equal(active,true)
             const entry=catalog.entries[message.id]
             assert.ok(entry);assert.equal(entry.arity,message.args.length)
-            if(op==='query'){assert.equal(entry.mode,'query');return ok(db.prepare(entry.sql).all(...message.args))}
+            if(op==='query'){
+              assert.equal(entry.mode,'query');const rows=db.prepare(entry.sql).all(...message.args)
+              const encoded=ok(rows)
+              if(Buffer.byteLength(encoded)<=2*1024*1024)return encoded
+              assert.equal(mode,'large-query');assert.equal(queryRows,null);assert.equal(queryOffset,0)
+              queryRows=rows;framedReads++;return ok({framed:true,ticket:queryTicket,count:rows.length})
+            }
             if(entry.mode==='ddl'){db.exec(entry.sql);return ok({affectedRows:0})}
             assert.equal(entry.mode,'write')
             if(mode==='batch-refused'&&entry.sql.startsWith('INSERT INTO messages(')&&++inserted===2)return JSON.stringify({ok:false,code:'P7_SYNTHETIC_BATCH_REFUSED'})
@@ -456,7 +496,7 @@ test('app-owned detached migration code uses only fixed catalog IDs and seals ex
           case 'finish':
             finished++
             assert.deepEqual(Object.keys(message).sort(),['counts','op','sourceFingerprint','verifiedTableCount'])
-            assert.equal(message.counts.messages,5);assert.equal(message.counts.archived_message_marks,3)
+            assert.equal(message.counts.messages,mode==='large-query'?52:5);assert.equal(message.counts.archived_message_marks,mode==='large-query'?50:3)
             assert.equal(message.verifiedTableCount,KANATA_MIGRATION_TABLES.length);assert.equal(active,false)
             return ok(null)
           case 'fail':failed++;assert.match(message.code,/^[A-Z0-9_]+$/);return ok(null)
@@ -464,14 +504,15 @@ test('app-owned detached migration code uses only fixed catalog IDs and seals ex
         }
       }
       const run=runKanataAppLegacyMigrationDriver(invoke)
-      if(mode==='success'){
+      if(mode==='success'||mode==='large-query'){
         assert.equal((await run).status,'complete');assert.equal(finished,1);assert.equal(failed,0)
-        assert.equal(count(db,'messages'),5);assert.equal(count(db,'archived_message_marks'),3)
+        assert.equal(count(db,'messages'),mode==='large-query'?52:5);assert.equal(count(db,'archived_message_marks'),mode==='large-query'?50:3)
+        if(mode==='large-query')assert.ok(framedReads>0)
       }else{
         await assert.rejects(run);assert.equal(finished,0);assert.equal(failed,1);assert.equal(active,false)
         if(mode==='batch-refused'){assert.equal(count(db,'messages'),0);assert.ok(operations.includes('rollback'))}
       }
-      assert.equal(frame,null);assert.equal(JSON.stringify(fixture.data),original)
+      assert.equal(frame,null);assert.equal(queryRows,null);assert.equal(JSON.stringify(fixture.data),original)
       assert.ok(!operations.some(op=>['arm-test-interruption','write-count','publish','password','path'].includes(op)))
     }finally{db.close()}
   }
