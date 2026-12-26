@@ -3,12 +3,8 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { build } from 'esbuild'
 import { verifyP7MigrationCatalog } from './verify-kanata-p7-migration-catalog.mjs'
-import { fixedMigrationStatements } from './kanata-p7-legacy-migration-catalog.mjs'
-import { KANATA_MIGRATION_TABLES } from '../src/features/chat/storage/sqlite/kanataDataMigrationRows.js'
+import { buildP7MigrationCatalog } from './build-kanata-p7-migration-catalog.mjs'
 import { m5Catalog } from '../docs/qa/kanata-sqlite-m5/catalog.mjs'
-import { KANATA_SCHEMA_SQL as schema } from '../src/features/chat/storage/sqlite/kanataSchemaMigrator.js'
-import { KANATA_SCHEMA_MIGRATIONS } from '../src/features/chat/storage/sqlite/kanataSchema.js'
-import { nativeQuery } from '../docs/qa/kanata-sqlite-m5/fixture.mjs'
 import { validateKanataData } from '../src/features/chat/domain/kanataValidation.js'
 import { kanataSqliteFixture } from '../tests/helpers/kanataSqliteFixture.js'
 import { encryptedFixture } from '../docs/qa/kanata-sqlite-m5/fixture.mjs'
@@ -109,32 +105,15 @@ try {
 await writeFixture(55)
 await writeFixture(105, '-105')
 
-// Fixed migration command IDs are packaged only in the signed ordinary test APK.
-// Derive the catalog from the existing M5 importer and schema, not from page SQL.
+// The signed fixture separately checks the same canonical application catalog.
 const m5 = await m5Catalog()
-const fixed = fixedMigrationStatements(KANATA_MIGRATION_TABLES)
-const entries = {}
-const add = (mode, statements) => {
-  for (const sql of statements) {
-    const id = hash(sql)
-    const tokens = sql.match(/'(?:''|[^'])*'|"(?:""|[^"])*"|\?/g) ?? []
-    const entry = { mode, sql, arity: tokens.filter(token => token === '?').length }
-    if (entries[id] && JSON.stringify(entries[id]) !== JSON.stringify(entry)) throw Error('P7_MIGRATION_CATALOG_CONFLICT')
-    entries[id] = entry
-  }
-}
-add('query', [...fixed.queries, ...[
-  schema.version, schema.foreignKeys, schema.applicationId, schema.objects, schema.journal, schema.times, schema.foreignKeyCheck,
-].map(nativeQuery)])
-add('write', [...fixed.writes, schema.insertJournal, schema.insertTime])
-// The exercised M5 importer is a cross-check only, never an authority for IDs.
+const catalog = buildP7MigrationCatalog()
 for (const [mode, statements] of [['query', m5.queries], ['write', m5.writes]]) {
   for (const sql of statements) {
-    if (entries[hash(sql)]?.mode !== mode) throw Error('P7_MIGRATION_CATALOG_UNDECLARED_STATEMENT: ' + sql)
+    if (catalog.entries[hash(sql)]?.mode !== mode) throw Error('P7_MIGRATION_CATALOG_UNDECLARED_STATEMENT: ' + sql)
   }
 }
-add('ddl', [schema.setApplicationId, ...KANATA_SCHEMA_MIGRATIONS.flatMap(m => [...m.statements, schema.setVersion(m.version)])])
-await writeFile(join(output, 'kanata-p7-legacy-migration-catalog.json'), JSON.stringify({ format: 'p7-legacy-migration-catalog-v1', entries, expectedCounts: Object.fromEntries(KANATA_MIGRATION_TABLES.map(table => [table, 0])) }) + '\n')
+await writeFile(join(output,'kanata-p7-legacy-migration-catalog.json'),JSON.stringify(catalog)+'\n')
 const bundle = await build({ entryPoints: ['docs/qa/kanata-continuous/p7/ordinary-legacy-migration-device.mjs'],
   bundle: true, platform: 'browser', format: 'iife', write: false, target: 'chrome100' })
 await writeFile(join(output, 'kanata-p7-legacy-migration-device.js'), bundle.outputFiles[0].contents)

@@ -18,8 +18,8 @@ fi
 bash ./gradlew --no-daemon --max-workers=2 -PkanataOrdinaryEnrollmentRehearsal=true :app:assembleDebug :app:assembleDebugAndroidTest
 cd ..
 
-# Both immutable APKs must contain the same canonical schema-only plan.
-# Retain its digest with the independent cold-stage evidence; do not install a mixed build.
+# Both immutable APKs must contain matching canonical schema, default-preset and migration catalog plans.
+# Retain the three digests with the independent cold-stage evidence; do not install a mixed build.
 python3 scripts/verify-kanata-p7-bootstrap-apks.py \
     android/app/build/outputs/apk/debug/app-debug.apk \
     android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk | tee "$results/bootstrap-apk-plan.txt"

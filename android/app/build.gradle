@@ -75,6 +75,7 @@ if (kanataOrdinaryEnrollmentRehearsal.get()) {
     tasks.register('generateKanataP7LegacyMigrationFixture', Exec) {
         workingDir kanataRepository
         inputs.file new File(kanataRepository, 'scripts/build-kanata-p7-legacy-migration-fixture.mjs')
+        inputs.file new File(kanataRepository, 'scripts/build-kanata-p7-migration-catalog.mjs')
         inputs.file new File(kanataRepository, 'scripts/kanata-p7-legacy-migration-catalog.mjs')
         inputs.file new File(kanataRepository, 'scripts/verify-kanata-p7-migration-catalog.mjs')
         inputs.file new File(kanataRepository, 'docs/qa/kanata-continuous/p7/ordinary-native-reply-context-device.mjs')
@@ -113,6 +114,29 @@ def generateKanataP7Bootstrap = tasks.register('generateKanataP7Bootstrap', Exec
     inputs.dir new File(kanataRepository, 'src/features/chat/storage/sqlite')
     outputs.dir kanataP7BootstrapAssets
     commandLine 'node', 'scripts/build-kanata-p7-bootstrap.mjs', kanataP7BootstrapAssets.get().asFile.absolutePath
+}
+// Same canonical product preset as the existing initializer; no fixture chats,
+// real user identity, test credentials, or release authority.
+def kanataP7PresetAssets = layout.buildDirectory.dir('generated/kanataP7Preset/assets')
+def generateKanataP7Preset = tasks.register('generateKanataP7Preset', Exec) {
+    workingDir kanataRepository
+    inputs.file new File(kanataRepository, 'scripts/build-kanata-p7-preset-fixture.mjs')
+    inputs.file new File(kanataRepository, 'scripts/kanata-p7-legacy-migration-catalog.mjs')
+    inputs.dir new File(kanataRepository, 'src/features/chat')
+    inputs.dir new File(kanataRepository, 'src/shared/crypto')
+    outputs.dir kanataP7PresetAssets
+    commandLine 'node', 'scripts/build-kanata-p7-preset-fixture.mjs', kanataP7PresetAssets.get().asFile.absolutePath
+}
+// Canonical migration command catalog is application-owned; fixture records
+// and the signed migration driver stay exclusively in the rehearsal variant.
+def kanataP7MigrationCatalogAssets = layout.buildDirectory.dir('generated/kanataP7MigrationCatalog/assets')
+def generateKanataP7MigrationCatalog = tasks.register('generateKanataP7MigrationCatalog', Exec) {
+    workingDir kanataRepository
+    inputs.file new File(kanataRepository, 'scripts/build-kanata-p7-migration-catalog.mjs')
+    inputs.file new File(kanataRepository, 'scripts/kanata-p7-legacy-migration-catalog.mjs')
+    inputs.dir new File(kanataRepository, 'src/features/chat/storage/sqlite')
+    outputs.dir kanataP7MigrationCatalogAssets
+    commandLine 'node', 'scripts/build-kanata-p7-migration-catalog.mjs', kanataP7MigrationCatalogAssets.get().asFile.absolutePath
 }
 // The detached reply computation is owned by the application package. It is
 // staged but not a release authorization or native plugin registration.
@@ -203,6 +227,8 @@ android {
         main.assets.srcDir kanataCatalog
         main.assets.srcDir kanataNativeReplyAssets
         main.assets.srcDir kanataP7BootstrapAssets
+        main.assets.srcDir kanataP7PresetAssets
+        main.assets.srcDir kanataP7MigrationCatalogAssets
         androidTest.assets.srcDirs += ["../../tests/fixtures"]
         if (kanataOrdinaryEnrollmentRehearsal.get()) {
             debug.manifest.srcFile new File(kanataRepository, 'docs/qa/kanata-continuous/p7/ordinaryDebug/AndroidManifest.xml')
@@ -271,7 +297,7 @@ androidComponents {
     }
 }
 
-tasks.named('preBuild').configure { dependsOn(generateKanataSqliteCatalog, generateKanataNativeReply, generateKanataP7Bootstrap) }
+tasks.named('preBuild').configure { dependsOn(generateKanataSqliteCatalog, generateKanataNativeReply, generateKanataP7Bootstrap, generateKanataP7Preset, generateKanataP7MigrationCatalog) }
 if (kanataP7Synthetic.get()) tasks.named('preBuild').configure {
     dependsOn(tasks.named('packageKanataP7PortableCatalog'))
 }

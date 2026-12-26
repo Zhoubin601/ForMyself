@@ -114,3 +114,23 @@ test('preset mutation is admitted only by the first-generation signed native hos
     assert.doesNotMatch(whitelist, /command\.kind\(\)!=KanataP7NativeChatCommand\.Kind\.INITIALIZE_DEFAULT_PRESET/)
   }
 })
+
+test('app and signed companion generate byte-identical bounded canonical preset material with dynamic owner slots',async()=>{
+  const {mkdtemp,readFile,rm}=await import('node:fs/promises')
+  const {tmpdir}=await import('node:os')
+  const {join}=await import('node:path')
+  const {execFile}=await import('node:child_process')
+  const {promisify}=await import('node:util')
+  const root=await mkdtemp(join(tmpdir(),'p7-app-preset-'))
+  try{
+    const dirs=[join(root,'app'),join(root,'companion')]
+    for(const dir of dirs)await promisify(execFile)(process.execPath,['scripts/build-kanata-p7-preset-fixture.mjs',dir])
+    const [own,companion]=await Promise.all(dirs.map(dir=>readFile(join(dir,'kanata-p7-default-preset-v1.json'))))
+    assert.ok(own.length>0&&own.length<=256*1024)
+    assert.deepEqual(own,companion)
+    assert.deepEqual(JSON.parse(own.toString()),plan)
+    assert.equal(own.toString().includes('preset-template-owner'),false)
+    assert.equal(own.toString().includes(owner),false)
+    assert.deepEqual(materializePresetRows(JSON.parse(own.toString()),owner,time,zone),actualPresetRows(owner,time,zone))
+  }finally{await rm(root,{recursive:true,force:true})}
+})

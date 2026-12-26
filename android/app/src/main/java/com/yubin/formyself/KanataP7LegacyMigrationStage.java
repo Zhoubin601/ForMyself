@@ -54,10 +54,7 @@ final class KanataP7LegacyMigrationStage implements AutoCloseable {
         require(source != null && fence != null);
         fence.run();
         source.verifyAll();
-        JSONObject catalog;
-        try (var in = signedTestAssets.getAssets().open("kanata-p7-legacy-migration-catalog.json")) {
-            catalog = new JSONObject(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
-        }
+        JSONObject catalog = KanataP7LegacyMigrationCatalogAsset.ordinary(host,signedTestAssets);
         require("p7-legacy-migration-catalog-v1".equals(catalog.getString("format")));
         require(freshHeader != null && kek != null && kek.length == 32 && lock != null && authDigest != null);
         JSONObject canonical;

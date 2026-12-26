@@ -78,14 +78,17 @@ final class KanataP7DefaultPresetRehearsal {
     private static JSONObject asset(Context context,Context testAssets) throws Exception {
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,testAssets);
         need(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL);
-        try (var input=testAssets.getAssets().open(ASSET)) {
-            byte[] data=input.readNBytes(MAX_ASSET+1);
-            need(data.length>0 && data.length<=MAX_ASSET);
-            var value=new JSONObject(new String(data,StandardCharsets.UTF_8));
-            need(exact(value,"format","worldId","rows") && "kanata-p7-default-preset-v1".equals(value.getString("format"))
-                    && fixedId("world",INITIAL_KEY).equals(value.getString("worldId")));
-            return value;
-        }
+        byte[] own, companion;
+        try (var input=context.getAssets().open(ASSET)) { own=input.readNBytes(MAX_ASSET+1); }
+        try (var input=testAssets.getAssets().open(ASSET)) { companion=input.readNBytes(MAX_ASSET+1); }
+        need(own.length>0 && own.length<=MAX_ASSET && companion.length>0 && companion.length<=MAX_ASSET);
+        // Both APKs must be from the same canonical preset build; the signed
+        // companion remains the rehearsal identity and independent byte proof.
+        KanataP7BootstrapAssetBinding.requireSame(own,companion);
+        var value=new JSONObject(new String(own,StandardCharsets.UTF_8));
+        need(exact(value,"format","worldId","rows") && "kanata-p7-default-preset-v1".equals(value.getString("format"))
+                && fixedId("world",INITIAL_KEY).equals(value.getString("worldId")));
+        return value;
     }
     private static String owner(SQLiteDatabase db) throws Exception {
         try (var cursor=db.rawQuery("SELECT singleton,user_id,data_version,extensions_json FROM dataset_metadata",new Object[0])) {

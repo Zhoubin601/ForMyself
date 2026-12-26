@@ -846,3 +846,11 @@ runActualOrganizer 只接受 kind 与明确经过认证的 scope ID，世界/会
 `KanataP7NativeProviderRequestPlan` 在原生端从实际保留的有界 role/content prompt、当前已认领的 durable pending attempt 及 native dispatch proof 构建固定模型请求，不接受 renderer request body、自由 headers、真实凭据或 transport。按 native scope ID（域分隔、长度编码 SHA256 的 world/conversation/source/speaker）、认证会话、auth epoch、配置 revision 和不透明凭据 reference 绑定；模型、官方 provider 标志、stream/JSON、UTF-8 输入估算、固定温度与最大 token 规则均交叉核对。原生 owner 必须在同一回复 scope 持有单个 gate；首个 attempt 只允许一次，第二个仅在独立通过核对的前一条失败记录符合现有截断/无输出回退规则时允许，禁止第三次。Gate/permit 在拒绝、配置变化、会话撤销或消费后关闭相应许可，调用实际 transport 前仍要复核当前 Auth、scope、真实 prompt 和 pending receipt；禁止无确认重发。构造结果不包含 API Key，原生凭据/transport authority 未注册。
 
 `KanataP7NativeProviderRequestSource` 直接适配实际原生 `UiPrepared`、`GroupRolePrepared` 与严格 `Attempt`，无前端可调用入口。原有签名实际 SQLite 私聊/群聊 dispatch 撤权专项增加原生正向验证、固定 payload 字段逐项核对、一次消费负例，然后修改实际来源/群上限并验证撤权拒绝、真实 failed 用量和独立冷启动读回。仅合成原生验收，不发模型、不读取真实秘钥、不开放普通 release。JVM 测试通过不替代 Android 运行或正式签核；完整生产 transport/credential authority 以及 N-03 仍待验。
+
+
+#### P7 App 自有默认世界预设材料（仍未开启正式建库）
+
+现有真实 preset initializer 与 M5 迁移行映射生成的 `kanata-p7-default-preset-v1.json` 现在进入应用自身 assets；owner/identity/time/zone 仍是动态 slot，不包含任何真实用户数据，不包含消息、用量、任务或已启用的自主动开关。普通签名首次建库种子只读取应用自有模板，仍必须签名 companion 提供独立相同的 256 KiB 内字节、既有实际 owner/空表/租约/事务校验；不绕过正式发布门。两份 APK CI 在安装前同时核对 schema 与 preset 的唯一有界内容及 SHA256，fresh-initial 未签名 release 也仅做同样静态核对，继续拒绝真正测试 fixture/portable catalog，不部署。主机实际 SQLite seed/回滚/已存在数据拒绝与确定性生成验证，不代表正式发行或真机通过。
+
+
+迁移 command catalog 同步从 signed-only 生成器拆出独立纯 canonical builder；只含固定 SQL/ID/arity 与表名占位，不含任何迁移源资料、凭据或 fixture driver。旧 signed fixture builder 仍以原 M5 catalog 和 55/105 条原生接口投影的真实 SQLite import 作为交叉检查；app、companion、旧版同源生成器产物必须逐字节匹配。原生迁移 stage、候选重新核对、恢复/改密不同路径的实际业务表计数均使用 app 自有 catalog 经 signed companion 512 KiB 内相同字节验证，涉及新目标目录/复制/意图的路径在开始写入前先核对。现有正式身份、原始数据保护、写入/恢复/改密门禁保持不变。签名 APK preflight 和单一未签名 release 静态库存检查现在同时输出 schema、preset、migration catalog 三个 SHA256，继续拒绝真实 fixture 和 portable reference catalog。仅候选资产解耦，不代表正式迁移或 KPB1 发行已获批准。

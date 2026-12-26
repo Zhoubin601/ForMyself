@@ -2743,6 +2743,7 @@ public final class KanataDurableTxControl {
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
                 || oldPassword == null || newPassword == null || Arrays.equals(oldPassword, newPassword)
                 || newPassword.length < 4 || newPassword.length > 1024) throw new IOException("P7_MIGRATED_ROTATION_AUTH");
+        JSONObject tables=KanataP7LegacyMigrationCatalogAsset.ordinary(context,testAssets).getJSONObject("expectedCounts");
         File root = defaultControlRoot(context).getCanonicalFile();
         var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
         String verifier = KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
@@ -2807,15 +2808,11 @@ public final class KanataDurableTxControl {
             };
             writeAtomicDurableVerified(intentFile, buildAuthenticatedEnvelope(keys, fence, install.hmacKeyAlias,
                     install.installationId, MIGRATED_ROTATION_PURPOSE + "-intent", intent), "p7-migrated-rotation-intent", fence);
-            // Recompute actual business row totals from the signed fixed test catalog
+            // Recompute actual business row totals from the application-owned matched fixed catalog
             // and the live encrypted database; the historical migration count is stale.
             var oldHeader = KanataKeyEnvelope.readHeader(new android.util.AtomicFile(sourceEnvelope));
             byte[] oldKek = null, dek = null, raw = null;
             long total = 0;
-            JSONObject tables;
-            try (var in = testAssets.getAssets().open("kanata-p7-legacy-migration-catalog.json")) {
-                tables = new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8)).getJSONObject("expectedCounts");
-            }
             try {
                 oldKek = KanataP7NativeCredentialKdf.derive(oldPassword, oldHeader.getString("salt"));
                 dek = KanataKeyEnvelope.unwrap(oldKek, oldHeader);
@@ -4038,7 +4035,7 @@ public final class KanataDurableTxControl {
                 var fault = new FaultInjector() {
                     @Override public void beforeRename(String label) throws IOException { guard.assertCurrent(); }
                 };
-                var material=createFreshRestoreMaterial(root,assets,source,sourceHash,password,input,bytes,expectedHash,decoder,guard,fault);
+                var material=createFreshRestoreMaterial(context,root,assets,source,sourceHash,password,input,bytes,expectedHash,decoder,guard,fault);
                 var previous=material.previous;var target=material.target;String transcript=material.transcript;
                 var body = new JSONObject().put("format",1).put("installation",claim.install.installationId)
                         .put("head",claim.record.recordDigest).put("auth",claim.record.inputDigest).put("resume",claim.intentDigest)
@@ -4056,19 +4053,16 @@ public final class KanataDurableTxControl {
 
     private record FreshRestoreMaterial(GenerationRegistration previous,GenerationRegistration target,String transcript) {}
 
-    private static FreshRestoreMaterial createFreshRestoreMaterial(File root,Context assets,GenerationRegistration source,
+    private static FreshRestoreMaterial createFreshRestoreMaterial(Context context,File root,Context assets,GenerationRegistration source,
             String sourceHash,char[] password,java.io.InputStream input,long bytes,String expectedHash,MigratedRestoreDecoder decoder,
             KanataP7BoundedDocumentInput.OwnerGuard guard,FaultInjector fault)throws Exception{
+        JSONObject tables=KanataP7LegacyMigrationCatalogAsset.ordinary(context,assets).getJSONObject("expectedCounts");
         File sourceDb=generationDbFile(root,source.generationId),sourceEnv=generationEnvelopeFile(root,source.generationId);
         String previousId = "gen-" + UUID.randomUUID(), targetId = "gen-" + UUID.randomUUID();
         java.nio.file.Files.createDirectory(generationDir(root, previousId).toPath());
         java.nio.file.Files.createDirectory(generationDir(root, targetId).toPath());
         java.nio.file.Files.copy(sourceDb.toPath(), generationDbFile(root, previousId).toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS);
         java.nio.file.Files.copy(sourceEnv.toPath(), generationEnvelopeFile(root, previousId).toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS);
-        JSONObject tables;
-        try (var in = assets.getAssets().open("kanata-p7-legacy-migration-catalog.json")) {
-            tables = new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8)).getJSONObject("expectedCounts");
-        }
         byte[] kek=null, dek=null, raw=null, nextKek=null, nextDek=null, nextRaw=null, borrowed=null;
         long previousRows, targetRows; String transcript;
         try {
@@ -4295,7 +4289,7 @@ public final class KanataDurableTxControl {
                 };
                 var fault=new FaultInjector(){@Override public void beforeRename(String label)throws IOException{guard.assertCurrent();}};
                 guard.assertCurrent();
-                var material=createFreshRestoreMaterial(root,assets,origin.source,origin.binding.getString("sourceHash"),
+                var material=createFreshRestoreMaterial(context,root,assets,origin.source,origin.binding.getString("sourceHash"),
                         password,input,bytes,expectedHash,decoder,guard,fault);
                 guard.assertCurrent();
                 var body=new JSONObject().put("origin",origin.binding).put("backupHash",expectedHash).put("backupBytes",bytes)
@@ -5519,6 +5513,7 @@ public final class KanataDurableTxControl {
         if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper() || oldPassword==null || newPassword==null
                 || newPassword.length<4 || newPassword.length>1024 || Arrays.equals(oldPassword,newPassword))
             throw new IOException("P7_FRESH_ROTATION_AUTH");
+        JSONObject tables=KanataP7LegacyMigrationCatalogAsset.ordinary(context,assets).getJSONObject("expectedCounts");
         File root=defaultControlRoot(context).getCanonicalFile();
         var keys=AndroidKeyStoreBackend.INSTANCE;
         try(var lock=acquireExistingControlLock(root)){
@@ -5558,10 +5553,6 @@ public final class KanataDurableTxControl {
                     try{fence.run();}catch(Exception refused){throw new IOException("P7_FRESH_ROTATION_FENCE",refused);}
                 }
             };
-            JSONObject tables;
-            try(var in=assets.getAssets().open("kanata-p7-legacy-migration-catalog.json")){
-                tables=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8)).getJSONObject("expectedCounts");
-            }
             byte[] kek=null,dek=null,raw=null;
             long rows;
             try{
@@ -6715,6 +6706,7 @@ public final class KanataDurableTxControl {
             var prefs = context.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP, Context.MODE_PRIVATE);
             String verifier = KanataP7PersistedAuthProbe.stableSlotFromSnapshot(prefs.getAll());
             if (!KanataP7PersistedAuthProbe.verifyValue(verifier, password)) throw new IOException("P7_RESTORE_AUTH");
+            JSONObject tables=KanataP7LegacyMigrationCatalogAsset.ordinary(context,testAssets).getJSONObject("expectedCounts");
             File root = defaultControlRoot(context).getCanonicalFile();
             var keys = AndroidKeyStoreBackend.INSTANCE;
             try (var lock = acquireExistingControlLock(root)) {
@@ -6764,10 +6756,6 @@ public final class KanataDurableTxControl {
                 java.nio.file.Files.createDirectory(targetDir.toPath());
                 java.nio.file.Files.copy(sourceDb.toPath(), generationDbFile(root, previousId).toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS);
                 java.nio.file.Files.copy(sourceEnv.toPath(), generationEnvelopeFile(root, previousId).toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS);
-                JSONObject tables;
-                try (var catalog = testAssets.getAssets().open("kanata-p7-legacy-migration-catalog.json")) {
-                    tables = new JSONObject(new String(catalog.readAllBytes(), StandardCharsets.UTF_8)).getJSONObject("expectedCounts");
-                }
                 long previousRows, targetRows;
                 byte[] kek = null, dek = null, raw = null, newKek = null, newDek = null, newRaw = null, borrowed = null;
                 String transcript;

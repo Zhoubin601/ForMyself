@@ -95,6 +95,7 @@ on:
       - 'scripts/verify-kanata-p7-bootstrap-apks.py'
       - 'tests/verify_kanata_p7_bootstrap_apks_test.py'
       - 'scripts/build-kanata-p7-legacy-migration-fixture.mjs'
+      - 'scripts/build-kanata-p7-migration-catalog.mjs'
       - 'scripts/build-kanata-p7-preset-fixture.mjs'
       - 'src/features/chat/presets/**'
       - 'src/features/chat/domain/presetCore.js'

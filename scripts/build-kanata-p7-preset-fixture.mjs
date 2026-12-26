@@ -1,4 +1,4 @@
-// Only the signed disposable instrumentation APK receives this generated plan.
+// The app APK and signed disposable instrumentation companion receive this canonical plan.
 // Existing domain preset and M5 row mapping remain the only source of its rows.
 import { readFileSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
@@ -79,7 +79,7 @@ export function buildPresetSeedPlan() {
 }
 
 if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)){
-  if(!process.argv[2])throw Error('Signed test asset directory required')
+  if(!process.argv[2])throw Error('Preset asset output directory required')
   await mkdir(process.argv[2],{recursive:true})
   await writeFile(join(process.argv[2],'kanata-p7-default-preset-v1.json'),JSON.stringify(buildPresetSeedPlan())+'\n','utf8')
 }
