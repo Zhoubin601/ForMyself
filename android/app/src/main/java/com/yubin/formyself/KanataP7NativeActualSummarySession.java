@@ -24,6 +24,7 @@ final class KanataP7NativeActualSummarySession {
     private int notificationId;
     private Phase phase=Phase.OPEN;
     private String attemptId,dispatchReceipt,response;
+    private String productModel;private boolean productOfficial;
     private KanataP7NativeActualSummarySession(String owner,String world,String conversation,String actor,String task,
         String signature,String state,String prompt,long attemptNumber,long deadline,Organizer organizer){
         this.owner=owner;this.world=world;this.conversation=conversation;this.actor=actor;this.task=task;
@@ -82,9 +83,15 @@ final class KanataP7NativeActualSummarySession {
         for(int i=0;i<2;i++)need(text(actual.getJSONObject(i),"content",128000).equals(text(original.getJSONObject(i),"content",128000)));
         phase=Phase.PREPARED;
     }
+    void bindProductProvider(String model,boolean official,long mono)throws Exception{
+        require(Phase.PREPARED,mono);
+        need(productModel==null&&model!=null&&model.matches("[a-zA-Z0-9._:/-]{1,100}")&&!model.startsWith("p7-native-"));
+        productModel=model;productOfficial=official;
+    }
     private void checkAttempt(JSONObject dto,String status)throws Exception{
         exact(dto,"id","model","officialProvider","startedAt","finishedAt","transport","status","errorCode","finishReason","usage","estimatedInputTokens","estimatedOutputTokens");
-        need((switch(organizer){case SUMMARY,SUMMARY_AUTO->MODEL;case MEMORY->MEMORY_MODEL;case CONTACT->CONTACT_MODEL;}).equals(text(dto,"model",100))&&Boolean.FALSE.equals(dto.get("officialProvider"))&&"json".equals(text(dto,"transport",8))&&status.equals(text(dto,"status",12)));
+        String expected=productModel==null?(switch(organizer){case SUMMARY,SUMMARY_AUTO->MODEL;case MEMORY->MEMORY_MODEL;case CONTACT->CONTACT_MODEL;}):productModel;
+        need(expected.equals(text(dto,"model",100))&&Boolean.valueOf(productModel!=null&&productOfficial).equals(dto.get("officialProvider"))&&"json".equals(text(dto,"transport",8))&&status.equals(text(dto,"status",12)));
         id(dto,"id",200);num(dto,"startedAt",0,MAX);num(dto,"estimatedInputTokens",0,128000);num(dto,"estimatedOutputTokens",0,1024*1024);
     }
     JSONObject pending(JSONObject dto,long mono)throws Exception{

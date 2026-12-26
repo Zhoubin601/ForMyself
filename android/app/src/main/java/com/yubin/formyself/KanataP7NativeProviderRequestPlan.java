@@ -17,7 +17,7 @@ import java.util.function.BooleanSupplier;
  */
 final class KanataP7NativeProviderRequestPlan {
     enum Purpose {
-        CHAT(true, 1024), REMINDER(false, 64), LIFE_INSIGHT(false, 512);
+        CHAT(true, 1024), REMINDER(false, 64), LIFE_INSIGHT(false, 512), ORGANIZER(false, 1024);
         final boolean stream;
         final int maxTokens;
         Purpose(boolean stream, int maxTokens) { this.stream = stream; this.maxTokens = maxTokens; }

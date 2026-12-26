@@ -92,3 +92,6 @@
 
 ### App-owned 零场规则前台与普通/上帝视角（12-26）
 [真实规则窗口/活动读接口接入](android-app-owned-rule-world-20261226.md)：Node51、Vue14、native165全部通过，实际 product双 APK 实编；零场正向与 Android 真实活动证据待 CI。
+
+### App-owned 原文摘要与候选记忆整理（12-26）
+[真实 native organizer 配置模型接入](android-app-owned-organizer-20261226.md)：Vue13、Node51、native165 全通过，product APK 实编；真实 Android 无 provider 失败保全试验和正向模型证据仍待。

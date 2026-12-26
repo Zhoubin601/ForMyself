@@ -26,14 +26,36 @@ final class KanataP7NativeActualOrganizerDriver {
     private final OfflineTransport transport;
     private final Kind kind;
     private final NotificationGateway notification;
+    interface ProductFactory {KanataP7NativeProductExchange open(String world,String conversation,String actor,BooleanSupplier live)throws Exception;}
+    private final ProductFactory productFactory;
+    private final long productDeadline;
     private KanataP7NativeActualOrganizerDriver(Kind kind,Transaction transaction,BooleanSupplier current,OfflineTransport transport,NotificationGateway notification){
+        this(kind,transaction,current,transport,notification,null,0L);
+    }
+    private KanataP7NativeActualOrganizerDriver(Kind kind,Transaction transaction,BooleanSupplier current,OfflineTransport transport,NotificationGateway notification,ProductFactory productFactory,long deadline){
         this.kind=kind;this.transaction=transaction;this.current=current;this.transport=transport;this.notification=notification;
+        this.productFactory=productFactory;this.productDeadline=deadline;
     }
     private static void need(boolean ok){if(!ok)throw new IllegalStateException("P7_NATIVE_ACTUAL_ORGANIZER_REFUSED");}
     static KanataP7NativeActualOrganizerDriver signed(Context context,Context assets,KanataDurableTxControl.NativeReplySession worker,Kind kind,BooleanSupplier current)throws Exception{
         need(BuildConfig.KANATA_ORDINARY_ENROLLMENT_REHEARSAL&&context!=null&&assets!=null&&worker!=null&&kind!=null&&current!=null&&current.getAsBoolean());
         KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
-        Transaction tx=(request,live)->{
+        return new KanataP7NativeActualOrganizerDriver(kind,transaction(assets,worker,kind),current,KanataP7NativeActualOrganizerDriver::fixture,(id,live)->KanataP7NativeActualContactNotification.deliver(context,id,live));
+    }
+    static KanataP7NativeActualOrganizerDriver product(Context context,Context assets,KanataDurableTxControl.ProductActiveConversationSession worker,
+            Kind kind,String lease,long revision,BooleanSupplier current,long deadline)throws Exception{
+        need(worker!=null&&worker.owns(context,assets)&&current!=null&&current.getAsBoolean()&&kind!=Kind.CONTACT&&lease!=null);
+        ProductFactory factory=(world,conversation,actor,live)->{
+            String scope=KanataP7NativeProviderRequestPlan.scopeId("organizer",kind.name(),
+                    KanataDurableTxControl.sha256Hex(world.getBytes(StandardCharsets.UTF_8)),
+                    KanataDurableTxControl.sha256Hex(conversation.getBytes(StandardCharsets.UTF_8)),
+                    KanataDurableTxControl.sha256Hex(actor.getBytes(StandardCharsets.UTF_8)));
+            return new KanataP7NativeProductExchange(context,assets,worker,lease,revision,scope,live);
+        };
+        return new KanataP7NativeActualOrganizerDriver(kind,transaction(assets,worker,kind),current,null,null,factory,deadline);
+    }
+    private static Transaction transaction(Context assets,KanataDurableTxControl.NativeReplySession worker,Kind kind){
+        return (request,live)->{
             need(live.getAsBoolean());
             Stage result=switch(kind){
                 case SUMMARY,SUMMARY_AUTO->{var w=new KanataP7NativeActualSummaryStage.Write(request,live);worker.executeScopedWriteRehearsal(assets,w);var r=w.result();yield new Stage(r.issuedWall(),r.issuedMonotonic(),r.receipt());}
@@ -42,7 +64,6 @@ final class KanataP7NativeActualOrganizerDriver {
             };
             need(live.getAsBoolean());return result;
         };
-        return new KanataP7NativeActualOrganizerDriver(kind,tx,current,KanataP7NativeActualOrganizerDriver::fixture,(id,live)->KanataP7NativeActualContactNotification.deliver(context,id,live));
     }
     
     private static String fixture(Kind kind,JSONArray prompt)throws Exception {
@@ -98,32 +119,56 @@ final class KanataP7NativeActualOrganizerDriver {
             case SUMMARY_AUTO->KanataP7NativeActualSummarySession.beginAutomaticSummary(started.receipt(),owner,world,conversation,actor,started.wall(),started.mono());
         };
         BooleanSupplier live=()->current.getAsBoolean()&&session.current(SystemClock.elapsedRealtime());
+        KanataP7NativeProductExchange productExchange=null;
         try{
             var prepared=apply(session.prepare(SystemClock.elapsedRealtime()),live);
             session.prepared(prepared.receipt(),SystemClock.elapsedRealtime());
             var prompt=prepared.receipt().getJSONArray("messages");
-            String model=switch(kind){case SUMMARY,SUMMARY_AUTO->"p7-native-summary-fixture";case MEMORY->"p7-native-memory-fixture";case CONTACT->"p7-native-contact-fixture";};
-            var pending=new JSONObject().put("id","p7-organizer-"+java.util.UUID.randomUUID()).put("model",model).put("officialProvider",false)
-                .put("startedAt",System.currentTimeMillis()).put("finishedAt",JSONObject.NULL).put("transport","json").put("status","pending")
-                .put("errorCode","").put("finishReason","").put("usage",JSONObject.NULL).put("estimatedInputTokens",(prompt.getJSONObject(0).getString("content")+"\n"+prompt.getJSONObject(1).getString("content")).getBytes(StandardCharsets.UTF_8).length).put("estimatedOutputTokens",0);
+            JSONObject pending;
+            if(productFactory!=null){
+                try{
+                    productExchange=productFactory.open(world,conversation,actor,live);
+                    session.bindProductProvider(productExchange.model(),productExchange.official(),SystemClock.elapsedRealtime());
+                    pending=productExchange.pending(prompt);
+                }catch(Exception unavailable){
+                    need(live.getAsBoolean());session.failureRecorded(apply(session.fail(),live).receipt());
+                    return new Receipt(world,"failed",0);
+                }
+            }else{
+                String model=switch(kind){case SUMMARY,SUMMARY_AUTO->"p7-native-summary-fixture";case MEMORY->"p7-native-memory-fixture";case CONTACT->"p7-native-contact-fixture";};
+                pending=new JSONObject().put("id","p7-organizer-"+java.util.UUID.randomUUID()).put("model",model).put("officialProvider",false)
+                    .put("startedAt",System.currentTimeMillis()).put("finishedAt",JSONObject.NULL).put("transport","json").put("status","pending")
+                    .put("errorCode","").put("finishReason","").put("usage",JSONObject.NULL).put("estimatedInputTokens",(prompt.getJSONObject(0).getString("content")+"\n"+prompt.getJSONObject(1).getString("content")).getBytes(StandardCharsets.UTF_8).length).put("estimatedOutputTokens",0);
+            }
             session.pendingRecorded(apply(session.pending(pending,SystemClock.elapsedRealtime()),live).receipt(),SystemClock.elapsedRealtime());
             session.dispatchRecorded(apply(session.dispatch(SystemClock.elapsedRealtime()),live).receipt(),SystemClock.elapsedRealtime());
             var admitted=session.consumeOfflineTransport(SystemClock.elapsedRealtime());
             need(live.getAsBoolean());
-            String response;
-            try{response=transport.complete(kind,admitted);}
-            catch(Exception failure){
-                // Known physical transport failure only. No recovery replay
-                // if a stage commit, worker, owner or lease is uncertain.
+            String response;JSONObject terminal;boolean physicalSuccess=true;
+            try{
+                if(productExchange!=null){
+                    long remaining=Math.min(120000L,productDeadline-SystemClock.elapsedRealtime());need(remaining>0);
+                    var actual=productExchange.dispatch(pending,admitted,KanataP7NativeProviderRequestPlan.Purpose.ORGANIZER,remaining);
+                    physicalSuccess=actual.succeeded();response=actual.response();terminal=actual.terminal();
+                }else{
+                    response=transport.complete(kind,admitted);
+                    terminal=new JSONObject(pending.toString()).put("status","succeeded").put("finishedAt",System.currentTimeMillis()).put("finishReason","stop")
+                        .put("estimatedOutputTokens",response.getBytes(StandardCharsets.UTF_8).length).put("usage",JSONObject.NULL);
+                }
+            }catch(Exception failure){
+                // Native transport failed. Never replay a dispatched/uncertain attempt.
                 need(live.getAsBoolean());
-                var terminal=new JSONObject(pending.toString()).put("status","failed").put("finishedAt",System.currentTimeMillis()).put("errorCode","OFFLINE_TRANSPORT_FAILED");
-                session.failureSettled(apply(session.settleFailure(terminal),live).receipt());
+                var failed=new JSONObject(pending.toString()).put("status","failed").put("finishedAt",System.currentTimeMillis())
+                        .put("errorCode",productFactory==null?"OFFLINE_TRANSPORT_FAILED":"P7_PRODUCT_ORGANIZER_TRANSPORT_FAILED");
+                session.failureSettled(apply(session.settleFailure(failed),live).receipt());
                 session.failureRecorded(apply(session.fail(),live).receipt());
                 return new Receipt(world,"failed",0);
             }
             need(live.getAsBoolean());
-            var terminal=new JSONObject(pending.toString()).put("status","succeeded").put("finishedAt",System.currentTimeMillis()).put("finishReason","stop")
-                .put("estimatedOutputTokens",response.getBytes(StandardCharsets.UTF_8).length).put("usage",JSONObject.NULL);
+            if(!physicalSuccess){
+                session.failureSettled(apply(session.settleFailure(terminal),live).receipt());
+                session.failureRecorded(apply(session.fail(),live).receipt());return new Receipt(world,"failed",0);
+            }
             session.settled(apply(session.settleSuccess(terminal,response,SystemClock.elapsedRealtime()),live).receipt(),SystemClock.elapsedRealtime());
             var complete=apply(session.complete(SystemClock.elapsedRealtime()),live);
             if(!session.completed(complete.receipt(),SystemClock.elapsedRealtime()))return new Receipt(world,"failed",0);
@@ -146,6 +191,6 @@ final class KanataP7NativeActualOrganizerDriver {
                 }
             };
             return new Receipt(world,"completed",count);
-        }finally{session.close();}
+        }finally{if(productExchange!=null)productExchange.close();session.close();}
     }
 }

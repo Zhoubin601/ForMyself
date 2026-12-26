@@ -4,11 +4,12 @@ const props=defineProps({store:{type:Object,required:true},worldId:{type:String,
 const emit=defineEmits(['busy','changed'])
 const busy=ref(false),messageId=ref(''),record=shallowRef(null),text=ref(''),deleting=ref(false),notice=ref(''),group=shallowRef(null)
 const maxSpeakers=ref(1),maxMessages=ref(1)
+const organizers=shallowRef([]),organizerCursor=ref(null),organizerActor=ref(''),organizerOpen=ref(false),organizerResult=shallowRef(null)
 let generation=0,disposed=false
 const enabled=computed(()=>!disposed&&!props.disabled&&props.store.isDataLoaded&&!!props.store.bindings?.messageControls&&!!props.worldId&&!!props.conversationId)
 const editable=computed(()=>props.messages.filter(row=>row.role==='user'&&!row.truncated))
 function setBusy(v){busy.value=v;emit('busy',v)}
-function clear(){generation++;messageId.value='';record.value=null;text.value='';deleting.value=false;group.value=null;notice.value='';setBusy(false)}
+function clear(){generation++;messageId.value='';record.value=null;text.value='';deleting.value=false;group.value=null;organizers.value=[];organizerCursor.value=null;organizerActor.value='';organizerOpen.value=false;organizerResult.value=null;notice.value='';setBusy(false)}
 watch(()=>[props.store.bindings,props.worldId,props.conversationId],clear,{flush:'sync'})
 onBeforeUnmount(()=>{disposed=true;clear()})
 function capture(){
@@ -48,6 +49,26 @@ async function inspectGroup(){
   }catch{if(t.current())notice.value='无法读取群聊限制。'}
   finally{if(t.current())setBusy(false)}
 }
+async function loadOrganizers(more=false){
+  if(!enabled.value||busy.value||more&&organizerCursor.value===null)return
+  const t=capture();setBusy(true);notice.value=''
+  try{
+    if(!more){organizerActor.value='';organizers.value=[];organizerResult.value=null;organizerOpen.value=true}
+    const page=await t.api.listActors(t.scope.worldId,more?organizerCursor.value:null,t.guard);t.guard()
+    organizers.value=more?[...organizers.value,...page.entries]:page.entries;organizerCursor.value=page.cursor??null
+  }catch{if(t.current())notice.value='无法读取当前角色，请重新检查。'}
+  finally{if(t.current())setBusy(false)}
+}
+async function organize(kind){
+  if(!enabled.value||busy.value||!organizers.value.some(x=>x.id===organizerActor.value))return
+  const t=capture(),actor=organizerActor.value;setBusy(true);notice.value='';organizerResult.value=null
+  try{
+    const result=await t.api.organize(t.scope,actor,kind,t.guard);t.guard()
+    organizerResult.value=result
+    notice.value=result.status==='completed'?'整理已保存并核对，原文保留。':result.status==='not-needed'?'没有符合条件的整理内容。':'整理未完成，原文保留。'
+  }catch{if(t.current())notice.value='整理结果未确认，请重新核对，不会自动重试。'}
+  finally{if(t.current())setBusy(false)}
+}
 async function saveGroup(){
   if(!enabled.value||busy.value||!group.value||!Number.isSafeInteger(maxSpeakers.value)||!Number.isSafeInteger(maxMessages.value)
     ||maxSpeakers.value<1||maxSpeakers.value>8||maxMessages.value<maxSpeakers.value||maxMessages.value>32
@@ -79,6 +100,15 @@ async function saveGroup(){
       <label>最多消息数<input v-model.number="maxMessages" type="number" :min="maxSpeakers" max="32" :disabled="busy||!enabled"></label>
       <button type="submit" :disabled="busy||!enabled">确认保存限制</button>
     </form>
+    <button type="button" :disabled="!enabled||busy" @click="loadOrganizers()">整理原文与候选记忆</button>
+    <fieldset v-if="organizerOpen" :disabled="!enabled||busy">
+      <legend>选择当前会话有权整理的角色</legend>
+      <select v-model="organizerActor"><option value="">请选择</option><option v-for="a in organizers" :key="a.id" :value="a.id">{{ a.title }}</option></select>
+      <button v-if="organizerCursor!==null" type="button" @click="loadOrganizers(true)">更多角色</button>
+      <button type="button" :disabled="!organizerActor" @click="organize('summary')">用已配置 AI 整理摘要</button>
+      <button type="button" :disabled="!organizerActor" @click="organize('memory')">用已配置 AI 提取候选记忆</button>
+      <p v-if="organizerResult">本次整理项数：{{ organizerResult.resultCount }}</p>
+    </fieldset>
     <p v-if="notice" role="status">{{ notice }}</p>
   </section>
 </template>

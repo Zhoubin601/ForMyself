@@ -116,6 +116,11 @@ export function createKanataP7NativeSharedReadStore(transport,{sourceWriteCandid
         kind:(scope,guard)=>request({type:'inspectConversationKind',...scope},guard),
         inspectGroup:(scope,guard)=>request({type:'inspectGroupLimits',...scope},guard),
         setGroup:(scope,expectedRevision,maxSpeakers,maxMessages,guard)=>request({type:'setGroupLimits',...scope,expectedRevision,maxSpeakers,maxMessages},guard),
+        listActors:(worldId,cursor,guard)=>request({type:'listActors',worldId,...pageCursor(cursor)},guard),
+        organize:(scope,instanceId,kind,guard)=>{
+          if(!['summary','memory'].includes(kind))return Promise.reject(denied())
+          return request({type:'runActualOrganizer',...scope,instanceId,kind},guard)
+        },
       })
       base.directory=Object.freeze({
         createWorld:(title,guard)=>request({type:'createWorld',title},guard),

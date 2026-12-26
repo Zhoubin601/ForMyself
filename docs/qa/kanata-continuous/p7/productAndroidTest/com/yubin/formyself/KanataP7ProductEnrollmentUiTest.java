@@ -529,4 +529,41 @@ public class KanataP7ProductEnrollmentUiTest {
         var report=new android.os.Bundle();report.putString("productRuleDisabledNoAttempt","true");instr.sendStatus(0,report);
     }
 
+    @Test public void productOrganizerMissingProviderKeepsOriginals()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();var c=instr.getTargetContext();
+        assertTrue("true".equals(args.getString("p7DisposableProductEmulator")));assertTrue(KanataP7NativeChatPlugin.productBuild(c));
+        assertEquals(34,android.os.Build.VERSION.SDK_INT);assertTrue(android.os.Build.PRODUCT.startsWith("sdk_gphone"));
+        var worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+        try{
+            assertEquals(Boolean.TRUE,worker.submit(()->{
+                KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+                KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+                KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+                char[] secret="字🙂-product-rotated-only".toCharArray();
+                try(var session=KanataDurableTxControl.openAppOwnedProductSession(c,secret,se,we,()->true)){
+                    assertNotNull(session);
+                    var prefs=c.getSharedPreferences(KanataDurableWriterPlugin.CAPACITOR_STORAGE_GROUP,Context.MODE_PRIVATE);
+                    assertFalse(prefs.contains("my_ai_provider_settings_v1"));
+                    String[] scope=(String[])session.backup((db,g)->{
+                        g.check();try(var row=db.rawQuery("SELECT c.world_id,c.id,p.participant_id FROM conversations c JOIN conversation_participants p ON p.world_id=c.world_id AND p.conversation_id=c.id AND p.kind='character' WHERE c.type='private' ORDER BY c.id LIMIT 1",new Object[0])){
+                            assertTrue(row.moveToFirst());return new String[]{row.getString(0),row.getString(1),row.getString(2)};
+                        }
+                    });
+                    long[] before=(long[])session.backup((db,g)->{
+                        g.check();try(var row=db.rawQuery("SELECT (SELECT count(*) FROM messages),(SELECT count(*) FROM usage_events)",new Object[0])){assertTrue(row.moveToFirst());return new long[]{row.getLong(0),row.getLong(1)};}
+                    });
+                    var driver=KanataP7NativeActualOrganizerDriver.product(c,c.getApplicationContext(),session,KanataP7NativeActualOrganizerDriver.Kind.SUMMARY,
+                            "product-summary-test",1,()->true,SystemClock.elapsedRealtime()+90_000);
+                    var receipt=driver.run(scope[0],scope[1],scope[2]);
+                    assertTrue(java.util.Set.of("failed","not-needed").contains(receipt.status()));assertEquals(0,receipt.resultCount());
+                    long[] after=(long[])session.backup((db,g)->{
+                        g.check();try(var row=db.rawQuery("SELECT (SELECT count(*) FROM messages),(SELECT count(*) FROM usage_events)",new Object[0])){assertTrue(row.moveToFirst());return new long[]{row.getLong(0),row.getLong(1)};}
+                    });
+                    assertArrayEquals(before,after);return Boolean.TRUE;
+                }finally{java.util.Arrays.fill(secret,'\0');}
+            }).get(120,TimeUnit.SECONDS));
+        }finally{worker.shutdownNow();}
+        var report=new android.os.Bundle();report.putString("productOrganizerOriginalsAndUsagePreserved","true");instr.sendStatus(0,report);
+    }
+
 }

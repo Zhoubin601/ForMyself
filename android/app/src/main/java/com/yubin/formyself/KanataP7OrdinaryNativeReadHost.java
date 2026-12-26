@@ -229,6 +229,20 @@ final class KanataP7OrdinaryNativeReadHost implements AutoCloseable, Application
                     if(productMode){
                         if(productSession==null||!productSession.owns(context,testAssets))throw new IllegalStateException("P7_PRODUCT_NATIVE_COMMAND_UNAVAILABLE");
                         if(KanataP7NativeChatCommand.isConfiguredProductProvider(request))value=executeProductProvider(request,nativeReceipt);
+                        else if(request.kind()==KanataP7NativeChatCommand.Kind.RUN_ACTUAL_ORGANIZER){
+                            if(!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null||preparedSource!=null)
+                                throw new IllegalStateException("P7_PRODUCT_ORGANIZER_REFUSED");
+                            final long deadline=commandDeadline;
+                            var kind=switch(request.text()){
+                                case "summary"->KanataP7NativeActualOrganizerDriver.Kind.SUMMARY;
+                                case "memory"->KanataP7NativeActualOrganizerDriver.Kind.MEMORY;
+                                default->throw new IllegalStateException("P7_PRODUCT_ORGANIZER_REFUSED");
+                            };
+                            var owner=KanataP7NativeActualOrganizerDriver.product(context,testAssets,productSession,kind,
+                                    (String)nativeReceipt.get("lease"),(Long)nativeReceipt.get("revision"),
+                                    ()->workerCurrent()&&android.os.SystemClock.elapsedRealtime()<deadline,deadline);
+                            value=Map.of("state","OK","data",owner.run(request.worldId(),request.conversationId(),request.payload()).wire());
+                        }
                         else if(request.kind()==KanataP7NativeChatCommand.Kind.RUN_PRODUCT_LIFE_INSIGHT){
                             if(!exactlyOneReplySession()||!workerCurrent()||replyPlan!=null||fullReply!=null||groupSelected!=null||preparedSource!=null)
                                 throw new IllegalStateException("P7_PRODUCT_LIFE_INSIGHT_REFUSED");
