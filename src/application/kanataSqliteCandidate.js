@@ -15,6 +15,7 @@ import { createKanataChatViewRepository } from '../features/chat/storage/sqlite/
 import { createKanataSqliteWorldRuntime } from './kanataSqliteWorldRuntime.js'
 import { createKanataSqliteAutonomyRuntime } from './kanataSqliteAutonomyRuntime.js'
 import { createKanataSqliteLifeCompanion } from './kanataSqliteLifeCompanion.js'
+import {executeKanataP7SqliteSummary,readKanataP7SqliteSummaryOutcome} from './kanataP7SqliteSummaryPlan.js'
 import { createKanataSqliteDomains } from '../features/chat/storage/sqlite/kanataSqliteDomains.js'
 
 /** Production stays on the existing protected legacy repository. */
@@ -327,10 +328,31 @@ export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridg
    * @param {(domains:ReturnType<typeof createKanataSqliteDomains>)=>Promise<T>} action */
   const withDomains = (options, action) => run(options, operation =>
     action(createKanataSqliteDomains(operation, { id: () => crypto.randomUUID(), clock: Date.now })))
+  /** Per-stage owner-pinned summary operation. The AI callback is never
+   * executed inside the native SQLite operation or across an Auth transition.
+   * @param {()=>void} outer */
+  const summaryOwner=outer=>{
+    const expected=generation.value,revision=auth.sessionRevision
+    const assertOwner=()=>{
+      outer()
+      if(!isAvailable()||expected!==generation.value||revision!==auth.sessionRevision)
+        throw Object.assign(Error('KANATA_SQLITE_SESSION_CHANGED'),{code:'KANATA_SQLITE_SESSION_CHANGED'})
+    }
+    /** @type {import('../platform/storage/kanataSqliteTypes').KanataSqliteOperation} */
+    const operation={
+      transaction:work=>run({assertOwner},current=>current.transaction(work)),
+      health:()=>{throw Error('P7_SUMMARY_HEALTH_UNAVAILABLE')},
+    }
+    return {operation,assertOwner,tools:{clock:Date.now,id:()=>crypto.randomUUID()}}
+  }
   return {
     run,
     withRepositories,
     withDomains,
+    /** @param {Omit<Parameters<typeof executeKanataP7SqliteSummary>[0],'operation'|'tools'>} request */
+    organizeSummary: request => executeKanataP7SqliteSummary({...request,...summaryOwner(request.assertOwner)}),
+    /** @param {Omit<Parameters<typeof readKanataP7SqliteSummaryOutcome>[0],'operation'|'tools'>} request */
+    readSummaryOutcome: request => readKanataP7SqliteSummaryOutcome({...request,...summaryOwner(request.assertOwner)}),
     isAvailable,
     generation: computed(() => generation.value),
     grantVersion: computed(() => grantVersion.value),

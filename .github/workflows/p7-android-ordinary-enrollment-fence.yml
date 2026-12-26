@@ -48,6 +48,7 @@ on:
       - 'android/app/src/main/java/**/KanataP7NativeSocialSession.java'
       - 'android/app/src/main/java/**/KanataP7NativeSocialStage.java'
       - 'src/application/kanataSqliteSocialContext.js'
+      - 'src/application/kanataP7SqliteSummaryPlan.js'
       - 'src/application/kanataP7NativeCandidateEvent*.js'
       - 'android/app/src/main/java/**/KanataP7NativeCandidateEvent.java'
       - 'android/app/src/main/java/**/KanataP7NativeCandidateReview.java'

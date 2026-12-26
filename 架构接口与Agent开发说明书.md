@@ -763,3 +763,11 @@ SQLite revocation-v4 在既有事件、效果及基线的版本证明之外，�
 失败收敛使用新增固定 fail 阶段，匹配原 task/lease、同 owner、无结果事件和来源、无 pending usage、无生成消息，实际 failTask CAS 后再独立核查 failed 状态；绝不凭空补记计量。传输前场景权限发生变化、已持久 pending 而实际调用未发生，原 worker 按既有协议断开认证；重新验证同一安装账户和活动库，记录明确失败的 usage 并将原任务终止。过期/撤销 owner 无授权时绝不继续写；本候选不开放生产入口。
 
 独立签名普通 Android disposable lane `social-scene` 和 `social-scene-stale` 均从独立新建默认世界冷读开始；实际 native activity/policy/schedule 配置，两角色同地点/同活动；仅 instrumentation 可对精确空库预置确定性补算水位；真实 M5 规则补算、原生 task/角色/上下文/usage/dispatch、合成离线回复、结果一次提交及独立只读回执；失败 lane 则实际关闭世界自主开关并在 dispatch 阶段拒绝，重新认证后持久失败收敛，零生成消息。两 lane 独立第二 PID 从库与 HEAD 冷读核对，禁止真实模型与生产写，仍需实际 Android CI 成功，不将源码或 host stub 编译计作 Android 通过。
+
+### P7 SQLite 实际摘要选源及候选显式操作（仅已认证隔离入口）
+
+原 SQLite 摘要 settlement 只有预先指定任务的结算基础。新 `kanataP7SqliteSummaryPlan` 复用原 `kanataMemoryPolicy`、摘要 prompt、实际任务 enqueue/claim/finish 和原摘要解析/结算，保留自动策略、手动 force、最近正文区间与最多80条较早正文。倒序 keyset 先看至多50条每页元数据，SQL 过滤直接无 remember/read/share 权限的来源及当前归档标记，再逐条使用真实完整回复链来源/授权验证，达到策略门槛即停止；未经授权或未选中的正文不会跨桥输出。只对实际所选的80条以下来源读取带字节上限的正文，完整 prompt 超出现有128000字节即拒绝，不截断、丢弃或偷偷缩小原始来源。保留与原策略相同的 sourceRefs/策略版本生成 key；成功相同来源不重复整理，超长 key 通过真实 task 分片证明，已存在未决计量不重放。
+
+每物理请求在独立 SQLite 事务中记录当前任务 pending、传输前复核 exact 来源与正文/策略/owner/lease，传输不持 SQLite 事务；真实终态按本次 attempt 独立记账，授权/正文变化后禁止提交文本；确认成功仅实际既有摘要 settlement 持久保存一条私有 L2，原有正文及以前摘要保持。独立同 owner、同角色同会话只读 outcome 根据成功任务唯一 memory、精确来源版本和当前授权读取真实摘要，不凭请求成功猜测；回执丢失不重新提交。失败、过期 pending、取消等明确收敛，锁定/撤权无授权时不写。已归档原文保持可独立读回，不自动重新送入模型。
+
+实际受保护隔离 P7 SQLite 页面已增加同会话角色选择（有界成员读取）、显式确认及独立摘要回执核对；切换会话取消旧请求且不显示迟到内容，原文保留。账本结算由当前认证 owner 持有，即使 UI 切换也能记录已知的终态；账号或会话失效不允许执行旧消费者。真实 provider 不在云端测试调用，主机仅注入离线传输；普通生产 Android 依然不开放 SQLite writer、正式 provider 或 KPB1 0x0001。候选 Android 运行态和签名普通完整验收仍需独立执行。

@@ -62,7 +62,12 @@ export function createKanataP7SqliteChatStore({
 }) {
   /** @type {ReturnType<typeof makeCandidate> | undefined} */
   let candidate
-  const bindings = shallowRef(/** @type {{world: ReturnType<ReturnType<typeof makeCandidate>['createWorldRuntime']>, chat: ReturnType<typeof makeChat>, createLifeCompanion: (options?:{onRelease?:()=>void})=>ReturnType<ReturnType<typeof makeCandidate>['createLifeCompanion']>, readRecent: (scope: import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataMessageScope, guard: () => void) => Promise<import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataMessagePage>} | null} */ (null))
+  /** @typedef {Parameters<ReturnType<typeof makeCandidate>['organizeSummary']>[0]['scope']} SummaryScope */
+  /** @typedef {{automatic:boolean,force:boolean,signal:AbortSignal}} SummaryOptions */
+  /** @typedef {{readSummaryMembers?:(scope:import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataMessageScope,cursor:number,guard:()=>void)=>ReturnType<ReturnType<typeof makeCandidate>['readConversationMembers']>,
+   * organizeSummary?:(scope:SummaryScope,options:SummaryOptions,guard:()=>void)=>ReturnType<ReturnType<typeof makeCandidate>['organizeSummary']>,
+   * readSummaryOutcome?:(scope:SummaryScope,taskId:string,guard:()=>void)=>ReturnType<ReturnType<typeof makeCandidate>['readSummaryOutcome']>}} SummaryBindings */
+  const bindings = shallowRef(/** @type {{world: ReturnType<ReturnType<typeof makeCandidate>['createWorldRuntime']>, chat: ReturnType<typeof makeChat>, createLifeCompanion: (options?:{onRelease?:()=>void})=>ReturnType<ReturnType<typeof makeCandidate>['createLifeCompanion']>, readRecent: (scope: import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataMessageScope, guard: () => void) => Promise<import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataMessagePage>} & SummaryBindings | null} */ (null))
   const loadError = shallowRef('')
   let epoch = 0
   let loading = false
@@ -73,6 +78,8 @@ export function createKanataP7SqliteChatStore({
   let stop
   /** @type {Set<()=>void>} */
   const lifeConsumers = new Set()
+  /** @type {Set<AbortController>} */
+  const summaryConsumers=new Set()
 
   function unpublish() {
     const current = bindings.value
@@ -82,6 +89,8 @@ export function createKanataP7SqliteChatStore({
     // candidate session, not to a separately constructed legacy store.
     for (const close of [...lifeConsumers]) close()
     lifeConsumers.clear()
+    for(const controller of summaryConsumers)controller.abort()
+    summaryConsumers.clear()
     try { current.world.dispose() }
     finally { void current.chat.dispose().catch(() => {}) }
   }
@@ -199,6 +208,39 @@ export function createKanataP7SqliteChatStore({
               dispose: close,
             })
           },
+          ...(typeof current.organizeSummary==='function'&&typeof current.readSummaryOutcome==='function'&&typeof current.readConversationMembers==='function'?{
+            /** @type {NonNullable<SummaryBindings['readSummaryMembers']>} */
+            readSummaryMembers:async(scope,cursor,guard)=>{
+              const assertOwner=()=>{
+                guard();if(bindings.value!==next||disposed||auth.isLocked||auth.sessionRevision!==revision
+                  ||generation!==current.generation.value||!current.isAvailable())throw failure('KANATA_SQLITE_SESSION_CHANGED')
+              }
+              assertOwner();const result=await current.readConversationMembers({...scope,assertOwner},cursor);assertOwner();return result
+            },
+            /** @type {NonNullable<SummaryBindings['organizeSummary']>} */
+            organizeSummary:async(scope,options,guard)=>{
+              const assertOwner=()=>{if(bindings.value!==next||disposed||auth.isLocked||auth.sessionRevision!==revision
+                ||generation!==current.generation.value||!current.isAvailable())throw failure('KANATA_SQLITE_SESSION_CHANGED')}
+              guard();assertOwner()
+              const controller=new AbortController(),abort=()=>controller.abort()
+              options.signal.addEventListener('abort',abort,{once:true})
+              if(options.signal.aborted)controller.abort()
+              summaryConsumers.add(controller)
+              try{
+                const result=await current.organizeSummary({scope,options:{automatic:options.automatic,force:options.force},
+                  signal:controller.signal,completion,assertOwner})
+                assertOwner();guard();return result
+              }finally{options.signal.removeEventListener('abort',abort);summaryConsumers.delete(controller)}
+            },
+            /** @type {NonNullable<SummaryBindings['readSummaryOutcome']>} */
+            readSummaryOutcome:async(scope,taskId,guard)=>{
+              const assertOwner=()=>{
+                guard();if(bindings.value!==next||disposed||auth.isLocked||auth.sessionRevision!==revision
+                  ||generation!==current.generation.value||!current.isAvailable())throw failure('KANATA_SQLITE_SESSION_CHANGED')
+              }
+              assertOwner();const result=await current.readSummaryOutcome({scope,taskId,assertOwner});assertOwner();return result
+            },
+          }:{}),
           /** @type {(scope: import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataMessageScope, guard: () => void) => Promise<import('../features/chat/storage/sqlite/kanataRepositoryTypes').KanataMessagePage>} */
           readRecent: (scope, guard) => current.withRepositories({ assertOwner: () => {
             guard()

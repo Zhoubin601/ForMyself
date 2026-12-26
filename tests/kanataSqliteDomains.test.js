@@ -2771,3 +2771,217 @@ for(const assetMode of (process.env.P7_TRACE_SOCIAL_STAGE==='1'?[false]:[false,t
   await assert.rejects(run({stage:'outcome',state:bound,prefix:altered}),/P7_NATIVE_SOCIAL_SCENE_REFUSED/)
   assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE turn_id=?').get(taskId).n,2)
 })
+
+async function freshSummaryConversation(t){
+  const seeded=await setup(t)
+  const {domains,scope,messages}=seeded
+  const {worldId,instanceId}=scope
+  const identity=(await domains.worlds.get(worldId)).identity
+  const conversationId='p7-summary-fresh-conversation'
+  await domains.conversations.create({id:conversationId,worldId,type:'private',title:'合成摘要测试',participantIds:[identity.id,instanceId],mode:'inherit',revision:1,lastReadAt:0})
+  const insert=(id,content,createdAt,fields={})=>messages.insert({id,worldId,conversationId,role:'user',senderType:'user',senderId:identity.id,senderNameSnapshot:identity.displayName,
+    content,createdAt,revision:1,status:'complete',turnId:id,batchId:id,...fields})
+  return {...seeded,identity,summaryScope:{worldId,conversationId,instanceId},insert}
+}
+
+test('actual SQLite summary selects last 80 authorized older sources, no recent/private grant bodies, records real offline completion and deduplicates coverage',async t=>{
+  const {previewKanataP7SqliteSummary,executeKanataP7SqliteSummary,readKanataP7SqliteSummaryOutcome,sqliteSummaryQueries}=await import('../src/application/kanataP7SqliteSummaryPlan.js')
+  const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+  const {db,domains,operation,summaryScope:scope,state,insert}=await freshSummaryConversation(t)
+  const {worldId,conversationId,instanceId}=scope
+  for(let n=0;n<120;n++)await insert('summary-clean-'+String(n).padStart(3,'0'),'合成摘要原句 '+n,state.now-1000+n)
+  const old=await domains.autonomy.getGrant(worldId,instanceId,'todo')
+  const grant=await domains.autonomy.setGrant(worldId,instanceId,'todo',old?.revision??null,{read:true,remember:false,share:false})
+  const restricted={grantId:grant.id,revision:grant.revision,instanceId,moduleId:'todo',fingerprint:'a'.repeat(64)}
+  await insert('summary-denied','不许记忆的私有待办',state.now-800,{lifeSources:[restricted]})
+  await insert('summary-denied-descendant','不许记忆的回复祖先',state.now-799,{role:'assistant',senderType:'character',senderId:instanceId,senderNameSnapshot:'合成角色',replyToMessageId:'summary-denied',replyToRevision:1})
+  let sequence=0
+  const tools={clock:()=>state.now,id:()=>`summary-generated-${++sequence}`}
+  const base={operation,assertOwner:()=>{},tools,scope,options:{automatic:true,force:false}}
+  state.queries=[]
+  const plan=await previewKanataP7SqliteSummary(base)
+  assert.ok(plan);assert.equal(plan.sourceRefs.length,80)
+  assert.equal(plan.sourceRefs[0].messageId,'summary-clean-028')
+  assert.equal(plan.sourceRefs.at(-1).messageId,'summary-clean-107')
+  const content=plan.prompt.map(m=>m.content).join('\n')
+  assert.match(content,/合成摘要原句 28/)
+  assert.doesNotMatch(content,/不许记忆|summary-clean-108|summary-clean-119/)
+  assert.equal(state.queries.filter(q=>q===sqliteSummaryQueries.BODY).length,80)
+  assert.ok(state.queries.filter(q=>q===sqliteSummaryQueries.METADATA).length<=3)
+  let fetches=0
+  const completion=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid',model:'fixture',apiKey:'synthetic'}),async(_url,request)=>{
+    fetches++;assert.equal(db.isTransaction,false)
+    assert.deepEqual(JSON.parse(request.body).messages,plan.prompt)
+    assert.equal(db.prepare("SELECT count(*) AS n FROM usage_events WHERE purpose='summary' AND status='pending'").get().n,1)
+    return new Response(JSON.stringify({choices:[{message:{content:'{"summary":"真实来源合成摘要"}'},finish_reason:'stop'}],usage:{prompt_tokens:80,completion_tokens:12}}),{headers:{'content-type':'application/json'}})
+  })
+  const result=await executeKanataP7SqliteSummary({...base,completion,signal:new AbortController().signal})
+  assert.equal(result.status,'succeeded');assert.equal(result.summary,'真实来源合成摘要');assert.equal(result.sourceCount,80);assert.equal(fetches,1)
+  const task=await domains.autonomy.taskHeader(worldId,result.taskId)
+  assert.equal(task.state,'succeeded');assert.equal(task.sourceCount,80);assert.equal(task.resultMemoryCount,1)
+  const summary=db.prepare("SELECT id,content,status FROM memories WHERE world_id=? AND generation_key=?").get(worldId,plan.idempotencyKey)
+  assert.equal(summary.content,'真实来源合成摘要');assert.equal(summary.status,'active')
+  const refs=db.prepare('SELECT message_id,message_revision FROM memory_sources WHERE world_id=? AND memory_id=? ORDER BY message_id').all(worldId,summary.id)
+  assert.deepEqual(refs.map(r=>({messageId:r.message_id,revision:r.message_revision})),plan.sourceRefs)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE world_id=? AND conversation_id=?').get(worldId,conversationId).n,122)
+  assert.equal(await previewKanataP7SqliteSummary(base),null)
+  assert.equal((await executeKanataP7SqliteSummary({...base,completion,signal:new AbortController().signal})).status,'not-needed')
+  assert.equal(fetches,1)
+  assert.deepEqual(await readKanataP7SqliteSummaryOutcome({...base,taskId:result.taskId}),result)
+  const peer=db.prepare('SELECT id FROM character_instances WHERE world_id=? AND id<>? ORDER BY id LIMIT 1').get(worldId,instanceId).id
+  await assert.rejects(readKanataP7SqliteSummaryOutcome({...base,scope:{...scope,instanceId:peer},taskId:result.taskId}),/P7_SQLITE_SUMMARY_REFUSED/)
+  db.prepare("UPDATE messages SET content=?,revision=revision+1 WHERE world_id=? AND id=?").run('变化后不能继续读旧摘要',worldId,plan.sourceRefs[0].messageId)
+  await assert.rejects(readKanataP7SqliteSummaryOutcome({...base,taskId:result.taskId}),/KANATA_SOURCE_STALE|P7_SQLITE_SUMMARY_REFUSED|KANATA_MEMORY_CONTEXT_DENIED/)
+  assert.equal(fetches,1)
+})
+
+for(const staleAt of ['before','during'])test('actual SQLite summary refuses revised source '+staleAt+' transport and retains actual usage without generating memory',async t=>{
+  const {executeKanataP7SqliteSummary}=await import('../src/application/kanataP7SqliteSummaryPlan.js')
+  const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+  const {db,operation,summaryScope:scope,state,insert}=await freshSummaryConversation(t)
+  for(let n=0;n<30;n++)await insert('summary-stale-'+String(n).padStart(3,'0'),'实际来源 '+n,state.now-1000+n)
+  let seq=0,fetches=0
+  const tools={clock:()=>state.now,id:()=>`summary-stale-task-${++seq}`}
+  const base={operation,assertOwner:()=>{},tools,scope,options:{automatic:true,force:false},signal:new AbortController().signal}
+  const revise=()=>db.prepare("UPDATE messages SET content=?,revision=revision+1 WHERE world_id=? AND id=?").run('修正后的实际来源',scope.worldId,'summary-stale-005')
+  const detailed=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid',apiKey:'synthetic',model:'fixture'}),async()=>{
+    assert.equal(db.isTransaction,false);fetches++;if(staleAt==='during')revise()
+    return new Response(JSON.stringify({choices:[{message:{content:'{"summary":"不能发布的旧摘要"}'},finish_reason:'stop'}]}),{headers:{'content-type':'application/json'}})
+  })
+  const completion=opts=>detailed({...opts,onAttempt:async attempt=>{await opts.onAttempt(attempt);if(staleAt==='before'&&attempt.status==='pending')revise()}})
+  await assert.rejects(executeKanataP7SqliteSummary({...base,completion}),/P7_SQLITE_SUMMARY_REFUSED|STALE/)
+  assert.equal(fetches,staleAt==='before'?0:1)
+  const task=db.prepare("SELECT id,state,result_memory_count FROM (SELECT t.id,t.state,(SELECT count(*) FROM task_result_memories r WHERE r.world_id=t.world_id AND r.task_id=t.id) AS result_memory_count FROM background_tasks t WHERE t.kind='summary' AND t.conversation_id=?)").get(scope.conversationId)
+  assert.equal(task.state,'failed');assert.equal(task.result_memory_count,0)
+  assert.equal(db.prepare("SELECT status FROM usage_events WHERE turn_id=? AND purpose='summary'").get(task.id).status,staleAt==='before'?'failed':'succeeded')
+  assert.equal(db.prepare("SELECT count(*) AS n FROM memories WHERE conversation_id=?").get(scope.conversationId).n,0)
+})
+
+test('actual SQLite summary retains original manual/automatic policy and force threshold without reading bodies early',async t=>{
+  const {previewKanataP7SqliteSummary,sqliteSummaryQueries}=await import('../src/application/kanataP7SqliteSummaryPlan.js')
+  const {domains,operation,summaryScope:scope,state,insert}=await freshSummaryConversation(t)
+  for(let n=0;n<13;n++)await insert('summary-force-'+String(n).padStart(3,'0'),'合成原句 '+n,state.now-1000+n)
+  const tools={clock:()=>state.now,id:()=>{throw Error('preview must not allocate IDs')}}
+  const base={operation,assertOwner:()=>{},tools,scope}
+  state.queries=[]
+  assert.equal(await previewKanataP7SqliteSummary({...base,options:{automatic:true,force:false}}),null)
+  assert.equal(state.queries.filter(q=>q===sqliteSummaryQueries.BODY).length,0)
+  const forced=await previewKanataP7SqliteSummary({...base,options:{automatic:false,force:true}})
+  assert.deepEqual(forced.sourceRefs,[{messageId:'summary-force-000',revision:1}])
+  const previous=await domains.memories.policy(scope.worldId)
+  await domains.memories.savePolicy(scope.worldId,previous?.revision??null,
+    {strategy:'standard',enabled:false,recentMessages:12,summarizeAfter:24,extractAfter:8,contextBudget:24000},'summary-disable-automatic')
+  state.queries=[]
+  assert.equal(await previewKanataP7SqliteSummary({...base,options:{automatic:true,force:true}}),null)
+  assert.equal(state.queries.filter(q=>q===sqliteSummaryQueries.BODY).length,0)
+  assert.equal((await previewKanataP7SqliteSummary({...base,options:{automatic:false,force:true}})).sourceRefs.length,1)
+})
+
+test('actual SQLite summary 100k records uses bounded metadata and body selection, and chunked exact task generation key across actual completion',async t=>{
+  const {previewKanataP7SqliteSummary,executeKanataP7SqliteSummary,sqliteSummaryQueries}=await import('../src/application/kanataP7SqliteSummaryPlan.js')
+  const {messageWrites}=await import('../src/features/chat/storage/sqlite/kanataRepositorySql.js')
+  const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+  const {db,operation,domains,summaryScope:scope,identity,state}=await freshSummaryConversation(t)
+  const {worldId,conversationId,instanceId}=scope
+  const key=n=>'summary-100k-'+'x'.repeat(80)+'-'+String(n).padStart(6,'0')
+  const stmt=db.prepare(messageWrites.insert)
+  db.exec('BEGIN IMMEDIATE')
+  try{
+    for(let n=0;n<100000;n++){
+      const id=key(n);stmt.run(id,worldId,conversationId,'user','user',identity.id,identity.displayName,'合成长期来源 '+n,
+        state.now-100000+n,1,'complete',id,id,0,null,null,'{}')
+    }
+    db.exec('COMMIT')
+  }catch(error){db.exec('ROLLBACK');throw error}
+  const explain=db.prepare('EXPLAIN QUERY PLAN '+sqliteSummaryQueries.METADATA).all(worldId,conversationId,instanceId,0,Number.MAX_SAFE_INTEGER,'\uffff')
+  assert.match(explain.map(r=>r.detail).join(' '),/SEARCH m USING INDEX messages_scope_time/)
+  let seq=0
+  const base={operation,assertOwner:()=>{},tools:{clock:()=>state.now,id:()=>`summary-100k-generated-${++seq}`},scope,options:{automatic:true,force:false}}
+  state.queries=[]
+  const start=performance.now(),plan=await previewKanataP7SqliteSummary(base)
+  const elapsed=performance.now()-start
+  const pages=state.queries.filter(q=>q===sqliteSummaryQueries.METADATA).length,bodies=state.queries.filter(q=>q===sqliteSummaryQueries.BODY).length
+  assert.equal(pages,2);assert.equal(bodies,80);assert.equal(plan.sourceRefs.length,80)
+  assert.equal(plan.sourceRefs[0].messageId,key(99908));assert.equal(plan.sourceRefs.at(-1).messageId,key(99987))
+  assert.ok(plan.idempotencyKey.length>4096)
+  t.diagnostic(JSON.stringify({syntheticRecords:100000,pages,bodies,elapsedMs:Math.round(elapsed),selected:80,keyChars:plan.idempotencyKey.length}))
+  let calls=0
+  const completion=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid',apiKey:'synthetic',model:'fixture'}),async()=>{
+    calls++;assert.equal(db.isTransaction,false)
+    return new Response(JSON.stringify({choices:[{message:{content:'{"summary":"长期合成摘要"}'},finish_reason:'stop'}]}),{headers:{'content-type':'application/json'}})
+  })
+  const result=await executeKanataP7SqliteSummary({...base,completion,signal:new AbortController().signal})
+  assert.equal(result.status,'succeeded');assert.equal(calls,1)
+  const header=await domains.autonomy.taskHeader(worldId,result.taskId)
+  assert.equal(header.idempotencyKeyChunked,true)
+  assert.equal(header.resultMemoryCount,1);assert.equal(header.sourceCount,80)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE world_id=? AND conversation_id=?').get(worldId,conversationId).n,100000)
+})
+
+test('actual SQLite summary keeps uncertain terminal usage pending and refuses expired task replay rather than charging again',async t=>{
+  const {executeKanataP7SqliteSummary}=await import('../src/application/kanataP7SqliteSummaryPlan.js')
+  const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+  const {db,operation,summaryScope:scope,state,insert}=await freshSummaryConversation(t)
+  for(let n=0;n<30;n++)await insert('summary-pending-'+String(n).padStart(3,'0'),'合成未决来源 '+n,state.now-1000+n)
+  let seq=0,calls=0
+  const base={operation,assertOwner:()=>{},tools:{clock:()=>state.now,id:()=>`summary-pending-task-${++seq}`},scope,options:{automatic:true,force:false},signal:new AbortController().signal}
+  const detailed=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid',model:'fixture',apiKey:'synthetic'}),async()=>{
+    calls++;return new Response(JSON.stringify({choices:[{message:{content:'{"summary":"未确认计量不得提交"}'},finish_reason:'stop'}]}),{headers:{'content-type':'application/json'}})
+  })
+  const completion=opts=>detailed({...opts,onAttempt:async attempt=>{
+    if(attempt.status==='succeeded')state.failOn='UPDATE usage_events SET finished_at='
+    try{await opts.onAttempt(attempt)}finally{state.failOn=''}
+  }})
+  await assert.rejects(executeKanataP7SqliteSummary({...base,completion}),/injected statement failure/)
+  const task=db.prepare("SELECT id,state,lease_until FROM background_tasks WHERE kind='summary' AND conversation_id=?").get(scope.conversationId)
+  assert.equal(task.state,'running');assert.equal(db.prepare('SELECT status FROM usage_events WHERE turn_id=?').get(task.id).status,'pending')
+  state.now=task.lease_until+1
+  await assert.rejects(executeKanataP7SqliteSummary({...base,completion:detailed}),/P7_SQLITE_SUMMARY_REFUSED/)
+  assert.equal(calls,1)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM usage_events WHERE turn_id=?').get(task.id).n,1)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM memories WHERE conversation_id=?').get(scope.conversationId).n,0)
+})
+
+test('actual SQLite summary group uses current same-conversation remembered provenance; revoked shared origin and other world fail closed',async t=>{
+  const {previewKanataP7SqliteSummary}=await import('../src/application/kanataP7SqliteSummaryPlan.js')
+  const {db,operation,domains,messages,identity,summaryScope:privateScope,state,insert}=await freshSummaryConversation(t)
+  const {worldId,instanceId}=privateScope,peer=db.prepare('SELECT id FROM character_instances WHERE world_id=? AND id<>? ORDER BY id LIMIT 1').get(worldId,instanceId).id
+  const groupId=(await domains.conversations.createGroup(worldId,{title:'合成摘要群',instanceIds:[instanceId,peer]},{id:'p7-summary-group',commandId:'p7-summary-group-create'})).id
+  const add=(id,content,time,fields={})=>messages.insert({id,worldId,conversationId:groupId,role:'user',senderType:'user',senderId:identity.id,senderNameSnapshot:identity.displayName,
+    content,createdAt:time,revision:1,status:'complete',turnId:id,batchId:id,...fields})
+  await insert('summary-group-private','绝对不能进入群摘要',state.now-1000)
+  for(let n=0;n<30;n++)await add('summary-group-'+String(n).padStart(3,'0'),'群聊合成来源 '+n,state.now-999+n)
+  for(const actor of [instanceId,peer]){
+    const old=await domains.autonomy.getGrant(worldId,actor,'todo')
+    await domains.autonomy.setGrant(worldId,actor,'todo',old?.revision??null,{read:true,remember:true,share:true})
+  }
+  const origin=await domains.autonomy.getGrant(worldId,instanceId,'todo')
+  await add('summary-group-revoked','撤权来源禁止整理',state.now-500,{lifeSources:[{grantId:origin.id,revision:origin.revision,instanceId,moduleId:'todo',fingerprint:'e'.repeat(64)}]})
+  await add('summary-group-revoked-child','撤权祖先禁止整理',state.now-499,{role:'assistant',senderType:'character',senderId:peer,senderNameSnapshot:'合成同伴',replyToMessageId:'summary-group-revoked',replyToRevision:1})
+  await domains.autonomy.setGrant(worldId,instanceId,'todo',origin.revision,{read:true,remember:true,share:false})
+  const base={operation,assertOwner:()=>{},tools:{clock:()=>state.now,id:()=>{throw Error('no allocation in preview')}},options:{automatic:true,force:false}}
+  const scope={worldId,conversationId:groupId,instanceId:peer}
+  const plan=await previewKanataP7SqliteSummary({...base,scope})
+  assert.equal(plan.sourceRefs.length,18)
+  const text=plan.prompt.map(m=>m.content).join('\n')
+  assert.match(text,/群聊合成来源 0/);assert.doesNotMatch(text,/撤权来源|撤权祖先|绝对不能进入群摘要/)
+  const other=db.prepare('SELECT id FROM worlds WHERE id<>?').get(worldId).id
+  await assert.rejects(previewKanataP7SqliteSummary({...base,scope:{...scope,worldId:other}}),/P7_SQLITE_SUMMARY_REFUSED|KANATA_CONTEXT_SCOPE_DENIED/)
+})
+
+test('actual SQLite summary view cancellation before dispatch settles known pending failure under unchanged owner, never writes memory',async t=>{
+  const {executeKanataP7SqliteSummary}=await import('../src/application/kanataP7SqliteSummaryPlan.js')
+  const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+  const {db,operation,summaryScope:scope,state,insert}=await freshSummaryConversation(t)
+  for(let n=0;n<30;n++)await insert('summary-cancel-'+String(n).padStart(3,'0'),'合成取消来源 '+n,state.now-1000+n)
+  let seq=0,calls=0
+  const controller=new AbortController(),tools={clock:()=>state.now,id:()=>`summary-cancel-task-${++seq}`}
+  const detailed=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid',model:'fixture',apiKey:'synthetic'}),async()=>{
+    calls++;throw Error('should not transport')
+  })
+  const completion=opts=>detailed({...opts,onAttempt:async attempt=>{await opts.onAttempt(attempt);if(attempt.status==='pending')controller.abort()}})
+  await assert.rejects(executeKanataP7SqliteSummary({operation,scope,tools,assertOwner:()=>{},options:{automatic:false,force:true},signal:controller.signal,completion}),/ABORTED/)
+  assert.equal(calls,0);assert.equal(db.prepare("SELECT state FROM background_tasks WHERE kind='summary' AND conversation_id=?").get(scope.conversationId).state,'failed')
+  assert.equal(db.prepare("SELECT status FROM usage_events WHERE purpose='summary' AND conversation_id=?").get(scope.conversationId).status,'failed')
+  assert.equal(db.prepare('SELECT count(*) AS n FROM memories WHERE conversation_id=?').get(scope.conversationId).n,0)
+})

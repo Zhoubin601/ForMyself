@@ -145,6 +145,7 @@ def generateKanataSqliteCatalog = tasks.register('generateKanataSqliteCatalog', 
     inputs.file new File(kanataRepository, 'src/application/kanataP7NativeEventManagement.js')
     inputs.file new File(kanataRepository, 'src/application/kanataP7NativeCandidateEvent.js')
     inputs.file new File(kanataRepository, 'src/application/kanataP7NativeSocialScene.js')
+    inputs.file new File(kanataRepository, 'src/application/kanataP7SqliteSummaryPlan.js')
     inputs.dir new File(kanataRepository, 'src/features/chat/storage/sqlite')
     inputs.property 'syntheticOnly', kanataM2Synthetic
     inputs.property 'm5Synthetic', kanataM5Synthetic

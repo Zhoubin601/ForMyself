@@ -34,6 +34,7 @@ export async function settleKanataP7NativeSummary({pin,response,operation,assert
       health:()=>{throw Error('P7_SUMMARY_HEALTH_NOT_AVAILABLE')},
     },tools)
     const header=await tasks.taskHeader(worldId,taskId)
+    if(!header)throw Error('P7_SUMMARY_SETTLEMENT_REFUSED')
     requireSummary(header?.kind==='summary'&&header.state==='running'&&header.conversationId===conversationId
       &&header.instanceId===instanceId&&header.attempt===attempt&&header.leaseUntil===leaseUntil
       &&header.sourceCount>0&&header.sourceCount<=80&&header.resultMemoryCount===0&&header.resultEventCount===0)

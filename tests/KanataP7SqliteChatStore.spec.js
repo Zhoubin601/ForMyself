@@ -152,3 +152,26 @@ it('aborts fresh installation on session revocation and never opens the candidat
   expect(store.isDataLoaded).toBe(false)
   await ctx.dispose()
 })
+
+it('summary binding pins the authenticated candidate, aborts on unpublish, and never adopts a stale consumer',async()=>{
+  const ctx=setup(),store=await ctx.adapter.resolve()
+  let finish,request
+  ctx.candidate.organizeSummary=vi.fn(input=>{request=input;return new Promise(resolve=>{finish=resolve})})
+  ctx.candidate.readSummaryOutcome=vi.fn(async()=>({status:'succeeded',taskId:'task-one',summary:'合成摘要',sourceCount:12}))
+  ctx.candidate.readConversationMembers=vi.fn(async()=>({entries:[{id:'role-one',name:'合成角色'}],cursor:null}))
+  await ctx.adapter.load(store,'synthetic-only')
+  const binding=store.bindings,scope={worldId:'world-one',conversationId:'conversation-one',instanceId:'role-one'},controller=new AbortController()
+  const guard=vi.fn()
+  await binding.readSummaryMembers({worldId:scope.worldId,conversationId:scope.conversationId},-1,guard)
+  expect(ctx.candidate.readConversationMembers).toHaveBeenCalledWith(expect.objectContaining({worldId:scope.worldId,conversationId:scope.conversationId,assertOwner:expect.any(Function)}),-1)
+  const pending=binding.organizeSummary(scope,{automatic:false,force:true,signal:controller.signal},guard)
+  const rejected=expect(pending).rejects.toThrow('KANATA_SQLITE_SESSION_CHANGED')
+  expect(request.scope).toEqual(scope);expect(request.signal.aborted).toBe(false)
+  ctx.candidate.generation.value++
+  expect(request.signal.aborted).toBe(true)
+  finish({status:'succeeded',taskId:'task-one',summary:'late'})
+  await rejected
+  await expect(async()=>binding.readSummaryOutcome(scope,'task-one',guard)).rejects.toThrow()
+  expect(ctx.candidate.readSummaryOutcome).toHaveBeenCalledTimes(0)
+  await ctx.dispose()
+})

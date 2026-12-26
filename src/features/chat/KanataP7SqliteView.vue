@@ -14,20 +14,80 @@ const messages = shallowRef([])
 const cursor = ref(null)
 const busy = ref(false)
 const message = ref('')
+const summaryOpen=ref(false),summaryBusy=ref(false),summaryActors=shallowRef([]),summaryActor=ref(''),summaryCursor=ref(null)
+const summaryResult=shallowRef(null),summaryNotice=ref('')
+let summaryController=null,summarySelection=0
+
 let generation = 0
 let selection = 0
 let conversationSelection = 0
 let writeRuntime = null
 const scopeKey = computed(() => selected.value && selectedConversation.value ? JSON.stringify([selected.value, selectedConversation.value]) : '')
 const canSend = computed(() => Boolean(scopeKey.value && props.store.isDataLoaded && props.isVisible
-  && typeof props.store.bindings?.chat?.send === 'function'))
+  && !summaryBusy.value && typeof props.store.bindings?.chat?.send === 'function'))
 
+const canSummary=computed(()=>Boolean(scopeKey.value&&props.store.isDataLoaded&&props.isVisible
+  &&typeof props.store.bindings?.organizeSummary==='function'&&typeof props.store.bindings?.readSummaryMembers==='function'&&typeof props.store.bindings?.readSummaryOutcome==='function'))
+function resetSummary(){
+  summaryController?.abort();summaryController=null;summarySelection++
+  summaryOpen.value=false;summaryBusy.value=false;summaryActors.value=[];summaryActor.value='';summaryCursor.value=null
+  summaryResult.value=null;summaryNotice.value=''
+}
+function summaryContext(){
+  const bindings=props.store.bindings,worldId=selected.value,conversationId=selectedConversation.value
+  const ticket=summarySelection
+  const current=()=>summarySelection===ticket&&bindings===props.store.bindings&&props.isVisible&&props.store.isDataLoaded
+    &&worldId===selected.value&&conversationId===selectedConversation.value&&summaryOpen.value
+  return {bindings,worldId,conversationId,current,guard:()=>{if(!current())throw new Error('P7_VIEW_SESSION_CHANGED')}}
+}
+async function loadSummaryMembers(more=false){
+  if(!canSummary.value||summaryBusy.value||writeRuntime||more&&summaryCursor.value===null)return
+  if(!more){resetSummary();summaryOpen.value=true}
+  const {bindings,worldId,conversationId,current,guard}=summaryContext()
+  summaryBusy.value=true;summaryNotice.value=''
+  try{
+    const page=await bindings.readSummaryMembers({worldId,conversationId},more?summaryCursor.value:-1,guard)
+    guard()
+    summaryActors.value=more?[...summaryActors.value,...page.entries]:page.entries
+    summaryCursor.value=page.cursor
+    if(summaryActors.value.length===1&&page.cursor===null)summaryActor.value=summaryActors.value[0].id
+    if(!summaryActors.value.length&&page.cursor===null)summaryNotice.value='当前会话没有可整理的角色。'
+  }catch{if(current())summaryNotice.value='无法读取当前会话角色。'}
+  finally{if(current())summaryBusy.value=false}
+}
+async function runSummary(){
+  if(!canSummary.value||!summaryOpen.value||summaryBusy.value||writeRuntime||!summaryActors.value.some(a=>a.id===summaryActor.value))return
+  const {bindings,worldId,conversationId,current,guard}=summaryContext(),instanceId=summaryActor.value
+  const controller=new AbortController();summaryController=controller
+  summaryBusy.value=true;summaryResult.value=null;summaryNotice.value=''
+  const exact=()=>{guard();if(instanceId!==summaryActor.value||controller.signal.aborted)throw Error('P7_VIEW_SESSION_CHANGED')}
+  try{
+    const result=await bindings.organizeSummary({worldId,conversationId,instanceId},{automatic:false,force:true,signal:controller.signal},exact)
+    exact();summaryResult.value=result
+    summaryNotice.value=result.status==='succeeded'?'摘要已保存并独立核对，原文保留。':result.status==='not-needed'?'原文不足或相同来源已整理。':
+      result.status==='unconfirmed'?'写入可能已经完成，先核对本次摘要，不要重复整理。':'摘要未生成，原文保留。'
+  }catch{if(current()&&!controller.signal.aborted)summaryNotice.value='整理未完成，原文保留；不要重复提交未确认的结果。'}
+  finally{if(summaryController===controller)summaryController=null;if(current())summaryBusy.value=false}
+}
+async function reconcileSummary(){
+  const result=summaryResult.value
+  if(result?.status!=='unconfirmed'||summaryBusy.value||!summaryActor.value)return
+  const {bindings,worldId,conversationId,current,guard}=summaryContext(),instanceId=summaryActor.value
+  summaryBusy.value=true
+  try{
+    const proof=await bindings.readSummaryOutcome({worldId,conversationId,instanceId},result.taskId,guard)
+    guard();if(instanceId!==summaryActor.value)return
+    summaryResult.value=proof;summaryNotice.value='已核对本次摘要，原文保留。'
+  }catch{if(current())summaryNotice.value='尚不能核对本次结果，不要重复整理。'}
+  finally{if(current())summaryBusy.value=false}
+}
 function resetWrite() {
   if (writeRuntime) writeRuntime.activate(null, { poll: false })
   writeRuntime = null
 }
 
 function clear() {
+  resetSummary()
   resetWrite()
   generation++
   selection++
@@ -67,6 +127,7 @@ async function selectWorld(id) {
   if (!bindings || !props.store.isDataLoaded || !props.isVisible) return
   const epoch = generation
   const ticket = ++selection
+  resetSummary()
   resetWrite()
   selected.value = id
   conversationSelection++
@@ -92,6 +153,7 @@ async function selectConversation(conversationId) {
   if (!bindings || !worldId || !props.store.isDataLoaded || !props.isVisible) return
   const epoch = generation
   const ticket = ++conversationSelection
+  resetSummary()
   resetWrite()
   selectedConversation.value = conversationId
   messages.value = []
@@ -144,6 +206,7 @@ async function sendCurrent(text) {
   }
 }
 
+watch(summaryActor,()=>{summaryResult.value=null;summaryNotice.value=''},{flush:'sync'})
 watch(() => [props.store.bindings, props.store.isDataLoaded, props.isVisible], () => {
   clear()
   void readWorlds()
@@ -176,6 +239,25 @@ onBeforeUnmount(clear)
           <p>{{ item.content }}</p>
         </li>
       </ol>
+      <button v-if="canSummary && !summaryOpen" type="button" data-test="p7-summary-start" @click="loadSummaryMembers()">整理较早原文</button>
+      <section v-if="summaryOpen && canSummary" data-test="p7-summary-panel" :aria-busy="summaryBusy">
+        <h3>压缩较早原文</h3>
+        <p>仅选择该角色有权记忆的当前会话原文，发送至已配置的 AI。原始消息与先前摘要不会被删除。</p>
+        <div role="group" aria-label="选择角色">
+          <p>选择角色</p>
+          <button v-for="actor in summaryActors" :key="actor.id" type="button" data-test="p7-summary-actor" :data-role-id="actor.id"
+            :aria-pressed="summaryActor === actor.id" :disabled="summaryBusy || summaryResult?.status==='unconfirmed'"
+            @click="summaryActor=actor.id">{{ actor.name }}</button>
+        </div>
+        <button v-if="summaryCursor!==null" data-test="p7-summary-more" type="button" :disabled="summaryBusy" @click="loadSummaryMembers(true)">更多角色</button>
+        <button v-if="summaryResult?.status!=='unconfirmed'" data-test="p7-summary-confirm" type="button" :disabled="summaryBusy || !summaryActor" @click="runSummary">确认整理</button>
+        <button v-else type="button" data-test="p7-summary-reconcile" :disabled="summaryBusy" @click="reconcileSummary">核对本次摘要</button>
+        <button type="button" data-test="p7-summary-close" @click="resetSummary">{{ summaryBusy?'取消':'关闭' }}</button>
+        <p v-if="summaryNotice" role="status" data-test="p7-summary-status">{{ summaryNotice }}</p>
+        <div v-if="summaryResult?.status==='succeeded'" data-test="p7-summary-result">
+          <p>{{ summaryResult.summary }}</p><p>来源：{{ summaryResult.sourceCount }} 条</p>
+        </div>
+      </section>
       <KanataP7SendForm v-if="scopeKey" :scope-key="scopeKey" :enabled="canSend" :on-send="sendCurrent" :on-reconcile="checkCurrentSend" />
     </div>
   </section>

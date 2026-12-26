@@ -102,7 +102,7 @@ export function beginKanataMemoryTask(input,plan,tools) {
   return validateKanataData(data)
 }
 /** Shared by production and opt-in synthetic live verification, never a second prompt copy.
- * @param {NonNullable<ReturnType<typeof planKanataMemoryTask>>} plan
+ * @param {{kind:'summary'|'memory',messages:Pick<import('../domain/kanataTypes').Message,'id'|'revision'|'role'|'senderId'|'content'>[]}} plan
  * @returns {import('../../../platform/ai/completionTypes').CompletionOptions['messages']}
  */
 export function buildKanataMemoryPrompt(plan) {
