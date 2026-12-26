@@ -15,6 +15,7 @@ import { createKanataChatViewRepository } from '../features/chat/storage/sqlite/
 import { createKanataSqliteWorldRuntime } from './kanataSqliteWorldRuntime.js'
 import { createKanataSqliteAutonomyRuntime } from './kanataSqliteAutonomyRuntime.js'
 import { createKanataSqliteLifeCompanion } from './kanataSqliteLifeCompanion.js'
+import {executeKanataP7SqliteMemory} from './kanataP7SqliteMemoryPlan.js'
 import {executeKanataP7SqliteSummary,readKanataP7SqliteSummaryOutcome} from './kanataP7SqliteSummaryPlan.js'
 import { createKanataSqliteDomains } from '../features/chat/storage/sqlite/kanataSqliteDomains.js'
 
@@ -367,6 +368,8 @@ export function createKanataSqliteCandidate({ syntheticOnly, access, auth, bridg
     withDomains,
     /** @param {Omit<Parameters<typeof executeKanataP7SqliteSummary>[0],'operation'|'tools'>} request */
     organizeSummary: request => executeKanataP7SqliteSummary({...request,...summaryOwner(request.assertOwner)}),
+    /** @param {Omit<Parameters<typeof executeKanataP7SqliteMemory>[0],'operation'|'tools'>} request */
+    organizeMemory:request=>executeKanataP7SqliteMemory({...request,...summaryOwner(request.assertOwner)}),
     /** @param {Omit<Parameters<typeof readKanataP7SqliteSummaryOutcome>[0],'operation'|'tools'>} request */
     readSummaryOutcome: request => readKanataP7SqliteSummaryOutcome({...request,...summaryOwner(request.assertOwner)}),
     isAvailable,

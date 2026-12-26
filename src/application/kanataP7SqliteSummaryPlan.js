@@ -44,7 +44,7 @@ const pendingSql="SELECT 1 FROM usage_events WHERE world_id=? AND conversation_i
 export const sqliteSummaryQueries={OWNER:ownerSql,METADATA:metadataSql,BODY:bodySql,TASK:taskSql,PENDING:pendingSql}
 
 /** @template T @param {Base} base @param {(tx:Tx,operation:Operation)=>Promise<T>} action */
-async function pinned({operation,assertOwner},action){
+export async function pinned({operation,assertOwner},action){
   assertOwner()
   return operation.transaction(async raw=>{
     /** @type {Tx} */
@@ -56,7 +56,7 @@ async function pinned({operation,assertOwner},action){
   })
 }
 /** @param {Scope} scope @param {Options} options */
-function validate(scope,options){
+export function validate(scope,options){
   need(scope&&Object.keys(scope).sort().join(',')==='conversationId,instanceId,worldId'&&Object.values(scope).every(validId)
     &&options&&Object.keys(options).sort().join(',')==='automatic,force'&&typeof options.automatic==='boolean'&&typeof options.force==='boolean')
 }
@@ -120,7 +120,7 @@ async function actualPlan(tx,scoped,scope,options,tools){
   return {scope,options,policy,sourceRefs,idempotencyKey,sourceRevision:Math.max(...sourceRefs.map(ref=>ref.revision)),prompt,signature,existing}
 }
 /** @param {ReturnType<typeof createKanataSqliteDomains>} domains @param {string} worldId @param {string} taskId @param {Ref[]} expected */
-async function proveTaskSources(domains,worldId,taskId,expected){
+export async function proveTaskSources(domains,worldId,taskId,expected){
   const first=await domains.autonomy.taskSources(worldId,taskId),refs=[...first.entries]
   if(first.cursor){
     const second=await domains.autonomy.taskSources(worldId,taskId,first.cursor)
@@ -202,12 +202,12 @@ export async function readKanataP7SqliteSummaryOutcome(input){
   })
 }
 /** @typedef {import('../platform/ai/completionTypes').CompletionAttempt} Attempt */
-/** @param {Tx} tx @param {Pin} pin @param {string} id @param {'pending'|'succeeded'|'failed'} status */
-async function usageProof(tx,pin,id,status){
+/** @param {Tx} tx @param {Pin} pin @param {string} id @param {'pending'|'succeeded'|'failed'} status @param {'summary'|'memory'} [purpose] */
+export async function usageProof(tx,pin,id,status,purpose='summary'){
   need(validId(id))
   const rows=await tx.query(usageQueries[0],[pin.worldId,id]),row=rows[0]
   need(rows.length===1&&row.id===id&&row.world_id===pin.worldId&&row.conversation_id===pin.conversationId&&row.instance_id===pin.instanceId
-    &&row.turn_id===pin.taskId&&row.purpose==='summary'&&row.status===status)
+    &&row.turn_id===pin.taskId&&row.purpose===purpose&&row.status===status)
 }
 /** Recheck the exact current plan; if a pending ID is supplied, prove the
  * durable pending row in the same transaction before allowing dispatch.

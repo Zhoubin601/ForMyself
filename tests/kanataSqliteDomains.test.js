@@ -2916,6 +2916,27 @@ test('actual SQLite summary 100k records uses bounded metadata and body selectio
   assert.equal(header.idempotencyKeyChunked,true)
   assert.equal(header.resultMemoryCount,1);assert.equal(header.sourceCount,80)
   assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE world_id=? AND conversation_id=?').get(worldId,conversationId).n,100000)
+  // Reuse the actual 100k database, not a second benchmark fixture.
+  const {previewKanataP7SqliteMemory,executeKanataP7SqliteMemory}=await import('../src/application/kanataP7SqliteMemoryPlan.js')
+  state.queries=[]
+  const memoryStart=performance.now(),memory=await previewKanataP7SqliteMemory(base)
+  assert.equal(memory.sourceRefs.length,32)
+  assert.equal(memory.sourceRefs[0].messageId,key(99968));assert.equal(memory.sourceRefs.at(-1).messageId,key(99999))
+  assert.equal(state.queries.filter(q=>q===sqliteSummaryQueries.METADATA).length,1)
+  assert.equal(state.queries.filter(q=>q===sqliteSummaryQueries.BODY).length,32)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE world_id=? AND conversation_id=?').get(worldId,conversationId).n,100000)
+  t.diagnostic(JSON.stringify({syntheticRecords:100000,kind:'memory',pages:1,bodies:32,elapsedMs:Math.round(performance.now()-memoryStart),keyChars:memory.idempotencyKey.length}))
+  let memoryCalls=0
+  const memoryCompletion=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid',apiKey:'synthetic',model:'fixture'}),async()=>{
+    memoryCalls++;assert.equal(db.isTransaction,false)
+    return new Response(JSON.stringify({choices:[{message:{content:'{"memories":[{"key":"长期合成主题","content":"长期合成候选","confidence":"statement"}]}'},finish_reason:'stop'}]}),{headers:{'content-type':'application/json'}})
+  })
+  const remembered=await executeKanataP7SqliteMemory({...base,completion:memoryCompletion,signal:new AbortController().signal})
+  assert.equal(remembered.status,'succeeded');assert.equal(remembered.memoryCount,1);assert.equal(memoryCalls,1)
+  const memoryHeader=await domains.autonomy.taskHeader(worldId,remembered.taskId)
+  assert.equal(memoryHeader.sourceCount,32);assert.equal(memoryHeader.resultMemoryCount,1)
+  assert.equal(memoryHeader.idempotencyKeyChunked,memory.idempotencyKey.length>4096)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE world_id=? AND conversation_id=?').get(worldId,conversationId).n,100000)
 })
 
 test('actual SQLite summary keeps uncertain terminal usage pending and refuses expired task replay rather than charging again',async t=>{
@@ -3256,4 +3277,73 @@ test('P7 foreground SQLite activity release aborts an actual in-flight scene and
   assert.equal(db.prepare("SELECT count(*) AS n FROM messages WHERE content='失效会话迟到结果'").get().n,0)
   assert.equal(db.prepare("SELECT count(*) AS n FROM background_tasks WHERE world_id=? AND kind='proactive'").get(worldId).n,0)
   await consumer.tick();assert.equal(calls,1)
+})
+
+test('actual SQLite L3 extraction reuses product freshness, important statements, bounded authorized sources and candidate-only result',async t=>{
+  const {executeKanataP7SqliteMemory,previewKanataP7SqliteMemory,readKanataP7SqliteMemoryOutcome}=await import('../src/application/kanataP7SqliteMemoryPlan.js')
+  const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+  const {db,domains,operation,summaryScope:scope,state,insert,messages}=await freshSummaryConversation(t)
+  const {worldId,conversationId,instanceId}=scope
+  for(let n=0;n<40;n++)await insert('l3-clean-'+String(n).padStart(3,'0'),'合成原句 '+n,state.now-1000+n)
+  const old=await domains.autonomy.getGrant(worldId,instanceId,'todo')
+  const grant=await domains.autonomy.setGrant(worldId,instanceId,'todo',old?.revision??null,{read:true,remember:false,share:false})
+  await insert('l3-denied','禁止进入L3的内容',state.now-900,{lifeSources:[{grantId:grant.id,revision:grant.revision,instanceId,moduleId:'todo',fingerprint:'a'.repeat(64)}]})
+  let seq=0,calls=0
+  const tools={clock:()=>state.now,id:()=>`l3-generated-${++seq}`},base={operation,tools,scope,assertOwner(){},options:{automatic:true,force:false}}
+  const plan=await previewKanataP7SqliteMemory(base)
+  assert.equal(plan.sourceRefs.length,32)
+  assert.equal(plan.sourceRefs[0].messageId,'l3-clean-008')
+  assert.equal(plan.sourceRefs.at(-1).messageId,'l3-clean-039')
+  assert.doesNotMatch(plan.prompt.map(row=>row.content).join('\n'),/禁止进入L3/)
+  const completion=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid',model:'fixture',apiKey:'synthetic'}),async()=>{
+    calls++;assert.equal(db.isTransaction,false)
+    const memories=calls===1?[{key:'合成偏好',content:'合成候选',confidence:'statement'},{key:' 合成偏好 ',content:'合成候选',confidence:'statement'},
+      {key:'合成推测',content:'未确认推测',confidence:'inference'}]:[{key:'新合成主题',content:'来源未变化的候选',confidence:'joke'}]
+    return new Response(JSON.stringify({choices:[{message:{content:JSON.stringify({memories})},finish_reason:'stop'}],usage:{prompt_tokens:20,completion_tokens:2}}),{headers:{'content-type':'application/json'}})
+  })
+  const execute=()=>executeKanataP7SqliteMemory({...base,completion,signal:new AbortController().signal})
+  const first=await execute();assert.equal(first.status,'succeeded');assert.equal(first.memoryCount,2);assert.equal(calls,1)
+  assert.deepEqual(await readKanataP7SqliteMemoryOutcome({...base,taskId:first.taskId}),first)
+  const rows=db.prepare("SELECT id,layer,status,confidence FROM memories WHERE generation_key=? ORDER BY confidence").all(plan.idempotencyKey)
+  assert.deepEqual(rows.map(r=>[r.layer,r.status,r.confidence]),[['L3','candidate','inference'],['L3','candidate','statement']])
+  for(const row of rows)assert.equal(db.prepare('SELECT count(*) AS n FROM memory_sources WHERE memory_id=?').get(row.id).n,32)
+  assert.equal(await previewKanataP7SqliteMemory(base),null)
+  await insert('l3-unimportant','普通闲聊',state.now+1)
+  assert.equal(await previewKanataP7SqliteMemory(base),null)
+  await insert('l3-important','请记住新的合成约定',state.now+2)
+  const second=await execute();assert.equal(second.status,'succeeded');assert.equal(calls,2)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE world_id=? AND conversation_id=?').get(worldId,conversationId).n,43)
+  assert.equal(db.prepare("SELECT count(*) AS n FROM usage_events WHERE conversation_id=? AND purpose='memory' AND status='succeeded'").get(conversationId).n,2)
+  // An older covered source modified to an important statement is fresh,
+  // even without enough new messages after the most recent watermark.
+  await messages.revise(scope,'l3-clean-039',1,{content:'请记得旧来源的修订',deleted:false})
+  const revised=await previewKanataP7SqliteMemory(base)
+  assert(revised?.sourceRefs.some(ref=>ref.messageId==='l3-clean-039'&&ref.revision===2))
+})
+
+for(const mode of ['empty','invalid','revoked-after-pending'])test('actual SQLite L3 extraction '+mode+' preserves originals and exact task accounting',async t=>{
+  const {executeKanataP7SqliteMemory,previewKanataP7SqliteMemory}=await import('../src/application/kanataP7SqliteMemoryPlan.js')
+  const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+  const {db,domains,operation,summaryScope:scope,state,insert,messages}=await freshSummaryConversation(t)
+  for(let n=0;n<10;n++)await insert('l3-case-'+n,'原始来源 '+n,state.now-100+n)
+  let seq=0,calls=0
+  const tools={clock:()=>state.now,id:()=>`l3-case-generated-${++seq}`},base={operation,tools,scope,assertOwner(){},options:{automatic:true,force:false}}
+  const plan=await previewKanataP7SqliteMemory(base);assert.equal(plan.sourceRefs.length,10)
+  const detailed=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid',model:'fixture',apiKey:'synthetic'}),async()=>{
+    calls++;return new Response(JSON.stringify({choices:[{message:{content:mode==='invalid'?'非法JSON':'{"memories":[]}'},finish_reason:'stop'}],usage:{prompt_tokens:10,completion_tokens:1}}),{headers:{'content-type':'application/json'}})
+  })
+  const completion=options=>detailed({...options,onAttempt:async usage=>{
+    await options.onAttempt(usage)
+    if(mode==='revoked-after-pending'&&usage.status==='pending')await messages.revise(scope,plan.sourceRefs[0].messageId,1,{content:'源修订保留原条目',deleted:false})
+  }})
+  const execute=()=>executeKanataP7SqliteMemory({...base,completion,signal:new AbortController().signal})
+  if(mode==='empty'){const result=await execute();assert.equal(result.status,'succeeded');assert.equal(result.memoryCount,0)}
+  else await assert.rejects(execute(),/P7_SQLITE_MEMORY_REFUSED|KANATA_SOURCE_STALE|INVALID_MEMORY_RESPONSE/)
+  const task=db.prepare("SELECT state,error_code FROM background_tasks WHERE conversation_id=? AND kind='memory'").get(scope.conversationId)
+  assert.equal(task.state,mode==='empty'?'succeeded':mode==='invalid'?'failed':'cancelled')
+  assert.equal(calls,mode==='revoked-after-pending'?0:1)
+  assert.equal(db.prepare("SELECT count(*) AS n FROM usage_events WHERE conversation_id=? AND purpose='memory' AND status=?").get(scope.conversationId,mode==='revoked-after-pending'?'failed':'succeeded').n,1)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE conversation_id=?').get(scope.conversationId).n,10)
+  assert.equal(db.prepare("SELECT count(*) AS n FROM memories WHERE conversation_id=? AND layer='L3'").get(scope.conversationId).n,0)
+  if(mode==='empty')assert.equal(await previewKanataP7SqliteMemory(base),null)
 })

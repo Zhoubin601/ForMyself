@@ -248,6 +248,8 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
       if (turn.wait) await waitForReply(turn.wait, abort.signal)
       const limits = kanataReplyLimits(turn.conversation)
       let deferredSettled=false
+      /** @type {string[]} */
+      const responded=[]
       for (const [index, instanceId] of turn.speakers.entries()) {
         const context = await replyContext(instanceId)
         if (context.done.some(message => message.senderId === instanceId)) continue
@@ -317,7 +319,25 @@ export function createKanataSqliteChatRuntime({ candidate, completion, auth, lif
         })
         assertOwner()
         if(sameScope(scope,selected))messageRevision.value++
+        responded.push(instanceId)
         if(finalDeferred){deferredSettled=true;break}
+      }
+      // Same explicit policy as the previous product runtime: only after a
+      // real reply has committed, and at most two actual responding roles.
+      // Acquire fresh owner-pinned operations; summary failure must never
+      // turn a durable original reply or deferred terminal into a failure.
+      for(const instanceId of responded.slice(0,2)){
+        for(const organize of [candidate.organizeMemory,candidate.organizeSummary]){
+          if(typeof organize!=='function')continue
+          try{
+            assertOwner()
+            await organize({scope:{...scope,instanceId},
+              options:{automatic:true,force:false},signal:abort.signal,completion,assertOwner})
+          }catch{
+            if(abort.signal.aborted||!isAvailable())break
+            // Inspectable durable memory outcome belongs to its own task.
+          }
+        }
       }
       return { messageId: turn.source.id, turnId: turn.source.turnId, ...(deferredSettled&&{deferredSettled:true}) }
 

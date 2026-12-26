@@ -995,3 +995,58 @@ test('P7 actual offscreen delayed worker aborts when foreground owner releases a
     await activity.run();assert.equal(calls,1)
   }finally{activity.dispose();await chat.dispose()}
 })
+
+for(const mode of ['enabled','disabled','invalid-summary','both','memory-invalid']){
+  test('P7 actual chat triggers automatic SQLite summary only after durable reply '+mode,async t=>{
+    const {operation,db,fixture}=await setup(t)
+    const {executeKanataP7SqliteSummary}=await import('../src/application/kanataP7SqliteSummaryPlan.js')
+    const {executeKanataP7SqliteMemory}=await import('../src/application/kanataP7SqliteMemoryPlan.js')
+    const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+    const worldId=fixture.worlds[0].id,identity=fixture.identities.find(x=>x.worldId===worldId),instanceId=fixture.instances.find(x=>x.worldId===worldId).id
+    const scope={worldId,conversationId:'actual-auto-summary-chat'}
+    let seq=0,now=90000,chatCalls=0,summaryCalls=0,memoryCalls=0,plans=0,memoryPlans=0,providerMode=''
+    const tools={id:()=>`auto-summary-${++seq}`,clock:()=>now}
+    const messages=createKanataMessageRepository(operation,tools),conversations=createKanataConversationRepository(operation),
+      deferred=createKanataDeferredReplyRepository(operation),domains=createKanataSqliteDomains(operation,tools)
+    await domains.conversations.create({...scope,id:scope.conversationId,type:'private',title:'合成自动摘要',participantIds:[identity.id,instanceId],mode:'inherit',revision:1,lastReadAt:0})
+    const previous=await domains.memories.policy(worldId)
+    await domains.memories.savePolicy(worldId,previous?.revision??null,{strategy:'standard',enabled:mode!=='disabled',
+      recentMessages:12,summarizeAfter:24,extractAfter:8,contextBudget:24000},'auto-summary-explicit-policy')
+    for(let n=0;n<24;n++)await messages.insert({...scope,id:'auto-summary-original-'+n,role:'user',senderType:'user',senderId:identity.id,
+      senderNameSnapshot:identity.displayName,content:'保留的原始内容 '+n,createdAt:now-1000+n,revision:1,status:'complete',turnId:'auto-original-'+n,batchId:'auto-original-'+n})
+    const generation=shallowRef(0)
+    const run=async(request,action)=>{request.assertOwner?.();const value=await action();request.assertOwner?.();return value}
+    const candidate={generation,isAvailable:()=>true,release:async()=>{generation.value++},
+      withRepositories:(request,work)=>run(request,()=>work(messages,conversations,deferred,domains)),
+      withDomains:(request,work)=>run(request,()=>work(domains)),
+      organizeSummary:request=>{plans++;return executeKanataP7SqliteSummary({...request,operation,tools})},
+      ...(['both','memory-invalid','disabled'].includes(mode)?{organizeMemory:request=>{memoryPlans++;return executeKanataP7SqliteMemory({...request,operation,tools})}}:{})}
+    const detailed=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid/v1/chat/completions',model:'fixture',apiKey:'synthetic'}),async()=>{
+      assert.equal(db.isTransaction,false)
+      let response
+      if(providerMode==='summary'){
+        summaryCalls++
+        assert.equal(db.prepare("SELECT count(*) AS n FROM messages WHERE content='合成聊天完成'").get().n,1)
+        response=mode==='invalid-summary'?'不是合法摘要JSON':'{"summary":"实际自动生成摘要"}'
+      }else if(providerMode==='memory'){memoryCalls++;assert.equal(db.prepare("SELECT count(*) AS n FROM messages WHERE content='合成聊天完成'").get().n,1)
+        response=mode==='memory-invalid'?'非法记忆JSON':'{"memories":[{"key":"自动事实","content":"实际候选记忆","confidence":"statement"}]}'
+      }else{chatCalls++;response='合成聊天完成'}
+      return new Response(JSON.stringify({choices:[{message:{content:response},finish_reason:'stop'}],usage:{prompt_tokens:10,completion_tokens:2}}),{headers:{'content-type':'application/json'}})
+    })
+    const runtime=createKanataSqliteChatRuntime({candidate,auth:{isLocked:false,sessionRevision:1},...tools,
+      completion:options=>{providerMode=options.maxTokens===2048?(options.messages[0].content.includes('候选记忆内容')?'memory':'summary'):'chat';return detailed(options)}})
+    try{
+      runtime.activate(scope,{poll:false})
+      const sent=await runtime.send(scope.conversationId,{text:'用户新消息',timing:'immediate',stream:false})
+      assert(sent.messageId);assert.equal(chatCalls,1);assert.equal(plans,1)
+      assert.equal(summaryCalls,mode==='disabled'?0:1)
+      assert.equal(memoryCalls,['both','memory-invalid'].includes(mode)?1:0);assert.equal(memoryPlans,['both','memory-invalid','disabled'].includes(mode)?1:0)
+      assert.equal(db.prepare("SELECT count(*) AS n FROM messages WHERE world_id=? AND conversation_id=?").get(worldId,scope.conversationId).n,26)
+      assert.equal(db.prepare("SELECT count(*) AS n FROM messages WHERE id LIKE 'auto-summary-original-%'").get().n,24)
+      assert.equal(db.prepare("SELECT count(*) AS n FROM memories WHERE content='实际自动生成摘要' AND status='active'").get().n,['enabled','both','memory-invalid'].includes(mode)?1:0)
+      assert.equal(db.prepare("SELECT count(*) AS n FROM memories WHERE content='实际候选记忆' AND status='candidate'").get().n,mode==='both'?1:0)
+      if(mode==='memory-invalid')assert.equal(db.prepare("SELECT state FROM background_tasks WHERE world_id=? AND conversation_id=? AND kind='memory'").get(worldId,scope.conversationId).state,'failed')
+      if(mode==='invalid-summary')assert.equal(db.prepare("SELECT state FROM background_tasks WHERE world_id=? AND conversation_id=? AND kind='summary'").get(worldId,scope.conversationId).state,'failed')
+    }finally{await runtime.dispose()}
+  })
+}

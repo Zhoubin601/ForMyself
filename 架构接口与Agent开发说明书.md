@@ -792,3 +792,11 @@ SQLite revocation-v4 在既有事件、效果及基线的版本证明之外，�
 
 真实 SQLite 延期回复消费者之前仅轮询当前打开会话，且 claim 后普通 send 未绑定任务 attempt/lease，存在等待期间源修订、expiry 或同 ID 再领取后旧 response 仍尝试提交／覆盖任务的漏洞。保留既有静态 M2/原生 SQL claim/finish 指纹与兼容 API，实际前台消费者使用新 claimOwned／verifyOwned／finishOwned；同一事务验证 task、source ID/revision、attempt、leaseUntil 与当前最新 user source，过期或修改不可再 dispatch，终态失败只能结算原租约。每次真实详细 transport pending 及 physical beforeTransport 复核当前租约；若 pending 已记账而 no transport，仍结算准确失败，真实已发生的用量保留。手工相同来源 retry 不与现行 running lease 竞争。最后实际助手回复及其 provenance + 任务成功终态在同一 authenticated SQLite transaction 中提交；故障注入 terminal write failure 同时回滚回复和结果关系，不能重放不确定请求。
 另增加仅当前数据集 owner 的 dueScope keyset，固定 LIMIT 3（每 tick 至多2个 scope），包括到期 pending 或过期 running。跨世界无消息正文投影，通过同一现行 chat worker 与同一候选 DB 单飞执行，不改变已选会话或其 pending 展示；选中范围由既有轮询负责，自动范围无需独立登录。锁定、切换 owner、退出前台、解绑时取消确切 offscreen worker，不能误取消另一手动请求。测试均为合成数据库、离线注入 response、实际任务及原始消息复核；无真实 provider 或生产 release 权限扩大。尚待完整云端及实际 Android 运行验收。
+
+### P7 成功回复后的真实自动摘要接入
+
+原产品成功回复后在独立 protected lease 按实际发言角色（最多2）调用自动整理；SQLite 聊天候选之前只有显式摘要按钮，未触发自动摘要。现在同一实际 SQLite 聊天 runtime 在每次当轮已持久回复完成后，调用当前 owner 的既有实际 summary planner，最多2个实际已提交回复的 actor，固定 automatic=true、force=false；遵守原 memoryPolicy.enabled、recent/summarizeAfter、来源权限、已有覆盖、断开/切换取消。模型调用在 chat SQLite 租约释放之后，独立真实摘要事务和结算，不把摘要失败、取消或不确定结果改写为已经保存的对话或延期任务失败。云端注入真实 detailed completion 的离线测试确认启用自动整理、关闭策略不调用摘要、非法输出只失败摘要任务并保留26条原始对话。尚不等于 L1 自动抽取、Android 正式生产权限或签核。
+
+### P7 实际 L3 自动候选抽取（保留既有非自动确认规则）
+
+在已认证隔离 SQLite 路由复用原产品 `kanataMemoryPolicy`、`buildKanataMemoryPrompt`、`parseKanataMemoryTaskResponse`；原产品的 memory 整理生成 L3 candidate（不是 L1，也不是自动批准事实）。实际数据库通过上一成功同 scope task 的覆盖来源和最新仍授权 watermark 判断 fresh，旧 covered 来源修订仍为 fresh；只在阈值未到时对这些 fresh 来源做精确重要词命中，SQL 只返回布尔而非正文。最近最多32条经完整来源链、remember/read/share 权限复核的有效消息，依原始策略构造精确 sourceRefs/key/prompt；全正文受原128000字节上限，超限拒绝而不截断。真实 durable task lease 与之前已成功或未决用量核对，pending后和物理 dispatch 前重复授权；终态可在同 owner 下准确结算但不能授权新内容。实际 memory repo 将候选、来源及任务终态同事务完成，规范化重复候选去重，空数组可合法完成、非法内容失败不改变原文，源修订由真实 repository 将任务置 canceled。独立 managed memory/source readback；重复或不确定已成功任务不重放。成功聊天后至多2个真实发言角色分别执行 memory→summary（原策略），独立任务失败不影响已提交的原始回复及延期任务终态。没有把候选自动更新为角色事实、未修改 SQLite schema 或原生 summary 固定语句、未调用真实供应商；签名普通 Android L3 实际执行及生产入口仍待验。
