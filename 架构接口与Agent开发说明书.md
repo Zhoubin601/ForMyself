@@ -755,3 +755,11 @@ SQLite revocation-v4 在既有事件、效果及基线的版本证明之外，�
 ### P7 自主交流的原生分阶段执行器资产（未原生注册）
 
 新增 `kanataP7NativeSocialScene` 及独立 detached asset，仅为签名 native worker 的候选。begin 从可信时钟、当前世界版本与补算水位及实际 SQLite 自主计划建立 running task；prepare 逐阶段重读真实上下文和此前接受的两角色顺序／签名／已结算使用记录；pending 在传输前持久化使用记录，dispatch 再核对真实当前权限和精确上下文，settle 只记载真实终态，即使场景在传输中变化也不丢账、不代表文本可提交。仅 accept 构造由实际上下文决定的来源，complete 同一事务提交两条角色回复及关联事件；outcome 独立只读核对任务、原生确切两角色内容和使用记录、事件及消息来源，即使原 lease 已到期也只读、不重发。每个阶段仅固定声明 SQL；prepare/dispatch/accept 的临时表写仅在 SQLite temp 数据库，outcome 无写；pending 限定当前任务起始时间和现有合适索引，不全量扫描使用记录。本资产不注册任何 renderer 命令、真实 provider、生产存储授权。native 宿主仍须持有不可替换的 state/prefix、一次性 dispatch 回执和可信完成内容，并通过 Android 运行态与独立冷读才可扩大证据。
+
+### P7 签名 Android 自主交流离线专项与失败收敛（候选，非生产入口）
+
+`KanataP7NativeSocialSession` 由原生 worker 保留不可由 renderer 替换的 owner／world／task／lease／两角色顺序、实际 prepared prompt 签名、单次 transport dispatch 和已经核对的结果。阶段资产仅固定签名 SQL；许可在每阶段原生持久事务结束后消费一次。当前只允许专用合成离线 fixture 模型，不能传入真实 provider、凭据、通用 renderer 命令或任意 SQL。每阶段检查同一认证 session/worker，并保留 complete 先消费、回执丢失只独立 outcome、不重放的规则。
+
+失败收敛使用新增固定 fail 阶段，匹配原 task/lease、同 owner、无结果事件和来源、无 pending usage、无生成消息，实际 failTask CAS 后再独立核查 failed 状态；绝不凭空补记计量。传输前场景权限发生变化、已持久 pending 而实际调用未发生，原 worker 按既有协议断开认证；重新验证同一安装账户和活动库，记录明确失败的 usage 并将原任务终止。过期/撤销 owner 无授权时绝不继续写；本候选不开放生产入口。
+
+独立签名普通 Android disposable lane `social-scene` 和 `social-scene-stale` 均从独立新建默认世界冷读开始；实际 native activity/policy/schedule 配置，两角色同地点/同活动；仅 instrumentation 可对精确空库预置确定性补算水位；真实 M5 规则补算、原生 task/角色/上下文/usage/dispatch、合成离线回复、结果一次提交及独立只读回执；失败 lane 则实际关闭世界自主开关并在 dispatch 阶段拒绝，重新认证后持久失败收敛，零生成消息。两 lane 独立第二 PID 从库与 HEAD 冷读核对，禁止真实模型与生产写，仍需实际 Android CI 成功，不将源码或 host stub 编译计作 Android 通过。

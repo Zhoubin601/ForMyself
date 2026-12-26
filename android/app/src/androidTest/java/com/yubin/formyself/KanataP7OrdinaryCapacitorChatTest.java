@@ -1859,6 +1859,185 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         marker.putString("ordinaryEventReviewVerified","true");instr.sendStatus(0,marker);
     }
 
+    private static KanataP7NativeSocialStage.Result socialStage(KanataDurableTxControl.OrdinaryActiveConversationSession worker,
+        android.content.Context assets,org.json.JSONObject request,java.util.function.BooleanSupplier current)throws Exception{
+        var write=new KanataP7NativeSocialStage.Write(request,current);
+        worker.executeScopedWriteRehearsal(assets,write);return write.result();
+    }
+    private static org.json.JSONObject socialAttempt(String id,long started,int estimated)throws Exception{
+        return new org.json.JSONObject().put("id",id).put("model","p7-native-social-fixture").put("officialProvider",false)
+            .put("startedAt",started).put("finishedAt",org.json.JSONObject.NULL).put("transport","json").put("status","pending")
+            .put("errorCode","").put("finishReason","").put("usage",org.json.JSONObject.NULL).put("estimatedInputTokens",estimated).put("estimatedOutputTokens",0);
+    }
+    /** Dedicated fresh signed preset only; no credentials or provider traffic
+     * from the product renderer. Every stage is an independently durable
+     * authenticated native transaction; fixture completion is outside them. */
+    @Test public void ordinaryPresetNativeSocialStagesAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        var context=instr.getTargetContext();var assets=instr.getContext();
+        KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        boolean cold="true".equals(args.getString("p7SocialStageCold")),stale="true".equals(args.getString("p7SocialStageStale"));
+        String world=args.getString("p7PresetSeedWorld"),master="Synthetic-P7-ordinary-stage-4681";
+        assertNotNull(world);var root=KanataDurableTxControl.defaultControlRoot(context);
+        var before=KanataDurableTxControl.probe(context,root,null,null);assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",before.reasonCode);
+        var file=KanataDurableTxControl.generationDbFile(root,before.headRecord.activeGenerationId);
+        String original=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7SocialStageDb"),original);
+        String[] owner={null},task={args.getString("p7SocialStageTask")},conversation={args.getString("p7SocialStageConversation")},event={args.getString("p7SocialStageEvent")};
+        String[] speakers={args.getString("p7SocialStageFirst"),args.getString("p7SocialStageSecond")};
+        final String one="合成离线原生交流第一句",two="合成离线原生交流第二句";
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        char[] pwd=master.toCharArray();
+        try(var worker=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,pwd,se,we,()->true)){
+            assertNotNull(worker);
+            if(!cold){
+                final long[] versions={0,1};var actorIds=new java.util.ArrayList<String>();var actorRevs=new java.util.ArrayList<Long>();
+                assertEquals(Boolean.TRUE,worker.backup((db,guard)->{
+                    try(var row=db.rawQuery("SELECT revision FROM worlds WHERE id=?",new Object[]{world})){assertTrue(row.moveToFirst());versions[0]=row.getLong(0);assertFalse(row.moveToNext());}
+                    try(var row=db.rawQuery("SELECT user_id FROM dataset_metadata WHERE singleton=1",new Object[]{})){assertTrue(row.moveToFirst());owner[0]=row.getString(0);assertFalse(row.moveToNext());}
+                    try(var row=db.rawQuery("SELECT revision FROM autonomy_policies WHERE world_id=?",new Object[]{world})){if(row.moveToFirst()){versions[1]=row.getLong(0);assertFalse(row.moveToNext());}}
+                    try(var row=db.rawQuery("SELECT id,revision FROM character_instances WHERE world_id=? ORDER BY id",new Object[]{world})){while(row.moveToNext()){actorIds.add(row.getString(0));actorRevs.add(row.getLong(1));}}
+                    assertEquals(5,actorIds.size());guard.check();return true;
+                }));
+                long rev=versions[0];
+                var act=new KanataP7NativeActivitySql.Write(KanataP7NativeChatCommand.parse(java.util.Map.of("type","setWorldActivity","worldId",world,"worldRevision",rev,
+                    "autonomyEnabled",true,"proactiveEnabled",false,"notificationsEnabled",false)),()->true);
+                worker.executeScopedWriteRehearsal(assets,act);rev=act.receipt().projection().world().revision();
+                for(int index=0;index<actorIds.size();index++){
+                    var actor=new KanataP7NativeActivitySql.Write(KanataP7NativeChatCommand.parse(java.util.Map.of("type","setActorActivity","worldId",world,"worldRevision",rev,
+                        "actorId",actorIds.get(index),"actorRevision",actorRevs.get(index),"autonomyEnabled",index<2,"proactiveEnabled",false)),()->true);
+                    worker.executeScopedWriteRehearsal(assets,actor);rev=actor.receipt().projection().world().revision();
+                }
+                var policy=new KanataP7NativeWorldPolicySql.Write(KanataP7NativeChatCommand.parse(java.util.Map.of("type","setWorldPolicy","worldId",world,"worldRevision",rev,
+                    "policyRevision",versions[1],"dailyDialogueLimit",2,"maxCatchUpHours",6,"freedom","standard","quietStartMinute",0,"quietEndMinute",0,"socialChannel","private")),()->true);
+                worker.executeScopedWriteRehearsal(assets,policy);rev=policy.receipt().projection().world().revision();
+                for(int index=0;index<2;index++){
+                    var schedule=new KanataP7NativeVirtualScheduleSql.Write(KanataP7NativeChatCommand.parse(java.util.Map.of("type","createActorSchedule","worldId",world,"actorId",actorIds.get(index),
+                        "worldRevision",rev,"daysMask",127,"startMinute",0,"endMinute",1440,"location","合成社交地点","activity","合成社交活动","resting",false)),()->true);
+                    worker.executeScopedWriteRehearsal(assets,schedule);rev=schedule.receipt().worldRevision();
+                }
+                var seed=new KanataP7NativeSocialStage.FixtureSeed(world,actorIds.get(0),actorIds.get(1),rev);
+                worker.executeScopedWriteRehearsal(assets,seed);
+                var window=new KanataP7NativeManualWindow.Write(KanataP7NativeChatCommand.parse(java.util.Map.of("type","advanceManualWindow","worldId",world,
+                    "worldRevision",rev,"watermark",seed.anchor())),()->true);
+                worker.executeScopedWriteRehearsal(assets,window);assertEquals(1,window.receipt().windows());
+                var begin=socialStage(worker,assets,KanataP7NativeSocialSession.beginRequest(world,rev,window.receipt().watermark()),()->true);
+                var session=KanataP7NativeSocialSession.begin(begin.receipt(),world,owner[0],begin.issuedWall(),begin.issuedMonotonic());
+                java.util.function.BooleanSupplier current=()->session.current(android.os.SystemClock.elapsedRealtime());
+                try{
+                    for(int index=0;index<2;index++){
+                        var staged=socialStage(worker,assets,session.prepare(android.os.SystemClock.elapsedRealtime()),current);
+                        session.prepared(staged.receipt(),android.os.SystemClock.elapsedRealtime());
+                        speakers[index]=staged.receipt().getString("speakerId");assertEquals(actorIds.get(index),speakers[index]);
+                        task[0]=staged.receipt().getString("taskId");conversation[0]=staged.receipt().getString("conversationId");
+                        var prepared=staged.receipt().getJSONArray("messages");var prompt=new StringBuilder();
+                        for(int pos=0;pos<prepared.length();pos++){if(pos>0)prompt.append('\n');prompt.append(prepared.getJSONObject(pos).getString("content"));}
+                        String digest=prompt.toString();
+                        assertTrue(digest.contains("合成社交地点"));assertTrue(digest.contains("自己的角色："));assertEquals(index==1,digest.contains(one));
+                        String attemptId="p7-social-attempt-"+java.util.UUID.randomUUID();
+                        var pending=socialAttempt(attemptId,System.currentTimeMillis(),digest.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+                        session.pendingRecorded(socialStage(worker,assets,session.pending(pending,android.os.SystemClock.elapsedRealtime()),current).receipt(),android.os.SystemClock.elapsedRealtime());
+                        if(stale){
+                            assertEquals(0,index);
+                            // Actual ordinary native world activity command
+                            // revokes the scene between durable pending and
+                            // dispatch. The failed stage closes its worker.
+                            var revoke=new KanataP7NativeActivitySql.Write(KanataP7NativeChatCommand.parse(java.util.Map.of("type","setWorldActivity","worldId",world,"worldRevision",rev,
+                                "autonomyEnabled",false,"proactiveEnabled",false,"notificationsEnabled",false)),()->true);
+                            worker.executeScopedWriteRehearsal(assets,revoke);assertTrue(revoke.receipt().changed());
+                            var dispatchRequest=session.dispatch(android.os.SystemClock.elapsedRealtime());
+                            assertThrows(Exception.class,()->socialStage(worker,assets,dispatchRequest,current));
+                            assertThrows(IllegalStateException.class,()->session.consumeOfflineTransport(android.os.SystemClock.elapsedRealtime()));
+                            assertThrows(Exception.class,()->worker.backup((db,guard)->true));
+                            var terminal=new org.json.JSONObject(pending.toString()).put("status","failed").put("finishedAt",System.currentTimeMillis()).put("errorCode","SOCIAL_SCENE_EXPIRED");
+                            // No transport took place; reauthenticate before
+                            // recording the known pending failure and task CAS.
+                            char[] recovery=master.toCharArray();
+                            try(var replacement=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,recovery,se,we,()->true)){
+                                assertNotNull(replacement);
+                                session.failureSettled(socialStage(replacement,assets,session.settleFailure(terminal),()->true).receipt());
+                                session.failureRecorded(socialStage(replacement,assets,session.fail(),()->true).receipt());
+                                assertThrows(IllegalStateException.class,()->session.complete(android.os.SystemClock.elapsedRealtime()));
+                            }finally{java.util.Arrays.fill(recovery,'\0');}
+                            speakers[1]="none";event[0]="none";break;
+                        }
+                        session.dispatchRecorded(socialStage(worker,assets,session.dispatch(android.os.SystemClock.elapsedRealtime()),current).receipt(),android.os.SystemClock.elapsedRealtime());
+                        var messages=session.consumeOfflineTransport(android.os.SystemClock.elapsedRealtime());assertTrue(messages.length()>=2);
+                        assertThrows(IllegalStateException.class,()->session.consumeOfflineTransport(android.os.SystemClock.elapsedRealtime()));
+                        // Deterministic offline fixture transport after the
+                        // prior stage returned. No network, model key or SQL.
+                        String response=index==0?one:two;
+                        var terminal=new org.json.JSONObject(pending.toString()).put("status","succeeded").put("finishedAt",System.currentTimeMillis())
+                            .put("finishReason","stop").put("estimatedOutputTokens",response.getBytes(java.nio.charset.StandardCharsets.UTF_8).length)
+                            .put("usage",new org.json.JSONObject().put("promptTokens",12).put("completionTokens",3).put("cacheHitTokens",org.json.JSONObject.NULL));
+                        session.settled(socialStage(worker,assets,session.settleSuccess(terminal,response,android.os.SystemClock.elapsedRealtime()),current).receipt(),android.os.SystemClock.elapsedRealtime());
+                        session.accepted(socialStage(worker,assets,session.accept(android.os.SystemClock.elapsedRealtime()),current).receipt(),android.os.SystemClock.elapsedRealtime());
+                    }
+                    if(!stale){
+                    assertNotEquals(speakers[0],speakers[1]);
+                    var saved=socialStage(worker,assets,session.complete(android.os.SystemClock.elapsedRealtime()),current);
+                    session.completed(saved.receipt(),android.os.SystemClock.elapsedRealtime());event[0]=saved.receipt().getString("eventId");
+                    assertThrows(IllegalStateException.class,()->session.complete(android.os.SystemClock.elapsedRealtime()));
+                    var proof=(KanataP7NativeSocialStage.Result)worker.backup((db,guard)->{
+                        try(var in=context.getAssets().open("kanata-sqlite-catalog.json")){
+                            var catalog=new org.json.JSONObject(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+                            return KanataP7NativeSocialStage.outcome(context,db,catalog,guard,session,owner[0]);
+                        }
+                    });
+                    assertEquals(event[0],session.outcomeRecorded(proof.receipt(),owner[0]));
+                    }
+                }finally{session.close();}
+            }
+        }finally{java.util.Arrays.fill(pwd,'\0');}
+        // Independent authenticated worker proof; the cold invocation additionally
+        // has no retained stage memory and a distinct PID. Reopen even after
+        // a refused dispatch closed the prior worker.
+        char[] verification=master.toCharArray();
+        try(var worker=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,verification,se,we,()->true)){
+            assertNotNull(worker);
+            assertNotNull(task[0]);assertNotNull(conversation[0]);assertNotNull(event[0]);assertNotNull(speakers[0]);assertNotNull(speakers[1]);
+            assertEquals(Boolean.TRUE,worker.backup((db,guard)->{
+                if(stale){
+                    assertEquals("none",event[0]);assertEquals("none",speakers[1]);
+                    try(var row=db.rawQuery("SELECT state,kind,conversation_id,error_code,lease_until FROM background_tasks WHERE world_id=? AND id=?",new Object[]{world,task[0]})){
+                        assertTrue(row.moveToFirst());assertEquals("failed",row.getString(0));assertEquals("world",row.getString(1));assertEquals(conversation[0],row.getString(2));assertEquals("SOCIAL_GENERATION_FAILED",row.getString(3));assertEquals(0,row.getLong(4));assertFalse(row.moveToNext());
+                    }
+                    for(String table:new String[]{"task_sources","task_result_events"})try(var row=db.rawQuery("SELECT count(*) FROM "+table+" WHERE world_id=? AND task_id=?",new Object[]{world,task[0]})){assertTrue(row.moveToFirst());assertEquals(0,row.getLong(0));}
+                    try(var row=db.rawQuery("SELECT instance_id,status,model,prompt_tokens,completion_tokens,purpose,error_code FROM usage_events WHERE world_id=? AND conversation_id=? AND turn_id=?",new Object[]{world,conversation[0],task[0]})){
+                        assertTrue(row.moveToFirst());assertEquals(speakers[0],row.getString(0));assertEquals("failed",row.getString(1));assertEquals("p7-native-social-fixture",row.getString(2));assertTrue(row.isNull(3));assertTrue(row.isNull(4));assertEquals("world",row.getString(5));assertEquals("SOCIAL_SCENE_EXPIRED",row.getString(6));assertFalse(row.moveToNext());
+                    }
+                    try(var row=db.rawQuery("SELECT count(*) FROM messages",new Object[]{})){assertTrue(row.moveToFirst());assertEquals(0,row.getLong(0));}
+                    try(var row=db.rawQuery("SELECT count(*) FROM usage_events",new Object[]{})){assertTrue(row.moveToFirst());assertEquals(1,row.getLong(0));}
+                    guard.check();return true;
+                }
+                try(var row=db.rawQuery("SELECT t.state,t.kind,t.conversation_id,e.id,e.status,e.visibility,e.revision FROM background_tasks t JOIN task_result_events r ON r.world_id=t.world_id AND r.task_id=t.id JOIN world_events e ON e.world_id=r.world_id AND e.id=r.event_id WHERE t.world_id=? AND t.id=?",new Object[]{world,task[0]})){
+                    assertTrue(row.moveToFirst());assertEquals("succeeded",row.getString(0));assertEquals("world",row.getString(1));assertEquals(conversation[0],row.getString(2));
+                    assertEquals(event[0],row.getString(3));assertEquals("committed",row.getString(4));assertEquals("participants",row.getString(5));assertEquals(2,row.getLong(6));assertFalse(row.moveToNext());
+                }
+                try(var row=db.rawQuery("SELECT m.sender_id,m.content,m.revision,m.status FROM task_sources s JOIN event_sources es ON es.world_id=s.world_id AND es.message_id=s.message_id AND es.message_revision=s.message_revision JOIN messages m ON m.world_id=s.world_id AND m.id=s.message_id AND m.revision=s.message_revision WHERE s.world_id=? AND s.task_id=? AND es.event_id=? AND m.conversation_id=? AND m.turn_id=s.task_id AND m.batch_id=s.task_id ORDER BY m.created_at,m.rowid",new Object[]{world,task[0],event[0],conversation[0]})){
+                    assertTrue(row.moveToFirst());assertEquals(speakers[0],row.getString(0));assertEquals(one,row.getString(1));assertEquals(1,row.getLong(2));assertEquals("complete",row.getString(3));
+                    assertTrue(row.moveToNext());assertEquals(speakers[1],row.getString(0));assertEquals(two,row.getString(1));assertEquals(1,row.getLong(2));assertEquals("complete",row.getString(3));assertFalse(row.moveToNext());
+                }
+                try(var row=db.rawQuery("SELECT instance_id,status,model,prompt_tokens,completion_tokens,purpose FROM usage_events WHERE world_id=? AND conversation_id=? AND turn_id=? ORDER BY rowid",new Object[]{world,conversation[0],task[0]})){
+                    for(String actor:speakers){assertTrue(row.moveToNext());assertEquals(actor,row.getString(0));assertEquals("succeeded",row.getString(1));assertEquals("p7-native-social-fixture",row.getString(2));assertEquals(12,row.getLong(3));assertEquals(3,row.getLong(4));assertEquals("world",row.getString(5));}assertFalse(row.moveToNext());
+                }
+                for(String table:new String[]{"messages","usage_events"})try(var row=db.rawQuery("SELECT count(*) FROM "+table,new Object[]{})){assertTrue(row.moveToFirst());assertEquals(2,row.getLong(0));}
+                guard.check();return true;
+            }));
+        }finally{java.util.Arrays.fill(verification,'\0');}
+        String committed=KanataDurableTxControl.sha256FileHex(file);if(cold)assertEquals(original,committed);else assertNotEquals(original,committed);
+        var after=KanataDurableTxControl.probe(context,root,null,null);assertEquals(before.headRecord.recordDigest,after.headRecord.recordDigest);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",after.reasonCode);
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var marker=new android.os.Bundle();marker.putString("ordinarySocialStagePid",String.valueOf(Process.myPid()));marker.putString("ordinarySocialStageCold",String.valueOf(cold));
+        marker.putString("ordinarySocialStageDb",committed);marker.putString("ordinarySocialStageTask",task[0]);marker.putString("ordinarySocialStageConversation",conversation[0]);
+        marker.putString("ordinarySocialStageEvent",event[0]);marker.putString("ordinarySocialStageFirst",speakers[0]);marker.putString("ordinarySocialStageSecond",speakers[1]);
+        marker.putString("ordinarySocialStageStale",String.valueOf(stale));marker.putString("ordinarySocialStageVerified","true");instr.sendStatus(0,marker);
+    }
+
     @Test public void ordinaryPresetCandidateConfirmationUiAndCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
         org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));

@@ -20,7 +20,7 @@ import {sha256Text} from '../shared/crypto/sha256Text.js'
 /** @typedef {{speakerId:string,contextDigest:string,attemptId:string,content:string}} Accepted */
 /** @typedef {{state:State,prefix:Accepted[]}} Current */
 /** @typedef {{stage:'begin',worldId:string,worldRevision:number,watermark:number} |
- * ({stage:'prepare'|'complete'|'outcome'} & Current) |
+ * ({stage:'prepare'|'complete'|'outcome'|'fail'} & Current) |
  * ({stage:'pending'|'settle',speakerId:string,contextDigest:string,attempt:Attempt,dispatchReceipt?:string} & Current) |
  * ({stage:'dispatch'|'accept',speakerId:string,contextDigest:string,attemptId:string,content?:string} & Current)} Request */
 const refusal=()=>Error('P7_NATIVE_SOCIAL_SCENE_REFUSED')
@@ -60,7 +60,13 @@ const outcomeMessagesSql=`SELECT m.id,m.sender_id,m.revision,m.status,substr(m.c
   JOIN messages m ON m.world_id=ts.world_id AND m.id=ts.message_id AND m.revision=ts.message_revision
   WHERE ts.world_id=? AND ts.task_id=? AND es.event_id=? AND m.conversation_id=? AND m.turn_id=ts.task_id
     AND m.batch_id=ts.task_id AND m.role='assistant' AND m.status='complete' AND coalesce(m.deleted,0)=0 ORDER BY m.created_at,m.rowid LIMIT 3`
-export const nativeSocialSceneQueries={OWNER:ownerSql,ATTEMPT:usageQueries[0],OUTSTANDING:outstandingSql,OUTCOME_TASK:outcomeTaskSql,OUTCOME_MESSAGES:outcomeMessagesSql}
+const failureTaskSql=`SELECT t.state,t.kind,t.attempt,t.not_before,t.lease_until,t.idempotency_key,t.conversation_id,t.error_code,t.metadata_json,
+  EXISTS(SELECT 1 FROM task_result_events r WHERE r.world_id=t.world_id AND r.task_id=t.id) AS has_event,
+  EXISTS(SELECT 1 FROM task_sources r WHERE r.world_id=t.world_id AND r.task_id=t.id) AS has_source
+  FROM background_tasks t WHERE t.world_id=? AND t.id=?`
+const failurePendingSql="SELECT 1 FROM usage_events WHERE world_id=? AND conversation_id=? AND turn_id=? AND started_at>=? AND purpose='world' AND status='pending' LIMIT 1"
+const failureMessageSql="SELECT 1 FROM messages WHERE world_id=? AND conversation_id=? AND turn_id=? AND created_at>=? LIMIT 1"
+export const nativeSocialSceneQueries={OWNER:ownerSql,ATTEMPT:usageQueries[0],OUTSTANDING:outstandingSql,OUTCOME_TASK:outcomeTaskSql,OUTCOME_MESSAGES:outcomeMessagesSql,FAIL_TASK:failureTaskSql,FAIL_PENDING:failurePendingSql,FAIL_MESSAGE:failureMessageSql}
 
 /** @param {{request:Request,operation:Operation,assertOwner:()=>void,now:number,id:()=>string}} input */
 export async function runKanataP7NativeSocialScene({request,operation,assertOwner,now,id}){
@@ -99,7 +105,7 @@ export async function runKanataP7NativeSocialScene({request,operation,assertOwne
     }
     const requestKeys=Object.keys(request).sort().join(',')
     const shape={
-      prepare:'prefix,stage,state',complete:'prefix,stage,state',outcome:'prefix,stage,state',
+      prepare:'prefix,stage,state',complete:'prefix,stage,state',outcome:'prefix,stage,state',fail:'prefix,stage,state',
       pending:'attempt,contextDigest,prefix,speakerId,stage,state',
       dispatch:'attemptId,contextDigest,prefix,speakerId,stage,state',
       accept:'attemptId,content,contextDigest,prefix,speakerId,stage,state',
@@ -131,6 +137,28 @@ export async function runKanataP7NativeSocialScene({request,operation,assertOwne
     /** @param {string} attemptId @param {string} digest */
     const dispatchReceipt=(attemptId,digest)=>sha256Text(JSON.stringify([ownerId,worldId,task.id,conversationId,
       lease.attempt,lease.leaseUntil,speaker,attemptId,digest]))
+    // Fixed terminal failure of the exact running attempt; no retry, no
+    // fabricated usage settlement. Require all real pending accounting settled,
+    // the original lease tuple and no generated source/event/message.
+    if(request.stage==='fail'){
+      const check=async(status)=>{
+        const rows=await tx.query(failureTaskSql,[worldId,task.id]),row=rows[0]
+        need(rows.length===1&&row.state===status&&row.kind==='world'&&row.attempt===lease.attempt&&row.not_before===task.notBefore
+          &&row.lease_until===(status==='running'?lease.leaseUntil:0)&&row.idempotency_key===plan.idempotencyKey
+          &&row.conversation_id===conversationId&&row.has_event===0&&row.has_source===0
+          &&(status==='running'||row.error_code==='SOCIAL_GENERATION_FAILED'))
+        const meta=JSON.parse(String(row.metadata_json))
+        need(meta.social&&meta.social.windowTaskId===plan.social.windowTaskId&&meta.social.date===plan.social.date
+          &&meta.social.location===plan.social.location&&meta.social.effectiveAt===plan.social.effectiveAt
+          &&JSON.stringify(meta.social.participantIds)===JSON.stringify(plan.social.participantIds))
+        need((await tx.query(failurePendingSql,[worldId,conversationId,task.id,task.notBefore])).length===0
+          &&(await tx.query(failureMessageSql,[worldId,conversationId,task.id,task.notBefore])).length===0)
+      }
+      await check('running')
+      await domains.autonomy.failTask(worldId,task.id,lease,'SOCIAL_GENERATION_FAILED')
+      await check('failed');assertOwner()
+      return {stage:'fail',worldId,conversationId,taskId:task.id,status:'failed'}
+    }
     // Independently read the exact committed receipt without rerunning the
     // social workflow, even after the original lease has expired.
     if(request.stage==='outcome'){

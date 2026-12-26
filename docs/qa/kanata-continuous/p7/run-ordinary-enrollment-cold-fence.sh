@@ -5,7 +5,7 @@ set -euo pipefail
 # within their own dedicated disposable emulator. Default remains all cases.
 suite="${1:-all}"
 [[ "$#" -le 1 ]]
-case "$suite" in all|fresh|fresh-rollback|fresh-initial|fresh-initial-rollback|legacy|directory-create|preset-seed) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
+case "$suite" in all|fresh|fresh-rollback|fresh-initial|fresh-initial-rollback|legacy|directory-create|preset-seed|social-scene|social-scene-stale) ;; *) echo "Unknown ordinary suite: $suite" >&2; exit 2;; esac
 
 results="$PWD/p7-ordinary-fence-results"
 mkdir -p "$results"
@@ -488,7 +488,7 @@ case "$suite" in
     fresh) fresh_scenarios=(normal pre-head-interrupt) ;;
     fresh-rollback|fresh-initial-rollback) fresh_scenarios=(pre-head-rollback) ;;
     fresh-initial|directory-create) fresh_scenarios=(pre-head-interrupt) ;;
-    preset-seed) fresh_scenarios=(pre-head-preset) ;;
+    preset-seed|social-scene|social-scene-stale) fresh_scenarios=(pre-head-preset) ;;
     all) fresh_scenarios=(normal pre-head-interrupt pre-head-rollback pre-head-preset) ;;
 esac
 for scenario in "${fresh_scenarios[@]}"; do
@@ -546,6 +546,54 @@ for scenario in "${fresh_scenarios[@]}"; do
             grep -Fxq "INSTRUMENTATION_STATUS: ordinaryPresetDb=$seed_db" "$results/preset-cold.txt"
             grep -Fxq "INSTRUMENTATION_STATUS: ordinaryPresetExactUi=true" "$results/preset-cold.txt"
             echo "P7_SIGNED_DEFAULT_PRESET_COLD_VERIFIED"
+            if [[ "$suite" == social-scene || "$suite" == social-scene-stale ]]; then
+                social_stale=false
+                if [[ "$suite" == social-scene-stale ]]; then social_stale=true; fi
+                previous_social_pid="$preset_cold_pid"
+                social_db="$seed_db"
+                social_task="" social_conversation="" social_event="" social_first="" social_second=""
+                for social_cold in false true; do
+                    adb shell am force-stop "$app.test"
+                    adb shell am force-stop "$app"
+                    log="$results/preset-social-$social_cold.txt"
+                    social_args=()
+                    if [[ "$social_cold" == true ]]; then
+                        social_args=(-e p7SocialStageTask "$social_task" -e p7SocialStageConversation "$social_conversation" -e p7SocialStageEvent "$social_event" -e p7SocialStageFirst "$social_first" -e p7SocialStageSecond "$social_second")
+                    fi
+                    klass=com.yubin.formyself.KanataP7OrdinaryCapacitorChatTest run_case ordinaryPresetNativeSocialStagesAndCold "$log" -e p7PriorFixturePid "$previous_social_pid" -e p7PresetSeedWorld "$seed_world" -e p7SocialStageDb "$social_db" -e p7SocialStageCold "$social_cold" -e p7SocialStageStale "$social_stale" "${social_args[@]}"
+                    next_social_pid="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySocialStagePid=\([0-9]*\)$/\1/p' "$log")"
+                    next_social_db="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySocialStageDb=\([0-9a-f]*\)$/\1/p' "$log")"
+                    next_social_task="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySocialStageTask=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_social_conversation="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySocialStageConversation=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_social_event="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySocialStageEvent=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_social_first="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySocialStageFirst=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    next_social_second="$(sed -n 's/^INSTRUMENTATION_STATUS: ordinarySocialStageSecond=\([A-Za-z0-9._:-]*\)$/\1/p' "$log")"
+                    [[ "$next_social_pid" =~ ^[0-9]+$ && "$next_social_pid" != "$previous_social_pid" && "$next_social_db" =~ ^[0-9a-f]{64}$ ]]
+                    [[ -n "$next_social_task" && -n "$next_social_conversation" && -n "$next_social_event" && -n "$next_social_first" && -n "$next_social_second" && "$next_social_first" != "$next_social_second" ]]
+                    grep -Fxq "INSTRUMENTATION_STATUS: ordinarySocialStageCold=$social_cold" "$log"
+                    grep -Fxq "INSTRUMENTATION_STATUS: ordinarySocialStageVerified=true" "$log"
+                    grep -Fxq "INSTRUMENTATION_STATUS: ordinarySocialStageStale=$social_stale" "$log"
+                    if [[ "$social_cold" == true ]]; then
+                        [[ "$next_social_db" == "$social_db" && "$next_social_task" == "$social_task" && "$next_social_conversation" == "$social_conversation" && "$next_social_event" == "$social_event" && "$next_social_first" == "$social_first" && "$next_social_second" == "$social_second" ]]
+                    else
+                        [[ "$next_social_db" != "$social_db" ]]
+                    fi
+                    previous_social_pid="$next_social_pid"
+                    social_db="$next_social_db"
+                    social_task="$next_social_task"
+                    social_conversation="$next_social_conversation"
+                    social_event="$next_social_event"
+                    social_first="$next_social_first"
+                    social_second="$next_social_second"
+                done
+                if [[ "$social_stale" == true ]]; then
+                    echo "P7_SIGNED_NATIVE_SOCIAL_STALE_FAILURE_COLD_VERIFIED"
+                else
+                    echo "P7_SIGNED_NATIVE_SOCIAL_STAGES_COLD_VERIFIED"
+                fi
+                exit 0
+            fi
+
             previous_activity_pid="$preset_cold_pid"
             activity_db="$seed_db"
             activity_actor=""

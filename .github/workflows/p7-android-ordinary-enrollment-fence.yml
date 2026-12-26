@@ -45,6 +45,8 @@ on:
       - 'scripts/kanata-native-candidate-event-statements.mjs'
       - 'scripts/kanata-native-social-scene-statements.mjs'
       - 'src/application/kanataP7NativeSocialScene*.js'
+      - 'android/app/src/main/java/**/KanataP7NativeSocialSession.java'
+      - 'android/app/src/main/java/**/KanataP7NativeSocialStage.java'
       - 'src/application/kanataSqliteSocialContext.js'
       - 'src/application/kanataP7NativeCandidateEvent*.js'
       - 'android/app/src/main/java/**/KanataP7NativeCandidateEvent.java'
@@ -103,7 +105,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [fresh, fresh-rollback, fresh-initial, fresh-initial-rollback, legacy, directory-create, preset-seed]
+        suite: [fresh, fresh-rollback, fresh-initial, fresh-initial-rollback, legacy, directory-create, preset-seed, social-scene, social-scene-stale]
     steps:
       - uses: actions/checkout@v4
         with:

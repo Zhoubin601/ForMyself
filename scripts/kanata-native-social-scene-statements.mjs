@@ -206,6 +206,15 @@ export const SOCIAL_SCENE_STATEMENTS=Object.freeze({
     "f926310d0dd2dd4868c8a2a38297c8c2794e9ee98a8fffa79f69facff911f402": "query",
     "fbaf44fc16c22f806c5d6fedc705370ee14b5f819c356ce0cbf583f1642b796b": "query"
   },
+  "fail": {
+    "0cbda3bbe09fa6792c3e4dea8fec8bac01872da98a082a2decf6cfc1d8247290": "query",
+    "148ab68a78104c4878e7ae046fd04f67e4c6c236792305622573575e54a71ce8": "query",
+    "2a24af8237d0cc8d2b46becad3201c8d5f9d616b4697a794220027862c581e39": "query",
+    "2b3cf95d50a879517a25e9f8f20aefaf42c5ee3463925388b344f7ff5497aa47": "query",
+    "6afeee80b93675f32a4c0bda1fdee226f59c1e92351f5afce579e652a5ee8171": "query",
+    "ab856d050a1b937da85904308537cbe20649d4fee0b319addc25e6aa49fac7fd": "write",
+    "b17d56cd986ef3f9ae403ccc578c540d0f1906a0ccad7447da6dcee04fcc55e4": "query"
+  },
   "outcome": {
     "2b3cf95d50a879517a25e9f8f20aefaf42c5ee3463925388b344f7ff5497aa47": "query",
     "6afeee80b93675f32a4c0bda1fdee226f59c1e92351f5afce579e652a5ee8171": "query",

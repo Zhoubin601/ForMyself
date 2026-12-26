@@ -2705,6 +2705,7 @@ for(const assetMode of (process.env.P7_TRACE_SOCIAL_STAGE==='1'?[false]:[false,t
           const admitted=await call('pending',{...attemptScope,attempt});assert.equal(admitted.status,'pending')
           await assert.rejects(call('pending',{...attemptScope,attempt}),/P7_NATIVE_SOCIAL_SCENE_REFUSED/)
           await assert.rejects(call('accept',{...attemptScope,attemptId:pending.id,content:'未完成'}),/P7_NATIVE_SOCIAL_SCENE_REFUSED/)
+          await assert.rejects(call('fail'),/P7_NATIVE_SOCIAL_SCENE_REFUSED/)
           if(staleBeforeTransport)db.prepare("UPDATE memories SET content=?,revision=revision+1 WHERE id=?").run('改变资料室共享内容','stage-shared')
         }else{
           if(staleBeforeTransport){
@@ -2721,6 +2722,9 @@ for(const assetMode of (process.env.P7_TRACE_SOCIAL_STAGE==='1'?[false]:[false,t
     if(staleBeforeTransport){
       await assert.rejects(responsePromise)
       assert.equal(fetches,0)
+      assert.equal((await call('fail')).status,'failed')
+      await assert.rejects(call('fail'),/P7_NATIVE_SOCIAL_SCENE_REFUSED/)
+      assert.equal(db.prepare("SELECT state FROM background_tasks WHERE id=?").get(taskId).state,'failed')
       assert.equal(db.prepare("SELECT status FROM usage_events WHERE id=?").get(pending.id).status,'failed')
       assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE turn_id=?').get(taskId).n,0)
       return
@@ -2730,6 +2734,9 @@ for(const assetMode of (process.env.P7_TRACE_SOCIAL_STAGE==='1'?[false]:[false,t
     if(staleDuringTransport){
       await assert.rejects(call('accept',{...attemptScope,attemptId:pending.id,content:response.content}),/P7_NATIVE_SOCIAL_SCENE_REFUSED|STALE_CONTEXT/)
       assert.equal(fetches,1)
+      assert.equal((await call('fail')).status,'failed')
+      await assert.rejects(call('fail'),/P7_NATIVE_SOCIAL_SCENE_REFUSED/)
+      assert.equal(db.prepare("SELECT state FROM background_tasks WHERE id=?").get(taskId).state,'failed')
       assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE turn_id=?').get(taskId).n,0)
       return
     }
@@ -2744,6 +2751,7 @@ for(const assetMode of (process.env.P7_TRACE_SOCIAL_STAGE==='1'?[false]:[false,t
   assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE turn_id=?').get(taskId).n,0)
   const saved=await call('complete')
   assert.equal(saved.status,'succeeded')
+  await assert.rejects(call('fail'),/P7_NATIVE_SOCIAL_SCENE_REFUSED/)
   assert.equal(saved.conversationId,conversationId)
   if(group){
     assert.equal((await domains.events.userActivityGroup(worldId,'god',saved.eventId)).conversationId,conversationId)
