@@ -6236,4 +6236,118 @@ public final class KanataP7OrdinaryCapacitorChatTest {
         instr.sendStatus(0,status);
     }
 
+    private static KanataP7NativeActualContactStage.Result actualContactStage(KanataDurableTxControl.OrdinaryActiveConversationSession worker,
+        android.content.Context assets,JSONObject request,java.util.function.BooleanSupplier current)throws Exception{
+        var write=new KanataP7NativeActualContactStage.Write(request,current);worker.executeScopedWriteRehearsal(assets,write);return write.result();
+    }
+
+    /** Real native contact planner against an aged synthetic world; prior wait,
+     * offline completion or permission cancellation, then independent cold proof. */
+    @Test public void ordinaryPresetActualContactAndCold()throws Exception{
+        var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
+        org.junit.Assume.assumeTrue("true".equals(args.getString("p7DisposableOrdinaryEmulator")));
+        var context=instr.getTargetContext();var assets=instr.getContext();KanataP7FirstGenerationStage.requireOrdinaryRehearsalIdentity(context,assets);
+        assertNotEquals(Integer.parseInt(args.getString("p7PriorFixturePid")),Process.myPid());
+        String phase=args.getString("p7ContactPhase"),master="Synthetic-P7-ordinary-stage-4681",expected="原生真实主动联系合成问候";
+        boolean revoked="true".equals(args.getString("p7ContactRevoked"));
+        assertTrue(java.util.Set.of("plan","complete","read").contains(phase));
+        String[] world={args.getString("p7ContactWorld")},conv={args.getString("p7ContactConversation")},actor={args.getString("p7ContactActor")},
+            owner={args.getString("p7ContactOwner")},task={args.getString("p7ContactTask")},message={args.getString("p7ContactMessage")};
+        long[] due={"plan".equals(phase)?0:Long.parseLong(args.getString("p7ContactDue"))};
+        var root=KanataDurableTxControl.defaultControlRoot(context);var head=KanataDurableTxControl.probe(context,root,null,null);
+        assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",head.reasonCode);var file=KanataDurableTxControl.generationDbFile(root,head.headRecord.activeGenerationId);
+        String original=KanataDurableTxControl.sha256FileHex(file);assertEquals(args.getString("p7ContactDb"),original);
+        KanataSqlitePlugin.closeAdmission();long se=KanataSqlitePlugin.getAdmissionBarrierEpoch();
+        KanataDurableWriterCoordinator.closeAdmission();long we=KanataDurableWriterCoordinator.getBarrierEpoch();
+        KanataSqlitePlugin.drainAndRevokeAllInstances();KanataDurableWriterCoordinator.awaitInFlightWritersDrained();
+        if("complete".equals(phase)){long wait=Math.max(0,due[0]-System.currentTimeMillis()+100);assertTrue(wait<=125000);Thread.sleep(wait);}
+        char[] pwd=master.toCharArray();
+        try(var worker=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,pwd,se,we,()->true)){
+            assertNotNull(worker);
+            if("plan".equals(phase)){
+                var seed=new KanataP7NativeActualContactStage.HistoricalWorldSeed();worker.executeScopedWriteRehearsal(assets,seed);world[0]=seed.world();
+                assertNotEquals(args.getString("p7PresetSeedWorld"),world[0]);
+                var card=ordinaryDeferredNativeData(worker,java.util.Map.of("type","listCards")).getJSONArray("entries").getJSONObject(0);
+                var attached=ordinaryDeferredNativeData(worker,java.util.Map.of("type","attachCard","worldId",world[0],"cardId",card.getString("id"),"versionId",card.getString("versionId")));
+                conv[0]=attached.getString("conversationId");actor[0]=attached.getString("instanceId");
+                final long[] revision={0,0,1};assertEquals(Boolean.TRUE,worker.backup((db,guard)->{
+                    try(var row=db.rawQuery("SELECT revision FROM worlds WHERE id=?",new Object[]{world[0]})){assertTrue(row.moveToFirst());revision[0]=row.getLong(0);}
+                    try(var row=db.rawQuery("SELECT revision FROM character_instances WHERE world_id=? AND id=?",new Object[]{world[0],actor[0]})){assertTrue(row.moveToFirst());revision[1]=row.getLong(0);}
+                    try(var row=db.rawQuery("SELECT revision FROM autonomy_policies WHERE world_id=?",new Object[]{world[0]})){if(row.moveToFirst())revision[2]=row.getLong(0);}
+                    try(var row=db.rawQuery("SELECT user_id FROM dataset_metadata WHERE singleton=1",new Object[]{})){assertTrue(row.moveToFirst());owner[0]=row.getString(0);}
+                    guard.check();return true;
+                }));
+                var act=new KanataP7NativeActivitySql.Write(KanataP7NativeChatCommand.parse(java.util.Map.of("type","setWorldActivity","worldId",world[0],"worldRevision",revision[0],"autonomyEnabled",false,"proactiveEnabled",true,"notificationsEnabled",false)),()->true);
+                worker.executeScopedWriteRehearsal(assets,act);revision[0]=act.receipt().projection().world().revision();
+                var flag=new KanataP7NativeActivitySql.Write(KanataP7NativeChatCommand.parse(java.util.Map.of("type","setActorActivity","worldId",world[0],"worldRevision",revision[0],"actorId",actor[0],"actorRevision",revision[1],"autonomyEnabled",false,"proactiveEnabled",true)),()->true);
+                worker.executeScopedWriteRehearsal(assets,flag);revision[0]=flag.receipt().projection().world().revision();
+                var policy=new KanataP7NativeWorldPolicySql.Write(KanataP7NativeChatCommand.parse(java.util.Map.of("type","setWorldPolicy","worldId",world[0],"worldRevision",revision[0],"policyRevision",revision[2],"dailyDialogueLimit",0,"maxCatchUpHours",6,"freedom","standard","quietStartMinute",0,"quietEndMinute",0,"socialChannel","private")),()->true);
+                worker.executeScopedWriteRehearsal(assets,policy);
+                var planned=actualContactStage(worker,assets,new JSONObject().put("stage","plan").put("worldId",world[0]),()->true);
+                assertEquals("waiting",planned.receipt().getString("status"));var waiting=planned.receipt().getJSONObject("waiting");
+                assertEquals(owner[0],waiting.getString("ownerId"));assertEquals(world[0],waiting.getString("worldId"));assertEquals(conv[0],waiting.getString("conversationId"));assertEquals(actor[0],waiting.getString("instanceId"));
+                task[0]=waiting.getString("taskId");due[0]=waiting.getLong("checkAt");assertEquals(planned.issuedWall()+120000,due[0]);message[0]="none";
+                assertEquals("not-ready",actualContactStage(worker,assets,new JSONObject().put("stage","begin").put("waiting",waiting),()->true).receipt().getString("status"));
+            }else if("complete".equals(phase)){
+                var waiting=new JSONObject().put("ownerId",owner[0]).put("worldId",world[0]).put("conversationId",conv[0]).put("instanceId",actor[0]).put("taskId",task[0]).put("checkAt",due[0]);
+                var begun=actualContactStage(worker,assets,new JSONObject().put("stage","begin").put("waiting",waiting),()->true);
+                var session=KanataP7NativeActualSummarySession.beginContact(begun.receipt(),owner[0],world[0],conv[0],actor[0],begun.issuedWall(),begun.issuedMonotonic());
+                java.util.function.BooleanSupplier current=()->session.current(android.os.SystemClock.elapsedRealtime());
+                try{
+                    var prepared=actualContactStage(worker,assets,session.prepare(android.os.SystemClock.elapsedRealtime()),current);
+                    session.prepared(prepared.receipt(),android.os.SystemClock.elapsedRealtime());
+                    var prompt=prepared.receipt().getJSONArray("messages");assertTrue(prompt.toString().contains("系统主动联系任务"));
+                    String attemptId="p7-actual-contact-"+java.util.UUID.randomUUID();
+                    var pending=new JSONObject().put("id",attemptId).put("model","p7-native-contact-fixture").put("officialProvider",false)
+                        .put("startedAt",System.currentTimeMillis()).put("finishedAt",JSONObject.NULL).put("transport","json").put("status","pending")
+                        .put("errorCode","").put("finishReason","").put("usage",JSONObject.NULL).put("estimatedInputTokens",prompt.toString().getBytes(StandardCharsets.UTF_8).length).put("estimatedOutputTokens",0);
+                    session.pendingRecorded(actualContactStage(worker,assets,session.pending(pending,android.os.SystemClock.elapsedRealtime()),current).receipt(),android.os.SystemClock.elapsedRealtime());
+                    if(revoked){
+                        long rev=(Long)worker.backup((db,guard)->{try(var row=db.rawQuery("SELECT revision FROM worlds WHERE id=?",new Object[]{world[0]})){assertTrue(row.moveToFirst());guard.check();return row.getLong(0);}});
+                        var stop=new KanataP7NativeActivitySql.Write(KanataP7NativeChatCommand.parse(java.util.Map.of("type","setWorldActivity","worldId",world[0],"worldRevision",rev,"autonomyEnabled",false,"proactiveEnabled",false,"notificationsEnabled",false)),()->true);
+                        worker.executeScopedWriteRehearsal(assets,stop);
+                        var request=session.dispatch(android.os.SystemClock.elapsedRealtime());assertThrows(Exception.class,()->actualContactStage(worker,assets,request,current));
+                        assertThrows(IllegalStateException.class,()->session.consumeOfflineTransport(android.os.SystemClock.elapsedRealtime()));
+                        var terminal=new JSONObject(pending.toString()).put("status","failed").put("finishedAt",System.currentTimeMillis()).put("errorCode","CONTACT_EXPIRED");
+                        char[] recovery=master.toCharArray();try(var replacement=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,recovery,se,we,()->true)){
+                            assertNotNull(replacement);session.failureSettled(actualContactStage(replacement,assets,session.settleFailure(terminal),()->true).receipt());
+                            var failed=actualContactStage(replacement,assets,session.fail(),()->true);assertEquals("cancelled",failed.receipt().getString("status"));session.failureRecorded(failed.receipt());
+                        }finally{java.util.Arrays.fill(recovery,'\0');}
+                        message[0]="none";
+                    }else{
+                        session.dispatchRecorded(actualContactStage(worker,assets,session.dispatch(android.os.SystemClock.elapsedRealtime()),current).receipt(),android.os.SystemClock.elapsedRealtime());
+                        assertEquals(2,session.consumeOfflineTransport(android.os.SystemClock.elapsedRealtime()).length());assertThrows(IllegalStateException.class,()->session.consumeOfflineTransport(android.os.SystemClock.elapsedRealtime()));
+                        var terminal=new JSONObject(pending.toString()).put("status","succeeded").put("finishedAt",System.currentTimeMillis()).put("finishReason","stop")
+                            .put("estimatedOutputTokens",expected.getBytes(StandardCharsets.UTF_8).length).put("usage",new JSONObject().put("promptTokens",25).put("completionTokens",5).put("cacheHitTokens",JSONObject.NULL));
+                        session.settled(actualContactStage(worker,assets,session.settleSuccess(terminal,expected,android.os.SystemClock.elapsedRealtime()),current).receipt(),android.os.SystemClock.elapsedRealtime());
+                        assertTrue(session.completed(actualContactStage(worker,assets,session.complete(android.os.SystemClock.elapsedRealtime()),current).receipt(),android.os.SystemClock.elapsedRealtime()));
+                        message[0]=session.contactOutcomeRecorded(actualContactStage(worker,assets,session.outcome(owner[0]),()->true).receipt(),owner[0],expected);
+                        assertFalse(session.notificationClaimRecorded(actualContactStage(worker,assets,session.notificationClaim(),()->true).receipt(),owner[0]));
+                        assertThrows(IllegalStateException.class,()->session.consumeNotificationDispatch(owner[0]));
+                        assertEquals("not-needed",actualContactStage(worker,assets,new JSONObject().put("stage","plan").put("worldId",world[0]),()->true).receipt().getString("status"));
+                    }
+                }finally{session.close();}
+            }else{
+                assertEquals(Boolean.TRUE,worker.backup((db,guard)->{
+                    try(var row=db.rawQuery("SELECT user_id FROM dataset_metadata WHERE singleton=1",new Object[]{})){assertTrue(row.moveToFirst());assertEquals(owner[0],row.getString(0));assertFalse(row.moveToNext());}
+                    try(var row=db.rawQuery("SELECT state,kind,conversation_id,instance_id,lease_until,json_extract(metadata_json,'$.contact.notificationState') FROM background_tasks WHERE world_id=? AND id=?",new Object[]{world[0],task[0]})){
+                        assertTrue(row.moveToFirst());assertEquals(revoked?"cancelled":"succeeded",row.getString(0));assertEquals("proactive",row.getString(1));assertEquals(conv[0],row.getString(2));assertEquals(actor[0],row.getString(3));assertEquals(0,row.getLong(4));assertEquals("none",row.getString(5));assertFalse(row.moveToNext());
+                    }
+                    try(var row=db.rawQuery("SELECT id,content,role,sender_id,turn_id,batch_id FROM messages WHERE world_id=?",new Object[]{world[0]})){
+                        if(revoked)assertFalse(row.moveToFirst());else{assertTrue(row.moveToFirst());assertEquals(message[0],row.getString(0));assertEquals(expected,row.getString(1));assertEquals("assistant",row.getString(2));assertEquals(actor[0],row.getString(3));assertEquals(task[0],row.getString(4));assertEquals(task[0],row.getString(5));assertFalse(row.moveToNext());}
+                    }
+                    try(var row=db.rawQuery("SELECT status,purpose,instance_id,model,prompt_tokens,completion_tokens FROM usage_events WHERE world_id=? AND turn_id=?",new Object[]{world[0],task[0]})){
+                        assertTrue(row.moveToFirst());assertEquals(revoked?"failed":"succeeded",row.getString(0));assertEquals("proactive",row.getString(1));assertEquals(actor[0],row.getString(2));assertEquals("p7-native-contact-fixture",row.getString(3));if(revoked){assertTrue(row.isNull(4));assertTrue(row.isNull(5));}else{assertEquals(25,row.getLong(4));assertEquals(5,row.getLong(5));}assertFalse(row.moveToNext());
+                    }guard.check();return true;
+                }));
+            }
+        }finally{java.util.Arrays.fill(pwd,'\0');}
+        String committed=KanataDurableTxControl.sha256FileHex(file);if("read".equals(phase))assertEquals(original,committed);else assertNotEquals(original,committed);
+        var after=KanataDurableTxControl.probe(context,root,null,null);assertEquals(head.headRecord.recordDigest,after.headRecord.recordDigest);assertEquals("P7_ORDINARY_ACTIVE_REHEARSAL_VETO",after.reasonCode);
+        assertThrows(KanataDurableTxControl.TxControlException.class,()->KanataDurableTxControl.assertOrdinaryWriteAllowed(context));
+        var marker=new android.os.Bundle();marker.putString("ordinaryContactActualPid",String.valueOf(Process.myPid()));marker.putString("ordinaryContactActualDb",committed);
+        marker.putString("ordinaryContactActualPhase",phase);marker.putString("ordinaryContactActualRevoked",String.valueOf(revoked));marker.putString("ordinaryContactActualWorld",world[0]);
+        marker.putString("ordinaryContactActualConversation",conv[0]);marker.putString("ordinaryContactActualActor",actor[0]);marker.putString("ordinaryContactActualOwner",owner[0]);marker.putString("ordinaryContactActualTask",task[0]);marker.putString("ordinaryContactActualMessage",message[0]);marker.putString("ordinaryContactActualDue",String.valueOf(due[0]));marker.putString("ordinaryContactActualVerified","true");instr.sendStatus(0,marker);
+    }
+
 }

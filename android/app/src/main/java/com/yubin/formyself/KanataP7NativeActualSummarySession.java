@@ -11,18 +11,23 @@ final class KanataP7NativeActualSummarySession {
     private static final long MAX=9007199254740991L;
     private static final String MODEL="p7-native-summary-fixture";
     private static final String MEMORY_MODEL="p7-native-memory-fixture";
+    private static final String CONTACT_MODEL="p7-native-contact-fixture";
+    private enum Organizer { SUMMARY,MEMORY,CONTACT }
     private enum Phase { OPEN, PREPARE_SENT, PREPARED, PENDING_SENT, PENDING,
         DISPATCH_SENT, TRANSPORT_READY, TRANSPORT_CONSUMED, SETTLE_SENT, ACCOUNTED,
         FAILURE_SENT, FAILURE_ACCOUNTED, FAIL_SENT, COMPLETE_SENT, DONE, CLOSED }
     private final String owner,world,conversation,actor,task,signature,state,prompt;
     private final long deadline,attemptNumber;
-    private final boolean memory;
+    private final Organizer organizer;
+    private String contactMessage;
+    private boolean notificationClaimed,notificationAdmitted,notificationConsumed,notificationSettled;
+    private int notificationId;
     private Phase phase=Phase.OPEN;
     private String attemptId,dispatchReceipt,response;
     private KanataP7NativeActualSummarySession(String owner,String world,String conversation,String actor,String task,
-        String signature,String state,String prompt,long attemptNumber,long deadline,boolean memory){
+        String signature,String state,String prompt,long attemptNumber,long deadline,Organizer organizer){
         this.owner=owner;this.world=world;this.conversation=conversation;this.actor=actor;this.task=task;
-        this.signature=signature;this.state=state;this.prompt=prompt;this.attemptNumber=attemptNumber;this.deadline=deadline;this.memory=memory;
+        this.signature=signature;this.state=state;this.prompt=prompt;this.attemptNumber=attemptNumber;this.deadline=deadline;this.organizer=organizer;
     }
     private static void need(boolean ok){if(!ok)throw new IllegalStateException("P7_NATIVE_ACTUAL_SUMMARY_SESSION_REFUSED");}
     private static void exact(JSONObject row,String... fields){KanataP7NativeEventReview.exact(row,fields);}
@@ -37,12 +42,15 @@ final class KanataP7NativeActualSummarySession {
         return new JSONObject().put("stage","begin").put("worldId",world).put("conversationId",conversation).put("instanceId",actor);
     }
     static KanataP7NativeActualSummarySession begin(JSONObject receipt,String owner,String world,String conversation,String actor,long wall,long mono)throws Exception{
-        return begin(receipt,owner,world,conversation,actor,wall,mono,false);
+        return begin(receipt,owner,world,conversation,actor,wall,mono,Organizer.SUMMARY);
     }
     static KanataP7NativeActualSummarySession beginMemory(JSONObject receipt,String owner,String world,String conversation,String actor,long wall,long mono)throws Exception{
-        return begin(receipt,owner,world,conversation,actor,wall,mono,true);
+        return begin(receipt,owner,world,conversation,actor,wall,mono,Organizer.MEMORY);
     }
-    private static KanataP7NativeActualSummarySession begin(JSONObject receipt,String owner,String world,String conversation,String actor,long wall,long mono,boolean memory)throws Exception{
+    static KanataP7NativeActualSummarySession beginContact(JSONObject receipt,String owner,String world,String conversation,String actor,long wall,long mono)throws Exception{
+        return begin(receipt,owner,world,conversation,actor,wall,mono,Organizer.CONTACT);
+    }
+    private static KanataP7NativeActualSummarySession begin(JSONObject receipt,String owner,String world,String conversation,String actor,long wall,long mono,Organizer organizer)throws Exception{
         need(wall>=0&&wall<=MAX-120000&&mono>=0&&mono<=MAX-120000);
         exact(receipt,"stage","status","state");need("begin".equals(text(receipt,"stage",12))&&"ready".equals(text(receipt,"status",12)));
         var s=receipt.getJSONObject("state");exact(s,"ownerId","prepared");need(owner.equals(id(s,"ownerId",200)));
@@ -50,10 +58,10 @@ final class KanataP7NativeActualSummarySession {
         var pin=p.getJSONObject("pin");exact(pin,"worldId","conversationId","instanceId","taskId","attempt","leaseUntil");
         need(world.equals(id(pin,"worldId",128))&&conversation.equals(id(pin,"conversationId",200))&&actor.equals(id(pin,"instanceId",200)));
         String task=id(pin,"taskId",200);long until=num(pin,"leaseUntil",wall+1,wall+120000);
-        var opts=p.getJSONObject("options");exact(opts,"automatic","force");need(Boolean.valueOf(memory).equals(opts.get("automatic"))&&Boolean.valueOf(!memory).equals(opts.get("force")));
+        var opts=p.getJSONObject("options");exact(opts,"automatic","force");need(Boolean.valueOf(organizer!=Organizer.SUMMARY).equals(opts.get("automatic"))&&Boolean.valueOf(organizer==Organizer.SUMMARY).equals(opts.get("force")));
         var messages=p.getJSONArray("prompt");checkPrompt(messages);
         need(s.toString().length()<=350000);
-        return new KanataP7NativeActualSummarySession(owner,world,conversation,actor,task,signature,s.toString(),messages.toString(),num(pin,"attempt",1,MAX),mono+until-wall,memory);
+        return new KanataP7NativeActualSummarySession(owner,world,conversation,actor,task,signature,s.toString(),messages.toString(),num(pin,"attempt",1,MAX),mono+until-wall,organizer);
     }
     private static void checkPrompt(JSONArray messages)throws Exception{
         need(messages.length()==2);
@@ -73,7 +81,7 @@ final class KanataP7NativeActualSummarySession {
     }
     private void checkAttempt(JSONObject dto,String status)throws Exception{
         exact(dto,"id","model","officialProvider","startedAt","finishedAt","transport","status","errorCode","finishReason","usage","estimatedInputTokens","estimatedOutputTokens");
-        need((memory?MEMORY_MODEL:MODEL).equals(text(dto,"model",100))&&Boolean.FALSE.equals(dto.get("officialProvider"))&&"json".equals(text(dto,"transport",8))&&status.equals(text(dto,"status",12)));
+        need((switch(organizer){case SUMMARY->MODEL;case MEMORY->MEMORY_MODEL;case CONTACT->CONTACT_MODEL;}).equals(text(dto,"model",100))&&Boolean.FALSE.equals(dto.get("officialProvider"))&&"json".equals(text(dto,"transport",8))&&status.equals(text(dto,"status",12)));
         id(dto,"id",200);num(dto,"startedAt",0,MAX);num(dto,"estimatedInputTokens",0,128000);num(dto,"estimatedOutputTokens",0,1024*1024);
     }
     JSONObject pending(JSONObject dto,long mono)throws Exception{
@@ -118,18 +126,50 @@ final class KanataP7NativeActualSummarySession {
     }
     JSONObject outcome(String currentOwner)throws Exception{need(owner.equals(currentOwner)&&(phase==Phase.COMPLETE_SENT||phase==Phase.DONE));return base("outcome");}
     String outcomeRecorded(JSONObject receipt,String currentOwner)throws Exception{
-        need(!memory);
+        need(organizer==Organizer.SUMMARY);
         need(owner.equals(currentOwner)&&(phase==Phase.COMPLETE_SENT||phase==Phase.DONE));
         exact(receipt,"stage","status","taskId","memoryId","summary","sourceCount");
         need("outcome".equals(text(receipt,"stage",12))&&"succeeded".equals(text(receipt,"status",12))&&task.equals(id(receipt,"taskId",200)));
         id(receipt,"memoryId",200);num(receipt,"sourceCount",1,80);phase=Phase.DONE;return text(receipt,"summary",4000);
     }
     int memoryOutcomeRecorded(JSONObject receipt,String currentOwner)throws Exception{
-        need(memory&&owner.equals(currentOwner)&&(phase==Phase.COMPLETE_SENT||phase==Phase.DONE));
+        need(organizer==Organizer.MEMORY&&owner.equals(currentOwner)&&(phase==Phase.COMPLETE_SENT||phase==Phase.DONE));
         exact(receipt,"stage","status","taskId","memoryCount");
         need("outcome".equals(text(receipt,"stage",12))&&"succeeded".equals(text(receipt,"status",12))&&task.equals(id(receipt,"taskId",200)));
         int count=(int)num(receipt,"memoryCount",0,10);phase=Phase.DONE;return count;
     }
-    void close(){response=null;dispatchReceipt=null;attemptId=null;phase=Phase.CLOSED;}
+    String contactOutcomeRecorded(JSONObject receipt,String currentOwner,String expectedContent)throws Exception{
+        need(organizer==Organizer.CONTACT&&owner.equals(currentOwner)&&(phase==Phase.COMPLETE_SENT||phase==Phase.DONE));
+        exact(receipt,"stage","status","taskId","messageId","content","notificationId","notificationState");
+        need("outcome".equals(text(receipt,"stage",12))&&"succeeded".equals(text(receipt,"status",12))&&task.equals(id(receipt,"taskId",200))
+            &&expectedContent.equals(text(receipt,"content",4000)));
+        String message=id(receipt,"messageId",200);int candidateId=(int)num(receipt,"notificationId",1,910999999);
+        need(java.util.Set.of("none","dispatching","sent","denied","failed").contains(text(receipt,"notificationState",12)));
+        if(notificationId!=0)need(notificationId==candidateId);notificationId=candidateId;
+        if(contactMessage!=null)need(contactMessage.equals(message));
+        contactMessage=message;phase=Phase.DONE;return message;
+    }
+    JSONObject notificationClaim()throws Exception{
+        need(organizer==Organizer.CONTACT&&phase==Phase.DONE&&contactMessage!=null&&!notificationClaimed);
+        notificationClaimed=true;return base("notifyClaim").put("messageId",contactMessage);
+    }
+    boolean notificationClaimRecorded(JSONObject receipt,String currentOwner)throws Exception{
+        need(organizer==Organizer.CONTACT&&owner.equals(currentOwner)&&phase==Phase.DONE&&notificationClaimed&&!notificationAdmitted&&!notificationConsumed);
+        need("notifyClaim".equals(text(receipt,"stage",12))&&task.equals(id(receipt,"taskId",200)));
+        String status=text(receipt,"status",12);
+        if("not-needed".equals(status)){exact(receipt,"stage","taskId","status");notificationConsumed=true;return false;}
+        exact(receipt,"stage","taskId","status","notificationId","messageId");
+        need("dispatching".equals(status)&&contactMessage.equals(id(receipt,"messageId",200))&&notificationId==num(receipt,"notificationId",1,910999999));
+        notificationAdmitted=true;return true;
+    }
+    int consumeNotificationDispatch(String currentOwner)throws Exception{
+        need(organizer==Organizer.CONTACT&&owner.equals(currentOwner)&&phase==Phase.DONE&&notificationAdmitted&&!notificationConsumed);
+        notificationConsumed=true;return notificationId;
+    }
+    JSONObject notificationSettle(String outcome)throws Exception{
+        need(organizer==Organizer.CONTACT&&phase==Phase.DONE&&notificationAdmitted&&notificationConsumed&&!notificationSettled&&java.util.Set.of("sent","denied","failed").contains(outcome));
+        notificationSettled=true;return base("notifySettle").put("messageId",contactMessage).put("outcome",outcome);
+    }
+    void close(){response=null;dispatchReceipt=null;attemptId=null;contactMessage=null;phase=Phase.CLOSED;}
     @Override public String toString(){return "NativeActualSummarySession[redacted]";}
 }

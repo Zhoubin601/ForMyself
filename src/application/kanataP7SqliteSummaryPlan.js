@@ -202,7 +202,7 @@ export async function readKanataP7SqliteSummaryOutcome(input){
   })
 }
 /** @typedef {import('../platform/ai/completionTypes').CompletionAttempt} Attempt */
-/** @param {Tx} tx @param {Pin} pin @param {string} id @param {'pending'|'succeeded'|'failed'} status @param {'summary'|'memory'} [purpose] */
+/** @param {Tx} tx @param {Pin} pin @param {string} id @param {'pending'|'succeeded'|'failed'} status @param {'summary'|'memory'|'proactive'} [purpose] */
 export async function usageProof(tx,pin,id,status,purpose='summary'){
   need(validId(id))
   const rows=await tx.query(usageQueries[0],[pin.worldId,id]),row=rows[0]

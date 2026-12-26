@@ -1838,8 +1838,12 @@ onBeforeUnmount(() => {
     <p v-if="portableStatus" data-test="p7-native-backup-status" role="status">{{ portableStatus }}</p>
     <p v-if="directoryUncertain" role="alert">上次目录写入结果未确认，重新解锁并核对实际世界、会话或配置，不会自动重试。 <button v-if="unlocked" data-test="p7-native-directory-review" :disabled="busy || (Boolean(groupPolicyUncertainScope) && !groupPolicyReviewed) || (Boolean(timingUncertainScope) && !timingReviewed) || (Boolean(activityUncertainScope) && !activityReviewed) || (Boolean(scheduleUncertainScope) && !scheduleReviewed) || (Boolean(policyUncertainScope) && !policyReviewed) || (Boolean(manualWindowPending) && !manualWindowReviewed) || (Boolean(eventReviewPending) && !eventReviewReviewed) || (Boolean(candidateReviewPending) && !candidateReviewReviewed)" @click="acknowledgeDirectory">已核对目录和配置</button></p>
     <p v-if="uncertain" role="alert">上次保存结果未确认，请先核对会话记录，勿重复提交。</p>
-    <button v-if="unlocked" data-test="p7-native-due-foreground" type="button" :aria-pressed="dueEnabled"
-      :disabled="busy || uncertain || directoryUncertain" @click="toggleDue">{{ dueEnabled ? '停止跨会话前台验收' : '启动跨会话前台验收' }}</button>
+    <button
+      v-if="unlocked" data-test="p7-native-due-foreground" type="button" :aria-pressed="dueEnabled"
+      :disabled="busy || uncertain || directoryUncertain" @click="toggleDue"
+    >
+      {{ dueEnabled ? '停止跨会话前台验收' : '启动跨会话前台验收' }}
+    </button>
     <template v-if="!unlocked">
       <button v-if="recoveryState" data-test="p7-native-restore-recover" :disabled="busy || portableBusy || !foreground" @click="resolveRestore">恢复处理</button>
       <button v-else-if="rotationState" data-test="p7-native-rotation" :disabled="busy || portableBusy || !foreground" @click="rotatePassword">继续原生改密</button>

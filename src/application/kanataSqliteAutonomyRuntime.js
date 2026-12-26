@@ -2,10 +2,10 @@
 import { watch } from 'vue'
 import { kanataAutonomyPolicy, kanataLocalTime } from '../features/chat/autonomy/kanataAutonomy.js'
 import { kanataQuietTime } from '../features/chat/autonomy/kanataContact.js'
-import { buildKanataConversationContext } from '../features/chat/domain/kanataConversation.js'
 import { deliverKanataNotification, requestKanataNotificationPermission } from '../platform/kanataNotifications.js'
 import { completeChat } from './aiClient.js'
-import {readBoundedKnowledge,executeKanataSocialScene} from './kanataSqliteSocialContext.js'
+import {executeKanataSocialScene} from './kanataSqliteSocialContext.js'
+import {readKanataSqliteContactContext,contactContextSignature} from './kanataSqliteContactContext.js'
 
 /** @typedef {Pick<ReturnType<typeof import('./kanataSqliteCandidate.js').createKanataSqliteCandidate>,'withDomains'>
  * & {withRepositories?:ReturnType<typeof import('./kanataSqliteCandidate.js').createKanataSqliteCandidate>['withRepositories'],
@@ -137,62 +137,12 @@ export function createKanataSqliteAutonomyRuntime({
         const { lease } = activeBegun
         const instanceId = /** @type {string} */ (activeBegun.task.instanceId)
         const conversationId = /** @type {string} */ (activeBegun.task.conversationId)
-        const virtualMessage = {
-          id: `contact-prompt-${task.id}`, worldId, conversationId, role: /** @type {const} */ ('user'),
-          senderType: /** @type {const} */ ('user'), senderId: '',
-          senderNameSnapshot: '',
-          content: '系统主动联系任务（不是用户发言）：用自己的人格向用户发一段轻松、可自由忽略的问候。不得猜测未经提供的生活状态，不表达被冷落、等待痛苦或制造内疚；不能声称用户刚刚提出请求。',
-          createdAt: activeBegun.task.notBefore, revision: 1, status: /** @type {const} */ ('complete'),
-          turnId: task.id, batchId: task.id,
-        }
         const verifyContact=()=>candidate.withDomains({assertOwner:assertActive},domains=>domains.autonomy.verifyContactAttempt(worldId,task.id,lease,clock()))
-        const readContactContext = async () => {
-          const promptInput = await candidate.withDomains({ assertOwner: assertActive }, async domains => {
-            await domains.autonomy.verifyContactAttempt(worldId,task.id,lease,clock())
-            const worldRecord = await domains.worlds.get(worldId)
-            need(worldRecord && !worldRecord.world.archived && worldRecord.world.proactiveEnabled, 'CONTACT_EXPIRED')
-            const actors = await domains.characters.promptActor(worldId, instanceId, false)
-            const verified = await domains.events.context(worldId, { instanceId, group: false }, [instanceId])
-            const relations = await domains.events.relationshipContext(worldId, { instanceId, group: false }, 24000)
-            const knowledge = await readBoundedKnowledge(domains, { worldId, conversationId, instanceId }, '主动问候', 24000)
-            const lifeGrants = await domains.autonomy.grantsForActor(worldId, instanceId)
-            const conv = await domains.conversations.get({ worldId, conversationId })
-            need(conv, 'CONTACT_TASK_UNAVAILABLE')
-            return { worldRecord, actors, verified, relations, knowledge, lifeGrants, conv }
-          })
-          /** @type {import('../features/chat/domain/kanataTypes').Message[]} */
-          const history = candidate.withRepositories
-            ? await candidate.withRepositories({ assertOwner: assertActive }, messages =>
-              messages.historyForSpeaker({ worldId, conversationId }, instanceId, 12))
-            : []
-          const vMsg = {
-            ...virtualMessage,
-            senderId: promptInput.worldRecord.identity.id,
-            senderNameSnapshot: promptInput.worldRecord.identity.displayName,
-          }
-          const promptData = {
-            ...promptInput.actors, worlds: [promptInput.worldRecord.world], identities: [promptInput.worldRecord.identity],
-            messages: [...history, vMsg], conversations: [promptInput.conv], memoryPolicies: [],
-            lifeGrants: promptInput.lifeGrants, relationships: promptInput.relations.relationships,
-            events: [], effects: [], memories: [], lorebookEntries: [],
-          }
-          const built = buildKanataConversationContext(promptData, conversationId, instanceId, {
-            repositoryHistory: true,
-            historyMessageIds: [...history.map((/** @type {import('../features/chat/domain/kanataTypes').Message} */ m) => m.id), vMsg.id],
-            repositoryKnowledge: {
-              ...promptInput.knowledge, events: promptInput.verified.events,
-              hiddenTargetIds: new Set([...promptInput.verified.hiddenTargetIds, ...promptInput.relations.hiddenTargetIds]),
-            },
-          })
-          return { promptInput, history, built }
-        }
+        const readContactContext=()=>readKanataSqliteContactContext({candidate,assertActive,worldId,task:activeBegun.task,lease,clock})
         const initialCtx = await readContactContext()
         const verifyPrepared=async()=>{
           const current=await readContactContext()
-          need(current.built.knowledgeSignature===initialCtx.built.knowledgeSignature
-            &&current.built.instanceRevision===initialCtx.built.instanceRevision
-            &&JSON.stringify(current.built.messages)===JSON.stringify(initialCtx.built.messages)
-            &&JSON.stringify(current.built.lifeSources)===JSON.stringify(initialCtx.built.lifeSources),'STALE_CONTEXT')
+          need(contactContextSignature(current)===contactContextSignature(initialCtx),'STALE_CONTEXT')
           await verifyContact();assertActive()
         }
         const response = await completion({
@@ -209,9 +159,7 @@ export function createKanataSqliteAutonomyRuntime({
         })
         await verifyPrepared()
         const freshCtx = await readContactContext()
-        need(freshCtx.built.knowledgeSignature === initialCtx.built.knowledgeSignature
-          && freshCtx.built.instanceRevision === initialCtx.built.instanceRevision
-          && JSON.stringify(freshCtx.built.messages) === JSON.stringify(initialCtx.built.messages), 'STALE_CONTEXT')
+        need(contactContextSignature(freshCtx)===contactContextSignature(initialCtx),'STALE_CONTEXT')
         const finished = await candidate.withDomains({ assertOwner: assertActive }, domains =>
           domains.autonomy.completeContact(worldId, task.id, lease, response.content, freshCtx.built.lifeSources, clock(), {
             memoryIds: freshCtx.promptInput.knowledge.memories.map((/** @type {{id:string}} */ m) => m.id),

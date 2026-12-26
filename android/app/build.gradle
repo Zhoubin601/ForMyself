@@ -135,6 +135,7 @@ def generateKanataNativeReply = tasks.register('generateKanataNativeReply', Exec
     inputs.file new File(kanataRepository, 'scripts/kanata-native-social-scene-statements.mjs')
     inputs.file new File(kanataRepository, 'scripts/kanata-native-summary-actual-statements.mjs')
     inputs.file new File(kanataRepository, 'scripts/kanata-native-memory-actual-statements.mjs')
+    inputs.file new File(kanataRepository, 'scripts/kanata-native-contact-actual-statements.mjs')
     inputs.file new File(kanataRepository, 'package-lock.json')
     inputs.dir new File(kanataRepository, 'src')
     outputs.dir kanataNativeReplyAssets

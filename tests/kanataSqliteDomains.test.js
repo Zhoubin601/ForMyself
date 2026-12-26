@@ -3550,3 +3550,153 @@ test('actual SQLite L3 remember permission revoked after pending sends no privat
   const task=db.prepare("SELECT state FROM background_tasks WHERE conversation_id=? AND kind='memory'").get(scope.conversationId)
   assert(['failed','cancelled'].includes(task.state))
 })
+
+const observedNativeContactStages={direct:{},asset:{}}
+let actualContactAssetFolder
+test.after(async()=>{if(actualContactAssetFolder){const {rmSync}=await import('node:fs');rmSync(actualContactAssetFolder,{recursive:true,force:true})}})
+for(const assetMode of (process.env.P7_TRACE_ACTUAL_CONTACT==='1'?[false]:[false,true]))for(const mode of ['off','sent','denied','revoked','invalid','new-chat','quiet'])test('actual native contact trusted policy and due stages '+mode+' '+(assetMode?'asset':'direct'),async t=>{
+  const observed=observedNativeContactStages[assetMode?'asset':'direct']
+  const {runKanataP7NativeActualContact}=await import('../src/application/kanataP7NativeActualContact.js')
+  const {createDetailedCompletion}=await import('../src/platform/ai/completion.js')
+  const {db,domains,messages,operation,scope,state}=await setup(t)
+  const {worldId,instanceId,conversationId}=scope
+  state.now=Date.UTC(2026,10,16,2,0,0)
+  const cfg=await domains.autonomy.readConfig(worldId)
+  const actors=await domains.autonomy.actorFlagsPage(worldId),schedules=await domains.autonomy.schedulesPage(worldId)
+  await domains.autonomy.configure(worldId,cfg.world.revision,{
+    policy:{...cfg.policy,dailyDialogueLimit:0,quietStartMinute:mode==='quiet'?0:0,quietEndMinute:mode==='quiet'?1439:0},
+    instanceFlags:actors.entries.map(a=>({id:a.id,autonomyEnabled:false,proactiveEnabled:a.id===instanceId})),schedules:schedules.entries,
+  },state.now)
+  const fresh=await domains.autonomy.readConfig(worldId)
+  await domains.autonomy.setActivity(worldId,fresh.world.revision,{autonomyEnabled:false,proactiveEnabled:true,notificationsEnabled:['sent','denied'].includes(mode)},state.now)
+  const config=()=>JSON.stringify(db.prepare('SELECT revision,autonomy_enabled,proactive_enabled,notifications_enabled FROM worlds WHERE id=?').get(worldId))
+  const beforeConfig=config()
+  let seq=0,owner=true,failCommit=false
+  const durable={transaction:fn=>operation.transaction(async tx=>{const result=await fn(tx);if(failCommit)throw Error('contact commit fault');return result})}
+  let asset,catalog,manifest,vm,stageKey=0
+  if(assetMode){
+    const {mkdtempSync}=await import('node:fs'),{tmpdir}=await import('node:os'),{join}=await import('node:path')
+    if(!actualContactAssetFolder){
+      const {execFileSync}=await import('node:child_process')
+      actualContactAssetFolder=mkdtempSync(join(tmpdir(),'p7-native-contact-actual-'))
+      execFileSync(process.execPath,['scripts/build-kanata-sqlite-catalog.mjs',actualContactAssetFolder])
+      execFileSync(process.execPath,['scripts/build-kanata-native-reply-asset.mjs',actualContactAssetFolder])
+    }
+    vm=await import('node:vm');asset=readFileSync(join(actualContactAssetFolder,'kanata-sqlite-native-contact-actual.js'),'utf8')
+    catalog=JSON.parse(readFileSync(join(actualContactAssetFolder,'kanata-sqlite-catalog.json'),'utf8')).statements
+    manifest=JSON.parse(readFileSync(join(actualContactAssetFolder,'kanata-sqlite-native-contact-actual-statements.json'),'utf8'))
+    const {CONTACT_ACTUAL_STATEMENTS}=await import('../scripts/kanata-native-contact-actual-statements.mjs')
+    assert.deepEqual(manifest,CONTACT_ACTUAL_STATEMENTS)
+    for(const stage of Object.keys(manifest))for(const [hash,mode] of Object.entries(manifest[stage])){
+      assert.equal(catalog[hash]?.mode,mode);assert.equal(catalog[hash]?.phase,'business')
+      if(['prepare','dispatch','outcome'].includes(stage)&&mode!=='query')assert.match(catalog[hash].sql,/^(CREATE TEMP TABLE IF NOT EXISTS kanata_task_read_signature|DELETE FROM temp\.kanata_task_read_signature|INSERT INTO temp\.kanata_task_read_signature)/)
+    }
+  }
+  const snapshot=()=>JSON.stringify(['worlds','character_instances','messages','background_tasks','usage_events'].map(table=>db.prepare('SELECT * FROM '+table+' ORDER BY rowid').all()))
+  const run=async request=>{
+    const readOnly=['prepare','dispatch','outcome'].includes(request.stage),before=readOnly?snapshot():null
+    const seen=observed[request.stage]??={}
+    state.observeRows=sql=>seen[sha256Text(sql)]='query'
+    state.observeWrites=sql=>seen[sha256Text(sql)]=/^\s*(CREATE|DROP)/i.test(sql)?'ddl':'write'
+    try{
+      if(!assetMode)return await runKanataP7NativeActualContact({request,operation:durable,assertOwner:()=>assert(owner,'OWNER_EXPIRED'),now:state.now,id:()=>`actual-contact-${++seq}`})
+      return await durable.transaction(async()=>new Promise((resolve,reject)=>{
+        const timeout=setTimeout(()=>reject(Error('actual contact stage asset timeout')),10000)
+        const ok=value=>JSON.stringify({ok:true,value})
+        const scope={key:'c0e333f2-1c0e-4a24-9294-'+String(++stageKey).padStart(12,'0'),now:state.now,request}
+        const bridge={invoke(raw){
+          const req=JSON.parse(raw)
+          try{
+            if(req.op==='scope')return ok(scope)
+            if(req.op==='fail'){clearTimeout(timeout);reject(Object.assign(Error(req.code),{code:req.code}));return ok(null)}
+            if(req.op==='finish'){clearTimeout(timeout);resolve(req.receipt);return ok(null)}
+            if(!owner)return '{"ok":false}'
+            if(req.op==='current')return ok(null)
+            const entry=catalog[req.id],mode=manifest[request.stage]?.[req.id]
+            assert.ok(entry&&mode&&entry.arity===req.args.length,request.stage+' unexpected '+req.id)
+            seen[req.id]=mode
+            if(req.op==='query'){assert.equal(mode,'query');return ok(db.prepare(entry.sql).all(...req.args))}
+            assert.equal(req.op,'execute')
+            if(mode==='ddl'){assert.equal(req.args.length,0);db.exec(entry.sql);return ok({affectedRows:0})}
+            assert.equal(mode,'write');return ok({affectedRows:Number(db.prepare(entry.sql).run(...req.args).changes)})
+          }catch(error){clearTimeout(timeout);reject(error);return '{"ok":false}'}
+        }}
+        vm.runInNewContext(asset,{window:{P7ContactActual:bridge},TextEncoder,TextDecoder})
+      }))
+    }finally{state.observeRows=undefined;state.observeWrites=undefined;if(readOnly)assert.equal(snapshot(),before)}
+  }
+  if(mode==='quiet'&&process.env.P7_TRACE_ACTUAL_CONTACT==='1')t.after(()=>console.log('P7_ACTUAL_CONTACT_TRACE '+JSON.stringify(observed)))
+  if(mode==='quiet'&&assetMode)t.after(async()=>{const {CONTACT_ACTUAL_STATEMENTS}=await import('../scripts/kanata-native-contact-actual-statements.mjs');assert.deepEqual(observedNativeContactStages.direct,CONTACT_ACTUAL_STATEMENTS);assert.deepEqual(observedNativeContactStages.asset,CONTACT_ACTUAL_STATEMENTS)})
+  const result=await run({stage:'plan',worldId})
+  if(mode==='quiet'){assert.equal(result.status,'not-needed');assert.equal(config(),beforeConfig);return}
+  assert.equal(result.status,'waiting');assert.equal(result.waiting.instanceId,instanceId);assert.equal(result.waiting.conversationId,conversationId)
+  const taskId=result.waiting.taskId,waiting=result.waiting
+  assert.equal(waiting.checkAt,state.now+120000)
+  assert.deepEqual(await run({stage:'begin',waiting}),{stage:'begin',status:'not-ready'})
+  assert.equal(config(),beforeConfig)
+  state.now=waiting.checkAt+1
+  const begun=await run({stage:'begin',waiting});assert.equal(begun.status,'ready')
+  const bound=begun.state,call=(stage,fields={})=>run({stage,state:bound,...fields})
+  owner=false;await assert.rejects(call('prepare'),/OWNER_EXPIRED|P7_NATIVE_ACTUAL_CONTACT_REFUSED/);owner=true
+  const prepared=await call('prepare');assert.equal(prepared.taskId,taskId)
+  assert(prepared.messages.some(row=>row.content.includes('系统主动联系任务')))
+  await assert.rejects(call('outcome'),/P7_NATIVE_ACTUAL_CONTACT_REFUSED/)
+  let pending,dispatch,calls=0
+  const detailed=createDetailedCompletion(()=>({endpoint:'https://p7-provider.invalid',model:'fixture',apiKey:'synthetic'}),async()=>{
+    calls++;assert.equal(db.isTransaction,false);assert.ok(dispatch?.dispatchReceipt)
+    return new Response(JSON.stringify({choices:[{message:{content:mode==='invalid'?'过长'.repeat(2001):'原生真实主动联系合成问候'},finish_reason:'stop'}],usage:{prompt_tokens:25,completion_tokens:5}}),{headers:{'content-type':'application/json'}})
+  })
+  const promise=detailed({messages:prepared.messages,stream:false,maxTokens:400,signal:new AbortController().signal,
+    async beforeTransport(){dispatch=await call('dispatch',{attemptId:pending.id});assert.equal(dispatch.status,'ready')},
+    async onAttempt(usage){
+      if(usage.status==='pending'){
+        pending=usage;assert.equal((await call('pending',{attempt:usage})).status,'pending')
+        await assert.rejects(call('pending',{attempt:usage}),/P7_NATIVE_ACTUAL_CONTACT_REFUSED/)
+        await assert.rejects(call('fail'),/P7_NATIVE_ACTUAL_CONTACT_REFUSED/)
+        if(mode==='revoked'){
+          const current=await domains.autonomy.readConfig(worldId)
+          await domains.autonomy.setActivity(worldId,current.world.revision,{autonomyEnabled:false,proactiveEnabled:false,notificationsEnabled:false},state.now)
+        }
+        if(mode==='new-chat'){
+          const identity=(await domains.worlds.get(worldId)).identity
+          await messages.insert({worldId,conversationId,id:'actual-contact-new-message',role:'user',senderType:'user',senderId:identity.id,
+            senderNameSnapshot:identity.displayName,content:'用户已主动交流',createdAt:state.now,revision:1,status:'complete',turnId:'actual-contact-new-message',batchId:'actual-contact-new-message'})
+        }
+      }else{
+        if(usage.status==='succeeded')await assert.rejects(call('settle',{attempt:usage}),/P7_NATIVE_ACTUAL_CONTACT_REFUSED/)
+        assert.equal((await call('settle',{attempt:usage,...(dispatch&&{dispatchReceipt:dispatch.dispatchReceipt})})).status,usage.status)
+      }
+    }
+  })
+  if(['revoked','new-chat'].includes(mode)){
+    await assert.rejects(promise,/CONTACT_EXPIRED|P7_NATIVE_ACTUAL_CONTACT_REFUSED/)
+    assert.equal(calls,0)
+    const failed=await call('fail');assert.equal(failed.status,mode==='revoked'?'cancelled':'failed')
+    assert.equal(db.prepare('SELECT status FROM usage_events WHERE turn_id=?').get(taskId).status,'failed')
+    assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE turn_id=?').get(taskId).n,0)
+    return
+  }
+  const response=await promise
+  assert.equal(calls,1)
+  failCommit=true;await assert.rejects(call('complete',{attemptId:response.attemptId,response:response.content}),/contact commit fault/);failCommit=false
+  assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE turn_id=?').get(taskId).n,0)
+  const completed=await call('complete',{attemptId:response.attemptId,response:response.content})
+  assert.equal(completed.state,mode==='invalid'?'failed':'succeeded')
+  if(mode==='invalid'){assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE turn_id=?').get(taskId).n,0);return}
+  const proof=await call('outcome')
+  assert.equal(proof.content,'原生真实主动联系合成问候');assert.equal(proof.notificationState,'none')
+  assert.equal(db.prepare('SELECT status FROM usage_events WHERE turn_id=?').get(taskId).status,'succeeded')
+  assert.equal(config(),beforeConfig)
+  const claim=await call('notifyClaim',{messageId:proof.messageId})
+  if(mode==='off')assert.equal(claim.status,'not-needed')
+  else{
+    assert.equal(claim.status,'dispatching')
+    await assert.rejects(call('notifyClaim',{messageId:proof.messageId}),/P7_NATIVE_ACTUAL_CONTACT_REFUSED/)
+    // No real platform call in this host test; exact known fixture outcome only.
+    assert.equal((await call('notifySettle',{messageId:proof.messageId,outcome:mode})).status,mode)
+    await assert.rejects(call('notifySettle',{messageId:proof.messageId,outcome:mode}),/P7_NATIVE_ACTUAL_CONTACT_REFUSED/)
+  }
+  assert.equal((await call('outcome')).notificationState,mode==='off'?'none':mode)
+  assert.equal((await run({stage:'plan',worldId})).status,'not-needed')
+  assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE turn_id=?').get(taskId).n,1)
+})

@@ -808,3 +808,7 @@ SQLite revocation-v4 在既有事件、效果及基线的版本证明之外，�
 ### P7 签名前台跨会话延期回复验收
 
 旧签名 Android 验收 UI 仅在打开某会话时按原生 checkAt 触发其延期回复；新 native-only read `listDueDeferredScopes` 固定 SHA256 83ed5e02f5dfc4372ab557cf16f919245b2a9796e9584777d7e03477b6572023，复用前述实际 owner dueScopes SQL：原生可信时钟、两键 keyset、LIMIT 3 为游标，至多两个当前认证数据集的未归档 scope；不传任务/租约、正文或 renderer 时钟。普通签名 rehearsal 显式启用「启动跨会话前台验收」后立即及每30秒检查，已有选中会话 timer 不被抢占；未选会话复用 native 已有 private/group deferred claim/完整 prompt/usage/physical dispatch/原子回复，使用同一已认证 worker 与既有离线合成客户端，不建立第二会话。UI 不自动变更当前对话，提交不确定必须核对 exact scope，旧会话失效后撤销与 abort，不重放或自行提示认证。到期 running 仅由现有原生 inspect 结算失败。新签名 Android disposable due-foreground lane：两个真实不同世界各一原始 waiting source，独立进程冷开后不选任何会话，仅启用前台检查，真实 offline 原生提交两条，第三独立 PID 读回准确 source/turn/usage/task 成功，固定 DB SHA 和 HEAD/生产 veto，不宣称该 lane 已实际执行。实际产品 protected SQLite 前台 scheduler 此前已经接入；本按钮只属于签名隔离验收，未开放普通生产权限。
+
+#### P7 Android 封闭验收：实际原生主动联系阶段（2026-12-26）
+
+独立原生 worker 使用实际 SQLite 主动联系仓库的可信时间、世界/角色开关、静默时段和最近互动；不是固定脚本伪造 task。新建任务等待实际两分钟，在同一 owner、世界、会话、角色、任务及 lease 上重新取得状态，提示上下文和实际 provider attempt 记录一致后才允许一次离线合成 transport。权限撤回或用户主动交流后不再提交模型请求；实际回复与任务结算由 SQLite 原子写入，通知另行一次性申请和确认，不影响消息本身。封闭测试可使用合成历史世界和无网络 transport；通知关闭时不触发平台通知。正向与撤回路径均需要三个独立 Android 进程证据（plan、complete、read），验证同库 HEAD、任务、消息、用量和无生产写入权限。主机与编译资产替身不能代替 Android 运行、实际设备 N-03 或 P7 签核。

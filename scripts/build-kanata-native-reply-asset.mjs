@@ -176,3 +176,13 @@ const memoryActual=await build({
 if(memoryActual.outputFiles.length!==1)throw new Error('Expected one native actual-memory stage asset')
 await writeFile(join(output,'kanata-sqlite-native-memory-actual.js'),memoryActual.outputFiles[0].contents)
 await writeFile(join(output,'kanata-sqlite-native-memory-actual-statements.json'),JSON.stringify(MEMORY_ACTUAL_STATEMENTS))
+
+// Actual native-owned proactive contact, independent notification stages.
+const {CONTACT_ACTUAL_STATEMENTS}=await import('./kanata-native-contact-actual-statements.mjs')
+const contactActual=await build({
+  entryPoints:['src/application/kanataP7NativeActualContactAsset.js'],
+  bundle:true,platform:'browser',format:'iife',write:false,target:'chrome100',
+})
+if(contactActual.outputFiles.length!==1)throw new Error('Expected one native actual-contact stage asset')
+await writeFile(join(output,'kanata-sqlite-native-contact-actual.js'),contactActual.outputFiles[0].contents)
+await writeFile(join(output,'kanata-sqlite-native-contact-actual-statements.json'),JSON.stringify(CONTACT_ACTUAL_STATEMENTS))
