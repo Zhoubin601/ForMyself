@@ -840,3 +840,9 @@ runActualOrganizer 只接受 kind 与明确经过认证的 scope ID，世界/会
 签名普通包 CI 在任何 ADB 安装前独立读取两份 APK 内唯一有界 schema asset，输出匹配的 SHA256 到原始结果目录；缺失、重复、空、超限或不相同的包组合直接拒绝安装。主机 ZIP 合成正反例不是 Android APK 构建证明。
 
 同一 CI 的 fresh-initial 单一 lane 额外构建普通未签名 release APK，只检查资产是否匹配且不混入旧测试 fixture/reference catalog；仅保存 schema SHA 证据，不安装、签名、上传或开放 release。其余 lane 不重复构建 release。
+
+#### P7 原生物理请求的候选单次许可
+
+`KanataP7NativeProviderRequestPlan` 在原生端从实际保留的有界 role/content prompt、当前已认领的 durable pending attempt 及 native dispatch proof 构建固定模型请求，不接受 renderer request body、自由 headers、真实凭据或 transport。按 native scope ID（域分隔、长度编码 SHA256 的 world/conversation/source/speaker）、认证会话、auth epoch、配置 revision 和不透明凭据 reference 绑定；模型、官方 provider 标志、stream/JSON、UTF-8 输入估算、固定温度与最大 token 规则均交叉核对。原生 owner 必须在同一回复 scope 持有单个 gate；首个 attempt 只允许一次，第二个仅在独立通过核对的前一条失败记录符合现有截断/无输出回退规则时允许，禁止第三次。Gate/permit 在拒绝、配置变化、会话撤销或消费后关闭相应许可，调用实际 transport 前仍要复核当前 Auth、scope、真实 prompt 和 pending receipt；禁止无确认重发。构造结果不包含 API Key，原生凭据/transport authority 未注册。
+
+`KanataP7NativeProviderRequestSource` 直接适配实际原生 `UiPrepared`、`GroupRolePrepared` 与严格 `Attempt`，无前端可调用入口。原有签名实际 SQLite 私聊/群聊 dispatch 撤权专项增加原生正向验证、固定 payload 字段逐项核对、一次消费负例，然后修改实际来源/群上限并验证撤权拒绝、真实 failed 用量和独立冷启动读回。仅合成原生验收，不发模型、不读取真实秘钥、不开放普通 release。JVM 测试通过不替代 Android 运行或正式签核；完整生产 transport/credential authority 以及 N-03 仍待验。

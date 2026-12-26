@@ -26,13 +26,35 @@ public final class KanataP7OrdinaryReplyDispatchTest {
     private static KanataDurableTxControl.OrdinaryActiveConversationSession open(Context context,Context assets,char[] password,long se,long we)throws Exception{
         var session=KanataDurableTxControl.openOrdinaryActiveConversationSession(context,assets,password,se,we,()->true);assertNotNull(session);return session;
     }
-    private static KanataP7NativeProviderAttempt.Attempt pending(){
+    private static KanataP7NativeProviderAttempt.Attempt pending(java.util.List<Map<String,String>> messages){
+        StringBuilder text=new StringBuilder();
+        for(int i=0;i<messages.size();i++){if(i>0)text.append('\n');text.append(messages.get(i).get("content"));}
         return new KanataP7NativeProviderAttempt.Attempt("attempt-"+java.util.UUID.randomUUID(),"p7-offline-rehearsal",false,1L,null,
-                "json","pending","","",null,12L,0L);
+                "stream","pending","","",null,text.toString().getBytes(StandardCharsets.UTF_8).length,0L);
+    }
+    private static KanataP7NativeProviderRequestPlan.Binding fixtureBinding(String scope){
+        return new KanataP7NativeProviderRequestPlan.Binding("signed-fixture-session",scope,1,1,"signed-fixture-credential",
+                "https://p7-provider.invalid/v1/chat/completions","p7-offline-rehearsal");
+    }
+    private static void assertExactRequest(KanataP7NativeProviderRequestPlan.Permit permit,KanataP7NativeProviderRequestPlan.Binding binding,
+            KanataP7NativeProviderAttempt.Attempt pending,java.util.List<Map<String,String>> messages)throws Exception{
+        var pin=new KanataP7NativeProviderRequestPlan.Pending(pending.id(),pending.model(),pending.official(),pending.transport(),pending.input());
+        var request=permit.consume(binding,pin,()->true);
+        assertEquals(pending.id(),request.attemptId());assertEquals(binding,request.binding());
+        var json=new JSONObject(request.payload());assertEquals(binding.model(),json.getString("model"));
+        assertEquals(1024,json.getInt("max_tokens"));assertEquals(Boolean.TRUE,json.get("stream"));
+        assertEquals(Boolean.TRUE,json.getJSONObject("stream_options").get("include_usage"));
+        var rows=json.getJSONArray("messages");assertEquals(messages.size(),rows.length());
+        for(int i=0;i<rows.length();i++){
+            assertEquals(messages.get(i).get("role"),rows.getJSONObject(i).getString("role"));
+            assertEquals(messages.get(i).get("content"),rows.getJSONObject(i).getString("content"));
+        }
+        assertThrows(IllegalStateException.class,()->permit.consume(binding,pin,()->true));
+        // No physical transport or credential access: only native request construction.
     }
     private static KanataP7NativeProviderAttempt.Attempt failed(KanataP7NativeProviderAttempt.Attempt pending){
         return new KanataP7NativeProviderAttempt.Attempt(pending.id(),pending.model(),false,1L,2L,
-                "json","failed","CHAT_CONTEXT_REVISED","",null,12L,0L);
+                pending.transport(),"failed","CHAT_CONTEXT_REVISED","",null,pending.input(),0L);
     }
     @Test public void ordinaryNativeReplyDispatchRevocationAndCold()throws Exception{
         var instr=InstrumentationRegistry.getInstrumentation();var args=InstrumentationRegistry.getArguments();
@@ -74,10 +96,16 @@ public final class KanataP7OrdinaryReplyDispatchTest {
                     String groupText="@"+actorA.getString("title")+" @"+actorB.getString("title")+" 群聊待发旧来源";
                     groupSource=data(seed,Map.of("type","sendMessage","worldId",world,"conversationId",group,"text",groupText)).getString("messageId");
                 }
-                var privatePending=pending();var groupPending=pending();
+                KanataP7NativeProviderAttempt.Attempt privatePending,groupPending;
                 try(var original=open(context,assets,password,se,we)){
                     var prepared=KanataP7NativeReplyContextRehearsal.prepareUi(context,assets,original,world,privateConversation,privateSource);
+                    privatePending=pending(prepared.proof().promptMessages());
                     KanataP7NativeReplyContextRehearsal.recordUiUsage(context,assets,original,prepared,null,privatePending);
+                    assertTrue(KanataP7NativeReplyContextRehearsal.verifyUiDispatch(context,assets,original,prepared,privatePending));
+                    var binding=fixtureBinding(KanataP7NativeProviderRequestSource.privateScope(prepared));
+                    var gate=new KanataP7NativeProviderRequestPlan.Gate(binding);
+                    assertExactRequest(KanataP7NativeProviderRequestSource.privateReply(gate,binding,prepared,privatePending,null,privatePending.id(),()->true),
+                            binding,privatePending,prepared.proof().promptMessages());
                     // A second independently authenticated signed test worker
                     // changes exactly this synthetic source, while the first
                     // still holds its old opaque plan. No provider call.
@@ -86,6 +114,7 @@ public final class KanataP7OrdinaryReplyDispatchTest {
                         var receipt=editor.reviseMessageRehearsal(revise);assertEquals(2L,receipt.revision());
                     }
                     assertFalse(KanataP7NativeReplyContextRehearsal.verifyUiDispatch(context,assets,original,prepared,privatePending));
+                    assertThrows(IllegalStateException.class,()->KanataP7NativeProviderRequestSource.privateReply(gate,binding,prepared,privatePending,null,null,()->true));
                     original.executeScopedWriteRehearsal(assets,new KanataP7NativeTerminalReplyUsage.Write(prepared.plan(),privatePending,failed(privatePending),()->true));
                 }
                 try(var original=open(context,assets,password,se,we)){
@@ -94,7 +123,13 @@ public final class KanataP7OrdinaryReplyDispatchTest {
                     var selected=new KanataP7NativeReplyContextRehearsal.GroupFixtureWrite(world,group,groupSource,plan);
                     var prepared=KanataP7NativeReplyContextRehearsal.prepareGroupRole(context,assets,original,
                         new KanataP7NativeReplyContextRehearsal.GroupRoleRequest(selected,java.util.List.of()));
+                    groupPending=pending(prepared.messages());
                     assertEquals(Boolean.TRUE,original.executeGroupRoleRehearsal(assets,new KanataP7NativeReplyContextRehearsal.GroupRoleWrite(prepared,null,null,groupPending)));
+                    assertTrue(KanataP7NativeReplyContextRehearsal.verifyGroupDispatch(context,assets,original,prepared,groupPending));
+                    var binding=fixtureBinding(KanataP7NativeProviderRequestSource.groupScope(prepared));
+                    var gate=new KanataP7NativeProviderRequestPlan.Gate(binding);
+                    assertExactRequest(KanataP7NativeProviderRequestSource.groupReply(gate,binding,prepared,groupPending,null,groupPending.id(),()->true),
+                            binding,groupPending,prepared.messages());
                     try(var editor=open(context,assets,password,se,we)){
                         var limits=KanataP7NativeChatCommand.parse(Map.of("type","setGroupLimits","worldId",world,"conversationId",group,
                                 "expectedRevision",1L,"maxSpeakers",1,"maxMessages",1));
@@ -102,6 +137,7 @@ public final class KanataP7OrdinaryReplyDispatchTest {
                         editor.executeScopedWriteRehearsal(assets,write);assertEquals(1,write.receipt().maxSpeakers());
                     }
                     assertFalse(KanataP7NativeReplyContextRehearsal.verifyGroupDispatch(context,assets,original,prepared,groupPending));
+                    assertThrows(IllegalStateException.class,()->KanataP7NativeProviderRequestSource.groupReply(gate,binding,prepared,groupPending,null,null,()->true));
                     assertEquals(Boolean.TRUE,original.executeGroupRoleRehearsal(assets,new KanataP7NativeReplyContextRehearsal.GroupRoleWrite(prepared,null,groupPending,failed(groupPending))));
                 }
                 refs=new String[]{world,privateConversation,privateSource,group,groupSource,privatePending.id(),groupPending.id()};
@@ -147,6 +183,8 @@ public final class KanataP7OrdinaryReplyDispatchTest {
         var result=new android.os.Bundle();result.putString("ordinaryReplyDispatchPid",String.valueOf(Process.myPid()));
         result.putString("ordinaryReplyDispatchCold",String.valueOf(cold));result.putString("ordinaryReplyDispatchDb",after);
         result.putString("ordinaryReplyDispatchRefs",String.join(",",refs));result.putString("ordinaryReplyDispatchDigest",digest);
-        result.putString("ordinaryReplyDispatchExact","true");instr.sendStatus(0,result);
+        result.putString("ordinaryReplyDispatchExact","true");
+        if(!cold)result.putString("ordinaryNativeProviderPlanChecked","true");
+        instr.sendStatus(0,result);
     }
 }

@@ -1547,6 +1547,9 @@ for scenario in "${fresh_scenarios[@]}"; do
                 [[ "$reply_dispatch_pid" =~ ^[1-9][0-9]*$ && "$reply_dispatch_pid" != "$previous_pid" && "$reply_dispatch_db" =~ ^[0-9a-f]{64}$ && "$obs_reply_dispatch_refs" =~ ^([0-9a-f-]{36},){5}attempt-[0-9a-f-]{36},attempt-[0-9a-f-]{36}$ && "$obs_reply_dispatch_digest" =~ ^[0-9a-f]{64}$ ]]
                 grep -Fxq "INSTRUMENTATION_STATUS: ordinaryReplyDispatchCold=$reply_dispatch_cold" "$log"
                 grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryReplyDispatchExact=true' "$log"
+                if [[ "$reply_dispatch_cold" == false ]]; then
+                    grep -Fxq 'INSTRUMENTATION_STATUS: ordinaryNativeProviderPlanChecked=true' "$log"
+                fi
                 if [[ "$reply_dispatch_cold" == true ]]; then
                     [[ "$reply_dispatch_db" == "$group_db" && "$obs_reply_dispatch_refs" == "$reply_dispatch_refs" && "$obs_reply_dispatch_digest" == "$reply_dispatch_digest" ]]
                 else
