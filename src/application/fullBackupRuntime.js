@@ -27,6 +27,13 @@ export function createFullBackupRuntime() {
   const registry = createBackupRegistry(backupParticipants({ debtStore, weightStore, moodStore, scheduleStore, todoStore, chatStore, vaultStore, settingsStore }))
   const createFullBackupSnapshot = () => buildFullBackupFromParts(registry.exportAll())
   const applyFullBackupSnapshot = snapshot => registry.restoreAll(fullBackupParts(snapshot))
+  /** @type {import('./contracts').FullBackupExport['exportFullBackupSnapshot']} */
+  const exportFullBackupSnapshot = async () => {
+    await todoStore.load() // Re-read native changes made by the widget before capturing.
+    await registry.initialize()
+    await registry.flush()
+    return createFullBackupSnapshot()
+  }
 
   const prepare = async ({ recovering = false } = {}) => {
     await nextTick() // Unmount editors and cancel view-owned requests before snapshotting.
@@ -55,5 +62,5 @@ export function createFullBackupRuntime() {
       )
   }
   const coordinator = createRestoreCoordinator({ journal: restoreJournal, state: restoreState, prepare, capture: createFullBackupSnapshot, apply: applyFullBackupSnapshot, validate: normalizeFullBackupSnapshot, synchronize })
-  return { ...coordinator, registry, synchronize, createFullBackupSnapshot, applyFullBackupSnapshot }
+  return { ...coordinator, registry, synchronize, createFullBackupSnapshot, applyFullBackupSnapshot, exportFullBackupSnapshot }
 }

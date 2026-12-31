@@ -1,15 +1,16 @@
 import { createAppNavigation } from '../application/appNavigation.js'
 import { moduleRegistry } from '../application/moduleRegistry.js'
-import { restoreState } from '../platform/storage/restoreState.js'
+import { assertOrdinaryWriteAllowed, restoreState } from '../platform/storage/restoreState.js'
 import { normalizeCommonNotes } from '../services/commonNotes.js'
 import { normalizeBackgroundEffects } from '../services/backgroundSettings.js'
 import { buildComponentCssVariables, decodeBackground, normalizeComponentTransparency } from '../services/componentAppearance.js'
 import { appToast } from '../services/uiFeedback.js'
 import { defineStore } from 'pinia'
-import { ref, computed, watch } from 'vue'
+import { ref, computed, nextTick, watch } from 'vue'
 import { Capacitor } from '@capacitor/core'
 import { preferenceStorage as Preferences } from '../platform/storage/preferences.js'
 import { STORAGE_KEYS } from '../platform/storage/keys.js'
+import { createStorePersistence, parseStoredJson } from '../platform/storage/storePersistence.js'
 import { secureCredentials } from '../platform/security/secureCredentials.js'
 import { normalizeAutoLockDelay } from '../services/autoLockPolicy.js'
 import { normalizeSecuritySettings } from '../services/securitySettings.js'
@@ -26,6 +27,7 @@ import {
   normalizeThemeSettings
 } from '../services/themeSystem.js'
 
+const DEFAULT_AI_PROVIDER = { url: 'https://api.deepseek.com', model: 'deepseek-chat' }
 
 export const useSettingsStore = defineStore('settings', () => {
   const bannerSettings = ref({ prefix: '你已经省下了', suffix: '元', subtitle: '可喜可贺，继续保持。✨', titleSize: 38 })
@@ -47,18 +49,21 @@ export const useSettingsStore = defineStore('settings', () => {
   } })
   const { currentView, settingsScope, settingsSection, settingsReturnView, todoTarget, scheduleTarget, isDrawerOpen, navigationStack, navigationRevision, currentRoute, currentRouteKey, canGoBack, navigate, replaceRoute, goBack, updateLastHistoryScroll, updateCurrentRouteScroll, switchView, openGeneralSettingsSection, closeGeneralSettingsSection, openModuleSettings, closeModuleSettings, openScheduleTarget } = navigation
   const isDataLoaded = ref(false)
+  const preferencePersistence = createStorePersistence(isDataLoaded, Preferences)
 
   const cachedQuote = ref({ text: '早安！今天又是充满希望的一天，记得记录你的心情哦。', date: '' })
   const dataFingerprint = ref('')
   const lastEncouragement = ref('')
-  const aiProviderUrl = ref('https://api.deepseek.com')
+  const aiProviderUrl = ref(DEFAULT_AI_PROVIDER.url)
   const aiApiKey = ref('')
-  const aiModel = ref('deepseek-chat')
+  const aiModel = ref(DEFAULT_AI_PROVIDER.model)
+  /** @type {import('vue').Ref<import('../application/contracts').ApiKeyStorageStatus>} */
   const apiKeyStorageStatus = ref('loading')
   let applyingApiKey = false
   let aiSettingsReady = false
   let aiProviderLoaded = false
   let aiSettingsLoadPromise = null
+  let aiSettingsResetPromise = null
   const autoLockDelaySeconds = ref(0)
   const requireAppUnlock = ref(true)
   let securityLoadPromise = null
@@ -66,12 +71,15 @@ export const useSettingsStore = defineStore('settings', () => {
     if (!securityLoadPromise) securityLoadPromise = (async () => {
       try {
         const result = await Preferences.get({ key: STORAGE_KEYS.securitySettings })
-        const value = JSON.parse(result.value || '{}')
+        const value = parseStoredJson(result.value, {}, 'object')
         requireAppUnlock.value = normalizeSecuritySettings(value).requireAppUnlock
         autoLockDelaySeconds.value = normalizeAutoLockDelay(value.autoLockDelaySeconds)
+        return true
       } catch {
         requireAppUnlock.value = true
         autoLockDelaySeconds.value = 0
+        securityLoadPromise = null
+        return false
       }
     })()
     return securityLoadPromise
@@ -88,14 +96,17 @@ export const useSettingsStore = defineStore('settings', () => {
   let apiKeyWritePromise = null
   let apiKeyRevision = 0
 
-  const flushPreferenceWrite = async key => {
-    const pending = pendingPreferenceWrites.get(key)
-    if (!pending) return
+  const clearQueuedPreferenceWrite = key => {
     const timer = pendingPreferenceTimers.get(key)
     if (timer) globalThis.clearTimeout(timer)
     pendingPreferenceTimers.delete(key)
     pendingPreferenceWrites.delete(key)
-    await Preferences.set({ key, value: pending })
+  }
+  const flushPreferenceWrite = async key => {
+    const value = pendingPreferenceWrites.get(key)
+    if (value === undefined) return
+    clearQueuedPreferenceWrite(key)
+    await preferencePersistence.write({ key, value })
   }
   const queuePreferenceWrite = (key, value, delay = 300) => {
     if (!isDataLoaded.value || restoreState.blocked) return
@@ -129,17 +140,24 @@ export const useSettingsStore = defineStore('settings', () => {
         }
         if (revision === apiKeyRevision) pendingApiKey = null
       }
-      apiKeyStorageStatus.value = aiApiKey.value ? 'saved' : 'empty'
+      if (aiSettingsReady) apiKeyStorageStatus.value = aiApiKey.value ? 'saved' : 'empty'
     })().finally(() => { apiKeyWritePromise = null })
     await apiKeyWritePromise
     if (pendingApiKey !== null) await flushApiKeyWrite()
   }
   const flushPendingSettingsWrites = async () => {
+    if (aiSettingsResetPromise) await aiSettingsResetPromise
+    if (!isDataLoaded.value) return
+    const flushPreferences = async () => {
+      const writes = await Promise.allSettled([...pendingPreferenceWrites.keys()].map(flushPreferenceWrite))
+      const failure = writes.find(result => result.status === 'rejected')
+      if (failure) throw failure.reason
+      await preferencePersistence.expose.flush()
+    }
     // Unrelated preference failures must not prevent the credential from flushing.
-    await Promise.all([
-      flushApiKeyWrite(),
-      ...[...pendingPreferenceWrites.keys()].map(flushPreferenceWrite)
-    ])
+    const results = await Promise.allSettled([flushApiKeyWrite(), flushPreferences()])
+    const failure = results.find(result => result.status === 'rejected')
+    if (failure) throw failure.reason
   }
   const queueApiKeyWrite = value => {
     if (!isDataLoaded.value || restoreState.blocked || !Capacitor.isNativePlatform()) return
@@ -170,8 +188,8 @@ export const useSettingsStore = defineStore('settings', () => {
           Preferences.get({ key: STORAGE_KEYS.aiProviderSettings }),
           Preferences.get({ key: STORAGE_KEYS.legacyAiSettings })
         ])
-        const current = JSON.parse(aiRes.value || '{}')
-        const legacy = JSON.parse(legacyRes.value || '{}')
+        const current = parseStoredJson(aiRes.value, {}, 'object')
+        const legacy = parseStoredJson(legacyRes.value, {}, 'object')
         if (!aiProviderLoaded) {
           aiProviderUrl.value = current.url || legacy.url || aiProviderUrl.value
           aiModel.value = current.model || legacy.model || aiModel.value
@@ -180,14 +198,18 @@ export const useSettingsStore = defineStore('settings', () => {
         let key = current.key || legacy.key || ''
         if (Capacitor.isNativePlatform()) {
           const storedKey = await secureCredentials.getApiKey()
-          if (!storedKey && key) await secureCredentials.storeApiKey(key)
-          else key = storedKey
+          if (storedKey) key = storedKey
           // Never discard the legacy copy before a successful read or verified migration.
-          await Preferences.set({
-            key: STORAGE_KEYS.aiProviderSettings,
-            value: JSON.stringify({ url: aiProviderUrl.value, model: aiModel.value })
-          })
-          if (legacyRes.value) await Preferences.remove({ key: STORAGE_KEYS.legacyAiSettings })
+          if (!restoreState.blocked) {
+            if (!storedKey && key) await secureCredentials.storeApiKey(key)
+            if (isDataLoaded.value || Object.hasOwn(current, 'key') || legacyRes.value !== null) {
+              await Preferences.set({
+                key: STORAGE_KEYS.aiProviderSettings,
+                value: JSON.stringify({ url: aiProviderUrl.value, model: aiModel.value })
+              })
+              if (legacyRes.value !== null) await Preferences.remove({ key: STORAGE_KEYS.legacyAiSettings })
+            }
+          }
         }
         applyLoadedApiKey(key)
         aiSettingsReady = true
@@ -202,13 +224,18 @@ export const useSettingsStore = defineStore('settings', () => {
     return aiSettingsLoadPromise
   }
   const saveAiSettings = async () => {
+    preferencePersistence.assertReady()
     if (aiSettingsLoadPromise) await aiSettingsLoadPromise
     if (!aiSettingsReady) throw new Error('API Key 读取失败，请先重试读取')
     await flushApiKeyWrite()
+    preferencePersistence.assertReady()
+    if (!aiSettingsReady) throw new Error('AI 配置尚未就绪')
     queueAiProviderWrite()
     await flushPreferenceWrite(STORAGE_KEYS.aiProviderSettings)
   }
+  /** @type {import('../application/contracts').AiSettingsRecovery['retryApiKeyStorage']} */
   const retryApiKeyStorage = async () => {
+    if (aiSettingsResetPromise || apiKeyStorageStatus.value === 'reset-error' || restoreState.blocked) return false
     if (apiKeyStorageStatus.value === 'load-error' || apiKeyStorageStatus.value === 'loading') return loadAiSettings()
     try {
       await saveAiSettings()
@@ -216,6 +243,45 @@ export const useSettingsStore = defineStore('settings', () => {
     } catch {
       return false
     }
+  }
+
+  /** @type {import('../application/contracts').AiSettingsRecovery['resetAiSettings']} */
+  const resetAiSettings = async () => {
+    preferencePersistence.assertReady()
+    if (aiSettingsResetPromise) return aiSettingsResetPromise
+    if (aiSettingsLoadPromise) throw new Error('请等待读取 AI 配置')
+
+    aiSettingsReady = false
+    apiKeyStorageStatus.value = 'resetting'
+    clearQueuedPreferenceWrite(STORAGE_KEYS.aiProviderSettings)
+    pendingApiKey = null
+    apiKeyRevision += 1
+    applyLoadedApiKey('')
+    aiSettingsResetPromise = (async () => {
+      // Finish an in-flight write while discarding the superseded draft the user chose to delete.
+      await apiKeyWritePromise?.catch(() => {})
+      assertOrdinaryWriteAllowed()
+      const native = Capacitor.isNativePlatform()
+      const value = JSON.stringify(native ? DEFAULT_AI_PROVIDER : { ...DEFAULT_AI_PROVIDER, key: '' })
+      // Remove legacy copies first so a restart cannot migrate the old key after deletion.
+      await Preferences.remove({ key: STORAGE_KEYS.legacyAiSettings })
+      await preferencePersistence.write({ key: STORAGE_KEYS.aiProviderSettings, value })
+      const [provider, legacy] = await Promise.all([
+        Preferences.get({ key: STORAGE_KEYS.aiProviderSettings }),
+        Preferences.get({ key: STORAGE_KEYS.legacyAiSettings })
+      ])
+      if (provider.value !== value || legacy.value !== null) throw new Error('AI_SETTINGS_RESET_VERIFICATION_FAILED')
+      if (native) await secureCredentials.deleteApiKey()
+      aiProviderUrl.value = DEFAULT_AI_PROVIDER.url
+      aiModel.value = DEFAULT_AI_PROVIDER.model
+      aiProviderLoaded = true
+      aiSettingsReady = true
+      apiKeyStorageStatus.value = native ? 'empty' : 'ready'
+    })().catch(() => {
+      apiKeyStorageStatus.value = 'reset-error'
+      throw new Error('AI 配置删除失败，请重试删除')
+    }).finally(() => { aiSettingsResetPromise = null })
+    return aiSettingsResetPromise
   }
 
   const viewLabels = Object.fromEntries(moduleRegistry.list.map(m => [m.id, m.title]))
@@ -249,62 +315,58 @@ export const useSettingsStore = defineStore('settings', () => {
         Preferences.get({ key: STORAGE_KEYS.componentTransparency }),
         Preferences.get({ key: STORAGE_KEYS.themeSettings })
       ])
-      const parse = (value, fallback) => {
-        try { return value == null ? fallback : JSON.parse(value) } catch { return fallback }
-      }
-      backgroundEffects.value = normalizeBackgroundEffects(parse(effectsRes.value, {}))
-      componentTransparency.value = normalizeComponentTransparency(parse(transparencyRes.value, undefined))
-      themeSettings.value = normalizeThemeSettings(parse(themeRes.value, {}))
-      if (bgRes.value) {
-        try {
-          await decodeBackground(bgRes.value)
-          customBg.value = bgRes.value
-        } catch (error) {
-          console.warn('背景图片无法解码，使用默认背景', error)
-        }
-      }
-    })().catch(error => { console.warn('读取外观设置失败，使用默认外观', error) })
+      backgroundEffects.value = normalizeBackgroundEffects(parseStoredJson(effectsRes.value, {}, 'object'))
+      componentTransparency.value = normalizeComponentTransparency(JSON.parse(transparencyRes.value ?? 'null'))
+      themeSettings.value = normalizeThemeSettings(parseStoredJson(themeRes.value, {}, 'object'))
+      if (bgRes.value) await decodeBackground(bgRes.value)
+      customBg.value = bgRes.value ?? ''
+      return true
+    })().catch(() => {
+      appearanceLoadPromise = null
+      console.warn('读取外观设置失败')
+      return false
+    })
     return appearanceLoadPromise
   }
 
-  const loadSettings = async () => {
-    try {
-      await loadAppearanceSettings()
-      const warmHomeRes = await Preferences.get({ key: STORAGE_KEYS.warmHomeEnabled })
-      const warmHomeState = warmHomeRes.value ? JSON.parse(warmHomeRes.value) : true
+  let settingsLoadPromise = null
+  const loadSettings = () => {
+    if (isDataLoaded.value) return Promise.resolve(true)
+    if (settingsLoadPromise) return settingsLoadPromise
+    settingsLoadPromise = (async () => {
+      const [appearanceReady, securityReady, , warmHomeRes, bannerRes, notificationRes, notificationAiRes, notesRes, healthRes, cacheRes] = await Promise.all([
+        loadAppearanceSettings(), loadSecuritySettings(), loadAiSettings(),
+        ...[
+          STORAGE_KEYS.warmHomeEnabled, STORAGE_KEYS.bannerSettings, STORAGE_KEYS.notificationSettings,
+          STORAGE_KEYS.notificationAiContent, STORAGE_KEYS.commonNotes, STORAGE_KEYS.healthSettings, STORAGE_KEYS.homeCache
+        ].map(key => Preferences.get({ key }))
+      ])
+      if (!appearanceReady || !securityReady) return false
+      const warmHomeState = JSON.parse(warmHomeRes.value ?? 'true')
+      const banner = parseStoredJson(bannerRes.value, null, 'object')
+      const notifications = parseStoredJson(notificationRes.value, DEFAULT_REMINDER_SETTINGS, 'object')
+      const notificationCache = parseStoredJson(notificationAiRes.value, EMPTY_NOTIFICATION_AI_CACHE, 'object')
+      const notes = parseStoredJson(notesRes.value, {}, 'object')
+      const health = parseStoredJson(healthRes.value, null, 'object')
+      const cache = parseStoredJson(cacheRes.value, {}, 'object')
       warmHomePausedAt.value = Math.max(0, Number(warmHomeState?.pausedAt) || 0)
       warmHomeEnabled.value = warmHomeState !== false && warmHomeState?.enabled !== false
-      const bannerRes = await Preferences.get({ key: STORAGE_KEYS.bannerSettings })
-      if (bannerRes.value) bannerSettings.value = JSON.parse(bannerRes.value)
-      await loadAiSettings()
-      await loadSecuritySettings()
-      const notificationRes = await Preferences.get({ key: STORAGE_KEYS.notificationSettings })
-      if (notificationRes.value) {
-        notificationSettings.value = normalizeReminderSettings(JSON.parse(notificationRes.value))
-      }
-      const notificationAiRes = await Preferences.get({ key: STORAGE_KEYS.notificationAiContent })
-      if (notificationAiRes.value) {
-        notificationAiContent.value = normalizeNotificationAiCache(JSON.parse(notificationAiRes.value))
-      }
-      const notesResult = await Preferences.get({ key: STORAGE_KEYS.commonNotes })
-      commonNotes.value = normalizeCommonNotes(notesResult.value ? JSON.parse(notesResult.value) : {})
-      const healthRes = await Preferences.get({ key: STORAGE_KEYS.healthSettings })
-      if (healthRes.value) {
-        const health = normalizeHealthSettings(JSON.parse(healthRes.value))
-        targetWeight.value = health.targetWeight
-        heightCm.value = health.heightCm
-        weightChangeReminderEnabled.value = health.weightChangeReminderEnabled
-        weightChangeThreshold.value = health.weightChangeThreshold
-      }
-
-      const cacheRes = await Preferences.get({ key: STORAGE_KEYS.homeCache })
-      if (cacheRes.value) {
-        const c = JSON.parse(cacheRes.value)
-        if (c.cachedQuote) cachedQuote.value = c.cachedQuote
-        if (c.dataFingerprint) dataFingerprint.value = c.dataFingerprint
-        if (c.lastEncouragement) lastEncouragement.value = c.lastEncouragement
-      }
-    } catch (e) { console.error('读取设置数据失败', e) } finally { isDataLoaded.value = true }
+      if (banner) bannerSettings.value = banner
+      notificationSettings.value = normalizeReminderSettings(notifications)
+      notificationAiContent.value = normalizeNotificationAiCache(notificationCache)
+      commonNotes.value = normalizeCommonNotes(notes)
+      if (health) updateHealthSettings(health)
+      if (cache.cachedQuote) cachedQuote.value = cache.cachedQuote
+      if (cache.dataFingerprint) dataFingerprint.value = cache.dataFingerprint
+      if (cache.lastEncouragement) lastEncouragement.value = cache.lastEncouragement
+      await nextTick()
+      isDataLoaded.value = true
+      return true
+    })().catch(() => {
+      console.warn('读取设置数据失败')
+      return false
+    }).finally(() => { settingsLoadPromise = null })
+    return settingsLoadPromise
   }
 
   const persistHomeCache = async () => {
@@ -388,7 +450,8 @@ export const useSettingsStore = defineStore('settings', () => {
   watch(commonNotes, value => queuePreferenceWrite(STORAGE_KEYS.commonNotes, JSON.stringify(value), 0), { deep: true })
 
   const getBackupSnapshot = () => {
-    if (!aiSettingsReady) throw new Error('AI 配置尚未读取成功，请重试后再备份')
+    preferencePersistence.assertLoaded()
+    if (!aiSettingsReady) throw new Error('AI 配置尚未读取成功，请在 AI 服务中处理后再备份')
     return {
       commonNotes: normalizeCommonNotes(commonNotes.value),
       banner: { ...bannerSettings.value },
@@ -424,6 +487,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const restoreBackupSnapshot = async (value) => {
     const backup = normalizeFullBackupSettings(value)
     if (aiSettingsLoadPromise) await aiSettingsLoadPromise
+    if (aiSettingsResetPromise) await aiSettingsResetPromise
     if (Capacitor.isNativePlatform()) {
       await flushApiKeyWrite()
       await secureCredentials.storeApiKey(backup.ai.key)
@@ -438,6 +502,7 @@ export const useSettingsStore = defineStore('settings', () => {
     themeSettings.value = backup.theme
     aiProviderUrl.value = backup.ai.url
     applyLoadedApiKey(backup.ai.key)
+    aiProviderLoaded = true
     aiSettingsReady = true
     apiKeyStorageStatus.value = Capacitor.isNativePlatform() ? (backup.ai.key ? 'saved' : 'empty') : 'ready'
     aiModel.value = backup.ai.model
@@ -484,5 +549,5 @@ export const useSettingsStore = defineStore('settings', () => {
     return backup
   }
 
-  return { apiKeyStorageStatus, saveAiSettings, retryApiKeyStorage, requireAppUnlock, loadSecuritySettings, updateRequireAppUnlock, componentTransparency, componentCssVariables, loadAppearanceSettings, backgroundEffects, warmHomePausedAt, warmHomeEnabled, updateWarmHomeEnabled, todoTarget, commonNotes, bannerSettings, customBg, themeSettings, themeCssVariables, currentView, settingsScope, settingsSection, settingsReturnView, scheduleTarget, isDrawerOpen, navigationStack, navigationRevision, currentRoute, currentRouteKey, canGoBack, isDataLoaded, viewTitle, cachedQuote, dataFingerprint, lastEncouragement, aiProviderUrl, aiApiKey, aiModel, autoLockDelaySeconds, notificationSettings, notificationAiContent, targetWeight, heightCm, weightChangeReminderEnabled, weightChangeThreshold, loadSettings, flushPendingSettingsWrites, navigate, replaceRoute, goBack, updateLastHistoryScroll, updateCurrentRouteScroll, switchView, openGeneralSettingsSection, closeGeneralSettingsSection, openModuleSettings, closeModuleSettings, openScheduleTarget, updateBanner, updateBg, updateThemeSettings, updateHealthSettings, getBackupSnapshot, restoreBackupSnapshot }
+  return { apiKeyStorageStatus, saveAiSettings, retryApiKeyStorage, resetAiSettings, requireAppUnlock, loadSecuritySettings, updateRequireAppUnlock, componentTransparency, componentCssVariables, loadAppearanceSettings, backgroundEffects, warmHomePausedAt, warmHomeEnabled, updateWarmHomeEnabled, todoTarget, commonNotes, bannerSettings, customBg, themeSettings, themeCssVariables, currentView, settingsScope, settingsSection, settingsReturnView, scheduleTarget, isDrawerOpen, navigationStack, navigationRevision, currentRoute, currentRouteKey, canGoBack, isDataLoaded, viewTitle, cachedQuote, dataFingerprint, lastEncouragement, aiProviderUrl, aiApiKey, aiModel, autoLockDelaySeconds, notificationSettings, notificationAiContent, targetWeight, heightCm, weightChangeReminderEnabled, weightChangeThreshold, loadSettings, flushPendingSettingsWrites, navigate, replaceRoute, goBack, updateLastHistoryScroll, updateCurrentRouteScroll, switchView, openGeneralSettingsSection, closeGeneralSettingsSection, openModuleSettings, closeModuleSettings, openScheduleTarget, updateBanner, updateBg, updateThemeSettings, updateHealthSettings, getBackupSnapshot, restoreBackupSnapshot }
 })

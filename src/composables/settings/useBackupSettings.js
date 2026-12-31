@@ -1,5 +1,6 @@
 import { BACKUP_TYPE_OPTIONS, moduleRegistry } from '../../application/moduleRegistry.js'
 import { restoreState } from '../../platform/storage/restoreState.js'
+import { androidBackupFile } from '../../platform/storage/androidBackupFile.js'
 import { createFullBackupRuntime } from '../../application/fullBackupRuntime.js'
 import { Capacitor } from '@capacitor/core'
 import { ref } from 'vue'
@@ -8,7 +9,8 @@ import { Share } from '@capacitor/share'
 import CryptoJS from 'crypto-js'
 import { syncReminderNotifications } from '../../services/notificationService'
 import { getPersonalizedReminderBodies } from '../../services/reminderSchedule'
-import { beginNativeActivityGuard } from '../../services/nativeActivityGuard'
+import { beginNativeActivityGuard, withNativeActivityGuard } from '../../services/nativeActivityGuard'
+import { formatLocalDate } from '../../shared/date.js'
 import { buildFullBackupSnapshot, getFullBackupCounts, normalizeFullBackupSnapshot } from '../../services/fullBackup'
 import { buildMoodBackupSnapshot, normalizeMoodBackupSnapshot } from '../../features/mood/moodRecords'
 import { buildChatBackupSnapshot, normalizeChatBackupSnapshot } from '../../features/chat/chatRecords'
@@ -34,8 +36,8 @@ export function useBackupSettings() {
 
   const authStore = useAuthStore()
   const protectedAccess = useProtectedAccessStore()
-  const backupModules = () => exportDataType.value === 'full' ? protectedAccess.moduleIds
-    : moduleRegistry.list.filter(m => m.access && m.backup?.id === exportDataType.value).map(m => m.id)
+  const backupModules = (type = exportDataType.value) => type === 'full' ? protectedAccess.moduleIds
+    : moduleRegistry.list.filter(m => m.access && m.backup?.id === type).map(m => m.id)
   const debtStore = useDebtStore()
   const weightStore = useWeightStore()
   const moodStore = useMoodStore()
@@ -49,17 +51,18 @@ export function useBackupSettings() {
 
   const exportDataType = ref('full')
   const backupPickerOpen = ref(false)
+  const isExporting = ref(false)
 
   const backupTypeOptions = BACKUP_TYPE_OPTIONS
 
   // --- 数据导出/导入 ---
-  const getDataTypeLabel = () => {
-    return backupTypeOptions.find(item => item.value === exportDataType.value)?.label.replace('数据（全部数据与设置）', '数据') || '数据'
+  const getDataTypeLabel = (type = exportDataType.value) => {
+    return backupTypeOptions.find(item => item.value === type)?.label.replace('数据（全部数据与设置）', '数据') || '数据'
   }
 
-  const getDataArray = () => fullBackup.registry.singleExport(exportDataType.value)
+  const getDataArray = type => fullBackup.registry.singleExport(type)
   const setDataArray = (data, overwrite) => fullBackup.registry.singleImport(exportDataType.value, data, { overwrite })
-  const getFilePrefix = () => exportDataType.value === 'full' ? 'Full' : moduleRegistry.list.find(m => m.backup?.id === exportDataType.value)?.backup.prefix
+  const getFilePrefix = type => type === 'full' ? 'Full' : moduleRegistry.list.find(m => m.backup?.id === type)?.backup.prefix
 
   const fullBackup = createFullBackupRuntime()
   const { createFullBackupSnapshot, applyFullBackupSnapshot } = fullBackup
@@ -84,58 +87,87 @@ export function useBackupSettings() {
     for (const store of targets) await store.flush()
   }
 
-  const exportJSONAuthenticated = async (password, session) => {
-    if (['full','todos'].includes(exportDataType.value)) {
-      await todoStore.flush()
-      await todoStore.load()
-      if (!todoStore.isDataLoaded) return appAlert('待办未能安全加载，请重试后导出')
+  const prepareEncryptedExport = async (type, password, session) => {
+    const isFullBackup = type === 'full'
+    if (!isFullBackup) {
+      if (type === 'todos') await todoStore.load()
+      await fullBackup.registry.flush([type])
     }
-    await ensureOrdinaryDataReady()
-    const label = getDataTypeLabel()
-    const isFullBackup = exportDataType.value === 'full'
-    const data = isFullBackup ? createFullBackupSnapshot() : getDataArray()
+    const data = isFullBackup ? await fullBackup.exportFullBackupSnapshot() : getDataArray(type)
+    if (session !== authStore.sessionRevision || !password) return false
 
-    const isEmpty = exportDataType.value === 'schedules'
-      ? !data.series.length
-      : exportDataType.value === 'chat'
-        ? !data.data.messages.length && !data.data.memories.length
-      : exportDataType.value === 'mood'
-        ? !data.data.records.length
-        : Array.isArray(data) && data.length === 0
-    if (!isFullBackup && isEmpty) return appAlert(`没有检测到可导出的${label}`)
-
-    try {
-      if (session !== authStore.sessionRevision || !password) return
-      const rawData = JSON.stringify(data)
-      const encryptedData = CryptoJS.AES.encrypt(rawData, password).toString()
-      const date = new Date().toISOString().slice(0, 10)
-      const prefix = getFilePrefix()
-      const filename = `ForMyself_${prefix}_Backup_${date}.json`
-
-      if (Capacitor.isNativePlatform()) {
-        try {
-          const writeResult = await Filesystem.writeFile({
-            path: filename,
-            data: encryptedData,
-            directory: Directory.Cache,
-            encoding: Encoding.UTF8
-          })
-          beginNativeActivityGuard()
-          await Share.share({ title: `导出${label}加密备份`, url: writeResult.uri })
-        } catch (e) {
-          appAlert('导出失败：' + e.message)
-        }
-      } else {
-        downloadAsFile(encryptedData, filename)
-      }
-    } catch (error) {
-      appAlert('导出错误：' + error.message)
+    const empty = {
+      schedules: () => !data.series.length,
+      chat: () => !data.data.messages.length && !data.data.memories.length,
+      mood: () => !data.data.records.length
+    }
+    if (!isFullBackup && (empty[type]?.() ?? (Array.isArray(data) && data.length === 0))) return { session, empty: true }
+    return {
+      session,
+      filename: `ForMyself_${getFilePrefix(type)}_Backup_${formatLocalDate()}.json`,
+      data: CryptoJS.AES.encrypt(JSON.stringify(data), password).toString()
     }
   }
 
-  const exportJSON = () => protectedAccess.runOperation(backupModules(), exportJSONAuthenticated)
+  const saveEncryptedExport = async (type, { filename, data, session }) => {
+    if (!Capacitor.isNativePlatform()) {
+      downloadAsFile(data, filename)
+      return true
+    }
+    if (type === 'full' && Capacitor.getPlatform() === 'android') {
+      // Activity state carries the call options. Keep the ciphertext in a cache file.
+      const cachePath = `backup-exports/${globalThis.crypto.randomUUID()}.enc`
+      const target = { path: cachePath, directory: Directory.Cache }
+      try {
+        await Filesystem.writeFile({ ...target, data, encoding: Encoding.UTF8, recursive: true })
+        if (session !== authStore.sessionRevision) return false
+        const result = await withNativeActivityGuard(() => androidBackupFile.save({ filename, cachePath }))
+        if (result.saved) appToast('完整备份已保存', { tone: 'success' })
+        return result.saved
+      } finally {
+        await Filesystem.deleteFile(target).catch(() => {})
+      }
+    }
+    const { uri } = await Filesystem.writeFile({ path: filename, data, directory: Directory.Cache, encoding: Encoding.UTF8 })
+    if (session !== authStore.sessionRevision) return false
+    try {
+      await withNativeActivityGuard(() => Share.share({ title: `导出${getDataTypeLabel(type)}加密备份`, files: [uri] }))
+      return true
+    } catch (error) {
+      if (error?.message === 'Share canceled') return false
+      throw error
+    }
+  }
+
+  const exportJSON = async () => {
+    if (isExporting.value) return false
+    const type = exportDataType.value
+    isExporting.value = true
+    let backup
+    try {
+      backup = await protectedAccess.runOperation(backupModules(type), (password, session) =>
+        prepareEncryptedExport(type, password, session))
+      if (!backup || backup.session !== authStore.sessionRevision) return false
+      if (backup.empty) {
+        void appAlert(`没有检测到可导出的${getDataTypeLabel(type)}`)
+        return false
+      }
+      return await saveEncryptedExport(type, backup)
+    } catch {
+      const aiNotReady = type === 'full' && ['loading', 'load-error', 'resetting', 'reset-error'].includes(settingsStore.apiKeyStorageStatus)
+      const message = restoreState.blocked ? restoreState.message
+        : backup ? '无法保存备份文件，请检查保存位置后重试。'
+          : aiNotReady ? '请在「AI 服务」中重试读取已保存的配置，或删除旧配置后再导出完整备份。'
+            : '备份数据尚未读取或保存成功，请检查数据状态后重试。'
+      void appAlert(message, { title: '导出备份失败', tone: 'danger' })
+      return false
+    } finally {
+      isExporting.value = false
+    }
+  }
 
   const triggerImport = async () => {
+    if (isExporting.value) return
     if (!await protectedAccess.ensureModules(backupModules())) return
     if (!fileInputRef.value) return
     beginNativeActivityGuard()
@@ -297,6 +329,7 @@ export function useBackupSettings() {
     fileInputRef,
     exportDataType,
     backupPickerOpen,
+    isExporting,
     backupTypeOptions,
     getDataTypeLabel,
     getDataArray,

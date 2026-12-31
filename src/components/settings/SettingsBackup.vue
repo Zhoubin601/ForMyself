@@ -1,7 +1,7 @@
 <script setup>
 import { toRefs } from 'vue'
 const props = defineProps({ model: { type: Object, required: true } })
-const { backupPickerOpen, backupTypeOptions, exportDataType, exportJSON, fileInputRef, getDataTypeLabel, handleFileUpload, isGeneralSection, triggerImport } = toRefs(props.model)
+const { backupPickerOpen, backupTypeOptions, exportDataType, exportJSON, fileInputRef, getDataTypeLabel, handleFileUpload, isExporting, isGeneralSection, triggerImport } = toRefs(props.model)
 </script>
 
 <template>
@@ -10,17 +10,17 @@ const { backupPickerOpen, backupTypeOptions, exportDataType, exportJSON, fileInp
 
       <div class="store-utility-card" style="margin-top: 8px;">
         <label class="caption" style="display: block; margin-bottom: 10px;">选择要操作的数据类型</label>
-        <button class="backup-type-button" @click="backupPickerOpen = true">
+        <button class="backup-type-button" :disabled="isExporting" @click="backupPickerOpen = true">
           <span>{{ backupTypeOptions.find(item => item.value === exportDataType)?.label }}</span>
           <b>›</b>
         </button>
       </div>
 
       <div class="ios-list" style="margin-top: 8px;">
-        <button class="list-item text-link" style="text-align: left;" @click="exportJSON">
-          导出{{ getDataTypeLabel() }}加密备份 (.json)
+        <button class="list-item text-link" style="text-align: left;" :disabled="isExporting" :aria-busy="isExporting" @click="exportJSON">
+          {{ isExporting ? '正在导出加密备份…' : `导出${getDataTypeLabel()}加密备份 (.json)` }}
         </button>
-        <button class="list-item text-link" style="text-align: left;" @click="triggerImport">
+        <button class="list-item text-link" style="text-align: left;" :disabled="isExporting" @click="triggerImport">
           导入{{ getDataTypeLabel() }}数据还原
         </button>
         <input type="file" accept=".json" ref="fileInputRef" style="display: none" @change="handleFileUpload" />

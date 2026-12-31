@@ -16,6 +16,12 @@ export interface ModuleDescriptor {
   bindings?(context: Record<string, any>): Record<string, unknown>
 }
 export interface BackupPart { data: unknown; metadata?: any }
+export type ApiKeyStorageStatus = 'loading' | 'empty' | 'ready' | 'saving' | 'saved' | 'save-error' | 'load-error' | 'resetting' | 'reset-error'
+export interface AiSettingsRecovery {
+  readonly apiKeyStorageStatus: ApiKeyStorageStatus
+  retryApiKeyStorage(): Promise<boolean>
+  resetAiSettings(): Promise<void>
+}
 export interface BackupParticipant {
   id: string
   optional?: boolean
@@ -83,4 +89,10 @@ export interface FullBackupDTO {
   }
   metadata: { savings: Record<string, any>; mood: Record<string, any>; vault: Record<string, any> }
   settings: Record<string, any>
+}
+export interface FullBackupExport {
+  exportFullBackupSnapshot(): Promise<FullBackupDTO>
+}
+export interface AndroidBackupFile {
+  save(options: { filename: string; cachePath: string }): Promise<{ saved: boolean }>
 }

@@ -13,6 +13,7 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        registerPlugin(BackupFilePlugin.class);
         registerPlugin(ForMyselfWidgetPlugin.class);
         registerPlugin(TodoPlugin.class);
         super.onCreate(savedInstanceState);

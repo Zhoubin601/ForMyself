@@ -7,7 +7,7 @@ const state = vi.hoisted(() => ({
   preferences: new Map(), credentials: new Map(), native: true,
   readFailure: false, checkFailure: false, writeFailure: false, corruptReadback: false,
   preferenceFailure: '', setCredentials: vi.fn(), getCredentials: vi.fn(), toast: vi.fn(),
-  askAI: vi.fn(), alert: vi.fn()
+  deleteCredentials: vi.fn(), askAI: vi.fn(), alert: vi.fn(), confirm: vi.fn()
 }))
 vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => state.native } }))
 vi.mock('@capacitor/preferences', () => ({ Preferences: {
@@ -26,11 +26,12 @@ vi.mock('@capgo/capacitor-native-biometric', () => ({
       return { isSaved: state.credentials.has(server) }
     },
     setCredentials: options => state.setCredentials(options),
+    deleteCredentials: options => state.deleteCredentials(options),
     getCredentials: options => state.getCredentials(options)
   }
 }))
 vi.mock('../src/services/uiFeedback.js', () => ({
-  appToast: (...args) => state.toast(...args), appAlert: (...args) => state.alert(...args), appConfirm: vi.fn()
+  appToast: (...args) => state.toast(...args), appAlert: (...args) => state.alert(...args), appConfirm: (...args) => state.confirm(...args)
 }))
 vi.mock('../src/services/aiEngine.js', () => ({ askAI: (...args) => state.askAI(...args) }))
 vi.mock('../src/services/notificationService.js', async importOriginal => ({
@@ -41,6 +42,7 @@ vi.mock('../src/services/notificationService.js', async importOriginal => ({
 import { useSettingsStore } from '../src/stores/settings.js'
 import { API_KEY_CREDENTIAL, createSecureCredentials } from '../src/platform/security/secureCredentials.js'
 import { STORAGE_KEYS } from '../src/platform/storage/keys.js'
+import { restoreState } from '../src/platform/storage/restoreState.js'
 import SettingsAI from '../src/components/settings/SettingsAi.vue'
 import { useReminderSettings } from '../src/composables/settings/useReminderSettings.js'
 
@@ -80,6 +82,9 @@ describe('API Key persistence and recovery', () => {
     state.native = true
     state.readFailure = state.checkFailure = state.writeFailure = state.corruptReadback = false
     state.preferenceFailure = ''
+    restoreState.blocked = false
+    state.confirm.mockResolvedValue(false)
+    state.deleteCredentials.mockImplementation(async ({ server }) => { state.credentials.delete(server) })
     state.askAI.mockResolvedValue('Synthetic connection success')
     state.setCredentials.mockImplementation(async ({ server, username, password }) => {
       if (state.writeFailure) throw new Error('Synthetic keystore write failure')
@@ -315,6 +320,100 @@ describe('API Key persistence and recovery', () => {
     await flushPromises()
     expect(view.get('#ai-api-key').element.disabled).toBe(false)
     expect(view.get('[role="status"]').text()).toContain('已安全保存')
+  })
+
+  it('confirms deletion, removes only the unreadable API configuration, and saves a replacement after restart', async () => {
+    seedKey()
+    state.credentials.set('OTHER-CREDENTIAL', { password: 'SYNTHETIC-OTHER' })
+    state.preferences.set(STORAGE_KEYS.aiProviderSettings, JSON.stringify({ url: 'https://example.invalid', model: 'old-model' }))
+    state.preferences.set(STORAGE_KEYS.legacyAiSettings, JSON.stringify({ key: marker }))
+    state.readFailure = true
+    const store = await boot()
+    const view = mountSettings(store)
+    const remove = view.findAll('button').find(button => button.text() === '删除旧配置')
+    await remove.trigger('click')
+    await flushPromises()
+    expect(state.deleteCredentials).not.toHaveBeenCalled()
+    expect(storedKey()).toBe(marker)
+
+    state.confirm.mockResolvedValueOnce(true)
+    await remove.trigger('click')
+    await flushPromises()
+    expect(state.deleteCredentials).toHaveBeenCalledExactlyOnceWith({ server: API_KEY_CREDENTIAL })
+    expect(state.credentials.has('OTHER-CREDENTIAL')).toBe(true)
+    expect(state.preferences.has(STORAGE_KEYS.legacyAiSettings)).toBe(false)
+    expect(JSON.parse(state.preferences.get(STORAGE_KEYS.aiProviderSettings))).toEqual({
+      url: 'https://api.deepseek.com', model: 'deepseek-chat'
+    })
+    expect(view.get('#ai-api-key').element.disabled).toBe(false)
+    expect(store.getBackupSnapshot().ai.key).toBe('')
+    state.readFailure = false
+    await view.get('#ai-api-key').setValue('SYNTHETIC-REPLACEMENT')
+    await store.saveAiSettings()
+    expect((await boot()).getBackupSnapshot().ai.key).toBe('SYNTHETIC-REPLACEMENT')
+  })
+
+  it('leaves editing and backup blocked if deletion readback fails, then retries idempotently', async () => {
+    seedKey()
+    state.readFailure = true
+    const store = await boot()
+    state.deleteCredentials.mockResolvedValueOnce(undefined)
+    await expect(store.resetAiSettings()).rejects.toThrow('删除失败')
+    expect(store.apiKeyStorageStatus).toBe('reset-error')
+    expect(() => store.getBackupSnapshot()).toThrow('尚未读取成功')
+    expect(storedKey()).toBe(marker)
+    await store.resetAiSettings()
+    expect(store.apiKeyStorageStatus).toBe('empty')
+    expect((await boot()).apiKeyStorageStatus).toBe('empty')
+  })
+
+  it('does not reset before loading or while restore is blocked, and drains a concurrent key write', async () => {
+    const store = await boot()
+    restoreState.blocked = true
+    await expect(store.resetAiSettings()).rejects.toThrow('完整数据恢复')
+    expect(state.deleteCredentials).not.toHaveBeenCalled()
+    restoreState.blocked = false
+    const gate = deferred()
+    state.setCredentials.mockImplementationOnce(async options => {
+      await gate.promise
+      state.credentials.set(options.server, { username: options.username, password: options.password })
+    })
+    store.aiApiKey = marker
+    const resetting = store.resetAiSettings()
+    expect(store.apiKeyStorageStatus).toBe('resetting')
+    expect(await store.retryApiKeyStorage()).toBe(false)
+    expect(state.deleteCredentials).not.toHaveBeenCalled()
+    gate.resolve()
+    await resetting
+    expect(storedKey()).toBeUndefined()
+    expect(store.apiKeyStorageStatus).toBe('empty')
+  })
+
+  it('resets browser configuration copies even when their old data cannot be parsed', async () => {
+    state.native = false
+    state.preferences.set(STORAGE_KEYS.aiProviderSettings, '{invalid')
+    state.preferences.set(STORAGE_KEYS.legacyAiSettings, JSON.stringify({ key: marker }))
+    const store = await boot()
+    expect(store.apiKeyStorageStatus).toBe('load-error')
+    await store.resetAiSettings()
+    const reloaded = await boot()
+    expect(reloaded.apiKeyStorageStatus).toBe('ready')
+    expect(reloaded.aiApiKey).toBe('')
+    expect(reloaded.aiModel).toBe('deepseek-chat')
+    expect(state.preferences.has(STORAGE_KEYS.legacyAiSettings)).toBe(false)
+    expect(state.deleteCredentials).not.toHaveBeenCalled()
+  })
+
+  it('keeps the settings unreadable for backup when a preference is invalid', async () => {
+    state.preferences.set(STORAGE_KEYS.bannerSettings, '{invalid')
+    const store = await boot()
+    expect(store.isDataLoaded).toBe(false)
+    expect(() => store.getBackupSnapshot()).toThrow('尚未安全加载')
+    await expect(store.resetAiSettings()).rejects.toThrow('尚未安全加载')
+    expect(state.preferences.get(STORAGE_KEYS.bannerSettings)).toBe('{invalid')
+    state.preferences.set(STORAGE_KEYS.bannerSettings, JSON.stringify({ prefix: 'Valid banner' }))
+    expect(await store.loadSettings()).toBe(true)
+    expect(store.getBackupSnapshot().banner.prefix).toBe('Valid banner')
   })
 
   it('the settings UI retries a failed save and hides the retry button after success', async () => {

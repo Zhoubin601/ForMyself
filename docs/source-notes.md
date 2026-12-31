@@ -927,3 +927,7 @@ raw仅确认存在，不读取私人备份内容；memory-bank在本轮开始时
 正式交付：output/20261027-agent-development-manual-v1.md；强制规范写入AGENTS，README与历史HANDOFF指向新入口，memory-bank/development-context.md保存稳定索引。精准Git白名单允许本版手册追踪。检查依据与结果见docs/qa/agent-manual-20261027/verify-manual.mjs、verification-v1.json，非运行时业务验证。
 
 位置更新（用户后续指令）：用户已将说明书放到根目录并命名为架构接口与Agent开发说明书.md。该位置约定取代前述output交付位置，仅适用于本说明书。已更新AGENTS、README、HANDOFF、长期索引、说明书内70个链接及示例相对路径，移除不再使用的output白名单；output中的现有副本保留原样，不删除用户文件。根目录版本检查见verification-v2.json：70个链接、2段语法、5项示例本地导入、47项符号及Git忽略规则通过，保留v1检查作为历史记录。
+
+## 2026-12-31 迁入 AI 配置与完整备份修复
+
+本次来源为用户指定的本地归档 `已完结/Temporary fix for myselfapp`，含 20261127-AI配置与完整备份故障总结-v1.md、docs/20261127-ai-backup-fix-verification.md、对应源码、测试和验证脚本。归档不含 Git 历史，按相对路径比对当前 main 的 41cbb66，忽略 CRLF 差异。未读取私人备份，历史验证与本轮结果分开记录。

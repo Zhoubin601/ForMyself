@@ -8,10 +8,16 @@ import CryptoJS from 'crypto-js'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
+import { Capacitor } from '@capacitor/core'
+import { useSettingsStore } from '../src/stores/settings.js'
+import { useBackupSettings } from '../src/composables/settings/useBackupSettings.js'
 
 const mock = vi.hoisted(() => ({ preferences: new Map(), files: new Map(),
   failPreference: null, failJournal: false, failCleanup: false, failFiles: false,
-  alwaysFailPreference: null, delayPreference: null, delayFileWrite: null, alert: vi.fn()
+  alwaysFailPreference: null, delayPreference: null, delayFileWrite: null, alert: vi.fn(), saveBackup: vi.fn()
+}))
+vi.mock('../src/platform/storage/androidBackupFile.js', () => ({
+  androidBackupFile: { save: options => mock.saveBackup(options) }
 }))
 vi.mock('@capacitor/preferences', () => ({ Preferences: {
   get: async ({ key }) => ({ value: mock.preferences.get(key) ?? null }),
@@ -27,7 +33,7 @@ vi.mock('@capacitor/preferences', () => ({ Preferences: {
     mock.preferences.delete(key)
   }
 } }))
-vi.mock('@capacitor/filesystem', () => ({ Directory: { Data: 'DATA' }, Encoding: { UTF8: 'utf8' }, Filesystem: {
+vi.mock('@capacitor/filesystem', () => ({ Directory: { Data: 'DATA', Cache: 'CACHE' }, Encoding: { UTF8: 'utf8' }, Filesystem: {
   stat: async ({ path }) => { if (!mock.files.has(path)) throw new Error('ENOENT'); return {} },
   readFile: async ({ path }) => { if (!mock.files.has(path)) throw new Error('ENOENT'); return { data: mock.files.get(path) } },
   mkdir: async () => {},
@@ -40,7 +46,7 @@ vi.mock('@capacitor/filesystem', () => ({ Directory: { Data: 'DATA' }, Encoding:
   rename: async ({ from, to }) => { if (!mock.files.has(from)) throw new Error('ENOENT'); mock.files.set(to, mock.files.get(from)); mock.files.delete(from) }
 } }))
 vi.mock('../src/services/uiFeedback.js', () => ({
-  appPrompt: vi.fn(), appChoose: vi.fn(), appAlert: (...args) => mock.alert(...args), appToast: vi.fn(), resolveFeedbackDialog: vi.fn()
+  appPrompt: vi.fn(), appChoose: vi.fn(), appConfirm: vi.fn(), appAlert: (...args) => mock.alert(...args), appToast: vi.fn(), resolveFeedbackDialog: vi.fn()
 }))
 
 import { useAuthStore } from '../src/stores/auth.js'
@@ -222,6 +228,56 @@ describe('实际加密存储：改密回滚与失败保存恢复', () => {
     expect(JSON.parse(mock.preferences.get(STORAGE_KEYS.weightRecords))[0].id).toBe('original-weight')
     await expectOriginalVaultReadable()
     expect(restoreState.blocked).toBe(false); expect(mock.files.has(RESTORE_PATH)).toBe(false)
+  })
+
+  it('完整备份先等待所有参与者保存，失败时不给文件，重试后保存有效的加密快照', async () => {
+    await prepareVault()
+    const chat = useChatStore()
+    chat.appendMessage('user', 'Synthetic backup message')
+    const settings = useSettingsStore()
+    await settings.loadSettings()
+    settings.aiApiKey = 'SYNTHETIC-BACKUP-KEY'
+    await settings.saveAiSettings()
+    settings.bannerSettings.prefix = 'Synthetic backup banner'
+    await nextTick()
+    const backup = useBackupSettings()
+    mock.alwaysFailPreference = STORAGE_KEYS.bannerSettings
+    const native = vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true)
+    const platform = vi.spyOn(Capacitor, 'getPlatform').mockReturnValue('android')
+    try {
+      expect(await backup.exportJSON()).toBe(false)
+      expect(mock.alert).toHaveBeenCalledWith(expect.stringContaining('尚未读取或保存成功'), expect.any(Object))
+      expect(mock.saveBackup).not.toHaveBeenCalled()
+      mock.alwaysFailPreference = null
+      let data
+      mock.saveBackup.mockImplementationOnce(async ({ cachePath }) => {
+        data = mock.files.get(cachePath)
+        return { saved: true }
+      })
+      expect(await backup.exportJSON()).toBe(true)
+      const { filename, cachePath } = mock.saveBackup.mock.calls[0][0]
+      expect(filename).toMatch(/^ForMyself_Full_Backup_\d{4}-\d{2}-\d{2}\.json$/)
+      expect(cachePath).toMatch(/^backup-exports\/.+\.enc$/)
+      expect(mock.files.has(cachePath)).toBe(false)
+      expect(data).not.toContain('SYNTHETIC-BACKUP-KEY')
+      const snapshot = decode(data, original)
+      expect(snapshot.version).toBe(12)
+      expect(Object.keys(snapshot.data).sort()).toEqual(['chat', 'mood', 'passwords', 'savings', 'schedules', 'todos', 'weight'])
+      expect(snapshot.data.passwords[0].appName).toBe('Synthetic protected entry')
+      expect(snapshot.data.chat.messages[0].content).toBe('Synthetic backup message')
+      expect(snapshot.settings.ai.key).toBe('SYNTHETIC-BACKUP-KEY')
+      expect(snapshot.settings.banner.prefix).toBe('Synthetic backup banner')
+      expect(JSON.parse(mock.preferences.get(STORAGE_KEYS.bannerSettings)).prefix).toBe('Synthetic backup banner')
+
+      mock.alert.mockClear()
+      mock.saveBackup.mockResolvedValueOnce({ saved: false })
+      expect(await backup.exportJSON()).toBe(false)
+      expect(backup.isExporting.value).toBe(false)
+      expect(mock.alert).not.toHaveBeenCalled()
+    } finally {
+      native.mockRestore()
+      platform.mockRestore()
+    }
   })
 
   it('密码库保存持续失败后释放不保留明文，重试解锁先保存待写密文再读取', async () => {

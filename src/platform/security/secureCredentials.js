@@ -74,6 +74,12 @@ export function createSecureCredentials({
       }
       return credentials.password
     },
+    async deleteApiKey() {
+      nativeOnly()
+      await biometric.deleteCredentials({ server: API_KEY_CREDENTIAL })
+      const stored = await biometric.isCredentialsSaved({ server: API_KEY_CREDENTIAL })
+      if (stored.isSaved !== false) throw new Error('API_KEY_DELETE_VERIFICATION_FAILED')
+    },
     hasApiKey: () => isSaved(API_KEY_CREDENTIAL)
   }
 }

@@ -56,6 +56,7 @@ export const SETTINGS_SECTION_FIELDS = {
     "fileInputRef",
     "getDataTypeLabel",
     "handleFileUpload",
+    "isExporting",
     "isGeneralSection",
     "triggerImport"
   ],

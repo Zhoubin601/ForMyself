@@ -1022,3 +1022,37 @@ P1修复普通Store读取失败覆盖旧数据；P2补齐加密日志与跨重�
 交付验证完成：70个本地链接、2段JS示例语法、47项源码符号和Git白名单通过；脚本不执行示例或产品写入。首次检查的摘要自链接尚未生成，检查器已调整为写出后确认自身报告，最终全部通过。规范明确生命周期allSettled不等于全成功、load可能返回false或reject、exportAll不自动flush、页面注册不自动实现设置/备份，以及旧finally加载建议已失效。已有安装包删除与其他模拟器验收资料保留；本轮没有运行设备或改动业务实现。
 
 用户后续指定说明书位于根目录，按长期开发规范维护。采用现有中文文件名作为唯一当前入口，调整内部链接和示例为根目录相对路径，清除旧output白名单并明确其他正式文件仍遵循output规则。原output同名副本未删除，历史来源与v1检查不改写；当前根目录核验写入v2，避免将历史路径证据伪装为新位置实测。
+
+## 2026-12-31 迁入 AI 配置与完整备份修复
+
+当前 main 的设置加载在 finally 无条件开放写入，且完整快照在导出错误处理范围外构建。按归档迁入设置加载与凭据重试、确认后按别名删除、导出前等待保存及 Android 缓存文件流式复制，维持 v12 文件协议。保留本项目过程记录，不迁移依赖目录、构建结果和旧包。归档设备脚本依赖特定私人文件，改为自包含的合成大文件，计划执行 npm ci、npm run check、重复补丁、Android 构建、隔离原生及端到端测试。
+
+### 迁入文件和本轮验证
+
+以下 18 个文件经 Get-FileHash 逐一对照，与归档逐字节一致。
+
+- [android/app/src/main/java/com/yubin/formyself/MainActivity.java](../android/app/src/main/java/com/yubin/formyself/MainActivity.java)
+- [android/app/src/main/java/com/yubin/formyself/BackupFilePlugin.java](../android/app/src/main/java/com/yubin/formyself/BackupFilePlugin.java)
+- [README.md](../README.md)
+- [架构接口与Agent开发说明书.md](../架构接口与Agent开发说明书.md)
+- [scripts/patch-capacitor-native-biometric.mjs](../scripts/patch-capacitor-native-biometric.mjs)
+- [src/application/contracts.d.ts](../src/application/contracts.d.ts)
+- [src/application/fullBackupRuntime.js](../src/application/fullBackupRuntime.js)
+- [src/application/settingsModels.js](../src/application/settingsModels.js)
+- [src/components/settings/SettingsAi.vue](../src/components/settings/SettingsAi.vue)
+- [src/components/settings/SettingsBackup.vue](../src/components/settings/SettingsBackup.vue)
+- [src/composables/settings/useBackupSettings.js](../src/composables/settings/useBackupSettings.js)
+- [src/platform/security/secureCredentials.js](../src/platform/security/secureCredentials.js)
+- [src/platform/storage/androidBackupFile.js](../src/platform/storage/androidBackupFile.js)
+- [src/stores/settings.js](../src/stores/settings.js)
+- [tests/ApiKeyPersistence.spec.js](../tests/ApiKeyPersistence.spec.js)
+- [tests/preferencesDurability.test.js](../tests/preferencesDurability.test.js)
+- [tests/ProtectedDataRecovery.spec.js](../tests/ProtectedDataRecovery.spec.js)
+- [tests/types/contracts.ts](../tests/types/contracts.ts)
+
+另外，按当前项目环境改写了 [Android 回归脚本](./qa/ai-backup-20261127/verify-android.mjs)。在 Windows 上使用全新且可清理的 Android 14 英文模拟器，安装当前调试包后设置 FORMYSELF_DEVICE_SERIAL 和 FORMYSELF_TEST_AVD。名称以 ForMyself_Synthetic_ 开头，脚本会核对实际名称，关闭模拟器网络，写入合成凭据并模拟损坏，强停应用和读写测试文件。仅可在专用环境执行 `node docs/qa/ai-backup-20261127/verify-android.mjs`。
+
+- `npm.cmd ci --no-audit --no-fund --prefer-offline`、`npm.cmd run postinstall` 和 `npm.cmd run check` 均通过。Lint 0 错误、47 警告，Node 286 项、组件 162 项通过，Vue、strict 契约检查与生产构建通过。
+- `npx.cmd --no-install cap sync android` 和 Android 目录下的 `gradlew.bat :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest` 通过。用指定序列号的 adb 安装调试和测试包，执行 `shell am instrument -w com.yubin.formyself.test/androidx.test.runner.AndroidJUnitRunner`，9 项通过。
+- 专用 Android 14 模拟器、WebView 113.0.5672.136 的上述回归脚本退出码 0。通过凭据损坏后重试、取消删除、按别名清理且保留其他凭据、配置替换后强停重启、导出失败提示、系统窗口取消与缓存清理、导入后冷启动、关闭入口验证时的独立认证与取消。保存了 1,355,372 字节的 v12 加密文件，读回核对版本、错误密码拒绝、各模块记录数、AI 配置、壁纸和聊天样本，通过产品协调器再次导入。
+- 未使用实体手机、真实 AI 服务、私人备份或旧版本签名升级。未运行与本次修复无关的全套历史设备驱动。

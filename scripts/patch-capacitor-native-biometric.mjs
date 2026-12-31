@@ -20,12 +20,33 @@ const patched = `                editor.putString(KEY_ALIAS + "-username", encry
                 }
                 call.resolve();`
 
-const source = (await readFile(pluginFile, 'utf8')).replace(/\r\n/g, '\n')
-if (source.includes(patched)) {
-  console.log('Native Biometric credential durability patch already applied.')
-} else if (source.includes(original)) {
-  await writeFile(pluginFile, source.replace(original, patched), 'utf8')
-  console.log('Applied Native Biometric credential durability patch.')
-} else {
-  throw new Error('Unsupported @capgo/capacitor-native-biometric source; credential durability patch was not applied.')
+// The upstream delete clears shared preferences for every credential, including biometric unlock.
+const originalDelete = `                editor.clear();
+                editor.apply();`
+const patchedDelete = `                editor.remove(KEY_ALIAS + "-username");
+                editor.remove(KEY_ALIAS + "-password");
+                editor.remove("secure_" + KEY_ALIAS);
+                if (!editor.commit()) {
+                    call.reject("Failed to persist credential deletion");
+                    return;
+                }`
+
+const replaceExactly = (code, before, after) => {
+  if (code.includes(after)) return code
+  if (code.split(before).length === 2) return code.replace(before, after)
+  throw new Error('Unsupported @capgo/capacitor-native-biometric source; credential patch was not applied.')
+}
+export function patchNativeBiometricSource(source) {
+  const deleteStart = source.indexOf('    public void deleteCredentials(final PluginCall call) {')
+  const deleteEnd = source.indexOf('    public void isCredentialsSaved(final PluginCall call) {', deleteStart)
+  if (deleteStart < 0 || deleteEnd < 0) throw new Error('Unsupported Native Biometric credential deletion source.')
+  const deleteBody = replaceExactly(source.slice(deleteStart, deleteEnd), originalDelete, patchedDelete)
+  return replaceExactly(source.slice(0, deleteStart), original, patched) + deleteBody + source.slice(deleteEnd)
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const source = (await readFile(pluginFile, 'utf8')).replace(/\r\n/g, '\n')
+  const updated = patchNativeBiometricSource(source)
+  if (updated !== source) await writeFile(pluginFile, updated, 'utf8')
+  console.log('Native Biometric credential write and scoped deletion patches verified.')
 }

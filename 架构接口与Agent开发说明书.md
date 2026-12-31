@@ -222,6 +222,8 @@ void add
 
 注意：`exportAll()` 本身不替调用者 flush；`restoreAll()` 本身不提供跨重启事务。产品完整路径由 [fullBackupRuntime.js](./src/application/fullBackupRuntime.js) 组合并使用协调器。
 
+导出在受保护操作租约内调用 `exportFullBackupSnapshot()`。该方法刷新原生待办，通过注册器确认各参与者就绪并等待保存，再生成完整快照。Android 先将密文写入缓存，由 [BackupFile](./src/platform/storage/androidBackupFile.js) 以 `filename` 和 `cachePath` 打开系统保存窗口并复制文件。传入路径可避免系统 Activity 状态携带整份备份。用户取消返回 `saved: false`，写入成功返回 `saved: true`。保存流程结束后清理缓存文件。
+
 当前完整文件类型是 `formyself-full-backup`、版本 12，兼容 v1–v12。`buildFullBackupFromParts/fullBackupParts` 显式映射既有参与者；未知字段类型不能静默忽略，也不能因注册一个新参与者便宣称旧 v12 自动支持新业务。
 
 新增备份类型必须同步检查：页面 backup 元数据、备份参与者、FullBackupDTO、格式映射和版本兼容、[useBackupSettings.js](./src/composables/settings/useBackupSettings.js) 的单项解析/认证/readiness 映射、文件前缀和 UI 选项。保留旧备份缺少 Todo 等字段的既有语义。
@@ -295,6 +297,7 @@ void add
 - askAI 当前仅收 prompt，不支持传入 signal；新增可取消调用时使用合适接口或显式演进契约与测试，不能传一个被忽略的参数便宣称支持取消。
 - 请求所有者负责 AbortController、页面卸载与会话失效；旧结果不得更新新会话。测试用受控 fetch/回复，真实服务请求按用户授权。
 - API Key 保存逻辑沿 Settings 的独立串行队列、状态、重试和读回验证；连接测试等待保存。禁止在日志打印 Authorization、主密码、API Key 或私人提示词。
+- `retryApiKeyStorage()` 重试原配置的读取或待保存的 Key。用户确认后可调用 `resetAiSettings()`，结算已有写入、清理 AI 的旧配置副本并删除指定凭据，再开放编辑。Android 删除补丁按凭据别名移除并同步提交。删除及校验失败显示 `reset-error`，供用户重试。
 
 ### 10.2 日期与跨业务上下文
 
