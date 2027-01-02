@@ -5,6 +5,16 @@ import { createModuleLifecycle, createListenerScope } from '../src/application/m
 
 const descriptor = { id: 'synthetic', title: 'Synthetic module', settings: 'Synthetic settings', loadView: async () => ({}) }
 describe('registered modules and lifecycle', () => {
+  it('侧栏分组保留注册顺序及条件入口，未指定分组的模块仍可见', () => {
+    const registry = createModuleRegistry([...moduleRegistry.list, descriptor])
+    const menu = registry.menu({ warmHomeEnabled: false })
+    expect([...new Set(menu.map(item => item.group))]).toEqual(['生活面板', '时间与工具', '安全与系统'])
+    expect(menu.filter(item => item.group === '时间与工具').map(item => item.id)).toEqual(['todo', 'schedule'])
+    expect(menu.find(item => item.id === 'synthetic').group).toBe('生活面板')
+    expect(menu.some(item => item.id === 'chat')).toBe(false)
+    expect(registry.menu({}).find(item => item.id === 'chat').group).toBe('生活面板')
+    expect(() => createModuleRegistry([{ ...descriptor, menuGroup: ' ' }])).toThrow('INVALID_MENU_GROUP')
+  })
   it('new ordinary module navigates, opens its settings and restores scroll/back without shell changes', () => {
     const registry = createModuleRegistry([...moduleRegistry.list, descriptor])
     const navigation = createAppNavigation({ registry })

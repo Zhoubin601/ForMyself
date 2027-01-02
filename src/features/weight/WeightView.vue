@@ -180,11 +180,6 @@ const getTrend = (record) => {
     <div class="stat-card"><span class="stat-label">BMI</span><span class="stat-value">{{ bmi ? bmi.value : '--' }}</span><span class="stat-detail">{{ bmi ? bmi.label + ' · 仅供参考' : '填写身高后计算' }}</span></div>
   </div>
 
-  <button class="health-settings-button" @click="settingsStore.openModuleSettings('weight')">
-    <span><strong>健康与趋势设置</strong><small>身高、目标体重、变化提醒阈值</small></span>
-    <span class="health-settings-chevron">›</span>
-  </button>
-
   <div v-if="changeNotice" class="change-notice">
     <div><strong>{{ changeNotice.title }}</strong><p>{{ changeNotice.body }}</p><small>{{ changeNoticeSent ? '已同步发送本地通知' : '页面提醒已生效；开启系统通知权限后也会发送通知' }}</small></div>
     <button aria-label="关闭提醒" @click="changeNotice = null">×</button>
@@ -279,11 +274,6 @@ const getTrend = (record) => {
 .stat-detail { color: var(--body-muted); font-size: 11px; line-height: 1.35; }
 .trend-up { color: #ff9500; }
 .trend-down { color: #34c759; }
-.health-settings-button { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 15px 17px; border: 1px solid var(--hairline); border-radius: 14px; background: var(--component-surface); color: var(--ink); text-align: left; cursor: pointer; }
-.health-settings-button span:first-child { display: flex; flex-direction: column; gap: 4px; }
-.health-settings-button strong { font-size: 15px; }
-.health-settings-button small { color: var(--body-muted); font-size: 12px; }
-.health-settings-chevron { color: var(--body-muted); font-size: 28px; line-height: 1; }
 .change-notice { display: flex; justify-content: space-between; gap: 14px; padding: 15px 16px; border: 1px solid rgba(0,102,204,.18); border-radius: 14px; background: rgba(0,102,204,.07); }
 .change-notice strong { color: var(--primary); font-size: 14px; }
 .change-notice p { margin: 5px 0; font-size: 14px; line-height: 1.5; }
@@ -351,7 +341,6 @@ const getTrend = (record) => {
 .hero-value { font-size:34px; margin-top:4px; }
 .stats-grid { gap:8px; }
 .stat-card { padding:12px; gap:4px; }
-.health-settings-button { padding:10px 14px; }
 .history-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
 .weight-day-group h3 { margin:0 0 4px; font-size:12px; }
 .weight-day-group + .weight-day-group { margin-top:8px; }

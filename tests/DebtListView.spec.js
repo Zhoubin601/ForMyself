@@ -37,6 +37,8 @@ function pointer(target, type, y, pointerType = 'touch') {
   target.dispatchEvent(event)
 }
 function geometry() {
+  const height = wrapper.findAll('[data-debt-id]').length * 200
+  wrapper.get('.savings-group').element.getBoundingClientRect = () => ({ top: 0, bottom: height, height, width: 360, left: 0, right: 360 })
   wrapper.findAll('[data-debt-id]').forEach((card, i) => {
     card.element.getBoundingClientRect = () => ({ top: i * 200, bottom: (i + 1) * 200, height: 200, width: 360, left: 0 })
   })
@@ -236,6 +238,36 @@ describe('省钱计划页面', () => {
     await flushPromises()
     expect(document.querySelector('.savings-drag-ghost')).toBeNull()
     expect(mocks.store.arrangeDebts).not.toHaveBeenCalled()
+  })
+  it('跨组时保留原槽位，按卡片覆盖高亮空组，松手保存到同一组且可以撤销', async () => {
+    vi.useFakeTimers()
+    mocks.store.savedDebts = mocks.store.savedDebts.slice(0, 1)
+    mocks.store.debtGroups = ['未分组', '旅行', '日常']
+    render()
+    await flushPromises()
+    geometry()
+    const groups = wrapper.findAll('[data-savings-group]')
+    groups[1].element.getBoundingClientRect = () => ({ top: 218, bottom: 348 })
+    groups[2].element.getBoundingClientRect = () => ({ top: 366, bottom: 496 })
+    pointer(wrapper.get('.drag-handle').element, 'pointerdown', 40)
+    await vi.advanceTimersByTimeAsync(320)
+    // The handle is still near the source edge, but most of the card covers the empty group.
+    for (const y of [190, 191, 210, 260, 320]) {
+      pointer(document, 'pointermove', y)
+      await flushPromises()
+      expect(groups[0].find('.drag-placeholder').exists()).toBe(true)
+      expect(groups[0].classes()).not.toContain('drop-active')
+      expect(groups[1].classes()).toContain('drop-active')
+      expect(groups[1].get('.savings-group-empty').text()).toBe('松手放在这里')
+      expect(document.querySelector('.drop-label').textContent).toContain('旅行')
+    }
+    pointer(document, 'pointerup', 320)
+    await flushPromises()
+    expect(mocks.store.arrangeDebts).toHaveBeenCalledTimes(1)
+    expect(mocks.store.savedDebts[0].group).toBe('旅行')
+    document.querySelector('.order-toast button').click()
+    await flushPromises()
+    expect(mocks.store.savedDebts[0].group).toBe('未分组')
   })
   it('长按拖过下一项后松手保存，pointercancel 和锁屏清理拖动', async () => {
     vi.useFakeTimers()

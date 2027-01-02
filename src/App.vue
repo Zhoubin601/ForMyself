@@ -1,5 +1,5 @@
 <script setup>
-import { computed, defineAsyncComponent, unref } from 'vue'
+import { computed, defineAsyncComponent, ref, unref, watch } from 'vue'
 import { moduleRegistry } from './application/moduleRegistry.js'
 import { backgroundEffectStyle } from './services/backgroundSettings.js'
 import { useAppController } from './composables/useAppController.js'
@@ -22,6 +22,7 @@ const {
   chatUnreadCount,
   chatUnreadLabel,
   drawerItems,
+  pendingTodoCount,
   handleAppScroll,
   hasEnteredApp,
   isUnlocking,
@@ -37,6 +38,38 @@ const {
   unlockApp,
   unlockWithBiometric
 } = controller
+const drawerGroups = computed(() => {
+  const groups = new Map()
+  for (const item of unref(drawerItems)) {
+    if (!groups.has(item.group)) groups.set(item.group, [])
+    groups.get(item.group).push(item)
+  }
+  return Array.from(groups, ([name, items]) => ({ name, items }))
+})
+const drawerOpen = computed(() => settingsStore.isDrawerOpen && !authStore.isLocked)
+const drawerRef = ref(null)
+const menuTrigger = ref(null)
+watch(drawerOpen, open => {
+  if (open) {
+    drawerRef.value?.querySelector('.drawer-close')?.focus({ preventScroll: true })
+    drawerRef.value?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: 'nearest' })
+  } else if (!authStore.isLocked) {
+    menuTrigger.value?.focus({ preventScroll: true })
+  }
+}, { flush: 'post' })
+const retryingSync = ref(false)
+const showSyncNotice = computed(() => !authStore.isLocked && restoreState?.syncError &&
+  !restoreState.blocked && !restoreState.busy)
+const cancelRestoreSync = () => {
+  // Synchronization has already failed. Only dismiss this attempt's notice.
+  if (showSyncNotice.value && !retryingSync.value) restoreState.syncError = ''
+}
+const retrySync = async () => {
+  if (!showSyncNotice.value || retryingSync.value) return
+  retryingSync.value = true
+  try { await retryRestoreSync() }
+  finally { retryingSync.value = false }
+}
 const activeModule = computed(() => moduleRegistry.get(settingsStore.currentView))
 const canRenderModule = computed(() => !protectedModule.value || protectedDataStatus.value === 'ready')
 const activeBindings = computed(() => activeModule.value?.bindings?.({
@@ -153,10 +186,7 @@ const activeBackgroundStyle = computed(() => backgroundEffectStyle(
       <p>{{ restoreState.message }}</p>
       <button class="button-primary" :disabled="restoreState.busy" @click="retryFullRecovery">{{ restoreState.busy ? '正在恢复…' : '验证并重试恢复' }}</button>
     </div>
-    <div v-if="restoreState?.syncError" class="protected-data-loading" role="status">
-      <p>{{ restoreState.syncError }}</p><button class="button-secondary-pill" @click="retryRestoreSync">重试同步</button>
-    </div>
-    <div v-if="hasEnteredApp" v-show="!authStore.isLocked" class="main-app fade-in">
+    <div v-if="hasEnteredApp" v-show="!authStore.isLocked" class="main-app fade-in" :inert="drawerOpen">
       <div v-if="settingsStore.currentView !== 'schedule'" class="top-nav sub-nav-frosted">
         <button
           v-if="settingsStore.currentView === 'settings' && (settingsStore.settingsScope !== 'general' || settingsStore.settingsSection)"
@@ -166,7 +196,7 @@ const activeBackgroundStyle = computed(() => backgroundEffectStyle(
         >
           <ChevronLeft :size="24" :stroke-width="2" aria-hidden="true" />
         </button>
-        <button v-else class="nav-link-btn" aria-label="打开导航菜单" @click="settingsStore.isDrawerOpen = true">
+        <button v-else ref="menuTrigger" class="nav-link-btn" aria-label="打开导航菜单" :aria-expanded="drawerOpen" aria-controls="app-drawer" @click="settingsStore.isDrawerOpen = true">
           <Menu :size="24" :stroke-width="2" aria-hidden="true" />
         </button>
         <h2 class="tagline">{{ settingsStore.viewTitle }}</h2>
@@ -183,15 +213,20 @@ const activeBackgroundStyle = computed(() => backgroundEffectStyle(
 
       <Teleport to="body">
         <div
-          v-if="!authStore.isLocked && settingsStore.isDrawerOpen"
+          v-if="drawerOpen"
           class="drawer-overlay"
           @click="settingsStore.isDrawerOpen = false"
         ></div>
 
         <aside
           v-show="!authStore.isLocked"
+          id="app-drawer"
+          ref="drawerRef"
           class="drawer"
-          :class="{ open: settingsStore.isDrawerOpen }"
+          :class="{ open: drawerOpen }"
+          :inert="!drawerOpen"
+          role="dialog"
+          aria-modal="true"
           aria-label="主导航"
         >
           <div class="drawer-header">
@@ -210,31 +245,37 @@ const activeBackgroundStyle = computed(() => backgroundEffectStyle(
               <X :size="21" :stroke-width="1.8" aria-hidden="true" />
             </button>
           </div>
-          <p class="drawer-section-label">生活面板</p>
-          <ul class="drawer-menu">
-            <li
-              v-for="item in drawerItems"
-              :key="item.id"
-              :class="{ active: settingsStore.currentView === item.id }"
-              role="button"
-              tabindex="0"
-              :aria-current="settingsStore.currentView === item.id ? 'page' : undefined"
-              @click="settingsStore.switchView(item.id)"
-              @keydown.enter="settingsStore.switchView(item.id)"
-              @keydown.space.prevent="settingsStore.switchView(item.id)"
-            >
-              <span class="drawer-item-icon">
-                <component :is="drawerIcons[item.icon || 'House']" :size="21" :stroke-width="1.8" aria-hidden="true" />
-              </span>
-              <span class="drawer-item-label">{{ item.label }}</span>
-              <span
-                v-if="item.id === 'chat' && chatUnreadCount"
-                class="drawer-unread-badge"
-                :aria-label="`${chatUnreadCount}条温馨小家未读消息`"
-              >{{ chatUnreadLabel }}</span>
-              <span v-else class="drawer-item-meta">{{ item.meta }}</span>
-            </li>
-          </ul>
+          <nav class="drawer-menu" aria-label="页面">
+            <section v-for="group in drawerGroups" :key="group.name">
+              <h4 class="drawer-section-label">{{ group.name }}</h4>
+              <ul>
+                <li v-for="item in group.items" :key="item.id">
+                  <button
+                    type="button"
+                    class="drawer-item"
+                    :aria-current="settingsStore.currentView === item.id ? 'page' : undefined"
+                    @click="settingsStore.switchView(item.id)"
+                  >
+                    <span class="drawer-item-icon">
+                      <component :is="drawerIcons[item.icon || 'House']" :size="21" :stroke-width="1.8" aria-hidden="true" />
+                    </span>
+                    <span class="drawer-item-label">{{ item.label }}</span>
+                    <span
+                      v-if="item.id === 'chat' && chatUnreadCount"
+                      class="drawer-unread-badge"
+                      :aria-label="`${chatUnreadCount}条温馨小家未读消息`"
+                    >{{ chatUnreadLabel }}</span>
+                    <span
+                      v-else-if="item.id === 'todo' && pendingTodoCount > 0"
+                      class="drawer-todo-badge"
+                      :aria-label="`今日还有${pendingTodoCount}项待办`"
+                    >{{ pendingTodoCount > 99 ? '99+' : pendingTodoCount }}</span>
+                    <span v-else class="drawer-item-meta">{{ item.meta }}</span>
+                  </button>
+                </li>
+              </ul>
+            </section>
+          </nav>
           <div class="drawer-footer">
             <div class="drawer-privacy-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24"><path d="M12 3.5 19 6v5.2c0 4.4-2.9 7.7-7 9.3-4.1-1.6-7-4.9-7-9.3V6l7-2.5Zm-2.5 8 1.7 1.8 3.6-3.8" /></svg>
@@ -244,6 +285,15 @@ const activeBackgroundStyle = computed(() => backgroundEffectStyle(
         </aside>
       </Teleport>
 
+      <div v-if="showSyncNotice" class="restore-sync-notice">
+        <p role="status">{{ retryingSync ? '正在同步提醒和桌面组件…' : restoreState.syncError }}</p>
+        <div class="restore-sync-actions">
+          <button type="button" class="text-link" :disabled="retryingSync" @click="cancelRestoreSync">取消本次同步</button>
+          <button type="button" class="button-secondary-pill" :disabled="retryingSync" @click="retrySync">
+            {{ retryingSync ? '同步中…' : '重试同步' }}
+          </button>
+        </div>
+      </div>
       <div
         class="content-area"
         :class="{

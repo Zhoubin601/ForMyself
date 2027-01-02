@@ -33,6 +33,8 @@ export function hexToRgb(value) {
   }
 }
 
+const rgbChannels = ({ red, green, blue }) => `${red}, ${green}, ${blue}`
+
 const rgbToHex = ({ red, green, blue }) => `#${[red, green, blue]
   .map(channel => Math.round(clamp(channel)).toString(16).padStart(2, '0'))
   .join('')
@@ -102,21 +104,21 @@ export function getThemePrimary(value = {}) {
 export function buildThemeCssVariables(value = {}) {
   const primary = getThemePrimary(value)
   const strong = ensureWhiteTextContrast(primary)
-  const primaryRgb = hexToRgb(primary)
-  const strongRgb = hexToRgb(strong)
   const soft = mixHex(primary, '#FFFFFF', 0.86)
   const surface = mixHex(primary, '#FFFFFF', 0.94)
   const gradientStart = mixHex(strong, '#FFFFFF', 0.08)
   const gradientEnd = mixHex(strong, '#000000', 0.12)
   return {
     '--theme-primary': primary,
-    '--theme-primary-rgb': `${primaryRgb.red}, ${primaryRgb.green}, ${primaryRgb.blue}`,
+    '--theme-primary-rgb': rgbChannels(hexToRgb(primary)),
     '--theme-primary-strong': strong,
-    '--theme-primary-strong-rgb': `${strongRgb.red}, ${strongRgb.green}, ${strongRgb.blue}`,
+    '--theme-primary-strong-rgb': rgbChannels(hexToRgb(strong)),
     '--theme-on-primary': '#FFFFFF',
     '--theme-primary-soft': soft,
+    '--theme-primary-soft-rgb': rgbChannels(hexToRgb(soft)),
     '--theme-primary-soft-strong': mixHex(primary, '#FFFFFF', 0.72),
     '--theme-surface-tint': surface,
+    '--theme-surface-tint-rgb': rgbChannels(hexToRgb(surface)),
     '--theme-border': mixHex(primary, '#FFFFFF', 0.78),
     '--theme-gradient-start': gradientStart,
     '--theme-gradient-end': gradientEnd,

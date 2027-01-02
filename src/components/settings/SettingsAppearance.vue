@@ -91,7 +91,7 @@ const { activateCustomTheme, applyThemePickerColor, bgInputRef, clearBg, handleB
 
       <h3 class="caption body-muted section-title theme-background-title">组件透明度</h3>
       <div class="store-utility-card component-transparency-card">
-        <p id="component-transparency-help" class="caption body-muted">统一调整首页和其他页面的卡片、列表与导航底色，拖动即可预览。数值越高，壁纸越明显。</p>
+          <p id="component-transparency-help" class="caption body-muted">调整卡片、列表和顶部导航的透明度。数值越高，壁纸越明显。侧边栏保持固定底色。</p>
         <div class="background-effect-controls">
           <label for="component-transparency"><span>组件透明度</span><output for="component-transparency">{{ settingsStore.componentTransparency }}%</output></label>
           <input id="component-transparency" type="range" min="0" max="100" step="1" :value="settingsStore.componentTransparency" :aria-valuetext="`透明度 ${settingsStore.componentTransparency}%`" aria-describedby="component-transparency-help" @input="updateComponentTransparency($event.target.value)" @change="saveComponentTransparency" />

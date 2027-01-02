@@ -8,7 +8,9 @@ import { useSettingsStore } from '../../src/stores/settings.js'
 import { androidBackupFile } from '../../src/platform/storage/androidBackupFile.js'
 import type { AiSettingsRecovery, FullBackupDTO, FullBackupExport, RestoreRecord } from '../../src/application/contracts'
 
-createModuleRegistry([{ id: 'valid', title: 'Valid', loadView: async () => ({}) }])
+createModuleRegistry([{ id: 'valid', title: 'Valid', menuGroup: '生活面板', loadView: async () => ({}) }])
+// @ts-expect-error menu groups must be displayable text
+createModuleRegistry([{ id: 'invalid-group', title: 'Invalid', menuGroup: 1, loadView: async () => ({}) }])
 // @ts-expect-error a module without a view loader cannot be registered
 createModuleRegistry([{ id: 'missing-view', title: 'Invalid' }])
 // @ts-expect-error unknown access levels cannot silently bypass protection

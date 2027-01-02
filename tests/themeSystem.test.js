@@ -52,6 +52,18 @@ test('主题 CSS 变量包含浅色表面、边框、渐变和可访问主按钮
   assert.ok(contrastRatio(variables['--primary'], variables['--theme-on-primary']) >= 4.5)
 })
 
+test('主题卡片的 RGB 通道与预设及自定义主题的浅色一致', () => {
+  const themes = Object.keys(THEME_PRESETS).map(presetId => ({ presetId }))
+  for (const theme of [...themes, { mode: 'custom', customPrimary: '#301456' }]) {
+    const variables = buildThemeCssVariables(theme)
+    for (const name of ['--theme-surface-tint', '--theme-primary-soft']) {
+      const channels = variables[name + '-rgb'].split(', ').map(Number)
+      const expected = variables[name].slice(1).match(/../g).map(pair => parseInt(pair, 16))
+      assert.deepEqual(channels, expected)
+    }
+  }
+})
+
 test('主题设置可持久化且首页栏目统一中文', async () => {
   const [settingsStore, settingsView, homeView, appView] = await Promise.all([
     Promise.resolve(readSourceContract('stores/settings.js')),

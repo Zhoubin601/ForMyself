@@ -33,7 +33,6 @@ const densityOptions = ['full', 'grid', 'rows']
 const editingGroup = ref('')
 const editingGroupName = ref('')
 const hoverGroup = ref(null)
-const previewGroup = ref(null)
 const iconSuggestions = ['✈️', '🏠', '🎮', '🎓', '🎁', '💖']
 let pinchStartDistance = 0
 let pinchStartDensity = 'full'
@@ -189,19 +188,35 @@ const currentDebts = computed(() => {
 })
 const sortDisabled = computed(() => Boolean(searchQuery.value) || (currentDebts.value.length < 2 && groups.value.length < 2) || !debtStore.isDataLoaded || savingOrder.value || savingGroups.value || groupDragging.value)
 function resolveGroupAt({ x, y }) {
-  const node = document.elementFromPoint?.(x, y)?.closest?.('[data-savings-group]')
-  if (node) return node.dataset.savingsGroup
-  return document.elementFromPoint ? null : DEFAULT_DEBT_GROUP
-}
-function onGroupHover(name) {
-  hoverGroup.value = name
-  previewGroup.value = name
+  const list = listRef.value
+  if (!list || !ghost.value || y < 0 || y > window.innerHeight) return null
+  const bounds = list.getBoundingClientRect()
+  if (bounds.width && (x < bounds.left || x > bounds.right || y < bounds.top || y > bounds.bottom)) return null
+  if (document.elementFromPoint && !list.contains(document.elementFromPoint(x, y))) return null
+
+  // A short destination can fit entirely under a tall card. Honor a direct hit
+  // there, otherwise use overlap to bridge the gaps between groups.
+  const top = Math.max(0, ghost.value.top)
+  const bottom = Math.min(window.innerHeight, ghost.value.top + ghost.value.height)
+  let best = null
+  let overlap = 0
+  for (const node of list.querySelectorAll('[data-savings-group]')) {
+    const rect = node.getBoundingClientRect()
+    const underHandle = y >= rect.top && y <= rect.bottom
+    if (underHandle && node.dataset.savingsGroup !== sourceGroup.value) return node.dataset.savingsGroup
+    const height = Math.min(rect.bottom, bottom) - Math.max(rect.top, top)
+    if (height > overlap || (height === overlap && height > 0 && underHandle)) {
+      overlap = height
+      best = node.dataset.savingsGroup
+    }
+  }
+  return best
 }
 const { start: startDrag, cancel: cancelDrag, dragging, draggedId, previewIds, ghost } = useDebtDrag({
   items: currentDebts, disabled: sortDisabled, listRef,
   onDrop: (ids, meta) => saveOrder(ids, false, meta),
   resolveTarget: resolveGroupAt,
-  onHover: onGroupHover,
+  onHover: name => { hoverGroup.value = name },
   onInvalidDrop: () => appToast('请拖到计划分组内', { tone: 'danger' })
 })
 const groupItems = computed(() => groups.value.map(id => ({ id })))
@@ -215,9 +230,14 @@ const { start: startGroupDrag, cancel: cancelGroupDrag, dragging: groupDragging,
   onDrop: names => saveGroupOrder(names)
 })
 const busy = computed(() => dragging.value || groupDragging.value || savingOrder.value || savingGroups.value)
+const previewGroup = computed(() => ghost.value?.state === 'is-settling' ? hoverGroup.value : null)
+const sourceGroup = computed(() => currentDebts.value.find(debt => debt.id === draggedId.value)?.group || DEFAULT_DEBT_GROUP)
+const movingAcrossGroups = computed(() => dragging.value && hoverGroup.value && hoverGroup.value !== sourceGroup.value)
 const displayDebts = computed(() => {
   const byId = new Map(filteredDebts.value.map(debt => [debt.id, debt]))
-  const records = previewIds.value ? previewIds.value.map(id => byId.get(id)).filter(Boolean) : currentDebts.value.filter(debt => byId.has(debt.id))
+  // Keep the source slot in place while hovering so the groups under the pointer don't jump.
+  const preview = movingAcrossGroups.value && !previewGroup.value ? null : previewIds.value
+  const records = preview ? preview.map(id => byId.get(id)).filter(Boolean) : currentDebts.value.filter(debt => byId.has(debt.id))
   return records.map(debt => {
     const iconLabel = normalizeDebtIconLabel(debt.iconLabel)
     return { ...debt, ...getSavingsProgress(debt), iconLabel, iconCompact: debtIconGraphemes(iconLabel).length > 1 }
@@ -532,7 +552,7 @@ onMounted(fetchAIEncouragement)
         </div>
       </article>
     </TransitionGroup>
-      <div v-if="!group.debts.length" class="savings-group-empty">拖动计划到这里</div>
+      <div v-if="!group.debts.length" class="savings-group-empty">{{ hoverGroup === group.name ? '松手放在这里' : '拖动计划到这里' }}</div>
       </div>
     </section>
     </TransitionGroup>
@@ -543,6 +563,7 @@ onMounted(fetchAIEncouragement)
         <span class="group-drag-ghost-handle">⋮⋮</span><strong>{{ draggedGroup }}</strong><span>{{ displayGroups.find(group => group.name === draggedGroup)?.debts.length }} 项</span>
       </div>
       <article v-if="ghost && draggedDebt" class="savings-card savings-drag-ghost" :class="[ghost.state, `density-${density}`, { 'is-invalid': ghost.invalid, cleared: draggedDebt.isCleared }]" :style="{ top: ghost.top + 'px', left: ghost.left + 'px', width: ghost.width + 'px', height: ghost.height + 'px' }" aria-hidden="true">
+        <span v-if="movingAcrossGroups && ghost.state === 'is-dragging'" class="drop-label">松手移到「{{ hoverGroup }}」</span>
         <div class="card-header">
           <span class="goal-icon" :class="{ 'has-label': draggedDebt.iconLabel, 'multi-label': draggedDebt.iconCompact }">{{ draggedDebt.iconLabel || (draggedDebt.isCleared ? '✓' : '◎') }}</span>
           <div class="goal-heading"><h2>{{ draggedDebt.name }}</h2><span class="caption body-muted">自 {{ draggedDebt.startDate }} 起</span></div>
@@ -619,7 +640,7 @@ onMounted(fetchAIEncouragement)
 .heading-copy { min-width: 0; }
 .heading-copy h1 { margin: 0 0 6px; font-size: 29px; line-height: 1.2; letter-spacing: -.8px; color: var(--ink); }
 .encouragement { margin: 0; color: var(--body-muted); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.savings-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 18px; margin-bottom: 10px; border-radius: 18px; background: color-mix(in srgb, var(--primary) 7%, var(--component-surface)); }
+.savings-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 18px; margin-bottom: 10px; border-radius: 18px; background: var(--component-tint); }
 .savings-summary span { font-size: 13px; flex-shrink: 0; }.savings-summary small { display: block; margin-top: 5px; font-size: 11px; color: var(--body-muted); }.savings-summary strong { font-size: 25px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; min-width: 0; text-align: right; }
 .top-controls { display: flex; gap: 10px; margin-bottom: 10px; align-items: center; }.search-input { border-radius: 14px; min-width: 0; }.add-btn { flex-shrink: 0; padding: 12px 15px; border-radius: 14px; }
 .segmented-control { display: flex; padding: 4px; border-radius: 14px; background: var(--divider-soft); }
@@ -627,16 +648,16 @@ onMounted(fetchAIEncouragement)
 .record-list { margin-top: 14px; }
 .group-choice { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 7px; }
 .group-choice button { min-height: 40px; padding: 7px 12px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--component-surface); color: var(--ink); font: inherit; }
-.group-choice button.active { border-color: var(--primary); color: var(--primary); background: color-mix(in srgb, var(--primary) 9%, var(--component-surface)); }
+.group-choice button.active { border-color: var(--primary); color: var(--primary); background: var(--component-accent); }
 .icon-label-editor { display: flex; align-items: center; gap: 10px; margin-top: 7px; }
 .icon-label-editor .apple-input { min-width: 0; flex: 1; }
 .icon-quick-picks { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
 .icon-quick-picks button { display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid var(--hairline); border-radius: 11px; background: var(--component-surface); font-size: 19px; cursor: pointer; }
-.icon-quick-picks button[aria-pressed="true"] { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 10%, var(--component-surface)); }
+.icon-quick-picks button[aria-pressed="true"] { border-color: var(--primary); background: var(--component-accent); }
 .icon-label-hint { margin: 7px 0 0; color: var(--body-muted); font-size: 11px; }
-.savings-group { margin: 0 0 18px; padding: 12px; border: 1px solid var(--hairline); border-radius: 20px; background: color-mix(in srgb, var(--primary) 2%, var(--component-surface)); transition: border-color .16s ease, background .16s ease, box-shadow .16s ease; }
+.savings-group { margin: 0 0 18px; padding: 12px; border: 1px solid var(--hairline); border-radius: 20px; background: var(--component-surface); transition: border-color .16s ease, background .16s ease, box-shadow .16s ease; }
 .savings-group-move { transition: transform .22s cubic-bezier(0.2, 0, 0, 1); }
-.savings-group.drop-active { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 8%, var(--component-surface)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 12%, transparent); }
+.savings-group.drop-active { border-color: var(--primary); background: var(--component-accent); box-shadow: 0 0 0 3px rgba(var(--theme-primary-strong-rgb), .12); }
 .savings-group-header, .savings-group-header > div { display: flex; align-items: center; gap: 8px; }
 .savings-group-header { justify-content: space-between; min-height: 34px; margin-bottom: 10px; }
 .savings-group-header > div:first-child { min-width: 0; }
@@ -645,7 +666,7 @@ onMounted(fetchAIEncouragement)
 .group-drag-handle { display: grid; place-items: center; flex: 0 0 34px; width: 34px; height: 38px; padding: 7px; border: 0; border-radius: 10px; background: transparent; color: var(--body-muted); cursor: grab; touch-action: none !important; user-select: none; -webkit-user-select: none; }
 .group-drag-handle svg { width: 14px; height: 22px; fill: currentColor; }
 .group-drag-handle:active { background: var(--divider-soft); }
-.group-drag-placeholder { border-radius: 10px; outline: 1px dashed var(--primary); background: color-mix(in srgb, var(--primary) 7%, var(--component-surface)); }
+.group-drag-placeholder { border-radius: 10px; outline: 1px dashed var(--primary); background: var(--component-tint); }
 .group-drag-placeholder > * { opacity: .25; }
 .savings-group-actions button { padding: 6px; border: 0; background: transparent; color: var(--body-muted); font-size: 11px; cursor: pointer; }
 .savings-group-rename { display: flex; gap: 7px; margin: 8px 0; }
@@ -680,8 +701,8 @@ onMounted(fetchAIEncouragement)
 .record-list.density-rows .card-actions, .savings-drag-ghost.density-rows .card-actions { grid-column: 1 / -1; margin: 0; padding: 0; border: 0; }
 .record-list.density-rows .card-actions .small-pill, .savings-drag-ghost.density-rows .card-actions .small-pill { min-height: 30px; padding: 4px 8px; font-size: 11px; }
 @media (min-width: 900px) { .record-list.density-grid .savings-group-list { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-.savings-card { position: relative; padding: 14px; margin-bottom: 16px; border-radius: 22px; border: 1px solid var(--hairline); background: linear-gradient(135deg, color-mix(in srgb, var(--primary) 4%, var(--component-surface)), var(--component-surface) 65%); box-shadow: 0 5px 18px #152b4610; }
-.card-header { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }.goal-icon { display: inline-flex; flex: 0 0 40px; width: 40px; height: 40px; align-items: center; justify-content: center; overflow: hidden; white-space: nowrap; border-radius: 15px; background: color-mix(in srgb, var(--primary) 12%, var(--component-surface)); color: var(--primary); font-size: 27px; }
+.savings-card { position: relative; padding: 14px; margin-bottom: 16px; border-radius: 22px; border: 1px solid var(--hairline); background: linear-gradient(135deg, var(--component-tint), var(--component-surface) 65%); box-shadow: 0 5px 18px #152b4610; }
+.card-header { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }.goal-icon { display: inline-flex; flex: 0 0 40px; width: 40px; height: 40px; align-items: center; justify-content: center; overflow: hidden; white-space: nowrap; border-radius: 15px; background: var(--component-accent); color: var(--primary); font-size: 27px; }
 .goal-icon.has-label { font-size: 22px; line-height: 1; }
 .goal-icon.multi-label { font-size: 14px; letter-spacing: -1px; }
 .record-list.density-grid .goal-icon.has-label, .savings-drag-ghost.density-grid .goal-icon.has-label { font-size: 18px; }
@@ -697,9 +718,10 @@ onMounted(fetchAIEncouragement)
 .savings-page button:disabled { opacity: .4; cursor: default; }.savings-page button:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }.cleared .goal-icon { background: #e5f5eb; color: #288052; }.cleared .remaining { color: #288052; }
 .empty-state { text-align: center; padding: 48px 0; color: var(--body-muted); font-size: 14px; }.empty-state > span { font-size: 34px; }
 .savings-card-move { transition: transform .22s cubic-bezier(0.2, 0, 0, 1); }
-.drag-placeholder { border: 2px dashed color-mix(in srgb, var(--primary) 70%, var(--canvas)); background: color-mix(in srgb, var(--primary) 8%, var(--component-surface)); box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--primary) 4%, transparent); transform: scale(0.985); transition: transform 0.18s ease, border-color 0.18s ease; }
+.drag-placeholder { border: 1px dashed var(--primary); background: var(--component-accent); box-shadow: inset 0 0 0 3px rgba(var(--theme-primary-strong-rgb), .04); transform: scale(0.985); transition: transform 0.18s ease, border-color 0.18s ease; }
 .drag-placeholder > * { visibility: hidden; }
-.drag-placeholder::after { content: '松手放在这里'; position: absolute; inset: 0; display: grid; place-items: center; color: var(--primary); font-size: 13px; font-weight: 600; }
+.drop-active .drag-placeholder::after { content: '松手放在这里'; position: absolute; inset: 0; display: grid; place-items: center; color: var(--primary); font-size: 13px; font-weight: 600; }
+.drop-label { position: absolute; z-index: 1; bottom: 8px; left: 50%; transform: translateX(-50%); max-width: 95%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 14px; padding: 6px 10px; color: var(--theme-on-primary); background: var(--primary); font-size: 13px; }
 .savings-drag-ghost {
   position: fixed;
   z-index: 10000;

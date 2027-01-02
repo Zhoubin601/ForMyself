@@ -1056,3 +1056,35 @@ P1修复普通Store读取失败覆盖旧数据；P2补齐加密日志与跨重�
 - `npx.cmd --no-install cap sync android` 和 Android 目录下的 `gradlew.bat :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest` 通过。用指定序列号的 adb 安装调试和测试包，执行 `shell am instrument -w com.yubin.formyself.test/androidx.test.runner.AndroidJUnitRunner`，9 项通过。
 - 专用 Android 14 模拟器、WebView 113.0.5672.136 的上述回归脚本退出码 0。通过凭据损坏后重试、取消删除、按别名清理且保留其他凭据、配置替换后强停重启、导出失败提示、系统窗口取消与缓存清理、导入后冷启动、关闭入口验证时的独立认证与取消。保存了 1,355,372 字节的 v12 加密文件，读回核对版本、错误密码拒绝、各模块记录数、AI 配置、壁纸和聊天样本，通过产品协调器再次导入。
 - 未使用实体手机、真实 AI 服务、私人备份或旧版本签名升级。未运行与本次修复无关的全套历史设备驱动。
+
+## 2027-01-02 恢复后取消本次同步
+
+恢复协调器在提交、清理日志并解除写保护后调用同步。失败时操作已经结束，只剩本次 syncError 提示。取消只清除此提示，保留原有重试路径与后续同步。锁定、恢复中或需要恢复时隐藏此操作。独立紧凑样式替代占据 58vh 的加载占位，验证重复失败、窄屏、滚动、键盘与减少动效。保留工作区原有旧 APK 删除记录。
+
+## 2027-01-02 主题卡片透明度
+
+两处共用 --component-tint。原值使用 color-mix 和百分比计算，不支持该写法时背景失效。用主题派生的浅色 RGB 和普通卡片共用的 --component-opacity 合成 rgba。保留用户选择的透明度、主题色和持久化格式，同时检查共用变量的设置卡片。
+
+体重页保留统一导航栏设置入口，移除重复按钮和专用样式。省钱页的汇总、分组、计划以及选中与拖动状态也使用混色语法，同步改用兼容背景。
+
+跨组拖动直接把占位卡片移到目标组会导致原分组收缩，目标组被推离手指。预览与松手还分别命中 DOM，排序可能沿用前一次位置。修复目标为跨组时保持分组边界、以实际卡片覆盖和手指位置定位、松手按最后坐标确定顺序，保留取消、自动滚动、撤销和原 Store 保存路径。
+
+### 2027-01-02 合并验证与调试包
+
+- 源码基于 main 的 bf52b70。本次应用层改动为 src/App.vue、src/styles/app.css、src/services/themeSystem.js、src/features/weight/WeightView.vue、src/features/savings/DebtListView.vue、src/composables/useSortableDrag.js。未更改存储格式、恢复日志、签名配置或设置注册。拖动使用原 Store 的 arrangeDebts 及撤销路径。
+- 回归在 tests/UnlockFeedback.spec.js、tests/themeSystem.test.js、tests/DebtListView.spec.js、tests/SortableDrag.spec.js。最终 npm.cmd run check 返回 0，Lint 0 错误和 47 警告，Node 287 项、组件 166 项通过，两套类型检查和生产构建通过。npx.cmd --no-install cap sync android 与 gradlew.bat :app:testDebugUnitTest :app:assembleDebug 均通过。
+- Chrome 生产包 Playwright 探针使用合成资料，首次未完成初始化，补充初始化并等入场动画结束后，320、454、820 像素宽度下验证滚动、键盘取消或点击、再次显示及返回，包含减少动效。同步错误由测试注入，组件测试另以协调器和模拟写入适配器验证同步失败与重试。
+- 专用 Android 14 模拟器 WebView 113。v2 合成触摸复现跨组时源组底边由 426 移到 254，组间隙没有目标。v3 相同移动期间边界稳定，间隙移入空组、移入已有卡片的分组、撤销、边缘自动滚动及松手保存命中均通过。验证了体重页入口移除和右上角设置往返、同步提示取消。旧版在该内核能解析 color-mix，未复现用户设备上完全透明的现象。新版在首页实测透明度 0、20、40、75、100 对应背景 alpha 1、0.8、0.6、0.25、0，月度总结和省钱分组、计划渐变在 20 档也为 0.8。未操作实体机，未测试真实 AI 服务或重复全套原生恢复流程。
+- output/20270102-ForMyself-debug-v2.apk 仅含取消同步和紧凑提示调整。合并交付为 output/20270102-ForMyself-debug-v3.apk，11,146,891 字节，SHA-256 为 CECBDB35C45683C3E0D60A68A888F63091E4410B531FDD6410F3F9784950779F。apksigner 校验 v2 签名通过，证书与 20270102 同日 v1、v2 相同。aapt 核对包名 com.yubin.formyself、版本 1.0。ZIP 校验通过，53 个 dist 文件均与包内对应资源一致。保留旧 APK 的既有删除状态。
+
+## 2027-01-02 侧边栏可读性
+
+原侧栏底色依赖 --component-panel，与页面透明度联动。按参考图使用独立 92% 白底、24px 模糊、独立遮罩，不支持模糊时用实色。保留图示三组、已有条件入口和未读消息，待办从已加载的当天进度计算。检查不同透明度的底色、短屏滚动、关闭、焦点、返回和减少动效。v4 基于 bf52b70 及前面尚未提交的 v3 工作区。
+
+### 侧边栏 v4 验证记录
+
+- 本次改动为 src/App.vue、src/styles/app.css、src/components/settings/SettingsAppearance.vue、src/composables/useAppController.js、src/application/moduleRegistry.js 和 src/application/contracts.d.ts。menuGroup 接入类型和应用注册器，README.md、架构接口与Agent开发说明书.md 及 docs/source-notes.md 同步更新。测试位于 tests/ModuleRegistry.spec.js、tests/UnlockFeedback.spec.js、tests/types/contracts.ts。工作区原有改动和旧 APK 删除记录保留。
+- npm.cmd run check 通过，Lint 0 错误和 47 警告，Node 287 项、组件 168 项通过，两套类型检查及生产构建通过。npx.cmd --no-install cap sync android 和 gradlew.bat :app:testDebugUnitTest :app:assembleDebug 均通过。
+- Chrome Playwright 在通用配置页面覆盖 454×985、320×568、390×844、820×580 和 640×320。首次检查发现减少动效下焦点停留在页面，移除侧栏子元素的可见性过渡后复测通过。已查 0、40、100 三档组件透明度、短屏滚动、关闭后焦点、Escape、遮罩关闭、选中项、待办从 3 到 2 和首页跳转。
+- Android 14 隔离模拟器 WebView 113 使用合成资料，关闭温馨小家后显示 9 项，组件透明度 0 和 100 时都保持白色底 alpha 0.92，模糊 24px。实测触摸开关及系统返回键关闭侧栏并保留当前页面。实测截图 output/20270102-ForMyself-drawer-v4.png 中的 3 为合成待办数。未测试实体手机或不支持模糊的旧内核，未重跑无关的原生备份流程。
+- output/20270102-ForMyself-debug-v4.apk，11,147,308 字节，SHA-256 为 6BD68B3CF4152F910C3E30420D4AF73C44F03681C02F040A8818E205020CB5A9。apksigner 验证 v2 签名有效，证书与同日 v3 相同。aapt 确认 com.yubin.formyself 1.0，ZIP 校验与 53 个前端资源逐字节比对通过。

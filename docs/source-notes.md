@@ -931,3 +931,19 @@ raw仅确认存在，不读取私人备份内容；memory-bank在本轮开始时
 ## 2026-12-31 迁入 AI 配置与完整备份修复
 
 本次来源为用户指定的本地归档 `已完结/Temporary fix for myselfapp`，含 20261127-AI配置与完整备份故障总结-v1.md、docs/20261127-ai-backup-fix-verification.md、对应源码、测试和验证脚本。归档不含 Git 历史，按相对路径比对当前 main 的 41cbb66，忽略 CRLF 差异。未读取私人备份，历史验证与本轮结果分开记录。
+
+## 2027-01-02 恢复后取消本次同步
+
+依据用户提供的截图 codex-clipboard-fcb33c7b-57e3-48a4-9d06-37aeaae966dd.png 及本地 main 的 bf52b70。核对 src/App.vue、src/styles/app.css、src/composables/useAppController.js、src/application/restoreCoordinator.js 和 src/application/fullBackupRuntime.js。未复制截图或其中的私人内容。
+
+## 2027-01-02 主题卡片透明度
+
+用户截图 codex-clipboard-ec5ac13e-0c9a-43a0-a650-55f6468f85aa.png 和 codex-clipboard-076fc6b2-2b5d-4b52-a6ca-8228fc9e4c0c.png 分别指出月度报告的 AI 月度总结、首页的月度回顾。对照 src/components/MonthlyReportView.vue、src/components/home.css、src/styles/settings.css、src/styles/app.css、src/services/themeSystem.js 和 src/services/componentAppearance.js。
+
+用户补充截图 codex-clipboard-902cb02c-ebe4-4c15-9d48-6170c2c9fc9e.png 指定移除体重页中部设置入口，codex-clipboard-c3e097be-1a39-461e-be36-b20769439698.png 指向省钱分组和计划卡片。核对 src/features/weight/WeightView.vue、src/application/moduleRegistry.js、src/components/settings/SettingsHealth.vue 和 src/features/savings/DebtListView.vue。
+
+拖动反馈来自 codex-clipboard-97b61c18-030a-4528-af74-5e3f6f8d67ea.png。对照 src/composables/useDebtDrag.js、src/composables/useSortableDrag.js、省钱视图、savingsStore.js、debtOrdering.js 以及 tests/DebtListView.spec.js、tests/SortableDrag.spec.js。
+
+## 2027-01-02 侧边栏可读性
+
+用户参考图 Gemini_Generated_Image_f7a49ca0b57e0cb6.jpeg 和随附说明。核对 src/App.vue、src/styles/app.css、src/application/moduleRegistry.js、src/composables/useAppController.js、src/features/todo/todoStore.js、src/features/todo/todoCore.js 和 src/components/settings/SettingsAppearance.vue。沿用 public/icon.png，未引入外部图片。

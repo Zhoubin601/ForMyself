@@ -60,7 +60,7 @@ src/stores/               认证、设置、受保护会话；部分历史入口
 ## 新模块接入
 
 1. 在功能目录实现领域规则、仓库、Store 和视图；仓库可注入驱动，先保证读取失败不覆盖旧数据、写入失败可见且能重试。
-2. 在 `application/moduleRegistry.js` 注册 ID、标题、异步视图、设置、缓存及安全元数据。导航、菜单、标题和设置范围从注册信息派生。
+2. 在 `application/moduleRegistry.js` 注册 ID、标题、异步视图、设置、缓存及安全元数据。导航、菜单、标题和设置范围从注册信息派生。用 `menuGroup` 指定侧边栏分组，省略时归入「生活面板」。
 3. 在 `application/ordinaryModules.js` 的组合根注册 initialize/resume/flush/subscribe/dispose。应用控制器不应增加模块专属生命周期分支。
 4. 需要备份时在 `backupParticipants.js` 注册 export/ready/restore/flush；格式变化必须明确修改 `services/fullBackup.js` 的协议适配，未知参与者不可被静默遗漏。单项备份需要自己的解析与合并语义。
 5. 敏感模块在 `protectedModules.js` 注册加载适配，并提供 release/reencrypt/flush/suspendPersistence；新增模块必须通过加载、会话释放、操作租约、改密失败回滚和备份往返测试。

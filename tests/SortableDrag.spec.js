@@ -267,6 +267,19 @@ describe('useSortableDrag 6种物理微动效交互调度器', () => {
     expect(drag.ghost.value).toBeNull()
   })
 
+  it('分组拖动最后一次移动和松手位置不同时，按松手位置重新计算插入顺序', async () => {
+    vi.useFakeTimers()
+    drag = useSortableDrag({
+      items, disabled, listRef: ref(listEl), onDrop,
+      resolveTarget: ({ y }) => y < 200 ? '原组' : '目标组', settleDuration: 0
+    })
+    pointer(listEl.querySelector('.test-handle'), 'pointerdown', 20, 20)
+    await vi.advanceTimersByTimeAsync(300)
+    pointer(document, 'pointermove', 20, 110)
+    pointer(document, 'pointerup', 20, 270)
+    expect(onDrop).toHaveBeenCalledWith(['2', '3', '1'], { id: '1', targetId: '目标组' })
+  })
+
   it('只在有效分组松手；无效落点回弹且不更改数据', async () => {
     vi.useFakeTimers()
     const invalidDrop = vi.fn()

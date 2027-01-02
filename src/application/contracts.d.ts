@@ -5,6 +5,7 @@ export interface ModuleDescriptor {
   title: string
   loadView(): Promise<Component | { default: Component }>
   label?: string
+  menuGroup?: string
   meta?: string
   icon?: string
   name?: string

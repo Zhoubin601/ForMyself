@@ -1,4 +1,4 @@
-import { computed, getCurrentInstance, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
+import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { registerBackHandler } from '../services/backNavigation.js'
 
 export function useSortableDrag({
@@ -87,21 +87,19 @@ export function useSortableDrag({
   function updatePosition(forceCheck = false) {
     if (!pending || !ghost.value || ghost.value.state === 'is-settling' || ghost.value.state === 'is-returning') return
     const top = pending.y - pending.offsetY
-    ghost.value = {
-      ...ghost.value,
-      top
-    }
+    const left = pending.grid ? pending.x - pending.offsetX : initialRect.left
+    ghost.value = { ...ghost.value, top, left }
     const target = resolveTarget?.({ x: pending.x, y: pending.y, id: draggedId.value })
     if (resolveTarget) {
       onHover?.(target)
       ghost.value = { ...ghost.value, invalid: target === null || target === undefined }
-      if (target === null || target === undefined) return
+      if (target == null) return null
     }
     if (!listRef.value) return
 
     // 避免微小抖动时频繁触发大量 getBoundingClientRect 导致掉帧卡顿
     if (!forceCheck && lastCheckY !== null && Math.hypot(pending.x - lastCheckX, pending.y - lastCheckY) < 4) {
-      return
+      return target
     }
     lastCheckX = pending.x
     lastCheckY = pending.y
@@ -113,7 +111,7 @@ export function useSortableDrag({
     const ids = new Map(items.value.map(item => [String(item.id), item.id]))
     const next = nodes.map(node => ids.get(node.dataset[attrName] || node.getAttribute(idAttr))).filter(Boolean)
 
-    const isGrid = nodes.some(node => getComputedStyle(node.parentElement).display === 'grid')
+    const isGrid = pending.grid
     const index = nodes.findIndex(node => {
       const rect = node.getBoundingClientRect()
       if (!isGrid) return pending.y < rect.top + rect.height / 2
@@ -125,6 +123,7 @@ export function useSortableDrag({
     if (next.join('|') !== previewIds.value?.join('|')) {
       previewIds.value = next
     }
+    return target
   }
 
   function tick(time) {
@@ -156,7 +155,9 @@ export function useSortableDrag({
     if (!card) return hardReset()
 
     const rect = card.getBoundingClientRect()
-    pending.offsetY = pending.y - rect.top
+    pending.offsetY = pending.startY - rect.top
+    pending.offsetX = pending.startX - rect.left
+    pending.grid = getComputedStyle(card.parentElement).display === 'grid'
     draggedId.value = pending.id
     previewIds.value = items.value.map(item => item.id)
 
@@ -176,6 +177,7 @@ export function useSortableDrag({
     try { pending.handle.setPointerCapture?.(pending.pointerId) } catch (_) {}
 
     scrollParent ||= findScrollParent()
+    if (resolveTarget) updatePosition(true)
 
     if (pending.pointerType !== 'mouse') {
       try { navigator.vibrate?.(12) } catch (_) {}
@@ -258,6 +260,7 @@ export function useSortableDrag({
 
     pending.x = event.clientX
     pending.y = event.clientY
+    cancelAnimationFrame(frame)
     const bounds = listRef.value?.getBoundingClientRect()
     const hasMeasuredBounds = bounds && bounds.width > 0 && bounds.height > 0
     const isInsideList = !hasMeasuredBounds || (
@@ -265,7 +268,7 @@ export function useSortableDrag({
       pending.y >= bounds.top && pending.y <= bounds.bottom &&
       pending.y >= 0 && pending.y <= window.innerHeight
     )
-    const target = resolveTarget ? resolveTarget({ x: pending.x, y: pending.y, id: draggedId.value }) : (isInsideList ? true : null)
+    const target = resolveTarget ? updatePosition(true) : (isInsideList ? true : null)
     if (target === null || target === undefined) {
       onInvalidDrop?.()
       cancel({ invalid: true })
@@ -279,19 +282,16 @@ export function useSortableDrag({
 
     // Settle transition to target slot
     if (effectiveSettle > 0 && listRef.value && ghost.value) {
-      const attrName = idAttr.replace(/^data-/, '').replace(/-([a-z])/g, (_, c) => c.toUpperCase())
-      const targetNode = [...listRef.value.querySelectorAll(itemSelector)]
-        .find(node => (node.dataset[attrName] || node.getAttribute(idAttr)) === String(draggedId.value))
-
-      const targetRect = targetNode?.getBoundingClientRect() || initialRect
-      if (targetRect) {
-        ghost.value = {
-          ...ghost.value,
-          top: targetRect.top,
-          left: targetRect.left,
-          state: 'is-settling'
-        }
-      }
+      const session = pending
+      ghost.value.state = 'is-settling'
+      // A cross-group placeholder only moves once the drop has been decided.
+      nextTick(() => {
+        if (pending !== session || ghost.value?.state !== 'is-settling' || !listRef.value) return
+        const node = [...listRef.value.querySelectorAll(itemSelector)]
+          .find(item => item.getAttribute(idAttr) === String(droppedId))
+        const rect = node?.getBoundingClientRect()
+        if (rect) ghost.value = { ...ghost.value, top: rect.top, left: rect.left }
+      })
 
       settleTimer = setTimeout(() => {
         hardReset()
@@ -307,6 +307,7 @@ export function useSortableDrag({
   function cancel({ invalid = false } = {}) {
     if (!pending && !ghost.value) return
     cleanupListeners()
+    cancelAnimationFrame(frame)
     // A released item can still be in its settling window. Cancel that
     // pending commit before scheduling the return animation.
     clearTimeout(settleTimer)

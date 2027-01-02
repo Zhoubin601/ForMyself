@@ -85,6 +85,7 @@ flowchart TD
 | `id`、`title` | 必填字符串；ID 唯一且稳定 |
 | `loadView()` | 必填；返回页面组件或 `{ default: component }` 的 Promise |
 | `label`、`meta`、`icon` | 菜单显示名、副文案、图标名称；新图标还需接入 App 的图标映射 |
+| `menuGroup` | 可选非空分组名，默认“生活面板”。`menu(context)` 的每个可见条目通过 `group` 返回分组名，侧栏按首次出现的顺序分组。 |
 | `name`、`cache` | 组件名和缓存策略；普通模块默认缓存，敏感模块默认不缓存；敏感缓存必须提供可匹配的组件名以支持排除 |
 | `access` | 可选，目前唯一非空值为 `'protected'`；必须同时接入敏感能力 |
 | `settings` | 可选描述字符串；用于模块设置范围与入口，不会自动生成该模块的设置界面 |
@@ -306,6 +307,8 @@ void add
 跨模块生活上下文通过 [companionContext.js](./src/application/companionContext.js) 组合；不要让 Todo 依赖日程业务文件作为公共日期库，或让一个 feature 的全局 Store 成为另一个的工具函数。
 
 ### 10.3 设置和界面
+
+2027-01-02 补充。侧边栏使用独立的 92% 白色底和 24px 背景模糊，不支持模糊时用不透明白底。组件透明度仅控制页面内的卡片、列表和顶部导航等表面。待办徽标从已加载的 Todo 当日进度计算，恢复阻断或读取失败时不显示数量。
 
 [projectSettingsModel(providers, keys)](./src/application/settingsModels.js) 对每个设置分区投影字段；字段缺失或同名不同引用会报错。新增分区同步维护 SETTINGS_SECTION_FIELDS、composable、组件与必要回归，不恢复为展开所有 providers 的大 context。
 

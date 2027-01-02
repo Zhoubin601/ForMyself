@@ -114,6 +114,11 @@ export function useAppController() {
   const showPassword = ref(false)
   const moduleSettingsViews = moduleRegistry.settings
   const drawerItems = computed(() => moduleRegistry.menu({ warmHomeEnabled: settingsStore.warmHomeEnabled }))
+  const pendingTodoCount = computed(() => {
+    if (!todoStore.isDataLoaded || todoStore.loadError || restoreState.blocked) return null
+    const { total, done } = todoStore.progress
+    return total - done
+  })
   let backgroundedAt = null
   let reminderRefreshTimer = null
   let reminderResumeTimer = null
@@ -581,6 +586,7 @@ export function useAppController() {
     chatUnreadLabel,
     dismissBiometricSetup,
     drawerItems,
+    pendingTodoCount,
     enableBiometricUnlock,
     ensureProtectedDataReady,
     handleAppScroll,
